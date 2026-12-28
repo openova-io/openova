@@ -1998,7 +1998,7 @@ spec:
         # mail server there. Empty: every code stays on the own mail server.
         parentURL: "${ORIGIN_PARENT_NOTIFY_URL:=}"
         mailMode: "${MAIL_MODE:=local}"
-      # ADR-0051: true issues each Sovereign created here a virtual key for this
+      # ADR-0055: true issues each Sovereign created here a virtual key for this
       # one's model gateway; the same key opens its route in slot 81.
       modelGateway:
         offer: ${MODEL_PLANE_OFFER:=false}

@@ -597,7 +597,7 @@ spec:
               value: {{ .Values.catalystApi.notification.offerDomain | quote }}
             - name: NOTIFY_RECORDS_CONFIGMAP
               value: {{ .Values.catalystApi.notification.recordsConfigMap | quote }}
-            # ADR-0051: the model gateway this Sovereign offers to the ones it
+            # ADR-0055: the model gateway this Sovereign offers to the ones it
             # creates. With an address each of them gets its own virtual key at
             # its creation; "" issues none.
             {{- $modelOffer := (.Values.catalystApi.modelGateway | default dict).offer }}

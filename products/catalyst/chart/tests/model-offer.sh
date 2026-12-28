@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bp-catalyst-platform: the offer of the model gateway (ADR-0051) to the
+# bp-catalyst-platform: the offer of the model gateway (ADR-0055) to the
 # Sovereigns this one creates, as catalyst-api reads it.
 #   1. no offer: the variable is there and empty;
 #   2. an offer: https://models.<global.sovereignFQDN>;

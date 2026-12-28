@@ -532,7 +532,7 @@ is "slot 81 with those keys unset: upstream empty and off" \
   "$(yq '"[" + .backends.upstream.url + "] " + (.backends.upstream.enabled | tostring)' "$V")" "[] false"
 is "slot 81 keeps the route that publishes the gateway to the children off, on the host models.<sovereign-fqdn>" \
   "$(yq '(.publish.enabled | tostring) + " " + .publish.hostname' "$V")" "false models.$FQDN"
-is "slot 81 with MODEL_PLANE_OFFER true (ADR-0051): the route is on, as a boolean the chart accepts, on the same host" \
+is "slot 81 with MODEL_PLANE_OFFER true (ADR-0055): the route is on, as a boolean the chart accepts, on the same host" \
   "$(slot_values "$SLOT" false "" "" "" "" true | yq '(.publish.enabled | tag) + " " + (.publish.enabled | tostring) + " " + .publish.hostname' -)" "!!bool true models.$FQDN"
 
 echo "[bp-model-gateway] R12: the ServiceMonitor only where its kind is served"

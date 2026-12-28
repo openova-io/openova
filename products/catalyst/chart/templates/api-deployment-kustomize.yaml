@@ -209,7 +209,7 @@ spec:
               value: ""
             - name: NOTIFY_RECORDS_CONFIGMAP
               value: ""
-            # ADR-0051: empty, so this API offers no model gateway to the
+            # ADR-0055: empty, so this API offers no model gateway to the
             # Sovereigns it creates.
             - name: CATALYST_MODEL_GATEWAY_URL
               value: ""

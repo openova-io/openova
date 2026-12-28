@@ -12,7 +12,7 @@ import (
 // with an index, and a usage with no zero count. On agent-fast: a tool round
 // trip. The gate is required. On a new installation the answer comes from the
 // model gateway of the parent, by the virtual key the parent issued at the
-// creation (ADR-0051), so no step by hand comes before this check. Where the
+// creation (ADR-0055), so no step by hand comes before this check. Where the
 // parent offers no gateway and nothing was added since, no model answers and
 // the check fails, as it must.
 const aipG05ID = "AIP-G05"

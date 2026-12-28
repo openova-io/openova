@@ -1,4 +1,4 @@
-# ADR-0051 — The agent models of a new Sovereign answer from the model gateway of its parent
+# ADR-0055 — The agent models of a new Sovereign answer from the model gateway of its parent
 
 Status: Accepted
 Date: 2026-12-28

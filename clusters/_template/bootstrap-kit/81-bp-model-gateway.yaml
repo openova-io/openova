@@ -8,7 +8,7 @@
 # kit key MODEL_PLANE_OFFER is true.
 #
 # The agent models of a new Sovereign answer from its parent's gateway
-# (ADR-0051, AIP-321): the variables document carries the parent's endpoint,
+# (ADR-0055, AIP-321): the variables document carries the parent's endpoint,
 # ORIGIN_PARENT_MODEL_URL, and ORIGIN_PARENT_MODEL_UPSTREAM true where the
 # parent issued this Sovereign a virtual key at provisioning, which switches the
 # back end upstream on with that endpoint. The key reaches OpenBao by the Job
@@ -204,7 +204,7 @@ spec:
       natsURL: nats://nats-jetstream.nats-system.svc.cluster.local:4222
       eventSource: model-gateway/${SOVEREIGN_FQDN}/${SOVEREIGN_REGION_KEY:-}
     # The route that publishes this gateway to this Sovereign's children. The
-    # same key gives catalyst-api the address in slot 13 (ADR-0051). Every region
+    # same key gives catalyst-api the address in slot 13 (ADR-0055). Every region
     # has the route, so the key is set in every region. Off closes the route and
     # ends the issue of keys; it does not revoke the keys already given.
     publish:
