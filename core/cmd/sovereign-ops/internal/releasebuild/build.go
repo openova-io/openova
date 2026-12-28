@@ -8,8 +8,10 @@
 // writes into --out, which must be absent or empty: release.yaml (package
 // core/controllers/pkg/release); kit/, the kit of the commit plus the
 // generated bootstrap-kit/sovereign-release.yaml; and oci/, an OCI image
-// layout with the kit artifact <REGISTRY_PATH_RELEASE>/catalyst-kit:<V> and
-// one provider pack <REGISTRY_PATH_PROVIDER_PACKS>/<cloud>:<V> per pack.
+// layout with the kit artifact <REGISTRY_PATH_RELEASE>/catalyst-kit:<V>, one
+// provider pack <REGISTRY_PATH_PROVIDER_PACKS>/<cloud>:<V> per pack and one
+// node artifact <REGISTRY_PATH_NODE_ARTIFACTS>/<name>:<its own version> per
+// install file a first boot asks the origin for (nodeartifacts.go).
 //
 // release.yaml lists every chart a HelmRelease of the kit or a blueprint.yaml
 // pins, save an unlisted Blueprint that says its image is not built
@@ -28,7 +30,8 @@
 // every image of its Chart.yaml annotation
 // artifacthub.io/images, of the kit's plain manifests and of its image
 // overrides; every Crossplane package of the kit;
-// every line of each pack's tofu-providers.txt; and the provider packs. Each
+// every line of each pack's tofu-providers.txt; the provider packs; and the
+// node artifacts. Each
 // reference is resolved to a digest at the registry it names: one that cannot
 // be fails the build, and all such are named. The value sets are KEY=VALUE
 // files of the commit; the first gives the registry keys and K3S_VERSION.
@@ -59,13 +62,15 @@ var defaultValueSets = []string{"tests/fixtures/variables/today.env",
 
 // registryKeys are the keys of the first value set a build needs.
 var registryKeys = []string{"REGISTRY_PROXY_PROJECTS_JSON", "REGISTRY_HOST", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE",
-	"REGISTRY_PATH_PROVIDER_PACKS", "REGISTRY_PATH_XPKG", "REGISTRY_PATH_TOFU_PROVIDERS", "K3S_VERSION"}
+	"REGISTRY_PATH_PROVIDER_PACKS", "REGISTRY_PATH_XPKG", "REGISTRY_PATH_TOFU_PROVIDERS", "REGISTRY_PATH_NODE_ARTIFACTS", "K3S_VERSION"}
 
 // deps are the outside world of a build.
 type deps struct {
 	resolve func(ctx context.Context, r ref) (string, error)
 	fetch   func(ctx context.Context, r ref, dst string) (string, error)
 	render  func(ctx context.Context, dir, release, namespace, values string) ([]byte, error)
+	// download reads an upstream file (nodeArtifacts).
+	download func(ctx context.Context, url string) ([]byte, error)
 }
 
 type input struct {
@@ -86,7 +91,8 @@ const usage = "usage: release-build --commit <sha> --version <V> [--channel stab
 
 // Main runs release-build with the registries, helm and git of this machine.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
-	return mainWith(ctx, args, stderr, deps{resolve: newResolver().Resolve, fetch: helmPull("helm"), render: helmTemplate("helm")})
+	rs := newResolver()
+	return mainWith(ctx, args, stderr, deps{resolve: rs.Resolve, fetch: helmPull("helm"), render: helmTemplate("helm"), download: rs.Download})
 }
 
 // mainWith parses the flags, extracts the commit and runs the build with d.
@@ -123,7 +129,7 @@ func mainWith(ctx context.Context, args []string, stderr io.Writer, d deps) ([]s
 		}
 	}
 	keep := func(p string) bool {
-		return strings.HasPrefix(p, kitDir+"/") || strings.HasPrefix(p, "infra/providers/") || inCatalog(p) || named[p]
+		return strings.HasPrefix(p, kitDir+"/") || strings.HasPrefix(p, "infra/providers/") || inCatalog(p) || named[p] || p == nodeContentManifest
 	}
 	tree, err := os.MkdirTemp("", "release-build-src-")
 	if err != nil {
@@ -274,13 +280,17 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	nodes, err := nodeArtifacts(ctx, d, in.tree, v, lay)
+	if err != nil {
+		return nil, err
+	}
 	kitDigest, err := writeKit(in, lay, v["REGISTRY_PATH_RELEASE"], note)
 	if err != nil {
 		return nil, err
 	}
 	rel := release.Release{SchemaVersion: release.SchemaVersion, Version: in.version, Channel: in.channel, UpgradeFrom: in.upgradeFrom,
 		Kubernetes: release.Kubernetes{Minimum: k8sMin, Maximum: k8sMax},
-		Kit:        release.Kit{Path: v["REGISTRY_PATH_RELEASE"] + "/catalyst-kit", Digest: kitDigest}, Artifacts: dedupe(append(arts, packs...))}
+		Kit:        release.Kit{Path: v["REGISTRY_PATH_RELEASE"] + "/catalyst-kit", Digest: kitDigest}, Artifacts: dedupe(append(append(arts, packs...), nodes...))}
 	b, err := release.Marshal(rel)
 	if err == nil {
 		err = os.WriteFile(filepath.Join(in.out, "release.yaml"), b, 0o600)
@@ -296,8 +306,8 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		count[a.Kind]++
 	}
 	return append([]string{"commit " + in.commit, "version " + in.version + ", channel " + in.channel,
-		fmt.Sprintf("release.yaml lists %d artifacts: %d chart, %d image, %d xpkg, %d tofu-provider, %d provider-pack", len(rel.Artifacts),
-			count[release.KindChart], count[release.KindImage], count[release.KindXpkg], count[release.KindTofuProvider], count[release.KindProviderPack]),
+		fmt.Sprintf("release.yaml lists %d artifacts: %d chart, %d image, %d xpkg, %d tofu-provider, %d provider-pack, %d node-artifact", len(rel.Artifacts),
+			count[release.KindChart], count[release.KindImage], count[release.KindXpkg], count[release.KindTofuProvider], count[release.KindProviderPack], count[release.KindNodeArtifact]),
 		"kit " + rel.Kit.Path + "@" + kitDigest, "written to " + in.out}, kit.notListed...), nil
 }
 

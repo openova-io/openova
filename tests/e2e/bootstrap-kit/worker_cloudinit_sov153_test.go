@@ -76,13 +76,14 @@ func sov153Full() map[string]string {
 		"REGISTRY_PROXY_PROJECTS_JSON": `{"docker.io":"proxy-dockerhub","gcr.io":"proxy-gcr","ghcr.io":"proxy-ghcr","public.ecr.aws":"proxy-ecr","quay.io":"proxy-quay","registry-1.docker.io":"proxy-dockerhub","registry.k8s.io":"proxy-k8s","xpkg.upbound.io":"proxy-xpkg"}`,
 		"ORIGIN_REGISTRY_SCHEME":       "https",
 		"ORIGIN_REGISTRY_HOST":         "registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz",
+		"REGISTRY_PATH_NODE_ARTIFACTS": "node-artifacts",
 		"ORIGIN_PROXY_ENDPOINTS_JSON":  "{}",
 	}
 }
 
 func sov153Sparse() map[string]string {
 	v := sov153Full()
-	for _, k := range []string{"SOVEREIGN_CONSUME", "ORIGIN_REGISTRY_SCHEME", "ORIGIN_PROXY_ENDPOINTS_JSON"} {
+	for _, k := range []string{"SOVEREIGN_CONSUME", "ORIGIN_REGISTRY_SCHEME", "REGISTRY_PATH_NODE_ARTIFACTS", "ORIGIN_PROXY_ENDPOINTS_JSON"} {
 		delete(v, k)
 	}
 	return v

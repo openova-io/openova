@@ -31,7 +31,6 @@ write_files:
       ${indent(6, chomp(registry_mirror_yaml))}
 
   - path: /etc/sysctl.d/99-catalyst-inotify.conf
-    permissions: '0644'
     content: |
       fs.inotify.max_user_instances=8192
       fs.inotify.max_user_watches=1048576
@@ -53,14 +52,12 @@ write_files:
   # pull. SAFE: kom4dc is IPv4-only end to end (no node IPv6 address, IPv4 k3s
   # CIDRs, cilium ipam.mode=kubernetes, ClusterMesh over IPv4). Refs #3835.
   - path: /etc/sysctl.d/99-catalyst-disable-ipv6.conf
-    permissions: '0644'
     content: |
       net.ipv6.conf.all.disable_ipv6 = 1
       net.ipv6.conf.default.disable_ipv6 = 1
       net.ipv6.conf.lo.disable_ipv6 = 1
 
   - path: /etc/ssh/sshd_config.d/99-catalyst-hardening.conf
-    permissions: '0644'
     content: |
       PasswordAuthentication no
       KbdInteractiveAuthentication no
@@ -98,7 +95,7 @@ runcmd:
      u=/run/systemd/resolve/resolv.conf;r=/etc/resolv.conf;rm $r;grep ^n $u>$r||ln -sf $u $r
      systemctl restart systemd-resolved
      echo "[resolver] stub off: $(grep -c ^nameserver /etc/resolv.conf) servers"
-    else echo "[resolver] systemd-resolved not active: unchanged"; fi
+    fi
 
   # ── IPv4-pin harbor + local registry (#3735, 2026-06-18 — the hw159
   # ImagePullBackOff). Huawei VPCs are IPv4-only; harbor.openova.io is
@@ -160,8 +157,8 @@ runcmd:
     #!/bin/bash
     set -euo pipefail
     # Idempotency: if k3s-agent.service is already active, exit 0.
-    if systemctl is-active k3s-agent >/dev/null 2>&1; then
-      echo "openova-k3s-agent-install: k3s-agent already active; nothing to do"
+    if systemctl -q is-active k3s-agent; then
+      echo "already active"
       exit 0
     fi
     # #4858 image-GC guard flags (70/60 + TTL 2h) — rationale in
@@ -172,29 +169,46 @@ runcmd:
     # node-role label and the edge taint, so a pod that does not tolerate the
     # taint is never scheduled there. An ordinary worker renders both as empty
     # and its agent flags are unchanged.
-    # Install via canonical k3s installer (resolves get.k3s.io → fetches
-    # binary → systemd unit). Each attempt exits 0 only if both curl|sh
-    # and the post-install agent registration succeed.
-    if ! curl -sfL --max-time 30 https://get.k3s.io | \
-      INSTALL_K3S_VERSION=${k3s_version} \
+    # Install via the k3s install script (oci_fetch → binary → systemd
+    # unit). Each attempt exits 0 only if the fetch, the install and the
+    # post-install agent registration succeed.
+    # SOV-624: the k3s install script comes from the origin registry (after the
+    # cutover: this region's own), as on the control plane: anonymous pull
+    # token when the registry asks for one, the one layer of the manifest, its
+    # SHA-256. A worker needs one file, so it carries this short form of the
+    # control plane's oci_fetch. Not there: one line in the log and the script
+    # from upstream; neither: no script, and the install line fails.
+    # TestWorkersCarryOneFetch holds the four copies equal.
+    mkdir -p /var/lib/catalyst
+    cd /var/lib/catalyst
+    r=${registry_path_node_artifacts}/k3s-install t=${replace(k3s_version, "+", "-")}
+    u=${origin_registry_scheme}://${origin_registry_host}/v2/$r
+    g() { curl -sSL --connect-timeout 10 -m 300 -H @k3s.auth "$@"; }
+    :>k3s.auth
+    a=$(g -I $u/manifests/$t|sed -n 's/.*realm="\([^"]*\)",service="\([^"]*\)".*/\1?service=\2/p')||:
+    [ -z "$a" ]||printf 'Authorization: Bearer %s' "$(g "$a&scope=repository:$r:pull"|sed -n 's/.*"token": *"\([^"]*\).*/\1/p')">k3s.auth
+    d=$(g -fH 'Accept: application/vnd.oci.image.manifest.v1+json' $u/manifests/$t|grep -o 'sha256:[0-9a-f]*'|tail -c65)||:
+    g -fo k3s.sh $u/blobs/sha256:$d&&echo "$d  k3s.sh"|sha256sum -c||{
+     echo "oci_fetch: k3s-install:$t not at the origin ($d), fallback get.k3s.io">&2;curl -fsSLm60 https://get.k3s.io -o k3s.sh||rm -f k3s.sh
+    }
+    if ! INSTALL_K3S_VERSION=${k3s_version} \
       K3S_TOKEN=${k3s_token} \
       K3S_URL=https://${cp_private_ip}:6443 \
       INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --node-label=catalyst.openova.io/provider=huawei --node-label=openova.io/region=hw-${region}-rtz-prod --node-label=topology.kubernetes.io/region=${region} --node-label=topology.kubernetes.io/zone=${region}%{ if tonumber(split(".", k3s_version)[1]) >= 35 } --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true%{ endif }%{ if node_role != "" } --node-label=catalyst.openova.io/node-role=${node_role}%{ endif }%{ if node_taint != "" } --node-taint=${node_taint}%{ endif }" \
-      sh -; then
-      echo "openova-k3s-agent-install: get.k3s.io install step failed; exiting nonzero for systemd retry"
+      sh k3s.sh; then
+      echo "install step failed; systemd retries"
       exit 1
     fi
     # Verify k3s-agent registered with CP (give it 30s to come up).
     for i in $(seq 1 6); do
-      if systemctl is-active k3s-agent >/dev/null 2>&1; then
-        echo "openova-k3s-agent-install: SUCCESS k3s-agent active"
-        mkdir -p /var/lib/catalyst
+      if systemctl -q is-active k3s-agent; then
+        echo "SUCCESS k3s-agent active"
         touch /var/lib/catalyst/worker-bootstrap-complete
         exit 0
       fi
       sleep 5
     done
-    echo "openova-k3s-agent-install: k3s-agent did NOT become active within 30s of install; exiting nonzero for systemd retry"
+    echo "k3s-agent not active after 30s; systemd retries"
     exit 1
     K3S_INSTALL
     chmod 0755 /usr/local/bin/openova-k3s-agent-install.sh
@@ -215,13 +229,12 @@ runcmd:
     WantedBy=multi-user.target
     K3S_UNIT
     systemctl daemon-reload
-    systemctl enable openova-k3s-agent-install.service
-    # Try once now (non-blocking — systemd retries every 30s on failure).
-    systemctl start openova-k3s-agent-install.service || true
+    # Try once now (systemd retries every 30s on failure).
+    systemctl enable --now openova-k3s-agent-install.service
     # Wait up to 300s for first success so cloud-init exits with a useful
     # marker. If wait expires, systemd keeps retrying in the background.
     for i in $(seq 1 60); do
-      if systemctl is-active k3s-agent >/dev/null 2>&1; then
+      if systemctl -q is-active k3s-agent; then
         echo "G48: k3s-agent active via systemd after $((i*5))s"
         break
       fi
@@ -247,23 +260,19 @@ runcmd:
   # bastion :5000 harbor mirror + robot creds, so no inline --creds needed).
   - |
     nohup sh -c '
-      log=/var/lib/catalyst/prepull-cnpg.log
       mkdir -p /var/lib/catalyst
-      echo "[prepull-cnpg] $(date -u +%FT%TZ) waiting for crictl + k3s-agent" >> "$log" 2>&1
-      CRICTL="$(command -v crictl || echo /var/lib/rancher/k3s/data/current/bin/crictl)"
-      for i in $(seq 1 120); do
-        if systemctl is-active k3s-agent >/dev/null 2>&1 && [ -x "$CRICTL" ]; then break; fi
-        # crictl may live under the k3s data dir once the agent unpacks.
-        CRICTL="$(command -v crictl || ls /var/lib/rancher/k3s/data/*/bin/crictl 2>/dev/null | head -1 || echo "")"
+      exec >>/var/lib/catalyst/prepull-cnpg.log 2>&1
+      l() { echo "[prepull-cnpg] $(date -u +%FT%TZ) $*"; }
+      l waiting for crictl + k3s-agent
+      for i in $(seq 120); do
+        # data/<hash>/bin is where k3s unpacks crictl
+        C=$(command -v crictl||ls /var/lib/rancher/k3s/data/*/bin/crictl 2>/dev/null|head -1)
+        systemctl -q is-active k3s-agent&&[ -x "$C" ]&&break
         sleep 5
       done
-      IMG="harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16"
-      echo "[prepull-cnpg] $(date -u +%FT%TZ) pulling $IMG via $CRICTL" >> "$log" 2>&1
-      if [ -n "$CRICTL" ] && [ -x "$CRICTL" ]; then
-        "$CRICTL" pull "$IMG" >> "$log" 2>&1 || echo "[prepull-cnpg] pull failed (non-fatal; kubelet will pull on demand)" >> "$log" 2>&1
-      else
-        echo "[prepull-cnpg] crictl not found; skipping (non-fatal)" >> "$log" 2>&1
-      fi
-      echo "[prepull-cnpg] $(date -u +%FT%TZ) done" >> "$log" 2>&1
+      I=harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16
+      l pulling $I via $C
+      [ -x "$C" ]&&"$C" pull $I||l "not pulled (non-fatal; kubelet pulls on demand)"
+      l done
     ' >/dev/null 2>&1 &
 

@@ -113,7 +113,7 @@ empty token.
 {{- $minor := 0 -}}
 {{- $parts := splitList "." (toString $w.k3sVersion) -}}
 {{- if gt (len $parts) 1 -}}{{- $minor = atoi (index $parts 1) -}}{{- end -}}
-{{- $c := dict "w" $w "k3sToken" .k3sToken "cpPrivateIP" (default "10.0.1.2" $w.cpPrivateIP) "podCertGates" (ge $minor 35) "registries" (include "bp-cluster-autoscaler-hcloud.workerRegistries" .) -}}
+{{- $c := dict "w" $w "k3sToken" .k3sToken "cpPrivateIP" (default "10.0.1.2" $w.cpPrivateIP) "podCertGates" (ge $minor 35) "originOn" (eq (toString $w.sovereignConsume) "origin") "registries" (include "bp-cluster-autoscaler-hcloud.workerRegistries" .) -}}
 {{- include "bp-cluster-autoscaler-hcloud.workerCloudInitText" $c -}}
 {{- end -}}
 
@@ -168,8 +168,7 @@ write_files:
 runcmd:
   - swapoff -a
   - sed -i '/swap/d' /etc/fstab
-  - update-alternatives --set iptables /usr/sbin/iptables-legacy || true
-  - update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy || true
+  - for i in iptables ip6tables;do update-alternatives --set $i /usr/sbin/$i-legacy||true;done
   - systemctl reload ssh || systemctl reload sshd || true
 {{ if .w.enableFail2ban }}  - systemctl enable --now fail2ban
 {{ end }}  - |
@@ -178,43 +177,39 @@ runcmd:
      u=/run/systemd/resolve/resolv.conf;r=/etc/resolv.conf;rm $r;grep ^n $u>$r||ln -sf $u $r
      systemctl restart systemd-resolved
      echo "[resolver] stub off: $(grep -c ^nameserver /etc/resolv.conf) servers"
-    else echo "[resolver] systemd-resolved not active: unchanged"; fi
+    fi
 
   - |
-    PRIMARY_NIC=$(ip -br link | awk '$1 == "eth0" {print $1; exit}')
-    echo "[private-nic] waiting for private NIC to reach the CP {{ .cpPrivateIP }}..."
-    for i in $(seq 1 60); do
-     if ip -4 route get {{ .cpPrivateIP }} 2>/dev/null | grep -qE "dev (eth|en|ens|enp)"; then
-      SRC=$(ip -4 route get {{ .cpPrivateIP }} | awk '/src/ {for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
-      echo "[private-nic] route to {{ .cpPrivateIP }} is up via src ${SRC} (iter ${i})"
-      break
-     fi
-     EXTRA=$(ip -br link | awk -v primary="${PRIMARY_NIC}" '$1 != "lo" && $1 != primary && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')
-     if [ -n "${EXTRA}" ] && ! grep -q "${EXTRA}:" /etc/netplan/*.yaml 2>/dev/null; then
-      echo "[private-nic] generating netplan stanza for ${EXTRA}"
-      cat >/etc/netplan/60-private-network.yaml <<NETPLAN
-    network:
-      version: 2
-      ethernets:
-        ${EXTRA}:
-          dhcp4: true
-          dhcp4-overrides:
-            use-dns: false
-            use-routes: false
-    NETPLAN
-      chmod 0600 /etc/netplan/60-private-network.yaml
-      netplan apply || true
+    C={{ .cpPrivateIP }}
+    up() { ip -4 route get $C 2>/dev/null|grep -qE 'dev (eth|en)'; }
+    for i in $(seq 60); do
+     up&&break
+     E=$(ip -br link|awk '$1!~/^(lo$|eth0$|docker|veth|tun|wg|cni|flannel|cilium)/{print $1;exit}')
+     if [ "$E" ]&&! grep -sq "$E:" /etc/netplan/*.yaml; then
+      echo "[private-nic] netplan for $E"
+      n=/etc/netplan/60-private-network.yaml
+      echo "network: {version: 2, ethernets: {$E: {dhcp4: true, dhcp4-overrides: {use-dns: false, use-routes: false}}}}">$n
+      chmod 0600 $n
+      netplan apply||true
      fi
      sleep 2
     done
-    if ! ip -4 route get {{ .cpPrivateIP }} 2>/dev/null | grep -qE "dev (eth|en|ens|enp)"; then
-     echo "[private-nic] FATAL: no route to CP {{ .cpPrivateIP }} after 120s; k3s agent join will fail" >&2
-     ip -br addr >&2
-     exit 1
-    fi
+    up||{ echo "[private-nic] FATAL: no route to CP $C after 120s">&2;ip -br addr>&2;exit 1;}
 
-  - 'curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION={{ .w.k3sVersion }} K3S_URL=https://{{ .cpPrivateIP }}:6443 K3S_TOKEN={{ .k3sToken }} INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --node-label catalyst.openova.io/role=worker{{ if .podCertGates }} --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true{{ end }}" sh -'
   - mkdir -p /var/lib/catalyst
+  - |
+    cd /var/lib/catalyst
+    r={{ .w.registryPathNodeArtifacts }}/k3s-install t={{ .w.k3sVersion | replace "+" "-" }}
+    u={{ .originOn | ternary .w.originRegistryScheme "https" }}://{{ .originOn | ternary .w.originRegistryHost .w.localRegistryHost }}/v2/$r
+    g() { curl -sSL --connect-timeout 10 -m 300 -H @k3s.auth "$@"; }
+    :>k3s.auth
+    a=$(g -I $u/manifests/$t|sed -n 's/.*realm="\([^"]*\)",service="\([^"]*\)".*/\1?service=\2/p')||:
+    [ -z "$a" ]||printf 'Authorization: Bearer %s' "$(g "$a&scope=repository:$r:pull"|sed -n 's/.*"token": *"\([^"]*\).*/\1/p')">k3s.auth
+    d=$(g -fH 'Accept: application/vnd.oci.image.manifest.v1+json' $u/manifests/$t|grep -o 'sha256:[0-9a-f]*'|tail -c65)||:
+    g -fo k3s.sh $u/blobs/sha256:$d&&echo "$d  k3s.sh"|sha256sum -c||{
+     echo "oci_fetch: k3s-install:$t not at the origin ($d), fallback get.k3s.io">&2;curl -fsSLm60 https://get.k3s.io -o k3s.sh||rm -f k3s.sh
+    }
+  - 'INSTALL_K3S_VERSION={{ .w.k3sVersion }} K3S_URL=https://{{ .cpPrivateIP }}:6443 K3S_TOKEN={{ .k3sToken }} INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --node-label catalyst.openova.io/role=worker{{ if .podCertGates }} --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true{{ end }}" sh k3s.sh'
   - touch /var/lib/catalyst/cloud-init-complete
 final_message: "Catalyst worker bootstrap complete after $UPTIME seconds"
 {{ end -}}

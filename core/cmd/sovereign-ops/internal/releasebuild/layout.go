@@ -22,6 +22,8 @@ const (
 	fluxConfig    = "application/vnd.cncf.flux.config.v1+json"
 	fluxContent   = "application/vnd.cncf.flux.content.v1.tar+gzip"
 	refAnnotation = "org.opencontainers.image.ref.name"
+	emptyConfig   = "application/vnd.oci.empty.v1+json"
+	rawContent    = "application/octet-stream"
 )
 
 type descriptor struct {
@@ -32,8 +34,8 @@ type descriptor struct {
 }
 
 // layout is an OCI image layout (oci-layout, index.json, blobs/sha256/) that
-// holds the artifacts the builder makes: the kit and one provider pack per
-// cloud. The train pushes each by its reference name, <path>:<version>, so
+// holds the artifacts the builder makes: the kit, one provider pack per cloud
+// and the node artifacts. The train pushes each by its reference name, so
 // the digest in release.yaml is the digest pushed. Every byte is a function
 // of the content: files in name order, owner 0, time 0, mode 0644 or 0755,
 // gzip without name or time.
@@ -85,15 +87,29 @@ func (l *layout) artifact(src, name, tag string, annotations map[string]string) 
 	if err = errors.Join(err, tw.Close(), zw.Close()); err != nil {
 		return "", err
 	}
+	return l.manifest(fluxConfig, fluxContent, tgz.Bytes(), name, tag, annotations)
+}
+
+// file puts the file b into the layout as the one layer of name:tag, byte for
+// byte: oci_fetch of a first boot stores the layer as it is. The manifest says
+// nothing of the release, so its digest is that of the file alone and every
+// release that carries the same file publishes the same artifact.
+func (l *layout) file(b []byte, name, tag string) (string, error) {
+	return l.manifest(emptyConfig, rawContent, b, name, tag, nil)
+}
+
+// manifest writes the manifest of one layer, adds it to the index as name:tag
+// and returns its digest.
+func (l *layout) manifest(configType, layerType string, layer []byte, name, tag string, annotations map[string]string) (string, error) {
 	config := []byte("{}")
 	m, err := json.Marshal(struct {
 		SchemaVersion int               `json:"schemaVersion"`
 		MediaType     string            `json:"mediaType"`
 		Config        descriptor        `json:"config"`
 		Layers        []descriptor      `json:"layers"`
-		Annotations   map[string]string `json:"annotations"`
-	}{2, ociManifest, descriptor{MediaType: fluxConfig, Digest: l.blob(config), Size: int64(len(config))},
-		[]descriptor{{MediaType: fluxContent, Digest: l.blob(tgz.Bytes()), Size: int64(tgz.Len())}}, annotations})
+		Annotations   map[string]string `json:"annotations,omitempty"`
+	}{2, ociManifest, descriptor{MediaType: configType, Digest: l.blob(config), Size: int64(len(config))},
+		[]descriptor{{MediaType: layerType, Digest: l.blob(layer), Size: int64(len(layer))}}, annotations})
 	digest := l.blob(m)
 	if err = errors.Join(err, l.err); err != nil {
 		return "", err

@@ -1171,7 +1171,10 @@ locals {
   # programs the datapath + allocates the nodePort. NO host-level REDIRECT, NO
   # :30443. (The #4687/#4689 sharing-key option-B that co-located the gateway
   # VIP on this CP-node EIP is removed — that EIP is a 1:1 NAT, unreachable.)
-  # Plain POSIX (`nohup sh -c`, not bash; dash -n clean — no $(( )) here).
+  # Plain POSIX (`nohup sh -c`, not bash). HCL escapes only a dollar
+  # before a brace: a doubled dollar before a parenthesis reaches the node
+  # as written, sh refuses the whole loop as a syntax error and not one log
+  # is sent (scripts/check-cloudinit-primary-kubeconfig-capture.sh runs it).
   #
   # #5042(b) / CLD-132 — the second item writes the failure-mark helper
   # /var/lib/catalyst/mark (mode 0700, root only: it carries the bearer
@@ -1202,7 +1205,7 @@ locals {
               --data-binary @/var/log/cloud-init-output.log \
               --max-time 20 \
               "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/cloudinit-log?node=$(hostname)" >/dev/null 2>&1 || true
-            n=$$((n+1))
+            n=$((n+1))
             sleep 30
           done
         ' >/dev/null 2>&1 &
@@ -1272,7 +1275,10 @@ locals {
       # standard topology labels by default; cloudinit fills the gap.
       region = r.code
       # SOV-132: the control plane's registry file, with its robot login.
-      registry_mirror_yaml = local.registry_mirror_yaml_huawei
+      registry_mirror_yaml         = local.registry_mirror_yaml_huawei
+      origin_registry_scheme       = local.node_registry_origin_on ? var.variables["ORIGIN_REGISTRY_SCHEME"] : "https"
+      origin_registry_host         = local.node_registry_origin_on ? var.variables["ORIGIN_REGISTRY_HOST"] : var.variables["LOCAL_REGISTRY_HOST"]
+      registry_path_node_artifacts = var.variables["REGISTRY_PATH_NODE_ARTIFACTS"]
     }
   }
 

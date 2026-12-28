@@ -649,7 +649,8 @@ cmd_parent() {
 
   log "the fixture source: the reduced kit and the local pack, at HEAD of $ROOT"
   kit_slots "$ROOT/$KIT/kustomization.yaml" > "$DIR/slots.txt" || die "$KIT lists no slot file of the shared kit"
-  git -C "$ROOT" archive --format=tar HEAD clusters/_template infra/providers tests/fixtures/variables | tar -x -C "$DIR/src" \
+  git -C "$ROOT" archive --format=tar HEAD clusters/_template infra/providers infra/node-content/manifest.yaml \
+      tests/fixtures/variables | tar -x -C "$DIR/src" \
     || die "the source could not be extracted from HEAD"
   prune_tree "$DIR/src" "$DIR/slots.txt" > "$DIR/pruned.txt" || die "the source could not be pruned to the reduced kit $KIT (above)"
   log "pruned: $(grep -c . "$DIR/pruned.txt") paths of clusters/_template go with the slots the reduced kit leaves out ($DIR/pruned.txt)"
@@ -678,8 +679,9 @@ cmd_parent() {
     oras cp --to-ca-file "$DIR/certs/ca.pem" --from-oci-layout "$DIR/release/oci@$digest" "$PARENT_HOST/$ref" > /dev/null \
       || die "the layout artifact $ref did not reach $PARENT_HOST"
   done < <(jq -r '.manifests[] | [.annotations["org.opencontainers.image.ref.name"], .digest] | @tsv' "$DIR/release/oci/index.json")
-  # Each artifact of release.yaml from its source; one without a tag gets a tag named by its digest.
-  yq -o=json '.artifacts' "$rel" | jq -r '.[] | select(.kind != "provider-pack")
+  # Each artifact of release.yaml that the layout does not hold, from its source; one without a tag
+  # gets a tag named by its digest.
+  yq -o=json '.artifacts' "$rel" | jq -r '.[] | select(.kind != "provider-pack" and .kind != "node-artifact")
       | [.kind, .path, .digest, ((.tags // []) | if length == 0 then "" else join(",") end)] | @tsv' > "$DIR/artifacts.tsv"
   while IFS=$'\t' read -r kind p digest tags; do
     src=$(source_of "$kind" "$p" "$ROOT/$VALUES") || die "release.yaml: the $kind $p has no source this scenario knows"

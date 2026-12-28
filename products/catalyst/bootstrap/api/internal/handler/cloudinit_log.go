@@ -64,6 +64,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/firstbootlog"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 )
 
@@ -82,11 +83,6 @@ const maxCloudInitLogBytes = 4 << 20
 // write is skipped (the shared latest-wins file still lands).
 var unsafeNodeKeyChars = regexp.MustCompile(`[^a-z0-9-]+`)
 
-// maxNodeKeyLen bounds the composed filename. HOST_NAME_MAX is 64 on
-// Linux; 96 leaves room without letting a hostile caller push the path
-// toward NAME_MAX.
-const maxNodeKeyLen = 96
-
 // sanitiseNodeKey folds a `?node=` value to a filename-safe key.
 // Returns "" when nothing usable survives, which callers treat as
 // "no per-node capture for this upload".
@@ -94,8 +90,8 @@ func sanitiseNodeKey(in string) string {
 	s := strings.ToLower(strings.TrimSpace(in))
 	s = unsafeNodeKeyChars.ReplaceAllString(s, "-")
 	s = strings.Trim(s, "-")
-	if len(s) > maxNodeKeyLen {
-		s = strings.Trim(s[:maxNodeKeyLen], "-")
+	if len(s) > firstbootlog.MaxNodeKeyLen {
+		s = strings.Trim(s[:firstbootlog.MaxNodeKeyLen], "-")
 	}
 	return s
 }
@@ -190,6 +186,10 @@ func (h *Handler) PutCloudInitLog(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	for _, ev := range firstbootlog.Fallbacks(node, body, dep.snapshotEvents()) {
+		h.log.Warn(ev.Message, "id", id)
+		h.emitWatchEvent(dep, ev)
+	}
 	h.log.Info("cloud-init log received from control-plane",
 		"id", id,
 		"sovereignFQDN", dep.Request.SovereignFQDN,
