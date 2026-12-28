@@ -67914,3 +67914,190 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A person who reads what OpenOva offers for AI finds what is there today and what is planned, and the same in every document. Before, the status page, the architecture and the page of Cortex said different things, and the page of the Huawei module and its comments named more machines and more public addresses than the module makes. Now each says what the tree holds, with a planned part named as planned. Proof: the change lists for each corrected line the file that shows it, and the guard of the documents' state is green."
+- id: SOV-670
+  title: "The contract of the variables document lists every key a cloud pack writes"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - core/cmd/sovereign-ops/internal/firstboot/**
+  - core/cmd/sovereign-ops/internal/noderegistries/**
+  - core/controllers/pkg/upstream/**
+  - docs/contracts/c5-kit-keys.txt
+  - docs/contracts/c5-upstream-variables.schema.json
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A region of any cloud gets its node registry file, so its nodes make the last switch of the cutover to the Sovereign's own registry. The contract of the variables document has two lists, the schema and the keys that only the kit reads, and refuses a document with a key that is in neither. Before, the pack of one cloud wrote two keys, REGION_POD_CIDR and REGION_CLOUD_ROUTES, that stood in neither list, so the program that writes the node registry file refused the whole document and left the file empty. Now both keys are in the contract and in its copy, each in the list where it belongs. Proof: a test reads the keys that every pack under infra/providers writes, from the pack itself and not from a stored copy, and fails with the pack and the key when one is in neither list; it is red before. A second test renders the node registry file from a document that holds both keys and finds it complete."
+- id: SOV-671
+  title: "A repeated cutover step proves its nodes again"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - products/catalyst/bootstrap/api/internal/handler/cutover.go
+  - products/catalyst/bootstrap/api/internal/handler/cutover_*.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A cutover step that is reported as done has been proven, at its first run and at every later one. The step upstream-flip is done when its Job has ended and every node of every region has shown that it lists only the Sovereign's own registry. Read from the code and not yet shown by a test: a retry that finds the Job of an earlier run already ended well takes the step as done at once, without that second half. The first step is a test that shows it. Now a retry that takes over an ended Job waits for the same proof as a first run, does not run the Job a second time, and ends with the names of the nodes that did not answer when the time is over. Proof: a test gives a retry an ended Job and one node that has not switched, and finds the step not done and the node named; it is red before. A second test lets the node switch and finds the step done with the one Job."
+- id: SOV-672
+  title: "A release cut names a listed provider package that is absent at its origin"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/cut-release-candidate.yaml
+  - .github/workflows/mirror-tofu-providers.yaml
+  - core/cmd/sovereign-ops/internal/releasebuild/**
+  - scripts/check-train-coherent.sh
+  - tools/guards/cmd/tofu-providers/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A release that is cut holds every OpenTofu provider package its installations will ask for. The packages are listed for each cloud pack and in one list for the kit, and a workflow of its own publishes them. Before, a package that was listed and not published was met only in the cutover of an installation, long after the cut. Now the release builder, which lists the artifacts of a release before a cut, reads every listed package at its origin by its digest and fails with the name and version of each one that the origin does not hold. An origin that does not answer is named as not read and is never taken for a package that is there. Proof: a test gives the builder a list with two packages that the origin lacks and finds the cut refused with both names; it is red before. A second test gives it an origin that holds all of them and finds the cut going on, and a third an origin that does not answer."
+- id: SOV-673
+  title: "The cutover's copy reads the artifacts of other registries at their public origin"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: [SOV-660]
+  after: []
+  touches:
+  - clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml
+  - clusters/_template/bootstrap-kit/26-network-policies.yaml
+  - core/cmd/sovereign-ops/internal/closure/**
+  - core/cmd/sovereign-ops/internal/releasebuild/**
+  - core/cmd/sovereign-ops/internal/releasesync/**
+  - core/controllers/pkg/release/**
+  - platform/network-policies/**
+  - platform/self-sovereign-cutover/chart/**
+  - tests/e2e/bootstrap-kit/ring*_allow_net*_test.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An installation becomes independent without filling a cache that others share. SOV-660 brings every artifact of the release into the installation's own registry. Before this task the copy reads the artifacts of other projects through the shared caches of the parent and of the build side, so each copy of a whole release needs room there, and one layer that a cache does not hand out stops the copy. Now the release's list names for each such artifact its public origin and the further places that hold it, the copy reads at the public origin first, and it asks the next place when one does not hand a layer out or allows no more reads for the moment. Whatever place answers, a layer counts only when its digest is the one of the release. An artifact that no place hands out is named with the answer of each. Proof: a test copies a whole release and finds no request at a shared cache; it is red before. A second test has a first origin that refuses one layer and finds it taken from the next with the same digest, and a third a place that hands out wrong content and finds it refused. On an installation the copy ends with nothing failed while the shared caches do not grow. The last part needs an installation. A second reader reads the change before it merges."
+- id: FND-644
+  title: "The gate carries a test installation through the owner's two acts of the cutover"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: GATE
+  depends_on: []
+  after: [SOV-660]
+  touches:
+  - .github/workflows/foundation-gate.yaml
+  - .github/workflows/release-flight.yaml
+  - .github/workflows/release-gate.yaml
+  - docs/RUNBOOKS.md
+  - docs/adr/**
+  - scripts/ci-runner/push-secrets.txt
+  - scripts/sovereign-lifecycle.sh
+  - tests/acceptance/sovereign/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A release is judged on an installation that has become independent, and nobody has to act for its owner. Two conditions of the cutover can only be met by the owner at the cloud: to enter an access key of its own and to end the key the installation was created with (docs/RUNBOOKS.md, The two acts of the owner, mode supplied). Before, no check of the gate performed them, so the cutover of a test installation stopped at the step ownership-pivot. This row needs a decision record first: how the gate makes and ends the access keys of a test identity at each cloud, with which rights, for how long, and who ends a key that a broken run left behind. Now a test installation is created with an owner the gate signs in as and with a first cloud key of its own. The gate makes the own key at the cloud, enters it through the console's route PUT /api/v1/sovereign/cutover/own-cloud-key as that owner, ends the first key when the cutover asks for it and not before, and removes the own key after the wipe. It touches the keys of the test identity only, and no key stands in a log, a record or the evidence. Proof: tests against a stand-in of each cloud find the two acts in their order, the first key left alone until the cutover asks for it, a refused own key reported with its reason, and no key left after a run that ended well or broke off. On a test installation the cutover ends with all its steps done and no hand on it, and after the wipe the test identity holds no key of that run. The last part needs an installation. A second reader reads the decision record and the change before they merge."
+- id: INF-633
+  title: "The platform's own images are built for linux/arm64 as well as linux/amd64"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/build-*.yaml
+  - .github/workflows/services-build.yaml
+  - core/**/Containerfile
+  - core/cmd/sovereign-ops/internal/releasebuild/**
+  - platform/**/Containerfile
+  - products/**/Containerfile*
+  - scripts/ci-runner/**
+  - tools/guards/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An ARM machine can join a Sovereign as a node. Before, 1 of 156 workflow files built for linux/arm64, so the platform's own Pods could not start on such a machine. Now every first-party image is published under one digest for both architectures: first the images that a DaemonSet runs on every node, because a node without them is not Ready, then the rest. The programs that check and copy a release read both architectures, so that a missing one is found at the cut and not on the node. An image of another project that a DaemonSet of the kit runs and that has no linux/arm64 is named in a list with its reason. The builds stay on the platform's own check machines, and the time that a build takes before and after stands in the change. When the change is larger than one task may be, the DaemonSets' images are this row and the rest becomes a row of its own. Proof: a guard reads which first-party images the DaemonSets of the kit run and fails for one that is not built for both; it is red before. The release builder refuses a first-party image that lacks one of the two. On an installation an ARM machine joins, becomes Ready and runs every DaemonSet of the kit that is not on the list. The last part needs an installation with such a machine."
