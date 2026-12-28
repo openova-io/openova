@@ -93,6 +93,12 @@
 #       the two objects catalyst-infra/nodes stay; with
 #       defaults.nodeScan.enabled=false both stay. R18 then takes the two
 #       objects out of the renders, and R3 to R15 judge the rest.
+#   R19 Switched on, judged with yq before R1 to R15: the Role
+#       kube-system/machine-controller-inventory-node-trust grants exactly get
+#       and update on the ConfigMap node-ssh-trust-keys, and its RoleBinding
+#       binds it to the service account machine-controller-inventory of the
+#       release namespace only. R19 then takes the two objects out of the
+#       renders, and R3 to R15 judge the rest.
 #
 # Tools: bash, helm, yq, python3 with PyYAML. Exit 0 = pass, 1 = a rule failed.
 set -euo pipefail
@@ -259,6 +265,44 @@ for f in on nosource nodefaults db; do
   yq -i 'select(('"$scan"' and .metadata.name == env(vm)) | not)' "$tmp/$f.yaml"
 done
 echo "R18: the scan of the virtual machines and its switch hold"
+
+# R19
+export trust=machine-controller-inventory-node-trust
+r19() { # $1: a render switched on; prints a line per difference and fails on one
+  local want got
+  want="$(printf '%s\n' "object Role kube-system" "object RoleBinding kube-system" \
+    "binding Role $trust: ServiceAccount $ns machine-controller-inventory" \
+    "rule |configmaps|"{get,update}"|node-ssh-trust-keys" | LC_ALL=C sort)"
+  got="$(yq -N 'select(.metadata.name == env(trust)) | (("object " + .kind + " " + .metadata.namespace),
+    (select(.kind == "RoleBinding") | "binding " + .roleRef.kind + " " + .roleRef.name
+      + ": " + ([.subjects[] | .kind + " " + .namespace + " " + .name] | join(", "))),
+    (select(.kind == "Role") | .rules[] | . as $r | .apiGroups[] as $g | $r.resources[] as $s | $r.verbs[] as $v
+      | ($r.resourceNames // [""])[] as $n | "rule " + $g + "|" + $s + "|" + $v + "|" + $n))' "$1" | LC_ALL=C sort)"
+  [ "$got" != "$want" ] || return 0
+  diff <(echo "$want") <(echo "$got") | sed -n 's/^< /FAIL R19: lacks /p; s/^> /FAIL R19: has more: /p'
+  return 1
+}
+r19 "$tmp/on.yaml" || exit 1
+if [ "$mode" = self-test ]; then
+  bad=0
+  case19() { # $1: the case, $2: a yq edit of the render switched on
+    yq "$2" "$tmp/on.yaml" > "$tmp/case.yaml"
+    if r19 "$tmp/case.yaml" > /dev/null; then echo "FAIL R19: did not fail when $1"; bad=1
+    else echo "ok   R19: fails when $1"; fi
+  }
+  case19 "the trust Role reaches every ConfigMap of its namespace" \
+    'del(select(.kind == "Role" and .metadata.name == env(trust)) | .rules[].resourceNames)'
+  case19 "the trust Role may create a ConfigMap" \
+    '(select(.kind == "Role" and .metadata.name == env(trust)) | .rules[0].verbs) += ["create"]'
+  case19 "the trust RoleBinding binds mr-node" \
+    '(select(.kind == "RoleBinding" and .metadata.name == env(trust)) | .subjects[0].name) = "mr-node"'
+  case19 "the trust Role is missing" 'select(.kind != "Role" or .metadata.name != env(trust))'
+  [ "$bad" = 0 ] || exit 1
+fi
+for f in on nosource nodefaults db; do
+  yq -i 'select(.metadata.name != env(trust))' "$tmp/$f.yaml"
+done
+echo "R19: the Role on the digest of the node trust holds"
 
 python3 - "$mode" "$tmp" "$noimage_rc" "$ns" "$image" "$runner" <<'PY'
 import copy, os, sys

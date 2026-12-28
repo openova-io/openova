@@ -3,6 +3,8 @@ package inventory
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,12 +41,23 @@ const (
 	maxPublicKey = 16 << 10
 )
 
+// The ConfigMap the Jobs of the Plan node-ssh-trust of bp-system-upgrade-controller wait
+// for. It holds the digest of the public keys machine-access carries. A container can only
+// require a ConfigMap of its own namespace, so the kubelet holds the Jobs' container until
+// the digest is here: it is written after the keys, never before. That chart renders the
+// object, the publisher fills it.
+const (
+	TrustNamespace = "kube-system"
+	TrustConfigMap = "node-ssh-trust-keys"
+	TrustKey       = "sha256"
+)
+
 // AccessPublisher keeps the ConfigMap machine-access equal to the public key of the SSH
 // CA of OpenBao. The key is public: OpenBao serves it at /v1/ssh/public_key without a
 // token, and it is no credential. It runs on the leader only.
 type AccessPublisher struct {
-	Client   client.Client // writes the ConfigMap
-	Reader   client.Reader // reads it from the API server, not from a cache
+	Client   client.Client // writes the ConfigMap and the digest of the Plan node-ssh-trust
+	Reader   client.Reader // reads both from the API server, not from a cache
 	OpenBao  string        // the address of OpenBao (runner.CheckEndpoint)
 	HTTP     *http.Client  // nil: openbao.NewHTTPClient of the listener CA named in openbao.CAFileEnv, ten seconds
 	Interval time.Duration // zero: AccessInterval
@@ -83,7 +96,9 @@ const NoAccessData = `{"` + AccessVariable + `":[]}`
 // Publish reads the key of the CA and writes the ConfigMap when its content differs.
 // Without an address of OpenBao it writes NoAccessData. When the key cannot be read, a
 // missing ConfigMap is created with NoAccessData and one that exists keeps its content,
-// and the error is returned.
+// and the error is returned. Once the ConfigMap holds a key, its digest goes to the Plan
+// node-ssh-trust, in every round, so that a digest that could not be written is written at
+// the next one.
 func (p *AccessPublisher) Publish(ctx context.Context) error {
 	if p.OpenBao == "" {
 		return p.write(ctx, NoAccessData, true)
@@ -99,7 +114,36 @@ func (p *AccessPublisher) Publish(ctx context.Context) error {
 		}
 		return err
 	}
-	return p.write(ctx, data, true)
+	if err := p.write(ctx, data, true); err != nil {
+		return err
+	}
+	return p.announce(ctx, data)
+}
+
+// announce sets the digest of data in the ConfigMap the Plan node-ssh-trust waits for, when
+// it holds another one. An environment without that Plan has no such ConfigMap, and gets none.
+func (p *AccessPublisher) announce(ctx context.Context, data string) error {
+	cm := &corev1.ConfigMap{}
+	err := p.Reader.Get(ctx, types.NamespacedName{Namespace: TrustNamespace, Name: TrustConfigMap}, cm)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the ConfigMap the Plan node-ssh-trust waits for: %w", err)
+	}
+	sum := sha256.Sum256([]byte(data))
+	digest := hex.EncodeToString(sum[:])
+	if cm.Data[TrustKey] == digest {
+		return nil
+	}
+	if cm.Data == nil {
+		cm.Data = map[string]string{}
+	}
+	cm.Data[TrustKey] = digest
+	if err := p.Client.Update(ctx, cm); err != nil {
+		return fmt.Errorf("write the digest of the SSH CA key for the Plan node-ssh-trust: %w", err)
+	}
+	return nil
 }
 
 // write creates the ConfigMap with data when it is missing; replace also sets data in

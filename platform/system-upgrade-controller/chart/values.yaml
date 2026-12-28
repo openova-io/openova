@@ -64,8 +64,10 @@ k3s:
 # the ConfigMap below and lets sshd accept a certificate of that authority for
 # the login, with the principal of the access sessions, so a session to a node
 # opens with a certificate and no static key. A new pin runs it again on every
-# node. Until the ConfigMap carries a key, the Job fails and the controller
-# starts it again.
+# node. Until the ConfigMap carries a key the Job waits: it has no deadline, for
+# the controller starts none again after one, and the kubelet starts its
+# container only when bp-machine-operations, which publishes the key, has set
+# the key's digest in the ConfigMap node-ssh-trust-keys of this namespace.
 nodeSSHTrust:
   enabled: true
   # The one image outside the Harbor proxy of Docker Hub: sovereign-ops is our

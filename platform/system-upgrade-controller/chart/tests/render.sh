@@ -26,8 +26,10 @@
 #    taints, with no window, cordon or drain; it runs the subcommand
 #    node-ssh-trust of the sovereign-ops image at its pin, with no shell, as root
 #    in the node's root; its own ServiceAccount may only read the ConfigMap of
-#    the authority's keys; switched off it renders nothing; the chart refuses a
-#    tag, a login or a principal that is not one.
+#    the authority's keys; its Job has no deadline and its container requires
+#    the digest in the ConfigMap node-ssh-trust-keys, rendered without data;
+#    switched off it renders nothing; the chart refuses a tag, a login or a
+#    principal that is not one.
 # C10 The Plan api-admission-gate: absent by default; switched on it is one Plan
 #    for the control-plane nodes, one at a time, at the image and pin of the Plan
 #    node-ssh-trust, and its ServiceAccount may read the one policy, list and
@@ -59,8 +61,8 @@ refused() {  # refused <message> [helm flags]
 echo "C  render"
 render "$TMP/none.yaml"
 check "C1 the defaults render the controller, the Plan node-ssh-trust and no Plan of k3s" \
-  test "$(count "$TMP/none.yaml" Deployment) $(count "$TMP/none.yaml" ConfigMap) $(q 'select(.kind == "Plan") | .metadata.name' "$TMP/none.yaml" | tr '\n' ' ')" = \
-  "1 1 node-ssh-trust "
+  test "$(count "$TMP/none.yaml" Deployment) $(q 'select(.kind == "ConfigMap") | .metadata.name' "$TMP/none.yaml" | sort | tr '\n' ' ')$(q 'select(.kind == "Plan") | .metadata.name' "$TMP/none.yaml" | tr '\n' ' ')" = \
+  "1 default-controller-env node-ssh-trust-keys node-ssh-trust "
 
 render "$TMP/one.yaml" --set "k3s.version=$V"
 check "C2 a chosen version renders the Plans k3s-server and k3s-agent, both at that version" \
@@ -200,6 +202,12 @@ check "C9 node-ssh-trust runs the sovereign-ops image untagged, its version the 
   -a "$(q "$N"'.version' "$TMP/one.yaml")" = "$(yq '.nodeSSHTrust.image.tag' "$CHART/values.yaml")" \
   -a "$(q "$N"'.version | tag' "$TMP/one.yaml")" = '!!str' \
   -a "$(grep -c '^    tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$CHART/values.yaml" || true)" = 1
+check "C9 the Job of node-ssh-trust has no deadline and its container requires the digest of the keys: it waits for a key that comes late" \
+  test "$(q "$N"'.jobActiveDeadlineSecs' "$TMP/one.yaml") $(q "$N"'.upgrade.envs[] | (.valueFrom.configMapKeyRef | .name + " " + .key + " " + ((.optional // false) | tostring))' "$TMP/one.yaml")" = \
+  "0 node-ssh-trust-keys sha256 false"
+check "C9 that ConfigMap is rendered once, beside the Plan, without data: an upgrade leaves the digest the writer set" \
+  test "$(q 'select(.kind == "ConfigMap" and .metadata.name == "node-ssh-trust-keys") | .metadata.namespace + " " + (has("data") | tostring) + " " + (has("binaryData") | tostring)' "$TMP/one.yaml")" = \
+  "kube-system false false"
 check "C9 node-ssh-trust pulls with the ghcr-pull Secret the reflector mirrors into the namespace" \
   test "$(q "$N"'.imagePullSecrets[].name' "$TMP/one.yaml")" = ghcr-pull
 check "C9 node-ssh-trust runs as root with every capability, on a read-only image" \
@@ -216,7 +224,7 @@ check "C9 its ServiceAccount may only get the ConfigMap machine-access, and only
   -a "$(q 'select((.kind == "ClusterRoleBinding" or .kind == "RoleBinding") and .metadata.name != "system-upgrade-node-ssh-trust") | .subjects[] | select(.name == "node-ssh-trust") | .name' "$TMP/one.yaml")" = ""
 
 render "$TMP/off.yaml" --set "k3s.version=$V" --set nodeSSHTrust.enabled=false
-check "C9 switched off, the chart renders no node-ssh-trust Plan, ServiceAccount or grant" \
+check "C9 switched off, the chart renders no node-ssh-trust Plan, ConfigMap, ServiceAccount or grant" \
   test "$(grep -c 'node-ssh-trust' "$TMP/off.yaml" || true) $(plans '.metadata.name' "$TMP/off.yaml")" = "0 k3s-server k3s-agent "
 
 check "C9 refuses a tag that is not a short SHA" refused 'nodeSSHTrust.image.tag must be the short SHA of a sovereign-ops image, not "latest"' \

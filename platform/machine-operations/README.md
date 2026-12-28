@@ -33,7 +33,11 @@ one replica, the command
 `/usr/local/bin/machine-controller --controllers=inventory`, and the service
 account of the same name. Its ClusterRole reads Nodes and MachineSources,
 writes Machines and the status of MachineSources, and grants no verb on
-Secrets. A Role in the release namespace covers its leader-election Lease. The
+Secrets. A Role in the release namespace covers its leader-election Lease. A
+Role in `kube-system` lets it read and update one ConfigMap by name,
+`node-ssh-trust-keys` of bp-system-upgrade-controller: there it sets the digest
+of the SSH authority's public keys once it has published them, and the Jobs that
+make each node trust the authority wait for that digest. The
 chart also renders the built-in source `nodes` (type `nodes`) in namespace
 `catalyst-infra`.
 
