@@ -419,6 +419,26 @@ func (g *giteaServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// DELETE /api/v1/repos/{owner}/{repo} — the repository goes with its files.
+	if key := strings.TrimPrefix(p, "/api/v1/repos/"); r.Method == http.MethodDelete && key != p && strings.Count(key, "/") == 1 {
+		if g.people.fail["DELETE /repos/"+key] {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		if _, ok := g.repos[key]; !ok {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		delete(g.repos, key)
+		for path := range g.files {
+			if strings.HasPrefix(path, key+"/") {
+				delete(g.files, path)
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
 	// GET /api/v1/repos/{owner}/{repo}
 	if r.Method == http.MethodGet && strings.HasPrefix(p, "/api/v1/repos/") && !strings.Contains(p[len("/api/v1/repos/"):], "/contents/") {
 		key := p[len("/api/v1/repos/"):]

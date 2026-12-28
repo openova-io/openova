@@ -531,6 +531,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// finalizer-requeue passes is harmless (the consumer prune is idempotent).
 		r.publishTenantDeleted(ctx, &org)
 
+		// The people of the Organization leave the Git server and its work
+		// repository goes, in every region, before anything that may wait
+		// (ACC-639). A fault holds no other teardown: the finalizer stays, so
+		// the name is not free before this has succeeded.
+		var gitErr error
+		if containsFinalizer(org.Finalizers, GitMembersFinalizer) {
+			if gitErr = r.closeGitOrganization(ctx, org.Name); gitErr != nil {
+				log.Error(gitErr, "git-members teardown")
+			} else if _, err := r.writeFinalizers(ctx, &org, removeGitMembersFinalizer); err != nil {
+				return ctrl.Result{}, fmt.Errorf("remove git-members finalizer: %w", err)
+			} else if len(org.Finalizers) == 0 {
+				return ctrl.Result{}, nil // it was the last one: the object is gone
+			}
+		}
+
 		// Per-Org vCluster Flux teardown (PR #3700 §4.3). The Flux CR pair
 		// carries NO ownerRef (cross-namespace GC trap), so the GC won't
 		// reap it — delete explicitly. Best-effort + absent-as-success +
@@ -619,6 +634,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.releaseAgentSpaceFinalizer(ctx, &org); err != nil {
 			return ctrl.Result{}, err
 		}
+		// Only here, after the teardowns that write a wait of their own into
+		// the same condition: two writers in one pass would wake each other.
+		if gitErr != nil {
+			r.noteTeardown(ctx, &org, GitAccessNotClosedReason, gitAccessNotClosedMessage(gitErr))
+			return ctrl.Result{}, fmt.Errorf("git-members teardown: %w", gitErr)
+		}
 		return ctrl.Result{}, nil
 	}
 
@@ -675,6 +696,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if changed {
 			return ctrl.Result{Requeue: true}, nil
 		}
+	}
+
+	// Every Organization gets people and a work repository at the Git server,
+	// so every one holds this finalizer before either exists. The patch renews
+	// org in place; the pass goes on with it.
+	if _, err := r.writeFinalizers(ctx, &org, ensureGitMembersFinalizer); err != nil {
+		return ctrl.Result{}, fmt.Errorf("add git-members finalizer: %w", err)
 	}
 
 	// ── Console-serving FIRST (issue #4999) ─────────────────────────────

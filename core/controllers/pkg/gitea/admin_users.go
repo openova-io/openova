@@ -330,7 +330,9 @@ func (c *Client) DeleteBranchProtection(ctx context.Context, org, repo, branchNa
 	return fmt.Errorf("gitea.DeleteBranchProtection: %w", err)
 }
 
-// DeleteRepo removes `org/repo`. Idempotent: a 404 returns nil.
+// DeleteRepo removes `org/repo` on this client's Git server alone; the copy on
+// a follower is removed with the follower's client (OAuthRegions). Idempotent:
+// a 404 returns nil.
 //
 // Used by the finalizer when an Organization tombstones. The deletion
 // is non-reversible (Gitea has no soft-delete) so the caller MUST
@@ -342,13 +344,13 @@ func (c *Client) DeleteRepo(ctx context.Context, org, repo string) error {
 	endpoint := fmt.Sprintf("/repos/%s/%s",
 		url.PathEscape(org), url.PathEscape(repo))
 	status, _, err := c.do(ctx, http.MethodDelete, endpoint, nil, nil)
-	if err == nil {
-		return nil
+	if err != nil && status != http.StatusNotFound {
+		return fmt.Errorf("gitea.DeleteRepo: %w", err)
 	}
-	if status == http.StatusNotFound {
-		return nil
+	for _, f := range c.Followers {
+		c.memo.forget(f.Region + "/" + org + "/" + repo)
 	}
-	return fmt.Errorf("gitea.DeleteRepo: %w", err)
+	return nil
 }
 
 // trimToken returns the first 8 chars of a token plaintext for safe

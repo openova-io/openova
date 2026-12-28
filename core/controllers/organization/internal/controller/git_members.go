@@ -19,13 +19,19 @@
 //   - People are members at the writer region's Git server only. A follower's
 //     repositories are copies; whoever is still a member there (the region was
 //     the writer before) is taken out, so that a removal holds everywhere.
+//   - The step walks people and teams in a fixed order: its message is part of
+//     the status, and a status that changes starts the next pass.
+//   - A deleted Organization takes its people out and its work repository away
+//     before its name is free again (git_members_teardown.go).
 package controller
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -180,7 +186,8 @@ func (r *Reconciler) syncGitMembers(ctx context.Context, org *orgapi.Organizatio
 
 	// Leavers first: their removal waits for nobody's account.
 	source := r.gitSignInSource()
-	for name, m := range accounts {
+	for _, name := range slices.Sorted(maps.Keys(accounts)) {
+		m := accounts[name]
 		if _, stays := people[m.LoginName]; stays && m.SourceID == source {
 			continue
 		}
@@ -189,7 +196,8 @@ func (r *Reconciler) syncGitMembers(ctx context.Context, org *orgapi.Organizatio
 		}
 	}
 
-	for _, p := range people {
+	for _, subject := range slices.Sorted(maps.Keys(people)) {
+		p := people[subject]
 		teamID, ok := teamIDs[p.team]
 		if !ok {
 			continue // the team's own error is reported above
@@ -213,7 +221,7 @@ func (r *Reconciler) syncGitMembers(ctx context.Context, org *orgapi.Organizatio
 				continue
 			}
 		}
-		for old := range in[account.Username] {
+		for _, old := range slices.Sorted(maps.Keys(in[account.Username])) {
 			if old == teamID {
 				continue
 			}
