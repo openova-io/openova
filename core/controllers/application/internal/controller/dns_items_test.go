@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/endpoints"
@@ -25,7 +26,8 @@ func eps(hosts ...string) []endpoints.Endpoint {
 }
 
 // TestAppDNSItems: ADR-0027 R9 — one item per name of an Application
-// placed in two or more regions, the Primary first, ttl 60, probePort 443.
+// placed in two or more regions, the Primary first, ttl 60, probePort 443,
+// and only for the names below the Organization's own public domain.
 func TestAppDNSItems(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -48,14 +50,49 @@ func TestAppDNSItems(t *testing.T) {
 				{Hostname: "api.acme.omani.homes", Door: "console", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443},
 				{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443},
 			}},
+		{"only names below the Organization's domain", eps("auth."+dnsTestFQDN, "wp.other.omani.homes", "wp.notacme.omani.homes", "acme.omani.homes", "wp.acme.omani.homes.example.org", "wp.acme.omani.homes"), "a", []string{"a", "b"},
+			[]dnsItem{{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}}},
+		{"a name of the Sovereign has none", eps("auth." + dnsTestFQDN), "a", []string{"a", "b"}, []dnsItem{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := appDNSItems(tc.eps, tc.primary, tc.placed)
+			got := appDNSItems(tc.eps, "acme.omani.homes", tc.primary, tc.placed)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("appDNSItems = %#v, want %#v", got, tc.want)
 			}
 		})
+	}
+	t.Run("an Organization without a public domain has none", func(t *testing.T) {
+		if got := appDNSItems(eps("wp.acme."+dnsTestFQDN, "wp.acme.omani.homes"), "", "a", []string{"a", "b"}); len(got) != 0 {
+			t.Fatalf("appDNSItems = %#v, want none", got)
+		}
+	})
+}
+
+// TestOrgPublicDomain: the domain is the one the Organization's own record
+// sets and its console listener have, never one that holds the Sovereign's
+// own names.
+func TestOrgPublicDomain(t *testing.T) {
+	type spec = map[string]interface{}
+	for _, tc := range []struct {
+		name string
+		spec spec
+		want string
+	}{
+		{"the parent domain", spec{"slug": "acme", "kind": "customer", "sovereignRef": dnsTestFQDN, "tenantPublic": spec{"parentDomain": "omani.homes"}}, "acme.omani.homes"},
+		{"its subdomain", spec{"slug": "acme", "kind": "customer", "sovereignRef": dnsTestFQDN, "tenantPublic": spec{"parentDomain": "Omani.Homes.", "subdomain": "WWW"}}, "www.omani.homes"},
+		{"an internal Organization below the Sovereign", spec{"slug": "openova", "kind": "internal", "sovereignRef": dnsTestFQDN}, "openova." + dnsTestFQDN},
+		{"a customer without a parent domain", spec{"slug": "acme", "kind": "customer", "sovereignRef": dnsTestFQDN}, ""},
+		{"a domain that is the Sovereign's", spec{"slug": "acme", "kind": "customer", "tenantPublic": spec{"parentDomain": "omani.works", "subdomain": "hw307"}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := orgPublicDomain(&unstructured.Unstructured{Object: spec{"spec": tc.spec}}, dnsTestFQDN); got != tc.want {
+				t.Fatalf("orgPublicDomain = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if got := orgPublicDomain(nil, dnsTestFQDN); got != "" {
+		t.Fatalf("no Organization: %q, want none", got)
 	}
 }
 

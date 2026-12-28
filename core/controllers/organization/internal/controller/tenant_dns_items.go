@@ -14,6 +14,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,6 +28,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/controllers/pkg/orgdns"
 )
 
 // The ConfigMap of the DNS items, written by the application controller
@@ -164,6 +167,53 @@ func withoutClaimedNames(rrsets []poolDNSRRSet, claimed, standing map[string]boo
 		}
 	}
 	return out
+}
+
+// releaseFailoverNames removes the engine's records of an Organization that has
+// no names of its own: the ones below `<label>.<Sovereign>`, the domain the
+// endpoints of its Applications have then. A pass removes those whose item
+// went; all removes every one, for the end of the Organization. It writes no
+// address: the names are then answered by the wildcard of the Sovereign.
+//
+// It returns whether it removed a record and, with an error, the reason of
+// DNSReady. A PowerDNS without the zone holds nothing to remove.
+func (r *Reconciler) releaseFailoverNames(ctx context.Context, orgName string, o orgdns.Org, all bool) (bool, string, error) {
+	local := localOrgDNS()
+	label := orgdns.Label(o)
+	zone := strings.Trim(strings.ToLower(strings.TrimSpace(o.SovereignRef)), ".")
+	if !local.on || label == "" || !strings.Contains(zone, ".") {
+		return false, "", nil
+	}
+	claimed, hasItems, err := r.claimedNames(ctx)
+	if err != nil {
+		return false, dnsReasonItemsUnknown, err
+	}
+	if !hasItems {
+		return false, "", nil
+	}
+	if local.key == "" {
+		return false, dnsReasonKeyNotReadable, local.missing(orgName)
+	}
+	standing, err := r.failoverNames(ctx, local, zone, label+"."+zone)
+	if errors.Is(err, errZoneNotServed) {
+		return false, "", nil
+	}
+	if err != nil {
+		return false, dnsReasonPowerDNSError, fmt.Errorf("read zone %q for %q: %w", zone, label, err)
+	}
+	if all {
+		claimed = nil
+	}
+	stale := withoutClaimedNames(nil, claimed, standing)
+	if len(stale) == 0 {
+		return false, "", nil
+	}
+	if err := r.patchPoolZone(ctx, local.url, local.key, zone, stale); err != nil {
+		return false, dnsReasonPowerDNSError, fmt.Errorf("delete the failover records of %q in zone %q: %w", label, zone, err)
+	}
+	r.Log.Info("tenant-dns: removed the DNS engine's records of an Organization without names of its own",
+		"organization", orgName, "zone", zone, "records", len(stale))
+	return true, "", nil
 }
 
 // watchDNSItems enqueues every Organization when the DNS items change: an

@@ -1289,7 +1289,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		}
 		dnsRegions = ids
 	}
-	held, herr := r.dnsItemsHoldNames(ctx, appDNSItems(appEndpoints, "", dnsRegions), dnsRegions)
+	dnsDomain := orgPublicDomain(org, r.Cfg.SovereignFQDN)
+	held, herr := r.dnsItemsHoldNames(ctx, appDNSItems(appEndpoints, dnsDomain, "", dnsRegions), dnsRegions)
 	if herr != nil {
 		return r.markDegraded(ctx, app, ReasonGiteaError, fmt.Sprintf("DNS items: %v", herr))
 	}
@@ -1330,7 +1331,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	}
 
 	// 9b'. ADR-0027 R9 — the DNS items of the Application: one per name
-	//      when it is placed in two or more regions, the Primary the region
+	//      below the public domain of its Organization when it is placed in two or more regions, the Primary the region
 	//      files name first, in the one file of the fleet repository that
 	//      bp-powerdns reads. A placement of one region removes them.
 	dnsPrimary := ""
@@ -1340,7 +1341,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	if governed {
 		dnsPrimary = r.filesPrimary(ctx, orgSlug, tenantRepo, tenantBranch, regionfile.OrgLayout, app.GetName(), dnsRegions)
 	}
-	dnsNote, err := r.syncAppDNSItems(ctx, app.GetNamespace()+"/"+app.GetName(), appDNSItems(appEndpoints, dnsPrimary, dnsRegions), dnsRegions)
+	dnsNote, err := r.syncAppDNSItems(ctx, app.GetNamespace()+"/"+app.GetName(), appDNSItems(appEndpoints, dnsDomain, dnsPrimary, dnsRegions), dnsRegions)
 	if err != nil {
 		if errors.Is(err, errRegionFileMoved) {
 			return err // requeue (backoff) and read the file again

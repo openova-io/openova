@@ -171,6 +171,10 @@ func (r *Reconciler) reconcileTenantDNS(ctx context.Context, org *orgapi.Organiz
 // (a key not readable yet, a PowerDNS error) also returns an error; one that
 // only a change of configuration cures returns none.
 //
+// An Organization without a parent domain has no names to write. The records
+// the DNS engine wrote below its label in the zone of the Sovereign still go
+// with their items (releaseFailoverNames).
+//
 // Idempotent: PowerDNS PATCH changetype=REPLACE rewrites the rrset on every
 // call, so a steady-state re-reconcile produces an identical record (no churn,
 // no error on an existing rrset — the #4236 idempotency requirement).
@@ -181,6 +185,9 @@ func (r *Reconciler) tenantDNS(ctx context.Context, org *orgapi.Organization) (o
 	if parentDomain == "" || len(names) == 0 {
 		// Feature disabled — Org has no pool-parent public hostname. The
 		// Sovereign-wide `*.<sovFQDN>` apex wildcard covers single-domain Orgs.
+		if _, reason, err := r.releaseFailoverNames(ctx, org.Name, o, false); err != nil {
+			return dnsCondition("False", reason, err.Error()), err
+		}
 		return dnsCondition("Unknown", dnsReasonNotAttempted,
 			"the Organization has no host names of its own (no spec.tenantPublic.parentDomain): nothing to write"), nil
 	}
@@ -284,8 +291,9 @@ func (r *Reconciler) tenantDNS(ctx context.Context, org *orgapi.Organization) (o
 // re-prov of the same slug points at a DEAD console-ELB IP (#4459). Uses PATCH
 // changetype=DELETE, the canonical PowerDNS rrset removal (it does NOT need
 // the record content, so no console-IP env is required for the delete).
-// Returns (changed, err). No-op (false, nil) when the Org had no pool
-// parentDomain or the names are not local: this Sovereign holds no key to the
+// Returns (changed, err). An Org without a pool parentDomain has only the
+// records of the DNS engine to remove. No-op (false, nil) when the names are
+// not local: this Sovereign holds no key to the
 // parent's PowerDNS (SOV-311), so names an older controller wrote into the
 // parent's zone stay there, are the parent's to remove, and the teardown
 // completes. Idempotent: deleting an already-absent rrset is a 2xx no-op on
@@ -295,7 +303,8 @@ func (r *Reconciler) teardownTenantDNS(ctx context.Context, org *orgapi.Organiza
 	parentDomain, _ := orgdns.Parent(o)
 	names := orgdns.RecordSetNames(o)
 	if parentDomain == "" || len(names) == 0 {
-		return false, nil
+		released, _, err := r.releaseFailoverNames(ctx, org.Name, o, true)
+		return released, err
 	}
 	subdomain := orgdns.Label(o)
 	local := localOrgDNS()

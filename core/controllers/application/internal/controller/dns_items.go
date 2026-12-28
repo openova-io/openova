@@ -23,9 +23,14 @@ package controller
 // Organization's names attach to the gateway of the Organizations, whose
 // address each region publishes as `consoleAddress` in the network
 // registry (the same address as the edge where the two gateways are one).
+// That gateway serves the names below the Organization's own public domain
+// (orgPublicDomain), so only those have an item; every other host of an
+// endpoint keeps the writer it has.
 // An item is written only when every region of the Application publishes
-// that address. Otherwise the items that stand stay as they are, and the
-// Application's status names the regions without an address.
+// that address. Otherwise the items that stand stay as they are, the
+// Application's status names the regions without an address, and the
+// Application is read again after a fixed interval until they publish one
+// (nextPass).
 //
 // The file is the controller's own: one commit per change, a compare-and-
 // swap on the blob the controller read (a concurrent reconcile that wrote
@@ -51,6 +56,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/endpoints"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/orgdns"
 	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
@@ -74,6 +80,11 @@ const (
 	// the published addresses of every region, in provisioning order.
 	networkRegistryConfigMap = "sovereign-network-registry"
 	networkRegistryKey       = "NETWORK_REGISTRY_JSON"
+
+	// dnsItemsNotWritten opens what the status of an Application says while
+	// its items are not written; nextPass reads the Application again as long
+	// as it stands.
+	dnsItemsNotWritten = "the address of the Application is not written: "
 )
 
 var configMapGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
@@ -197,11 +208,43 @@ func dnsItemHostname(h string) string {
 	return h
 }
 
+// orgPublicDomain is the domain the public names of an Organization's
+// Applications lie below, by the rule of orgdns that the Organization's own
+// record sets and its console listener follow: `<label>.<parentDomain>`, or
+// `<label>.<Sovereign>` of an internal Organization. "" when the Organization
+// has none, or when that domain would hold the names of the Sovereign itself.
+func orgPublicDomain(org *unstructured.Unstructured, sovereignFQDN string) string {
+	if org == nil {
+		return ""
+	}
+	field := func(path ...string) string {
+		v, _, _ := unstructured.NestedString(org.Object, path...)
+		return v
+	}
+	o := orgdns.Org{
+		Slug:         field("spec", "slug"),
+		Kind:         field("spec", "kind"),
+		SovereignRef: field("spec", "sovereignRef"),
+		ParentDomain: field("spec", "tenantPublic", "parentDomain"),
+		Subdomain:    field("spec", "tenantPublic", "subdomain"),
+	}
+	parent, _ := orgdns.Parent(o)
+	label := orgdns.Label(o)
+	if parent == "" || label == "" {
+		return ""
+	}
+	domain := dnsItemHostname(label + "." + parent)
+	if domain == "" || strings.HasSuffix("."+strings.ToLower(sovereignFQDN), "."+domain) {
+		return ""
+	}
+	return domain
+}
+
 // appDNSItems is the items of one Application: one per hostname of its
-// endpoints when it is placed in two or more regions, else none. The
-// regions are the Primary first (when it is placed), then the placement's
-// order.
-func appDNSItems(eps []endpoints.Endpoint, primary string, placed []string) []dnsItem {
+// endpoints that lies below domain, the public domain of its Organization,
+// when it is placed in two or more regions, else none. The regions are the
+// Primary first (when it is placed), then the placement's order.
+func appDNSItems(eps []endpoints.Endpoint, domain, primary string, placed []string) []dnsItem {
 	var order []string
 	seen := map[string]bool{}
 	add := func(r string) {
@@ -218,12 +261,12 @@ func appDNSItems(eps []endpoints.Endpoint, primary string, placed []string) []dn
 	for _, r := range placed {
 		add(r)
 	}
-	if len(order) < 2 {
+	if len(order) < 2 || domain == "" {
 		return nil
 	}
 	hosts := map[string]bool{}
 	for _, e := range eps {
-		if h := dnsItemHostname(e.Hostname); h != "" {
+		if h := dnsItemHostname(e.Hostname); strings.HasSuffix(h, "."+domain) {
 			hosts[h] = true
 		}
 	}
@@ -395,15 +438,10 @@ func (r *Reconciler) dnsItemsHoldNames(ctx context.Context, want []dnsItem, plac
 	if missing, err := r.regionsWithoutDoor(ctx, placed); err == nil && len(missing) == 0 {
 		return true, nil
 	}
-	repo := r.dnsItemsRepo()
-	data, _, err := r.Git.Read(ctx, gitwrite.FleetRendered(r.Cfg.SovereignFQDN), repo, dnsItemsPath(r.Cfg.SovereignFQDN))
-	if errors.Is(err, gitwrite.ErrNotFound) {
-		return false, nil
-	}
+	cur, err := r.standingDNSItems(ctx)
 	if err != nil {
-		return false, fmt.Errorf("read %s: %w", dnsItemsPath(r.Cfg.SovereignFQDN), err)
+		return false, err
 	}
-	cur, _ := parseDNSItems(data) // a file that does not parse holds no name
 	names := map[string]bool{}
 	for _, it := range want {
 		names[it.Hostname] = true
@@ -414,6 +452,21 @@ func (r *Reconciler) dnsItemsHoldNames(ctx context.Context, want []dnsItem, plac
 		}
 	}
 	return false, nil
+}
+
+// standingDNSItems reads the items of the file; none when it does not exist
+// or does not parse.
+func (r *Reconciler) standingDNSItems(ctx context.Context) ([]ownedItem, error) {
+	path := dnsItemsPath(r.Cfg.SovereignFQDN)
+	data, _, err := r.Git.Read(ctx, gitwrite.FleetRendered(r.Cfg.SovereignFQDN), r.dnsItemsRepo(), path)
+	if errors.Is(err, gitwrite.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	items, _ := parseDNSItems(data) // a file that does not parse holds no name
+	return items, nil
 }
 
 // dnsItemsRepo is the fleet repository that holds the file of DNS items.
@@ -431,7 +484,8 @@ func (r *Reconciler) dnsItemsRepo() gitwrite.Repo {
 // syncAppDNSItems writes the items of the Application owner, or takes them
 // away when it has none (one region, or no name). With an address missing it
 // writes no item and changes no standing one, and returns what the status of
-// the Application says about it.
+// the Application says about it: also that an item of it still stands, whose
+// regions are the ones of the placement it was written for.
 func (r *Reconciler) syncAppDNSItems(ctx context.Context, owner string, want []dnsItem, placed []string) (note string, err error) {
 	if len(want) == 0 || !r.writesDNSItems() {
 		return "", r.syncDNSItems(ctx, owner, want, true)
@@ -439,11 +493,20 @@ func (r *Reconciler) syncAppDNSItems(ctx context.Context, owner string, want []d
 	missing, err := r.regionsWithoutDoor(ctx, placed)
 	switch {
 	case err != nil:
-		note = fmt.Sprintf("the address of the Application is not written: %v", err)
+		note = dnsItemsNotWritten + err.Error()
 	case len(missing) > 0:
-		note = fmt.Sprintf("the address of the Application is not written: the network registry publishes no console address for %s", strings.Join(missing, ", "))
+		note = dnsItemsNotWritten + "the network registry publishes no console address for " + strings.Join(missing, ", ")
 	default:
 		return "", r.syncDNSItems(ctx, owner, want, true)
+	}
+	standing, err := r.standingDNSItems(ctx)
+	if err != nil {
+		return note, err
+	}
+	for _, o := range standing {
+		if o.owner == owner {
+			note += fmt.Sprintf("; the address %s written earlier stands and answers in the order %s", o.item.Hostname, strings.Join(o.item.Regions, ", "))
+		}
 	}
 	if r.Log != nil {
 		r.Log.Warn("DNS items not written", "app", owner, "reason", note)

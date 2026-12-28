@@ -2,12 +2,15 @@ package controller
 
 import (
 	"context"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 // networkRegistry is the ConfigMap of the network registry; entry i carries
@@ -49,14 +52,23 @@ func fanoutApp(primary, standby string) *unstructured.Unstructured {
 
 func newFanoutDNSReconciler(t *testing.T, app *unstructured.Unstructured, objs ...*unstructured.Unstructured) (*Reconciler, *fakeGitea) {
 	t.Helper()
+	org := makeOrg("acme")
+	org.Object["spec"].(map[string]interface{})["tenantPublic"] = map[string]interface{}{"parentDomain": "omani.homes"}
+	return newFanoutDNSReconcilerOf(t, org, "grafana.{OrgDomain}", app, objs...)
+}
+
+// newFanoutDNSReconcilerOf is the same for an Application of org whose
+// Blueprint names its endpoint by host.
+func newFanoutDNSReconcilerOf(t *testing.T, org *unstructured.Unstructured, host string, app *unstructured.Unstructured, objs ...*unstructured.Unstructured) (*Reconciler, *fakeGitea) {
+	t.Helper()
 	bp := makeBlueprintNoTopology("bp-grafana", "1.0.6", "primary+standby")
 	bp.Object["spec"].(map[string]interface{})["endpoints"] = []interface{}{map[string]interface{}{
-		"name": "web", "hostnameTemplate": "grafana.{OrgDomain}", "port": int64(443), "protocol": "https", "tls": true,
+		"name": "web", "hostnameTemplate": host, "port": int64(443), "protocol": "https", "tls": true,
 	}}
 	fg := newFakeGitea()
 	fg.orgsExist["acme"] = true
 	fg.orgsExist["openova"] = true
-	r := newReconciler(t, fg, append([]*unstructured.Unstructured{app, bp, makeMultiRegionEnv("acme-prod", "acme", "prod"), makeOrg("acme")}, objs...)...)
+	r := newReconciler(t, fg, append([]*unstructured.Unstructured{app, bp, makeMultiRegionEnv("acme-prod", "acme", "prod"), org}, objs...)...)
 	r.Cfg.SovereignFQDN = dnsTestFQDN
 	return r, fg
 }
@@ -102,7 +114,7 @@ func TestFanoutApplicationHasOneDNSItem(t *testing.T) {
 			reconcileAndApplyAll(t, r, fg, "acme", "obs")
 			got := dnsFile(t, fg)
 			if len(got) != 1 || got[0].owner != "acme/obs" || got[0].item.Door != "console" ||
-				!strings.HasPrefix(got[0].item.Hostname, "grafana.") || !reflect.DeepEqual(got[0].item.Regions, []string{tc.first, tc.second}) {
+				got[0].item.Hostname != "grafana.acme.omani.homes" || !reflect.DeepEqual(got[0].item.Regions, []string{tc.first, tc.second}) {
 				t.Fatalf("items = %#v, want one item with the regions %s, %s", got, tc.first, tc.second)
 			}
 			if marked, all := releasesWithDNSWriter(fg); marked == 0 || marked != all {
@@ -132,6 +144,108 @@ func TestFanoutApplicationHasOneDNSItem(t *testing.T) {
 			t.Fatalf("items = %#v, want none", got)
 		}
 	})
+}
+
+// TestFanoutApplicationNamesOutsideTheOrganization: only a name below the
+// public domain of the Organization has an item; any other name of an
+// Application in two regions keeps the writer it has, so no release is marked.
+func TestFanoutApplicationNamesOutsideTheOrganization(t *testing.T) {
+	internal := func() *unstructured.Unstructured {
+		o := makeOrg("acme")
+		spec := o.Object["spec"].(map[string]interface{})
+		spec["kind"], spec["sovereignRef"] = "internal", dnsTestFQDN
+		return o
+	}
+	public := func() *unstructured.Unstructured {
+		o := makeOrg("acme")
+		o.Object["spec"].(map[string]interface{})["tenantPublic"] = map[string]interface{}{"parentDomain": "omani.homes"}
+		return o
+	}
+	for _, tc := range []struct {
+		name, host string
+		org        *unstructured.Unstructured
+		want       string
+	}{
+		{"a name of the Sovereign", "auth.{SovereignFQDN}", public(), ""},
+		{"a name of the Sovereign, internal Organization", "auth.{SovereignFQDN}", internal(), ""},
+		{"an internal Organization's own name", "grafana.{OrgDomain}", internal(), "grafana.acme." + dnsTestFQDN},
+		{"an Organization without a public domain", "grafana.{OrgDomain}", makeOrg("acme"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, fg := newFanoutDNSReconcilerOf(t, tc.org, tc.host, fanoutApp("mgmt-A", "mgmt-B"), networkRegistry("203.0.113.10", "203.0.113.20"))
+			reconcileAndApplyAll(t, r, fg, "acme", "obs")
+			got, _ := fg.get("openova", "sovereign-regions", "main", dnsItemsPath(dnsTestFQDN))
+			items, _ := parseDNSItems(got)
+			marked, all := releasesWithDNSWriter(fg)
+			if all == 0 {
+				t.Fatal("no release was written")
+			}
+			if tc.want == "" {
+				if len(items) != 0 || marked != 0 {
+					t.Fatalf("items = %#v, %d of %d releases marked, want none", items, marked, all)
+				}
+				return
+			}
+			if len(items) != 1 || items[0].item.Hostname != tc.want || marked != all {
+				t.Fatalf("items = %#v, %d of %d releases marked, want %s and all", items, marked, all, tc.want)
+			}
+		})
+	}
+}
+
+// TestFanoutApplicationTakesALaterAddress: the registry is not watched, so a
+// Ready Application whose items are not written is read again after
+// UnsettledRecheck, and that pass writes them once the address is published.
+func TestFanoutApplicationTakesALaterAddress(t *testing.T) {
+	ctx := context.Background()
+	r, fg := newFanoutDNSReconciler(t, fanoutApp("mgmt-A", "mgmt-B"), networkRegistry("203.0.113.10", ""))
+	// Both regions serve, so only the missing address can ask for a pass.
+	var asked []url.Values
+	r.Cfg.PeerObserverURLTemplate = peerObserver(t, `{"region":"`+testRegionB+`","status":"True","reason":"Serving","message":"answered HTTP 200"}`, &asked).URL
+	reconcileAndApplyAll(t, r, fg, "acme", "obs")
+	releases, err := r.Dynamic.Resource(FluxHelmReleaseGVR).Namespace("").List(ctx, metav1.ListOptions{})
+	if err != nil || len(releases.Items) == 0 {
+		t.Fatalf("%v releases, err %v", releases, err)
+	}
+	for i := range releases.Items {
+		hr := &releases.Items[i]
+		hr.Object["status"] = map[string]interface{}{"conditions": []interface{}{
+			map[string]interface{}{"type": "Ready", "status": "True", "reason": "InstallSucceeded", "message": "installed"},
+		}}
+		if _, err := r.Dynamic.Resource(FluxHelmReleaseGVR).Namespace(hr.GetNamespace()).Update(ctx, hr, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass := func() ctrl.Result {
+		res, err := (&Runner{R: r}).Reconcile(ctx, appKey("acme", "obs"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if phase, _, msg := readPhaseAndReason(t, readApp(t, r, "acme", "obs")); phase != PhaseReady {
+			t.Fatalf("phase %s (%s), want %s", phase, msg, PhaseReady)
+		}
+		return res
+	}
+	if got := pass(); got != (ctrl.Result{RequeueAfter: UnsettledRecheck}) {
+		t.Fatalf("next pass %+v, want one after %s", got, UnsettledRecheck)
+	}
+	registry := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	if _, err := r.Dynamic.Resource(registry).Namespace("flux-system").Update(ctx, networkRegistry("203.0.113.10", "203.0.113.20"), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	pass()
+	if s := d7RegionServingOf(t, readApp(t, r, "acme", "obs"), testRegionB); s["status"] != "True" {
+		t.Fatalf("region B Serving = %v, want True", s)
+	}
+	if got := dnsFile(t, fg); len(got) != 1 || !reflect.DeepEqual(got[0].item.Regions, []string{testRegionA, testRegionB}) {
+		t.Fatalf("items = %#v, want one in both regions", got)
+	}
+	if got := pass(); got != (ctrl.Result{}) {
+		t.Fatalf("next pass %+v, want none: the items are written", got)
+	}
+	if _, _, msg := readPhaseAndReason(t, readApp(t, r, "acme", "obs")); strings.Contains(msg, dnsItemsNotWritten) {
+		t.Fatalf("message %q still says that the address is not written", msg)
+	}
 }
 
 // TestFanoutApplicationWithoutAnAddress: a region without a published
@@ -174,7 +288,8 @@ func TestFanoutApplicationWithoutAnAddress(t *testing.T) {
 		}
 		moved := []dnsItem{{Hostname: "grafana.acme.omani.homes", Door: "console", Regions: []string{testRegionB, testRegionA}, TTL: 60, ProbePort: 443}}
 		note, err := r.syncAppDNSItems(ctx, "acme/obs", moved, []string{testRegionB, testRegionA})
-		if err != nil || !strings.Contains(note, testRegionB) {
+		if err != nil || !strings.Contains(note, "publishes no console address for "+testRegionB) ||
+			!strings.Contains(note, "grafana.acme.omani.homes written earlier stands and answers in the order "+testRegionA+", "+testRegionB) {
 			t.Fatalf("note %q, err %v", note, err)
 		}
 		if got := dnsFile(t, fg); len(got) != 1 || !reflect.DeepEqual(got[0].item, standing) {

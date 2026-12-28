@@ -17,6 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 )
 
 // failoverZone is a PowerDNS that holds rrsets in every zone and keeps what is
@@ -183,5 +185,73 @@ func TestTeardownTenantDNS_RemovesTheFailoverRecords(t *testing.T) {
 	}
 	if !reflect.DeepEqual(z.patches, [][]string{want}) {
 		t.Fatalf("PATCHes %q, want %q", z.patches, want)
+	}
+}
+
+// An Organization without a parent domain has no names of its own to write,
+// but the engine's records below its label in the zone of the Sovereign go with
+// their items, and all of them with the Organization.
+func TestTenantDNS_ReleasesTheNamesOfAnOrganizationWithoutAParentDomain(t *testing.T) {
+	const shop = "shop.acme.hw307.omani.works"
+	const removed = "DELETE LUA " + shop + "."
+	standing := strings.Join([]string{luaSet(shop + "."), luaSet("shop.other.hw307.omani.works."), luaSet("console.hw307.omani.works.")}, ",")
+	org := func(sovereign string) *orgapi.Organization {
+		o := customerOrg()
+		o.Spec.TenantPublic.ParentDomain = ""
+		o.Spec.SovereignRef = sovereign
+		return o
+	}
+	const fqdn = "hw307.omani.works"
+	for name, tc := range map[string]struct {
+		org            *orgapi.Organization
+		items          client.Reader
+		status         int
+		pass, teardown [][]string
+		gets           int
+		reason         string
+	}{
+		"the item went":            {org(fqdn), claiming("shop.other." + fqdn), 0, [][]string{{removed}}, [][]string{{removed}}, 1, ""},
+		"the item stands":          {org(fqdn), claiming(shop), 0, nil, [][]string{{removed}}, 1, ""},
+		"no items":                 {org(fqdn), dnsItemsOf(nil), 0, nil, nil, 0, ""},
+		"no zone of a Sovereign":   {org("hw307"), claiming(), 0, nil, nil, 0, ""},
+		"the zone is not served":   {org(fqdn), claiming(), http.StatusNotFound, nil, nil, 1, ""},
+		"the items are unknown":    {org(fqdn), claiming(""), 0, nil, nil, 0, dnsReasonItemsUnknown},
+		"the zone is not readable": {org(fqdn), claiming(), http.StatusInternalServerError, nil, nil, 1, dnsReasonPowerDNSError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			z := &failoverZone{rrsets: standing, status: tc.status}
+			r := z.reconciler(t, tc.items)
+			cond, err := r.tenantDNS(context.Background(), tc.org)
+			wantStatus, wantReason := "Unknown", dnsReasonNotAttempted
+			if tc.reason != "" {
+				wantStatus, wantReason = "False", tc.reason
+			}
+			if cond.Status != wantStatus || cond.Reason != wantReason || (err != nil) != (tc.reason != "") {
+				t.Errorf("condition %+v, err %v; want %s with reason %s", cond, err, wantStatus, wantReason)
+			}
+			if !reflect.DeepEqual(z.patches, tc.pass) || z.gets != tc.gets {
+				t.Errorf("the pass PATCHed %q after %d reads, want %q after %d", z.patches, z.gets, tc.pass, tc.gets)
+			}
+			z.patches = nil
+			if changed, err := r.teardownTenantDNS(context.Background(), tc.org); changed != (tc.teardown != nil) || (err != nil) != (tc.reason != "") {
+				t.Errorf("teardown changed %v, err %v", changed, err)
+			}
+			if !reflect.DeepEqual(z.patches, tc.teardown) {
+				t.Errorf("the teardown PATCHed %q, want %q", z.patches, tc.teardown)
+			}
+		})
+	}
+}
+
+// An internal Organization has names of its own below its Sovereign, so its
+// pass takes a name back when the item goes, as for any other.
+func TestTenantDNS_AnInternalOrganizationTakesItsNameBack(t *testing.T) {
+	const name = "shop.hw307-omani-works.hw307.omani.works."
+	z := &failoverZone{rrsets: luaSet(name)}
+	if _, err := z.reconciler(t, claiming()).tenantDNS(context.Background(), internalOrg()); err != nil {
+		t.Fatal(err)
+	}
+	if len(z.patches) != 1 || z.patches[0][0] != "DELETE LUA "+name {
+		t.Fatalf("PATCHes %q, want the stale record removed first", z.patches)
 	}
 }

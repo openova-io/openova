@@ -21,7 +21,8 @@ package controller
 // its Organization or of its Blueprint (the informers' resync is the library
 // default). What no object announces — a peer region's readiness and the
 // functional Serving probe, both read over HTTP, a backing object, a Gitea
-// organization still to be created — is read again after a fixed interval,
+// organization still to be created, the console address a region has not
+// published yet — is read again after a fixed interval,
 // and only while the Application waits on it (nextPass).
 
 import (
@@ -30,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -123,6 +125,8 @@ func (w *Runner) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, 
 //   - Ready, but a region's Serving condition is not True for a reason other
 //     than NoFunctionalProbeDeclared (a peer region's readiness, read from
 //     that region's observer): after UnsettledRecheck.
+//   - Ready, but its DNS items are not written (a region publishes no console
+//     address yet, dns_items.go): after UnsettledRecheck.
 //   - anything else (Ready everywhere, Failed, Uninstalling, no status):
 //     none; the next pass comes from a watch.
 func nextPass(app *unstructured.Unstructured) ctrl.Result {
@@ -134,11 +138,18 @@ func nextPass(app *unstructured.Unstructured) ctrl.Result {
 	case PhasePending, PhaseProvisioning:
 		return recheck
 	case PhaseReady:
-		if regionNotServing(app) {
+		if regionNotServing(app) || dnsItemsWait(app) {
 			return recheck
 		}
 	}
 	return ctrl.Result{}
+}
+
+// dnsItemsWait reports whether the Ready condition says that the DNS items of
+// the Application are not written.
+func dnsItemsWait(app *unstructured.Unstructured) bool {
+	_, _, message := readReadyCondition(app)
+	return strings.Contains(message, dnsItemsNotWritten)
 }
 
 // regionNotServing reports whether a status.regions[] row carries a Serving
