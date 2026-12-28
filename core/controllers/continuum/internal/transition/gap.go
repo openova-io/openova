@@ -109,9 +109,7 @@ func NextGaps(gaps map[string]StandbyGap, promotions []StandbyGap, g Group, rec 
 		case !asked && !open:
 			gap = StandbyGap{Member: k, Writer: w, Peer: sr, ReleasedAt: ts(v.Now), Why: why}
 			open, changed = true, true
-		case open && asked && s.CaughtUp() && !v.Spent:
-			// Past the bound of the day the gap stays open: it then says that
-			// more may be missing than is, never less.
+		case open && asked && s.CaughtUp():
 			delete(next, k)
 			open, changed = false, true
 		}

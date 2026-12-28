@@ -508,7 +508,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 
 	commits := lease.CommitsOn(now)
 	reportCommits(g, lease, now)
-	view.Settings, view.Spent = lease.Settings, commits.Spent()
+	view.Settings = lease.Settings
 
 	res := transition.Plan(g, lease.Transition, view, policy)
 	if blocked != "" {
@@ -525,7 +525,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 	if ttl <= 0 {
 		ttl = DefaultLeaseTTL
 	}
-	renewDue := lease.Holder == c.Region && transitioning && leaseAge(lease, now) > ttl/3
+	renewDue := transitioning && lease.RenewDue(c.Region, ttl, now)
 	if res.Commit == nil && !changed && !renewDue {
 		return c.statusAll(ctx, members, st)
 	}
@@ -541,16 +541,20 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return c.statusAll(ctx, members, st)
 	}
 
-	// Each write is a commit: a write that is no step is a renewal, and those
-	// are bounded for the day.
+	// Each write is a commit: one that is no step is a renewal, and it is made
+	// only when the lease or a position is due. A move that stands still for
+	// long gets a longer lease, so that its holder can keep it with few commits.
 	renewal := res.Commit == nil && !gapped && transition.SameStep(res.Record, lease.Transition)
-	if renewal && (!renewDue && !due || !commits.MayRenew()) {
+	if renewal && !renewDue && !due {
 		st.record = res.Record
 		return c.statusAll(ctx, members, st)
 	}
+	if transitioning {
+		ttl = commits.TTL(ttl)
+	}
 
 	next := transition.LeaseFile{Group: g.ID, Holder: c.Region, RenewedAt: now.Format(time.RFC3339), TTLSeconds: int(ttl / time.Second), Transition: res.Record,
-		Gaps: gaps, Promotions: promotions, Commits: commits.With(res.Commit, renewal), Settings: transition.NextSettings(lease.Settings, res.Commit, view)}
+		Gaps: gaps, Promotions: promotions, Commits: commits.With(res.Commit, renewal), Settings: transition.NextSettings(lease.Settings, res.Commit, view, commits)}
 	if !transitioning && res.Commit == nil {
 		next.Holder, next.RenewedAt = "", "" // release: the transition is over (or nothing is moving)
 	}
@@ -580,14 +584,6 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		}
 	}
 	return c.statusAll(ctx, members, st)
-}
-
-func leaseAge(l transition.LeaseFile, now time.Time) time.Duration {
-	t, err := time.Parse(time.RFC3339, l.RenewedAt)
-	if err != nil {
-		return time.Duration(1<<62 - 1)
-	}
-	return now.Sub(t)
 }
 
 // fileView is what a region file says of the member name. A file that does not

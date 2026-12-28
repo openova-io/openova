@@ -395,8 +395,6 @@ type View struct {
 	Standbys map[string]map[string]StandbyClock
 	// Settings: LeaseFile.Settings.
 	Settings map[string][]string
-	// Spent: the group has made its commits of the day (LeaseCommits.Spent).
-	Spent bool
 }
 
 // Activity is one status.activity[] entry — the exact ADR-0015 D7 shape.

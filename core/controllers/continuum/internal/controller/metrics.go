@@ -23,7 +23,7 @@ var (
 	}, []string{"group", "application"})
 	leaseCommitsBound = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "continuum_lease_commits_bound",
-		Help: "The bound on continuum_lease_commits_today.",
+		Help: "What continuum_lease_commits_today is meant to stay under; no write is held back at it.",
 	})
 )
 

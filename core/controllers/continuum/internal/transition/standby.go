@@ -32,9 +32,9 @@ import (
 // The request is taken back after more than RegionLoss of a lost region, or of
 // readings in which the peer never followed for StandbyHold: with the bound
 // above this keeps the field from flapping, and settingWaits does where two
-// regions judge the standby differently. A reading that says nothing
-// (StandbyStream.Streams Unknown) counts for neither. Whatever makes the writer
-// wait and is not released is said on the record (writesWait).
+// regions judge the standby differently or it comes and goes all day. A reading
+// that says nothing (StandbyStream.Streams Unknown) counts for neither. Whatever
+// makes the writer wait and is not released is said on the record (writesWait).
 //
 // Taking it back is part of every evaluation, also of a group that is Blocked
 // or whose move hangs (withStandbys): what holds a group up may belong to

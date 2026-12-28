@@ -162,35 +162,46 @@ anything is committed to the new primary.
 
 Every write of the lease file is a commit in the Git history of the
 installation. The file counts its own commits of the day (`commits`, UTC),
-together with the region-file commits they fence. Three rules keep the number
+together with the region-file commits they fence. Four rules keep the number
 small, also while the writer of a database runs outside the region that holds
-Git:
+Git. For one fault that lasts all day they come to less than 200 commits:
 
-| Write | Bound |
+| Write | Rule |
 |---|---|
-| A step of a transition, a release, a gap that opens | none: it is written at once, because it fences or records a loss. It is counted |
-| A renewal: nothing changes but the time, a position or a text | 120 a day, and none once the group has 200 commits that day |
-| A writer is made to wait for its standby again | the first three times in 24 hours at once, then two hours apart; once the day has 200 commits, the next day |
+| A step of a transition, a release, a gap that opens or closes | written at once, because it fences or records a loss |
+| The lease of a move that stands still | always renewed. The first 40 renewals of a day are of a lease of 60 seconds; after them the lease is 10 minutes longer and is renewed 40 seconds before its end |
+| The last position of an open gap | at most every six hours |
+| A writer is made to wait for its standby again | the first three times in 24 hours at once, then two hours apart |
 
 A changed text alone is no reason to write: the Continuum status carries the
-running text. Past the bound of the renewals the lease lapses, as it does while
-nothing moves. Every write still compares and swaps the file, so a lapsed lease
-lets nobody act on an old state, and a takeover waits for nothing. On a day whose
-200 commits are spent a gap that has closed stays recorded as open until the next
-day: that errs to the safe side.
+running text.
+
+A move never loses its lease because of a number of commits. Every write
+compares and swaps the file, which stops a write on an old state, but not a
+region that has read the newest file and sees the installation differently: it
+would undo the steps of the other. Only the lease that is held keeps it out.
+The longer lease has a price: when the region that holds it is lost while a move
+has already stood still for about 20 minutes of that day, the other region goes
+on after at most 11 minutes instead of one. A controller that restarts in the
+region of the holder goes on at once.
+
+The number is therefore an aim, not a stop. A day of several faults or of many
+moves may pass it.
 
 A writer that is made to wait for its standby and is released again, over and
-over, is a fault to be seen, not only to be slowed down:
-`RegionLossUnprotected` says how often it happened, when the writer is asked to
-wait again, and that the regions named to the Continuum of each region must be
-the same. Until then the loss of the region is not protected, and the condition
-says that too.
+over, is a fault to be seen, not only to be slowed down. An outage that the
+writer itself reports does not count towards the three, so a standby that drops
+out a few times a day is waited for again as soon as it follows; that ends for
+the day when the group has made 100 commits. `RegionLossUnprotected` says how
+often it happened, when the writer is asked to wait again, and the two causes to
+look for: a standby or a connection that comes and goes, or regions that are not
+named alike to the Continuum of each region. Until then the loss of the region
+is not protected, and the condition says that too.
 
 Three metrics on the metrics port of the controller carry the state, for each
 group and each of its databases: `continuum_lease_commits_today`,
-`continuum_lease_renewals_today` and the bound, `continuum_lease_commits_bound`.
-Databases that move together share one lease file and so one number. The first
-stands above the bound only on a day of many real moves.
+`continuum_lease_renewals_today` and the aim, `continuum_lease_commits_bound`.
+Databases that move together share one lease file and so one number.
 
 ## Code
 

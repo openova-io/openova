@@ -20,10 +20,11 @@ package transition
 //
 // The lease is held only while a transition runs; an idle group writes
 // nothing (no heartbeat commits), and how many commits a group makes in a day
-// is bounded (budget.go). Fencing between a holder that lost the
-// lease and the new holder: both evaluate the same record against the same
-// Git files, so the commits they could make are identical desired-state
-// writes, each itself compare-and-swapped on the region file's SHA.
+// is bounded (budget.go). Every write, of this file and of a region file, is
+// compared and swapped, so nobody writes over a state it has not read. That is
+// not the whole fence: regions that see the installation differently each read
+// the newest file and may want opposite steps. While a move runs, the lease is
+// what keeps the other region out, so its holder renews it until the move ends.
 
 import (
 	"fmt"
