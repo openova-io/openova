@@ -100,6 +100,9 @@ plugin) are selected by no pod policy; the entities `host` and
 - `chart/tests/render.sh`: what each value renders, every allow file of the
   folder, the refusals of the helper, and a self-test that proves each rule
   can fail.
+- `chart/tests/openbao-callers.sh`: the allow file of namespace `openbao` admits
+  every caller of the secret store that the older chart
+  (`platform/plane-isolation`) names.
 - `chart/tests/function-test-render.sh` and `chart/templates/tests/function-test.yaml`:
   the `helm test` Job, which proves on a running cluster that the metadata
   address is denied.
