@@ -13,8 +13,8 @@
 //   - NewPublisher(url) → *Publisher, Close() teardown.
 //   - Publisher.Publish(ctx, subject, ev) JSON-marshals ev and publishes it
 //     to subject on the CATALYST_ORG JetStream stream, waiting for the
-//     broker PubAck (bounded by ctx — callers pass a short timeout so a
-//     broker stall cannot wedge them).
+//     broker PubAck (bounded by ctx: callers pass a short timeout so a
+//     broker stall cannot hang them).
 //   - NewEvent(...) mirrors core/services/shared/events.NewEvent so the JSON
 //     wire format is identical (id / type / source / timestamp / tenant_id /
 //     data / metadata). It is re-implemented here (rather than imported) for
@@ -46,23 +46,25 @@ type Publisher struct {
 // NewPublisher opens a NATS connection at url and binds a JetStream client
 // for publishing. Empty url falls back to nats.DefaultURL so unit tests can
 // exercise the package against a local nats-server without env wiring.
-// Connection options mirror Connect (the subscriber leg) exactly.
+// Connection options mirror Connect (the subscriber leg); opts come on top.
 //
-// Returns an error if the broker is unreachable; the caller (main.go) is
-// expected to log + continue (the emit-on-finalizer is best-effort — a
-// missing publisher degrades the Org-delete path to its pre-#5364 behavior,
-// it never wedges the controller).
-func NewPublisher(url string) (*Publisher, error) {
+// Returns an error if the broker is unreachable. A caller that must start
+// without the broker passes nats.RetryOnFailedConnect(true): the connection is
+// then tried in the background for as long as the publisher lives, and only a
+// setting that can never work, such as a url that cannot be parsed, is an
+// error. The nil *Publisher that comes with an error is safe to use: its
+// Publish always returns an error (SVC-649).
+func NewPublisher(url string, opts ...nats.Option) (*Publisher, error) {
 	if url == "" {
 		url = nats.DefaultURL
 	}
-	nc, err := nats.Connect(url,
+	nc, err := nats.Connect(url, append([]nats.Option{
 		nats.Name("catalyst-controllers-publisher"),
 		nats.MaxReconnects(-1),
-		nats.ReconnectWait(2*time.Second),
-		nats.PingInterval(20*time.Second),
+		nats.ReconnectWait(2 * time.Second),
+		nats.PingInterval(20 * time.Second),
 		nats.MaxPingsOutstanding(3),
-	)
+	}, opts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("natsbus: publisher connect %s: %w", url, err)
 	}
@@ -77,8 +79,10 @@ func NewPublisher(url string) (*Publisher, error) {
 // Publish JSON-marshals ev and publishes it to subject on the JetStream
 // stream that captures it (CATALYST_ORG for catalyst.* subjects), waiting for
 // the broker PubAck. The wait is bounded by ctx: callers pass a short timeout
-// so a broker stall surfaces as a ctx-deadline error the caller can log +
-// swallow rather than blocking indefinitely.
+// so a broker stall surfaces as a ctx-deadline error rather than blocking
+// indefinitely; without a connection it returns an error at once and sends
+// nothing later. nil means the event is stored. The event's id goes along as the
+// message id, so the stream drops a repeat within its duplicate window.
 func (p *Publisher) Publish(ctx context.Context, subject string, ev *Event) error {
 	if p == nil || p.js == nil {
 		return errors.New("natsbus: publisher not initialised")
@@ -89,11 +93,14 @@ func (p *Publisher) Publish(ctx context.Context, subject string, ev *Event) erro
 	if ev == nil {
 		return errors.New("natsbus: Publish requires an event")
 	}
+	if !p.nc.IsConnected() {
+		return fmt.Errorf("natsbus: publish %s: not connected to the broker", subject)
+	}
 	data, err := json.Marshal(ev)
 	if err != nil {
 		return fmt.Errorf("natsbus: marshal event: %w", err)
 	}
-	if _, err := p.js.Publish(ctx, subject, data); err != nil {
+	if _, err := p.js.Publish(ctx, subject, data, jetstream.WithMsgID(ev.ID)); err != nil {
 		return fmt.Errorf("natsbus: publish %s: %w", subject, err)
 	}
 	return nil

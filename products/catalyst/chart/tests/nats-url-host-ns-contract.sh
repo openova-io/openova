@@ -158,6 +158,28 @@ if [ "$RULES" != "$WANT" ]; then
 fi
 echo "  PASS (baseline-default-deny admits ${GUAC_NS}/access-controller on ${GUAC_PORT}/TCP and nothing else of ${GUAC_NS})"
 
+echo "[nats-url] Case 2d: the organization controller's NATS_URL is the address of the services that hear it (SVC-649)"
+# Without NATS_URL the controller announces the end of an Organization to nobody
+# and says nothing about it.
+org_nats() {
+  helm template smoke-org . "$@" --show-only templates/controllers/organization-controller-deployment.yaml > "$TMP/org.yaml"
+  yq 'select(.kind == "Deployment") | .spec.template.spec.containers[] | .env[] | select(.name == "NATS_URL") | .value' "$TMP/org.yaml"
+}
+want_org_nats() {
+  local want="$1" got
+  shift
+  got="$(org_nats "$@")"
+  if [ "$got" != "$want" ]; then
+    echo "FAIL: the organization controller's NATS_URL is '${got}', want '${want}' with: $*" >&2
+    exit 1
+  fi
+}
+want_org_nats "$HOST_NATS" --set global.sovereignFQDN=sovereign.example
+want_org_nats "nats://bus.example:4222" --set global.sovereignFQDN=sovereign.example --set orgServices.eventBus.natsURL=nats://bus.example:4222
+want_org_nats "nats://own.example:4222" --set global.sovereignFQDN=sovereign.example --set controllers.organization.env.NATS_URL=nats://own.example:4222
+want_org_nats "" --set global.sovereignFQDN=
+echo "  PASS (default ${HOST_NATS}; orgServices.eventBus.natsURL moves it; set once)"
+
 echo "[nats-url] Case 3: api-deployment-kustomize twin carries the same host-ns default (render-split parity)"
 # The kustomize twin renders only on the kustomize path; assert the source
 # default directly so a drift between the two api-deployment templates is caught

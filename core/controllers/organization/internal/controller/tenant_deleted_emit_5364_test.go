@@ -1,11 +1,11 @@
 // tenant_deleted_emit_5364_test.go — pins the #5364 emit-on-finalizer fix.
 //
 // Root cause (#5364): Org teardown is SPLIT across two producers.
-//   1. The org-controller finalizer prunes the per-Org vCluster Flux +
-//      tenant-networking (this file's Reconciler).
-//   2. The provisioning service's `tenant.deleted` consumer prunes the
-//      `org-tenants` gitops dir (the <slug> Namespace manifest + tenant
-//      HelmReleases from the org-tenants Flux Kustomization inventory).
+//  1. The org-controller finalizer prunes the per-Org vCluster Flux +
+//     tenant-networking (this file's Reconciler).
+//  2. The provisioning service's `tenant.deleted` consumer prunes the
+//     `org-tenants` gitops dir (the <slug> Namespace manifest + tenant
+//     HelmReleases from the org-tenants Flux Kustomization inventory).
 //
 // The tenant-service's DELETE /api/organizations/{id} route publishes
 // tenant.deleted → half #2 runs. But a raw `kubectl delete organization`
@@ -15,18 +15,20 @@
 // tenant.deleted so BOTH halves fire on ANY Org-CR delete.
 //
 // These tests pin the three behaviors the fix must guarantee:
-//   1. The delete branch publishes a tenant.deleted{slug} event via the
-//      injected publisher.
-//   2. With a nil publisher (no NATS), the teardown still completes without
-//      error (degrade to pre-#5364 behavior).
-//   3. A publish error does NOT block finalizer removal (the CR still
-//      tombstones — a NATS hiccup must never wedge the delete).
+//  1. The delete branch publishes a tenant.deleted{slug} event via the
+//     injected publisher.
+//  2. With a nil publisher (no NATS), the teardown still completes without
+//     error (degrade to pre-#5364 behavior).
+//  3. While the message system does not confirm the event, the CR stays and
+//     says why; once it does, the CR is gone (SVC-649). The teardown itself
+//     goes on meanwhile.
 package controller
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -42,7 +44,7 @@ import (
 
 // fakeTenantEventPublisher records every Publish call so the tests can assert
 // the subject + envelope. When err is set, Publish returns it (to exercise the
-// best-effort / non-blocking path). Implements controller.TenantEventPublisher.
+// path of a stopped message system). Implements controller.TenantEventPublisher.
 type fakeTenantEventPublisher struct {
 	mu       sync.Mutex
 	subjects []string
@@ -88,6 +90,13 @@ func driveToDeletion(t *testing.T, r *Reconciler) {
 	if err := r.Delete(context.Background(), &got); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
+}
+
+// setErr stops (an error) or returns (nil) the message system.
+func (f *fakeTenantEventPublisher) setErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
 }
 
 // TestReconcile_Delete_PublishesTenantDeleted pins behavior #1: the deletion
@@ -170,28 +179,142 @@ func TestReconcile_Delete_NilPublisher_NoError(t *testing.T) {
 	}
 }
 
-// TestReconcile_Delete_PublishError_DoesNotBlockFinalizer pins behavior #3: a
-// publish failure is best-effort — it is logged + swallowed, the reconcile
-// returns no error, and the finalizer teardown proceeds so the CR tombstones.
-// A NATS hiccup must never strand the CR in Terminating.
-func TestReconcile_Delete_PublishError_DoesNotBlockFinalizer(t *testing.T) {
+var errStopped = errors.New("message system stopped")
+
+// mustBeHeld fails unless the deleted Organization still exists with exactly
+// these finalizers and says in its status that it waits for the message system.
+func mustBeHeld(t *testing.T, r *Reconciler, finalizers ...string) {
+	t.Helper()
+	var org orgapi.Organization
+	if err := r.Get(context.Background(), deleteReq.NamespacedName, &org); err != nil {
+		t.Fatalf("the Organization must stay until its end is announced: %v", err)
+	}
+	if !slices.Equal(org.Finalizers, finalizers) {
+		t.Errorf("finalizers = %v, want %v", org.Finalizers, finalizers)
+	}
+	for _, c := range org.Status.Conditions {
+		if c.Type == TeardownConditionType {
+			if c.Status != "True" || c.Reason != EndAnnouncementWaitReason || c.Message != endAnnouncementWaitMessage {
+				t.Errorf("condition %s = %s/%s %q", c.Type, c.Status, c.Reason, c.Message)
+			}
+			return
+		}
+	}
+	t.Errorf("no condition %s says what the deletion waits for: %+v", TeardownConditionType, org.Status.Conditions)
+}
+
+func mustBeGone(t *testing.T, r *Reconciler) {
+	t.Helper()
+	var org orgapi.Organization
+	if err := r.Get(context.Background(), deleteReq.NamespacedName, &org); !apierrors.IsNotFound(err) {
+		t.Fatalf("the Organization must be gone, get err = %v, finalizers = %v", err, org.Finalizers)
+	}
+}
+
+// TestReconcile_Delete_MessageSystemStopped_HeldUntilConfirmed pins behavior
+// #3: deleted while the message system is stopped, the Organization is torn
+// down but stays, with a plain reason; each pass ends with the error that makes
+// the work queue's pauses grow; when the message system is back the event is
+// confirmed, the same one that was tried before, and the object is gone.
+func TestReconcile_Delete_MessageSystemStopped_HeldUntilConfirmed(t *testing.T) {
 	t.Parallel()
 	org := sampleOrg()
+	org.UID = "3f6c0f5e-0d5b-4a55-9a3e-6d1b8f0f7a11"
+	org.Labels = map[string]string{orgTenantIDLabel: "org-9c21"}
 	r, _, _ := makeReconciler(t, org)
-	fp := &fakeTenantEventPublisher{err: errors.New("broker unreachable")}
+	fp := &fakeTenantEventPublisher{err: errStopped}
 	r.TenantEventPublisher = fp
 
 	driveToDeletion(t, r)
 
+	for range 3 {
+		if res, err := r.Reconcile(context.Background(), deleteReq); !errors.Is(err, errStopped) {
+			t.Fatalf("a pass without confirmation must end with its error, so that the pauses grow: %+v, %v", res, err)
+		}
+		mustBeHeld(t, r, EndAnnouncementFinalizer)
+	}
+
+	fp.setErr(nil)
 	if _, err := r.Reconcile(context.Background(), deleteReq); err != nil {
-		t.Fatalf("publish error must not fail the reconcile: %v", err)
+		t.Fatalf("the message system is back: %v", err)
 	}
-	if fp.count() == 0 {
-		t.Fatalf("the publish must have been ATTEMPTED before the finalizer dropped, got 0")
+	mustBeGone(t, r)
+	if fp.count() != 4 {
+		t.Errorf("publishes = %d, want 3 without and 1 with a confirmation", fp.count())
 	}
-	// Despite the publish error, the finalizer teardown proceeded → CR gone.
-	var gone orgapi.Organization
-	if err := r.Get(context.Background(), client.ObjectKey{Name: "acme"}, &gone); !apierrors.IsNotFound(err) {
-		t.Errorf("CR should tombstone even when publish fails (finalizer must not wedge), get err = %v (want NotFound)", err)
+	for i, ev := range fp.events {
+		if ev.ID == "" || ev.ID != fp.events[0].ID {
+			t.Errorf("attempt %d has id %q, want the id of the first, %q: a repeat is the same event", i, ev.ID, fp.events[0].ID)
+		}
 	}
+}
+
+// TestReconcile_Delete_NoOtherFinalizer_HeldUntilConfirmed: an Organization
+// that needs no teardown of its own is held for the announcement too, and the
+// next Organization of the same name has an event of its own.
+func TestReconcile_Delete_NoOtherFinalizer_HeldUntilConfirmed(t *testing.T) {
+	t.Parallel()
+	var ids []string
+	for _, uid := range []types.UID{"first", "second"} {
+		org := sampleOrg()
+		org.UID = uid
+		r, _, _ := makeReconciler(t, org)
+		fp := &fakeTenantEventPublisher{err: errStopped}
+		r.TenantEventPublisher = fp
+		reconcileTwice(t, r, "acme")
+		if err := r.Delete(context.Background(), org); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+		if _, err := r.Reconcile(context.Background(), deleteReq); !errors.Is(err, errStopped) {
+			t.Fatalf("err = %v, want %v", err, errStopped)
+		}
+		mustBeHeld(t, r, EndAnnouncementFinalizer)
+		fp.setErr(nil)
+		if _, err := r.Reconcile(context.Background(), deleteReq); err != nil {
+			t.Fatalf("the message system is back: %v", err)
+		}
+		mustBeGone(t, r)
+		ids = append(ids, fp.events[0].ID)
+	}
+	if ids[0] == ids[1] {
+		t.Errorf("two Organizations of one name share the event id %q", ids[0])
+	}
+}
+
+// TestReconcile_Delete_WithoutAnnouncementFinalizer_TeardownWaits: an
+// Organization already being deleted when the controller learned the finalizer
+// cannot take it; the finalizers it has hold it until the event is confirmed.
+func TestReconcile_Delete_WithoutAnnouncementFinalizer_TeardownWaits(t *testing.T) {
+	t.Parallel()
+	r, _, _ := makeReconciler(t, sampleOrg())
+	driveToDeletion(t, r) // no publisher yet, so no announcement finalizer
+	fp := &fakeTenantEventPublisher{err: errStopped}
+	r.TenantEventPublisher = fp
+
+	if _, err := r.Reconcile(context.Background(), deleteReq); !errors.Is(err, errStopped) {
+		t.Fatalf("err = %v, want %v", err, errStopped)
+	}
+	mustBeHeld(t, r, PerOrgRealmFinalizer)
+
+	fp.setErr(nil)
+	if _, err := r.Reconcile(context.Background(), deleteReq); err != nil {
+		t.Fatalf("the message system is back: %v", err)
+	}
+	mustBeGone(t, r)
+}
+
+// TestReconcile_Delete_MessageSystemRemoved_Released: with the message system
+// taken out of the configuration there is nobody to tell, so an Organization
+// that carries the finalizer from before is not held by it.
+func TestReconcile_Delete_MessageSystemRemoved_Released(t *testing.T) {
+	t.Parallel()
+	r, _, _ := makeReconciler(t, sampleOrg())
+	r.TenantEventPublisher = &fakeTenantEventPublisher{}
+	driveToDeletion(t, r)
+	r.TenantEventPublisher = nil
+
+	if _, err := r.Reconcile(context.Background(), deleteReq); err != nil {
+		t.Fatalf("delete reconcile: %v", err)
+	}
+	mustBeGone(t, r)
 }

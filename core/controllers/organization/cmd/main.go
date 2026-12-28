@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -449,18 +450,18 @@ func main() {
 		// <slug> ns manifest + tenant HelmReleases). Without it a raw
 		// `kubectl delete organization` runs only the org-controller half of
 		// teardown and the org-tenants Kustomization recreates the ns + HRs
-		// forever. Best-effort: a connect failure logs + leaves the publisher nil
-		// (the reconciler's publishTenantDeleted then degrades to a no-op), never
-		// fatal — the informer/finalizer path stays correct either way.
-		if pub, err := natsbus.NewPublisher(natsURL); err != nil {
-			log.Error(err, "natsbus: publisher connect failed — tenant.deleted emit-on-finalizer disabled (#5364); Org deletes still run the org-controller-half teardown",
+		// forever. A message system that is down now is reached later by the
+		// publisher itself. An error here is a setting that can never work; the
+		// publisher is wired all the same (its Publish then answers with an
+		// error), so that a deleted Organization is held and says why instead of
+		// ending unannounced (SVC-649).
+		pub, err := natsbus.NewPublisher(natsURL, nats.RetryOnFailedConnect(true))
+		if err != nil {
+			log.Error(err, "natsbus: the publisher cannot be set up: a deleted Organization is held until NATS_URL is repaired",
 				"nats_url", natsURL)
-		} else {
-			r.TenantEventPublisher = pub
-			defer pub.Close()
-			log.Info("natsbus: tenant.deleted publish-leg wired (#5364)",
-				"nats_url", natsURL, "subject", natsbus.SubjectTenantDeleted)
 		}
+		r.TenantEventPublisher = pub
+		defer pub.Close()
 
 		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
 			sub, err := natsbus.Connect(natsURL)

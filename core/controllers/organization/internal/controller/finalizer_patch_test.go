@@ -128,9 +128,9 @@ func sortedKeys(m map[string]any) []string {
 	return keys
 }
 
-// TestFinalizerPatch_EveryWriteIsMetadataOnly drives each of the eight
-// finalizer writes of the controller, four adds and four removals, through one
-// reconcile, and reads the body of the one Organization write it makes.
+// TestFinalizerPatch_EveryWriteIsMetadataOnly drives each of these
+// finalizer writes of the controller, adds and removals, through one reconcile,
+// and reads the body of the one Organization write it makes.
 func TestFinalizerPatch_EveryWriteIsMetadataOnly(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -160,6 +160,19 @@ func TestFinalizerPatch_EveryWriteIsMetadataOnly(t *testing.T) {
 			seed: []string{holdFinalizer},
 			org:  func(org *orgapi.Organization) { org.Spec.TenantPublic.ParentDomain = "omani.homes" },
 			want: []string{holdFinalizer, TenantNetworkingFinalizer},
+		},
+		{
+			name: "add end-announcement",
+			seed: []string{holdFinalizer},
+			wire: func(r *Reconciler) { r.TenantEventPublisher = &fakeTenantEventPublisher{} },
+			want: []string{holdFinalizer, EndAnnouncementFinalizer},
+		},
+		{
+			name:   "remove end-announcement",
+			delete: true,
+			seed:   []string{holdFinalizer, EndAnnouncementFinalizer},
+			wire:   func(r *Reconciler) { r.TenantEventPublisher = &fakeTenantEventPublisher{} },
+			want:   []string{holdFinalizer},
 		},
 		{
 			name:   "remove tenant-networking",

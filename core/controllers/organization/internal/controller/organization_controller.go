@@ -61,7 +61,8 @@ import (
 // satisfies it in production; unit tests inject a fake. The interface (rather
 // than a concrete *natsbus.Publisher field) keeps the Reconciler testable and
 // lets main.go leave the field nil on a no-NATS install (Catalyst-Zero), where
-// the emit degrades to a logged no-op.
+// nobody listens and nothing is announced. Publish returns nil only when the
+// message system has confirmed the event.
 type TenantEventPublisher interface {
 	Publish(ctx context.Context, subject string, ev *natsbus.Event) error
 }
@@ -134,8 +135,8 @@ type Reconciler struct {
 	// half of teardown (per-Org vCluster Flux + tenant-networking) and never
 	// publishes tenant.deleted, so the org-tenants Kustomization perpetually
 	// recreates the ns + HRs (#5364). Nil on a no-NATS install (Catalyst-Zero /
-	// NATS_URL unset) — the publish then degrades to a logged no-op, matching
-	// pre-#5364 behavior. Interface for testability + nil-safety.
+	// NATS_URL unset): nothing is announced and no Organization is held for it.
+	// Interface for testability.
 	TenantEventPublisher TenantEventPublisher
 
 	// PerOrgRealmEnabled gates the per-Org Keycloak realm auto-wiring
@@ -518,14 +519,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// tenant-service's DELETE /api/organizations/{id} route did), so the
 		// org-tenants Kustomization perpetually recreated the ns + HRs.
 		//
-		// Published FIRST (before dropping any finalizer) + BEST-EFFORT: a nil
-		// publisher (no NATS) or a publish failure logs + continues — it NEVER
-		// blocks finalizer removal, so a NATS hiccup cannot wedge the CR in
-		// Terminating. We are unambiguously in the delete path (DeletionTimestamp
-		// is set), which is the only guard the consumer's idempotent git prune
-		// needs against a day-2-reinstall race. A duplicate publish across
-		// finalizer-requeue passes is harmless (the consumer prune is idempotent).
-		r.publishTenantDeleted(ctx, &org)
+		// Sent first, and the object is released only once the message system has
+		// confirmed it (end_announcement.go). A failure does not stop the
+		// teardown below: the ended Organization's workloads and sign-in do not
+		// outlive it because the message system is down. Only an Organization
+		// that was already being deleted when this controller learned the
+		// finalizer cannot take it any more; the finalizers it has hold it
+		// instead, so its teardown waits.
+		unannounced := r.announceEnd(ctx, &org)
+		if unannounced != nil && !containsFinalizer(org.Finalizers, EndAnnouncementFinalizer) {
+			return ctrl.Result{}, r.waitForAnnouncement(ctx, &org, unannounced)
+		}
 
 		// Per-Org vCluster Flux teardown (PR #3700 §4.3). The Flux CR pair
 		// carries NO ownerRef (cross-namespace GC trap), so the GC won't
@@ -610,12 +614,31 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				return ctrl.Result{}, fmt.Errorf("remove per-org-realm finalizer: %w", uerr)
 			}
 		}
+		if unannounced != nil {
+			return ctrl.Result{}, r.waitForAnnouncement(ctx, &org, unannounced)
+		}
+		if _, err := r.writeFinalizers(ctx, &org, removeEndAnnouncementFinalizer); err != nil {
+			return ctrl.Result{}, fmt.Errorf("remove end-announcement finalizer: %w", err)
+		}
 		// The agent-space finalizer (AIP-204), last: its owner is declared by
 		// the chart (AgentSpaceEnabled).
 		if err := r.releaseAgentSpaceFinalizer(ctx, &org); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
+	}
+
+	// Every Organization is held at its end until the message system has
+	// confirmed the announcement (end_announcement.go), where there is one. Same
+	// requeue-after-add pattern as the finalizers below.
+	if r.TenantEventPublisher != nil {
+		changed, err := r.writeFinalizers(ctx, &org, ensureEndAnnouncementFinalizer)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("add end-announcement finalizer: %w", err)
+		}
+		if changed {
+			return ctrl.Result{Requeue: true}, nil
+		}
 	}
 
 	// Drift check: a CR's slug field must match the resource name
@@ -1255,64 +1278,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: stopLifts + time.Second}, nil
 	}
 	return ctrl.Result{}, nil
-}
-
-// publishTenantDeleted best-effort emits the canonical `tenant.deleted` domain
-// event so the provisioning service's tenant.deleted consumer runs the SECOND
-// half of Org teardown — pruning the `org-tenants` gitops dir (the <slug>
-// Namespace manifest + tenant HelmReleases). See the Reconcile deletion-branch
-// comment + the TenantEventPublisher field doc for the split-teardown root
-// cause (#5364).
-//
-// Contract (all enforced here so callers stay a single line):
-//   - Nil publisher (no NATS / Catalyst-Zero) → silent no-op: the Org-delete
-//     path degrades to its pre-#5364 behavior, never a wedge.
-//   - The payload carries {id, slug} both set to the Org slug, and tenant_id,
-//     the tenant's own id from the Organization's label ("" when it has none).
-//     The consumer deletes only the Organization of that tenant: the slug may
-//     belong to a new Organization when the event is delivered.
-//   - The publish is BOUNDED (5s ctx) and BEST-EFFORT: a marshal error, a nil
-//     typed publisher, a broker stall, or a Nak all log a warning and RETURN —
-//     the finalizer removal in the caller proceeds regardless, so a NATS hiccup
-//     can never strand the CR in Terminating. The consumer's git prune is
-//     idempotent, so the next tenant.deleted (or a live re-walk) reconverges.
-func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organization) {
-	if r.TenantEventPublisher == nil {
-		// No NATS wired (NATS_URL unset) — degrade to pre-#5364 behavior. The
-		// org-controller half of teardown still runs; only the org-tenants prune
-		// (which requires the bus) is skipped, exactly as before this fix.
-		return
-	}
-	slug := org.Spec.Slug
-	if slug == "" {
-		slug = org.Name
-	}
-	ev, err := natsbus.NewEvent("tenant.deleted", "organization-controller", slug,
-		map[string]string{
-			// id is set to the slug so the envelope is non-empty and
-			// shape-compatible with tenant-service; tenant_id says which
-			// Organization of that name is meant (the provisioning service's
-			// handleTenantDeleted).
-			"id":        slug,
-			"slug":      slug,
-			"tenant_id": strings.TrimSpace(org.Labels[orgTenantIDLabel]),
-		})
-	if err != nil {
-		r.Log.Error(err, "tenant.deleted: build event failed — skipping publish (finalizer proceeds; #5364)",
-			"slug", slug)
-		return
-	}
-	// Bound the wait so a broker stall cannot hang the delete. On timeout/err we
-	// log + continue — the finalizer must not wedge on a NATS hiccup.
-	pubCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := r.TenantEventPublisher.Publish(pubCtx, natsbus.SubjectTenantDeleted, ev); err != nil {
-		r.Log.Error(err, "tenant.deleted: publish failed — org-tenants gitops prune deferred (finalizer still proceeds; consumer prune is idempotent on the next tenant.deleted / re-walk; #5364)",
-			"slug", slug, "subject", natsbus.SubjectTenantDeleted)
-		return
-	}
-	r.Log.Info("tenant.deleted published — provisioning consumer will prune the org-tenants gitops dir (ns + tenant HelmReleases) (#5364)",
-		"slug", slug, "subject", natsbus.SubjectTenantDeleted)
 }
 
 // reconcileConsoleServing brings up the last piece of the per-Org customer

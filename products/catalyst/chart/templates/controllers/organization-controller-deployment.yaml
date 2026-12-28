@@ -320,6 +320,20 @@ spec:
             # (organization-agent-space-deployment.yaml) writes each
             # Organization's space, so this Pod starts and reconciles whether
             # kit slot 86 is installed, healthy or neither.
+            {{- /* NATS_URL (SVC-649): the message system the controller announces the end
+                 of an Organization on. The same address as the services that hear it
+                 (NATS_URL in templates/org-services/configmap.yaml). Not set without a
+                 Sovereign FQDN (no message system there) or when
+                 controllers.organization.env names its own. */ -}}
+            {{- $defaultNATS := "" -}}
+            {{- if .Values.global.sovereignFQDN -}}
+              {{- $defaultNATS = "nats://nats-jetstream.nats-system.svc.cluster.local:4222" -}}
+            {{- end -}}
+            {{- $natsURL := default $defaultNATS (index (default (dict) .Values.orgServices.eventBus) "natsURL") -}}
+            {{- if and $natsURL (not (hasKey (default (dict) .Values.controllers.organization.env) "NATS_URL")) }}
+            - name: NATS_URL
+              value: {{ $natsURL | quote }}
+            {{- end }}
             {{- range $k, $v := .Values.controllers.organization.env }}
             - name: {{ $k | quote }}
               value: {{ $v | quote }}
