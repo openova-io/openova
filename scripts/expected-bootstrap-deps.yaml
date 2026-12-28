@@ -456,11 +456,11 @@ slots:
     # is now enforced upstream by the cloud-init / Kustomization
     # graph rather than by an entry in this list.
     #
-    # #4639: + bp-dragonfly. The cutover registry-pivot (step-04, the
+    # #4639: + bp-dragonfly. The cutover registry-pivot (the
     # Dragonfly rewrite) flips the bp-dragonfly dfdaemon mesh's upstream
     # ghcr -> local Harbor + adds the registry.<fqdn> -> cilium-gateway
     # hostAlias. The dfdaemon DaemonSet + seed-peer + their ConfigMaps
-    # (slot 06) must exist before step-04 can patch them, so the cutover
+    # (slot 06) must exist before registry-pivot can patch them, so the cutover
     # HR depends on bp-dragonfly being Ready.
     depends_on: [bp-gitea, bp-harbor, bp-dragonfly]
     wave: W2.K1

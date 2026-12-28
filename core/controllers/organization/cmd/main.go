@@ -142,7 +142,8 @@ func main() {
 	helmRepoNs := envOr("CATALYST_VCLUSTER_HELMREPO_NAMESPACE", "vcluster-system")
 	// #3760 (Refs #3376 #3754): the Sovereign-local Harbor host the per-Org
 	// vCluster images pull through (proxy-cache). Default harbor.openova.io;
-	// cutover Step-04 flips it to harbor.<sovereign-fqdn>. Without proxying,
+	// after the cutover's step registry-pivot the nodes' containerd mirror answers
+	// that host from the Sovereign's own registry. Without proxying,
 	// the harbor-proxy-pull Kyverno ClusterPolicy DENIES the StatefulSet.
 	vclusterImageRegistry := envOr("CATALYST_VCLUSTER_IMAGE_REGISTRY", "harbor.openova.io")
 	branch := envOr("CATALYST_GITEA_BRANCH", "main")

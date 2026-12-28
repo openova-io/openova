@@ -18,7 +18,7 @@
 #
 # harbor-core then died with SQLSTATE 28P01 and, because upstream harbor
 # treats a DB-auth failure as FATAL, crashlooped — taking harbor-jobservice
-# with it and stalling the sovereignty cutover at step-02.
+# with it and stalling the sovereignty cutover at harbor-projects.
 #
 # The bp-postgres 0.2.13 side-gate already stops the WRONG-MINT half (a
 # replica-role region must not mint role Secrets). This checks the CONSUMER

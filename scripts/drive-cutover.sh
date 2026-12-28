@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # drive-cutover.sh — canonical, RELIABLE cutover monitor + auto-heal for a
-# converged Sovereign. Banks the mechanics learned live on hw250 (2026-07-14,
+# converged Sovereign. Banks the mechanics learned live (2026-07-14,
 # #5051) so no future session hand-derives ad-hoc monitor scripts (seven
 # generations tonight, two with false-positive stuck-detectors, one sed bug).
 #
@@ -8,8 +8,8 @@
 #   Polls the self-sovereign-cutover-status ConfigMap, re-POSTs the runner-SA
 #   trigger to resume on watch-loss, and AUTO-HEALS the three failure modes
 #   that recur under a mid-cutover chart/image publish race + RWO-EVS churn:
-#     1. step-06/07/08 "MISSING <ref>" — a workload image/chart the step-03
-#        prewarm didn't mirror (published mid-cutover, RT-11). Heals by
+#     1. a pivot step or egress-block-test: "MISSING <ref>" — a workload image/chart harbor-prewarm
+#        didn't mirror (published mid-cutover, RT-11). Heals by
 #        skopeo-copying the exact ref ghcr -> registry.<fqdn>, then re-POST.
 #     2. runner attempt-lock wedge (409 cutover-in-progress after an
 #        out-of-band Job delete, no reset endpoint) — heals with a same-named
@@ -55,7 +55,7 @@ heal_missing(){
   local ref="$1" hp gt path tag
   hp="$(harbor_pw)"; gt="$(ghcr_tok)"
   [ -n "$hp" ] || { echo "    heal: no harbor pw; skip"; return 1; }
-  # ref forms: registry.<fqdn>/openova-io/... OR harbor.openova.io/proxy-*/... OR ghcr.io/...
+  # ref forms: registry.<fqdn>/openova-io/... OR <mothership registry>/proxy-*/... OR ghcr.io/...
   # Normalize to a ghcr source + local dest path.
   local src dest local_path
   case "$ref" in

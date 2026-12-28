@@ -138,9 +138,9 @@ func (c *Client) follower(f Follower) *Client {
 	return fc
 }
 
-// notMirrored are the repositories no push mirror carries: the cutover copies
-// openova/openova into each region itself and rewrites it there (steps 01 and
-// 06 and their follower legs), so a push mirror would overwrite each region's
+// notMirrored are the repositories no push mirror carries: the bootstrap kit
+// seeds openova/openova in each region itself and the cutover commits there
+// (upstream-flip, ownership-pivot), so a push mirror would overwrite each region's
 // own commits. The same list as mirror.skipRepos of bp-gitea.
 var notMirrored = map[string]bool{"openova/openova": true}
 

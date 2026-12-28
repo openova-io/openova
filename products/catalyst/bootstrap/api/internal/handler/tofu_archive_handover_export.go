@@ -15,7 +15,7 @@
 // `secret/catalyst/tofu-phase0-archive` in OpenBao, which is the durable
 // handover marker the cutover's 425 gate keys on. Sealing it fires the
 // Self-Sovereignty Cutover engine (CATALYST_FIRE_CUTOVER_ON_HANDOVER,
-// #3127), whose Step 09 mints the real Gitea API token + patches
+// #3127), whose step gitea-token-mint (earlier charts) minted and patched
 // `secret/org-services/provisioning-github-token` with the
 // `catalyst.openova.io/token-source=self-sovereign-cutover-step-09`
 // annotation. The `org-services/provisioning` Pod's `wait-for-cutover-token` init

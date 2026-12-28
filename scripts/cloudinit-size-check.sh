@@ -236,7 +236,7 @@ fixture_cp_common() {
     load_balancer_ipv4                = "203.0.113.10"
     console_load_balancer_ipv4        = "203.0.113.11"
     sovereign_region_role             = "primary"
-    # #5017 keystone — provider API CIDRs (inline-YAML array) for the step-08
+    # #5017 keystone — provider API CIDRs (inline-YAML array) for the egress-block-test
     # deny-egress allow-list; every real templatefile() map supplies it.
     provider_api_cidrs_yaml           = "[]"
 HCL

@@ -14,16 +14,16 @@ package orgtenantrepos
 // would be written into those values — the same re-tether #5439 names, one
 // field over.
 //
-// THE SEAM: cutover step-07 Phase 3e stamps
+// THE SEAM: the step catalyst-api-env-patch of earlier cutover charts stamped
 // CATALYST_LOCAL_IMAGE_REGISTRY_HOST=harbor.<sovereign-fqdn> — the exact host
-// step-10 pivots the platform vClusters to (`target_host=
+// their step vcluster-registry-pivot pivoted the platform vClusters to (`target_host=
 // harbor.${SOVEREIGN_FQDN}`). It appears in NO chart manifest, so it survives
 // restarts and helm/Flux 3-way merges; CATALYST_VCLUSTER_IMAGE_REGISTRY does
 // NOT (products/catalyst/chart/templates/controllers/
 // organization-controller-deployment.yaml templates it), so a `kubectl set env`
 // on that var is reverted by the next Flux-driven helm upgrade. The stamp also
 // repairs a residual #5527 hole observed live on hw292: catalyst-api carries
-// the step-07 issuer fact but BOTH SOVEREIGN_FQDN and CATALYST_OTECH_FQDN are
+// the issuer fact but BOTH SOVEREIGN_FQDN and CATALYST_OTECH_FQDN are
 // empty, so a derivation with no explicit stamp fails safe to the mothership.
 //
 // Refs #5439 #5527 #4885.
@@ -39,7 +39,7 @@ const MothershipVClusterImageRegistry = "harbor.openova.io"
 //
 //   - configured non-empty AND not the mothership literal → explicit operator
 //     host, wins outright (Inviolable Principle #4).
-//   - localImageRegistryHost → the step-07 Phase 3e stamp, normalised.
+//   - localImageRegistryHost → the catalyst-api-env-patch stamp, normalised.
 //   - a pivot fact (localRegistryURL / the issuer pair) AND a resolvable FQDN
 //     → harbor.<fqdn>.
 //   - a fact WITHOUT an FQDN → fail safe to the configured host.

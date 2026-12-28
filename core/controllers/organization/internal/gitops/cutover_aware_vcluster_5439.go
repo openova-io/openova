@@ -9,7 +9,7 @@ package gitops
 // IMAGE registry host stayed a compile-time literal — `harbor.openova.io`,
 // the MOTHERSHIP Harbor. Render() writes `vcluster/vcluster.yaml` into the
 // per-Org Gitea tree on EVERY Organization reconcile, so a Sovereign that has
-// genuinely passed its cutover (including the step-08 deny-egress proof) has
+// genuinely passed its cutover (including the deny-egress proof of its step egress-block-test) has
 // the mothership host written back into a Flux-owned source by the next org
 // mutation. Verified on the live object, not by reading the template:
 //
@@ -34,13 +34,14 @@ package gitops
 // manifest and therefore survives a 3-way strategic merge). The durable seam
 // has to be here, in the generator.
 //
-// THE SEAM: cutover step-07 Phase 3e (added with this fix) stamps
+// THE SEAM: the step catalyst-api-env-patch of earlier cutover charts (deleted
+// since) stamped
 // CATALYST_LOCAL_IMAGE_REGISTRY_HOST=harbor.<sovereign-fqdn> onto the
 // organization-controller, provisioning and catalyst-api Deployments. That
 // var appears in NO chart manifest, so it survives restarts and helm/Flux
 // 3-way merges; `kubectl set env` rolls the Deployment, so the regenerating
 // process always carries the fact. The value is byte-identical to the host
-// step-10 (vcluster-registry-pivot) already pivots the three platform
+// their step vcluster-registry-pivot pivoted the three platform
 // vClusters to — `target_host="harbor.${SOVEREIGN_FQDN}"` — so the generated
 // source and the pivoted objects agree and Flux has nothing to drift-correct.
 //
@@ -48,11 +49,11 @@ package gitops
 //
 //   - SovereignFQDN / HostCluster alone: set from BIRTH on every Sovereign, so
 //     branching on it would point a PRE-cutover Sovereign's vClusters at a
-//     local Harbor whose proxy-cache projects do not exist yet (step-02) and
-//     which holds no mirrored images (step-03) — every per-Org vCluster would
+//     local Harbor whose proxy-cache projects do not exist yet and
+//     which holds no mirrored images (harbor-prewarm) — every per-Org vCluster would
 //     ImagePullBackOff during the whole pre-cutover life of the Sovereign.
-//   - The #3667 durable seal (cutoverComplete=true): flips only AFTER step-08's
-//     deny-egress hold passes, while the generated source must already be local
+//   - The #3667 durable seal (cutoverComplete=true): flips only AFTER
+//     egress-block-test's deny-egress hold passes, while the generated source must already be local
 //     DURING the hold. Same reasoning #5527 recorded.
 //   - Rewriting CATALYST_VCLUSTER_IMAGE_REGISTRY in the bootstrap-kit overlay:
 //     the overlay is rendered once at prov time from a pre-cutover context; it
@@ -76,11 +77,11 @@ const mothershipHarborHost = "harbor.openova.io"
 //   - configured non-empty AND not the mothership literal → an operator (or a
 //     future cutover step) has named an explicit host; it wins outright
 //     (Inviolable Principle #4).
-//   - localImageRegistryHost non-empty → the step-07 Phase 3e stamp, the exact
+//   - localImageRegistryHost non-empty → the catalyst-api-env-patch stamp, the exact
 //     final host; normalised (scheme + trailing slash stripped) and returned.
-//   - else a pivot fact (localRegistryURL — step-07 Phase 3d's chart OCI base
-//     — or the step-07 Phase 3b issuer pair) AND a resolvable FQDN →
-//     harbor.<fqdn>, matching step-10's target_host exactly.
+//   - else a pivot fact (localRegistryURL — catalyst-api-env-patch's chart OCI base
+//     — or its issuer pair) AND a resolvable FQDN →
+//     harbor.<fqdn>, matching vcluster-registry-pivot's target_host exactly.
 //   - a pivot fact WITHOUT an FQDN is an inconsistent state this generator
 //     cannot mint a registry host from — fail safe to the configured host
 //     rather than emit one that resolves nowhere.
@@ -131,7 +132,7 @@ func normalizeRegistryHost(v string) string {
 // vclusterImageRegistryFor reads the process env and resolves the image
 // registry host the rendered per-Org manifests declare. Called at render time
 // (per reconcile), so the value tracks the Deployment's CURRENT env — the pod
-// rolls when step-07 Phase 3e stamps it, and every subsequent regeneration
+// rolls when the env is stamped, and every subsequent regeneration
 // emits the local host.
 func vclusterImageRegistryFor(configured string, fqdnCandidates ...string) string {
 	return resolveVClusterImageRegistry(

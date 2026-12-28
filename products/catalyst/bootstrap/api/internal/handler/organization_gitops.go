@@ -102,8 +102,8 @@ type orgTenantTemplateData struct {
 	// Harbor proxy-cache, exactly like the CNPG image the chart already
 	// proxies through `<registry>/proxy-ghcr`. Per Inviolable Principle #4
 	// it's read from env (CATALYST_VCLUSTER_IMAGE_REGISTRY — the same knob
-	// the org-controller uses), never hardcoded; cutover Step-04 (ADR-0002)
-	// flips it to harbor.<sovereign-fqdn> post-handover.
+	// the org-controller uses), never hardcoded; after the cutover's step
+	// registry-pivot (ADR-0002) the Sovereign's own registry answers it.
 	VClusterImageRegistry string
 
 	// Purchase — the ratio-sized resources of every container the customer's
@@ -146,8 +146,8 @@ func renderOrganizationOverlay(rec store.OrganizationProvisionRecord, versions O
 	// MIRROR-EVERYTHING (#3785): the Sovereign-local Harbor proxy host every
 	// per-tenant app image routes through. Same env knob + default the
 	// org-controller uses for the vCluster image (CATALYST_VCLUSTER_IMAGE_
-	// REGISTRY, default harbor.openova.io); cutover Step-04 flips it to
-	// harbor.<sovereign-fqdn> post-handover (ADR-0002). Read here so the
+	// REGISTRY, default harbor.openova.io); after the cutover's step
+	// registry-pivot the Sovereign's own registry answers it. Read here so the
 	// WordPress HelmRelease's `global.imageRegistry` is never hardcoded
 	// (Inviolable Principle #4).
 	// #5439: cutover-aware. The chart ALWAYS stamps this env with the

@@ -83,8 +83,8 @@ type Inputs struct {
 	// the Sovereign Harbor proxy-cache (`<registry>/proxy-ghcr/loft-sh/...`),
 	// exactly like the platform's own bp-dmz/mgmt/rtz-vcluster charts.
 	// Per Inviolable Principle #4 it's read from env, never hardcoded;
-	// cutover Step-04 (ADR-0002) flips it to `harbor.<sovereign-fqdn>`
-	// post-handover.
+	// after the cutover's step registry-pivot (ADR-0002) the nodes'
+	// containerd mirror answers it from the Sovereign's own registry.
 	VClusterImageRegistry string
 
 	// PlanSlug is the plan slug (a package sku of the offer without "plan.";

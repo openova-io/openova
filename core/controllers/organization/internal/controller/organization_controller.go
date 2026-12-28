@@ -194,8 +194,9 @@ type Reconciler struct {
 	// VClusterImageRegistry is the Sovereign-local Harbor host the
 	// per-Org vCluster images pull through (proxy-cache). Default
 	// the mothership's registry. Per Inviolable Principle #4 it's read from
-	// env (CATALYST_VCLUSTER_IMAGE_REGISTRY), never hardcoded — cutover
-	// Step-04 flips it to harbor.<sovereign-fqdn>. See gitops.Inputs
+	// env (CATALYST_VCLUSTER_IMAGE_REGISTRY), never hardcoded; after the
+	// cutover's step registry-pivot the nodes' containerd mirror answers
+	// that host from the Sovereign's own registry. See gitops.Inputs
 	// for the harbor-proxy-pull admission rationale (#3760).
 	VClusterImageRegistry string
 

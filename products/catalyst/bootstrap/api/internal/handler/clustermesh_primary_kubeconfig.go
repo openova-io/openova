@@ -1,7 +1,7 @@
 // clustermesh_primary_kubeconfig.go — #5131 primary (local) kubeconfig
 // self-materialization for the in-cluster (chroot) Sovereign.
 //
-// Root cause (#5131, root-caused live on hw259, a healthy fresh 2-region
+// Root cause (#5131, root-caused live on a healthy fresh 2-region
 // Huawei Sovereign):
 //
 //	The mothership writes each provisioned Sovereign's PRIMARY (region-a)
@@ -82,8 +82,8 @@ func (h *Handler) chrootServesDeployment(dep *Deployment) bool {
 // EMPTY. client-go's NewBearerAuthWithRefreshRoundTripper builds a
 // NON-refreshing round-tripper when the token file is empty, so every one of
 // those long-lived reflectors kept presenting the ORIGINAL token forever.
-// Once the bound token rotated (~1h post-cutover, after the step-08 deny-egress
-// hold / step-04 node rolls tore down the watch streams), every watch + every
+// Once the bound token rotated (~1h post-cutover, after the egress-block-test deny-egress
+// hold / registry-pivot node rolls tore down the watch streams), every watch + every
 // resource-GET on the local region-a client flooded 401 Unauthorized and the
 // console went DEGRADED — even though a freshly-read token authenticates 200.
 //
