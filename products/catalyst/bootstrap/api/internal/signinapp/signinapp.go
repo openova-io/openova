@@ -1,6 +1,6 @@
 // Package signinapp names the application a person goes on to after the sign-in
 // page, by the name of its registered sign-in client, and gives the address of
-// that application's own page for the way back.
+// that application's public page for the way back, where its registration names one.
 //
 // An application sends the person to the realm, and the realm sends them on to
 // this server's own sign-in page. What reaches the page of the application they
@@ -12,7 +12,8 @@
 // which registered client is asked for, but not what is registered for it: name and
 // address are those of the realm, and what the realm does not know has neither.
 // Because the choice is free, a registration counts for the way back only when the
-// platform made it (ownerMark).
+// platform made it (ownerMark), when it names a public page (publicPage), and when
+// that page lies below the Sovereign's own domain.
 package signinapp
 
 import (
@@ -50,6 +51,12 @@ const (
 	// a sign-in in front of its consoles and have no page without a session, so a
 	// marked client never has a way back and no list of namespaces is needed.
 	ownerMark = "bp-sso-bridge.owner-namespace"
+	// publicPage is the attribute with which the platform's own registration of an
+	// application names a page of it that everybody can read. Most applications
+	// have none: their start page begins the sign-in again, and a link to it leads
+	// a person back to where they are. The bridge removes every attribute with
+	// this prefix from what a namespace submits, so no Organization can name one.
+	publicPage = "bp-sso-bridge.public-page"
 )
 
 // lookup returns the registered client with this id.
@@ -61,8 +68,8 @@ type lookup func(ctx context.Context, id string) (keycloak.OIDCClient, error)
 // it cannot read, an unknown or disabled client and a realm that does not answer:
 // a reader cannot tell these apart, and learns something only with the random id
 // of a client. The name alone is empty for a client without a plain name, the
-// address alone for one that a namespace registered or that has not exactly one
-// registered page.
+// address alone for one that a namespace registered or that names no public page
+// on its one registered host.
 type Handler struct {
 	find  lookup
 	slots chan struct{}
@@ -119,7 +126,7 @@ func (h *Handler) application(ctx context.Context, state string) application {
 	if _, marked := client.Attributes[ownerMark]; marked {
 		return application{Name: name}
 	}
-	return application{Name: name, Address: address(client.RedirectURIs)}
+	return application{Name: name, Address: address(client.Attributes[publicPage], client.RedirectURIs, os.Getenv("SOVEREIGN_FQDN"))}
 }
 
 // plain says whether a registered name may stand on the sign-in page. An

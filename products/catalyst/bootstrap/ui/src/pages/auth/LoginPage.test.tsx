@@ -215,6 +215,7 @@ describe('LoginPage — the return address is never shown', () => {
     ['with its name', { name: 'Agenity', address: 'https://app.example.test/' }, 'Back to Agenity (app.example.test)'],
     ['without a name', { name: '', address: 'https://app.example.test/' }, 'Back to the application (app.example.test)'],
     ['with a port', { name: 'Agenity', address: 'https://app.example.test:8443/' }, 'Back to Agenity (app.example.test:8443)'],
+    ['on a page below the start page', { name: 'Agenity', address: 'https://app.example.test/about/the-app' }, 'Back to Agenity (app.example.test)'],
     ['whose name is another host', { name: 'console.example.test', address: 'https://app.example.test/' }, 'Back to console.example.test (app.example.test)'],
   ])('leads back to the registered page of the application, %s', async (_name, body, text) => {
     await renderAnswered(body)
@@ -241,7 +242,13 @@ describe('LoginPage — the return address is never shown', () => {
     ['a backslash in the host', 'https://foreign.example.test\\.example.test/'],
     ['an encoded letter', 'https://%66oreign.example.test/'],
     ['a wildcard', 'https://*'],
-    ['a page below the start page', 'https://app.example.test/callback'],
+    ['a host without a path', 'https://app.example.test'],
+    ['a page with a query', 'https://app.example.test/about?to=x'],
+    ['a page with a mark', 'https://app.example.test/about#x'],
+    ['a step upwards', 'https://app.example.test/about/../login'],
+    ['an encoded step upwards', 'https://app.example.test/%2e%2e/login'],
+    ['an encoded letter in the path', 'https://app.example.test/%6cogin'],
+    ['two slashes in the path', 'https://app.example.test//foreign.example.test/'],
     ['a line break', 'https://app.example.test\n/'],
   ])('shows no way back when the address of the server is %s', async (_name, address) => {
     await renderAnswered({ name: 'Agenity', address })

@@ -149,6 +149,7 @@ func TestAsksTheRealm(t *testing.T) {
 	t.Setenv("CATALYST_KC_ADDR", realm.URL)
 	t.Setenv("CATALYST_KC_REALM", "")
 	t.Setenv("CATALYST_KC_SA_CLIENT_ID", "")
+	t.Setenv("SOVEREIGN_FQDN", "example.com")
 	old := secretfile.ServerDir
 	secretfile.ServerDir = t.TempDir()
 	t.Cleanup(func() { secretfile.ServerDir = old })
@@ -159,10 +160,14 @@ func TestAsksTheRealm(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(secretfile.ServerDir, secretfile.ClientSecretKey), []byte("made-up"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := answer(t, New(), "random.tab."+part); got["name"] != "Grafana" || got["address"] != "https://grafana.example.com/" {
-		t.Errorf("answer %q, want Grafana and its page", got)
+	if got := answer(t, New(), "random.tab."+part); got["name"] != "Grafana" || got["address"] != "" {
+		t.Errorf("no public page is named: answer %q, want the name alone", got)
 	}
-	attributes = `{"bp-sso-bridge.owner-namespace":"acme"}`
+	attributes = `{"bp-sso-bridge.public-page":"https://grafana.example.com/public"}`
+	if got := answer(t, New(), "random.tab."+part); got["name"] != "Grafana" || got["address"] != "https://grafana.example.com/public" {
+		t.Errorf("a public page is named: answer %q, want Grafana and that page", got)
+	}
+	attributes = `{"bp-sso-bridge.public-page":"https://grafana.example.com/public","bp-sso-bridge.owner-namespace":"acme"}`
 	if got := answer(t, New(), "random.tab."+part); got["name"] != "Grafana" || got["address"] != "" {
 		t.Errorf("registered by a namespace: answer %q, want the name alone", got)
 	}

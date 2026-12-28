@@ -44,15 +44,19 @@ function applicationRequest(next: string | undefined): string | null {
 
 interface Application {
   name: string
-  /** The application's own page, the target of the way back. */
+  /** The application's public page, the target of the way back. */
   address: string
 }
+
+/** Plain words between single slashes: no query, no mark, nothing encoded. */
+const PUBLIC_PATH = /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]*$/
 
 /** The address when it is a plain https page, else empty: it becomes a link. */
 function pageAddress(address: unknown): string {
   if (typeof address !== 'string' || !address.startsWith('https://')) return ''
   try {
-    return address === `${new URL(address).origin}/` ? address : ''
+    const url = new URL(address)
+    return address === url.origin + url.pathname && PUBLIC_PATH.test(url.pathname) ? address : ''
   } catch {
     return ''
   }
