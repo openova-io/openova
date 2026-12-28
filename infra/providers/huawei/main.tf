@@ -1105,7 +1105,7 @@ locals {
   # hosts.toml and applies it in Go map order, not list order, so the two
   # rules must be mutually exclusive: RE2 has no negative lookahead, so the
   # catch-all is anchored to NOT match the openova-io/openova/ prefix by a
-  # first-mismatch alternation (hw182, 2026-06-22).
+  # first-mismatch alternation.
   node_registry_hosted_rewrites = {
     "ghcr.io" = {
       "^openova-io/openova/(.*)"                                                                                                                                                                     = "openova-io/openova/$1"
