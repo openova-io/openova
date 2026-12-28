@@ -17,13 +17,13 @@
 //     nodes' own MTU is the packs' setting, which the wiring never writes);
 //  4. probe: every region holds a fresh handshake with every peer and
 //     reaches the peer's gateway through the tunnel;
-//  5. only then write the mesh keys into the sovereign-tls and bootstrap-kit
-//     Kustomizations of every paired region.
+//  5. only then write the mesh keys of every paired region, which its
+//     sovereign-tls and bootstrap-kit Kustomizations read.
 //
 // A deployment with no entry pairing two groups makes no call at all. A
 // gateway's private key never leaves its node: of the status object only
 // the publicKey, peers and mtu fields are read, and nothing else is written.
-// Every write goes through the caller's Kustomization writer (Wiring.Write).
+// Every write goes through the caller's writer of the wiring (Wiring.Write).
 package sitetunnel
 
 import (
@@ -40,10 +40,11 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 )
 
 // Names of the status object the gateway agent publishes in its region.
@@ -57,11 +58,10 @@ const (
 
 // Names of the Flux objects the wiring writes into and reads from.
 const (
-	FluxNamespace         = "flux-system"
-	BootstrapKit          = "bootstrap-kit"
-	SovereignTLS          = "sovereign-tls"
-	VariablesName         = "sovereign-variables"
-	requestedAtAnnotation = "reconcile.fluxcd.io/requestedAt"
+	FluxNamespace = "flux-system"
+	BootstrapKit  = "bootstrap-kit"
+	SovereignTLS  = "sovereign-tls"
+	VariablesName = "sovereign-variables"
 )
 
 // Substitute keys the wiring owns.
@@ -134,10 +134,10 @@ type Wiring struct {
 	Entries  []Entry
 	Clusters []Cluster
 	Dynamic  func(kubeconfig string) (dynamic.Interface, error)
-	// Write is the caller's one merge patch of a flux-system Kustomization in a
-	// region (the parent's existing writer of the kit's substitutes): this
-	// package computes what to write and never patches a region itself.
-	Write       func(ctx context.Context, dyn dynamic.Interface, name string, body []byte) error
+	// Write makes the values effective for the named flux-system
+	// Kustomizations of a region and says whether it changed anything: this
+	// package computes what to write and never writes to a region itself.
+	Write       func(ctx context.Context, c Cluster, dyn dynamic.Interface, kustomizations []string, values map[string]string) (bool, error)
 	CallTimeout time.Duration // per API call; DefaultCallTimeout
 	Budget      time.Duration // until the tunnel must answer; ProbeBudget
 	Interval    time.Duration // between passes; DefaultInterval
@@ -296,7 +296,7 @@ func (w Wiring) bind(regions []*region) error {
 		return errors.New("site tunnel: no dynamic client factory")
 	}
 	if w.Write == nil {
-		return errors.New("site tunnel: no Kustomization writer")
+		return errors.New("site tunnel: no writer of the wiring")
 	}
 	for _, r := range regions {
 		dyn, err := w.Dynamic(r.cluster.Kubeconfig)
@@ -522,7 +522,7 @@ func (w Wiring) writeTunnel(ctx context.Context, r *region) (bool, error) {
 		RouteMTU:      PairMeshMTU,
 		Peers:         []TunnelPeer{},
 	}
-	have, err := w.substitute(ctx, r.dyn, BootstrapKit)
+	have, err := w.substitute(ctx, r, BootstrapKit)
 	if err != nil {
 		return false, err
 	}
@@ -559,11 +559,11 @@ func (w Wiring) writeTunnel(ctx context.Context, r *region) (bool, error) {
 		return false, err
 	}
 	want := map[string]string{KeyEnabled: "true", KeyTunnel: string(encoded)}
-	return w.patchKeys(ctx, r.dyn, BootstrapKit, have, want)
+	return w.Write(ctx, r.cluster, r.dyn, []string{BootstrapKit}, want)
 }
 
-// writtenKeys returns the peer keys of the SITE_TUNNEL_JSON value already
-// inline on a bootstrap-kit, by peer name.
+// writtenKeys returns the peer keys of the SITE_TUNNEL_JSON value a
+// bootstrap-kit already reads, by peer name.
 func writtenKeys(have map[string]string) map[string]string {
 	out := map[string]string{}
 	var values []TunnelValue
@@ -620,7 +620,7 @@ func (w Wiring) notAnswering(regions []*region) error {
 	return fmt.Errorf("site tunnel not answering in both directions, mesh not wired: %s", strings.Join(names, " | "))
 }
 
-// wireMesh writes the mesh keys into the sovereign-tls and bootstrap-kit
+// wireMesh writes the mesh keys for the sovereign-tls and bootstrap-kit
 // Kustomizations of every paired region: the in-pack peers of the region's
 // sovereign-variables plus each cross-group peer, dialled at its gateway
 // address through the tunnel.
@@ -645,12 +645,9 @@ func (w Wiring) wireMeshRegion(ctx context.Context, r *region) error {
 		return err
 	}
 	want := map[string]string{KeyMeshEnabled: "true", KeyMeshAuthMode: "cluster", KeyMeshPeers: peers}
-	for _, name := range []string{SovereignTLS, BootstrapKit} {
-		if _, err := w.patchDiff(ctx, r.dyn, name, want); err != nil {
-			return fmt.Errorf("kustomization %s/%s: %w", FluxNamespace, name, err)
-		}
-	}
-	return nil
+	// One call with both names: they read the same values.
+	_, err = w.Write(ctx, r.cluster, r.dyn, []string{SovereignTLS, BootstrapKit}, want)
+	return err
 }
 
 // meshPeers merges the cross-group peers into the region's in-pack list by name.
@@ -690,59 +687,16 @@ func (w Wiring) meshPeers(ctx context.Context, r *region) (string, error) {
 	return string(out), err
 }
 
-func (w Wiring) substitute(ctx context.Context, dyn dynamic.Interface, name string) (map[string]string, error) {
-	cctx, cancel := context.WithTimeout(ctx, pick(w.CallTimeout, DefaultCallTimeout))
+// substitute returns the values Flux applies to a Kustomization of the region.
+func (w Wiring) substitute(ctx context.Context, r *region, name string) (map[string]string, error) {
+	timeout := pick(w.CallTimeout, DefaultCallTimeout)
+	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	obj, err := dyn.Resource(kustomizationGVR).Namespace(FluxNamespace).Get(cctx, name, metav1.GetOptions{})
+	obj, err := r.dyn.Resource(kustomizationGVR).Namespace(FluxNamespace).Get(cctx, name, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}
-	have, _, err := unstructured.NestedStringMap(obj.Object, "spec", "postBuild", "substitute")
-	if err != nil {
-		return nil, fmt.Errorf("kustomization %s/%s postBuild.substitute: %w", FluxNamespace, name, err)
-	}
-	return have, nil
-}
-
-// patchDiff merge-patches only the keys whose inline value differs, with a
-// reconcile stamp, through the caller's writer (Wiring.Write). It reports
-// whether a patch was sent.
-func (w Wiring) patchDiff(ctx context.Context, dyn dynamic.Interface, name string, want map[string]string) (bool, error) {
-	have, err := w.substitute(ctx, dyn, name)
-	if err != nil {
-		return false, err
-	}
-	return w.patchKeys(ctx, dyn, name, have, want)
-}
-
-// patchKeys is patchDiff against substitute values already read.
-func (w Wiring) patchKeys(ctx context.Context, dyn dynamic.Interface, name string, have, want map[string]string) (bool, error) {
-	diff := map[string]any{}
-	for k, v := range want {
-		if cur, ok := have[k]; !ok || cur != v {
-			diff[k] = v
-		}
-	}
-	if len(diff) == 0 {
-		return false, nil
-	}
-	now := time.Now()
-	if w.Now != nil {
-		now = w.Now()
-	}
-	body, err := json.Marshal(map[string]any{
-		"metadata": map[string]any{"annotations": map[string]any{requestedAtAnnotation: now.UTC().Format(time.RFC3339Nano)}},
-		"spec":     map[string]any{"postBuild": map[string]any{"substitute": diff}},
-	})
-	if err != nil {
-		return false, err
-	}
-	cctx, cancel := context.WithTimeout(ctx, pick(w.CallTimeout, DefaultCallTimeout))
-	defer cancel()
-	if err := w.Write(cctx, dyn, name, body); err != nil {
-		return false, err
-	}
-	return true, nil
+	return crossregion.KitSubstitutes(ctx, r.cluster.Core, obj, timeout)
 }
 
 func (w Wiring) emit(level, msg string) {

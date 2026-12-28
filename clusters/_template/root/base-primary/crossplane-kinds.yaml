@@ -1,0 +1,39 @@
+# crossplane-kinds (SOV-643): Ready once Crossplane's kinds can be applied, and
+# nothing else. A Kustomization that applies an object of Crossplane names it in
+# dependsOn.
+#
+# Why a Kustomization of its own: Flux checks a Kustomization's whole folder
+# against the API server before it applies any of it, so one object of a kind
+# that is not there yet (`no matches for kind "Composition" in version
+# "apiextensions.crossplane.io/v1"`) keeps every other object of the folder
+# away. The kinds come with the release bp-crossplane (slot 04), dependsOn of a
+# Kustomization names Kustomizations only, and the one that applies the release,
+# bootstrap-kit, is Ready only when the whole kit is. This one applies one
+# ConfigMap that nothing reads and has two health checks: the definition of the
+# kind Composition is established, and the release bp-crossplane is Ready, so
+# the webhook that admits a Composition answers.
+#
+# timeout and retryInterval are short: until Crossplane is there each check ends
+# after one minute and frees its worker of the controller.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: crossplane-kinds
+  namespace: flux-system
+spec:
+  interval: 5m
+  retryInterval: 30s
+  timeout: 1m
+  path: ./clusters/_template/crossplane-kinds
+  prune: true
+  sourceRef:
+    kind: OCIRepository
+    name: catalog
+  healthChecks:
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      name: compositions.apiextensions.crossplane.io
+    - apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      name: bp-crossplane
+      namespace: flux-system

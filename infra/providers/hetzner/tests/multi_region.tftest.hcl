@@ -1069,15 +1069,15 @@ run "node_registry_file_follows_the_variables_document" {
       configs = { "registry.parent.example.test" = { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } } }
       mirrors = {
         "*"                         = { endpoint = ["https://registry.sov.example.test"] }
-        "docker.io"                 = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "gcr.io"                    = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-gcr/$1" } }
-        "ghcr.io"                   = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-ghcr/$1" } }
-        "harbor.openova.io"         = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"] }
-        "quay.io"                   = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-quay/$1" } }
-        "registry-1.docker.io"      = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "registry.k8s.io"           = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-k8s/$1" } }
+        "docker.io"                 = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "gcr.io"                    = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-gcr/$1" } }
+        "ghcr.io"                   = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-ghcr/$1" } }
+        "harbor.openova.io"         = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"] }
+        "quay.io"                   = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-quay/$1" } }
+        "registry-1.docker.io"      = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "registry.k8s.io"           = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-k8s/$1" } }
         "registry.sov.example.test" = { endpoint = ["https://registry.sov.example.test"] }
-        "xpkg.upbound.io"           = { endpoint = ["https://registry.sov.example.test", "https://xpkg.example.test"] }
+        "xpkg.upbound.io"           = { endpoint = ["https://xpkg.example.test", "https://registry.sov.example.test"] }
       }
     })
     error_message = "SOV-132: the registry file must follow the rule of contract C5 for the document of this test."
@@ -1528,12 +1528,12 @@ run "post_back_render_fits_the_size_guards_with_room" {
 
   # SOV-132: this document has no origin per name and its origin host is not a
   # proxy name: every name takes the origin registry, the origin host gets an
-  # entry of its own (local first), and only it gets the robot login.
+  # entry of its own (origin first), and only it gets the robot login.
   assert {
     condition = (
       length(yamldecode(local.registry_mirror_yaml_hetzner).mirrors) == 11
-      && jsonencode(yamldecode(local.registry_mirror_yaml_hetzner).mirrors[var.variables["ORIGIN_REGISTRY_HOST"]]) == jsonencode({ endpoint = ["https://${var.variables["LOCAL_REGISTRY_HOST"]}", "https://${var.variables["ORIGIN_REGISTRY_HOST"]}"] })
-      && alltrue([for n, m in yamldecode(local.registry_mirror_yaml_hetzner).mirrors : m.endpoint[1] == "https://${var.variables["ORIGIN_REGISTRY_HOST"]}" if length(m.endpoint) == 2])
+      && jsonencode(yamldecode(local.registry_mirror_yaml_hetzner).mirrors[var.variables["ORIGIN_REGISTRY_HOST"]]) == jsonencode({ endpoint = ["https://${var.variables["ORIGIN_REGISTRY_HOST"]}", "https://${var.variables["LOCAL_REGISTRY_HOST"]}"] })
+      && alltrue([for n, m in yamldecode(local.registry_mirror_yaml_hetzner).mirrors : m.endpoint[0] == "https://${var.variables["ORIGIN_REGISTRY_HOST"]}" if length(m.endpoint) == 2])
       && jsonencode(keys(yamldecode(local.registry_mirror_yaml_hetzner).configs)) == jsonencode([var.variables["ORIGIN_REGISTRY_HOST"]])
       && strcontains(local.secondary_region_worker_cloud_init["nbg1-1"], "    content: |\n      ${local.registry_mirror_yaml_hetzner}\n")
     )

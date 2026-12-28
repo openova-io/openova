@@ -461,16 +461,16 @@ func TestRegistriesYAMLTwoEndpointsThenOne(t *testing.T) {
 	}
 	before := parse(b)
 	local, origin := "https://registry.alpha.example.org", "https://registry.parent.example.net"
-	if got := before["quay.io"]; !reflect.DeepEqual(got.Endpoint, []string{local, origin}) || got.Rewrite["(.*)"] != "proxy-quay/$1" {
+	if got := before["quay.io"]; !reflect.DeepEqual(got.Endpoint, []string{origin, local}) || got.Rewrite["(.*)"] != "proxy-quay/$1" {
 		t.Errorf("quay.io before the flip: %+v", got)
 	}
-	if got := before["docker.io"].Endpoint; !reflect.DeepEqual(got, []string{local, "http://registry.parent.example.net:5002"}) {
+	if got := before["docker.io"].Endpoint; !reflect.DeepEqual(got, []string{"http://registry.parent.example.net:5002", local}) {
 		t.Errorf("docker.io must use its proxy endpoint: %v", got)
 	}
 	if got := before["ghcr.io"].Rewrite; !reflect.DeepEqual(got, map[string]string{"^openova-io/openova/(.*)": "openova-io/openova/$1"}) {
 		t.Errorf("ghcr.io must take the hosted rewrite: %v", got)
 	}
-	if got := before["registry.parent.example.net"].Endpoint; !reflect.DeepEqual(got, []string{local, origin}) {
+	if got := before["registry.parent.example.net"].Endpoint; !reflect.DeepEqual(got, []string{origin, local}) {
 		t.Errorf("origin host entry: %v", got)
 	}
 	if got := before["registry.alpha.example.org"].Endpoint; !reflect.DeepEqual(got, []string{local}) {
@@ -501,7 +501,7 @@ func TestRegistriesYAMLTwoEndpointsThenOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := parse(b)["quay.io"].Endpoint; !reflect.DeepEqual(got, []string{"http://127.0.0.1:65001", local, origin}) {
+	if got := parse(b)["quay.io"].Endpoint; !reflect.DeepEqual(got, []string{"http://127.0.0.1:65001", origin, local}) {
 		t.Errorf("with the node-local proxy: %v", got)
 	}
 	if _, err := v.RegistriesYAML("", []byte("not-a-proxied-name.example:\n  a: b\n")); err == nil {

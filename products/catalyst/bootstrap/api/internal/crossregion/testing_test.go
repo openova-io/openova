@@ -22,7 +22,9 @@ import (
 
 const testTimeout = 5 * time.Second
 
-func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+func quietLog() *slog.Logger { return textLog(io.Discard) }
+
+func textLog(w io.Writer) *slog.Logger { return slog.New(slog.NewTextHandler(w, nil)) }
 
 // fakeRegion is a fake cluster that knows HelmReleases, Kustomizations and
 // ExternalSecrets (v1 and v1beta1). An ExternalSecret is seeded into its own

@@ -1,9 +1,13 @@
 package bootstrapkit
 
 // A release of the kit whose workload waits for a definition that only a later
-// release brings, and that cannot depend on that release, waits for its
-// workload long enough for the later release to arrive, and never gives up its
+// release brings waits for that release in its dependsOn, never inside its own
 // install.
+//
+// helm-controller runs a few releases at once (platform/flux/chart/values.yaml,
+// --concurrent). A release that waits inside its install holds one of these
+// places, and the release it waits for may then find none; a release that waits
+// on dependsOn holds none.
 //
 // bp-model-gateway (slot 81) renders the meter in the primary
 // (platform/model-gateway/chart/templates/meter.yaml). The meter lists
@@ -11,21 +15,18 @@ package bootstrapkit
 // until the definition exists it runs, is not ready and asks again
 // (core/services/model-meter/main.go, serveMeter). The definition is carried
 // only by bp-catalyst-platform's crds/ (slot 13), which the kit suspends in
-// every other region, so slot 81 cannot depend on it (render test R11). The
-// release therefore waits for its workload: Ready then means that the gateway
-// has a meter. Its wait must outlast the later release's own install, because
-// the phase-1 watch of catalyst-api reads a failed install as failed, and its
-// install is retried for ever.
+// every other region. A plain dependency would never be met there, so the
+// dependency carries an expression (readyExpr) that takes a suspended release
+// as passed: there the slot renders no meter.
 //
 // For each entry of laterDefinitions:
 //
 //	L1  the definition is in the later release's chart and not in the
 //	    release's own chart (the reason for the entry still holds);
-//	L2  the release does not depend on the later release (if it did, the
-//	    dependency would wait for the definition and the entry is stale);
-//	L3  the install and the upgrade wait for the workload (no disableWait),
-//	    and the install longer than the later release's install timeout, which
-//	    starts no earlier than this release's may;
+//	L2  the release depends on the later release, with exactly the
+//	    expression ldwReadyExpr;
+//	L3  the install and the upgrade wait for the workload (no disableWait):
+//	    Ready then means that the gateway has a meter;
 //	L4  spec.install.remediation.retries is -1.
 
 import (
@@ -37,7 +38,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -50,9 +50,17 @@ type laterDefinition struct {
 	OwnChart  string // its chart, from the repository root
 	WaitsFor  string // metadata.name of the CustomResourceDefinition
 	From      string // the HelmRelease that brings the definition
-	FromSlot  string // the kit file of that release
 	FromChart string // that release's chart, from the repository root
 }
+
+// ldwReadyExpr passes where the kit suspends the later release, and asks for
+// Ready of its current generation where it does not. helm-controller evaluates
+// the expression in place of its own check, so it states that check in full.
+const ldwReadyExpr = "(has(dep.spec.suspend) && dep.spec.suspend) || " +
+	"(has(dep.status.observedGeneration) && " +
+	"dep.status.observedGeneration == dep.metadata.generation && " +
+	"has(dep.status.conditions) && " +
+	"dep.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True'))"
 
 var laterDefinitions = []laterDefinition{{
 	Slot:      "81-bp-model-gateway.yaml",
@@ -60,7 +68,6 @@ var laterDefinitions = []laterDefinition{{
 	OwnChart:  "platform/model-gateway/chart",
 	WaitsFor:  "organizations.orgs.openova.io",
 	From:      "bp-catalyst-platform",
-	FromSlot:  "13-bp-catalyst-platform.yaml",
 	FromChart: "products/catalyst/chart",
 }}
 
@@ -117,42 +124,36 @@ func ldwRelease(raw []byte, name string) (map[string]any, error) {
 	}
 }
 
-// ldwInstallTimeout is the install timeout of a release: spec.install.timeout,
-// else spec.timeout, else Flux's default.
-func ldwInstallTimeout(hr map[string]any) (time.Duration, error) {
-	d, _, err := ftbDuration(hr, ftbFluxDefault, []string{"spec", "install", "timeout"}, []string{"spec", "timeout"})
-	return d, err
-}
-
-// ldwJudge applies L2 to L4 to a release; later is the later release.
-func ldwJudge(hr, later map[string]any, from string) []string {
+// ldwJudge applies L2 to L4 to a release; from is the later release.
+func ldwJudge(hr map[string]any, from string) []string {
 	var out []string
 	deps, _ := ftbDig(hr, "spec", "dependsOn").([]any)
+	found := false
 	for _, d := range deps {
-		if ftbDig(d, "name") == from {
-			out = append(out, fmt.Sprintf("L2 it depends on %s, which waits for the definition: the entry is stale, remove it", from))
+		if ftbDig(d, "name") != from {
+			continue
 		}
+		found = true
+		if e := ftbDig(d, "readyExpr"); e != ldwReadyExpr {
+			out = append(out, fmt.Sprintf("L2 its dependency on %s has the readyExpr %q: without exactly ldwReadyExpr it never starts where the kit suspends that release, or starts before it is Ready", from, fmt.Sprint(e)))
+		}
+	}
+	if !found {
+		out = append(out, fmt.Sprintf("L2 it does not depend on %s, which brings the definition: its install waits for it inside a place of helm-controller", from))
 	}
 	for _, a := range ldwActions {
 		if ftbDig(hr, "spec", a, "disableWait") == true {
 			out = append(out, fmt.Sprintf("L3 spec.%s.disableWait is true: the release is Ready with a workload that never came up", a))
 		}
 	}
-	own, err := ldwInstallTimeout(hr)
-	other, errLater := ldwInstallTimeout(later)
-	if err := errors.Join(err, errLater); err != nil {
-		out = append(out, fmt.Sprintf("L3 %v", err))
-	} else if own <= other {
-		out = append(out, fmt.Sprintf("L3 the install waits %s, not longer than the install of %s may take (%s): it fails before the definition arrives, and phase 1 reads the failed release as failed", own, from, other))
-	}
 	if r := ftbDig(hr, "spec", "install", "remediation", "retries"); r != -1 {
-		out = append(out, fmt.Sprintf("L4 spec.install.remediation.retries is %v, not -1: the install gives up before %s brings the definition, and phase 1 reads the failed release as failed", r, from))
+		out = append(out, fmt.Sprintf("L4 spec.install.remediation.retries is %v, not -1: the install gives up, and phase 1 reads the failed release as failed", r))
 	}
 	return out
 }
 
-// TestLaterDefinitionWait_KitDoesNotGiveUp applies L1 to L4 to every entry.
-func TestLaterDefinitionWait_KitDoesNotGiveUp(t *testing.T) {
+// TestLaterDefinitionWait_KitWaitsOnTheDependency applies L1 to L4 to every entry.
+func TestLaterDefinitionWait_KitWaitsOnTheDependency(t *testing.T) {
 	root := repoRoot(t)
 	for _, e := range laterDefinitions {
 		if ok, err := ldwCarries(filepath.Join(root, e.FromChart), e.WaitsFor); err != nil || !ok {
@@ -171,17 +172,7 @@ func TestLaterDefinitionWait_KitDoesNotGiveUp(t *testing.T) {
 			t.Errorf("%s: %v", e.Slot, err)
 			continue
 		}
-		laterRaw, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "bootstrap-kit", e.FromSlot)) //nolint:gosec // a slot file of this repository
-		if err != nil {
-			t.Errorf("%s: %v", e.Release, err)
-			continue
-		}
-		later, err := ldwRelease(laterRaw, e.From)
-		if err != nil {
-			t.Errorf("%s: %v", e.FromSlot, err)
-			continue
-		}
-		for _, p := range ldwJudge(hr, later, e.From) {
+		for _, p := range ldwJudge(hr, e.From) {
 			t.Errorf("%s (%s): %s", e.Release, e.Slot, p)
 		}
 	}
@@ -190,26 +181,34 @@ func TestLaterDefinitionWait_KitDoesNotGiveUp(t *testing.T) {
 // TestLaterDefinitionWait_EachRuleCanFail proves the judge is not vacuous: each
 // shape breaks the rules named and no other.
 func TestLaterDefinitionWait_EachRuleCanFail(t *testing.T) {
-	action := func(timeout string, disableWait bool, retries int) map[string]any {
-		return map[string]any{"timeout": timeout, "disableWait": disableWait, "remediation": map[string]any{"retries": retries}}
+	action := func(disableWait bool, retries int) map[string]any {
+		return map[string]any{"disableWait": disableWait, "remediation": map[string]any{"retries": retries}}
 	}
-	later := map[string]any{"spec": map[string]any{"install": action("30m", true, -1)}}
+	const from = "bp-catalyst-platform"
+	on := func(name, expr string) map[string]any {
+		d := map[string]any{"name": name}
+		if expr != "" {
+			d["readyExpr"] = expr
+		}
+		return d
+	}
+	waits, never, holds := action(false, -1), action(true, -1), on(from, ldwReadyExpr)
 	for name, c := range map[string]struct {
 		install, upgrade map[string]any
-		dependsOn        string
+		dependsOn        map[string]any
 		want             string
 	}{
-		"waits long and never gives up":   {action("60m", false, -1), action("60m", false, 3), "bp-cilium", ""},
-		"gives up after a short wait":     {action("10m", false, 5), action("10m", false, 3), "bp-cilium", "L3 L4"},
-		"does not wait for its workload":  {action("60m", true, -1), action("60m", true, 3), "bp-cilium", "L3 L3"},
-		"depends on the later release":    {action("60m", false, -1), action("60m", false, 3), "bp-catalyst-platform", "L2"},
-		"waits as long as the later one":  {action("30m", false, -1), action("60m", false, 3), "bp-cilium", "L3"},
-		"names a timeout that is no time": {action("long", false, -1), action("60m", false, 3), "bp-cilium", "L3"},
+		"waits for the later release and its workload": {waits, waits, holds, ""},
+		"does not depend on the later release":         {waits, waits, on("bp-cilium", ""), "L2"},
+		"depends on it with Flux's own check":          {waits, waits, on(from, ""), "L2"},
+		"depends on it with another expression":        {waits, waits, on(from, "true"), "L2"},
+		"does not wait for its workload":               {never, never, holds, "L3 L3"},
+		"gives up after five installs":                 {action(false, 5), waits, holds, "L4"},
 	} {
 		hr := map[string]any{"spec": map[string]any{"install": c.install, "upgrade": c.upgrade,
-			"dependsOn": []any{map[string]any{"name": c.dependsOn}}}}
+			"dependsOn": []any{c.dependsOn}}}
 		var rules []string
-		got := ldwJudge(hr, later, "bp-catalyst-platform")
+		got := ldwJudge(hr, from)
 		for _, p := range got {
 			rules = append(rules, strings.Fields(p)[0])
 		}
