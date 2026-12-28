@@ -130,7 +130,7 @@ spec:
       # 0.1.8 (#2737, 2026-06-11): full kyverno-Enforce compliance re-cut.
       # Whole-chart audit vs the live baseline policies confirms every
       # container the chart ships already passes harbor-proxy-pull (proxy
-      # glob), image-tag-pinned (0.4.2 / postgresql:16), probes-present
+      # glob), image-tag-pinned (0.4.2 / postgresql:16.4-1), probes-present
       # (both probes on the app container) and cilium-l7-mtls (enforced
       # label, 0.1.7). Re-cut publishes the corrected chart so the FIX
       # propagates past the stale pre-0.1.7 artifact that test Sovereign first admitted.

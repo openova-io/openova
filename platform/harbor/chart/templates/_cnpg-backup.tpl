@@ -41,12 +41,20 @@ once per render and kept in the values block, so that every object carries it.
 {{- get $names $key -}}
 {{- end -}}
 
-{{/* spec.backup of the Cluster; empty without a bucket. */}}
+{{/* spec.env and spec.backup of the Cluster; empty without a bucket. The two variables of
+     the environment make the S3 client of the archiver send and check a checksum only
+     where the operation demands one: a newer client adds one to every upload, and an
+     S3-compatible object store of a cloud may refuse it, so that nothing is archived. */}}
 {{- define "bp-harbor.cnpgBackupSpec" -}}
 {{- if include "bp-harbor.cnpgBackupOn" . -}}
 {{- $store := .backup.objectStore -}}
 {{- $secret := required "postgres.backup needs the registry's object store Secret when postgres.backup.objectStore.bucket is set (decision record 0036, B1 database row)" .secret -}}
 {{- $region := required "postgres.backup.region is required when postgres.backup.objectStore.bucket is set (decision record 0036, B1 database row)" .backup.region -}}
+env:
+  - name: AWS_REQUEST_CHECKSUM_CALCULATION
+    value: when_required
+  - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+    value: when_required
 backup:
   retentionPolicy: {{ .backup.retentionPolicy | default "30d" | quote }}
   barmanObjectStore:

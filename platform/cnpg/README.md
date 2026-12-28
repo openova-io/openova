@@ -82,6 +82,14 @@ spec:
     size: 10Gi
     storageClass: <storage-class>
 
+  # The archiver's S3 client sends a checksum only where the operation demands one:
+  # some S3-compatible stores refuse every upload that carries it.
+  env:
+    - name: AWS_REQUEST_CHECKSUM_CALCULATION
+      value: when_required
+    - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+      value: when_required
+
   backup:
     barmanObjectStore:
       destinationPath: s3://cnpg-backups/<org>

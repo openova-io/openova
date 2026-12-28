@@ -228,8 +228,8 @@ runcmd:
       sleep 5
     done
 
-  # ── #3735 (2026-06-17): BACKGROUND pre-pull of the CNPG postgresql:16 image ──
-  # The ~150 MB `harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16` cold-
+  # ── #3735 (2026-06-17): BACKGROUND pre-pull of the CNPG postgresql:16.4-1 image ──
+  # The ~150 MB `harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.4-1` cold-
   # pulls in 7+ min through the bastion harbor-cache on this IPv4-only VPC. When
   # several CNPG clusters (gitea / keycloak / harbor / powerdns / openova-flow,
   # plus the cnpg-pair replicas) get co-scheduled onto a worker during the Phase-1
@@ -257,7 +257,7 @@ runcmd:
         CRICTL="$(command -v crictl || ls /var/lib/rancher/k3s/data/*/bin/crictl 2>/dev/null | head -1 || echo "")"
         sleep 5
       done
-      IMG="harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16"
+      IMG="harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.4-1"
       echo "[prepull-cnpg] $(date -u +%FT%TZ) pulling $IMG via $CRICTL" >> "$log" 2>&1
       if [ -n "$CRICTL" ] && [ -x "$CRICTL" ]; then
         "$CRICTL" pull "$IMG" >> "$log" 2>&1 || echo "[prepull-cnpg] pull failed (non-fatal; kubelet will pull on demand)" >> "$log" 2>&1

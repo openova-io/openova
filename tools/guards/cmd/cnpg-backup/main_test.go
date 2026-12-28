@@ -13,6 +13,11 @@ const (
 {{- $live := lookup "postgresql.cnpg.io/v1" "Cluster" .namespace .name | default dict -}}
 {{- end -}}
 {{- define "x.cnpgBackupSpec" -}}
+env:
+  - name: AWS_REQUEST_CHECKSUM_CALCULATION
+    value: when_required
+  - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+    value: when_required
 backup:
   barmanObjectStore:
     destinationPath: s3://b/database/r/n
@@ -99,6 +104,7 @@ func second(name, enabled string) string {
 
 func TestRules(t *testing.T) {
 	const c, h, k = "platform/x/chart/templates/cluster.yaml", "platform/x/chart/templates/_backup.tpl", "clusters/_template/bootstrap-kit/10-x.yaml"
+	const v = "platform/x/chart/values.yaml"
 	cut := func(text, part string) string {
 		if !strings.Contains(text, part) {
 			t.Fatalf("the fixture has no %q", part)
@@ -145,6 +151,31 @@ func TestRules(t *testing.T) {
 			want: []string{"no backup.region", "backup.objectStore.bucket", "backup.objectStore.endpoint"}},
 		{name: "an exempt entry nothing needs", exempt: map[string]string{"platform/x/chart/templates/gone.yaml": "why"},
 			want: []string{"stands in exempt without need"}},
+		{name: "no request checksum setting", change: map[string]string{h: cut(helper, "  - name: AWS_REQUEST_CHECKSUM_CALCULATION\n    value: when_required\n")},
+			want: []string{"without AWS_REQUEST_CHECKSUM_CALCULATION=when_required"}},
+		{name: "no response checksum setting", change: map[string]string{h: cut(helper, "  - name: AWS_RESPONSE_CHECKSUM_VALIDATION\n    value: when_required\n")},
+			want: []string{"without AWS_RESPONSE_CHECKSUM_VALIDATION=when_required"}},
+		{name: "another checksum value", change: map[string]string{h: strings.Replace(helper, "value: when_required", "value: when_supported", 1)},
+			want: []string{"without AWS_REQUEST_CHECKSUM_CALCULATION=when_required"}},
+		{name: "a floating version in the values", change: map[string]string{v: "cluster:\n  pgVersion: \"16\"\n"},
+			want: []string{v + ": the database image stands on the floating tag 16:"}},
+		{name: "a floating default in the template", change: map[string]string{c: cluster + "# note\n{{- $v := .Values.pgVersion | default \"16\" }}\n"},
+			want: []string{"floating tag 16:"}},
+		{name: "a floating image in the values", change: map[string]string{v: "image: ghcr.io/cloudnative-pg/postgresql:latest\n"},
+			want: []string{"floating tag latest:"}},
+		{name: "a flavour of a major version", change: map[string]string{v: "image: ghcr.io/cloudnative-pg/postgresql:16-bullseye\n"},
+			want: []string{"floating tag 16-bullseye:"}},
+		{name: "a floating tag beside its repository", change: map[string]string{v: "image:\n  repository: ghcr.io/cloudnative-pg/postgresql\n  # why\n  tag: \"16\"\n"},
+			want: []string{"floating tag 16:"}},
+		{name: "a floating default of the Blueprint", change: map[string]string{"platform/x/blueprint.yaml": "properties:\n  pgVersion:\n    type: string\n    description: the version\n    default: \"16\"\n"},
+			want: []string{"floating tag 16:"}},
+		{name: "a floating version in the kit", change: map[string]string{k: slot + "      pgVersion: \"17\"\n"},
+			want: []string{"floating tag 17:"}},
+		{name: "a floating image in the first boot", change: map[string]string{"infra/x/boot.tftpl": "  imageName: ghcr.io/cloudnative-pg/postgresql:16\n"},
+			want: []string{"floating tag 16:"}},
+		{name: "pinned images", change: map[string]string{
+			v:                    "a: ghcr.io/cloudnative-pg/postgresql:16.4\nb: ghcr.io/cloudnative-pg/postgresql:16@sha256:" + strings.Repeat("a", 64) + "\npgVersion: \"16.4-1\"\nrepository: ghcr.io/cloudnative-pg/postgresql\ntag: \"16.4\"\n# pgVersion: \"16\"\n",
+			"infra/x/boot.tftpl": "  # ghcr.io/cloudnative-pg/postgresql:16\n  imageName: ghcr.io/cloudnative-pg/postgresql:16.4-1\n"}},
 		{name: "a slot without the bucket", change: map[string]string{k: strings.Replace(slot, "postgres.backup.objectStore.bucket", "postgres.other", 1)},
 			want: []string{"backup.objectStore.bucket"}},
 		{name: "a slot with an optional endpoint", change: map[string]string{k: strings.Replace(slot, "objectStore.endpoint\n", "objectStore.endpoint\n      optional: true\n", 1)},

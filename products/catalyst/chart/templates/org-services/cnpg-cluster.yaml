@@ -89,7 +89,7 @@ spec:
   {{- if eq (int (.Values.orgPostgres.cluster.instances | default 1)) 1 }}
   enablePDB: false
   {{- end }}
-  imageName: {{ .Values.orgPostgres.cluster.imageName | default "harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql" }}:{{ .Values.orgPostgres.cluster.pgVersion | default "16" }}
+  imageName: {{ .Values.orgPostgres.cluster.imageName | default "harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql" }}:{{ .Values.orgPostgres.cluster.pgVersion | default "16.4-1" }}
 
   # Annotations CNPG propagates onto every Secret it generates
   # (org-pg-app, org-pg-superuser, org-pg-replication, ...). Reflector

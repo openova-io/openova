@@ -4,28 +4,46 @@
 //
 //  1. a template with a Cluster holds the backup section (barmanObjectStore with
 //     a destinationPath), written there or in a define it includes;
+//
 //  2. the same Cluster has a ScheduledBackup: in a define the template includes,
 //     or in a template of the same folder. The archive alone restores nothing;
+//
 //  3. a kit release of such a chart gives it the bucket and the endpoint of the
 //     Sovereign's object store (valuesFrom, targetPath ending in
 //     objectStore.bucket and objectStore.endpoint), none of them optional, and a
 //     backup.region. A chart leaves the section out without a bucket, so a
 //     release that lacks these installs a database without a backup, silently;
+//
 //  4. a chart with a Cluster that no kit release installs stands in noKit, with
 //     the reason: nothing in the kit turns its backup on;
+//
 //  5. the archive belongs to one life of the database, not to its name: the
 //     section's serverName comes from a define that reads the live Cluster
 //     (lookup). The operator refuses a non-empty archive for a new data
 //     directory, so a Cluster made again under a fixed serverName, or under none
 //     (then it is the Cluster's name), never archives and fills its volume;
+//
 //  6. the names of all lives are recorded in a ConfigMap that outlives the
 //     release (label backup-archives, resource policy keep), found like the
 //     ScheduledBackup. Without it nobody knows which archive to restore.
 //
+//  7. a Cluster with a backup section sets AWS_REQUEST_CHECKSUM_CALCULATION and
+//     AWS_RESPONSE_CHECKSUM_VALIDATION to when_required in its env: newer S3
+//     clients in the operand image send a request checksum by default, and some
+//     S3-compatible stores refuse the upload. A Cluster that cannot archive keeps
+//     its log files, and a former primary among its instances never gets ready;
+//
+//  8. no image of a Cluster stands on a floating tag (none but a major version, a
+//     flavour of one, or a word like latest): the tag moves, and with it the
+//     tools that write the archive. A tag with a minor version, or a digest, is
+//     pinned.
+//
 // An entry of exempt or noKit that nothing needs is a finding too.
 //
 // It reads the text of platform/, products/ and core/ */templates/ and
-// clusters/_template/bootstrap-kit/. Not seen: a Cluster inside a packed
+// clusters/_template/bootstrap-kit/; for rule 8 every YAML, helper and OpenTofu
+// file of platform/, products/, core/, clusters/ and infra/ outside the tests.
+// Not seen: a Cluster inside a packed
 // dependency (charts/*.tgz), one whose apiVersion or kind is computed, and the
 // values an Organization's own install passes (its release is made at run time).
 // Run from tools/guards: go run ./cmd/cnpg-backup [-root <tree>]. Exit 0 every
@@ -93,6 +111,85 @@ var (
 	switchedOff = regexp.MustCompile(`(?m)^    (?:enabled|clusterSubstrate):\s*false\s*$`)
 	backupKey   = regexp.MustCompile(`(?m)^( *)backup:\s*$`)
 )
+
+// checksumEnv are the variables of rule 7, each with the entry that sets it.
+var checksumEnv = map[string]*regexp.Regexp{
+	"AWS_REQUEST_CHECKSUM_CALCULATION": envEntry("AWS_REQUEST_CHECKSUM_CALCULATION"),
+	"AWS_RESPONSE_CHECKSUM_VALIDATION": envEntry("AWS_RESPONSE_CHECKSUM_VALIDATION"),
+}
+
+func envEntry(name string) *regexp.Regexp {
+	return regexp.MustCompile(`(?m)^\s*- name:\s*["']?` + name + `["']?\s*\n\s*value:\s*["']?when_required["']?\s*$`)
+}
+
+// The places a tag of the operand image is written in (rule 8).
+var (
+	pinnedTag  = regexp.MustCompile(`^[0-9]+\.[0-9]`)
+	imageTag   = regexp.MustCompile(`cloudnative-pg/postgresql:([A-Za-z0-9_][A-Za-z0-9._-]*)(@sha256:[0-9a-f]{64})?`)
+	versionTag = regexp.MustCompile(`\bpgVersion["']?\s*:[ \t]*["']?([A-Za-z0-9_][A-Za-z0-9._-]*)`)
+	defaultTag = regexp.MustCompile(`\bpgVersion\s*\|\s*default\s+["']?([A-Za-z0-9_][A-Za-z0-9._-]*)`)
+	schemaTag  = regexp.MustCompile(`(?m)^ *(?:- )?pgVersion:[ \t]*\n(?:[ \t]*\n| *(?:type|title|description|examples|enum|pattern):.*\n| *- .*\n)*? *default:[ \t]*["']?([A-Za-z0-9_][A-Za-z0-9._-]*)`)
+	splitTag   = regexp.MustCompile(`(?m)^ *repository:[ \t]*["']?[^\s"']*cloudnative-pg/postgresql["']?[ \t]*\n(?:[ \t]*\n)* *tag:[ \t]*["']?([A-Za-z0-9_][A-Za-z0-9._-]*)`)
+)
+
+// floatingTags returns the floating tags of the operand image in one text.
+func floatingTags(text string) (tags []string) {
+	for _, m := range imageTag.FindAllStringSubmatch(text, -1) {
+		if m[2] == "" && !pinnedTag.MatchString(m[1]) {
+			tags = append(tags, m[1])
+		}
+	}
+	for _, re := range []*regexp.Regexp{versionTag, defaultTag, schemaTag, splitTag} {
+		for _, m := range re.FindAllStringSubmatch(text, -1) {
+			if !pinnedTag.MatchString(m[1]) {
+				tags = append(tags, m[1])
+			}
+		}
+	}
+	return tags
+}
+
+// judgeImages returns the findings of rule 8.
+func judgeImages(root string) (findings []string, err error) {
+	for _, top := range []string{"platform", "products", "core", "clusters", "infra"} {
+		err := filepath.WalkDir(filepath.Join(root, top), func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if os.IsNotExist(err) && p == filepath.Join(root, top) {
+					return nil
+				}
+				return err
+			}
+			if d.IsDir() {
+				switch d.Name() {
+				case "node_modules", "tests", "testdata", ".terraform":
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			switch filepath.Ext(p) {
+			case ".yaml", ".yml", ".tpl", ".tf", ".tftpl":
+			default:
+				return nil
+			}
+			b, err := os.ReadFile(p) // #nosec G304 -- a file of the tree
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			for _, tag := range floatingTags(strip(string(b))) {
+				findings = append(findings, rel+": the database image stands on the floating tag "+tag+": name a minor version (16.4-1) or a digest; a tag that moves changes the archive's tools without a change here")
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return findings, nil
+}
 
 // isKind says that one document is a CloudNativePG object of the kind.
 func isKind(doc, kind string) bool {
@@ -250,7 +347,7 @@ func readChart(root, dir string) (chart, error) {
 	return c, err
 }
 
-// judgeCharts returns the findings of rules 1, 2, 5 and 6, the charts with a Cluster,
+// judgeCharts returns the findings of rules 1, 2, 5, 6 and 7, the charts with a Cluster,
 // the number of Clusters and the exempt entries that were used.
 func judgeCharts(charts []chart, exempt map[string]string) (findings []string, with map[string]bool, clusters int, used map[string]bool) {
 	with, used = map[string]bool{}, map[string]bool{}
@@ -272,6 +369,13 @@ func judgeCharts(charts []chart, exempt map[string]string) (findings []string, w
 				}
 				if fixedName[f.path] == "" && section.MatchString(text) && !c.ownsArchive(text) {
 					findings = append(findings, f.path+": the archive has a fixed name: take serverName from the chart's cnpgArchiveName, which keeps the name of the live Cluster and forms a new one when there is none; a Cluster made again never archives into its old archive")
+				}
+				if section.MatchString(text) {
+					for name, set := range checksumEnv {
+						if !set.MatchString(text) {
+							findings = append(findings, f.path+": a CloudNativePG Cluster that archives without "+name+"=when_required in its env: an S3-compatible store may refuse every upload; the chart's cnpgBackupSpec sets it")
+						}
+					}
 				}
 				reached := c.reach(f.body)
 				scheduled, recorded := hasKind(reached, "ScheduledBackup"), hasRecord(reached)
@@ -334,6 +438,11 @@ func run(root string, exempt, noKit map[string]string) (findings []string, summa
 	if clusters == 0 {
 		return nil, "", fmt.Errorf("no CloudNativePG Cluster in a chart under %s", root)
 	}
+	images, err := judgeImages(root)
+	if err != nil {
+		return nil, "", err
+	}
+	findings = append(findings, images...)
 	slots, err := filepath.Glob(filepath.Join(root, kitDir, "*.yaml"))
 	if err != nil {
 		return nil, "", err
@@ -394,5 +503,5 @@ func main() {
 		fmt.Printf("cnpg-backup: %d findings (%s)\n", len(findings), summary)
 		os.Exit(1)
 	}
-	fmt.Printf("cnpg-backup: every Cluster has a backup section, an archive of its own life, a schedule and a record (%s)\n", summary)
+	fmt.Printf("cnpg-backup: every Cluster has a backup section, an archive of its own life, a schedule, a record, the checksum settings and a pinned image (%s)\n", summary)
 }

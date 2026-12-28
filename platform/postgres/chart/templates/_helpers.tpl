@@ -791,9 +791,17 @@ once per render and kept in the values block, so that every object carries it.
 {{- get $names $key -}}
 {{- end -}}
 
-{{- /* The spec.backup block of the Cluster. */ -}}
+{{- /* The spec.env and spec.backup blocks of the Cluster. The two variables of
+     the environment make the S3 client of the archiver send and check a checksum only
+     where the operation demands one: a newer client adds one to every upload, and an
+     S3-compatible object store of a cloud may refuse it, so that nothing is archived. */ -}}
 {{- define "bp-postgres.backupSpec" -}}
 {{- $secret := include "bp-postgres.backupValue" (dict "ctx" . "key" "objectStore.secretName") -}}
+env:
+  - name: AWS_REQUEST_CHECKSUM_CALCULATION
+    value: when_required
+  - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+    value: when_required
 backup:
   retentionPolicy: {{ .Values.backup.retentionPolicy | default "30d" | quote }}
   barmanObjectStore:
