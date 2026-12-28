@@ -99,6 +99,12 @@ func TestChainVerdicts(t *testing.T) {
 			t.Errorf("%s: verdict %d, want %d:\n%s", name, code, c.want, out)
 		}
 	}
+	// Every selected job has an outcome and none of them a name: nothing says that a job passed.
+	nameless := chainRun(t, row("", "success", "1", "report"))
+	put(t, filepath.Join(nameless, "selection.tsv"), "run\tr1-retry.yaml\treport\tfull\t"+matrixName+"\tp\t-\tx\n", 0o600)
+	if code, out := chainVerdict(t, chainLog(t, chainDone, nameless)); code != chainUnjudged {
+		t.Errorf("no job passed by name: verdict %d, want unjudged:\n%s", code, out)
+	}
 	good, bad := chainRun(t, green), chainRun(t, start("1")+row("build", "failure", "1", "build"))
 	if code, out := chainVerdict(t, chainLog(t, chainDone, bad, good)); code != chainRed {
 		t.Errorf("one of two dispatches failed: verdict %d, want red:\n%s", code, out)
@@ -108,6 +114,27 @@ func TestChainVerdicts(t *testing.T) {
 	}
 	if code, _ := chainVerdict(t, filepath.Join(t.TempDir(), "none")); code != chainNoAnswer {
 		t.Errorf("no log: verdict %d, want %d", code, chainNoAnswer)
+	}
+}
+
+// A chain that stopped names the matrix job that was never expanded: it has no row to be red.
+func TestAStoppedChainNamesTheUnexpandedMatrixJob(t *testing.T) {
+	dir := chainRun(t, "r1-retry.yaml\tbuild\tsuccess\t1\tl\t1\tbuild\nr1-retry.yaml\t\terror\t1\tl\t1\treport\n")
+	stop := "10:30:00 run-push: STOPPED at the first failure: r1-retry.yaml (workflow_dispatch of abc), run " + dir + "\n"
+	if code, out := chainVerdict(t, chainLog(t, stop, dir)); code != chainRed || !strings.Contains(out, "the matrix job report was not expanded") {
+		t.Errorf("verdict %d, want red with the matrix job:\n%s", code, out)
+	}
+}
+
+// One chain per log: the green end of the first chain is no word about the second.
+func TestALogWithASecondChainHasNoVerdict(t *testing.T) {
+	dir := chainRun(t, "r1-retry.yaml\tbuild\tsuccess\t1\tl\t1\tbuild\nr1-retry.yaml\treport a\tsuccess\t1\tl\t1\treport\n")
+	second := "11:00:00 run-push: another release chain runs on this machine: this one waits for it\n"
+	if code, out := chainVerdict(t, chainLog(t, chainDone+second, dir)); code != chainNoAnswer || !strings.Contains(out, "more than one chain") {
+		t.Errorf("verdict %d, want %d:\n%s", code, chainNoAnswer, out)
+	}
+	if code, out := chainVerdict(t, chainLog(t, chainDone+"unit ended\n", dir)); code != chainGreen {
+		t.Errorf("a line of another program after the end: verdict %d, want green:\n%s", code, out)
 	}
 }
 

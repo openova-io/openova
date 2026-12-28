@@ -28,7 +28,7 @@ func judgeChain(logPath, wf string) (int, []string, error) {
 		return chainNoAnswer, nil, err
 	}
 	var runs, stops []string
-	ended := false
+	ended, done := false, false
 	for _, l := range lines {
 		l = strings.TrimSpace(l)
 		if strings.HasPrefix(l, "not run here: "+wf+" ") {
@@ -38,6 +38,9 @@ func judgeChain(logPath, wf string) (int, []string, error) {
 		_, said, ok := strings.Cut(l, " run-push: ")
 		if !ok {
 			continue
+		}
+		if done { // "chain done" is the last word of a chain
+			return chainNoAnswer, nil, fmt.Errorf("%s: more than one chain in the log: %s", logPath, said)
 		}
 		switch {
 		case strings.HasPrefix(said, "dispatch of "+wf+" "):
@@ -50,7 +53,7 @@ func judgeChain(logPath, wf string) (int, []string, error) {
 			stops = append(stops, said)
 			ended = true
 		case strings.HasPrefix(said, "chain done: "):
-			ended = true
+			ended, done = true, true
 			if strings.HasPrefix(said, "chain done: 0 ") {
 				stops = append(stops, said)
 			}
@@ -79,8 +82,9 @@ func judgeChain(logPath, wf string) (int, []string, error) {
 				bad = append(bad, r.Context+": "+r.State)
 			}
 		}
-		if len(stops) > 0 {
-			continue // red already; a run that was stopped early may have no selection
+		if len(stops) > 0 { // red already; a run that was stopped early may have no selection
+			bad = append(bad, withoutVerdict(rows, unexpanded, nil, wf)...)
+			continue
 		}
 		selected, err := readSelection(filepath.Join(run, "selection.tsv"))
 		if err != nil {
@@ -93,7 +97,7 @@ func judgeChain(logPath, wf string) (int, []string, error) {
 	}
 	switch {
 	case len(bad)+len(stops) > 0:
-		return chainRed, append(bad, stops...), nil
+		return chainRed, append(append(bad, open...), stops...), nil
 	case len(open) > 0:
 		return chainUnjudged, open, nil
 	}

@@ -154,29 +154,164 @@ func TestAnUnexpandedMatrixJobIsNoRow(t *testing.T) {
 
 // A matrix job without an expression in its name has its values behind the name ("report (a)"):
 // a row of an old table under the bare name is not expanded once the job ran in a later try. A
-// combination that ran in an earlier try and has no line in the latest stays pending, and a job
-// without a matrix keeps its row whatever expression its name holds.
+// combination that ran in an earlier try and has no line in the latest stays pending until that
+// try has ended green, and a job without a matrix keeps its row whatever expression its name holds.
 func TestOnlyAnUnexpandedMatrixJobLosesItsRow(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "results.tsv")
 	lines := "w.yaml\treport\terror\t1\tl\t1\treport\n" +
 		"w.yaml\ttest (b)\tpending\t1\tl\t1\ttest\n" +
 		"w.yaml\tbuild ${{ inputs.x }}\tsuccess\t1\tl\t2\tbuild\n" +
 		"w.yaml\ttest (a)\tsuccess\t1\tl\t2\ttest\n" +
 		"w.yaml\treport (a)\tsuccess\t1\tl\t2\treport\n"
-	if err := os.WriteFile(p, []byte(lines), 0o600); err != nil {
-		t.Fatal(err)
+	const ended = "build ${{ inputs.x }}: success, report (a): success, test (a): success"
+	for more, want := range map[string]string{
+		"":                           ended + ", test (b): pending",
+		"w.yaml\t\tend\t0\tl\t2\t\n": ended,
+		// No evidence: the end of an earlier try, and of another workflow.
+		"w.yaml\t\tend\t0\tl\t1\t\n": ended + ", test (b): pending",
+		"v.yaml\t\tend\t0\tl\t2\t\n": ended + ", test (b): pending",
+		// A job of the first try with no line at all in the ended one is not judged by it.
+		"w.yaml\tlost (a)\tsuccess\t1\tl\t1\tlost\nw.yaml\t\tend\t0\tl\t2\t\n": "build ${{ inputs.x }}: success, lost (a): pending, report (a): success, test (a): success",
+		// Nor is a line that names no job.
+		"w.yaml\ttest (c)\tsuccess\t1\tl\t1\nw.yaml\t\tend\t0\tl\t2\t\n": ended + ", test (c): pending",
+	} {
+		p := filepath.Join(t.TempDir(), "results.tsv")
+		if err := os.WriteFile(p, []byte(lines+more), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rs, err := latestResults(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range rs {
+			got = append(got, r.Context+": "+r.State)
+		}
+		if strings.Join(got, ", ") != want {
+			t.Errorf("after %q: rows %s\nwant %s", more, strings.Join(got, ", "), want)
+		}
 	}
-	rs, err := latestResults(p)
+}
+
+const signName = "sign ${{ matrix.ref }}@${{ matrix.digest }}"
+
+// signJobs is the shape of a workflow whose first job lists what is not signed yet, and whose
+// matrix job signs each entry of that list: a second attempt has a smaller matrix.
+func signJobs() []*selJob {
+	return []*selJob{{File: "r1-retry.yaml", ID: "stage", Name: "stage"},
+		{File: "r1-retry.yaml", ID: "sign", Name: signName, Needs: []string{"stage"}}}
+}
+
+func feedLines(w *watcher, ls ...string) {
+	for _, l := range ls {
+		if w.keep([]byte(l)) {
+			w.handle([]byte(l))
+		}
+	}
+}
+
+func jobLine(id, matrix, rest string) string {
+	return `{"jobID":"` + id + `","matrix":` + matrix + `,` + rest + `}`
+}
+
+// What the first attempt signed is in no combination of the second: once the second ended green,
+// the first one's combinations are history. An attempt that was cut short or failed is red.
+func TestASecondAttemptWithASmallerMatrix(t *testing.T) {
+	const (
+		none = `{}`
+		a    = `{"ref":"a","digest":"1"}`
+		b    = `{"ref":"b","digest":"2"}`
+		ok   = `"msg":"Job succeeded","jobResult":"success"`
+		fail = `"msg":"Job failed","jobResult":"failure"`
+	)
+	stage := jobLine("stage", none, ok)
+	for name, c := range map[string]struct {
+		second []string
+		code   int
+		cut    bool // the watcher of the second attempt never came to its end
+		green  bool
+	}{
+		"smaller": {second: []string{stage, jobLine("sign", b, ok)}, green: true},
+		"same":    {second: []string{stage, jobLine("sign", a, ok), jobLine("sign", b, ok)}, green: true},
+		"nothing left: skipped": {second: []string{stage,
+			jobLine("sign", none, `"level":"debug","msg":"Skipping job 'sign'","jobResult":"skipped"`)}, green: true},
+		"cut short after one of two":   {second: []string{stage, jobLine("sign", b, ok)}, cut: true},
+		"act died after one of two":    {second: []string{stage, jobLine("sign", b, ok)}, code: 1},
+		"smaller, and it failed again": {second: []string{stage, jobLine("sign", b, fail)}, code: 1},
+	} {
+		dir := t.TempDir()
+		put(t, filepath.Join(dir, "selection.tsv"), "run\tr1-retry.yaml\tstage\tfull\tstage\t-\t-\tx\n"+
+			"run\tr1-retry.yaml\tsign\tfull\t"+signName+"\t-\tstage\tx\n", 0o600)
+		w := watcherFor(t, dir, "r1-retry.yaml", 1, 1, 100, signJobs()...)
+		feedLines(w, stage, jobLine("sign", a, ok),
+			jobLine("sign", b, `"msg":"  ❌  Failure - Main Install oras v1.2.2 [1s]"`), jobLine("sign", b, fail))
+		if err := w.finish(1, ""); !errors.Is(err, errRunAgain) {
+			t.Fatalf("%s: attempt 1: %v, want the run again", name, err)
+		}
+		w = watcherFor(t, dir, "r1-retry.yaml", 2, 2, 100, signJobs()...)
+		feedLines(w, c.second...)
+		if !c.cut {
+			if err := w.finish(c.code, ""); (err == nil) != c.green {
+				t.Errorf("%s: attempt 2: %v", name, err)
+			}
+		}
+		if err := check(dir); (err == nil) != c.green {
+			t.Errorf("%s: the verdict of run-push.sh: %v, want passed %v", name, err, c.green)
+		}
+		want := chainRed
+		if c.green {
+			want = chainGreen
+		}
+		if code, out := chainVerdict(t, chainLog(t, chainDone, dir)); code != want {
+			t.Errorf("%s: chain-judge %d, want %d:\n%s", name, code, want, out)
+		}
+	}
+}
+
+// A matrix job that never started while the disk was full is queued again: nothing is posted
+// under its template name, which no later attempt would replace.
+func TestAFullDiskPostsNothingForAnUnexpandedMatrixJob(t *testing.T) {
+	dir := t.TempDir()
+	w := watcherFor(t, dir, "r1-retry.yaml", 2, 2, 0, signJobs()...)
+	feedLines(w, jobLine("stage", "{}", `"msg":"Job succeeded","jobResult":"success"`))
+	if err := w.finish(1, ""); !errors.Is(err, errDiskFull) {
+		t.Fatalf("%v, want the full disk", err)
+	}
+	if s, d := stateOf(t, dir, signName); s != "(none)" {
+		t.Errorf("posted under the template name: %s %q", s, d)
+	}
+}
+
+// The reason a job has no row reaches the caller also without -check: run-push.sh prints it into
+// the chain's log.
+func TestResultsNamesAnUnexpandedMatrixJobWithoutCheck(t *testing.T) {
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "results.tsv"), "w.yaml\t\terror\t1\tl\t1\tm\n", 0o600)
+	old := os.Stderr
+	f, err := os.Create(filepath.Join(dir, "stderr")) //nolint:gosec // G304: the test's own folder
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []string
-	for _, r := range rs {
-		got = append(got, r.Context+": "+r.State)
+	os.Stderr = f
+	err = runResults([]string{"-file", filepath.Join(dir, "results.tsv"), "-workflow", "w.yaml"})
+	os.Stderr = old
+	_ = f.Close()
+	if err != nil {
+		t.Errorf("without -check: %v, want no verdict", err)
 	}
-	want := "build ${{ inputs.x }}: success, report (a): success, test (a): success, test (b): pending"
-	if strings.Join(got, ", ") != want {
-		t.Errorf("rows %s\nwant %s", strings.Join(got, ", "), want)
+	if s := slurp(t, filepath.Join(dir, "stderr")); !strings.Contains(s, "the matrix job m was not expanded") {
+		t.Errorf("the reason is missing: %q", s)
+	}
+}
+
+// An outcome of the first try alone does not judge a matrix job in the second.
+func TestUnrunJudgesAMatrixJobTheSecondAttemptNeverReached(t *testing.T) {
+	run, _ := unrunRound(t, "w.yaml\t\terror\t1\tl\t1\tm\nw.yaml\t\tstart\t0\tl\t2\t\n"+
+		"w.yaml\tone\tsuccess\t1\tl\t2\ta\nw.yaml\ttwo\tsuccess\t1\tl\t2\tb\n", "act died\n")
+	if err := unrun(newPoster("o/r", "sha", "", true), run, "w.yaml", "r", 1); err == nil {
+		t.Error("a second attempt that did not judge its matrix job passed")
+	}
+	if s := slurp(t, filepath.Join(run, "results.tsv")); strings.Count(s, "\terror\t") != 2 {
+		t.Errorf("no error of the matrix job in the second try:\n%s", s)
 	}
 }
 

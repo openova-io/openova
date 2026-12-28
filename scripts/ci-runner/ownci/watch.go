@@ -798,6 +798,11 @@ func (w *watcher) finish(code int, rawPath string) error {
 	if failed || code != 0 {
 		return fmt.Errorf("%s: a job failed or did not run (act exit code %d)", w.workflow, code)
 	}
+	// The evidence that this try judged every job and all passed: a matrix may be smaller in it
+	// than in the try before, and only this line makes that try's combinations history.
+	if !w.p.cancelled.Load() {
+		w.result("", "", "end", 0, rawPath)
+	}
 	return nil
 }
 
@@ -904,8 +909,8 @@ func runQueue(args []string) error {
 }
 
 // result appends one line to results.tsv: workflow, context, state, seconds, log, try and the
-// job's id (a matrix combination's line names the id of its job; the start line has none; a
-// matrix job that was never expanded has its id and no context).
+// job's id (a matrix combination's line names the id of its job; the start line and the end
+// line have none; a matrix job that was never expanded has its id and no context).
 func (w *watcher) result(job, ctx, state string, secs int, logPath string) {
 	f, err := os.OpenFile(w.results, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // G304: the results file the caller names
 	if err != nil {

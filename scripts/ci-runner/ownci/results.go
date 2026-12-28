@@ -12,9 +12,10 @@ import (
 )
 
 // result is one line of a run's results.tsv: workflow, context, state, seconds, log and try. The
-// watcher of each try of a workflow writes a line "start" (no context, no job) when it begins and
+// watcher of each try of a workflow writes a line "start" (no context, no job) when it begins,
 // one line for every terminal state of every job, before it posts the status (a matrix job that
-// was never expanded: no context, its job's id).
+// was never expanded: no context, its job's id), and a line "end" (no context, no job) when the
+// try ended green.
 type result struct {
 	Workflow, Context, State string
 	Seconds                  int
@@ -27,7 +28,9 @@ type result struct {
 // restate read through it): for each workflow its latest try (the highest try of its lines), and
 // for each context of the workflow the state of its line of that try. A context with no line of
 // the latest try is pending: that try has not judged it (it runs, or its watcher ended without a
-// word). An earlier try's line is history; a line written before tries were numbered is try 0.
+// word). Once the latest try ended green (its line "end"), a combination that only an earlier try
+// had is no row: the matrix is smaller now, for example because the first attempt did that part.
+// An earlier try's line is history; a line written before tries were numbered is try 0.
 // A missing file is no line. A matrix job that was never expanded is no row (readResults).
 func latestResults(path string) ([]result, error) {
 	rows, _, err := readResults(path)
@@ -75,6 +78,12 @@ func readResults(path string) (rows, unexpanded []result, err error) {
 		}
 		all = append(all, r)
 	}
+	ended := map[string]bool{} // by workflow: the latest try ended green
+	for _, r := range all {
+		if r.State == "end" && r.Context == "" && r.Job == "" && r.Try == latest[r.Workflow] {
+			ended[r.Workflow] = true
+		}
+	}
 	unnamed := map[string]result{}  // by workflow and job id, the last line wins
 	ranNow := map[string][]string{} // by workflow and job id: the contexts of the latest try
 	for _, r := range all {
@@ -99,11 +108,18 @@ func readResults(path string) (rows, unexpanded []result, err error) {
 	// A row under the bare name of a job whose combinations ("<name> (<values>)") the latest try
 	// judged is the same job before it was expanded.
 	bare := map[string]bool{}
+	// owed: a context whose job the latest try has no line of (or whose line names no job). The
+	// end of that try says nothing about it.
+	owed := map[string]bool{}
 	for _, r := range all {
-		if r.Context == "" || r.Job == "" {
+		if r.Context == "" {
 			continue
 		}
-		for _, c := range ranNow[r.Workflow+"\t"+r.Job] {
+		now := ranNow[r.Workflow+"\t"+r.Job]
+		if r.Job == "" || len(now) == 0 {
+			owed[r.Workflow+"\t"+r.Context] = true
+		}
+		for _, c := range now {
 			if strings.HasPrefix(c, r.Context+" (") {
 				bare[r.Workflow+"\t"+r.Context] = true
 			}
@@ -111,9 +127,10 @@ func readResults(path string) (rows, unexpanded []result, err error) {
 	}
 	for wf, cs := range contexts {
 		for c := range cs {
-			if r, ok := cur[wf+"\t"+c]; ok {
+			id := wf + "\t" + c
+			if r, ok := cur[id]; ok {
 				rows = append(rows, r)
-			} else if !bare[wf+"\t"+c] {
+			} else if !bare[id] && (owed[id] || !ended[wf]) {
 				rows = append(rows, result{Workflow: wf, Context: c, State: "pending", Try: latest[wf]})
 			}
 		}
@@ -162,7 +179,8 @@ func withoutVerdict(rows, unexpanded []result, selected []selJob, wf string) []s
 // passed is true for a state that is no failure: success (a skip is written success).
 func passed(state string) bool { return state == "success" || state == "skipped" }
 
-// runResults prints the latest results of a run (latestResults), of one workflow with -workflow;
+// runResults prints the latest results of a run (latestResults), of one workflow with -workflow,
+// and on standard error the jobs that have no row to be red (withoutVerdict);
 // with -check it ends with exit 1 when one of them did not pass (failure, error or pending).
 func runResults(args []string) error {
 	fl := flag.NewFlagSet("results", flag.ContinueOnError)
@@ -190,17 +208,15 @@ func runResults(args []string) error {
 			bad++
 		}
 	}
-	if *check {
-		var selected []selJob
-		if *selPath != "" {
-			if selected, err = readSelection(*selPath); err != nil {
-				return err
-			}
+	var selected []selJob
+	if *check && *selPath != "" {
+		if selected, err = readSelection(*selPath); err != nil {
+			return err
 		}
-		for _, l := range withoutVerdict(rs, unexpanded, selected, *wf) {
-			fmt.Fprintln(os.Stderr, "ownci:", l)
-			bad++
-		}
+	}
+	for _, l := range withoutVerdict(rs, unexpanded, selected, *wf) {
+		fmt.Fprintln(os.Stderr, "ownci:", l)
+		bad++
 	}
 	if *check && bad > 0 {
 		return fmt.Errorf("%d job(s) of the latest try did not pass", bad)

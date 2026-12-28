@@ -321,12 +321,18 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   (checkout, event, selection, `out-<workflow>.txt`).
 - **The table.** `results.tsv` is only appended to; every line carries its try, and `ownci results`
   judges the latest try. A matrix job that was never expanded has a line without a name (its job's
-  id): it is no row, and it does not pass until the job has run.
+  id): it is no row, and it does not pass until the job has run. A try that ended green writes a
+  last line `end`: a combination that only an earlier try had is then history (the second attempt
+  of a workflow that lists what is still to do has a smaller matrix). Without that line it is
+  pending, so an attempt that was cut short does not pass.
 - **May a release go on?** `ownci chain-judge -log <log of one chain> -workflow <file.yaml>` reads
   the chain's log and the table of each run it dispatched. Exit 0: green, go on. 1: red (the chain
   stopped, did not run the workflow, or a job did not pass; the reasons are printed). 2: wrong
-  usage or an unreadable file. 3: the chain has not ended, ask again. 4: ended, but a job has no
-  result. Only 0 lets a release go on.
+  usage, an unreadable file, or more than one chain in the log. 3: the chain has not written its
+  last word. 4: ended, but a job has no result. Only 0 lets a release go on. A chain that was
+  killed never writes a last word, so its log gives 3 for ever: on 3 the caller asks whether the
+  process or unit that runs the chain still runs. If it does, ask again later; if not, read the
+  log once more, and a 3 is then a stop.
 
 ## Install on a fresh machine (Ubuntu 24.04)
 
