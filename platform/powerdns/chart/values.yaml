@@ -810,10 +810,18 @@ zones: []
 # decision existed) renders nothing of this: the zone stays on the central
 # path. With two or more regions the zone is replicated (`regions` below).
 # At creation the zone gets its SOA,
-# whose negative TTL is `ttl`, and its front doors: the apex and *.<name> at
+# whose negative TTL is `negativeTtl`, and its front doors: the apex and *.<name> at
 # `lbIP`, and console, api and marketplace at `consoleLBIP` when that is set,
 # as the parent wrote them into its own zone before the delegation. A zone
-# that exists keeps its records; only its NS set is written again.
+# that exists keeps its records; only its NS set and its SOA, the latter with
+# the serial the zone has, are written again.
+#
+# `negativeTtl` is how long a resolver keeps the answer "no such record" (RFC
+# 2308: the smaller of the SOA's own TTL and its last field, so both are set).
+# The console certificate of a new Organization waits for it: cert-manager asks
+# public resolvers for the challenge record, asks once before the record can be
+# there, and a resolver then repeats that first answer until it expires. Every
+# other record keeps `ttl`.
 #
 # Then the Job reads the referral for the zone from the name servers of the
 # closest zone above it, without recursion, and writes the glue the referral
@@ -841,6 +849,7 @@ delegatedZone:
   # SOVEREIGN_REGISTRY_PER_REGION; false writes no such record.
   registryPerRegion: false
   ttl: 300
+  negativeTtl: 60
 
 # ─── Regions: every zone the same in every region (NET-200) ──────────────
 # Read only when the own zone is delegated (delegatedZone above) and `json`

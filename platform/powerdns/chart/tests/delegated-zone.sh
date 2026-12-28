@@ -37,7 +37,9 @@
 #      and writes no address; an upgrade ends well and writes no address.
 #   D6 an authoritative answer of the parent (it still serves the zone
 #      itself): an install fails at the deadline.
-#   D7 a zone that exists: its NS set is written again.
+#   D7 a zone that exists: its NS set is written again, and its SOA with the
+#      negative TTL and the serial the zone has; a server that does not say the
+#      serial gets no write.
 #   D8 a Job that started 100 s before a deadline of 60 s: the script fails
 #      at once with its reason, because the wait counts from the Job's start.
 #   D9 two regions, the writer (the registry's first region): the hook Job
@@ -243,6 +245,7 @@ case "$url" in
     [ "$(grep -c 'rrset_type=TXT' "$FAKE_CALLS")" -gt "${FAKE_ARRIVES:-0}" ] || n=0
     printf '{"edited_serial":7,"kind":"%s","notified_serial":5,"rrsets":[],"serial":%s}' "${FAKE_KIND:-Slave}" "$n" > "$out" ;;
   *"/zones?zone="*) echo '[]' > "$out" ;;
+  *"?rrsets=false") [ -n "${FAKE_NOSERIAL:-}" ] || printf '{"edited_serial":8,"kind":"Native","notified_serial":5,"serial":2026010107}' > "$out" ;;
 esac
 # With $FAKE_ZONES, a folder, the name server keeps its zones: one file per zone
 # with "<kind> <content> <mark> <key>": whose content it has (none = no record),
@@ -354,7 +357,7 @@ run() {
   script "$1"
   # shellcheck disable=SC2086
   timeout 25 env -i PATH="$tmp/bin:$PATH" HOME="$tmp" FAKE_CALLS="$tmp/calls" FAKE_QUERY="$tmp/query" FAKE_REPLY="$tmp/reply" FAKE_CREATE="${2:-201}" \
-    FAKE_JOB_START="${JOB_START:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" FAKE_NOZONE="${NOZONE:-}" GEO_RECORDS="$(envof "$1" GEO_RECORDS)" \
+    FAKE_JOB_START="${JOB_START:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" FAKE_NOZONE="${NOZONE:-}" FAKE_NOSERIAL="${NOSERIAL:-}" GEO_RECORDS="$(envof "$1" GEO_RECORDS)" \
     $env TSIG_KEY_FILE="$tmp/tsig-key" CHALLENGE_KEY_FILE="$tmp/solver-key" POWERDNS_API=http://powerdns:8081 POWERDNS_API_KEY=k JOB_DEADLINE_SECONDS="${DEADLINE:-31}" sh "$tmp/job.sh" > "$tmp/out" 2>&1
 }
 
@@ -362,7 +365,7 @@ run() {
 reply 128 yes
 run "$tmp/install.yaml" || fail "D4 the script failed: $(tail -5 "$tmp/out")"
 ns='"nameservers":["ns1.t1.sov.test."]'
-front='{"name":"t1.sov.test.","type":"SOA","ttl":300,"changetype":"REPLACE","records":[{"content":"ns1.t1.sov.test. hostmaster.t1.sov.test. 1 10800 3600 604800 300","disabled":false}]},{"name":"t1.sov.test.","type":"A","ttl":300,"changetype":"REPLACE","records":[{"content":"192.0.2.10","disabled":false}]},{"name":"*.t1.sov.test.","type":"A","ttl":300,"changetype":"REPLACE","records":[{"content":"192.0.2.10","disabled":false}]},{"name":"console.t1.sov.test.","type":"A","ttl":300,"changetype":"REPLACE","records":[{"content":"192.0.2.11","disabled":false}]},{"name":"api.t1.sov.test.","type":"A","ttl":300,"changetype":"REPLACE","records":[{"content":"192.0.2.11","disabled":false}]},{"name":"marketplace.t1.sov.test.","type":"A","ttl":300,"changetype":"REPLACE","records":[{"content":"192.0.2.11","disabled":false}]}'
+front='{"name":"t1.sov.test.","type":"SOA","ttl":60,"changetype":"REPLACE","records":[{"content":"ns1.t1.sov.test. hostmaster.t1.sov.test. 1 10800 3600 604800 60","disabled":false}]},{"name":"t1.sov.test.","type":"A","ttl":300,"changetype":"REPLACE","records":[{"content":"192.0.2.10","disabled":false}]},{"name":"*.t1.sov.test.","type":"A","ttl":300,"changetype":"REPLACE","records":[{"content":"192.0.2.10","disabled":false}]},{"name":"console.t1.sov.test.","type":"A","ttl":300,"changetype":"REPLACE","records":[{"content":"192.0.2.11","disabled":false}]},{"name":"api.t1.sov.test.","type":"A","ttl":300,"changetype":"REPLACE","records":[{"content":"192.0.2.11","disabled":false}]},{"name":"marketplace.t1.sov.test.","type":"A","ttl":300,"changetype":"REPLACE","records":[{"content":"192.0.2.11","disabled":false}]}'
 create="POST http://powerdns:8081/api/v1/servers/localhost/zones {\"name\":\"t1.sov.test.\",\"kind\":\"Native\",\"masters\":[],$ns,\"dnssec\":true,\"api_rectify\":true,\"soa_edit_api\":\"DEFAULT\",\"rrsets\":[$front]}"
 glue='PATCH http://powerdns:8081/api/v1/servers/localhost/zones/t1.sov.test. {"rrsets":[{"name":"ns1.t1.sov.test.","type":"A","ttl":300,"changetype":"REPLACE","records":[{"content":"203.0.113.1","disabled":false}]}]}'
 [ "$(sed -n 2p "$tmp/calls")" = "$create" ] || fail "D4 the zone is not created as wanted: $(sed -n 2p "$tmp/calls")"
@@ -390,9 +393,12 @@ pass "D6 a parent that answers for the zone itself is no delegation"
 # D7
 reply 128 yes
 run "$tmp/install.yaml" 409 || fail "D7 the script failed: $(tail -5 "$tmp/out")"
-ns_set='PATCH http://powerdns:8081/api/v1/servers/localhost/zones/t1.sov.test. {"rrsets":[{"name":"t1.sov.test.","type":"NS","ttl":300,"changetype":"REPLACE","records":[{"content":"ns1.t1.sov.test.","disabled":false}]}]}'
-[ "$(sed -n 3p "$tmp/calls")" = "$ns_set" ] || fail "D7 the NS set of an existing zone is not written: $(sed -n 3p "$tmp/calls")"
-pass "D7 a zone that exists gets its NS set again"
+ns_set='PATCH http://powerdns:8081/api/v1/servers/localhost/zones/t1.sov.test. {"rrsets":[{"name":"t1.sov.test.","type":"NS","ttl":300,"changetype":"REPLACE","records":[{"content":"ns1.t1.sov.test.","disabled":false}]},{"name":"t1.sov.test.","type":"SOA","ttl":60,"changetype":"REPLACE","records":[{"content":"ns1.t1.sov.test. hostmaster.t1.sov.test. 2026010107 10800 3600 604800 60","disabled":false}]}]}'
+[ "$(sed -n 4p "$tmp/calls")" = "$ns_set" ] || fail "D7 the NS set and SOA of an existing zone are not written: $(sed -n 3,4p "$tmp/calls")"
+! grep -q 'X-API-Key.*rrsets=false' "$tmp/calls.args" || fail "D7 the API key of the call that reads the serial is an argument of curl"
+if NOSERIAL=1 run "$tmp/install.yaml" 409; then fail "D7 a zone whose serial cannot be read ended well"; fi
+grep -q 'does not say the serial of zone t1.sov.test' "$tmp/out" && ! grep -q '^PATCH' "$tmp/calls" || fail "D7 a zone whose serial cannot be read is written: $(tail -3 "$tmp/out")"
+pass "D7 a zone that exists gets its NS set again and its SOA with the serial it has"
 
 # D8
 reply 128 no

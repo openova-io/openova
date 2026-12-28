@@ -17,9 +17,15 @@
   // existing secure `/auth/org-handover` endpoint. The handover token is
   // carried THROUGH unchanged and handed to the server at the end of the
   // wait, preserving the #4182/#4186 contract (token → HttpOnly cookie
-  // server-side; never logged; refresh token never in a URL). On timeout the
-  // customer sees an honest "still provisioning" state with a manual retry —
-  // never a raw browser DNS error.
+  // server-side; never logged; refresh token never in a URL).
+  //
+  // SOV-659 — the wait has no end of its own and no way around it. The
+  // console's certificate can stand minutes after everything else; the page
+  // used to stop asking after 5 minutes and offer "Open console anyway", and
+  // the customer who took it met a connection error seconds before the
+  // certificate stood. The page now asks until the console answers over https
+  // with a valid certificate, which is exactly what `ready:true` means (see
+  // console_ready.go), and says after a while that it takes longer than usual.
   //
   // #5205 — the readiness probe used to `fetch(console.<slug>.<sov>/healthz,
   // {mode:'no-cors'})` DIRECTLY from the browser. A no-cors cross-origin
@@ -42,7 +48,7 @@
   import ProvisioningTimeline from './ProvisioningTimeline.svelte';
   import type { ProvisionStep } from '../lib/api';
 
-  type Phase = 'provisioning' | 'forwarding' | 'timeout' | 'error' | 'failed';
+  type Phase = 'provisioning' | 'forwarding' | 'error' | 'failed';
   let phase = $state<Phase>('provisioning');
   let elapsedMs = $state(0);
 
@@ -56,9 +62,8 @@
   // instead of a bare, indefinite spinner. Host-readiness stays the forward
   // trigger (the host's async DNS/TLS/HTTPRoute can still be landing after the
   // workflow itself completes — #4273/#5205); the timeline is the honest
-  // progress surface during that wait. A TERMINAL backend failure short-
-  // circuits the wait and shows WHICH stage failed rather than spinning out
-  // the full timeout.
+  // progress surface during that wait. A TERMINAL backend failure ends
+  // the wait and shows WHICH stage failed.
   let stages = $state<ProvisionStep[]>([]);
   let provisionStatus = $state<string>('');
   // CTL-710 — the status is read again when the state stream of the
@@ -71,11 +76,12 @@
   const failedStage = $derived(stages.find((s) => s.status === 'failed') ?? null);
 
   // Polling schedule — fast at first (route often lands inside ~20-40s) then
-  // backs off. Bounded by TIMEOUT_MS so a genuinely stuck provision surfaces a
-  // retry rather than spinning forever.
+  // backs off to one question every MAX_INTERVAL_MS, for as long as the page is
+  // open: only the console's own answer or a failed stage ends the wait.
   const MIN_INTERVAL_MS = 1500;
   const MAX_INTERVAL_MS = 8000;
-  const TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes (issue #4273 bound)
+  // From here on the page says that it takes longer than usual.
+  const LONGER_MS = 5 * 60 * 1000;
   // Per-probe network timeout so a hung TLS handshake / slow DNS doesn't stall
   // the whole schedule.
   const PROBE_TIMEOUT_MS = 5000;
@@ -158,7 +164,7 @@
   // the actual cross-host GET /healthz server-side and reports back a REAL
   // `{ready: boolean}`. ANY failure (this request's own network error, a
   // non-OK response, or an upstream ready:false) is treated as "still
-  // provisioning" and swallowed — we keep polling until ready or timeout,
+  // provisioning" and swallowed — we keep polling until ready,
   // preserving the original probe's tolerant contract.
   async function probeReady(host: string): Promise<boolean> {
     const ctrl = new AbortController();
@@ -244,11 +250,6 @@
 
   async function pollOnce(p: LaunchParams) {
     if (cancelled || terminated) return;
-    if (Date.now() - startedAt >= TIMEOUT_MS) {
-      phase = 'timeout';
-      cleanup();
-      return;
-    }
     const ready = await probeReady(p.host);
     // A terminal provisioning failure (surfaced by readStatus) wins over a
     // late host-ready — never forward into a dead provision.
@@ -303,12 +304,6 @@
     start();
   }
 
-  // Manual "open anyway" — for the rare case the host is up but the probe is
-  // blocked (corp proxy stripping no-cors). Forwards to the handoff directly.
-  function openAnyway() {
-    if (params) forward(params);
-  }
-
   $effect(() => {
     start();
     return () => { cancelled = true; cleanup(); };
@@ -334,8 +329,8 @@
         {phase === 'forwarding' ? 'Opening your console…' : 'Setting up your console…'}
       </h1>
       <p class="mt-2 text-sm text-[var(--color-text-dim)]">
-        We're provisioning your Organization's secure address. This usually
-        takes under a minute — you'll be redirected automatically.
+        We're provisioning your Organization's secure address. This can take
+        a few minutes — you'll be redirected automatically.
       </p>
       {#if stages.length > 0}
         <div class="mt-6 text-left">
@@ -345,6 +340,16 @@
       {#if phase === 'provisioning' && elapsedMs >= 5000}
         <p class="mt-4 text-xs text-[var(--color-text-dimmer)]">
           Still working… ({elapsedLabel})
+        </p>
+      {/if}
+      {#if phase === 'provisioning' && elapsedMs >= LONGER_MS}
+        <p
+          role="status"
+          data-testid="launching-longer"
+          class="mt-4 rounded-xl border border-[var(--color-border)] p-3 text-sm text-[var(--color-text)]"
+        >
+          This is taking longer than usual. Your console is still being
+          prepared; this page opens it as soon as its secure address answers.
         </p>
       {/if}
     {:else if phase === 'failed'}
@@ -386,35 +391,6 @@
         >
           Back to checkout
         </a>
-      </div>
-    {:else if phase === 'timeout'}
-      <div class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--color-warn)]/15">
-        <svg class="h-7 w-7 text-[var(--color-warn)]" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6l4 2M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
-        </svg>
-      </div>
-      <h1 class="text-xl font-bold text-[var(--color-text-strong)]">Your Organization is still provisioning</h1>
-      <p class="mt-2 text-sm text-[var(--color-text-dim)]">
-        This is taking longer than usual. Your console is being prepared and
-        we'll email you the link the moment it's ready. You can keep waiting
-        or try again now.
-      </p>
-      <div class="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
-        <button
-          type="button"
-          onclick={retry}
-          data-testid="launching-retry"
-          class="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)]"
-        >
-          Keep waiting
-        </button>
-        <button
-          type="button"
-          onclick={openAnyway}
-          class="inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--color-border)] px-5 py-2.5 text-sm font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface-hover)]"
-        >
-          Open console anyway
-        </button>
       </div>
     {:else}
       <!-- error: missing/invalid params -->
