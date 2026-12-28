@@ -605,7 +605,7 @@ func TestForeignKeys(t *testing.T) {
 			c := newCkWorld(t)
 			c.upTo(step)
 			before := c.cloud.changes()
-			c.kv[c.ownPath()] = map[string]interface{}{"credentials": jsonMap(k.is), "origin": "creation", "shared": false, "fingerprint": fpOf(k.is)}
+			c.kv[c.ownPath()] = map[string]interface{}{"credentials": ckJSON(k.is), "origin": "creation", "shared": false, "fingerprint": fpOf(k.is)}
 			for i := 0; i < 50; i++ {
 				c.now = c.now.Add(5 * hour)
 				c.slotUnchecked()
@@ -1180,7 +1180,7 @@ func TestCutoverLeftTwoKeys(t *testing.T) {
 	for _, shared := range []string{"false", "true"} {
 		c := newCkWorld(t)
 		c.cloud.keys[bootKey["access_key"]] = &ckCloudKey{creds: bootKey, user: "u", made: ckStart.Add(-day), used: ckStart.Add(-hour)}
-		c.kv[BootRecordPath("huawei")] = map[string]interface{}{"credentials": jsonMap(bootKey)}
+		c.kv[BootRecordPath("huawei")] = map[string]interface{}{"credentials": ckJSON(bootKey)}
 		c.mark(bootKey, shared)
 		c.status()[ckKeyState] = ckReplacing
 		if shared == "true" {

@@ -298,12 +298,12 @@ func (c *ckWorld) mark(creds map[string]string, shared string) {
 
 // enter is the console's route: the owner's key at the place of the next one.
 func (c *ckWorld) enter(creds map[string]string, shared bool) {
-	c.kv[c.ownPath()+"-next"] = map[string]interface{}{"credentials": jsonMap(creds), "mode": "supplied", "origin": "owner", "shared": shared,
+	c.kv[c.ownPath()+"-next"] = map[string]interface{}{"credentials": ckJSON(creds), "mode": "supplied", "origin": "owner", "shared": shared,
 		"fingerprint": fpOf(creds), "storedAt": c.now.Format(time.RFC3339)}
 	c.versions[c.ownPath()+"-next"]++
 }
 
-func jsonMap(m map[string]string) map[string]interface{} {
+func ckJSON(m map[string]string) map[string]interface{} {
 	out := map[string]interface{}{}
 	for k, v := range m {
 		out[k] = v
