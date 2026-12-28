@@ -334,6 +334,15 @@ path "{{ .kv }}/data/{{ .apps }}/machine-ops/cloud-credential/*" {
   capabilities = ["read"]
 }
 {{ end -}}
+{{- /* ADR-0060 — the Jobs of the Plan etcd-snapshot-key of
+bp-system-upgrade-controller (role etcd-snapshot-key) read the key pair of the
+etcd snapshots, which sovereign-ops writes for reader
+kube-system/etcd-snapshot-key (handoverReaders), and nothing else. */ -}}
+{{- define "openbao.policy.etcd-snapshot-key" -}}
+path "{{ .kv }}/data/{{ .apps }}/kube-system/etcd-snapshot-key/*" {
+  capabilities = ["read"]
+}
+{{ end -}}
 
 {{- /* ACC-105 — the access plane (ADR-0033). access-session: a session pod
 in any namespace may ask role access-exec-self of pki/ for an exec
@@ -979,7 +988,7 @@ in the path grammar that values.yaml states; anything else fails the render. */ 
 {{- $policies := list "external-secrets-read" "external-secrets-push" "sso-bridge-write" "sso-configure-admin" -}}
 {{- if $capi.enabled }}{{ $policies = append $policies "catalyst-api-write" }}{{ end -}}
 {{- if $pt.peers }}{{ $policies = concat $policies (list "openbao-peer-token" $aud) }}{{ end -}}
-{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "machine-enrol-erase" "machine-cloud-credential-read" "access-session" "access-session-platform" "access-binder" "postgres-binding") -}}
+{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "machine-enrol-erase" "machine-cloud-credential-read" "etcd-snapshot-key" "access-session" "access-session-platform" "access-binder" "postgres-binding") -}}
 {{- $on := include "openbao.organizationNamespaces" . | fromJson -}}
 {{- if $pt.peers }}{{ $policies = append $policies "org-birth" }}{{ end -}}
 {{- $bk := .Values.backup | default dict -}}
@@ -1031,7 +1040,8 @@ its inventory controller, which reads the cloud credential. */ -}}
 {{- $roles = concat $roles (list
   (dict "name" "machine-runner" "sa" "mr-*" "ns" "machine-ops" "policies" (list "machine-runner") "ttl" "15m" "max" "1h" "aud" "openbao")
   (dict "name" "machine-controller" "sa" "machine-controller-operations" "ns" "machine-ops" "policies" (list "machine-evidence-read" "machine-enrol-erase") "ttl" "15m" "max" "1h" "aud" "openbao")
-  (dict "name" "machine-inventory" "sa" "machine-controller-inventory" "ns" "machine-ops" "policies" (list "machine-cloud-credential-read") "ttl" "15m" "max" "1h" "aud" "openbao")) -}}
+  (dict "name" "machine-inventory" "sa" "machine-controller-inventory" "ns" "machine-ops" "policies" (list "machine-cloud-credential-read") "ttl" "15m" "max" "1h" "aud" "openbao")
+  (dict "name" "etcd-snapshot-key" "sa" "etcd-snapshot-key" "ns" "kube-system" "policies" (list "etcd-snapshot-key") "ttl" "15m" "max" "1h" "aud" "openbao")) -}}
 {{- /* ACC-105: the session pods, service account access-session (in any
 namespace with policies workload and access-session, in namespace guacamole
 with access-session-platform), and the access controller of guacamole.

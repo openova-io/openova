@@ -22,7 +22,7 @@ Who is let in:
     service account;
   - Flux: kustomize-controller and helm-controller;
   - the node upgrade controller (bp-system-upgrade-controller) for the Jobs
-    of its own two plan accounts in kube-system, and for nothing else;
+    of its own three plan accounts in kube-system, and for nothing else;
   - the hand-over's account handover-peer in kube-system for a new token
     Secret of itself (the hand-over renews it), and for nothing else;
   - the secret operator (kubernetesAuth.serviceAccountName in
@@ -138,7 +138,7 @@ spec:
       expression: >-
         request.userInfo.username == 'system:serviceaccount:kube-system:system-upgrade' &&
         request.namespace == 'kube-system' && variables.resource == 'jobs' &&
-        variables.account in ['node-ssh-trust', 'api-admission-gate']
+        variables.account in ['node-ssh-trust', 'api-admission-gate', 'etcd-snapshot-key']
     - name: renewsHandoverPeer
       expression: >-
         request.operation == 'CREATE' &&

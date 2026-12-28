@@ -98,6 +98,9 @@
 #       it (audience openbao, 15m / 1h). INF-920: machine-runner also lists,
 #       reads and creates winrm-* of the caller's own service account subtree
 #       (<namespace>/sa/<service account>/), no update, no delete.
+#       ADR-0060: policy etcd-snapshot-key is read of
+#       openova/apps/kube-system/etcd-snapshot-key/* and nothing else; role
+#       etcd-snapshot-key binds that service account of kube-system to it.
 #   C12 INF-410 (shell, yq and jq): role machine-ops of ssh/ (the caller's
 #       service account name the one principal, no default, 30m / 1h,
 #       permit-pty), written after the ssh/ mount; policy machine-runner, and
@@ -451,7 +454,7 @@ EOF
 # SEC-229: the blocks of the default handoverReaders, and the policy with them
 # after the hand-over inputs (C13); want-sovops.hcl is the policy without them.
 printf 'path "secret/data/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read"]\n}\n' \
-  cluster-autoscaler/cloud-credential machine-ops/cloud-credential > "$TMP/want-hr.hcl"
+  cluster-autoscaler/cloud-credential machine-ops/cloud-credential kube-system/etcd-snapshot-key > "$TMP/want-hr.hcl"
 { head -n 9 "$TMP/want-sovops.hcl"; cat "$TMP/want-hr.hcl"; tail -n +10 "$TMP/want-sovops.hcl"; } > "$TMP/want-sovops-hr.hcl"
 # reaches <render> <path>: a path pattern of policy sovereign-ops covers the
 # path (a trailing * matches any rest, as OpenBao's glob; the policy has no +).
@@ -472,7 +475,7 @@ sovops_inputs_only() {  # $1 render: the inputs' name of catalyst-infra, and no 
 }
 "${R[@]}" --set-json 'stateKey.jobIdentities=[{"serviceAccount":"handover","namespace":"hand-over"},{"serviceAccount":"provider","namespace":"crossplane-system"}]' > "$TMP/sovops-first.yaml"
 "${R[@]}" --set-json 'stateKey.jobIdentities=[]' > "$TMP/sovops-none.yaml"
-check "C9 policy sovereign-ops: create + update + read below catalyst/tofu/, catalyst/cloud/, the hand-over inputs of catalyst-infra (SEC-197) and the two default reader paths of handoverReaders (SEC-229), read of the hand-over archive, read + delete of its metadata, nothing else" \
+check "C9 policy sovereign-ops: create + update + read below catalyst/tofu/, catalyst/cloud/, the hand-over inputs of catalyst-infra (SEC-197) and the three default reader paths of handoverReaders (SEC-229), read of the hand-over archive, read + delete of its metadata, nothing else" \
   same_policy "$TMP/default.yaml" sovereign-ops "$TMP/want-sovops-hr.hcl"
 check "C9 policy sovereign-ops reaches openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1 and no neighbouring name, metadata or namespace of it (SEC-197)" \
   sovops_inputs_only "$TMP/default.yaml"
@@ -572,6 +575,13 @@ check "C11 policy machine-cloud-credential-read: read of openova/apps/machine-op
   same_policy "$TMP/default.yaml" machine-cloud-credential-read "$TMP/want-cloud-credential.hcl"
 check "C11 role machine-inventory binds machine-controller-inventory of machine-ops, audience openbao, policy machine-cloud-credential-read, 15m / 1h (INF-320)" \
   same_role "$TMP/default.yaml" machine-inventory '{"audience":"openbao","bound_service_account_names":["machine-controller-inventory"],"bound_service_account_namespaces":["machine-ops"],"max_ttl":"1h","policies":["machine-cloud-credential-read"],"ttl":"15m"}'
+# ADR-0060: the Job that rewrites the k3s file of a control-plane node reads the
+# one path sovereign-ops writes for reader kube-system/etcd-snapshot-key.
+printf 'path "secret/data/openova/apps/kube-system/etcd-snapshot-key/*" {\n  capabilities = ["read"]\n}\n' > "$TMP/want-etcd-snapshot-key.hcl"
+check "C11 policy etcd-snapshot-key: read of openova/apps/kube-system/etcd-snapshot-key/*, no list, no metadata, no other path (ADR-0060)" \
+  same_policy "$TMP/default.yaml" etcd-snapshot-key "$TMP/want-etcd-snapshot-key.hcl"
+check "C11 role etcd-snapshot-key binds etcd-snapshot-key of kube-system, audience openbao, policy etcd-snapshot-key, 15m / 1h (ADR-0060)" \
+  same_role "$TMP/default.yaml" etcd-snapshot-key '{"audience":"openbao","bound_service_account_names":["etcd-snapshot-key"],"bound_service_account_namespaces":["kube-system"],"max_ttl":"1h","policies":["etcd-snapshot-key"],"ttl":"15m"}'
 check "C11 the four policies, the SSH role machine-ops and the three auth roles, once each, in that order" \
   test "$(ops_named "$TMP/default.yaml" /machine-)" = "$(printf 'write sys/policies/acl/machine-runner\nwrite sys/policies/acl/machine-evidence-read\nwrite sys/policies/acl/machine-enrol-erase\nwrite sys/policies/acl/machine-cloud-credential-read\nwrite ssh/roles/machine-ops\nwrite auth/kubernetes/role/machine-runner\nwrite auth/kubernetes/role/machine-controller\nwrite auth/kubernetes/role/machine-inventory')"
 
@@ -654,7 +664,7 @@ check "C13 no peers: no peer object of sovereign-ops (the default writes its pol
   test "$(ops_named "$TMP/default.yaml" sovereign-ops)$(paths_of "$TMP/default.yaml" sovereign-ops | grep -c -F identity/oidc)" = "$(printf 'write sys/policies/acl/sovereign-ops\nwrite auth/kubernetes/role/sovereign-ops')0"
 check "C13 with peers: policy sovereign-ops also mints identity token openbao-peer-sovereign-ops" \
   same_policy "$TMP/hr-peers.yaml" sovereign-ops "$TMP/want-sovops-hr-peers.hcl"
-check "C13 with peers: policy sovereign-ops-peer is the two blocks of handoverReaders and nothing else" \
+check "C13 with peers: policy sovereign-ops-peer is the three blocks of handoverReaders and nothing else" \
   same_policy "$TMP/hr-peers.yaml" sovereign-ops-peer "$TMP/want-hr.hcl"
 check "C13 with peers: identity role openbao-peer-sovereign-ops on key openbao-peer-push names this region, 15m, and the key allows its client" \
   test "$(desired "$TMP/hr-peers.yaml" identity.oidc.role.openbao-peer-sovereign-ops.json | jq -c -S .)$(desired "$TMP/hr-peers.yaml" identity.oidc.key.openbao-peer-push.json | jq -r '.allowed_client_ids | index("openbao-peer-sovereign-ops") != null')" \
