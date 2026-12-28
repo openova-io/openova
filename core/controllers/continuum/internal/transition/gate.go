@@ -10,8 +10,8 @@ import (
 // A move and a drain take turns.
 //
 // The reboot agent (kured) drains a node by evicting its Pods; a drain during
-// a move re-creates the very database Pod a phase waits on (hw307, 21 Nov
-// 2026: the old primary's only instance was re-created 60 s into a failback
+// a move re-creates the very database Pod a phase waits on (seen on
+// 21 Nov 2026: the old primary's only instance was re-created 60 s into a failback
 // and never published its demotion token). So:
 //
 //   - before the first step of a planned move, every region of the move
