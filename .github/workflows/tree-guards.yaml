@@ -396,6 +396,9 @@ jobs:
       - name: 'prov-preflight | Item 4b judges the parent against the ref the fire installs (stand-in kubectl and git)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: bash scripts/tests/test-prov-preflight-ref.sh
+      - name: 'prov-preflight | Item 2c refuses a parent whose public address a new machine could not verify (real TLS server on this host)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: bash scripts/tests/test-prov-preflight-parent-address.sh
       - name: 'cloud-api-inputs | The scripts that call the cloud take its API domain and region from the variables document, with no default (stand-in python3)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: sh scripts/tests/test-cloud-api-inputs.sh
