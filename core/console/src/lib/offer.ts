@@ -88,6 +88,48 @@ export function plansFromOffer(doc: unknown): Plan[] {
   return plans;
 }
 
+/** One add-on the offer sells with a plan. */
+export interface PlanAddon {
+  sku: string;
+  name: string;
+  price_minor: number;
+}
+
+/**
+ * The add-ons a package can be ordered with, read from its cell of each
+ * feature as the storefront reads them: an optional feature, or the next level
+ * of an included one. An add-on without a readable price is left out.
+ */
+export function addonsFromOffer(doc: unknown, sku: string): PlanAddon[] {
+  if (!isRecord(doc) || !Array.isArray(doc.features)) return [];
+  const decimals = typeof doc.currency_decimals === 'number' ? doc.currency_decimals : -1;
+  const out: PlanAddon[] = [];
+  const add = (addonSKU: unknown, name: string, amount: unknown) => {
+    const price = parseMinor(amount, decimals);
+    if (typeof addonSKU === 'string' && addonSKU && price !== null) out.push({ sku: addonSKU, name, price_minor: price });
+  };
+  for (const f of doc.features) {
+    if (!isRecord(f) || typeof f.name !== 'string' || !isRecord(f.cells)) continue;
+    const cell = f.cells[sku];
+    if (!isRecord(cell)) continue;
+    if (cell.state === 'optional') {
+      add(cell.addon_sku, f.name, cell.price_month);
+    } else if (cell.state === 'included' && f.kind === 'level' && isRecord(cell.next_level_addon)) {
+      const level = typeof cell.level === 'number' ? cell.level : 0;
+      const next = Array.isArray(f.levels) ? f.levels[level + 1] : undefined;
+      add(cell.next_level_addon.addon_sku, typeof next === 'string' ? `${f.name}: ${next}` : f.name, cell.next_level_addon.price_month);
+    }
+  }
+  return out;
+}
+
+/** Whether the offer lets a package grow above its allowance. */
+export function growAllowed(doc: unknown, sku: string): boolean {
+  if (!isRecord(doc) || !Array.isArray(doc.packages)) return false;
+  const p = doc.packages.find(x => isRecord(x) && x.sku === sku);
+  return isRecord(p) && isRecord(p.grow) && p.grow.allowed === true;
+}
+
 /**
  * The plan an Organization or subscription names, decided the way billing
  * prices its order: a package sku decides the package (exact match), and

@@ -1,0 +1,172 @@
+import { test, expect, type Page } from '@playwright/test'
+
+import { readFixture } from './offer-stub'
+
+/**
+ * The owner of an Organization orders another plan in the Organization
+ * console (core/console), against its built pages and the published offer; the
+ * services are stubbed. It stands here because this package holds the
+ * Playwright setup of the customer's pages.
+ *
+ * Held here: the order names the Organization that is open and no second one
+ * is made; the plan on the page changes only after the order is settled; a
+ * repeated request carries the same key; fewer add-ons and applications are
+ * named, and an application goes only after its owner confirmed it.
+ */
+const CONSOLE = process.env.CONSOLE_BASE_URL ?? 'http://localhost:4322'
+const ORG_ID = 'org-0001'
+
+const offer = { ...readFixture('public-packages.json'), currency_decimals: 3 }
+const catalog = [
+  { id: 'app-1', slug: 'wordpress', name: 'WordPress', kind: 'business', dependencies: [] },
+  { id: 'app-2', slug: 'nextcloud', name: 'Nextcloud', kind: 'business', dependencies: [] },
+  { id: 'app-3', slug: 'postgres', name: 'PostgreSQL', kind: 'service', dependencies: [] },
+]
+
+interface Services {
+  org: Record<string, any>
+  /** Every checkout request: its key and its body. */
+  checkouts: { key: string; body: Record<string, any> }[]
+  /** Any request that would make an Organization. */
+  created: string[]
+  answer: { status: number; body: Record<string, unknown> }
+  /** What the settlement does to the Organization's record. */
+  settle(): void
+}
+
+async function openBilling(page: Page, query = ''): Promise<Services> {
+  const services: Services = {
+    org: {
+      id: ORG_ID, name: 'Acme', slug: 'acme', status: 'active', created_at: '2026-12-01T00:00:00Z',
+      plan_id: 's', package_sku: 'plan.s', apps: ['app-1', 'app-3'], addons: ['addon.backup'],
+      overage_mode: 'capped', order_id: 'order-0',
+    },
+    checkouts: [],
+    created: [],
+    answer: { status: 200, body: { order_id: 'order-1', paid_by_credit: true } },
+    settle() {
+      const { body } = this.checkouts[this.checkouts.length - 1]
+      const id = (slug: string) => catalog.find(a => a.slug === slug)!.id
+      const gone = body.change.remove_apps.map(id)
+      this.org = {
+        ...this.org, order_id: 'order-1', plan_id: body.plan_id, package_sku: body.package_sku, addons: body.addons,
+        apps: [...new Set([...this.org.apps, ...body.apps.map(id)])].filter(a => !gone.includes(a)),
+      }
+    },
+  }
+  await page.addInitScript(org => {
+    localStorage.setItem('org-token', 'signed-in-user')
+    localStorage.setItem('org-active-org', org)
+  }, ORG_ID)
+  await page.route('**/nova/api/**', async route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname.replace('/nova/api', '')
+    const json = (body: unknown, status = 200) => route.fulfill({ status, json: body })
+    if (request.method() === 'POST' && ['/organizations', '/tenant/orgs'].includes(path)) services.created.push(path)
+    switch (path) {
+      case '/auth/me': return json({ user: { id: 'u1', email: 'owner@example.com', name: 'Owner' } })
+      case '/organizations': return json([services.org])
+      case `/organizations/${ORG_ID}`: return json(services.org)
+      // The state stream: each connection starts with a ready frame.
+      case `/stream/organizations/${ORG_ID}`:
+        return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 200\ndata: {"type":"ready"}\n\n' })
+      case '/catalog/apps': return json(catalog)
+      case '/billing/offer': return json(offer)
+      case '/billing/balance': return json({ credit_baisa: 50000, entries: [] })
+      case '/billing/quote': return json({ amount_baisa: amountOf(request.postDataJSON()) })
+      case '/billing/checkout':
+        services.checkouts.push({ key: request.headers()['idempotency-key'] ?? '', body: request.postDataJSON() })
+        return json(services.answer.body, services.answer.status)
+      default: return json({})
+    }
+  })
+  await page.goto(`${CONSOLE}/nova/billing${query}`)
+  await expect(page.getByRole('heading', { name: 'Change the plan of Acme' })).toBeVisible()
+  return services
+}
+
+/** The price billing answers, from the same published offer. */
+function amountOf(order: Record<string, any>): number {
+  const baisa = (amount: string) => Math.round(Number(amount) * 1000)
+  const cells = offer.features.map((f: any) => f.cells[order.package_sku])
+  return baisa(offer.packages.find((p: any) => p.sku === order.package_sku).price_month)
+    + order.addons.reduce((sum: number, sku: string) => sum + baisa(cells.find((c: any) => c?.addon_sku === sku).price_month), 0)
+}
+
+const orderButton = (page: Page) => page.getByRole('button', { name: 'Order and pay from balance' })
+const plan = (page: Page, sku: string) => page.locator(`input[name="plan"][value="${sku}"]`)
+const currentLabel = (page: Page) => page.locator('label', { hasText: '(current)' }).locator('input')
+
+test.describe('An owner changes the plan of an Organization that exists', () => {
+  test('the order names the Organization, and its plan changes only once the order is settled', async ({ page }) => {
+    const services = await openBilling(page)
+    await expect(orderButton(page)).toBeDisabled()
+
+    await plan(page, 'plan.m').check()
+    await orderButton(page).click()
+
+    await expect(page.getByText('Your order is paid.')).toBeVisible()
+    expect(services.checkouts).toHaveLength(1)
+    expect(services.checkouts[0].key).not.toBe('')
+    expect(services.checkouts[0].body).toEqual({
+      tenant_id: ORG_ID, plan_id: 'm', package_sku: 'plan.m', apps: ['wordpress'], addons: ['addon.backup'],
+      overage_mode: 'capped', change: { remove_apps: [] },
+    })
+    // Paid and not settled: the Organization still has its former plan.
+    await expect(currentLabel(page)).toHaveValue('plan.s')
+
+    services.settle()
+    await expect(page.getByText('Your order is settled.')).toBeVisible()
+    await expect(currentLabel(page)).toHaveValue('plan.m')
+    await expect(orderButton(page)).toBeDisabled()
+    expect(services.created).toEqual([])
+  })
+
+  test('an order the balance does not cover changes nothing, and its repeat is the same order', async ({ page }) => {
+    const services = await openBilling(page)
+    services.answer = { status: 402, body: { error: 'insufficient-credit', missing_micro: 4500000 } }
+    await plan(page, 'plan.m').check()
+    await orderButton(page).click()
+    await expect(page.getByText('Your credit balance is OMR 4.500 short.')).toBeVisible()
+    await expect(currentLabel(page)).toHaveValue('plan.s')
+
+    services.answer = { status: 200, body: { order_id: 'order-1', paid_by_credit: true } }
+    await orderButton(page).click()
+    await expect(page.getByText('Your order is paid.')).toBeVisible()
+    expect(services.checkouts).toHaveLength(2)
+    expect(services.checkouts[1].key).toBe(services.checkouts[0].key)
+  })
+
+  test('fewer add-ons and applications are named, and a removal is confirmed first', async ({ page }) => {
+    const services = await openBilling(page)
+    await page.getByLabel('Backup').uncheck()
+    await page.getByLabel('WordPress').uncheck()
+    await expect(page.getByText('PostgreSQL')).toHaveCount(0)
+    await expect(orderButton(page)).toBeDisabled()
+
+    await page.getByLabel('Remove WordPress and delete the data.').check()
+    await orderButton(page).click()
+    await expect(page.getByText('Your order is paid.')).toBeVisible()
+    expect(services.checkouts[0].body).toMatchObject({
+      package_sku: 'plan.s', apps: [], addons: [], change: { remove_apps: ['wordpress'] },
+    })
+  })
+
+  test('the upgrade link of an application arrives with the plan and the application chosen', async ({ page }) => {
+    const services = await openBilling(page, '?plan=l&app=nextcloud')
+    await expect(plan(page, 'plan.l')).toBeChecked()
+    await expect(page.getByText('Nextcloud is installed with this order.')).toBeVisible()
+    await orderButton(page).click()
+    await expect(page.getByText('Your order is paid.')).toBeVisible()
+    expect(services.checkouts[0].body).toMatchObject({ package_sku: 'plan.l', apps: ['wordpress', 'nextcloud'] })
+  })
+
+  test('a service\'s refusal is shown in its own words', async ({ page }) => {
+    const services = await openBilling(page)
+    services.answer = { status: 409, body: { error: 'app-changing', message: 'An application is being installed.' } }
+    await plan(page, 'plan.m').check()
+    await orderButton(page).click()
+    await expect(page.getByText('An application is being installed.')).toBeVisible()
+    await expect(currentLabel(page)).toHaveValue('plan.s')
+  })
+})

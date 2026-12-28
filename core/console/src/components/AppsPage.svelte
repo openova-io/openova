@@ -548,7 +548,7 @@
             {#if modal.message}<p class="modal-body muted">{modal.message}</p>{/if}
             <div class="modal-actions">
               <button class="btn btn-secondary" onclick={closeModal}>Cancel</button>
-              <a class="btn btn-primary" href={path('billing')}>{modal.upgrade ? `Upgrade to ${modal.upgrade}` : 'Upgrade plan'} →</a>
+              <a class="btn btn-primary" href={`${path('billing')}?${new URLSearchParams({ plan: modal.upgrade ?? '', app: modal.app.slug })}`}>{modal.upgrade ? `Upgrade to ${modal.upgrade}` : 'Upgrade plan'} →</a>
             </div>
           {:else if modal.mode === 'add'}
             <h3 class="modal-title">Add {modal.app.name}</h3>

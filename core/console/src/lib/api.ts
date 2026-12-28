@@ -1,5 +1,6 @@
 import { API_BASE, CHECKOUT_URL, MARKETPLACE_HOME_URL, path } from './config';
 import { plansFromOffer, type Plan } from './offer';
+import type { ChangeOrder } from './planChange';
 
 export { planFor, type Plan, type PlanShape } from './offer';
 
@@ -56,6 +57,7 @@ async function request<T>(path: string, opts?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(opts?.headers as Record<string, string> | undefined),
   };
   const res = await fetch(`${API_BASE}${path}`, { ...opts, headers });
   // On 401, try one silent refresh before bouncing back to marketplace —
@@ -71,6 +73,7 @@ async function request<T>(path: string, opts?: RequestInit): Promise<T> {
       const retryHeaders: Record<string, string> = {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${newToken}`,
+        ...(opts?.headers as Record<string, string> | undefined),
       };
       const retry = await fetch(`${API_BASE}${path}`, { ...opts, headers: retryHeaders });
       if (retry.status === 401) {
@@ -180,7 +183,23 @@ export const getCreditBalance = async (): Promise<CreditBalance> => {
 
 // Plans are the packages of billing's offer document (the one the storefront
 // renders), mapped to the fields the console's pages use; see ./offer.
-export const getPlans = async (): Promise<Plan[]> => plansFromOffer(await request<unknown>('/billing/offer'));
+export const getOffer = () => request<unknown>('/billing/offer');
+export const getPlans = async (): Promise<Plan[]> => plansFromOffer(await getOffer());
+
+/** What an order for the Organization costs now; places nothing. */
+export const quoteChange = ({ plan_id, package_sku, addons, overage_mode, grow_ceiling, spend_limit_month }: ChangeOrder) =>
+  request<{ amount_baisa: number }>('/billing/quote', {
+    method: 'POST',
+    body: JSON.stringify({ plan_id, package_sku, addons, overage_mode, grow_ceiling, spend_limit_month }),
+  });
+
+/** Orders the change and pays it from the credit balance. A repeat of one order carries the same key. */
+export const orderChange = (order: ChangeOrder, key: string) =>
+  request<{ order_id: string }>('/billing/checkout', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': key },
+    body: JSON.stringify(order),
+  });
 
 // Keep in sync with apps/marketplace/src/lib/api.ts so console renders the
 // same GitHub-avatar logos as the marketplace and admin.
@@ -378,6 +397,12 @@ export interface Org {
   app_states?: Record<string, string>;
   /** The offer package sku the Organization bought ("plan.m"): when set it is the authority for the plan, over plan_id (the slug of a plan of the offer; an Organization bought before 13 December may still hold an old catalog id there). */
   package_sku?: string;
+  /** The add-ons, and the overage choice, of the settled order `order_id` names. */
+  addons?: string[] | null;
+  overage_mode?: string;
+  grow_ceiling?: Record<string, unknown>;
+  spend_limit_month?: string;
+  order_id?: string;
   /** Why, in words for the User; read only beside the status "deletion_failed". */
   status_message?: string;
 }

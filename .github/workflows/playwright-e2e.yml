@@ -14,13 +14,14 @@ name: Playwright E2E (console / marketplace / sovereign-admin)
 # "guard that cannot go red" shape #5741 opened for the Go side, just for
 # Playwright specs instead of `go test`:
 #
-#   - `core/console/`                    — 0 spec files, 0 config. No gate
-#                                           is added for it: a widened path
-#                                           filter that runs zero specs is
-#                                           not coverage (see #5741 comment
-#                                           thread — "prove it by executed
-#                                           spec count, not by the job going
-#                                           green").
+#   - `core/console/`                    — no Playwright config of its own.
+#                                           Its spec (BSS-620, an owner orders
+#                                           another plan) stands beside the
+#                                           storefront's as
+#                                           console-plan-change.spec.ts; the
+#                                           `marketplace-e2e` job builds the
+#                                           console, runs its unit tests and
+#                                           serves it on :4322 for that spec.
 #   - `core/marketplace/playwright/`     — 1 spec (customer-journey.spec.ts,
 #                                           23 test() cases), never run by
 #                                           any workflow. New `marketplace-e2e`
@@ -99,12 +100,14 @@ on:
     branches: [main]
     paths:
       - 'core/marketplace/**'
+      - 'core/console/**'
       - 'products/catalyst/bootstrap/ui/**'
       - 'docs/api/catalyst-api-openapi.yaml'
       - '.github/workflows/playwright-e2e.yml'
   pull_request:
     paths:
       - 'core/marketplace/**'
+      - 'core/console/**'
       - 'products/catalyst/bootstrap/ui/**'
       - 'docs/api/catalyst-api-openapi.yaml'
       - '.github/workflows/playwright-e2e.yml'
@@ -161,12 +164,40 @@ jobs:
           cat /tmp/marketplace-preview.log || true
           exit 1
 
-      # No file filter — this is the only spec in the testDir today, but we
-      # deliberately don't hardcode its name so a second spec added later
-      # is picked up automatically.
+      # The console has no lockfile, so its install is the one its
+      # Containerfile runs.
+      - name: Console unit tests and astro build
+        working-directory: core/console
+        run: |
+          npm install --no-audit --no-fund
+          node --test src/lib/*.test.ts
+          npm run build
+
+      - name: Boot the console preview in background
+        working-directory: core/console
+        run: |
+          nohup npm run preview -- --port 4322 > /tmp/console-preview.log 2>&1 &
+          echo $! > /tmp/console-preview.pid
+
+      - name: Wait for the console preview to be ready
+        run: |
+          for i in $(seq 1 60); do
+            if curl -sf -o /dev/null http://localhost:4322/nova/billing; then
+              echo "console preview ready after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "console preview failed to start in 60s — log follows:"
+          cat /tmp/console-preview.log || true
+          exit 1
+
+      # No file filter: every spec in the testDir runs, so a spec added later
+      # is picked up by itself.
       - name: Run Playwright customer-journey e2e
         env:
           MARKETPLACE_BASE_URL: http://localhost:4321
+          CONSOLE_BASE_URL: http://localhost:4322
           CI: '1'
         run: |
           # `set +e` / `${PIPESTATUS[0]}` / `set -e` — NOT `set -o
@@ -190,6 +221,9 @@ jobs:
         run: |
           if [ -f /tmp/marketplace-preview.pid ]; then
             kill "$(cat /tmp/marketplace-preview.pid)" 2>/dev/null || true
+          fi
+          if [ -f /tmp/console-preview.pid ]; then
+            kill "$(cat /tmp/console-preview.pid)" 2>/dev/null || true
           fi
 
       - name: Upload Playwright report on failure
