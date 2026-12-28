@@ -12,6 +12,8 @@
 #       account harbor-core, database registry), starts through the shim, logs
 #       in as harbor_app, carries the annotations Reloader and the retire gate
 #       read; nothing of the render names Secret harbor-database-secret.
+#       harbor-jobservice, which holds the password the core gave it at its
+#       start, carries the same Reloader annotation.
 #   L2  the shim: the password from the file, then the image's entrypoint; a
 #       missing file stops the pod with a sentence (run here with the path and
 #       the entrypoint swapped for a scratch directory and a printer).
@@ -54,6 +56,9 @@ post() {
   kubectl kustomize "$d" > "$out" 2> "$d/err" || { fail "the post-render of slot 19 does not apply: $(tail -1 "$d/err")"; return 1; }
 }
 core() { yq -o=json 'select(.kind == "Deployment" and .metadata.name == "harbor-core")' "$1"; }
+# jobservice <render>: the class Reloader rolls the job service for ("-" = none, empty = no Deployment).
+# jq puts in the "-": CI's yq v4.44.3 applies a // default to every document select() drops.
+jobservice() { yq -o=json 'select(.kind == "Deployment" and .metadata.name == "harbor-jobservice")' "$1" | jq -r '.metadata.annotations["secretproviderclass.reloader.stakater.com/reload"] // "-"'; }
 
 echo "[bp-harbor] L1: shared database"
 post false "$tmp/shared.yaml"
@@ -68,6 +73,7 @@ eq "SecretProviderClass harbor-core-db" "$(yq '.spec.provider + " " + .spec.para
 eq "the class reads the copy of slot 16a's entry" "$(yq '.spec.parameters.objects' "$tmp/spc.yaml" | yq -o=json -I=0 .)" \
   '[{"objectName":"db-password","secretPath":"secret/data/openova/apps/shared-data/db.static/harbor/harbor-core/registry","secretKey":"password"}]'
 eq "the core's annotations" "$(jq -c '[.metadata.annotations["secretproviderclass.reloader.stakater.com/reload"], .spec.template.metadata.annotations["secrets.openova.io/db-login"]]' "$tmp/core.json")" '["harbor-core-db","harbor_app"]'
+eq "the job service's Reloader annotation" "$(jobservice "$tmp/shared.yaml")" harbor-core-db
 jq '.spec.template.spec.containers[] | select(.name == "core")' "$tmp/core.json" > "$tmp/c.json"
 eq "the core's variables of the database login" "$(jq -c '[.env[] | select(.name | startswith("POSTGRESQL_")) | {name, value, valueFrom}]' "$tmp/c.json")" \
   '[{"name":"POSTGRESQL_USERNAME","value":"harbor_app","valueFrom":null}]'
@@ -111,6 +117,7 @@ for f in own bridge; do
   core "$tmp/$f.yaml" > "$tmp/$f.json"
   [ -s "$tmp/$f.json" ] || fail "$f: the render holds no Deployment harbor-core"
   eq "$f: the classes harbor-core-db" "$(yq 'select(.kind == "SecretProviderClass" and .metadata.name == "harbor-core-db") | .metadata.name' "$tmp/$f.yaml" | grep -c . || true)" 0
+  eq "$f: the job service's Reloader annotation" "$(jobservice "$tmp/$f.yaml")" -
   eq "$f: POSTGRESQL_PASSWORD" "$(jq -c '[.spec.template.spec.containers[] | select(.name == "core") | .env[] | select(.name == "POSTGRESQL_PASSWORD") | .valueFrom.secretKeyRef.name]' "$tmp/$f.json")" '["harbor-database-secret"]'
 done
 eq "own: the core's login annotation and command" "$(jq -c '[.spec.template.metadata.annotations["secrets.openova.io/db-login"], (.spec.template.spec.containers[] | select(.name == "core") | .command)]' "$tmp/own.json")" '[null,null]'

@@ -23,6 +23,10 @@
 // are switched off, as a JSON list; FromMap refuses an unknown ring, a
 // required ring and a ring named twice (package rings).
 //
+// The optional pair CLOUD_CREDENTIAL_SHARED (default true) and
+// CLOUD_CREDENTIAL_FINGERPRINT (default empty) is the mark of the cloud key the
+// Sovereign was created with and the key it speaks of; package cloudkey reads it.
+//
 // The cross-field rules of the contract:
 //
 //  1. SOVEREIGN_CONSUME local requires REGISTRY_HOST == LOCAL_REGISTRY_HOST
@@ -57,6 +61,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -145,6 +150,7 @@ type Variables struct {
 	MailMode, MailRelayHost, MailRelayPort, MailFrom, MailRelaySecret                          string
 	K3sVersion, K3sUpgradeConcurrency                                                          string
 	CloudCredentialMode, CloudCredentialRotationSchedule, CloudCredentialRotationNonce         string
+	CloudCredentialShared, CloudCredentialFingerprint                                          string
 	GitopsRepoURL                                                                              string
 	TimeZone, KuredStartTime, KuredEndTime, KuredTimeZone                                      string
 	// RingsDisabled are the kit's rings switched off (RINGS_DISABLED_JSON,
@@ -206,6 +212,8 @@ var fields = []field{
 	{key: "CLOUD_CREDENTIAL_MODE", str: func(v *Variables) *string { return &v.CloudCredentialMode }},
 	{key: "CLOUD_CREDENTIAL_ROTATION_SCHEDULE", str: func(v *Variables) *string { return &v.CloudCredentialRotationSchedule }},
 	{key: "CLOUD_CREDENTIAL_ROTATION_NONCE", str: func(v *Variables) *string { return &v.CloudCredentialRotationNonce }},
+	{key: "CLOUD_CREDENTIAL_SHARED", str: func(v *Variables) *string { return &v.CloudCredentialShared }},
+	{key: "CLOUD_CREDENTIAL_FINGERPRINT", str: func(v *Variables) *string { return &v.CloudCredentialFingerprint }},
 	{key: "GITOPS_REPO_URL", str: func(v *Variables) *string { return &v.GitopsRepoURL }},
 	{key: "SOVEREIGN_TIME_ZONE", str: func(v *Variables) *string { return &v.TimeZone }},
 	{key: "KURED_START_TIME", str: func(v *Variables) *string { return &v.KuredStartTime }},
@@ -632,6 +640,52 @@ type mirror struct {
 	Rewrite  map[string]string `json:"rewrite,omitempty"`
 }
 
+// hostedRules reads hostedRewrites, a YAML or JSON object from a registry name
+// to a rewrite map; each name must be a key of ProxyProjects. Both renderings
+// for a node, RegistriesYAML and HostedHosts, take the rules from here.
+func (v Variables) hostedRules(hostedRewrites []byte) (map[string]map[string]string, error) {
+	rules := map[string]map[string]string{}
+	if len(bytes.TrimSpace(hostedRewrites)) > 0 {
+		if err := yaml.UnmarshalStrict(hostedRewrites, &rules); err != nil {
+			return nil, fmt.Errorf("upstream: hostedRewrites: %w", err)
+		}
+	}
+	for n := range rules {
+		if _, ok := v.ProxyProjects[n]; !ok {
+			return nil, fmt.Errorf("upstream: hostedRewrites names %q, which is not a key of REGISTRY_PROXY_PROJECTS_JSON", n)
+		}
+	}
+	return rules, nil
+}
+
+// HostedHosts renders, for each name of hostedRewrites, the block of the local
+// registry in containerd's certs.d/<name>/hosts.toml with that name's rewrite
+// rules: the same rules RegistriesYAML writes for the name, in the form k3s
+// gives them when it turns registries.yaml into hosts.toml at its start. A
+// program that writes hosts.toml on a running node, where k3s does not, puts
+// the block in as it is. The local registry's certificate is not checked, as in
+// every other block of those files.
+func (v Variables) HostedHosts(hostedRewrites []byte) (map[string][]byte, error) {
+	if v.LocalRegistryHost == "" {
+		return nil, fmt.Errorf("upstream: LOCAL_REGISTRY_HOST is empty")
+	}
+	rules, err := v.hostedRules(hostedRewrites)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte, len(rules))
+	for n, rewrite := range rules {
+		var b bytes.Buffer
+		host := fmt.Sprintf("host.%q", "https://"+v.LocalRegistryHost+"/v2")
+		fmt.Fprintf(&b, "[%s]\n  capabilities = [\"pull\", \"resolve\"]\n  skip_verify = true\n  [%s.rewrite]\n", host, host)
+		for _, pattern := range slices.Sorted(maps.Keys(rewrite)) {
+			fmt.Fprintf(&b, "    %q = %q\n", pattern, rewrite[pattern])
+		}
+		out[n] = b.Bytes()
+	}
+	return out, nil
+}
+
 // RegistriesYAML renders the mirrors map of the node file
 // /etc/rancher/k3s/registries.yaml. dragonflyProxy is empty when the slot is
 // off.
@@ -645,13 +699,15 @@ type mirror struct {
 // Empty means none.
 //
 // For each name N of ProxyProjects, with project path P, the entry N lists,
-// in order: dragonflyProxy when it is not empty; https://<LocalRegistryHost>;
-// and, only while Consume is origin, the origin endpoint
-// (OriginProxyEndpoints[N] when present, else
-// <OriginRegistryScheme>://<OriginRegistryHost>). Its rewrite maps "(.*)" to
-// "P/$1" when P is not empty. Three more entries follow: LocalRegistryHost
+// in order: dragonflyProxy when it is not empty; only while Consume is origin,
+// the origin endpoint (OriginProxyEndpoints[N] when present, else
+// <OriginRegistryScheme>://<OriginRegistryHost>); and last
+// https://<LocalRegistryHost>. The local registry comes last because it runs
+// only once its Blueprint is installed, and containerd waits its dial time on
+// an address that does not answer, for each request (SOV-654). Its rewrite
+// maps "(.*)" to "P/$1" when P is not empty. Three more entries follow: LocalRegistryHost
 // with the single endpoint https://<LocalRegistryHost>; while Consume is
-// origin, OriginRegistryHost with the local endpoint first and the origin
+// origin, OriginRegistryHost with the origin endpoint first and the local
 // endpoint second; and "*" with the single endpoint
 // https://<LocalRegistryHost> and no rewrite. When OriginRegistryHost is
 // itself a name of ProxyProjects, the entry of that name stands and no
@@ -667,16 +723,9 @@ func (v Variables) RegistriesYAML(dragonflyProxy string, hostedRewrites []byte) 
 	if v.Consume != "origin" && v.Consume != "local" {
 		return nil, fmt.Errorf("upstream: SOVEREIGN_CONSUME is %q, not origin or local", v.Consume)
 	}
-	rewrites := map[string]map[string]string{}
-	if len(bytes.TrimSpace(hostedRewrites)) > 0 {
-		if err := yaml.UnmarshalStrict(hostedRewrites, &rewrites); err != nil {
-			return nil, fmt.Errorf("upstream: hostedRewrites: %w", err)
-		}
-	}
-	for n := range rewrites {
-		if _, ok := v.ProxyProjects[n]; !ok {
-			return nil, fmt.Errorf("upstream: hostedRewrites names %q, which is not a key of REGISTRY_PROXY_PROJECTS_JSON", n)
-		}
+	rewrites, err := v.hostedRules(hostedRewrites)
+	if err != nil {
+		return nil, err
 	}
 	local := "https://" + v.LocalRegistryHost
 	originDefault := v.OriginRegistryScheme + "://" + v.OriginRegistryHost
@@ -686,7 +735,6 @@ func (v Variables) RegistriesYAML(dragonflyProxy string, hostedRewrites []byte) 
 		if dragonflyProxy != "" {
 			m.Endpoint = append(m.Endpoint, dragonflyProxy)
 		}
-		m.Endpoint = append(m.Endpoint, local)
 		if origin {
 			if e, ok := v.OriginProxyEndpoints[n]; ok && e != "" {
 				m.Endpoint = append(m.Endpoint, e)
@@ -694,6 +742,7 @@ func (v Variables) RegistriesYAML(dragonflyProxy string, hostedRewrites []byte) 
 				m.Endpoint = append(m.Endpoint, originDefault)
 			}
 		}
+		m.Endpoint = append(m.Endpoint, local)
 		if r, ok := rewrites[n]; ok {
 			m.Rewrite = r
 		} else if p != "" {
@@ -709,7 +758,7 @@ func (v Variables) RegistriesYAML(dragonflyProxy string, hostedRewrites []byte) 
 		extra = append(extra, struct {
 			name string
 			m    mirror
-		}{v.OriginRegistryHost, mirror{Endpoint: []string{local, originDefault}}})
+		}{v.OriginRegistryHost, mirror{Endpoint: []string{originDefault, local}}})
 	}
 	extra = append(extra, struct {
 		name string

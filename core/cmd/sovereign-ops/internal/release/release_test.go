@@ -311,7 +311,7 @@ type fakeStore struct {
 }
 
 func policyAllows(path string, write bool) bool {
-	if path == custodyPath {
+	if path == custodyPath || strings.HasPrefix(path, custodyPath+"/") {
 		return !write
 	}
 	return strings.HasPrefix(path, "catalyst/tofu/") || strings.HasPrefix(path, "catalyst/cloud/")
@@ -330,6 +330,27 @@ func (s *fakeStore) put(_ context.Context, path string, data map[string]interfac
 	}
 	s.data[path] = data
 	return nil
+}
+
+func (s *fakeStore) update(ctx context.Context, path string, change func(map[string]interface{}) (map[string]interface{}, error)) error {
+	held, err := s.get(ctx, path)
+	if err != nil {
+		return err
+	}
+	next, err := change(held)
+	if err != nil || next == nil {
+		return err
+	}
+	// As OpenBao gives it back: a list of any values.
+	b, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	var kept map[string]interface{}
+	if err := json.Unmarshal(b, &kept); err != nil {
+		return err
+	}
+	return s.put(ctx, path, kept)
 }
 
 // fakeIdentity answers provider-identity: the probe accepts the key until it
@@ -382,6 +403,7 @@ type fixture struct {
 	store     *fakeStore
 	identity  *fakeIdentity
 	calls     int
+	query     string // the query of the last call to the parent
 	answer    int
 	reply     string
 	cfg       config
@@ -435,6 +457,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 	f := &fixture{own: newCluster(), peer: newCluster(), identity: &fakeIdentity{}, answer: http.StatusOK, reply: released}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls++
+		f.query = r.URL.RawQuery
 		var body map[string]interface{}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if r.URL.Path != "/api/v1/handover/finalise/dep-1" || r.Header.Get("Authorization") != "Bearer rel-tok" ||
@@ -482,6 +505,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 		"catalyst/cloud/hetzner/sovereign": {"credentials": map[string]interface{}{"hcloud_token": "own-tok"}},
 		custodyPath:                        {"deploymentId": "dep-1", "releaseToken": "rel-tok"},
 	}}
+	f.withFiles("terraform.tfstate")
 	f.cfg = config{statusNS: "catalyst", statusName: "self-sovereign-cutover-status", workdir: t.TempDir(),
 		bootSecret: bootPath, keyIDField: "access_key", repo: regionsRepo, propagateDeadline: 10 * time.Minute, propagateInterval: 30 * time.Second}
 	f.d = deps{
@@ -506,6 +530,16 @@ func newFixture(t *testing.T, mode string) *fixture {
 		},
 	}
 	return f
+}
+
+// withFiles makes the custody bundle hold these files, each a small state.
+func (f *fixture) withFiles(names ...string) {
+	files := map[string]string{}
+	for _, n := range names {
+		files[n] = base64.StdEncoding.EncodeToString([]byte(`{"version":4,"serial":3,"lineage":"lin-1"}`))
+	}
+	b, _ := json.Marshal(files)
+	f.store.data[custodyPath]["files"] = string(b)
 }
 
 func (f *fixture) status() map[string]string { return f.own.cms[statusKey] }
@@ -770,7 +804,7 @@ func TestProofFailsOnStrayParentSecret(t *testing.T) {
 // step. The proof keeps it, and only once every condition holds records its
 // deletion as owed for the end of the chain.
 func TestBundleDeletedOnlyAfterProof(t *testing.T) {
-	f := newFixture(t, "supplied")
+	f := newFixture(t, "minted")
 	f.identity.revoked = true
 	r := f.releaser(t)
 	f.store.data[peerTokenPath+"r2"] = map[string]interface{}{"token": "t"}
@@ -879,6 +913,7 @@ func TestBootKeyReadThroughThePivotsMapping(t *testing.T) {
 	// A hetzner Sovereign with a supplied key: the probes carry the token.
 	f := newFixture(t, "supplied")
 	f.own.cms["flux-system/sovereign-variables"]["PROVIDER"] = "hetzner"
+	f.own.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = strings.ReplaceAll(regionsFix("hetzner"), "huawei", "hetzner")
 	f.status()[pivot.KeyBootstrapSecretKeys] = `{"hcloud_token":"hcloud-token"}`
 	f.status()[pivot.KeyBringUpReaders] = "[]"
 	f.own.data[bootPath] = map[string]string{"hcloud-token": "boot-tok"}
@@ -887,17 +922,12 @@ func TestBootKeyReadThroughThePivotsMapping(t *testing.T) {
 	if _, err := run(ctx, f.cfg, f.d); err != nil {
 		t.Fatalf("hetzner: %v", err)
 	}
-	// Mode supplied revokes nothing itself: the owner did, the probe proves it.
-	if got := strings.Join(f.identity.calls, ","); got != "probe,probe,probe" || len(f.identity.probes) != 3 {
+	// Mode supplied asks only whether the cloud accepts the own key.
+	if got := strings.Join(f.identity.calls, ","); got != "probe" || len(f.identity.probes) != 1 {
 		t.Fatalf("hetzner provider-identity calls %q, probes %v", got, f.identity.probes)
 	}
 	if !reflect.DeepEqual(f.identity.probes[0], map[string]string{"hcloud_token": "own-tok"}) {
 		t.Fatalf("hetzner: the first probe is of %v, not the own key", f.identity.probes[0])
-	}
-	for _, p := range f.identity.probes[1:] {
-		if !reflect.DeepEqual(p, map[string]string{"hcloud_token": "boot-tok"}) {
-			t.Fatalf("hetzner probe key %v", p)
-		}
 	}
 
 	for name, c := range map[string]struct {
@@ -984,6 +1014,43 @@ func TestParentAddressMustBeHTTPS(t *testing.T) {
 		}
 		if plain != 0 || logins != 0 || f.calls != 0 || len(f.identity.calls) != 0 {
 			t.Fatalf("%s: plain calls %d, logins %d, parent calls %d, provider-identity %v", addr, plain, logins, f.calls, f.identity.calls)
+		}
+	}
+}
+
+// The release tells the parent which mail service the Sovereign uses from then
+// on. The address of the parent's service alone does not say so: the create
+// gives it to a child in every mail mode. The parent's service is used in the
+// mode parent, and in the mode local (the kit's default) by a Sovereign that
+// offers no service itself (ADR-0045).
+func TestReleaseTellsTheMailService(t *testing.T) {
+	const absent, addr, offer = "absent", "https://notification.parent.example.net", "mail.child.example.net"
+	for _, tc := range []struct{ addr, mode, offer, want string }{
+		{absent, absent, absent, "own"},
+		{"", "local", "", "own"},
+		{" ", "local", "", "own"},
+		{"", "parent", "", "own"},
+		{addr, absent, absent, "parent"},
+		{addr, "", "", "parent"},
+		{addr, "local", "", "parent"},
+		{addr, "parent", "", "parent"},
+		{addr, "parent", offer, "parent"},
+		{addr, "relay", "", "own"},
+		{addr, "none", "", "own"},
+		{addr, "local", offer, "own"},
+		{addr, absent, offer, "own"},
+	} {
+		f := newFixture(t, "supplied")
+		f.identity.revoked = true
+		vars := f.own.cms["flux-system/sovereign-variables"]
+		for key, v := range map[string]string{"ORIGIN_PARENT_NOTIFY_URL": tc.addr, "MAIL_MODE": tc.mode, "NOTIFY_OFFER_DOMAIN": tc.offer} {
+			delete(vars, key)
+			if v != absent {
+				vars[key] = v
+			}
+		}
+		if _, err := run(context.Background(), f.cfg, f.d); err != nil || f.calls != 1 || f.query != "mailService="+tc.want+"&credential=adopted" {
+			t.Errorf("address %q, mode %q, offer %q: query %q, want %q (calls %d, err %v)", tc.addr, tc.mode, tc.offer, f.query, tc.want, f.calls, err)
 		}
 	}
 }

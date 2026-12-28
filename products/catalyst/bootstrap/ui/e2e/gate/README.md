@@ -28,7 +28,7 @@ import { test, expect, consoleURL, openHost, typeIntoCanvas, regionKubectl } fro
 | Name | What it gives |
 |---|---|
 | `page`, `context` | Signed in as the run's user (sovereign-admins and sovereign-viewers); `baseURL` is the console. |
-| `test.use({ identity })` | `'run'`, `'second'` (a second member of sovereign-admins, tier admin) or `'viewer'` (sovereign-viewers only). |
+| `test.use({ identity })` | `'run'`, `'second'` (a second person in the same two groups, tier admin) or `'viewer'` (sovereign-viewers only). |
 | `signIn(identity)` | A further browser context signed in as that identity, closed after the test. |
 | `openHost(page, sub, path)` | Another host of the same Sovereign in a new page of the same context: the same sign-on. |
 | `typeIntoCanvas(locator, text)`, `pressInCanvas(locator, key)` | Keyboard input to a canvas element. |

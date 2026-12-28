@@ -110,6 +110,15 @@ func (m mapper) path(r ref) (string, error) {
 	return p + "/" + r.Repo, nil
 }
 
+// source is the host release.yaml records for r (release.Artifact.Source): the
+// host that path drops, of a registry without a project, else none.
+func (m mapper) source(r ref) string {
+	if _, proxied := m[r.Host]; proxied {
+		return ""
+	}
+	return r.Host
+}
+
 // planImages writes into a Plan of the system-upgrade-controller the images
 // the controller runs: spec.upgrade.image and spec.prepare.image without tag
 // and digest get spec.version as the tag, "+" written as "-". Such an image in

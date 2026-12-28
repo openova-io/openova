@@ -750,6 +750,8 @@ func variablesDoc(root, fqdn string) (map[string]any, error) {
 		"MAIL_MODE":                    "local",
 		"K3S_VERSION":                  "v1.35.10+k3s1",
 		"CLOUD_CREDENTIAL_MODE":        "supplied",
+		"CLOUD_CREDENTIAL_SHARED":      "false",
+		"CLOUD_CREDENTIAL_FINGERPRINT": filler("cloud-key-fingerprint", 64, hexDigits),
 		"RINGS_DISABLED_JSON":          `["access","ai","commerce","observability","operations","security-scanning"]`,
 		"SOVEREIGN_TIME_ZONE":          "America/Argentina/ComodRivadavia",
 	} {

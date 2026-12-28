@@ -1592,9 +1592,11 @@ run "worst_case_user_data_fits_the_api_limit" {
     sovereign_fqdn           = "ae1r3b3eqk10j5wbg8ul.omani.works"
     ssh_public_key           = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfxPSrXwdxgFhS9hMbVHdAee21BJZFReoM9QleQIH1OM sovereign-admin"
     variables = {
+      "CLOUD_CREDENTIAL_FINGERPRINT"       = "63c610bbef158285b67a79c895b7be25d770d85a892d41456d361751dd172998"
       "CLOUD_CREDENTIAL_MODE"              = "supplied"
       "CLOUD_CREDENTIAL_ROTATION_NONCE"    = ""
       "CLOUD_CREDENTIAL_ROTATION_SCHEDULE" = "0 2 1 * *"
+      "CLOUD_CREDENTIAL_SHARED"            = "false"
       "DNS_MODE"                           = "delegated"
       "DNS_UPSTREAM_API_URL"               = ""
       "GITOPS_REPO_URL"                    = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
@@ -1689,12 +1691,12 @@ run "worst_case_user_data_fits_the_api_limit" {
 
   # SOV-132: this document has no origin per name and its origin host is not a
   # proxy name: every name takes the origin registry, the origin host gets an
-  # entry of its own (local first), and only it gets the robot login.
+  # entry of its own (origin first), and only it gets the robot login.
   assert {
     condition = (
       length(yamldecode(local.registry_mirror_yaml_huawei).mirrors) == 11
-      && jsonencode(yamldecode(local.registry_mirror_yaml_huawei).mirrors[var.variables["ORIGIN_REGISTRY_HOST"]]) == jsonencode({ endpoint = ["https://${var.variables["LOCAL_REGISTRY_HOST"]}", "https://${var.variables["ORIGIN_REGISTRY_HOST"]}"] })
-      && alltrue([for n, m in yamldecode(local.registry_mirror_yaml_huawei).mirrors : m.endpoint[1] == "https://${var.variables["ORIGIN_REGISTRY_HOST"]}" if length(m.endpoint) == 2])
+      && jsonencode(yamldecode(local.registry_mirror_yaml_huawei).mirrors[var.variables["ORIGIN_REGISTRY_HOST"]]) == jsonencode({ endpoint = ["https://${var.variables["ORIGIN_REGISTRY_HOST"]}", "https://${var.variables["LOCAL_REGISTRY_HOST"]}"] })
+      && alltrue([for n, m in yamldecode(local.registry_mirror_yaml_huawei).mirrors : m.endpoint[0] == "https://${var.variables["ORIGIN_REGISTRY_HOST"]}" if length(m.endpoint) == 2])
       && jsonencode(keys(yamldecode(local.registry_mirror_yaml_huawei).configs)) == jsonencode([var.variables["ORIGIN_REGISTRY_HOST"]])
       && strcontains(local.worker_cloud_init_by_region["me-east-215-b"], "    content: |\n      ${local.registry_mirror_yaml_huawei}\n")
     )
@@ -1740,15 +1742,15 @@ run "node_registry_file_follows_the_variables_document" {
       configs = { "registry.parent.example.test:5000" = { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } } }
       mirrors = {
         "*"                         = { endpoint = ["https://registry.sov.example.test"] }
-        "docker.io"                 = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "gcr.io"                    = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-gcr/$1" } }
-        "ghcr.io"                   = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "^openova-io/openova/(.*)" = "openova-io/openova/$1", "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0" } }
-        "harbor.openova.io"         = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"] }
-        "quay.io"                   = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-quay/$1" } }
-        "registry-1.docker.io"      = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "registry.k8s.io"           = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-k8s/$1" } }
+        "docker.io"                 = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "gcr.io"                    = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-gcr/$1" } }
+        "ghcr.io"                   = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "^openova-io/openova/(.*)" = "openova-io/openova/$1", "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0" } }
+        "harbor.openova.io"         = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"] }
+        "quay.io"                   = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-quay/$1" } }
+        "registry-1.docker.io"      = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "registry.k8s.io"           = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-k8s/$1" } }
         "registry.sov.example.test" = { endpoint = ["https://registry.sov.example.test"] }
-        "xpkg.upbound.io"           = { endpoint = ["https://registry.sov.example.test", "https://xpkg.example.test"] }
+        "xpkg.upbound.io"           = { endpoint = ["https://xpkg.example.test", "https://registry.sov.example.test"] }
       }
     })
     error_message = "SOV-132: the registry file must follow the rule of contract C5 for the document of this test, with the rewrite of the hosted project for ghcr.io."
@@ -3060,6 +3062,10 @@ run "day2_facts_two_regions" {
   assert {
     condition     = jsondecode(output.day2_facts.network_ids_json) == { "region-a" = "vpc-mock-1", "region-b" = "vpc-mock-1" } && jsondecode(output.day2_facts.subnet_ids_json) == { "region-a" = "subnet-mock-1", "region-b" = "subnet-mock-1" } && jsondecode(output.day2_facts.security_group_ids_json) == { "region-a" = "sg-mock-1", "region-b" = "sg-mock-1" }
     error_message = "CLD-173: the network, subnet and security group facts must map each region code to that region's VPC, subnet and security group."
+  }
+  assert {
+    condition     = output.day2_facts.control_plane_public_ips_json == jsonencode(output.control_plane_ips_per_region) && length(output.control_plane_ips_per_region) == 2
+    error_message = "control_plane_public_ips_json must map each region code to the public address of its control-plane node, as control_plane_ips_per_region does."
   }
   assert {
     condition     = jsondecode(output.day2_facts.k3s_server_url) == { "region-a" = "https://10.20.1.10:6443", "region-b" = "https://10.20.1.10:6443" }

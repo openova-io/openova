@@ -63,19 +63,18 @@ k3s:
 # included: it reads the keys of the Sovereign's SSH certificate authority from
 # the ConfigMap below and lets sshd accept a certificate of that authority for
 # the login, with the principal of the access sessions, so a session to a node
-# opens with a certificate and no static key. A new pin runs it again on every
-# node. Until the ConfigMap carries a key, the Job fails and the controller
-# starts it again.
+# opens with a certificate and no static key. The Plan starts when that key is
+# there, and runs again on every node when the key changes or the pin moves.
 nodeSSHTrust:
   enabled: true
   # The one image outside the Harbor proxy of Docker Hub: sovereign-ops is our
   # own image, in the private project openova-io of the Sovereign's registry
   # after the cutover. The Job pulls it with ghcr-pull, which the reflector
   # mirrors into kube-system, as the Coraza filter placer of bp-cilium does.
-  # The Plan's version is the tag: the controller appends it to the repository.
+  # The Plan names the image with this tag, and a new tag runs it again.
   image:
     repository: ghcr.io/openova-io/openova/sovereign-ops
-    tag: "2510098"  # sovereign-ops pin
+    tag: "28b6b46"  # sovereign-ops pin
   imagePullSecrets:
     - name: ghcr-pull
   # The account a session logs in as, and the one principal its certificate
@@ -89,6 +88,11 @@ nodeSSHTrust:
   configMap:
     namespace: catalyst-infra
     name: machine-access
+  # Who says which key is published: the inventory controller of
+  # bp-machine-operations (kit slot 64) answers here with a redirect to the
+  # version of the key in that ConfigMap, and with an error while it holds none.
+  # The upgrade controller asks every planPollingInterval.
+  channel: http://machine-controller-inventory.machine-ops.svc:8082/channels/machine-access
 
 # The Plan api-admission-gate, for a region that was installed before its boot
 # template turned on MutatingAdmissionPolicy: control-plane node by

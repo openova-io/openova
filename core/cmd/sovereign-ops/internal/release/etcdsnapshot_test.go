@@ -8,7 +8,6 @@ import (
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
-	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
 )
 
 // snapshotStatus is the key of the status ConfigMap with the warning.
@@ -36,54 +35,6 @@ func (f *fixture) firstBootNodes() {
 	f.own.firstBoot, f.peer.firstBoot = true, true
 	f.own.cpNodes = map[string]string{"r1-cp1": ""}
 	f.peer.cpNodes = map[string]string{"r2-cp2": "the-fingerprint-of-another-pair", "r2-cp1": ""}
-}
-
-// TestSuppliedKeyWarnsOfTheEtcdSnapshots: in mode supplied the hand-over does
-// not refuse, but the message that the bootstrap key may be deleted, the status
-// ConfigMap and the evidence of the step say that the deletion ends the upload
-// of the etcd snapshots, on which nodes, and what restores it. Once the nodes
-// are marked, the warning goes.
-func TestSuppliedKeyWarnsOfTheEtcdSnapshots(t *testing.T) {
-	ctx := context.Background()
-	f := newFixture(t, "supplied")
-	f.firstBootNodes()
-	_, err := run(ctx, f.cfg, f.d)
-	if !errors.Is(err, rotation.ErrOldCredentialStillValid) {
-		t.Fatalf("run: %v", err)
-	}
-	if w := lacks(err.Error()); w != "" || strings.Contains(err.Error(), "may now be deleted") {
-		t.Errorf("the message to the person lacks %q or says the key may be deleted: %v", w, err)
-	}
-	if w := lacks(f.status()[snapshotStatus]); w != "" {
-		t.Errorf("the status ConfigMap lacks %q: %q", w, f.status()[snapshotStatus])
-	}
-	if strings.Contains(err.Error(), "own-sk") || strings.Contains(f.status()[snapshotStatus], "own-sk") {
-		t.Errorf("the warning holds the key")
-	}
-
-	// The person deleted the key: the hand-over finishes, and both still say it.
-	f.identity.revoked = true
-	ev, err := run(ctx, f.cfg, f.d)
-	if err != nil {
-		t.Fatalf("a hand-over in mode supplied must finish: %v", err)
-	}
-	if w := lacks(strings.Join(ev, "\n")); w != "" {
-		t.Errorf("the evidence lacks %q: %q", w, ev)
-	}
-	if w := lacks(f.status()[snapshotStatus]); w != "" {
-		t.Errorf("the finished hand-over's status lacks %q: %q", w, f.status()[snapshotStatus])
-	}
-
-	// Nodes whose file was rewritten and marked: no warning, and a stale one goes.
-	f = newFixture(t, "supplied")
-	f.own.cms[statusKey][snapshotStatus] = "stale"
-	_, err = run(ctx, f.cfg, f.d)
-	if !errors.Is(err, rotation.ErrOldCredentialStillValid) || strings.Contains(err.Error(), "etcd") || !strings.Contains(err.Error(), "may now be deleted") {
-		t.Errorf("every node marked: %v", err)
-	}
-	if s, ok := f.status()[snapshotStatus]; ok {
-		t.Errorf("the status keeps the warning %q", s)
-	}
 }
 
 // TestMintedKeyIsNotRevokedUnderTheEtcdSnapshots: in mode minted no person

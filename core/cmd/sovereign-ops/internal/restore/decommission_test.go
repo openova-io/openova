@@ -251,6 +251,34 @@ func TestDecommissionRefusesBeforeAnythingStarts(t *testing.T) {
 		{"an empty FQDN", "name no sovereign_fqdn", file("inputs/"+baseInputs, `{"sovereign_fqdn":""}`)},
 		{"an FQDN that is a number", "name no sovereign_fqdn", file("inputs/"+baseInputs, `{"sovereign_fqdn":1}`)},
 		{"another Sovereign", "--confirm-fqdn t1.omani.works is not the Sovereign of the inputs, t2.omani.works", file("inputs/"+baseInputs, `{"sovereign_fqdn":"t2.omani.works"}`)},
+		{"a second cloud with no state of its destroy", "the cloud of provider aws (group ~r1) is not proven destroyed: read the state its destroy left: ", twoClouds("")},
+		{"a second cloud that still holds a resource", "/inputs/sovereign-base-r1.tfstate still holds 1 resources; its state and variables are the files <deployment id>~r1/ of the custody bundle secret/catalyst/tofu-phase0-archive", twoClouds(poolState2)},
+		{"a second cloud whose file is no state", "sovereign-base-r1.tfstate is no state: it has no lineage", twoClouds(`{"version":4}`)},
+		{"a second cloud whose file is not JSON", "sovereign-base-r1.tfstate: it did not open to a state document", twoClouds("x")},
+		{"a unit of the second cloud not proven", "sovereign-base-r1-access.tfstate: no such file", func(t *testing.T, e *estate) {
+			twoClouds(emptied)(t, e)
+			write(t, e.at("providers/aws/pack.yaml"), "spec:\n  bootstrapUnits: [access]\n")
+			must(t, os.MkdirAll(e.at("providers/aws/day2/access"), 0o700))
+		}},
+		{"a second cloud whose pack does not read", "(group ~r1): the pack.yaml of the module: ", func(t *testing.T, e *estate) {
+			twoClouds(emptied)(t, e)
+			write(t, e.at("providers/aws/pack.yaml"), "spec: [")
+		}},
+		{"a second cloud of a provider the release does not know", "the cloud of provider aws (group ~r1): the providers folder of the release holds no provider of that name", func(t *testing.T, e *estate) {
+			twoClouds(emptied)(t, e)
+			must(t, os.RemoveAll(e.at("providers/aws")))
+		}},
+		{"the module of the second cloud", "--module is of provider aws and the first cloud of the Sovereign is of provider huawei", func(t *testing.T, e *estate) {
+			twoClouds(emptied)(t, e)
+			e.c.module = e.at("providers/aws")
+		}},
+		{"more regions counted than described", "count 2 regions of the Sovereign and describe 1, and regions_total_json names no provider", file("inputs/"+baseInputs, `{"sovereign_fqdn":"t1.omani.works","regions":[{}],"region_count_total":2,"regions_total_json":""}`)},
+		{"more regions counted than named", "count 3 regions of the Sovereign and regions_total_json names 2", file("inputs/"+baseInputs, `{"sovereign_fqdn":"t1.omani.works","region_count_total":3,"regions_total_json":"[{\"provider\":\"huawei\"},{\"provider\":\"huawei\"}]"}`)},
+		{"a region without a provider", "name no usable provider of the region at position 1", file("inputs/"+baseInputs, `{"sovereign_fqdn":"t1.omani.works","regions_total_json":"[{\"provider\":\"huawei\"},{}]"}`)},
+		{"regions that are no list", "a regions_total_json that is no list of regions", file("inputs/"+baseInputs, `{"sovereign_fqdn":"t1.omani.works","regions_total_json":"{"}`)},
+		{"regions that are no string", "a regions_total_json that is not a string", file("inputs/"+baseInputs, `{"sovereign_fqdn":"t1.omani.works","regions_total_json":[]}`)},
+		{"a count that is no number", "a region_count_total that is not a number", file("inputs/"+baseInputs, `{"sovereign_fqdn":"t1.omani.works","region_count_total":"2"}`)},
+		{"own regions that are no list", "regions that are not a list", file("inputs/"+baseInputs, `{"sovereign_fqdn":"t1.omani.works","region_count_total":2,"regions":3}`)},
 		{"a pack.yaml that does not read", "read the pack.yaml of the module: ", func(t *testing.T, e *estate) {
 			must(t, os.Remove(e.at("providers/huawei/pack.yaml")))
 			must(t, os.Mkdir(e.at("providers/huawei/pack.yaml"), 0o700))
@@ -364,6 +392,80 @@ func TestDecommissionRefusesBeforeTheFirstDestroy(t *testing.T) {
 			stopped(t, ev)
 			e.clean(t)
 		})
+	}
+}
+
+const (
+	// emptied is a state after a complete destroy, and poolState2 one with a
+	// resource left.
+	emptied    = `{"version":4,"serial":7,"lineage":"l2","resources":[]}`
+	poolState2 = `{"version":4,"serial":6,"lineage":"l2","resources":[{"mode":"managed","type":"aws_instance","name":"n","instances":[{}]}]}`
+	twoInputs  = `{"sovereign_fqdn":"` + ownerFQDN + `","regions":[{}],"region_count_total":2,"regions_total_json":"[{\"provider\":\"huawei\"},{\"provider\":\"aws\"}]"}`
+)
+
+// twoClouds makes the estate one on two clouds, with left as the state the
+// destroy of the second one left ("" is none).
+func twoClouds(left string) func(*testing.T, *estate) {
+	return func(t *testing.T, e *estate) {
+		write(t, e.at("inputs/"+baseInputs), twoInputs)
+		write(t, e.at("providers/aws/main.tf"), "# the second cloud's base\n")
+		if left != "" {
+			write(t, e.at("inputs/sovereign-base-r1.tfstate"), left)
+		}
+	}
+}
+
+// TestDecommissionGoesOnOnceEveryCloudIsProvenDestroyed: the refusal of a
+// Sovereign on two clouds ends with the state the second one's destroy left,
+// and a Sovereign of two regions on one cloud needs none.
+func TestDecommissionGoesOnOnceEveryCloudIsProvenDestroyed(t *testing.T) {
+	for name, set := range map[string]func(*testing.T, *estate){
+		"two clouds": twoClouds(emptied),
+		"one cloud, two regions": func(t *testing.T, e *estate) {
+			write(t, e.at("inputs/"+baseInputs), `{"sovereign_fqdn":"`+ownerFQDN+`","regions":[{},{}],"region_count_total":0,"regions_total_json":""}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEstate(t)
+			set(t, e)
+			ev, err := e.run()
+			if err != nil {
+				t.Fatalf("decommission: %v (evidence %q)", err, ev)
+			}
+			if got := strings.Join(destroyed(e.s.calls), " "); got != "nodepool provisioner-access huawei" {
+				t.Errorf("destroyed in %q", got)
+			}
+			if told := strings.Contains(strings.Join(ev, "\n"), "the cloud of provider aws (group ~r1) is proven destroyed: sovereign-base-r1 hold no resource"); told != (name == "two clouds") {
+				t.Errorf("the evidence %q", ev)
+			}
+			stopped(t, ev)
+		})
+	}
+}
+
+// TestDecommissionCheckDestroysNothing: the check reads the bucket with the
+// key backup, refuses what decommission refuses, and runs no destroy.
+func TestDecommissionCheckDestroysNothing(t *testing.T) {
+	e := newEstate(t)
+	twoClouds(emptied)(t, e)
+	e.c.check = true
+	ev, err := e.run()
+	if err != nil {
+		t.Fatalf("decommission-check: %v (evidence %q)", err, ev)
+	}
+	for _, c := range e.s.calls {
+		if !strings.HasPrefix(c, "list: ") {
+			t.Errorf("OpenTofu ran %q", c)
+		}
+	}
+	if !strings.Contains(strings.Join(ev, "\n"), "nothing is destroyed: decommission would destroy catalyst-infra-nodepool, catalyst-infra-provisioner-access, sovereign-base") {
+		t.Errorf("the evidence %q", ev)
+	}
+	stopped(t, ev)
+	e.clean(t)
+	must(t, os.Remove(e.at("inputs/sovereign-base-r1.tfstate")))
+	if _, err := e.run(); err == nil || !strings.Contains(err.Error(), "is not proven destroyed") {
+		t.Errorf("the check of a second cloud nobody destroyed: %v", err)
 	}
 }
 

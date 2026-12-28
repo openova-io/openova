@@ -35,7 +35,7 @@ spec:
   # user_data_worst_case.py.
   seal: {kind: static-node-file}
   bootstrap: {userDataLimitBytes: 32768}
-  identity: {mode: supplied}
+  identity: {mode: supplied, ownKey: {keyIdField: access_key, keySecretField: secret_key}}
   capabilities: {multiRegion: true, multiCloudRegion: false}
   # The Object Storage Service of the cloud (bp-object-bucket-managed) and its managed PostgreSQL
   # service (bp-postgres-managed; offered per the lab outcome docs/ledger/plan/spikes/SVC-315.md).

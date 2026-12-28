@@ -867,8 +867,21 @@ closureCopy:
   # its CATALOG_URL. An id in the candidate form reads the release beside that
   # kit, on the kit's own registry when that is another than originHost,
   # verified with the same key; any other value is a promoted release.
+  # candidateKit is this region's; a follower's copy uses its own CATALOG_URL.
   candidate: ""
   candidateKit: ""
+  # Where the artifacts of other registries are read, by the rule the nodes
+  # pull by: REGISTRY_PROXY_PROJECTS_JSON (registry to its project),
+  # ORIGIN_PROXY_ENDPOINTS_JSON (registry to the address it is read at) and
+  # REGISTRY_PATH_XPKG, as slot 06a passes them, each a string. An artifact
+  # none of them says a source for stops the step with its name. An empty
+  # proxyProjectsJSON reads every artifact from originHost at its path.
+  # originProxyEndpointsJSON is this region's: it depends on the region's cloud,
+  # so step 3 reads a follower's from that follower's own
+  # flux-system/sovereign-variables.
+  proxyProjectsJSON: ""
+  originProxyEndpointsJSON: ""
+  xpkgPath: "proxy-xpkg"
   # Base64 PEM of the release public key. Empty reads the key the Sovereign was
   # installed with (flux-system/release-signing-key, data key cosign.pub).
   publicKeyB64: ""
@@ -1001,7 +1014,7 @@ images:
   # the one slot 12b runs; build-sovereign-ops.yaml moves both on every build.
   sovereignOps:
     repository: "ghcr.io/openova-io/openova/sovereign-ops"
-    tag: "2510098"  # sovereign-ops pin
+    tag: "28b6b46"  # sovereign-ops pin
 
 # registry-pivot DaemonSet — runs from chart install to converge each node's
 # containerd registry mirror onto the local Dragonfly dfdaemon (#4639). The
@@ -1050,7 +1063,9 @@ registryPivot:
   # registry as their one endpoint. hostedRewrites is the rewrite of the names
   # whose images the local registry holds in a hosted project (step 03 copies
   # ghcr.io/openova-io/openova/* to <local>/openova-io/openova/*); every other
-  # name rewrites to its proxy project. It is the same map the born node file
+  # name rewrites to its proxy project. The same container renders these rules a
+  # second time, as the block pivot.sh puts into containerd's hosts.toml, the file
+  # in force on a running node (SOV-677). It is the same map the born node file
   # carries on Huawei (infra/providers/huawei/main.tf, #4049): containerd
   # applies a rewrite map in map order, so the two ghcr.io rules are mutually
   # exclusive.
@@ -1590,24 +1605,14 @@ egressTest:
     - "10.42.0.0/16"   # k3s pod CIDR (Cilium cluster-pool default)
     - "10.43.0.0/16"   # k3s service CIDR
     - "10.96.0.0/12"   # k8s default service CIDR (apiserver 10.96.0.1, CoreDNS)
-  # #4596 / #5017 keystone (hw242, 2026-07-12) — IaaS PROVIDER control-plane
-  # API CIDR allow-list for the deny-egress hold. The hold must black-hole
-  # the MOTHERSHIP, NOT the cloud the Sovereign runs ON: the CSI driver
-  # needs the provider API (Huawei ECS/EVS, …) to attach volumes for any
-  # pod that (re)schedules DURING the hold — step-08's own force-roll
-  # guarantees such pods. On hw242 this list was EMPTY (the #4596 comment
-  # claimed "cloud-init populates per region" but the population site was
-  # never built) → the CCNP omitted the kom4dc API /24 (212.72.2.0/24,
-  # where ecs/evs/obs/iam/vpc/elb.me-east-215.kom4dc.nationalcloud.om all
-  # resolve) → every EVS attach froze for the whole hold. NOW POPULATED
-  # end-to-end: infra/providers/<cloud>/variables.tf `provider_api_cidrs`
-  # (Huawei default ["212.72.2.0/24"], Hetzner default []) → templatefile →
-  # cloud-init postBuild substitute PROVIDER_API_CIDRS_YAML → 06a slot
-  # `egressTest.allowProviderCIDRs`. Empty default here = no-op on
-  # providers whose CSI/control-plane rides the cluster/host paths. These
-  # are the provider API ranges ONLY — the mothership + bastion live in
-  # different ranges and stay denied.
-  allowProviderCIDRs: []
+  # SOV-679 (was allowProviderCIDRs, #4596 / #5017): the hold must black-hole
+  # the parent, NOT the cloud a region runs ON: the disk driver needs the
+  # cloud's API for every pod that (re)schedules during the hold, and the
+  # databases need the object storage. That opening is no value of this chart,
+  # because each region of a Sovereign may run on another cloud: the step reads
+  # it from each region's own variables (PROVIDER_API_CIDRS_YAML,
+  # PROVIDER_API_ENDPOINTS_YAML, OBJECT_STORAGE_ENDPOINT) with
+  # `sovereign-ops cloud-opening`, before the hold begins.
   # #3678 — active call-home assertion. During the hold, the Step-08 Job
   # curls each of these hosts FROM a pod under the policy; if ANY connects,
   # the deny-egress is leaky and the proof FAILS (cutoverComplete stays
@@ -1809,7 +1814,7 @@ stepTimeouts:
   # work besides the wait below.
   parentReleaseSeconds: 900
   # Step 07's wait for the bring-up drivers of every region to run on the own
-  # key before the bootstrap key is revoked (credential-revoke, stage
+  # key before the bootstrap key is revoked (mode minted, credential-revoke, stage
   # propagate): a 15-minute interval of the bring-up releases, should the watch
   # label not render them at once, a roll and a margin. The template passes it
   # as --propagate-deadline and sets the Job's deadline to it plus
@@ -1848,7 +1853,7 @@ upstreamFlip:
 
 # Step 03x (ownership-pivot, templates/03x-ownership-pivot-job.yaml): the
 # ServiceAccount (also the OpenBao login role), the Sovereign's OpenBao, and the
-# Secrets in flux-system the step reads through the API server (it mounts none):
+# Secrets in flux-system the step reads through the API server (it mounts neither):
 # the bucket's key pair and the bootstrap cloud key the provider's module writes.
 # The keys of each provider are in core/cmd/sovereign-ops/internal/pivot.
 ownershipPivot:
@@ -1952,8 +1957,8 @@ secondaryRegions:
   # CATALYST_CUTOVER_SECONDARY_KUBECONFIGS_SECRET (default identical).
   kubeconfigSecretName: "cutover-secondary-kubeconfigs"
   # Extra CIDRs allowed by the SECONDARY regions' deny-egress hold, ON
-  # TOP of egressTest.allowIntraClusterCIDRs + allowProviderCIDRs (both
-  # inherited verbatim) + the auto-resolved public IPs of the
+  # TOP of egressTest.allowIntraClusterCIDRs (inherited verbatim) + the
+  # region's own cloud opening + the auto-resolved public IPs of the
   # Sovereign's OWN registry.<fqdn>/gitea.<fqdn> gateway (the
   # secondary's helm-controller pulls charts through that door — the
   # Sovereign's own infrastructure, not a mothership tether). Cloud-init

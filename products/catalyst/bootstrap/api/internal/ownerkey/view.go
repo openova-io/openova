@@ -64,6 +64,13 @@ func ViewOf(status map[string]string) View {
 	return v
 }
 
+// PivotOwed tells whether the step named step is to run again although an
+// earlier run of it ended well: it is the one that gives the Sovereign a key
+// that works, and a later step found that the cloud refuses the key by now.
+func PivotOwed(status map[string]string, step string) bool {
+	return step == pivotStep && status[RequestKey] != ""
+}
+
 func parse(raw string, into any) bool {
 	return raw != "" && json.Unmarshal([]byte(raw), into) == nil
 }

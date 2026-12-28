@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -1057,20 +1056,17 @@ func (r *rotationRun) verifyNew(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "ownership-pivot.auto.tfvars.json"), b, 0o600); err != nil {
+	if err := r.initPack(ctx, dir, b); err != nil {
 		return "", err
 	}
-	if err := r.configure(ctx, dir, stateKey); err != nil {
-		return "", err
-	}
-	_, code, err := r.tofuRun(ctx, dir, []int{0, 2}, "plan", "-input=false", "-lock=false", "-detailed-exitcode", "-out=plan.bin")
+	_, code, err := r.tofuRun(ctx, dir, []int{0, 2}, "plan", "-input=false", "-lock=false", "-detailed-exitcode", "-out="+r.planFile())
 	if err != nil {
 		return "", fmt.Errorf("the plan of the base Workspace with the new key: %w", err)
 	}
 	var show []byte
 	var showErr error
 	if code == 2 {
-		show, _, showErr = r.tofuRun(ctx, dir, []int{0}, "show", "-json", "plan.bin")
+		show, _, showErr = r.tofuRun(ctx, dir, []int{0}, "show", "-json", r.planFile())
 	}
 	v := classify(code, show, showErr)
 	if !v.pass {

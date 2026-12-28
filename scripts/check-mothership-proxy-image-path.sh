@@ -80,9 +80,9 @@
 #      upstream.Variables.RegistriesYAML), so this check builds the same map the
 #      same way (node_map below): the document is `.variables` of HW_TFVARS, the
 #      hosted rewrites are the module's `node_registry_hosted_rewrites`
-#      (MIRROR_TF). Every entry lists the Sovereign's own registry first; before
-#      the fire that registry does not exist, so the node pulls through the next
-#      endpoint, the origin. A host no mirror of the map serves has no path.
+#      (MIRROR_TF). Every entry lists the origin first and the Sovereign's own
+#      registry last; before the fire that registry does not exist, so the node
+#      pulls through the origin (SOV-654). A host no mirror of the map serves has no path.
 #   3. The credential is the one the node is given: the login of the `configs`
 #      of that map, `robot$openova-bot` (read from MIRROR_TF; HARBOR_ROBOT_USER
 #      overrides it) with HARBOR_ROBOT_TOKEN from the environment, else the
@@ -193,11 +193,11 @@ fi
 # SOV-132: `registry_mirror_yaml_<provider>` of infra/providers/<provider>/
 # main.tf is built from the variables document by the rule of
 # upstream.Variables.RegistriesYAML. NODE_MAP_JQ is that rule for `mirrors`:
-# each proxy name N with project path P lists the local registry, then (while
-# SOVEREIGN_CONSUME is origin) ORIGIN_PROXY_ENDPOINTS_JSON[N] or the default
-# origin, with the module's hosted rewrite of N, else "(.*)" -> "P/$1" when P
+# each proxy name N with project path P lists (while SOVEREIGN_CONSUME is
+# origin) ORIGIN_PROXY_ENDPOINTS_JSON[N] or the default origin, then the local
+# registry, with the module's hosted rewrite of N, else "(.*)" -> "P/$1" when P
 # is not empty; then LOCAL_REGISTRY_HOST (local only), ORIGIN_REGISTRY_HOST
-# (local, origin; only while origin and when it is not a proxy name) and "*"
+# (origin, local; only while origin and when it is not a proxy name) and "*"
 # (local only). With $prefire "1" the local registry, which the fire creates,
 # is dropped from every entry: what is left is what a node can pull through
 # before the fire.
@@ -208,11 +208,11 @@ NODE_MAP_JQ='. as $d
   | ($d.ORIGIN_PROXY_ENDPOINTS_JSON | fromjson) as $origins
   | ($d.ORIGIN_REGISTRY_SCHEME + "://" + $d.ORIGIN_REGISTRY_HOST) as $origin
   | (($projects | to_entries | map(.key as $n | .value as $p | {($n): (
-        {endpoint: ([$local] + (if $on then [($origins[$n] // "") | if . == "" then $origin else . end] else [] end))}
+        {endpoint: ((if $on then [($origins[$n] // "") | if . == "" then $origin else . end] else [] end) + [$local])}
         + (if ($hosted | has($n)) then {rewrite: $hosted[$n]} elif $p != "" then {rewrite: {"(.*)": ($p + "/$1")}} else {} end))})
       | add) // {})
     + {($d.LOCAL_REGISTRY_HOST): {endpoint: [$local]}}
-    + (if $on and (($projects | has($d.ORIGIN_REGISTRY_HOST)) | not) then {($d.ORIGIN_REGISTRY_HOST): {endpoint: [$local, $origin]}} else {} end)
+    + (if $on and (($projects | has($d.ORIGIN_REGISTRY_HOST)) | not) then {($d.ORIGIN_REGISTRY_HOST): {endpoint: [$origin, $local]}} else {} end)
     + {"*": {endpoint: [$local]}}
   | if $prefire == "1" then map_values(.endpoint |= map(select(. != $local))) else . end'
 

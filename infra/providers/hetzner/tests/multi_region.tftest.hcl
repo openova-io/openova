@@ -1069,15 +1069,15 @@ run "node_registry_file_follows_the_variables_document" {
       configs = { "registry.parent.example.test" = { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } } }
       mirrors = {
         "*"                         = { endpoint = ["https://registry.sov.example.test"] }
-        "docker.io"                 = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "gcr.io"                    = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-gcr/$1" } }
-        "ghcr.io"                   = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-ghcr/$1" } }
-        "harbor.openova.io"         = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"] }
-        "quay.io"                   = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-quay/$1" } }
-        "registry-1.docker.io"      = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "registry.k8s.io"           = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-k8s/$1" } }
+        "docker.io"                 = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "gcr.io"                    = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-gcr/$1" } }
+        "ghcr.io"                   = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-ghcr/$1" } }
+        "harbor.openova.io"         = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"] }
+        "quay.io"                   = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-quay/$1" } }
+        "registry-1.docker.io"      = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "registry.k8s.io"           = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-k8s/$1" } }
         "registry.sov.example.test" = { endpoint = ["https://registry.sov.example.test"] }
-        "xpkg.upbound.io"           = { endpoint = ["https://registry.sov.example.test", "https://xpkg.example.test"] }
+        "xpkg.upbound.io"           = { endpoint = ["https://xpkg.example.test", "https://registry.sov.example.test"] }
       }
     })
     error_message = "SOV-132: the registry file must follow the rule of contract C5 for the document of this test."
@@ -1384,9 +1384,11 @@ run "post_back_render_fits_the_size_guards_with_room" {
     sovereign_subdomain     = "ae1r3b3eqk10j5wbg8ulhppktid7yj0g9"
     ssh_public_key          = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfxPSrXwdxgFhS9hMbVHdAee21BJZFReoM9QleQIH1OM sovereign-admin"
     variables = {
+      "CLOUD_CREDENTIAL_FINGERPRINT"       = "63c610bbef158285b67a79c895b7be25d770d85a892d41456d361751dd172998"
       "CLOUD_CREDENTIAL_MODE"              = "supplied"
       "CLOUD_CREDENTIAL_ROTATION_NONCE"    = ""
       "CLOUD_CREDENTIAL_ROTATION_SCHEDULE" = "0 2 1 * *"
+      "CLOUD_CREDENTIAL_SHARED"            = "false"
       "DNS_MODE"                           = "delegated"
       "DNS_UPSTREAM_API_URL"               = ""
       "GITOPS_REPO_URL"                    = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
@@ -1528,12 +1530,12 @@ run "post_back_render_fits_the_size_guards_with_room" {
 
   # SOV-132: this document has no origin per name and its origin host is not a
   # proxy name: every name takes the origin registry, the origin host gets an
-  # entry of its own (local first), and only it gets the robot login.
+  # entry of its own (origin first), and only it gets the robot login.
   assert {
     condition = (
       length(yamldecode(local.registry_mirror_yaml_hetzner).mirrors) == 11
-      && jsonencode(yamldecode(local.registry_mirror_yaml_hetzner).mirrors[var.variables["ORIGIN_REGISTRY_HOST"]]) == jsonencode({ endpoint = ["https://${var.variables["LOCAL_REGISTRY_HOST"]}", "https://${var.variables["ORIGIN_REGISTRY_HOST"]}"] })
-      && alltrue([for n, m in yamldecode(local.registry_mirror_yaml_hetzner).mirrors : m.endpoint[1] == "https://${var.variables["ORIGIN_REGISTRY_HOST"]}" if length(m.endpoint) == 2])
+      && jsonencode(yamldecode(local.registry_mirror_yaml_hetzner).mirrors[var.variables["ORIGIN_REGISTRY_HOST"]]) == jsonencode({ endpoint = ["https://${var.variables["ORIGIN_REGISTRY_HOST"]}", "https://${var.variables["LOCAL_REGISTRY_HOST"]}"] })
+      && alltrue([for n, m in yamldecode(local.registry_mirror_yaml_hetzner).mirrors : m.endpoint[0] == "https://${var.variables["ORIGIN_REGISTRY_HOST"]}" if length(m.endpoint) == 2])
       && jsonencode(keys(yamldecode(local.registry_mirror_yaml_hetzner).configs)) == jsonencode([var.variables["ORIGIN_REGISTRY_HOST"]])
       && strcontains(local.secondary_region_worker_cloud_init["nbg1-1"], "    content: |\n      ${local.registry_mirror_yaml_hetzner}\n")
     )
@@ -1783,6 +1785,10 @@ run "day2_facts_two_regions" {
   assert {
     condition     = jsondecode(output.day2_facts.network_ids_json) == { "nbg1" = "1", "hel1" = "1" } && jsondecode(output.day2_facts.subnet_ids_json) == { "nbg1" = "1-10.0.1.0/24", "hel1" = "1-10.0.1.0/24" } && jsondecode(output.day2_facts.security_group_ids_json) == { "nbg1" = "7", "hel1" = "7" }
     error_message = "CLD-173: the network, subnet and firewall facts must map each region code to that region's network, subnet and the firewall."
+  }
+  assert {
+    condition     = output.day2_facts.control_plane_public_ips_json == jsonencode(output.control_plane_ips_per_region) && length(output.control_plane_ips_per_region) == 2
+    error_message = "control_plane_public_ips_json must map each region code to the public address of its control-plane node, as control_plane_ips_per_region does."
   }
   assert {
     condition     = jsondecode(output.day2_facts.k3s_server_url) == { "nbg1" = "https://10.0.1.2:6443", "hel1" = "https://10.0.1.2:6443" }

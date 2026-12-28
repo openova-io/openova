@@ -184,6 +184,7 @@ var packTags = []struct{ tag, from, to string }{
 	{"replace", "generation-1", "generation-2"},
 	{"create", `"address" { input = "a" }`, `"address" { input = "a" }` + "\n" + `resource "terraform_data" "extra" { input = "b" }`},
 	{"broken", `"three"`, "var.no_such_variable"},
+	{"provider", "locals {", "terraform {\n  required_providers {\n    random = { source = \"hashicorp/random\" }\n  }\n}\nlocals {"},
 }
 
 func runProgram(t *testing.T, dir string, env []string, bin string, args ...string) {
@@ -266,7 +267,7 @@ func (c recorder) run(ctx context.Context, dir string, env []string, stdin []byt
 	c.r.w.tofuArgs = append(c.r.w.tofuArgs, args)
 	c.r.w.envs = append(c.r.w.envs, env)
 	if args[0] == "show" {
-		c.r.plan, _ = os.ReadFile(filepath.Join(dir, args[len(args)-1])) // #nosec G304 -- the plan file of the test run
+		c.r.plan, _ = os.ReadFile(args[len(args)-1]) // #nosec G304 -- the plan file of the test run
 	}
 	return c.inner.run(ctx, dir, env, stdin, args...)
 }

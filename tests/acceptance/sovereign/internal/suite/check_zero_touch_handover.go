@@ -23,7 +23,9 @@ import (
 //     the same write, lies within zeroTouchHandoverLimit (4 hours) after the
 //     create call. The journey reads the record every
 //     zeroTouchHandoverInterval until then or until the limit has passed, and
-//     never calls anything that moves it.
+//     never calls anything that moves it. A read that shows a wait for the
+//     owner (ownerWait) fails the step at once, also when the Sovereign would
+//     become Independent later.
 //  3. The same record reads cutoverComplete "true".
 //  4. In every region of the run (journey L1 creates two) the hand-over
 //     succeeded. In the primary region each of the six hand-over steps reads
@@ -212,6 +214,10 @@ func (c zeroTouchHandoverCheck) await(ctx context.Context, regions []kube.Region
 			lastErr, last.data = nil, stringValues(cm.Get("data"))
 		}
 		ev["reads"] = reads
+		if wait := last.data["ownerWait"]; lastErr == nil && wait != "" {
+			ev["ownerWait"] = wait
+			return last, fmt.Errorf("the hand-over waits for an act of the owner: %s", wait)
+		}
 		if lastErr == nil && last.data["phase"] == zeroTouchHandoverIndependent {
 			ev["phase"], ev["read_at"] = zeroTouchHandoverIndependent, c.now().UTC().Format(time.RFC3339)
 			return last, zeroTouchHandoverEnded(last.data, created, deadline, ev)

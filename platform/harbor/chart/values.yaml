@@ -526,11 +526,15 @@ registryProjects:
     providerPacks: openova-io/provider-packs
     tofuProviders: tofu-providers
     nodeArtifacts: node-artifacts
-  # REGISTRY_PATH_XPKG. Its project is created here only when
-  # createXpkgProject is true. Until the closure copy fills it, the
-  # self-sovereign-cutover chart creates it as a pull-through project.
+  # REGISTRY_PATH_XPKG. Its first path segment is a public project, which the
+  # closure copy fills with the release's Crossplane packages.
   xpkgPath: proxy-xpkg
-  createXpkgProject: false
+  # The paths of a release that no key above covers: an image of a registry
+  # without an entry in proxyProjectsJSON is listed at its bare repository.
+  # The first path segment of each is a public project. nvidia: the image
+  # nvidia/tritonserver of nvcr.io. The closure copy names a project missing here.
+  releasePaths:
+    - nvidia
   # REGISTRY_PATH_VULN_DB. Its first path segment is a pull-through project
   # to the origin registry: the vulnerability database of the scanner.
   vulnDBPath: proxy-vulndb/aquasecurity/trivy-db
@@ -549,11 +553,18 @@ registryProjects:
 # of docs/contracts/c5-upstream-variables.schema.json, and regionKey from the
 # kit key SOVEREIGN_REGION_KEY. Nothing renders while host is empty or equals
 # originHost.
+# Once consume (SOVEREIGN_CONSUME) is local the nodes send a pull of a
+# first-party image named hostedImages/<name> to this registry's hosted project,
+# which is private. The kubelet picks a login by the image's name, so the Job
+# then writes the same login under the key hostedImages as well (SOV-677); while
+# consume is origin it does not, so that login never goes to the origin.
 pullRobot:
   enabled: true
   image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4"
   host: ""
   originHost: ""
+  consume: origin
+  hostedImages: ghcr.io/openova-io/openova
   secretName: ghcr-pull
   secretNamespace: flux-system
   # The robot is named <name>-<regionKey>: regionKey in lower case, each run
@@ -576,7 +587,7 @@ releaseSyncLogin:
   openbaoPath: "flux-system/sa/release-sync/registry-login/e1"
   image:
     repository: "ghcr.io/openova-io/openova/sovereign-ops"
-    tag: "2510098"  # sovereign-ops pin
+    tag: "28b6b46"  # sovereign-ops pin
 
 # ─── Proxy-cache integrity check (SOV-162) ────────────────────────────────
 # templates/proxy-cache-integrity.yaml: on schedule a CronJob reads, for each
@@ -803,7 +814,7 @@ postgres:
     # Step-04's containerd mirror redirects harbor.openova.io → local Harbor.
     # The tag is set separately via pgVersion.
     imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
-    pgVersion: "16"
+    pgVersion: "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a"
     # MUST match harbor.database.external.coreDatabase. Harbor upstream
     # defaults coreDatabase="registry" and connects to a DB named "registry".
     database: registry

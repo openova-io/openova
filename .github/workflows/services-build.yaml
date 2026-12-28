@@ -31,6 +31,8 @@ jobs:
         # chart; the job pin-rule-loader pins its digest there, and the deploy
         # job skips it as well.
         service: [auth, catalog, gateway, tenant, domain, billing, provisioning, notification, model-meter, alert-relay, rule-loader]
+    outputs:
+      sha_short: ${{ steps.vars.outputs.sha_short }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -339,3 +341,27 @@ jobs:
           commit-message: "deploy: update org service images to ${{ steps.rewrite.outputs.sha }}"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
+  # The last step of publishing (SOV-646): the copy in the parent registry, which the nodes of an
+  # installation pull from, so no pin of this image is held or merged without its copy there.
+  copy-to-parent-registry:
+    needs: build
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/warmup-bastion-harbor.yaml
+    with:
+      images: |
+        ghcr.io/openova-io/openova/services-auth:${{ needs.build.outputs.sha_short }}
+        ghcr.io/openova-io/openova/services-catalog:${{ needs.build.outputs.sha_short }}
+        ghcr.io/openova-io/openova/services-gateway:${{ needs.build.outputs.sha_short }}
+        ghcr.io/openova-io/openova/services-tenant:${{ needs.build.outputs.sha_short }}
+        ghcr.io/openova-io/openova/services-domain:${{ needs.build.outputs.sha_short }}
+        ghcr.io/openova-io/openova/services-billing:${{ needs.build.outputs.sha_short }}
+        ghcr.io/openova-io/openova/services-provisioning:${{ needs.build.outputs.sha_short }}
+        ghcr.io/openova-io/openova/services-notification:${{ needs.build.outputs.sha_short }}
+        ghcr.io/openova-io/openova/services-model-meter:${{ needs.build.outputs.sha_short }}
+        ghcr.io/openova-io/openova/services-alert-relay:${{ needs.build.outputs.sha_short }}
+        ghcr.io/openova-io/openova/services-rule-loader:${{ needs.build.outputs.sha_short }}
+    secrets:
+      bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}

@@ -12,7 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
+	"github.com/openova-io/openova/core/controllers/pkg/cloudkey"
 )
 
 // planVerdict is the plan gate's reading of one plan; why is the sentence of
@@ -88,6 +88,9 @@ func (p *pivot) planHolds(_ context.Context) (bool, string, error) {
 	if s := p.status[keyPlanSerial]; s != p.status[keyStateSerial] {
 		return false, fmt.Sprintf("it was made on serial %q of the state and the pushed serial is %q", s, p.status[keyStateSerial]), nil
 	}
+	if p.status[keyPlanKey] != cloudkey.Fingerprint(p.kit.provider, p.own) {
+		return false, "it was not made with the key the Sovereign has now", nil
+	}
 	return true, "made at revision " + p.kit.revision + " on serial " + p.status[keyStateSerial] + ": " + p.status[keyPlanSummary], nil
 }
 
@@ -112,17 +115,14 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 	if err != nil {
 		return "", nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "ownership-pivot.auto.tfvars.json"), vars, 0o600); err != nil {
-		return "", nil, fmt.Errorf("write the variables: %w", err)
-	}
-	if err := p.configure(ctx, dir, stateKey); err != nil {
+	if err := p.initPack(ctx, dir, vars); err != nil {
 		return "", nil, err
 	}
-	_, code, perr := p.tofuRun(ctx, dir, []int{0, 2}, "plan", "-input=false", "-lock=false", "-detailed-exitcode", "-out=plan.bin")
+	_, code, perr := p.tofuRun(ctx, dir, []int{0, 2}, "plan", "-input=false", "-lock=false", "-detailed-exitcode", "-out="+p.planFile())
 	var show []byte
 	var showErr error
 	if perr == nil && code == 2 {
-		show, _, showErr = p.tofuRun(ctx, dir, []int{0}, "show", "-json", "plan.bin")
+		show, _, showErr = p.tofuRun(ctx, dir, []int{0}, "show", "-json", p.planFile())
 	}
 	v := classify(code, show, showErr)
 	if perr != nil {
@@ -133,14 +133,15 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 		return "", nil, fmt.Errorf("refused, nothing applied (%s): %s", summary, v.why)
 	}
 	return "passed: " + summary, map[string]string{keyPlanGateAt: p.d.now().UTC().Format("2006-01-02T15:04:05Z"), keyPlanSummary: summary,
-		keyPlanRevision: p.kit.revision, keyPlanSerial: p.status[keyStateSerial], ownerwait.KeyRequest: ""}, nil
+		keyPlanRevision: p.kit.revision, keyPlanSerial: p.status[keyStateSerial], keyPlanKey: cloudkey.Fingerprint(p.kit.provider, p.own)}, nil
 }
 
 // fetchTree fetches the tree of the running revision into the folder plan of
 // the run, once per run, and returns the folder of the pack's bootstrap
-// module.
+// module. The tree holds no credential, and the plan gate installs the
+// providers of the module in it: with --tree-dir it is on a disk.
 func (p *pivot) fetchTree(ctx context.Context) (string, error) {
-	tree := filepath.Join(p.work, "plan")
+	tree := filepath.Join(p.trees, "plan")
 	dir := filepath.Join(tree, "infra", "providers", p.kit.provider)
 	if p.treeReady {
 		return dir, nil

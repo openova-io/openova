@@ -103,3 +103,23 @@ func TestHostBelongsTo(t *testing.T) {
 		}
 	}
 }
+
+// TestUnresolvedCode: only a request without an Organization, for a template
+// that an Organization would complete, is told that one is missing.
+func TestUnresolvedCode(t *testing.T) {
+	for _, x := range []struct{ template, org, want string }{
+		{"agenity.{{.OrgDomain}}", "", CodeOrganizationRequired},
+		{"agenity.{{ .OrgDomain }}", "", CodeOrganizationRequired},
+		{"agenity.{OrgDomain}", " ", CodeOrganizationRequired},
+		{"{{.AppName}}.{{.OrgSlug}}.{{.SovereignFQDN}}", "", CodeOrganizationRequired},
+		{"agenity.{{.OrgDomain}}", "acme", CodeHostnameUnresolved},
+		{"demo.{{.SovereignFQDN}}", "", CodeHostnameUnresolved},
+		{"demo.{{.OrgDomian}}", "", CodeHostnameUnresolved},
+		{"{{.Typo}}.{{.OrgDomain}}", "", CodeHostnameUnresolved},
+		{"", "", CodeHostnameUnresolved},
+	} {
+		if got := UnresolvedCode(x.template, x.org); got != x.want {
+			t.Errorf("%q for %q: %s, want %s", x.template, x.org, got, x.want)
+		}
+	}
+}

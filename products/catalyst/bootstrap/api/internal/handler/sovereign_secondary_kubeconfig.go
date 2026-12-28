@@ -12,23 +12,18 @@
 //
 // Why this exists (D16 root cause):
 //
-//   The Sovereign Console's /dashboard?group_by=cluster handler reads
-//   ONE clusterID from the query string and lists pods from THAT cluster
-//   only — Layer-1=Cluster renders 1 bubble instead of 3 on a 3-region
-//   Sovereign. The fix requires the chroot to register the secondary
-//   regions' kubeconfigs in k8sCache so fan-out enumerates them.
-//
-//   The chroot has its OWN in-cluster kubeconfig auto-registered, but
-//   secondary kubeconfigs live on the mothership's PVC and aren't
-//   replicated to the chroot. This handler bridges that — mothership
-//   POSTs each secondary kubeconfig to the chroot's catalyst-api at
-//   handover, the chroot writes them to disk and registers each one.
+//   The dashboard of a Sovereign (/dashboard?group_by=cluster) shows only the
+//   clusters registered in k8sCache. The chroot registers its OWN by itself,
+//   but the kubeconfigs of the other regions live on the mothership's PVC.
+//   The mothership POSTs each one here at handover; the chroot writes it to
+//   disk and registers it, and the fan-out then enumerates every region.
 //
 // Auth: two machines call it, neither with a session. On a parent the caller is
 // a region's first-boot script, which proves itself with the bearer token of its
-// deployment (admitBearer). On a Sovereign the caller is the
-// parent's hand-over, which sends no token yet: the Sovereign holds no hash to
-// compare one with, so that delivery is judged by the shape of its fields only.
+// deployment (admitBearer). On a Sovereign the caller is the parent's hand-over,
+// whose signed token the route checks before this handler (internal/parentcall).
+// A Sovereign that is a parent itself has both callers: there the route marks
+// the call of a child's region (kubeconfigroute.AsChildRegion).
 //
 // Idempotent: re-POSTing the same {depID, region} overwrites the file
 // + AddCluster on a duplicate ID is a no-op per k8sCache contract.
@@ -202,6 +197,8 @@ func persistSecondaryKubeconfig(dir, clusterID, raw string) (string, error) {
 // written 0o600 and the directory inherits 0o700 from FactoryFromEnv's
 // initial mkdir. The bytes never enter a logged struct.
 func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *http.Request) {
+	// The caller is a region of a child, or this Sovereign's own parent.
+	fromRegion := !isChroot() || kubeconfigroute.FromChildRegion(r)
 	if h.k8sCache == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error":  "k8scache-unavailable",
@@ -237,7 +234,7 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 	if known && refuseReleased(w, val.(*Deployment)) {
 		return
 	}
-	if !isChroot() {
+	if fromRegion {
 		if !known {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "deployment not found"})
 			return
@@ -246,6 +243,9 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		dep.mu.Lock()
 		hash := kubeconfigroute.BearerHash(dep.kubeconfigBearerHash, &dep.Request, dep.Result, dep.ID, body.RegionKey, h.kubeconfigsDir, secondaryKubeconfigsDir())
 		dep.mu.Unlock()
+		if h.chrootServesDeployment(dep) {
+			hash = "" // its own regions come from its parent, never from a first boot
+		}
 		if !admitBearer(h, w, r, body.DeploymentID, hash, "to accept a kubeconfig") {
 			return
 		}
@@ -320,12 +320,12 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 	// A region of another provider is reached across providers (no VPC peering): its private address
 	// is unroutable, so neither the #3991 rewrite nor the #4000 self-heal runs and it keeps its public one.
 	owner, known := (custodyChildren{h}).dep(body.DeploymentID)
-	keepsPublicAddress := isChroot() && known && owner != nil && providergroup.AcrossProviders(&owner.Request, body.RegionKey)
+	keepsPublicAddress := !fromRegion && known && owner != nil && providergroup.AcrossProviders(&owner.Request, body.RegionKey)
 	if keepsPublicAddress {
 		h.log.Info("secondary-kubeconfig: region of another provider; server host keeps its public address", "depId", body.DeploymentID, "region", body.RegionKey)
 	}
 	rewroteFromNodeIP := false
-	if nodeIP != "" && isChroot() && !keepsPublicAddress {
+	if nodeIP != "" && !fromRegion && !keepsPublicAddress {
 		rewritten, n := rewriteKubeconfigServerHost(raw, nodeIP)
 		if n > 0 {
 			raw = rewritten
@@ -347,7 +347,7 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 	// Skipped when the #3991 rewrite already fired (host is private + the
 	// probe would just confirm it). Best-effort: a no-op leaves the EIP
 	// exactly as the pre-#4000 path did.
-	if !rewroteFromNodeIP && isChroot() && !keepsPublicAddress {
+	if !rewroteFromNodeIP && !fromRegion && !keepsPublicAddress {
 		healed, healedTo, reason := selfHealKubeconfigServer(raw)
 		if healedTo != "" {
 			raw = healed
@@ -385,12 +385,14 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		})
 		return
 	}
+	// The stored file changes the child's set of clusters, also when AddCluster fails below:
+	// renew its right to send notices, whose keys are read through every region's kubeconfig.
+	if owner != nil {
+		registerNotifyCaller(h, owner)
+	}
 
-	// #3991 — persist the private node IP as a sidecar so the mothership's
-	// handover forward (exportSecondaryKubeconfigsToChild) can replay it to
-	// the chroot, which is the consumer that must rewrite EIP→private-IP.
-	// Best-effort: a missing sidecar simply means the chroot keeps the EIP
-	// (the pre-#3991 behaviour), so a write failure must not fail the POST.
+	// #3991 — keep the private node IP as a sidecar: the handover forward (exportSecondaryKubeconfigsToChild)
+	// replays it to the chroot, which rewrites EIP→private-IP. Best-effort: without it the chroot keeps the EIP.
 	if nodeIP != "" {
 		sidecar := lifecycle.NodeIPPath(dir, clusterID)
 		if werr := os.WriteFile(sidecar, []byte(nodeIP), 0o600); werr != nil {
@@ -418,12 +420,10 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 	)
 
 	// #6027 — a delivered file is not yet a usable credential. The controllers
-	// that write per-region surfaces (organization-controller's per-Org console
-	// listener pair, and the cutover step Jobs) read the peer region's
-	// kubeconfig from an in-cluster Secret, never from this PVC. Ask the
-	// level-triggered materializer for an immediate pass so the two converge in
-	// about a second rather than on its next tick. Non-blocking, and a no-op
-	// when no loop is running (mothership), so the response path is unchanged.
+	// that write per-region surfaces (organization-controller's per-Org console listener pair, and the
+	// cutover step Jobs) read the peer region's kubeconfig from an in-cluster Secret, never from this PVC.
+	// Ask the level-triggered materializer for an immediate pass so the two converge in about a second
+	// rather than on its next tick. Non-blocking, and a no-op when no loop is running (mothership).
 	h.kickSecondaryKubeconfigSecret()
 	writeJSON(w, http.StatusCreated, map[string]string{
 		"status":    "registered",

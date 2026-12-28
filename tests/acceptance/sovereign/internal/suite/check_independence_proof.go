@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,7 +42,8 @@ import (
 //     step removes it once the hold passed. Only the registry hosts of the
 //     Secret are recorded, never a login. ORIGIN_REGISTRY_HOST must be a key
 //     of the document; it is empty only when SOVEREIGN_CONSUME is local, a
-//     Sovereign that names no origin and so has no origin login to hold.
+//     Sovereign that names no origin and so has no origin login to hold. An
+//     entry with the very login of LOCAL_REGISTRY_HOST is no origin login.
 //
 // A ConfigMap, key or Secret the check cannot read fails the step that needs
 // it; an absent value is never read as a pass.
@@ -293,21 +295,23 @@ func (c independenceProofCheck) originLoginGone(ctx context.Context, region kube
 	enc, _ := secret.Get("data", ".dockerconfigjson").(string)
 	raw, err := base64.StdEncoding.DecodeString(enc)
 	var cfg struct {
-		Auths map[string]json.RawMessage `json:"auths"`
+		Auths map[string]any `json:"auths"`
 	}
 	if err != nil || json.Unmarshal(raw, &cfg) != nil {
 		return fmt.Errorf("region %s: the .dockerconfigjson of flux-system/%s cannot be read", region.ID, name)
 	}
 	hosts := make([]string, 0, len(cfg.Auths))
-	for key := range cfg.Auths {
-		hosts = append(hosts, independenceHost(key))
+	local := cfg.Auths[vars["LOCAL_REGISTRY_HOST"]]
+	held := false
+	for key, login := range cfg.Auths {
+		host := independenceHost(key)
+		hosts = append(hosts, host)
+		held = held || host == origin && (key == vars["LOCAL_REGISTRY_HOST"] || local == nil || !reflect.DeepEqual(login, local))
 	}
 	sort.Strings(hosts)
 	ev["hosts"] = hosts
-	for _, h := range hosts {
-		if h == origin {
-			return fmt.Errorf("region %s: flux-system/%s still holds a login of %s", region.ID, name, origin)
-		}
+	if held {
+		return fmt.Errorf("region %s: flux-system/%s still holds a login of %s", region.ID, name, origin)
 	}
 	return nil
 }
