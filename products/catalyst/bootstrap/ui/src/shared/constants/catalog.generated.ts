@@ -177,6 +177,36 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": true
   },
   {
+    "id": "bp-agenity-hub",
+    "slug": "agenity-hub",
+    "title": "Agenity hub",
+    "summary": "One project for agent workspaces that run in different places. The workspaces meet here, by invitation, and talk over its relay when they cannot reach each other.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "ai",
+      "agents",
+      "hub",
+      "relay"
+    ],
+    "visibility": "listed",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-agents-service-management",
     "slug": "agents-service-management",
     "title": "Service Management Agents",
@@ -4505,6 +4535,7 @@ export const TOPOLOGY_BY_ID: Readonly<Record<string, BlueprintTopology>> = Objec
 
 /** Source files this catalog was built from (for diagnostics / CI logs). */
 export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
+  "platform/agenity-hub/blueprint.yaml",
   "platform/agenity/blueprint.yaml",
   "platform/agents-service-management/blueprint.yaml",
   "platform/aws-cloud-controller/blueprint.yaml",
