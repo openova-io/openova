@@ -33,6 +33,7 @@ func tick(clock *time.Time, cs ...*Controller) {
 // differently: one makes the writer wait for it, the other takes that back.
 // The commits of a day stay under the bound, and the condition says it.
 func TestLeaseBudget_TwoContinuumsThatDisagree(t *testing.T) {
+	t.Parallel()
 	s := pairOf(t, regionA, regionA)
 	clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	ca, cb := budgetPair(s, &clock, []string{regionA, regionB}, []string{regionB})
@@ -125,6 +126,7 @@ func TestLeaseBudget_ATextAloneIsNoCommit(t *testing.T) {
 // A writer outside the region that holds Git, under a load its standby never
 // catches up with: only positions change.
 func TestLeaseBudget_ADayUnderLoad(t *testing.T) {
+	t.Parallel()
 	s := pairOf(t, regionB, regionB)
 	clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	ca, cb := budgetPair(s, &clock, []string{regionA, regionB}, []string{regionA, regionB})

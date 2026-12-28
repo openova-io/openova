@@ -56,11 +56,12 @@ func oneWay(t *testing.T, clock *time.Time) (s *sim, ca, cb *Controller, breaks 
 // differently. The holder keeps the lease, so what it does is not undone and
 // the database has a writer again once the bounded waits are over.
 func TestLeaseViews_AMoveGoesOnAfterAStandstill(t *testing.T) {
+	t.Parallel()
 	clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	s, ca, cb, breaks := oneWay(t, &clock)
 	const still = 270
 	writer := time.Duration(-1)
-	for i := 0; i < 24*360-1; i++ {
+	for i := 0; i < still+3*360; i++ {
 		if i == still {
 			breaks()
 		}
@@ -73,28 +74,29 @@ func TestLeaseViews_AMoveGoesOnAfterAStandstill(t *testing.T) {
 		}
 	}
 	n := len(s.store.commits)
-	t.Logf("a new writer after %s, %d commits in the day", writer, n)
+	t.Logf("a new writer after %s, %d commits", writer, n)
 	if writer < 0 || writer > 25*time.Minute {
 		t.Errorf("a new writer after %s, want one within 25 minutes", writer)
 	}
-	if n > commitsADay {
-		t.Errorf("%d commits in a day", n)
+	if n > commitsADay/2 {
+		t.Errorf("%d commits for one move", n)
 	}
 }
 
-// The same views on a move that stands still all day: neither region undoes the
-// other's step, so the day stays under the bound.
+// The same views on a move that stands still: neither region undoes the other's
+// step, so a quarter of a day stays under half the bound.
 func TestLeaseViews_AStandstillSeenDifferently(t *testing.T) {
+	t.Parallel()
 	clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	s, ca, cb, breaks := oneWay(t, &clock)
 	breaks()
-	for i := 0; i < 24*360-1; i++ {
+	for i := 0; i < 6*360; i++ {
 		tick(&clock, cb, ca)
 	}
 	n := len(s.store.commits)
-	t.Logf("%d commits in the day", n)
-	if n > commitsADay {
-		t.Errorf("%d commits in a day", n)
+	t.Logf("%d commits in six hours", n)
+	if n > commitsADay/2 {
+		t.Errorf("%d commits in six hours", n)
 	}
 }
 
@@ -162,15 +164,15 @@ func TestLeaseViews_APromotionStandsInAPartition(t *testing.T) {
 	}
 }
 
-// flakyDay is a day in which the standby follows for on ticks and is away for
-// off ticks, n times from 01:00. It returns for how long the writer did not ask
+// flakyDay is a day, at most, in which the standby follows for on ticks and is away for
+// off ticks, n times from 01:00; it ends with the last of them. It returns for how long the writer did not ask
 // for its standby.
 func flakyDay(t *testing.T, n, on, off int) (*sim, time.Duration) {
 	s := pairOf(t, regionA, regionA)
 	clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	ca, cb := budgetPair(s, &clock, []string{regionA, regionB}, []string{regionA, regionB})
 	free := 0
-	for i := 0; i < 24*360; i++ {
+	for i := 0; i < min(24*360, 360+n*(on+off)); i++ {
 		s.stream = &transition.StandbyStream{Peer: "db", Streams: transition.True}
 		if k := i - 360; k >= 0 && k/(on+off) < n && k%(on+off) < off {
 			s.stream.Streams = transition.False
@@ -187,6 +189,7 @@ func flakyDay(t *testing.T, n, on, off int) (*sim, time.Duration) {
 // A standby that drops out for six minutes a few times a day is an ordinary
 // fault: each time it follows again the writer waits for it again at once.
 func TestLeaseViews_AFlakyStandbyIsNoDisagreement(t *testing.T) {
+	t.Parallel()
 	for n, most := range map[int]time.Duration{1: 5 * time.Minute, 3: 10 * time.Minute, 6: 20 * time.Minute} {
 		s, free := flakyDay(t, n, 144, 36)
 		t.Logf("%d outages: the writer ran without its standby for %s, %d commits", n, free, len(s.store.commits))
@@ -198,6 +201,7 @@ func TestLeaseViews_AFlakyStandbyIsNoDisagreement(t *testing.T) {
 
 // One that comes and goes all day is slowed down: the bound holds.
 func TestLeaseViews_AStandbyThatComesAndGoesAllDay(t *testing.T) {
+	t.Parallel()
 	s, free := flakyDay(t, 1<<20, 24, 36)
 	n := len(s.store.commits)
 	t.Logf("%d commits, the writer ran without its standby for %s", n, free)

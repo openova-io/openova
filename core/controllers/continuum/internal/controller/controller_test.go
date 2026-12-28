@@ -78,13 +78,21 @@ type sim struct {
 	unpinned bool
 }
 
+// A simulated day asks for the same file thousands of times: readFields keeps
+// what each content says.
+var readFields sync.Map
+
 func (s *sim) fields(region string) regionfile.TransitionFields {
 	d, _, ok, _ := s.store.Read(context.Background(), Repo{}, regionfile.AppPath(region, "wp"))
 	if !ok {
 		return regionfile.TransitionFields{}
 	}
+	if f, ok := readFields.Load(string(d)); ok {
+		return f.(regionfile.TransitionFields)
+	}
 	objs, _ := regionfile.Parse(d)
 	f, _, _ := regionfile.ReadTransitionFields(objs)
+	readFields.Store(string(d), f)
 	return f
 }
 
