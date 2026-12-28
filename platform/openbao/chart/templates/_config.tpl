@@ -27,7 +27,8 @@ reachable over the mesh) the op is skipped this tick and retried next tick.
 */ -}}
 
 {{- /* SEC-080: the legacy cluster-wide stores read sso/, catalyst/ and the
-apps prefix only, never the hand-over archive. */ -}}
+apps prefix only, never the hand-over archive: not its index and not the
+parts below it (SOV-655). */ -}}
 {{- define "openbao.policy.external-secrets-read" -}}
 path "{{ .kv }}/data/sso/*" {
   capabilities = ["read"]
@@ -51,6 +52,12 @@ path "{{ .kv }}/data/catalyst/tofu-phase0-archive" {
   capabilities = ["deny"]
 }
 path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive" {
+  capabilities = ["deny"]
+}
+path "{{ .kv }}/data/catalyst/tofu-phase0-archive/*" {
+  capabilities = ["deny"]
+}
+path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive/*" {
   capabilities = ["deny"]
 }
 {{ end -}}
@@ -566,10 +573,11 @@ path "auth/token/create/tofu-state" {
 account sovereign-ops, role sovereign-ops): writes and reads the hand-over
 inputs below catalyst/tofu/ and the cloud credentials below catalyst/cloud/ of
 the legacy prefix, reads the hand-over archive and deletes it (its metadata,
-so every version). It deletes the metadata, so every version, of the four
-entries below catalyst/cloud/ that hold an ended cloud key or a copy of the one
-in use (ADR-0060, step 11): an entry that is only written over stays readable as
-an older version. No list, no other value. Not the human group sovereign-ops
+so every version): the index, and the parts below it, which it may list to find
+those of an earlier hand-over (SOV-655). It deletes the metadata, so every
+version, of the four entries below catalyst/cloud/ that hold an ended cloud key
+or a copy of the one in use (ADR-0060, step 11): an entry that is only written
+over stays readable as an older version. No other list, no other value. Not the human group sovereign-ops
 of sso-configure, which maps to policy sovereign-admin. SEC-197: the hand-over
 inputs that External Secrets reads into Secret
 catalyst-infra/sovereign-base-secret-inputs, below that one name of the
@@ -603,6 +611,12 @@ path "{{ .kv }}/data/catalyst/tofu-phase0-archive" {
 }
 path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive" {
   capabilities = ["read", "delete"]
+}
+path "{{ .kv }}/data/catalyst/tofu-phase0-archive/*" {
+  capabilities = ["read"]
+}
+path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive/*" {
+  capabilities = ["read", "list", "delete"]
 }
 {{ end -}}
 

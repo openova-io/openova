@@ -13,8 +13,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
-
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 )
 
 // TestMarkHandedOverRecordsThePhase (SOV-180): after the custody bundle is
@@ -94,13 +92,7 @@ func TestPinIssuerIsTheSovereignsOwnConsole(t *testing.T) {
 func TestReceiveTofuArchiveRecordsHandedOver(t *testing.T) {
 	t.Setenv("CATALYST_FIRE_CUTOVER_ON_HANDOVER", "false")
 	h := newTestHandler(t)
-	bao := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer bao.Close()
-	c := openbao.New(bao.URL, "test-token")
-	c.HTTP = bao.Client()
-	h.SetOpenBao(c)
+	h.SetOpenBao((&fakeBaoKV{}).client(t))
 	deps := &cutoverDeps{core: fake.NewSimpleClientset(), ns: "catalyst"}
 	h.SetCutoverDepsFactory(func() (*cutoverDeps, error) { return deps, nil })
 

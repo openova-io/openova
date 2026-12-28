@@ -11,7 +11,7 @@ import (
 )
 
 const usage = "usage: closure-copy (--version <v> | --channel <c>) --to <host> --release-path <path> " +
-	"(--from <host> [--candidate <id> --candidate-kit <address>] [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only) " +
+	"(--from <host> [--candidate <id> --candidate-kit <address>] [--proxy-projects <json> [--origin-endpoints <json>] [--xpkg-path <path>]] [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only) " +
 	"[--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir>]"
 
 // Workers and Attempts of a run: eight artifacts at once, three tries each.
@@ -24,7 +24,7 @@ const (
 type config struct {
 	version, channel, from, to, fromScheme, toScheme, fromCA, toCA, releasePath string
 	setChannel, packRepo, packPath, gitCreds, toLoginDir, listCharts            string
-	candidate, candidateKit                                                     string
+	candidate, candidateKit, proxyProjects, originEndpoints, xpkgPath           string
 	verifyOnly                                                                  bool
 	authFiles                                                                   []string
 }
@@ -40,7 +40,8 @@ func (f *files) Set(v string) error { *f = append(*f, v); return nil }
 // refused beside --from, --set-channel or --pack-repo. --list-charts reads the
 // bill (on --from, or on --to with --verify-only) and writes only a file, so it
 // is refused beside --set-channel or --pack-repo. --candidate and --candidate-kit
-// say where a release is staged that is copied to --to, so --verify-only refuses them.
+// say where a release is staged that is copied to --to, and --proxy-projects,
+// --origin-endpoints and --xpkg-path where its artifacts are read, so --verify-only refuses them.
 func parse(args []string, stderr io.Writer) (config, error) {
 	var c config
 	fs := flag.NewFlagSet("closure-copy", flag.ContinueOnError)
@@ -51,7 +52,7 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.to, "to", "", "the Sovereign's registry host")
 	fs.StringVar(&c.fromScheme, "from-scheme", "https", "https or http")
 	fs.StringVar(&c.toScheme, "to-scheme", "https", "https or http")
-	fs.StringVar(&c.fromCA, "from-ca", "", "a PEM bundle trusted for --from and the kit's registry beside the system's")
+	fs.StringVar(&c.fromCA, "from-ca", "", "a PEM bundle trusted for every registry that is read, beside the system's")
 	fs.StringVar(&c.toCA, "to-ca", "", "a PEM bundle trusted for --to beside the system's")
 	fs.StringVar(&c.releasePath, "release-path", "", "REGISTRY_PATH_RELEASE: the path of catalyst-bom and catalyst-kit")
 	fs.BoolVar(&c.verifyOnly, "verify-only", false, "check the release on --to and write nothing")
@@ -64,12 +65,16 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.listCharts, "list-charts", "", "write the release's chart pins (<chart>\\t<tag> per line) to this file and copy nothing")
 	fs.StringVar(&c.candidate, "candidate", "", "the id of the release when it is a candidate that is not promoted; any other value names none")
 	fs.StringVar(&c.candidateKit, "candidate-kit", "", "the address <scheme>://<host>/<repository>/<kit> of the candidate's kit, on --from or another registry")
+	fs.StringVar(&c.proxyProjects, "proxy-projects", "", "REGISTRY_PROXY_PROJECTS_JSON: the project of each registry whose artifacts the release lists")
+	fs.StringVar(&c.originEndpoints, "origin-endpoints", "", "ORIGIN_PROXY_ENDPOINTS_JSON: the address each of those registries is read at")
+	fs.StringVar(&c.xpkgPath, "xpkg-path", "", "REGISTRY_PATH_XPKG: the path of the Crossplane packages")
 	err := fs.Parse(args)
 	bad := err != nil || fs.NArg() != 0 || (c.version == "" && c.channel == "") || c.to == "" || c.releasePath == "" ||
 		(c.packPath != "" && c.packRepo == "") || (c.gitCreds != "" && c.packRepo == "") || (c.packRepo != "" && c.gitCreds == "") ||
+		((c.originEndpoints != "" || c.xpkgPath != "") && c.proxyProjects == "") ||
 		(c.listCharts != "" && (c.setChannel != "" || c.packRepo != ""))
 	if c.verifyOnly {
-		bad = bad || c.from != "" || c.candidate != "" || c.candidateKit != "" || c.setChannel != "" || c.packRepo != ""
+		bad = bad || c.from != "" || c.candidate != "" || c.candidateKit != "" || c.proxyProjects != "" || c.setChannel != "" || c.packRepo != ""
 	} else {
 		bad = bad || c.from == ""
 	}
@@ -154,6 +159,9 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 			return nil, err
 		}
 		if o.Candidate, err = c.staged(o.From, logins, stderr); err != nil {
+			return nil, err
+		}
+		if o.Sources, err = c.sourceRule(o.From, logins, stderr); err != nil {
 			return nil, err
 		}
 	}
