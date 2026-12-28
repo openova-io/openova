@@ -351,6 +351,17 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusConflict, "slug is already taken")
 		return
 	}
+	// The name may be held by an Organization that has no row here.
+	taken, err := h.organizationNameTaken(r.Context(), body.Slug, r.Header.Get("Authorization"))
+	if err != nil {
+		slog.Error("organization name check failed", "slug", body.Slug, "error", err)
+		respond.Error(w, http.StatusServiceUnavailable, "the name cannot be checked right now, please try again")
+		return
+	}
+	if taken {
+		respond.Error(w, http.StatusConflict, "slug is already taken")
+		return
+	}
 
 	// #4176/#4179: normalize the chosen org-pool parent apex. Strip any
 	// leading dot the marketplace TLD <select> may carry (".omani.works")

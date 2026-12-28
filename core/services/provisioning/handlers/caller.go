@@ -43,11 +43,12 @@ import (
 const DefaultTenantURL = "http://organizations.org-services.svc.cluster.local:8083"
 
 // NeedsIdentity: the path is served only to a verified caller (main.go wraps
-// it in middleware.JWTAuth) — the admin and start endpoints and the day-2
-// changes.
+// it in middleware.JWTAuth) — the admin and start endpoints, the day-2
+// changes and the check of an Organization's name.
 func NeedsIdentity(path string) bool {
 	return strings.HasPrefix(path, "/provisioning/admin/") || path == "/provisioning/start" ||
-		path == "/provisioning/apps/install" || path == "/provisioning/apps/uninstall"
+		path == "/provisioning/apps/install" || path == "/provisioning/apps/uninstall" ||
+		strings.HasPrefix(path, organizationNamePath)
 }
 
 // Serve is the /provisioning/ handler main.go mounts: a path NeedsIdentity
