@@ -464,14 +464,14 @@ jobs:
         if: ${{ !inputs.resume }}
         run: |
           set -euo pipefail
-          bash scripts/sovereign-lifecycle.sh cloudinit-log "$PREV_ID" "$RUN/cilog"
-          if [ -s "$RUN/cilog/$PREV_ID-cloudinit.log.sealed" ]; then echo "sealed=true" >> "$GITHUB_OUTPUT"; fi
+          bash scripts/sovereign-lifecycle.sh cloudinit-log "$PREV_ID" "$RUN/cilog/$PREV_ID"
+          if [ -s "$RUN/cilog/$PREV_ID/$PREV_ID-cloudinit.log.sealed" ]; then echo "sealed=true" >> "$GITHUB_OUTPUT"; fi
       - name: "Before the wipe: keep the sealed cloud-init logs and the record of the nodes"
         if: ${{ !inputs.resume && steps.cilog.outputs.sealed == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cloudinit-log-${{ needs.rules.outputs.wipe_id }}
-          path: ${{ env.RUN }}/cilog/
+          path: ${{ env.RUN }}/cilog/${{ needs.rules.outputs.wipe_id }}/
           if-no-files-found: error
           retention-days: 7
       - name: "Rehearsal: stop before the wipe (confirm_wipe does not name exactly the deployment it wipes)"
@@ -578,15 +578,15 @@ jobs:
         run: |
           set -euo pipefail
           # A log that is not measured fails this step, and the logs kept before it are still stored.
-          rc=0; bash scripts/sovereign-lifecycle.sh cloudinit-log "$ID" "$RUN/cilog" "$FIRE_BODY" || rc=$?
-          if [ -s "$RUN/cilog/$ID-cloudinit.log.sealed" ]; then echo "sealed=true" >> "$GITHUB_OUTPUT"; fi
+          rc=0; bash scripts/sovereign-lifecycle.sh cloudinit-log "$ID" "$RUN/cilog/$ID" "$FIRE_BODY" || rc=$?
+          if [ -s "$RUN/cilog/$ID/$ID-cloudinit.log.sealed" ]; then echo "sealed=true" >> "$GITHUB_OUTPUT"; fi
           exit "$rc"
       - name: "Not ready: keep the sealed cloud-init logs and the record of the nodes"
         if: failure() && steps.cilog.outputs.sealed == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cloudinit-log-${{ needs.flight.outputs.deployment_id }}
-          path: ${{ env.RUN }}/cilog/
+          path: ${{ env.RUN }}/cilog/${{ needs.flight.outputs.deployment_id }}/
           if-no-files-found: error
           retention-days: 7
       - name: "Not ready: the next step"

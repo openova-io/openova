@@ -95,28 +95,35 @@ keep_log() {
 # The requested nodes are read from the kept variables document of <id>, else from <request body> when it is given (never
 # from FIRE_BODY by itself: before a wipe that is the body of the next install). Per region: the control planes (3 in the
 # first region of a hetzner install with high availability, else 1) and the workers (huawei makes 3 when none is asked).
-# A log belongs to a region when its node name holds the region's code, else its cloud region, between dashes; a control
-# plane without a log is named <region>-cp<N>, a worker, which sends none, <region>-w<N>. A node without a log
-# stops no wipe: a machine that never started has none to wait for. Exit 3: the record cannot be written.
+# A log belongs to at most one region, by its node name, between dashes: the <cloud region>-<index> hetzner puts before the
+# -cp<N> of a further region; else the region's code, first right before -cp<N>, then anywhere; else its cloud region, when no
+# other region is in it. The longest match wins (fsn-b before fsn). A log that fits none counts for none, so a control plane
+# is then named without a log, never passed over. A control plane without a log is named <region>-cp<N>, a worker, which sends
+# none, <region>-w<N>. A node without a log stops no wipe: a machine that never started has none to wait for. Exit 3: the
+# record cannot be written.
 cloudinit_record() {
   local id="$1" at="${2:-$EVID_DIR}" doc="${FLIGHT_DIR}/${1}-vars.json" rec
   [ -s "$doc" ] || doc="$3"
   rec="$(jq -r --arg id "$id" --arg kept "$4" '
     def key: ascii_downcase | gsub("[^a-z0-9-]+"; "-") | gsub("^-+|-+$"; "");
-    def take($tag): . as $s | reduce $s.left[] as $k ($s | .left = [];
-      if $tag != "" and (.got | length) < .cp and ("-" + $k + "-" | contains("-" + $tag + "-")) then .got += [$k] else .left += [$k] end);
+    def longest($tag; f): map(select(.[$tag] != "" and f)) | max_by(.[$tag] | length) | .i;
+    def owner($r): ("-" + . + "-") as $k | $r
+      | longest("secondary"; .secondary as $s | $k | contains("-" + $s + "-cp"))
+        // longest("code"; .code as $c | $k | test("-" + $c + "-cp[0-9]+-"))
+        // longest("code"; .code as $c | $k | contains("-" + $c + "-"))
+        // longest("cloud"; .cloud as $c | ([$r[] | select(.cloud == $c)] | length) == 1 and ($k | contains("-" + $c + "-")));
     . as $d | [.regions[]] | if length == 0 then error("no region") else . end
     | [to_entries[] | .key as $i | .value
       | (.provider // $d.provider // (if ($d.hcloud_token // "") != "" then "hetzner" else "" end)) as $p
       | (.code // "" | key) as $code | (.cloud_region // .cloudRegion // "" | key) as $cloud | (.worker_count // .workerCount // 0) as $w
-      | {code: $code, cloud: $cloud, name: (if $code != "" then $code elif $cloud != "" then $cloud else "region\($i + 1)" end), got: [],
+      | {i: $i, code: $code, cloud: $cloud, secondary: (if $i > 0 and $p == "hetzner" and $cloud != "" then "\($cloud)-\($i)" else "" end),
+         name: (if $code != "" then $code elif $cloud != "" then $cloud else "region\($i + 1)" end),
          cp: (if $i == 0 and $p == "hetzner" and ($d.ha_enabled // $d.haEnabled // false) then 3 else 1 end),
          w: (if $w == 0 and ($p | startswith("huawei")) then 3 else $w end)}] as $r
     | ($kept | split(" ") | map(select(. != ""))) as $keys
-    | reduce ("code", "cloud") as $by ({left: $keys, r: $r}; reduce range($r | length) as $i (.;
-        (.r[$i] + {left: .left} | take(.[$by])) as $s | .left = $s.left | .r[$i].got = $s.got))
+    | ($keys | map({k: ., i: owner($r)})) as $owned
     | ($keys[] | "\(.): log kept, \($id)-cloudinit-\(.).log"),
-      (.r[] | .name as $n | .got as $got
+      ($r[] | .name as $n | .i as $i | [$owned[] | select(.i == $i) | .k] as $got
         | [$got[] | capture("-cp(?<n>[0-9]+)(-|$)").n | tonumber] as $nums
         | (([range(1; .cp + 1)] - $nums)[(($got | length) - ($nums | length)):][] | "\($n)-cp\(.): NO LOG of its own: the API holds none of this control plane"),
           (range(1; .w + 1) | "\($n)-w\(.): no log of its own: a worker sends none"))' "$doc" 2>/dev/null)" || rec=""
@@ -1229,6 +1236,24 @@ self_test() {
   EVID_DIR="$d/n4" FLIGHT_DIR="$two" case_ "cloudinit-log: the answer that the API holds none, with a variables document, passes" 0 "404 @nolog" cloudinit_log cc33
   has_line "cloudinit-log: the record then names every requested control plane" "two-b-cp1: NO LOG of its own: the API holds none of this control plane" "$d/n4/cc33-cloudinit-nodes.txt"
   EVID_DIR="$d/n5" case_ "cloudinit-log: a node name that is no file name is not measured" 3 "200 @badname;200 @logB" cloudinit_log cc33
+  if grep -q -x -F "CLOUD-INIT LOG NOT MEASURED cc33: the API names a node with characters outside a-z, 0-9 and -" "$d/out" && ! grep -q -F '?node=' "$d/plan.urls"; then
+    echo "ok   cloudinit-log: the bad node name is the reason given, and no log is asked for under it"
+  else echo "FAIL cloudinit-log bad node name: $(tr '\n' ' ' < "$d/out") $(tr '\n' ' ' < "$d/plan.urls")"; failed=1; fi
+  # Which control plane has no log: a log counts for one region only, so it never hides the missing log of another.
+  lost_() { # lost_ <name> <control planes without a log> <regions> <provider> <ha> <nodes whose log is kept>
+    local lost; printf '{"provider":"%s","ha_enabled":%s,"regions":[%s]}\n' "$4" "$5" "$3" > "$d/lost.json"
+    lost="$(FLIGHT_DIR="$d/absent" cloudinit_record cc33 "$d/lost" "$d/lost.json" "$6" | sed -n 's/: NO LOG of its own.*//p' | tr '\n' ' ')"
+    if [ "$lost" = "$2" ]; then echo "ok   record: $1"; else echo "FAIL record: $1: without a log '$lost', want '$2'"; failed=1; fi
+  }
+  local ra='{"code":"one-a","cloud_region":"one"}' rb='{"code":"one-b","cloud_region":"one"}' fa='{"code":"fsn","cloud_region":"fsn1"}' fb='{"code":"fsn-b","cloud_region":"fsn1"}'
+  lost_ "two logs of region b do not hide region a in the same cloud region" "one-a-cp1 " "$ra,$rb" huawei false "catalyst-t1-0a-one-b-cp1-aaa111 catalyst-t1-0a-one-b-cp1-bbb222"
+  lost_ "the log of fsn-b is not one of fsn" "fsn-cp1 " "$fa,$fb" huawei false "catalyst-t1-0a-fsn-b-cp1-aaa111"
+  lost_ "the log of fsn is not one of fsn-b" "fsn-b-cp1 " "$fa,$fb" huawei false "catalyst-t1-0a-fsn-cp1-aaa111"
+  lost_ "a name with only a cloud region that two regions share counts for none" "one-a-cp1 one-b-cp1 " "$ra,$rb" huawei false "catalyst-t1-one-cp1"
+  lost_ "a name with only the cloud region of one region counts for it" "one-a-cp1 " "$ra,{\"code\":\"b\",\"cloud_region\":\"two\"}" huawei false "catalyst-t1-two-cp1"
+  lost_ "a region code in the name of the install does not take the log" "two-b-cp1 " "$ra,{\"code\":\"two-b\",\"cloud_region\":\"two\"}" huawei false "catalyst-two-b-0a-one-a-cp1-aaa111"
+  lost_ "the further hetzner region in the same cloud region does not hide the first" "fsn1-cp1 " '{"code":"fsn1","cloud_region":"fsn1"},{"code":"fsn1-dataplane","cloud_region":"fsn1"}' hetzner false "catalyst-t1-fsn1-1-cp1"
+  lost_ "a control plane made again does not hide another one of its region" "one-a-cp3 " "$ra" hetzner true "one-a-cp1-aaa111 one-a-cp1-bbb222 one-a-cp2-ccc333"
   EVID_DIR="$d/n6" FLIGHT_DIR="$d/absent" FIRE_BODY="$two/cc33-vars.json" case_ "cloudinit-log: without a document of the deployment the logs are kept" 0 "200 @onlyb;200 @logB" cloudinit_log cc33
   if grep -q -F "the nodes requested for cc33 are not known" "$d/out" && [ "$(cat "$d/n6/cc33-cloudinit-nodes.txt")" = "$nb: log kept, cc33-cloudinit-$nb.log" ]; then
     echo "ok   cloudinit-log: it says that the requested nodes are not known, and never reads the body of the next install"
@@ -1250,6 +1275,12 @@ self_test() {
   if writes "${BASH_SOURCE[0]}" canon > "$d/writes" && [ -s "$wf" ] && writes "$wf" > "$d/writes-wf" && ! grep -q -E 'nodePort|NodePort' "$wf"; then
     echo "ok   canon: the only write calls are the canonical wipe and create, and the workflow makes none of its own"
   else echo "FAIL canon: $(cat "$d/writes" "$d/writes-wf" 2>&1 | tr '\n' ' ')"; failed=1; fi
+  # The two jobs that store cloud-init logs share the run directory: each uploads the folder of its own deployment only.
+  awk '/^          name: cloudinit-log-/ { sub(/.*cloudinit-log-/, ""); id = $0; getline; print ($0 == "          path: ${{ env.RUN }}/cilog/" id "/") ? "own" : "shared:" $0 }' "$wf" > "$d/wf-paths"
+  if [ "$(tr '\n' ' ' < "$d/wf-paths")" = "own own " ] && [ "$(grep -c 'sovereign-lifecycle.sh cloudinit-log ' "$wf")" = 2 ] \
+      && [ "$(grep -c -E 'sovereign-lifecycle.sh cloudinit-log "\$(PREV_ID|ID)" "\$RUN/cilog/\$\1"' "$wf")" = 2 ]; then
+    echo "ok   workflow: the artifact of a deployment holds the cloud-init logs of that deployment only"
+  else echo "FAIL workflow: a cloud-init artifact takes more than the folder of its deployment: $(tr '\n' ' ' < "$d/wf-paths")"; failed=1; fi
   mid=$(( $(wc -l < "${BASH_SOURCE[0]}") / 2 ))
   for pair in "a POST given with $X|curl -sk $X POST \"\${API}/x\"" "a PUT given with $X|  curl -s $X PUT \"\${API}/x\"" \
       "a PATCH given with $X|  code=\$(http -o /dev/null $X PATCH \"\${API}/x\")" "a DELETE given with $X|http -o /dev/null $X DELETE \"\${API}/\${id}\"" \
