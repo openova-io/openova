@@ -780,6 +780,12 @@ jobs:
       - name: 'crd-schema-fields | Every CustomResourceDefinition file of the tree holds only the fields its type declares, at every depth of its schema, so a server-side apply on a fresh install accepts it'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/crd-schema-fields
+      - name: 'kit-flux-schema | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/kit-flux-schema
+      - name: 'kit-flux-schema | Every HelmRelease and Flux Kustomization of the kit holds only fields that the oldest Flux which applies it declares, so an older installation takes the release'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/kit-flux-schema
       - name: 'cnpg-backup | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/cnpg-backup
