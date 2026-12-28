@@ -280,7 +280,7 @@ func (s *step) controllers(ctx context.Context) (old bool, waits string, err err
 			return false, "", fmt.Errorf("%s: %w", c.name, err)
 		}
 		if v.less(c.floor) {
-			return false, "", fmt.Errorf("%s runs %s, older than Flux %s: this release cannot move that Flux in one step; bring it to Flux 2.7 first (%s), then delete the Job flux-first, Flux makes it again", c.name, v, Floor, runbook)
+			return false, "", fmt.Errorf("%s runs %s, older than Flux %s: this release cannot move that Flux in one step; do steps 1 to 5 of the %s, by hand, then delete the Job flux-first, Flux makes it again; do step 6 once the kit is applied", c.name, v, Floor, runbook)
 		}
 		st := d.Status
 		switch {
@@ -340,7 +340,7 @@ func (s *step) release(ctx context.Context, spec map[string]any, chart string, w
 		return fmt.Errorf("the HelmRelease flux-system/bp-flux does not exist, so nothing here owns the older Flux (%s)", runbook)
 	}
 	if held, _ := hr.Spec["suspend"].(bool); held {
-		return errors.New("the HelmRelease flux-system/bp-flux is suspended: resume it, then delete the Job flux-first, Flux makes it again")
+		return fmt.Errorf("the HelmRelease flux-system/bp-flux is suspended: if the steps by hand (%s) are under way, go on with step 5, otherwise resume it; then delete the Job flux-first, Flux makes it again", runbook)
 	}
 	if !write || chartVersion(hr.Spec) == chart {
 		return nil

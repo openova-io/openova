@@ -220,6 +220,42 @@ func TestAnOlderFluxMovesBeforeTheStepEnds(t *testing.T) {
 	}
 }
 
+// The way of an installation below Floor. Step 2 of the runbook suspends
+// bp-flux and only step 6, after the kit, resumes it. So the Job is made again
+// after step 5: with Flux at the release's version it ends and the kit follows.
+// After step 4 it would refuse the suspended bp-flux, and the kit would wait
+// for the Job while the Job waits for step 6.
+func TestTheWayByHandEndsWithTheKit(t *testing.T) {
+	c := older()
+	c.roll("2.6.4")
+	_, err := run(t, c)
+	const message = "do steps 1 to 5 of the runbooks, section 2.7.1, by hand, then delete the Job flux-first, Flux makes it again; do step 6 once the kit is applied"
+	if err == nil || !strings.Contains(err.Error(), message) {
+		t.Errorf("below the floor: %v", err)
+	}
+	raw, err := os.ReadFile(tree + "docs/RUNBOOKS.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const text = "do steps 1 to 5 by hand, then delete the Job, and do step 6 once the kit is applied"
+	if !strings.Contains(string(raw), text) {
+		t.Errorf("section 2.7.1 of the runbooks does not say %q", text)
+	}
+
+	c.suspended = true // step 2
+	c.roll("2.7.5")    // steps 3 and 4
+	if _, err := run(t, c); err == nil || !strings.Contains(err.Error(), "under way, go on with step 5") {
+		t.Errorf("after step 4: %v", err)
+	}
+	c.roll("2.8.8") // step 5
+	if _, err := run(t, c); err != nil {
+		t.Errorf("after step 5: %v", err)
+	}
+	if len(c.writes) != 0 {
+		t.Errorf("wrote %q", c.writes)
+	}
+}
+
 func TestWhatNoRetryChangesFailsAtOnceAndWritesNothing(t *testing.T) {
 	for name, tc := range map[string]struct {
 		set  func(*cluster)
