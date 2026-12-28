@@ -1702,20 +1702,8 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 	runEpoch := time.Now().Unix()
 	totalSteps := len(steps)
 
-	// Read the durable prior status BEFORE seeding so the audit start-time
-	// (#3681) is written ONCE — at the first run — and never re-stamped by
-	// a resume or re-fire. Before this fix the seed unconditionally
-	// overwrote cutoverStartedAt with time.Now() at the TOP of every
-	// runCutover call; a mid-run catalyst-api roll (which triggers
-	// ResumeInterruptedCutover → runCutover) re-stamped it to the resume
-	// moment, making the durable record claim an 11-minute cutover that
-	// really took 35 (one Sovereign: first step at 13:36, cutoverStartedAt rewritten
-	// to 14:00 by the resume). The per-step rows were ground truth; the
-	// top-level start was fiction. Now the FIRST attempt seeds
-	// cutoverStartedAt and every attempt (incl. this one) advances a
-	// separate cutoverLastAttemptStartedAt — the field used as the
-	// resume/re-fire guard keeps its original meaning ("cutover began at
-	// T0") while the new field carries "latest attempt began at Tn".
+	// The prior status is read before the seed: cutoverStartedAt is written once, by the first attempt, and no resume
+	// or re-fire stamps it again (#3681); cutoverLastAttemptStartedAt names the latest attempt.
 	priorStatus, _ := readCutoverStatus(ctx, deps)
 
 	// Second precision on purpose: every timestamp the durable record
@@ -1752,18 +1740,8 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		seed["cutoverStartedAt"] = startedAt.Format(time.RFC3339)
 	}
 
-	// ── #5437 stale-snapshot re-run ─────────────────────────────────────
-	//
-	// Skip-on-success is correct idempotency for a step that ENSURES state,
-	// and WRONG for a step whose output is a snapshot of a moving upstream.
-	// gitea-mirror is the latter: its success only means "at time T the local
-	// Gitea matched upstream", and every later step consumes that snapshot.
-	// On one Sovereign (2026-07-27) a re-attempt 14h later skipped it while
-	// harbor-prewarm re-ran fresh, so the mirror pinned catalyst-api:b1b472d
-	// which the fresh prewarm never pushed → post-pivot ImagePullBackOff →
-	// control plane down. Re-take the snapshot, and cascade-invalidate every
-	// later step so no consumer carries a success computed from the old one.
-	// The judgement lives in cutover_snapshot_steps.go.
+	// #5437: a step whose output is a snapshot of a moving upstream (gitea-mirror) is not skipped on an old success: it runs
+	// again, and so does every later step, so that none stands on the old snapshot (cutover_snapshot_steps.go).
 	forceRerun := map[string]bool{}
 	var snapshotNotices []string
 	stepHasJobs, stepHasLiveOrCompleteJob := cutoverStepJobPredicates(ctx, deps)
