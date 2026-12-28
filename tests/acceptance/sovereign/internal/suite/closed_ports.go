@@ -21,7 +21,9 @@ import (
 //   - a control answers first: from the same place, the same address accepts a
 //     connection on a port that must be open there.
 //
-// Otherwise its verdict on the address is "not judged", which is never PASS.
+// Otherwise its verdict on the address is "not judged", which is never PASS: a
+// Gateway with a listener on a port outside the list makes WAF-4 red with that
+// reason until the policy and the list name the port.
 
 // gatePolicyTCPPorts are the TCP ports the policy of the gate's Job admits
 // toward the addresses of the Sovereign; UDP is admitted on port 53 alone.

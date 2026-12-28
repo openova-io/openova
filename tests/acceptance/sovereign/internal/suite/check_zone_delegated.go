@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"slices"
@@ -270,8 +271,8 @@ func resolverView(ctx context.Context, resolver, zone, probe string, regions map
 		if strings.Contains(address, " ") {
 			return view, fmt.Errorf("name server %s has more than one address: %s", name, address)
 		}
-		for id, addresses := range regions {
-			for _, a := range addresses {
+		for _, id := range slices.Sorted(maps.Keys(regions)) {
+			for _, a := range regions[id] {
 				if a == address {
 					if owner[id] != "" {
 						return view, fmt.Errorf("name servers %s and %s are both in region %s (%s)", owner[id], name, id, address)
@@ -282,7 +283,8 @@ func resolverView(ctx context.Context, resolver, zone, probe string, regions map
 		}
 	}
 	view["glue"] = glue
-	for id := range regions {
+	// In a fixed order: the same answers name the same region in every record.
+	for _, id := range slices.Sorted(maps.Keys(regions)) {
 		if owner[id] == "" {
 			return view, fmt.Errorf("no name server of %s is at the name-server address of region %s (%v; the NS set's addresses are %v)", zone, id, regions[id], glue)
 		}

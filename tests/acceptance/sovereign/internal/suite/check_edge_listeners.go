@@ -37,6 +37,8 @@ import (
 //     the node's ExternalIP; for a control plane without one it is the
 //     recorded address (nodesOutsideAddresses). The evidence names the nodes
 //     whose outside address nobody states: they are judged by their Pods only.
+//     So a region can pass without a dial: when no node outside its edge pool
+//     has a known address. The evidence then holds a note that says so.
 //     An address counts as closed only when the same machine reaches its port
 //     6443; else it is not judged and the step fails (closedNotJudged).
 //
