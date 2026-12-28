@@ -24,7 +24,7 @@ func newMemProvisions() *memProvisions { return &memProvisions{} }
 
 func (m *memProvisions) add(p *store.Provision) {
 	p.ID = fmt.Sprintf("p-%d", len(m.rows)+1)
-	row := *p
+	row := *p // the store keeps its own row: the caller's record does not change with it
 	row.Steps = append([]store.ProvisionStep(nil), p.Steps...)
 	m.rows = append(m.rows, row)
 }

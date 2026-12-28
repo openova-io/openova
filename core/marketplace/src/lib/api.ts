@@ -704,9 +704,6 @@ export interface Tenant {
   // marketplace runs on the Sovereign domain yields the wrong, unreachable host).
   console_host?: string;
   parent_domain?: string;
-  // Paid, and its setup failed before the order was launched: not an unpaid
-  // order any more, whatever the status still says.
-  launch_given_up?: boolean;
 }
 
 export interface CheckoutRequest {

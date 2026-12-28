@@ -101,6 +101,9 @@ type Handler struct {
 	// it directly for day-2 install/uninstall so the pipeline works even
 	// when the event bus is unavailable.
 	ProvisioningURL string
+	// BillingURL is the internal base URL of billing, which alone knows whether
+	// an order is paid (paidOrder). Empty: billing inside the cluster.
+	BillingURL string
 
 	// Pool is the installation's domain pool: the domains a customer's address
 	// can be made in. The storefront offers exactly these (the
@@ -113,7 +116,9 @@ type Handler struct {
 // the records only through the value. It is called after the request body is
 // read, so that a slow client holds nobody up. false: the answer is written.
 func (h *Handler) lockOrganization(w http.ResponseWriter, r *http.Request, id string) (*store.LockedOrganization, bool) {
-	org, err := h.Store.LockOrganization(r.Context(), id)
+	wait, cancel := personWait(r)
+	defer cancel()
+	org, err := h.Store.LockOrganization(wait, id)
 	if err != nil {
 		stillChanging(w, id, err)
 		return nil, false
@@ -121,11 +126,9 @@ func (h *Handler) lockOrganization(w http.ResponseWriter, r *http.Request, id st
 	return org, true
 }
 
-// stillChanging answers a request whose caller's time ended while it waited
-// for another change of the Organization.
-func stillChanging(w http.ResponseWriter, id string, err error) {
-	slog.Warn("the request ended while it waited for another change of the Organization", "tenant_id", id, "error", err)
-	respond.Error(w, http.StatusServiceUnavailable, "another change of this organization is still running, try again")
+// recordChanger is the part of the store changeOrganization needs.
+type recordChanger interface {
+	UpdateTenant(ctx context.Context, id string, edit func(*store.Tenant) error) (*store.Tenant, error)
 }
 
 // changeOrganization writes what edit decides on the record as it is at the
@@ -133,9 +136,11 @@ func stillChanging(w http.ResponseWriter, id string, err error) {
 // to answer. Every other failure is answered here: with missing when there is
 // no record, with failed when the store did not say that the change is written.
 // nil and a nil refused: the answer is written.
-func (h *Handler) changeOrganization(w http.ResponseWriter, r *http.Request, id, missing, failed string,
+func changeOrganization(w http.ResponseWriter, r *http.Request, s recordChanger, id, missing, failed string,
 	edit func(*store.Tenant) error) (written *store.Tenant, refused error) {
-	written, err := h.Store.UpdateTenant(r.Context(), id, func(t *store.Tenant) error {
+	wait, cancel := personWait(r)
+	defer cancel()
+	written, err := s.UpdateTenant(wait, id, func(t *store.Tenant) error {
 		refused = edit(t)
 		return refused
 	})
@@ -143,7 +148,7 @@ func (h *Handler) changeOrganization(w http.ResponseWriter, r *http.Request, id,
 	case err == nil || refused != nil:
 	case errors.Is(err, store.ErrTenantNotFound):
 		respond.Error(w, http.StatusNotFound, missing)
-	case r.Context().Err() != nil:
+	case wait.Err() != nil:
 		stillChanging(w, id, err)
 	default:
 		slog.Error("the Organization could not be changed", "tenant_id", id, "error", err)
@@ -444,6 +449,10 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		}
 		defer org.Release()
 		won, err := takeUpUnpaidOrder(r.Context(), org, tenant)
+		if errors.Is(err, context.DeadlineExceeded) {
+			stillChanging(w, tenant.ID, err)
+			return
+		}
 		if err != nil {
 			slog.Error("CreateOrg: the unpaid order was not taken up", "tenant_id", tenant.ID, "error", err)
 			respond.Error(w, http.StatusServiceUnavailable, orderNotSaved)
@@ -723,7 +732,7 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	updated, _ := h.changeOrganization(w, r, id, "organization not found", "failed to update organization",
+	updated, _ := changeOrganization(w, r, h.Store, id, "organization not found", "failed to update organization",
 		func(t *store.Tenant) error {
 			body.applyTo(t, planID)
 			return nil
@@ -821,7 +830,7 @@ func (h *Handler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Soft delete: set status to "deleted".
-	existing, _ := h.changeOrganization(w, r, id, "organization not found", "failed to delete organization",
+	existing, _ := changeOrganization(w, r, h.Store, id, "organization not found", "failed to delete organization",
 		func(t *store.Tenant) error {
 			t.Status = statusDeleted
 			return nil
@@ -907,7 +916,13 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 		Role:     body.Role,
 		JoinedAt: time.Now().UTC(),
 	}
-	if err := h.Store.AddMember(r.Context(), member); err != nil {
+	wait, cancel := personWait(r)
+	defer cancel()
+	if err := h.Store.AddMember(wait, member); err != nil {
+		if wait.Err() != nil {
+			stillChanging(w, id, err)
+			return
+		}
 		respond.Error(w, http.StatusInternalServerError, "failed to add member")
 		return
 	}
@@ -944,7 +959,13 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := org.RemoveMember(r.Context(), id, targetUserID); err != nil {
+	wait, cancel := personWait(r)
+	defer cancel()
+	if err := org.RemoveMember(wait, id, targetUserID); err != nil {
+		if wait.Err() != nil {
+			stillChanging(w, id, err)
+			return
+		}
 		respond.Error(w, http.StatusInternalServerError, "failed to remove member")
 		return
 	}
@@ -1030,8 +1051,7 @@ func (h *Handler) AdminGetTenant(w http.ResponseWriter, r *http.Request) {
 }
 
 // AdminUpdateStatus changes a tenant's status (superadmin only). The status
-// provisioning on an Organization whose launch failed or got stuck launches it
-// again (adminRelaunch).
+// provisioning asks for a launch (setStatus).
 func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	if !requireSuperadmin(r) {
 		respond.Error(w, http.StatusForbidden, "superadmin role required")
@@ -1053,29 +1073,11 @@ func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	from := ""
-	tenant, refused := h.changeOrganization(w, r, id, "tenant not found", "failed to update tenant status",
-		func(t *store.Tenant) error {
-			if body.Status == statusProvisioning && relaunchable(t) {
-				from = t.Status
-				return errLaunchAgain
-			}
-			t.Status = body.Status
-			return nil
-		})
-	switch {
-	case refused != nil:
-		h.adminRelaunch(w, r, h.Store, id, from)
-	case tenant != nil:
-		respond.OK(w, tenant)
-	}
+	h.setStatus(w, r, h.Store, id, body.Status)
 }
 
-// Refusals of an edit that is answered in another way.
-var (
-	errLaunchAgain    = errors.New("the Organization has to be launched again")
-	errAlreadyDeleted = errors.New("the Organization is deleted")
-)
+// errAlreadyDeleted refuses a second deletion.
+var errAlreadyDeleted = errors.New("the Organization is deleted")
 
 // AdminDeleteTenant soft-deletes any tenant and publishes tenant.deleted
 // (superadmin only, no membership check).
@@ -1091,7 +1093,7 @@ func (h *Handler) AdminDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	// on 2026-04-20: a second admin delete was quietly returning 200 which
 	// would cause duplicate tenant.deleted events to fire and confuse audit
 	// trails.
-	tenant, refused := h.changeOrganization(w, r, id, "tenant not found", "failed to delete tenant",
+	tenant, refused := changeOrganization(w, r, h.Store, id, "tenant not found", "failed to delete tenant",
 		func(t *store.Tenant) error {
 			if t.Status == statusDeleted {
 				return errAlreadyDeleted

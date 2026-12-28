@@ -126,9 +126,10 @@ type Tenant struct {
 	// AnnounceBy: the launch is written and its announcement is not out yet;
 	// after this moment another caller announces it (launch_announcement.go).
 	AnnounceBy *time.Time `bson:"announce_by,omitempty" json:"-"`
-	// LaunchGivenUp: provisioning gave up waiting for this paid order before
-	// it was launched. The order is paid, and its launch needs a new workflow
-	// (GiveUpLaunch).
+	// LaunchGivenUp: the workflow that waited for the launch of this order has
+	// ended, so its launch needs a new one (GiveUpLaunch). It says nothing about
+	// a payment: only billing knows whether the order is paid. The mark ends
+	// when a launch is announced, and with every other end of the order.
 	LaunchGivenUp bool `bson:"launch_given_up,omitempty" json:"launch_given_up,omitempty"`
 	// Version counts the changes of this record (organization_change.go).
 	Version   int64     `bson:"version,omitempty" json:"-"`
@@ -150,6 +151,7 @@ type Member struct {
 type Store struct {
 	db    *mongo.Database
 	locks organizationLocks
+	seen  seenClaims
 }
 
 // New creates a Store backed by the given database.
@@ -196,9 +198,8 @@ func (o *LockedOrganization) CreateTenant(ctx context.Context, t *Tenant) error 
 }
 
 // ReplaceUnpaidTenant replaces the record t.ID with t, but only while it still
-// has the status `unpaid` and the same owner, and provisioning has not given
-// it up (its order is paid then). It returns false when the record is no longer
-// in that state: the settlement of the order won.
+// has the status `unpaid` and the same owner. It returns false when the record
+// is no longer in that state: the settlement of the order won.
 func (s *Store) ReplaceUnpaidTenant(ctx context.Context, t *Tenant, unpaid string) (bool, error) {
 	o, err := s.LockOrganization(ctx, t.ID)
 	if err != nil {
@@ -217,6 +218,8 @@ func (o *LockedOrganization) ReplaceUnpaidTenant(ctx context.Context, t *Tenant,
 	t.fillEmptyLists()
 	done, err := o.change(ctx, unpaidFilter(t, unpaid), func(ctx context.Context, c fencedChange) (bool, error) {
 		t.Version = c.version
+		// The workflow of the first launch stays gone, whatever is ordered now.
+		t.LaunchGivenUp, t.LaunchRun = c.current.LaunchGivenUp, c.current.LaunchRun
 		res, err := o.store.tenants().ReplaceOne(ctx, c.filter, t)
 		if err != nil {
 			return false, err
@@ -234,7 +237,6 @@ func unpaidFilter(t *Tenant, unpaid string) bson.D {
 		{Key: "_id", Value: t.ID},
 		{Key: "owner_id", Value: t.OwnerID},
 		{Key: "status", Value: unpaid},
-		{Key: "launch_given_up", Value: bson.D{{Key: "$ne", Value: true}}},
 	}
 }
 
@@ -423,8 +425,14 @@ func (o *LockedOrganization) EndLaunch(ctx context.Context, id, from, run, to, r
 	if err := o.holds(id); err != nil {
 		return false, err
 	}
-	ended, err := o.update(ctx, endLaunchFilter(id, from, run), func(*Tenant) bson.D {
-		return withField(endLaunchUpdate(to, reason, time.Now().UTC()), "$unset", "announce_by", "")
+	ended, err := o.update(ctx, endLaunchFilter(id, from, run), func(cur *Tenant) bson.D {
+		update := withField(endLaunchUpdate(to, reason, time.Now().UTC()), "$unset", "announce_by", "")
+		if reason == "" || cur.AnnounceBy == nil {
+			// The launch came to its end. One that is taken back before its
+			// announcement still needs its new workflow.
+			update = withField(update, "$unset", "launch_given_up", "")
+		}
+		return update
 	})
 	if err != nil {
 		return false, fmt.Errorf("store: end the launch of tenant %s (%s to %s): %w", id, from, to, err)
@@ -603,7 +611,12 @@ func (o *LockedOrganization) UpdateTenant(ctx context.Context, id string, edit f
 			return true, nil
 		}
 		t.UpdatedAt, t.Version = time.Now().UTC(), c.version
-		res, err := o.store.tenants().UpdateOne(ctx, c.filter, bson.D{{Key: "$set", Value: t}})
+		update := bson.D{{Key: "$set", Value: t}}
+		if t.Status == "deleted" { // waits for no launch any more
+			t.LaunchGivenUp = false
+			update = append(update, bson.E{Key: "$unset", Value: bson.D{{Key: "launch_given_up", Value: ""}}})
+		}
+		res, err := o.store.tenants().UpdateOne(ctx, c.filter, update)
 		if err != nil || res.MatchedCount == 0 {
 			return false, err
 		}

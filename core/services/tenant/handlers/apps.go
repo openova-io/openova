@@ -136,7 +136,13 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	for _, id := range toDeploy {
 		appStates[id] = "installing"
 	}
-	if err := org.AtomicAppendApps(r.Context(), tenantID, toDeploy, appStates); err != nil {
+	wait, endWait := personWait(r)
+	defer endWait()
+	if err := org.AtomicAppendApps(wait, tenantID, toDeploy, appStates); err != nil {
+		if wait.Err() != nil {
+			stillChanging(w, tenantID, err)
+			return
+		}
 		slog.Error("install: atomic append failed", "tenant_id", tenantID, "error", err)
 		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
 		return
@@ -283,7 +289,13 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	// thinking the workload is already gone.
 	//
 	// SetAppState changes only the single app_states.<id> entry.
-	if err := org.SetAppState(r.Context(), tenantID, target.ID, "uninstalling"); err != nil {
+	wait, endWait := personWait(r)
+	defer endWait()
+	if err := org.SetAppState(wait, tenantID, target.ID, "uninstalling"); err != nil {
+		if wait.Err() != nil {
+			stillChanging(w, tenantID, err)
+			return
+		}
 		slog.Error("uninstall: set app state failed", "tenant_id", tenantID, "error", err)
 		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
 		return

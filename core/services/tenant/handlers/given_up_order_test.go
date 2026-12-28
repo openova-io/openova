@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ func offer(t *testing.T, h *Handler, s paidStore) (code int, launched bool) {
 	return rec.Code, answer.Launched
 }
 
-// givenUp is a paid order whose workflow ended before billing launched it.
+// givenUp is an order whose workflow ended before billing launched it.
 func givenUp(t *testing.T) *oneTenantStore {
 	t.Helper()
 	s := parkedOrder()
@@ -34,16 +35,16 @@ func givenUp(t *testing.T) *oneTenantStore {
 	return s
 }
 
-// The word that provisioning gave up can come before the launch. The order is
-// paid: it stays where billing's settlement launches it, and that launch gets a
-// mark, because the workflow of the first one is gone.
+// The word that provisioning gave up can come before the launch. The order
+// stays where it can be paid and where billing's settlement launches it, and
+// that launch gets a mark, because the workflow of the first one is gone.
 func TestProvisionFailedBeforeTheLaunch_BillingStillLaunchesIt(t *testing.T) {
 	s := givenUp(t)
 	if s.t.Status != statusPendingPayment || !s.t.LaunchGivenUp || s.reason == "" {
 		t.Fatalf("status %q, given up %v, reason %q, want pending_payment, given up and why", s.t.Status, s.t.LaunchGivenUp, s.reason)
 	}
-	if got := paymentRefusal(&s.t); got != paymentRefusedPaid {
-		t.Errorf("a second payment is refused with %q, want %q", got, paymentRefusedPaid)
+	if got := paymentRefusal(&s.t); got != "" {
+		t.Errorf("the payment is refused with %q, and billing has not said that it is paid", got)
 	}
 	prod := &recordingProducer{}
 	h := &Handler{Producer: prod}
@@ -51,6 +52,9 @@ func TestProvisionFailedBeforeTheLaunch_BillingStillLaunchesIt(t *testing.T) {
 		t.Fatalf("the offer: %d, launched %v, status %q, want a launch", code, launched, s.t.Status)
 	}
 	created := eventsByType(prod.published, "tenant.created")
+	if s.t.LaunchGivenUp {
+		t.Error("the launched order is still called given up")
+	}
 	if len(created) != 1 || s.t.LaunchRun == "" {
 		t.Fatalf("%d tenant.created, mark %q, want one with a mark", len(created), s.t.LaunchRun)
 	}
@@ -62,21 +66,98 @@ func TestProvisionFailedBeforeTheLaunch_BillingStillLaunchesIt(t *testing.T) {
 	}
 }
 
-// The administrator can launch it as well.
-func TestProvisionFailedBeforeTheLaunch_TheAdministratorCanLaunchIt(t *testing.T) {
-	s := givenUp(t)
-	if !relaunchable(&s.t) {
-		t.Fatal("a paid order that was given up cannot be launched again")
+// The administrator can launch it as well, once billing says that it is paid;
+// it is launched with what was paid.
+func TestSetStatus_LaunchesOnlyWhatBillingSaysIsPaid(t *testing.T) {
+	const paid = `{"order_id":"o-1","package_sku":"plan.s","cart":{"plan_id":"s","apps":["wordpress"]}}`
+	for name, tc := range map[string]struct {
+		code     int
+		body     string
+		want     int
+		launches int
+	}{
+		"paid":                     {http.StatusOK, paid, http.StatusOK, 1},
+		"not paid":                 {http.StatusNotFound, `{"error":"no paid order"}`, http.StatusConflict, 0},
+		"billing does not know":    {http.StatusInternalServerError, "", http.StatusServiceUnavailable, 0},
+		"an answer without its id": {http.StatusOK, `{}`, http.StatusServiceUnavailable, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			billing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/billing/tenants/t-1/paid-order" || r.Header.Get("Authorization") != "the administrator" {
+					t.Errorf("billing is asked at %s by %q", r.URL.Path, r.Header.Get("Authorization"))
+				}
+				w.WriteHeader(tc.code)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer billing.Close()
+			s, prod := givenUp(t), &recordingProducer{}
+			h := &Handler{Producer: prod, BillingURL: billing.URL}
+			if code := setTo(h, s, statusProvisioning); code != tc.want {
+				t.Errorf("answer %d, want %d", code, tc.want)
+			}
+			if n := len(eventsByType(prod.published, "tenant.created")); n != tc.launches {
+				t.Errorf("%d launches, want %d", n, tc.launches)
+			}
+			if tc.launches == 0 && (s.t.Status != statusPendingPayment || !s.t.LaunchGivenUp) {
+				t.Errorf("the order was changed: status %q, given up %v", s.t.Status, s.t.LaunchGivenUp)
+			}
+			if tc.launches == 1 && (s.got.OrderID != "o-1" || s.got.Cart == nil || len(s.got.Cart.Apps) != 1) {
+				t.Errorf("launched with %+v, want what was paid", s.got)
+			}
+		})
 	}
-	if relaunchable(&parkedOrder().t) {
-		t.Error("an order nobody paid can be launched")
-	}
-	prod := &recordingProducer{}
-	h := &Handler{Producer: prod}
+}
+
+// setTo is the administrator setting a status.
+func setTo(h *Handler, s adminStore, status string) int {
 	rec := httptest.NewRecorder()
-	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", s.t.Status)
-	if rec.Code != http.StatusOK || s.t.Status != statusProvisioning || len(eventsByType(prod.published, "tenant.created")) != 1 {
-		t.Errorf("%d, status %q, want the launch", rec.Code, s.t.Status)
+	r := httptest.NewRequest(http.MethodPut, "/", nil)
+	r.Header.Set("Authorization", "the administrator")
+	h.setStatus(rec, r, s, "t-1", status)
+	return rec.Code
+}
+
+// provisioning asks for a launch and is never written as a status; and no
+// status says of an order that was never launched that it runs.
+func TestSetStatus_KeepsTheRecordTrue(t *testing.T) {
+	for _, tc := range []struct{ from, to string }{
+		{"active", statusProvisioning},
+		{"suspended", statusProvisioning},
+		{statusDeleted, statusProvisioning},
+		{statusPendingPayment, "active"},
+		{statusPendingPayment, "suspended"},
+	} {
+		s, prod := parkedOrder(), &recordingProducer{}
+		s.t.Status = tc.from
+		if code := setTo(&Handler{Producer: prod}, s, tc.to); code != http.StatusConflict || s.t.Status != tc.from || len(prod.published) != 0 {
+			t.Errorf("%s set to %s: %d, status %q, %d events, want a refusal and no change", tc.from, tc.to, code, s.t.Status, len(prod.published))
+		}
+	}
+	s := parkedOrder()
+	s.t.Status = "active"
+	if code := setTo(&Handler{}, s, "suspended"); code != http.StatusOK || s.t.Status != "suspended" {
+		t.Errorf("active set to suspended: %d, status %q", code, s.t.Status)
+	}
+}
+
+// waitingStore is a store whose launch waits for another change.
+type waitingStore struct{ *oneTenantStore }
+
+func (waitingStore) LaunchTenant(ctx context.Context, _, _, _, _ string, _ store.Commerce) (*store.Tenant, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A person who waits for another change is told so while he still waits.
+func TestAdminRelaunch_SaysThatAnotherChangeRuns(t *testing.T) {
+	rec := httptest.NewRecorder()
+	begun := time.Now()
+	(&Handler{}).adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), waitingStore{parkedOrder()}, "t-1", statusFailed, store.Commerce{})
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "still running, try again") {
+		t.Errorf("%d %s, want that another change runs", rec.Code, rec.Body)
+	}
+	if took := time.Since(begun); took > 2*userWait {
+		t.Errorf("he waited %s", took)
 	}
 }
 
