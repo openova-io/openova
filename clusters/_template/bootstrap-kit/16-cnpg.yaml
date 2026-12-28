@@ -143,3 +143,10 @@ spec:
     timeout: 15m
     remediation:
       retries: 3
+  values:
+    cloudnative-pg:
+      # CTL-827: two replicas of the operator, one acting and one ready on
+      # another machine, where the region has two machines that take
+      # workloads: the provider module writes the key from the region's
+      # machine count. One without the key: a single machine.
+      replicaCount: ${CNPG_OPERATOR_REPLICAS:=1}

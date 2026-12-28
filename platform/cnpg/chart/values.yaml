@@ -107,11 +107,33 @@ cloudnative-pg:
   crds:
     create: true
 
-  # Operator replicas — single replica is fine for solo Sovereigns;
-  # cluster overlays bump to 2-3 for HA on multi-node host clusters.
-  # CNPG operator is leader-elected, so multiple replicas are passive
-  # standbys.
+  # Operator replicas (CTL-827). Only the operator can name another instance
+  # as the standby that confirms a write, so while it is away a lost standby
+  # holds the writes. Replicas elect a leader by a lease: one acts, the other
+  # is ready to take over. One here, for an installation with a single
+  # machine and for the operator inside an Organization; kit slot 16 sets two
+  # where the region has two machines (CNPG_OPERATOR_REPLICAS).
   replicaCount: 1
+  # A second replica on the acting one's machine would be lost with it, so
+  # two never share a machine. pod-template-hash counts each revision on its
+  # own: an upgrade is not held by the Pods it replaces.
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/name: cloudnative-pg
+      matchLabelKeys:
+        - pod-template-hash
+  # One ready replica of two serves the webhook and holds the lease, so it is
+  # enough for the wait of the install: a second machine that joins late does
+  # not hold the first boot. With one replica 50% rounds down to none.
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 50%
 
   resources:
     # G17 (Refs #2557, 2026-05-28): bumped memory.

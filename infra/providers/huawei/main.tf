@@ -1473,7 +1473,9 @@ locals {
       # with a fixed set of variables stay valid. CILIUM_MTU is appended the
       # same way, and only in a region with a site tunnel
       # (local.cilium_mtu_substitute is "" otherwise).
-      provider_substitutes_yaml = format("%s\nPOWERDNS_DNSDIST_EDGE_ONLY: \"%t\"\n%s", chomp(templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
+      # CNPG_OPERATOR_REPLICAS (slot 16, CTL-827) is always 2: a region of
+      # this module has a control plane that takes workloads and a worker.
+      provider_substitutes_yaml = format("%s\nPOWERDNS_DNSDIST_EDGE_ONLY: \"%t\"\nCNPG_OPERATOR_REPLICAS: \"2\"\n%s", chomp(templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
         region                 = r.code
         default_storage_class  = var.default_storage_class
         node_external_ip_value = huaweicloud_vpc_eip.cp[r.code].publicip.0.ip_address

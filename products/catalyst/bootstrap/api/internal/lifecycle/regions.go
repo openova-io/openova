@@ -236,6 +236,7 @@ var variableClasses = map[string]varClass{
 	"CILIUM_NATIVE_ROUTING_CIDR": classComputed, // pod_supernet :209 / :102
 	"SOVEREIGN_CNPG_INSTANCES":   classComputed, // :1379 / :916
 	"CONTINUUM_ENABLED":          classComputed, // :1380 / :917
+	"CNPG_OPERATOR_REPLICAS":     classComputed, // provider_substitutes_yaml, from the region's workers
 	"SOVEREIGN_PRIMARY_REGION":   classComputed, // :1350 / :888
 	"SOVEREIGN_REPLICA_REGION":   classComputed, // :1351 / :889-891
 	"SOVEREIGN_GITEA_PG_HOST":    classComputed, // tftpl:750, on the replica
@@ -730,7 +731,7 @@ func (rr *RegionsRoute) newFolder(ctx context.Context, w http.ResponseWriter, sc
 			return "", nil, refuseWith(http.StatusConflict, "bad-document", "", d.path+": "+err.Error())
 		}
 	}
-	vars, f := newVariables(primary, template, docs, newRegion{id: newID, role: req.Role, cloudRegion: cloudRegion, meshName: meshName, meshID: meshID, count: len(entries) + 1}, changeID)
+	vars, f := newVariables(primary, template, docs, newRegion{id: newID, role: req.Role, cloudRegion: cloudRegion, meshName: meshName, meshID: meshID, count: len(entries) + 1, workers: *req.WorkerCount}, changeID)
 	if f != nil {
 		return "", nil, f
 	}
@@ -841,10 +842,10 @@ func appendRegionLists(d *varsDoc, newID string, workers int) error {
 }
 
 // newRegion is what the route computes for the new region; count is the
-// number of regions with it.
+// number of regions with it, workers its number of worker machines.
 type newRegion struct {
 	id, role, cloudRegion, meshName, meshID string
-	count                                   int
+	count, workers                          int
 }
 
 // registryPerRegionKey is "true" on a Sovereign installed with a registry of
@@ -881,6 +882,10 @@ func countKeys(primary, template *varsDoc, docs []*varsDoc, nr newRegion, lbKey 
 	// sovereign_cnpg_instances and continuum_enabled: :1379-1380 and :916-917.
 	put("SOVEREIGN_CNPG_INSTANCES", map[bool]string{true: "2", false: "1"}[n > 1])
 	put("CONTINUUM_ENABLED", strconv.FormatBool(n > 1))
+	// The second replica of the database operator needs a second machine that
+	// takes workloads. Two workers are that on every cloud; one worker is not
+	// where the control plane takes none.
+	put("CNPG_OPERATOR_REPLICAS", map[bool]string{true: "2", false: "1"}[nr.workers >= 2])
 	// The lists, every region in order with the new one appended by
 	// appendRegionLists: :1363-1372 and :922-925.
 	out[regionsJSONKey], out[configuredRegionsKey] = template.str(regionsJSONKey), template.str(configuredRegionsKey)
