@@ -239,7 +239,8 @@ const followerAheadPhrase = "the follower region is ahead of the writer"
 
 // ErrFollowerAhead: the last push to a follower region was refused because the
 // follower holds commits the writer lacks. The follower stays as it is until
-// those commits are on the writer or are removed on the follower.
+// those commits are on the writer or are removed on the follower; which of the
+// two is the sovereign-admin's to decide (decision record 0059).
 var ErrFollowerAhead = errors.New("gitea: " + followerAheadPhrase)
 
 // errHeldByAnother: the push asked for did not end well, and the push mirror
