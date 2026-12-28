@@ -63,7 +63,8 @@ func stateDoc(l string, s, n int) []byte {
 // pack's names, and a secret that is no cloud key.
 func custodyTfvars() []byte {
 	b, _ := json.Marshal(map[string]interface{}{"huawei_access_key": bootKey["access_key"], "huawei_secret_key": bootKey["secret_key"],
-		"huawei_project_id": bootKey["project_id"], "dynadot_key": dynadotFix, "admin_seed": seedFix, "regions": []string{selfFix},
+		"huawei_project_id": bootKey["project_id"], "dynadot_key": dynadotFix, "admin_seed": seedFix, settingAPIDomain: callFix[settingAPIDomain], settingInsecureTLS: callFix[settingInsecureTLS],
+		"regions":   []map[string]string{{"code": selfFix, "cloud_region": callFix[settingRegion]}},
 		"variables": map[string]string{"SOVEREIGN_CONSUME": "origin", "LOCAL_REGISTRY_HOST": "registry.example.test"}})
 	return b
 }
@@ -105,14 +106,17 @@ type world struct {
 	rotates  [][]byte
 	probes   [][]byte
 	refuse   map[string]bool // access keys the cloud refuses
+	silent   string          // the provider whose cloud does not answer a probe
 	envs     [][]string
 	failAt   string
 	pushed   bool
-	planExit int    // what tofu plan exits
-	planShow string // what tofu show -json prints
-	identity string // what provider-identity rotate answers
-	planVars []byte // the variables of the last tofu plan
-	planDir  string // the folder of the last tofu plan
+	planExit int                // what tofu plan exits
+	planShow string             // what tofu show -json prints
+	identity string             // what provider-identity rotate answers
+	planVars []byte             // the variables of the last tofu plan
+	planDir  string             // the folder of the last tofu plan
+	plans    map[string]planned // the last tofu plan on each state, by its key
+	shows    map[string]string  // what tofu plan finds on a state other than the base's, by its key
 	logins   int
 	repo     *fake.Writer
 	peer     memStore
@@ -128,6 +132,13 @@ type world struct {
 	upLog    []string                     // their writes and the cloud calls, in order
 	upFrozen string                       // the region whose releases do not render
 	packs    map[string]map[string]string // other providers' pack folders of the fetched tree: provider, then file, then body
+}
+
+// planned is one tofu plan: its folder, its variables and how often it ran.
+type planned struct {
+	dir  string
+	vars []byte
+	n    int
 }
 
 // The state of the bootstrap unit provisioner-access the parent ran, and the
@@ -226,6 +237,14 @@ func newWorld(t *testing.T, provider, mode string) *world {
 	files, _ := json.Marshal(map[string]string{"terraform.tfstate": base64.StdEncoding.EncodeToString(stateDoc(lineageFix, 9, 3)),
 		"tofu.auto.tfvars.json": base64.StdEncoding.EncodeToString(custodyTfvars())})
 	w.kv[custodyPath] = map[string]interface{}{"deploymentId": deployment, "sovereignFqdn": "t42.omani.works", "files": string(files)}
+	if provider != "huawei" { // no other pack declares the settings of a call
+		var vars map[string]interface{}
+		must(t, json.Unmarshal(custodyTfvars(), &vars))
+		delete(vars, settingAPIDomain)
+		delete(vars, settingInsecureTLS)
+		b, _ := json.Marshal(vars)
+		w.addCustody(map[string][]byte{varsName: b})
+	}
 	own, _ := json.Marshal(map[string]interface{}{"identity": "sovereign-" + deployment, "keyId": "key-1", "credentials": ownKeyFix})
 	w.identity = string(own)
 	return w
@@ -337,7 +356,7 @@ func (w *world) noSecret(text, what string) {
 
 func fixtureSecrets() []string {
 	out := []string{baoTokenFix, dynadotFix, seedFix, giteaFix, peerFix}
-	for _, m := range []map[string]string{bootKey, ownKeyFix, bucketKey} {
+	for _, m := range []map[string]string{bootKey, ownKeyFix, bucketKey, awsKeyFix, awsOwnFix} {
 		for k, v := range m {
 			if k != "project_id" {
 				out = append(out, v)
@@ -511,6 +530,20 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 	case args[0] == "plan":
 		w.planDir = dir
 		w.planVars, _ = os.ReadFile(filepath.Join(dir, "ownership-pivot.auto.tfvars.json")) // #nosec G304 -- the variables the run wrote
+		if w.plans == nil {
+			w.plans = map[string]planned{}
+		}
+		key := w.keyOf(dir)
+		w.plans[key] = planned{dir, w.planVars, w.plans[key].n + 1}
+		if key != stateKey {
+			if w.hit("plan:" + key) {
+				return nil, append(planLeak, " "+awsKeyFix["aws_secret_key"]...), 1, nil
+			}
+			if w.shows[key] != "" {
+				return nil, nil, 2, nil
+			}
+			return nil, nil, 0, nil
+		}
 		if w.hit("plan") {
 			return nil, planLeak, 1, nil
 		}
@@ -518,6 +551,9 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 	case args[0] == "show":
 		if w.hit("show") {
 			return nil, planLeak, 1, nil
+		}
+		if s := w.shows[w.keyOf(dir)]; s != "" {
+			return []byte(s), nil, 0, nil
 		}
 		return []byte(w.planShow), nil, 0, nil
 	}
@@ -607,15 +643,24 @@ type identityFake struct{ w *world }
 
 func (f identityFake) probe(stdin []byte, args []string) ([]byte, []byte, int, error) {
 	w := f.w
-	if strings.Join(args, " ") != "probe --provider "+w.cms["flux-system/sovereign-variables"]["PROVIDER"] {
+	first, field := "probe --provider "+w.cms["flux-system/sovereign-variables"]["PROVIDER"], "access_key"
+	call := strings.Join(args, " ")
+	if call == "probe --provider aws" {
+		field = "aws_access_key"
+	}
+	if call != first && (call != "probe --provider aws" || w.packs["aws"] == nil) {
 		w.t.Errorf("provider-identity %v: the arguments are the verb and --provider <pack>, nothing else", args)
 	}
 	w.probes = append(w.probes, stdin)
-	var in struct{ Credentials map[string]string }
-	must(w.t, json.Unmarshal(stdin, &in))
+	creds := onlyKey(w.t, args[2], stdin)
+	if creds[field] == "" {
+		w.t.Errorf("provider-identity %v: the key is not one of that cloud", args)
+	}
 	switch {
-	case w.refuse[in.Credentials["access_key"]]:
+	case w.refuse[creds[field]]:
 		return []byte(`{"accepted":false}`), []byte("status 401: the key does not exist"), 3, nil
+	case w.silent == args[2]:
+		return nil, []byte("no answer"), 1, nil
 	case w.hit("probe-refused"):
 		return []byte(`{"accepted":false}`), nil, 3, nil
 	case w.hit("probe-unsupported"):

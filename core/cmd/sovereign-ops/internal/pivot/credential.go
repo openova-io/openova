@@ -65,7 +65,7 @@ func (p *pivot) ownKeyPath() string { return OwnKeyPath(p.kit.provider) }
 // it cannot be used, so that nothing an owner wrote is lost. It is not
 // nextPath: a rotation would take the key from there, and a key entered there
 // since would be lost.
-func (p *pivot) setAsidePath() string { return p.ownKeyPath() + "-set-aside" }
+func setAsidePath(provider string) string { return OwnKeyPath(provider) + "-set-aside" }
 
 // Shared tells whether the key creds of the record rec counts as one that
 // something else may use too: always, unless the record says shared: false of
@@ -412,22 +412,29 @@ func refusal(err error) string {
 	return ""
 }
 
-// setAside keeps the value at the own key's path at setAsidePath, before the
-// step writes over it, and writes the notice of it at once: a run that ends
-// between the two would find only the key it wrote, and say nothing.
+// setAside is setAsideOf for the first cloud.
 func (p *pivot) setAside(ctx context.Context, why string) error {
-	rec, err := p.kv.get(ctx, p.ownKeyPath())
+	return p.setAsideOf(ctx, p.kit.provider, sortedKeys(p.boot), why)
+}
+
+// setAsideOf keeps the value at the own key's path of the provider at
+// setAsidePath, before the step writes over it, and writes the notice of it at
+// once: a run that ends between the two would find only the key it wrote, and
+// say nothing. fields are the credential fields of a key of the provider.
+func (p *pivot) setAsideOf(ctx context.Context, provider string, fields []string, why string) error {
+	from, to := OwnKeyPath(provider), setAsidePath(provider)
+	rec, err := p.kv.get(ctx, from)
 	if err != nil {
-		return fmt.Errorf("read %s/%s: %w", kvMount, p.ownKeyPath(), err)
+		return fmt.Errorf("read %s/%s: %w", kvMount, from, err)
 	}
 	now := p.d.now().UTC().Format(storedLayout)
 	why = p.red.clean(why)
 	if rec != nil {
-		if err := p.kv.put(ctx, p.setAsidePath(), map[string]interface{}{"value": rec, "reason": why, "at": now}); err != nil {
-			return fmt.Errorf("set the refused key aside at %s/%s: %w", kvMount, p.setAsidePath(), err)
+		if err := p.kv.put(ctx, to, map[string]interface{}{"value": rec, "reason": why, "at": now}); err != nil {
+			return fmt.Errorf("set the refused key aside at %s/%s: %w", kvMount, to, err)
 		}
 	}
-	notice, err := json.Marshal(map[string]interface{}{"reason": CloudKeyRefused, "provider": p.kit.provider, "fields": sortedKeys(p.boot),
+	notice, err := json.Marshal(map[string]interface{}{"reason": CloudKeyRefused, "provider": provider, "fields": fields,
 		"since": now, "checkedAt": now, "detail": why})
 	if err != nil {
 		return err
@@ -443,15 +450,25 @@ type refusedKey struct{ said string }
 
 func (e *refusedKey) Error() string { return "CredentialRefused: " + e.said }
 
-// probe asks the cloud whether it accepts the key creds, which the texts call
-// name, so that a dead key is said here in the cloud's words and not by a
-// failed plan. A pack that cannot probe leaves the judgement to the plan gate.
+// probe is probeOf for the first cloud.
 func (p *pivot) probe(ctx context.Context, creds map[string]string, name string) (string, error) {
-	in, err := json.Marshal(map[string]interface{}{"credentials": creds})
+	vars, err := p.custodyFile(ctx, varsName)
 	if err != nil {
 		return "", err
 	}
-	out, errOut, code, err := p.d.identity.run(ctx, p.work, p.env(), in, "probe", "--provider", p.kit.provider)
+	return p.probeOf(ctx, p.kit.provider, vars, creds, name)
+}
+
+// probeOf asks the cloud of the provider whether it accepts the key creds, which
+// the texts call name, so that a dead key is said here in the cloud's words and
+// not by a failed plan. vars are the variables of that cloud's bootstrap run.
+// A pack that cannot probe leaves the judgement to the plan gate.
+func (p *pivot) probeOf(ctx context.Context, provider string, vars []byte, creds map[string]string, name string) (string, error) {
+	in, err := ProbeInput(vars, creds)
+	if err != nil {
+		return "", err
+	}
+	out, errOut, code, err := p.d.identity.run(ctx, p.work, p.env(), in, "probe", "--provider", provider)
 	if err != nil {
 		return "", fmt.Errorf("provider-identity probe: %w", err)
 	}
@@ -467,12 +484,12 @@ func (p *pivot) probe(ctx context.Context, creds map[string]string, name string)
 		accepted = *v.Accepted
 	case 3:
 	case 4:
-		return "the pack " + p.kit.provider + " cannot probe a key, the plan gate judges it", nil
+		return "the pack " + provider + " cannot probe a key, the plan gate judges it", nil
 	default:
 		return "", ops.Transient(fmt.Errorf("provider-identity probe exited %d, whether the cloud accepts %s is not known: %s", code, name, lastLines(errOut)))
 	}
 	if !accepted {
-		said := fmt.Sprintf("the cloud %s refuses %s", p.kit.provider, name)
+		said := fmt.Sprintf("the cloud %s refuses %s", provider, name)
 		if words := strings.TrimSpace(lastLines(errOut)); words != "" {
 			said += ": " + words
 		}

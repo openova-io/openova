@@ -84,6 +84,7 @@ func TestSuppliedChecksWhatEveryRegionHolds(t *testing.T) {
 	f.own.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = regionsFix("aws")
 	f.peer.data[bootPath] = map[string]string{"aws-access-key-id": "aws-ak"}
 	f.withFiles("terraform.tfstate", "dep-1~r1/terraform.tfstate")
+	f.tookOver()
 	if _, err := run(context.Background(), f.cfg, f.d); err != nil {
 		t.Errorf("a region of another cloud: %v", err)
 	}
@@ -121,6 +122,7 @@ func TestTheReleaseNamesEveryFurtherState(t *testing.T) {
 	f.own.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = regionsFix("aws")
 	f.peer.data[bootPath] = map[string]string{"aws-access-key-id": "aws-ak"}
 	f.withFiles("terraform.tfstate", "tofu-state/u/terraform.tfstate", "dep-1~r1/terraform.tfstate", "dep-1~r1/tofu-state/u/terraform.tfstate")
+	f.tookOver("u")
 	if _, err := run(context.Background(), f.cfg, f.d); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +132,7 @@ func TestTheReleaseNamesEveryFurtherState(t *testing.T) {
 	}
 	f = newFixture(t, "supplied")
 	f.own.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = regionsFix("aws")
-	f.store.data[custodyPath]["files"] = `{"terraform.tfstate":"eyJzZXJpYWwiOjMsImxpbmVhZ2UiOiJsaW4tMSJ9","dep-1~r1/terraform.tfstate":"eyJsaW5lYWdlIjoibGluLTEifQ=="}`
+	f.store.data[custodyPath]["files"] = `{"tofu.auto.tfvars.json":"` + f.firstCloudVars() + `","terraform.tfstate":"eyJzZXJpYWwiOjMsImxpbmVhZ2UiOiJsaW4tMSJ9","dep-1~r1/terraform.tfstate":"eyJsaW5lYWdlIjoibGluLTEifQ=="}`
 	if _, err := run(context.Background(), f.cfg, f.d); err == nil || !strings.Contains(err.Error(), "dep-1~r1/terraform.tfstate is no state") || f.calls != 0 {
 		t.Errorf("a state without a serial: %v", err)
 	}
@@ -153,9 +155,14 @@ func TestNoReleaseCallWithoutEveryState(t *testing.T) {
 		}
 	}
 	f := newFixture(t, "supplied")
-	f.store.data[custodyPath]["files"] = `{"terraform.tfstate":"e30="}`
+	f.store.data[custodyPath]["files"] = `{"tofu.auto.tfvars.json":"` + f.firstCloudVars() + `","terraform.tfstate":"e30="}`
 	if _, err := run(context.Background(), f.cfg, f.d); err == nil || !strings.Contains(err.Error(), "is no state") || f.calls != 0 {
 		t.Errorf("an empty state: %v, %d calls of the parent", err, f.calls)
+	}
+	f = newFixture(t, "supplied")
+	f.store.data[custodyPath]["files"] = `{"terraform.tfstate":"e30="}`
+	if _, err := run(context.Background(), f.cfg, f.d); err == nil || !strings.Contains(err.Error(), "holds no file "+varsName) || f.calls != 0 {
+		t.Errorf("no variables of the first cloud: %v, %d calls of the parent", err, f.calls)
 	}
 }
 

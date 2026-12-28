@@ -5,7 +5,9 @@
 // removes a wait it finds, so that a cutover that stands waiting goes on at its
 // next run. What a run can still say is that the cloud refuses every key the
 // Sovereign holds (KeyRefused): the step has failed, and the request it leaves
-// opens the route that takes another key.
+// opens the route that takes another key. And it can say that a cloud is not
+// taken over (PivotOwed), which no owner has to act on: the engine runs
+// ownership-pivot again by itself.
 package ownerwait
 
 import (
@@ -28,6 +30,10 @@ const (
 	// holds until a run ends well, and while it stands the engine runs
 	// ownership-pivot again before any step after it.
 	KeyRequest = "ownerKeyRequest"
+	// KeyPivotOwed is "true" from the run that found a cloud of the Sovereign
+	// not taken over until a run ends well. While it stands the engine runs
+	// ownership-pivot again although an earlier run of it ended well.
+	KeyPivotOwed = "pivotOwed"
 	// KeyBootstrapDeadAt is when the cloud first refused the bootstrap key.
 	KeyBootstrapDeadAt = "ownerBootstrapKeyDeadAt"
 )
@@ -47,23 +53,35 @@ func (e *KeyRefused) Error() string { return e.Err.Error() }
 
 func (e *KeyRefused) Unwrap() error { return e.Err }
 
+// PivotOwed is the error Err of a step that needs what ownership-pivot leaves
+// and does not find it: a run of an older release ended well without it.
+type PivotOwed struct{ Err error }
+
+func (e *PivotOwed) Error() string { return e.Err.Error() }
+
+func (e *PivotOwed) Unwrap() error { return e.Err }
+
 // Patch is what a run that ended with err writes: it removes the wait an
 // earlier release left, opens the request for a key when err is a KeyRefused,
-// and closes it when the run ended well. A run that failed for another reason
-// leaves the request as it is. It is nil when status says all that already.
+// marks the pivot as owed when err is a PivotOwed, and takes both back when the
+// run ended well. A run that failed for another reason leaves them as they are.
+// It is nil when status says all that already.
 func Patch(status map[string]string, err error) map[string]string {
-	request := status[KeyRequest]
+	request, owed := status[KeyRequest], status[KeyPivotOwed]
 	var refused *KeyRefused
+	var missing *PivotOwed
 	switch {
 	case err == nil:
-		request = ""
+		request, owed = "", ""
 	case errors.As(err, &refused):
 		if raw, jerr := json.Marshal(map[string]any{"provider": refused.Provider, "fields": refused.Fields}); jerr == nil {
 			request = string(raw)
 		}
+	case errors.As(err, &missing):
+		owed = "true"
 	}
 	out := map[string]string{}
-	for k, want := range map[string]string{KeyWait: "", KeyStep: "", KeyRequest: request} {
+	for k, want := range map[string]string{KeyWait: "", KeyStep: "", KeyRequest: request, KeyPivotOwed: owed} {
 		if status[k] != want {
 			out[k] = want
 		}

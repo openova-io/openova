@@ -23,7 +23,7 @@ func (s kvStore) Put(ctx context.Context, path string, data map[string]any) erro
 }
 
 // inParts stores the world's bundle again the way the hand-over stores it now,
-// with a second provider's folder beside it, and returns the paths of its parts.
+// with a large file beside it, and returns the paths of its parts.
 func inParts(t *testing.T, w *world) []string {
 	t.Helper()
 	old := w.kv[custodyPath]
@@ -35,7 +35,7 @@ func inParts(t *testing.T, w *world) []string {
 	if _, err := rand.Read(second); err != nil {
 		t.Fatal(err)
 	}
-	files[deployment+"~r1/terraform.tfstate"] = base64.StdEncoding.EncodeToString(second)
+	files["tofu-state/large/terraform.tfstate"] = base64.StdEncoding.EncodeToString(second)
 	delete(w.kv, custodyPath)
 	fields := map[string]any{"deploymentId": old["deploymentId"], "sovereignFqdn": old["sovereignFqdn"]}
 	if err := custodybundle.Write(context.Background(), kvStore{w}, fields, files); err != nil {

@@ -29,7 +29,9 @@
 //	                   Workspace removes the parent's rule;
 //	release-call       the parent is asked to release the Sovereign and purge
 //	                   what it holds, once the custody bundle is seen to hold
-//	                   the state of every cloud of the Sovereign; its custody
+//	                   the state of every cloud of the Sovereign and the
+//	                   pivot's record says each is in the Sovereign's own
+//	                   bucket and planned there; its custody
 //	                   report is stored, and a key the parent uses itself, or
 //	                   knows from another installation, is marked shared;
 //	custody-proof      the Sovereign proves on its own that the parent holds
@@ -40,9 +42,8 @@
 //	                   then is the custody holder written as self. The
 //	                   custody bundle is kept, as the cutover's retry and
 //	                   its internal trigger read it until the chain is
-//	                   complete, and as it is then the only copy of the
-//	                   state of a second cloud; its deletion is recorded as
-//	                   owed (custodyBundleDeletionOwed).
+//	                   complete; its deletion is recorded as owed
+//	                   (custodyBundleDeletionOwed).
 //
 // A failure before release-call never reaches the parent, so the parent's
 // record stays as it was and the hand-over stays retryable. The parent's report

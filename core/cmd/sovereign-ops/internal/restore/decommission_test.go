@@ -251,15 +251,6 @@ func TestDecommissionRefusesBeforeAnythingStarts(t *testing.T) {
 		{"an empty FQDN", "name no sovereign_fqdn", file("inputs/"+baseInputs, `{"sovereign_fqdn":""}`)},
 		{"an FQDN that is a number", "name no sovereign_fqdn", file("inputs/"+baseInputs, `{"sovereign_fqdn":1}`)},
 		{"another Sovereign", "--confirm-fqdn t1.omani.works is not the Sovereign of the inputs, t2.omani.works", file("inputs/"+baseInputs, `{"sovereign_fqdn":"t2.omani.works"}`)},
-		{"a second cloud with no state of its destroy", "the cloud of provider aws (group ~r1) is not proven destroyed: read the state its destroy left: ", twoClouds("")},
-		{"a second cloud that still holds a resource", "/inputs/sovereign-base-r1.tfstate still holds 1 resources; its state and variables are the files <deployment id>~r1/ of the custody bundle secret/catalyst/tofu-phase0-archive", twoClouds(poolState2)},
-		{"a second cloud whose file is no state", "sovereign-base-r1.tfstate is no state: it has no lineage", twoClouds(`{"version":4}`)},
-		{"a second cloud whose file is not JSON", "sovereign-base-r1.tfstate: it did not open to a state document", twoClouds("x")},
-		{"a unit of the second cloud not proven", "sovereign-base-r1-access.tfstate: no such file", func(t *testing.T, e *estate) {
-			twoClouds(emptied)(t, e)
-			write(t, e.at("providers/aws/pack.yaml"), "spec:\n  bootstrapUnits: [access]\n")
-			must(t, os.MkdirAll(e.at("providers/aws/day2/access"), 0o700))
-		}},
 		{"a second cloud whose pack does not read", "(group ~r1): the pack.yaml of the module: ", func(t *testing.T, e *estate) {
 			twoClouds(emptied)(t, e)
 			write(t, e.at("providers/aws/pack.yaml"), "spec: [")
@@ -376,6 +367,15 @@ func TestDecommissionRefusesBeforeTheFirstDestroy(t *testing.T) {
 		{"a state that does not decrypt", "the key backup does not open the state at " + at + ": tofu state pull: exit 1", func(_ *testing.T, e *estate) {
 			e.s.fail["list: state pull"] = result{code: 1, stderr: "Error: decryption failed for all provided methods:\n"}
 		}},
+		{"a second cloud with no state of its destroy", "the cloud of provider aws (group ~r1) is not proven destroyed: the bucket holds no state sovereign-base-r1, and read the state its destroy left: ", twoClouds("")},
+		{"a second cloud that still holds a resource", "/inputs/sovereign-base-r1.tfstate still holds 1 resources; its state and variables are the files <deployment id>~r1/ of the custody bundle secret/catalyst/tofu-phase0-archive", twoClouds(poolState2)},
+		{"a second cloud whose file is no state", "sovereign-base-r1.tfstate is no state: it has no lineage", twoClouds(`{"version":4}`)},
+		{"a second cloud whose file is not JSON", "sovereign-base-r1.tfstate: it did not open to a state document", twoClouds("x")},
+		{"a unit of the second cloud not proven", "sovereign-base-r1-access.tfstate: no such file", func(t *testing.T, e *estate) {
+			twoClouds(emptied)(t, e)
+			write(t, e.at("providers/aws/pack.yaml"), "spec:\n  bootstrapUnits: [access]\n")
+			must(t, os.MkdirAll(e.at("providers/aws/day2/access"), 0o700))
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEstate(t)
@@ -435,7 +435,7 @@ func TestDecommissionGoesOnOnceEveryCloudIsProvenDestroyed(t *testing.T) {
 			if got := strings.Join(destroyed(e.s.calls), " "); got != "nodepool provisioner-access huawei" {
 				t.Errorf("destroyed in %q", got)
 			}
-			if told := strings.Contains(strings.Join(ev, "\n"), "the cloud of provider aws (group ~r1) is proven destroyed: sovereign-base-r1 hold no resource"); told != (name == "two clouds") {
+			if told := strings.Contains(strings.Join(ev, "\n"), "of the cloud of provider aws (group ~r1) nothing is left in sovereign-base-r1"); told != (name == "two clouds") {
 				t.Errorf("the evidence %q", ev)
 			}
 			stopped(t, ev)
