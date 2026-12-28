@@ -114,9 +114,8 @@ data:
     set -- --from "${ORIGIN_REGISTRY_HOST}" --from-scheme "${ORIGIN_REGISTRY_SCHEME}" \
       --to "${HARBOR_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
       --release-path "${REGISTRY_PATH_RELEASE}" \
-      --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "${RELEASE_VERSION}"
+      --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "${RELEASE_VERSION}" ${RELEASE_SWITCHED_ON:+--switched-on "${RELEASE_SWITCHED_ON}"}
     if [ -n "${RELEASE_CANDIDATE}" ]; then set -- "$@" --candidate "${RELEASE_CANDIDATE}" --candidate-kit "${RELEASE_CANDIDATE_KIT}"; fi
-    if [ -n "${RELEASE_SWITCHED_ON}" ]; then set -- "$@" --switched-on "${RELEASE_SWITCHED_ON}"; fi
     if [ -n "${ORIGIN_REGISTRY_CA_B64}" ]; then printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d > /tmp/origin-ca.pem; set -- "$@" --from-ca /tmp/origin-ca.pem; fi
     if [ -n "${LOCAL_REGISTRY_CA_B64}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /tmp/to-ca.pem; set -- "$@" --to-ca /tmp/to-ca.pem; fi
     echo "[secondary-harbor-prewarm] closure-copy of release ${RELEASE_VERSION} from ${ORIGIN_REGISTRY_HOST}/${REGISTRY_PATH_RELEASE}${RELEASE_CANDIDATE:+, candidate ${RELEASE_CANDIDATE} beside ${RELEASE_CANDIDATE_KIT},} into ${HARBOR_HOST}"

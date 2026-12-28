@@ -765,16 +765,12 @@ data:
     _cc_version="${CANDIDATE:-${RELEASE_VERSION}}"
     if [ -n "${CANDIDATE:-}" ]; then RELEASE_CANDIDATE=""; RELEASE_CANDIDATE_KIT=""; fi
     {{- /* The names of the Sovereign's variables that are on, never a value: the images of a capability that is off are left out (SOV-627). An unreadable list copies nothing: the step is retried. */}}
-    if ! RELEASE_SWITCHED_ON="$(kubectl -n flux-system get configmap sovereign-variables -o go-template='{{ `{{range $k, $v := .data}}{{if and $v (ne $v "false")}}{{$k}},{{end}}{{end}}` }}')"; then
-      echo "[harbor-prewarm] FATAL: flux-system/sovereign-variables cannot be read, so the capabilities that are switched on are unknown: nothing is copied"
-      exit 1
-    fi
+    RELEASE_SWITCHED_ON="$(kubectl -n flux-system get configmap sovereign-variables -o go-template='{{ `{{range $k, $v := .data}}{{if and $v (ne $v "false")}}{{$k}},{{end}}{{end}}` }}')" || { echo "[harbor-prewarm] FATAL: flux-system/sovereign-variables cannot be read, so the capabilities that are switched on are unknown: nothing is copied"; exit 1; }
     set -- --from "${ORIGIN_REGISTRY_HOST}" --from-scheme "${ORIGIN_REGISTRY_SCHEME}" \
       --to "${HARBOR_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
       --release-path "${REGISTRY_PATH_RELEASE}" \
-      --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "${_cc_version}"
+      --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "${_cc_version}" ${RELEASE_SWITCHED_ON:+--switched-on "${RELEASE_SWITCHED_ON}"}
     if [ -n "${RELEASE_CANDIDATE}" ]; then set -- "$@" --candidate "${RELEASE_CANDIDATE}" --candidate-kit "${RELEASE_CANDIDATE_KIT}"; fi
-    if [ -n "${RELEASE_SWITCHED_ON}" ]; then set -- "$@" --switched-on "${RELEASE_SWITCHED_ON}"; fi
     if [ -n "${ORIGIN_REGISTRY_CA_B64}" ]; then printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d > /tmp/origin-ca.pem; set -- "$@" --from-ca /tmp/origin-ca.pem; fi
     if [ -n "${LOCAL_REGISTRY_CA_B64}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /tmp/to-ca.pem; set -- "$@" --to-ca /tmp/to-ca.pem; fi
     echo "[harbor-prewarm] closure-copy of release ${_cc_version} from ${ORIGIN_REGISTRY_HOST}/${REGISTRY_PATH_RELEASE}${RELEASE_CANDIDATE:+, candidate ${RELEASE_CANDIDATE} beside ${RELEASE_CANDIDATE_KIT},} into ${HARBOR_HOST}"
