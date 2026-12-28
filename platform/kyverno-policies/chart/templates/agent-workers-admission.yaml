@@ -21,8 +21,8 @@ content, while the registry in front of it differs between installations.
 workerImageDigest equals workerPool.image.digest of platform/kagent/chart;
 tests/agent-worker-digest.sh fails when the two differ.
 
-THE LIMIT. The policy narrows what can be started, it does not make a worker
-harmless: a worker holds SYS_ADMIN and the folder of the sandboxes on its node.
+THE LIMIT. The policy narrows what can be started; it does not make a worker
+harmless.
 
 An update that changes neither the Pod's spec nor its worker label is admitted
 (for the other kinds: that leaves the Pod template as it is). So a worker of an
