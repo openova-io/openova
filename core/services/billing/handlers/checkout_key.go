@@ -24,7 +24,9 @@ import (
 //     idempotency-key-reused, nothing written; the key has paid an order
 //   - a key whose attempt was refused or failed: runs as if it were new
 //   - a question (asks_only), for a client that no longer holds the content or
-//     must not pay again: 422 as above when the key has paid. Otherwise the key
+//     must not pay again: 422 as above when the key has paid, and 409 with the
+//     code already-ordered as below when the caller paid for this Organization
+//     without a key, as an earlier release of this service did. Otherwise the key
 //     is closed and the answer is 409 with the code order-not-placed; so is the
 //     answer to every later request under the key, the first one included when
 //     it arrives late. "Not placed" is therefore final, and the customer can

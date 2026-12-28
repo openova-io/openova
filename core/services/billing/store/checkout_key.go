@@ -115,9 +115,10 @@ func judgeCheckoutKey(key *CheckoutKey, row *sql.Row) error {
 //
 // It returns ErrCheckoutKeyClosed when the key has paid nothing,
 // *RepeatedCheckoutError or ErrCheckoutKeyReused when it has paid,
-// *AlreadyOrderedError when an older version of billing, which keeps no keys,
-// placed the order of the Organization, and any other error when the question
-// could not be answered.
+// *AlreadyOrderedError when the customer paid for the Organization without a key
+// (findUnkeyedOrderTx) or an older version of billing, which keeps no keys,
+// placed the order of the Organization (findUnjudgedOrderTx), and any other
+// error when the question could not be answered.
 func (s *Store) CloseCheckout(ctx context.Context, customerID, tenantID string, key *CheckoutKey) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -130,11 +131,20 @@ func (s *Store) CloseCheckout(ctx context.Context, customerID, tenantID string, 
 	).Scan(&locked); err != nil {
 		return fmt.Errorf("store: lock customer: %w", err)
 	}
-	if err := findCheckoutTx(ctx, tx, customerID, tenantID, key); err != nil {
+	kept := findCheckoutTx(ctx, tx, customerID, tenantID, key)
+	if kept != nil && !errors.Is(kept, ErrCheckoutKeyClosed) {
+		return kept
+	}
+	// Also for a closed key: a release that keeps no keys does not know that it
+	// is closed, and may have paid the late first request since.
+	if err := findUnkeyedOrderTx(ctx, tx, customerID, tenantID); err != nil {
 		return err
 	}
 	if err := findUnjudgedOrderTx(ctx, tx, customerID, tenantID); err != nil {
 		return err
+	}
+	if kept != nil {
+		return kept
 	}
 	if err := writeCheckoutKeyTx(ctx, tx, customerID, tenantID, key, sql.NullString{}, ""); err != nil {
 		return err
@@ -143,6 +153,27 @@ func (s *Store) CloseCheckout(ctx context.Context, customerID, tenantID string, 
 		return fmt.Errorf("store: commit close checkout: %w", err)
 	}
 	return ErrCheckoutKeyClosed
+}
+
+// findUnkeyedOrderTx returns an *AlreadyOrderedError that names the customer's
+// newest paid order for the Organization that no valid key answers for, or nil.
+// A release that kept no keys left its orders so. Such an order may be the one a
+// question is about, so "not placed" would be a guess. An order under another
+// key is not, and another person's order is not looked at.
+func findUnkeyedOrderTx(ctx context.Context, tx *sql.Tx, customerID, tenantID string) error {
+	placed := PlacedOrder{TenantID: tenantID}
+	err := tx.QueryRowContext(ctx,
+		`SELECT id FROM orders o
+		  WHERE customer_id = $1 AND tenant_id = $2 AND status = 'completed'
+		    AND NOT EXISTS (SELECT 1 FROM checkout_keys k WHERE k.order_id = o.id AND k.expires_at > now())
+		  ORDER BY created_at DESC, id LIMIT 1`, customerID, tenantID).Scan(&placed.OrderID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("store: find an order without a key: %w", err)
+	}
+	return &AlreadyOrderedError{PlacedOrder: placed}
 }
 
 // keepCheckoutTx writes the key and the answer of the order just made.
