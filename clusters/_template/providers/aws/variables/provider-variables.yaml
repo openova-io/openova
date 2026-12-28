@@ -55,6 +55,9 @@ data:
   # first cloud the substitutes file writes it per installation; on this cloud
   # it is the same for every region, so it is a constant of the pack.
   CLOUD_API_DOMAIN: "amazonaws.com"
+  # The release of this pack that brings the default StorageClass; storage-ready
+  # (slot 15b) waits for it.
+  STORAGE_DRIVER_RELEASE: "bp-aws-ebs-csi"
   # CILIUM_LB_IPAM_ENABLED is not written: no slot reads it since the shared
   # LB-IPAM pool was retired (NET-186), and this pack's front door is the
   # network load balancer onto host ports, not an address Cilium announces.

@@ -7,3 +7,6 @@ metadata:
   namespace: flux-system
 data:
   POWERDNS_DNSDIST_HOSTPORT: "true"
+  # The release of this pack that brings the default StorageClass; storage-ready
+  # (slot 15b) waits for it.
+  STORAGE_DRIVER_RELEASE: "bp-hcloud-csi"

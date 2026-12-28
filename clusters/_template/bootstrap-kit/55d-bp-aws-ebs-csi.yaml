@@ -9,7 +9,8 @@
 # name every database cluster and 15b-storage-ready ask for. It is encrypted,
 # of type gp3, and binds when the first consumer lands, in that consumer's
 # zone. The driver calls the cloud with the node's instance profile
-# (infra/providers/aws/iam.tf); no key is stored.
+# (infra/providers/aws/iam.tf); no key is stored. 15b-storage-ready waits for
+# this release: the pack names it in STORAGE_DRIVER_RELEASE.
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
