@@ -253,21 +253,6 @@ func (e evaluator) standbyGone(m Member, to string) (string, bool) {
 	return standbyGone(m, to, sr, e.v, e.p)
 }
 
-// releasePromoted is the commit that releases a writer already promoted in
-// region to whose standby is gone, or nil.
-func (e evaluator) releasePromoted(to string) *Commit {
-	for _, m := range e.g.Members {
-		f := e.file(m, to)
-		if !f.Exists || f.Fields.Primary != to || !f.Fields.PeerStandby || notCovered(m, to, e.v) {
-			continue
-		}
-		if why, gone := e.standbyGone(m, to); gone {
-			return fenceCommit(m, to, f, false, why)
-		}
-	}
-	return nil
-}
-
 // askStanding is the next commit that makes a writer in region writer wait for
 // a standby that follows it and has caught up, or nil. It is asked for only
 // while nothing moves.

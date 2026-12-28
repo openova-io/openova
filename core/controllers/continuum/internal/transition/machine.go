@@ -434,13 +434,6 @@ func (e evaluator) commit(m Member, region string, f regionfile.TransitionFields
 func (e evaluator) eval(s step) evalResult {
 	from, to := e.rec.From, e.rec.To
 	m := s.member
-	if s.phase != PhaseTrafficOff {
-		// A writer this move has promoted may lose its standby before the
-		// move ends: it is released at once, not when the move is over.
-		if c := e.releasePromoted(to); c != nil {
-			return evalResult{commit: c, msg: c.Reason}
-		}
-	}
 	switch s.phase {
 	case PhaseTrafficOff:
 		if from == to {
