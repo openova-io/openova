@@ -1,0 +1,387 @@
+package suite
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
+)
+
+// Check SOV-G20, the Sovereign replaces its own cloud key (decision record
+// 0060). It runs against a Sovereign that was created with a cloud user of its
+// own, one key and cloudCredentialShared: false; the run declares that with the
+// capability own-cloud-key.
+//
+//  1. The status ConfigMap of the first region says that the key serves this
+//     Sovereign alone, shows no notice, and records the time at which every
+//     reader ran on the new key (cloudKey.replacedAt).
+//  2. In every region whose etcd snapshots sign with the cloud key, every
+//     control-plane node loaded the key pair that region asks for, and that is
+//     no way back to the first key.
+//  3. The recorded times keep the two waits: the first key was switched off no
+//     earlier than the quiet time after replacedAt, and deleted no earlier than
+//     the days after that. The settings of the Sovereign can only make a wait
+//     longer; the floors are the check's own.
+//  4. The cloud's list of the user's keys agrees: the first key is switched on
+//     before it was switched off, switched off before it was deleted, and gone
+//     afterwards. Once both waits and ownKeyLate are over it must be gone.
+//
+// The list comes from the run (ownKeyListEnv), as every reading of a cloud
+// account does: the suite holds no cloud key. The check refuses a list that was
+// signed with the first key, because such a call starts the quiet time again.
+// The end of the first key is therefore judged on a standing environment, not
+// in the run that installs it. The check changes nothing.
+const ownKeyReplacementID = "SOV-G20"
+
+const (
+	// ownKeyListEnv names the file with the readings of the user's keys.
+	ownKeyListEnv = "ACCEPT_CLOUD_KEY_LIST"
+	// ownKeyQuietFloor and ownKeyDisabledFloor are the floors of
+	// CLOUD_KEY_QUIET_HOURS and CLOUD_KEY_DISABLED_DAYS.
+	ownKeyQuietFloor    = 24
+	ownKeyDisabledFloor = 7
+	// ownKeyLate is what the two waits may take on top: the cloud reports a use
+	// late, and the switch-off also waits for whole backups in every region.
+	ownKeyLate = 48 * time.Hour
+	// ownKeyListAge is how old the last reading may be.
+	ownKeyListAge = time.Hour
+)
+
+const (
+	ownKeyState       = "cloudKey.state"
+	ownKeyShared      = "cloudKey.shared"
+	ownKeyNoticeKey   = "cloudKey.notice"
+	ownKeyReplacedAt  = "cloudKey.replacedAt"
+	ownKeyDisabledAt  = "cloudKey.firstKeyDisabledAt"
+	ownKeyEndedAt     = "cloudKey.firstKeyEndedAt"
+	ownKeyPrints      = "cloudKey.fingerprints"
+	ownKeyControl     = "node-role.kubernetes.io/control-plane"
+	ownKeySnapshot    = "etcd-snapshot-key"
+	ownKeySnapshotNS  = "catalyst-infra"
+	ownKeySnapshotSet = "catalyst.openova.io/etcd-snapshot-key"
+)
+
+// ownKeyEntry is one key of the cloud's list.
+type ownKeyEntry struct {
+	KeyID  string `json:"keyId"`
+	Active *bool  `json:"active"`
+}
+
+// ownKeyReading is the list at one time.
+type ownKeyReading struct {
+	At string `json:"at"`
+	// SignedWith is the id of the key that signed the call.
+	SignedWith string        `json:"signedWith"`
+	Keys       []ownKeyEntry `json:"keys"`
+
+	at time.Time
+}
+
+// ownKeyList is the file that ownKeyListEnv names.
+type ownKeyList struct {
+	// FirstKeyID is the id of the key the Sovereign was created with.
+	FirstKeyID string          `json:"firstKeyId"`
+	Readings   []ownKeyReading `json:"readings"`
+}
+
+type ownKeyCheck struct {
+	get  func(kube.Region, context.Context, string, string, ...string) ([]kube.Object, error)
+	now  func() time.Time
+	env  func(string) string
+	read func(string) ([]byte, error)
+}
+
+type ownKeyReplacementCheck struct{ ownKeyCheck }
+
+func wiredOwnKey() ownKeyCheck {
+	return ownKeyCheck{get: kube.Region.GetList, now: time.Now, env: os.Getenv, read: os.ReadFile}
+}
+
+func init() { RegisterCheck(ownKeyReplacementCheck{wiredOwnKey()}) }
+
+func (ownKeyReplacementCheck) ID() string { return ownKeyReplacementID }
+
+func (c ownKeyReplacementCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
+	if len(cc.Regions) == 0 {
+		return errors.New("the Sovereign has no region")
+	}
+	first := cc.Regions[0]
+	var status map[string]any
+	if !checkStep(rec, ownKeyReplacementID, 1, "region "+first.ID+" records that every reader runs on the new cloud key", func(ev Evidence) error {
+		var err error
+		if status, err = c.data(ctx, first, credentialRotationNamespace, credentialRotationStatus); err != nil {
+			return err
+		}
+		return ownKeyReplaced(status, ev)
+	}) {
+		return nil
+	}
+	checkStep(rec, ownKeyReplacementID, 2, "every control-plane node takes its etcd snapshots with the new key", func(ev Evidence) error {
+		return c.snapshots(ctx, cc.Regions, ev)
+	})
+	var due time.Time
+	checkStep(rec, ownKeyReplacementID, 3, "the first key kept its two waits", func(ev Evidence) error {
+		vars, err := c.data(ctx, first, "flux-system", "sovereign-variables")
+		if err != nil {
+			return err
+		}
+		due, err = ownKeyWaits(status, vars, ev)
+		return err
+	})
+	checkStep(rec, ownKeyReplacementID, 4, "the cloud's list of the user's keys agrees", func(ev Evidence) error {
+		if due.IsZero() {
+			return errors.New("the two waits are not known")
+		}
+		list, err := c.list()
+		if err != nil {
+			return err
+		}
+		return ownKeyListed(list, status, c.now(), due, ev)
+	})
+	return nil
+}
+
+// data reads the data of one ConfigMap.
+func (c ownKeyCheck) data(ctx context.Context, r kube.Region, ns, name string) (map[string]any, error) {
+	list, err := c.get(r, ctx, "configmaps", ns)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(list, func(o kube.Object) bool { return o.Name() == name })
+	if i < 0 {
+		return nil, fmt.Errorf("region %s: the ConfigMap %s/%s does not exist", r.ID, ns, name)
+	}
+	data, _ := list[i].Get("data").(map[string]any)
+	return data, nil
+}
+
+func ownKeyText(data map[string]any, key string) string {
+	s, _ := data[key].(string)
+	return s
+}
+
+// ownKeyTime reads a recorded time; the zero time is an empty value.
+func ownKeyTime(data map[string]any, key string) (time.Time, error) {
+	s := ownKeyText(data, key)
+	if s == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return t, fmt.Errorf("%s is not a time: %q", key, s)
+	}
+	return t, nil
+}
+
+// ownKeyReplaced asserts that the last replacement brought every reader to its
+// new key.
+func ownKeyReplaced(status map[string]any, ev Evidence) error {
+	for _, k := range []string{ownKeyState, ownKeyShared, ownKeyReplacedAt} {
+		ev[k] = ownKeyText(status, k)
+	}
+	if ev[ownKeyShared] != "false" {
+		return fmt.Errorf("%s is %q; this check needs a key that serves this Sovereign alone", ownKeyShared, ev[ownKeyShared])
+	}
+	if n := ownKeyText(status, ownKeyNoticeKey); n != "" {
+		return fmt.Errorf("the Sovereign waits for its owner: %s", n)
+	}
+	at, err := ownKeyTime(status, ownKeyReplacedAt)
+	if err != nil {
+		return err
+	}
+	if at.IsZero() {
+		return fmt.Errorf("%s is missing: a reader is still on the old key", ownKeyReplacedAt)
+	}
+	var prints struct{ Current, Old string }
+	if err := json.Unmarshal([]byte(ownKeyText(status, ownKeyPrints)), &prints); err != nil || prints.Current == "" {
+		return fmt.Errorf("%s names no key in use", ownKeyPrints)
+	}
+	if prints.Current == prints.Old {
+		return fmt.Errorf("%s names the old key as the one in use", ownKeyPrints)
+	}
+	return nil
+}
+
+// snapshots asserts clause 2.
+func (c ownKeyCheck) snapshots(ctx context.Context, regions []kube.Region, ev Evidence) error {
+	for _, r := range regions {
+		maps, err := c.get(r, ctx, "configmaps", ownKeySnapshotNS)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(maps, func(o kube.Object) bool { return o.Name() == ownKeySnapshot })
+		if i < 0 {
+			ev[r.ID] = "the etcd snapshots do not sign with the cloud key"
+			continue
+		}
+		version := maps[i].Str("data", "version")
+		part := strings.Split(version, "-")
+		if len(part) != 3 || part[0] == "" || part[2] != "to" {
+			return fmt.Errorf("region %s asks for the etcd snapshot key %q, which is no new key", r.ID, version)
+		}
+		nodes, err := c.get(r, ctx, "nodes", "", "-l", ownKeyControl)
+		if err != nil {
+			return err
+		}
+		if len(nodes) == 0 {
+			return fmt.Errorf("region %s lists no control-plane node", r.ID)
+		}
+		for _, n := range nodes {
+			if got := n.Str("metadata", "annotations", ownKeySnapshotSet); !strings.HasPrefix(got, part[0]) {
+				return fmt.Errorf("region %s: the node %s is not on the new key (%s is %q)", r.ID, n.Name(), ownKeySnapshotSet, got)
+			}
+		}
+		ev[r.ID] = fmt.Sprintf("%d control-plane nodes on the new key", len(nodes))
+	}
+	return nil
+}
+
+// ownKeySetting is a wait of the Sovereign, never below its floor.
+func ownKeySetting(vars map[string]any, name string, floor int) time.Duration {
+	n, err := strconv.Atoi(ownKeyText(vars, name))
+	if err != nil || n < floor {
+		n = floor
+	}
+	return time.Duration(n) * time.Hour
+}
+
+// ownKeyWaits asserts clause 3 and returns the time by which the first key must
+// be gone.
+func ownKeyWaits(status, vars map[string]any, ev Evidence) (time.Time, error) {
+	quiet := ownKeySetting(vars, "CLOUD_KEY_QUIET_HOURS", ownKeyQuietFloor)
+	days := 24 * ownKeySetting(vars, "CLOUD_KEY_DISABLED_DAYS", ownKeyDisabledFloor)
+	var at [3]time.Time
+	for i, k := range []string{ownKeyReplacedAt, ownKeyDisabledAt, ownKeyEndedAt} {
+		var err error
+		if at[i], err = ownKeyTime(status, k); err != nil {
+			return time.Time{}, err
+		}
+		ev[k] = ownKeyText(status, k)
+	}
+	replaced, disabled, ended := at[0], at[1], at[2]
+	due := replaced.Add(quiet + days + ownKeyLate)
+	ev["dueAt"] = due.UTC().Format(time.RFC3339)
+	switch {
+	case !disabled.IsZero() && disabled.Before(replaced.Add(quiet)):
+		return due, fmt.Errorf("the first key was switched off at %s, less than %s after the readers left it", ev[ownKeyDisabledAt], quiet)
+	case !ended.IsZero() && disabled.IsZero():
+		return due, errors.New("the first key was deleted and no time records that it was switched off")
+	case !ended.IsZero() && ended.Before(disabled.Add(days)):
+		return due, fmt.Errorf("the first key was deleted at %s, less than %s after it was switched off", ev[ownKeyEndedAt], days)
+	}
+	return due, nil
+}
+
+// list reads the file with the readings, the oldest first.
+func (c ownKeyCheck) list() (*ownKeyList, error) {
+	at := strings.TrimSpace(c.env(ownKeyListEnv))
+	if at == "" {
+		return nil, fmt.Errorf("%s names no file with the cloud's list of the user's keys", ownKeyListEnv)
+	}
+	raw, err := c.read(at)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", ownKeyListEnv, err)
+	}
+	var l ownKeyList
+	if err := json.Unmarshal(raw, &l); err != nil {
+		return nil, fmt.Errorf("%s: %w", ownKeyListEnv, err)
+	}
+	if len(l.Readings) == 0 {
+		return nil, fmt.Errorf("%s holds no reading", ownKeyListEnv)
+	}
+	for i := range l.Readings {
+		r := &l.Readings[i]
+		if r.at, err = time.Parse(time.RFC3339, r.At); err != nil {
+			return nil, fmt.Errorf("%s: reading %d has no time", ownKeyListEnv, i+1)
+		}
+		if r.SignedWith == "" {
+			return nil, fmt.Errorf("%s: the reading of %s does not say which key signed it", ownKeyListEnv, r.At)
+		}
+		if len(r.Keys) == 0 {
+			return nil, fmt.Errorf("%s: the reading of %s lists no key", ownKeyListEnv, r.At)
+		}
+		for _, k := range r.Keys {
+			if k.KeyID == "" || k.Active == nil {
+				return nil, fmt.Errorf("%s: the reading of %s has a key without its id or its state", ownKeyListEnv, r.At)
+			}
+		}
+	}
+	slices.SortStableFunc(l.Readings, func(a, b ownKeyReading) int { return a.at.Compare(b.at) })
+	return &l, nil
+}
+
+// last is the newest reading, which must be of this run.
+func (l *ownKeyList) last(now time.Time) (ownKeyReading, error) {
+	r := l.Readings[len(l.Readings)-1]
+	if age := now.Sub(r.at); age > ownKeyListAge || age < -5*time.Minute {
+		return r, fmt.Errorf("the last reading of the keys is of %s, not of this run", r.At)
+	}
+	return r, nil
+}
+
+// ownKeyEnd is what the evidence says of a key id: its last four characters.
+func ownKeyEnd(id string) string {
+	if len(id) > 4 {
+		id = id[len(id)-4:]
+	}
+	return "..." + id
+}
+
+// ownKeyShow is a reading as evidence.
+func ownKeyShow(r ownKeyReading) string {
+	out := []string{}
+	for _, k := range r.Keys {
+		state := "off"
+		if *k.Active {
+			state = "on"
+		}
+		out = append(out, ownKeyEnd(k.KeyID)+" "+state)
+	}
+	slices.Sort(out)
+	return r.At + ": " + strings.Join(out, ", ")
+}
+
+// ownKeyListed asserts clause 4.
+func ownKeyListed(l *ownKeyList, status map[string]any, now, due time.Time, ev Evidence) error {
+	if l.FirstKeyID == "" {
+		return fmt.Errorf("%s does not name the first key", ownKeyListEnv)
+	}
+	replaced, _ := ownKeyTime(status, ownKeyReplacedAt)
+	for _, r := range l.Readings {
+		if r.SignedWith == l.FirstKeyID && !r.at.Before(replaced) {
+			return fmt.Errorf("the reading of %s was signed with the first key: such a call starts its quiet time again", r.At)
+		}
+	}
+	r, err := l.last(now)
+	if err != nil {
+		return err
+	}
+	ev["keys"] = ownKeyShow(r)
+	i := slices.IndexFunc(r.Keys, func(k ownKeyEntry) bool { return k.KeyID == l.FirstKeyID })
+	alive := slices.ContainsFunc(r.Keys, func(k ownKeyEntry) bool { return k.KeyID != l.FirstKeyID && *k.Active })
+	off, gone := ownKeyText(status, ownKeyDisabledAt) != "", ownKeyText(status, ownKeyEndedAt) != ""
+	switch {
+	case !alive:
+		return errors.New("the user has no new key that is switched on")
+	case gone && i >= 0:
+		return errors.New("the record says that the first key is deleted, and the cloud still lists it")
+	case gone:
+		return nil
+	case i < 0:
+		return errors.New("the first key is gone, and the record does not say that the Sovereign deleted it")
+	case off && *r.Keys[i].Active:
+		return errors.New("the record says that the first key is switched off, and the cloud lists it as switched on")
+	case !off && !*r.Keys[i].Active:
+		return errors.New("the first key is switched off, and the record does not say so")
+	case now.After(due):
+		return fmt.Errorf("both waits ended before %s and the first key is still in the list of the user's keys", due.UTC().Format(time.RFC3339))
+	}
+	return nil
+}

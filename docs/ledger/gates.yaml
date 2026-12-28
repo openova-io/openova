@@ -2634,6 +2634,28 @@ checks:
   implementation: tests/acceptance/sovereign/internal/suite/check_zone_delegated.go
   implemented_by: SOV-310
   delivered_by: NET-200
+- id: SOV-G20
+  title: The Sovereign replaces its own cloud key
+  owner: SOV
+  state: expected-fail
+  runs_in: [cloud]
+  destructive: false
+  needs: [own-cloud-key]
+  proof: running
+  asserts: 'On a Sovereign created with a cloud user of its own and cloudCredentialShared false: cloudKey.replacedAt is recorded and every reader is on the new key. Before the two waits are over the first key is neither switched off nor deleted too early; after them it is no longer in the list of the user''s keys. The list is read without a call that the first key signs.'
+  implementation: tests/acceptance/sovereign/internal/suite/check_own_key_replacement.go
+  delivered_by: SOV-675
+- id: SOV-G21
+  title: A shared cloud key is kept
+  owner: SOV
+  state: expected-fail
+  runs_in: [cloud]
+  destructive: false
+  needs: []
+  proof: running
+  asserts: 'On a Sovereign whose cloud key is marked shared, or has no mark, the number and the state of the user''s keys, read from the list of keys two hours after the cutover and at every later run, are the ones from before the cutover.'
+  implementation: tests/acceptance/sovereign/internal/suite/check_shared_key_kept.go
+  delivered_by: SOV-675
 - id: SVC-G01
   title: Catalogue honest
   owner: SVC
