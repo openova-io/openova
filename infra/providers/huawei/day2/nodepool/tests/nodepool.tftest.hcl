@@ -176,6 +176,32 @@ run "node_registry_file_after_the_switch" {
   }
 }
 
+# The other order: the inputs say local already (the ownership pivot wrote
+# them) and the region's value is still the one from before the switch, because
+# its Composition has not been applied again yet. The switch goes one way, so
+# the node asks no other registry.
+run "node_registry_file_while_the_region_still_says_origin" {
+  command = plan
+  variables {
+    replicas          = 1
+    sovereign_consume = "origin"
+    variables = {
+      LOCAL_REGISTRY_HOST          = "registry.sov.example.test"
+      SOVEREIGN_CONSUME            = "local"
+      REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"ghcr.io\":\"proxy-ghcr\",\"xpkg.upbound.io\":\"\"}"
+      ORIGIN_REGISTRY_SCHEME       = "https"
+      ORIGIN_REGISTRY_HOST         = "registry.parent.example.test"
+      ORIGIN_PROXY_ENDPOINTS_JSON  = "{\"xpkg.upbound.io\":\"https://xpkg.example.test\"}"
+      HANDOVER_AUTO                = "false"
+    }
+  }
+
+  assert {
+    condition     = jsonencode(distinct(flatten([for n, m in yamldecode(one([for f in yamldecode(huaweicloud_compute_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors : m.endpoint]))) == jsonencode(["https://registry.sov.example.test"])
+    error_message = "A node made while the region's value is late asks another registry than the Sovereign's own."
+  }
+}
+
 run "sovereign_consume_of_another_word_refused" {
   command = plan
   variables { sovereign_consume = "both" }
@@ -192,7 +218,7 @@ run "node_registry_rule_is_the_bootstrap_modules" {
   variables { replicas = 0 }
 
   assert {
-    condition     = replace(regex("(?s)  node_registry_local +=.*?\n  }\\)\n", file("${path.module}/../../main.tf")), "/../_shared/node-registry-mirrors.tftpl", "/node-registry-mirrors.tftpl") == replace(regex("(?s)  node_registry_local +=.*?\n  }\\)\n", file("${path.module}/main.tf")), "coalesce(var.sovereign_consume, var.variables[\"SOVEREIGN_CONSUME\"])", "var.variables[\"SOVEREIGN_CONSUME\"]")
+    condition     = replace(regex("(?s)  node_registry_local +=.*?\n  }\\)\n", file("${path.module}/../../main.tf")), "/../_shared/node-registry-mirrors.tftpl", "/node-registry-mirrors.tftpl") == replace(regex("(?s)  node_registry_local +=.*?\n  }\\)\n", file("${path.module}/main.tf")), "var.sovereign_consume != \"local\" && ", "")
     error_message = "The node registry rule of this module differs from that of the bootstrap module (../../main.tf): copy it again."
   }
 

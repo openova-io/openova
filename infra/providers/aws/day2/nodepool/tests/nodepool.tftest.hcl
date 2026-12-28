@@ -242,6 +242,24 @@ run "after_the_switch_without_an_own_registry_refused" {
   expect_failures = [aws_instance.node]
 }
 
+# The other order: the inputs say local already (the ownership pivot wrote
+# them) and the region's value is still the one from before the switch, because
+# its Composition has not been applied again yet. The switch goes one way, so
+# the node asks no other registry.
+run "node_registry_file_while_the_region_still_says_origin" {
+  command = plan
+  variables {
+    replicas          = 1
+    sovereign_consume = "origin"
+    variables         = { SOVEREIGN_CONSUME = "local", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
+  }
+
+  assert {
+    condition     = jsonencode(distinct(flatten([for n, m in yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors : m.endpoint]))) == jsonencode(["https://registry.sov.example.test"])
+    error_message = "A node made while the region's value is late asks another registry than the Sovereign's own."
+  }
+}
+
 run "sovereign_consume_of_another_word_refused" {
   command = plan
   variables { sovereign_consume = "both" }

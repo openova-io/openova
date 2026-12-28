@@ -60,13 +60,14 @@ locals {
   taint_args = [for t in var.node_taints : t.value == "" ? "${t.key}:${t.effect}" : "${t.key}=${t.value}:${t.effect}"]
 
   # The node registry file. While the region consumes its origin it is the body
-  # given (registry_mirror_yaml). After the switch every address in it is the
+  # given (registry_mirror_yaml). The switch goes one way, so one value that says
+  # local, the region's or the document's, is enough: then every address is the
   # Sovereign's own registry, so the login a pod brings goes nowhere else, and
   # "*" leaves no name to a public address. ghcr.io has no rewrite here: its
   # rule names the product, which user data may not. The Sovereign's own images
   # lie in its registry under the path they have there; any other image of that
   # host waits until the node's pivot has written the full rule.
-  consume_local = coalesce(var.sovereign_consume, lookup(var.variables, "SOVEREIGN_CONSUME", ""), "origin") == "local"
+  consume_local = contains([var.sovereign_consume, lookup(var.variables, "SOVEREIGN_CONSUME", "")], "local")
   own_registry  = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
   own_endpoint  = { endpoint = ["https://${local.own_registry}"] }
   own_mirrors = merge(
