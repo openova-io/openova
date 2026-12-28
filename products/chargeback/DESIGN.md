@@ -908,12 +908,13 @@ the Organization's own identity: `org_tenant_id` (its `openova.io/tenant-id`
 label, which survives a restore and a failover) and `org_uid` (its object
 uid). `Customer.CompareOrganization` is the one rule, asked by the Organization
 sync, the hourly usage, the model usage and everything that acts on an
-Organization for money (spend limit, wallet, collections):
+Organization for money (spend limit, wallet, collections). The first row that
+applies answers:
 
 | What is known | Answer |
 |---|---|
+| the uid is equal | same, also after its tenant-id label was corrected |
 | both have a tenant id | equal: same; different: another Organization |
-| the uid is equal | same |
 | the uid differs and the record's Organization was seen deleted | another |
 | the uid differs, no tenant id to compare, no deletion seen | undecided |
 | the record is from before this rule | same; undecided when it already bills an Organization and the live one was created after it |
@@ -924,11 +925,16 @@ Organization for money (spend limit, wallet, collections):
   sources disabled, open spending stops and undelivered decisions ended) and
   keeps its usage, prices, balance and invoices. The new Organization gets an
   empty record, and nothing from before its creation (`org_since`) is billed.
+  A record made by an import that took an Organization's identity is closed
+  the same way.
 - **Undecided**: neither continued nor closed. Nothing is billed to it and
   nothing acts on the Organization; Customers and the customer's page show
   "needs a decision" with the two answers of §3.8. After "a new Organization"
   the next sync (hourly at the latest) creates the empty record. The usage
   collector reaches 31 days back, so an answer within that time loses nothing.
+  A suspension or resumption asked for meanwhile is recorded as refused, never
+  as done, and can be repeated after the answer; the automatic ones (overdue
+  invoices, an empty or refilled wallet) wait and are done after it.
 
 A closed record belongs to no Organization again: a PATCH of `org_slug` on it
 is refused.

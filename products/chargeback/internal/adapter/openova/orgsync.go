@@ -716,9 +716,15 @@ func (s *OrgSync) organizationCustomer(ctx context.Context, f orgFields) (c stor
 	}
 	switch c.CompareOrganization(f.Identity) {
 	case store.IdentityOther:
-		// ErrNotFound: another replica closed it between the two calls.
-		if err := s.Repo.CloseOrganizationCustomer(ctx, c.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return c, false, fmt.Errorf("close the customer of the earlier Organization: %w", err)
+		// ErrNotFound: another replica closed it between the two calls. Then
+		// the name is free; a record that still holds it was not closed.
+		if err := s.Repo.CloseOrganizationCustomer(ctx, c.ID); err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				return c, false, fmt.Errorf("close the customer of the earlier Organization: %w", err)
+			}
+			if held, gerr := s.Repo.GetCustomerBySlug(ctx, f.Slug); gerr == nil && held.ID == c.ID {
+				return c, false, fmt.Errorf("the customer of the earlier Organization still holds the name %s", f.Slug)
+			}
 		}
 		slog.Info("openova adapter: the name belongs to a new Organization; the earlier one's customer is closed and kept", "org", f.Slug, "customer", c.ID)
 		return store.Customer{}, false, store.ErrNotFound
