@@ -985,7 +985,7 @@ sovereign-ops restore-drill --key-backup tofu-state.backup --bucket <bucket> --e
 
 **Decommission a released Sovereign.** After the release the parent holds no credential of the Sovereign's state, and its wipe answers 409 `released`. The owner destroys the Sovereign with `sovereign-ops decommission`, on the custody machine and outside any cluster: the command refuses to run in a Pod. It needs `bao`, `tofu`, the key backup and a network path to the state bucket and to the cloud's API.
 
-1. While the Sovereign still runs, export the var-files of its Workspaces from namespace `catalyst-infra` into one folder that only you can read. Write the key `inputs.auto.tfvars.json` of ConfigMap `sovereign-base-inputs` as `sovereign-base-inputs.json`. Write the key `secret.auto.tfvars.json` of Secret `sovereign-base-secret-inputs`, decoded, as `sovereign-base-secret-inputs.json`. For each bootstrap unit, write the key `inputs.auto.tfvars.json` of ConfigMap `<unit>-inputs` as `<unit>-inputs.json`. The secret var-file is a credential: keep it with the key backup and delete it when the decommission is done.
+1. While the Sovereign still runs, export the var-files of its Workspaces from namespace `catalyst-infra` into one folder that only you can read. Write the key `inputs.auto.tfvars.json` of ConfigMap `sovereign-base-inputs` as `sovereign-base-inputs.json`. Write the key `secret.auto.tfvars.json` of Secret `sovereign-base-secret-inputs`, decoded, as `sovereign-base-secret-inputs.json`. For each bootstrap unit, write the key `inputs.auto.tfvars.json` of ConfigMap `<unit>-inputs` as `<unit>-inputs.json`. The secret var-file is a credential: keep it with the key backup and delete it when the decommission is done. An export holds the cloud key of its day: when the Sovereign's cloud key was replaced after the export (`cloudKey.replacedAt` in `catalyst/self-sovereign-cutover-status`), export again.
 2. Delete every day-2 claim of the Sovereign in its console, and wait until its resources are gone. The command destroys only the base and the bootstrap units of the pack, and it refuses a bucket that holds the state of anything else with resources.
 3. Before this step, run `sovereign-ops restore-drill` (above) and see it open the state from the offline backup: this step deletes the claim of the Sovereign's OpenBao, which holds the key the state is sealed with. While the Sovereign still runs, release what its own controllers made in the cloud: the storage driver one disk `pvc-<uuid>` per PVC, which holds the Sovereign's data, and the cloud controller one balancer with its EIP per Service of type LoadBalancer. They are in no OpenTofu state, so the command does not destroy them and they stay in the cloud, billed; the parent's wipe drains them before its destroy for the same reason. Delete the VolumeSnapshots before the scale-down and wait until no `volumesnapshotcontents` remain, as the first line does, or the cloud snapshots stay billed. Scale `flux-system` first and the other namespaces after it, as the next two lines do, because in name order Flux restores what was scaled before it. Scale to zero every workload outside `kube-system` (the cloud controller), the storage driver's namespace (`huawei-evs-csi` or `hcloud-csi`) and `kyverno` (its webhooks answer the deletes); this stops Flux and the database and other controllers, so nothing makes a Pod or a claim again. Then set every PV to be deleted with its claim, delete the Pods that still mount a claim and the PVCs, wait until no PV is left (`no matching resources found`), delete the Gateways and the Services of type LoadBalancer, and check that the last line prints `0`:
    ```sh
@@ -1301,35 +1301,41 @@ Stop rule: as in §2.26, a step that needs a hand change stops the move. The mis
 
 Status: the move is not available by these steps yet, because step 2 has no route and M does not serve the three names (step 3). It is owed in the validation phase, with the before-list and the after-list in the change record.
 
-### 2.28 The hand-over waits for the bring-up drivers (credential-revoke)
+### 2.28 The cloud key during the hand-over (ownership-pivot, credential-revoke)
 
-The disk drivers and cloud controllers of every region read the cloud key from `flux-system/cloud-credentials`. Before parent-release revokes the bootstrap key, its sub-step credential-revoke takes four steps:
+**No step waits for the owner.** The Sovereign goes on with the cloud key it was created with. No step of the cutover asks for a second key, and in mode supplied none ends a key. `docs/adr/0060-the-cutover-ends-without-an-act-of-the-owner.md` is the decision.
+
+1. *ownership-pivot* writes the first key to `secret/catalyst/cloud/<provider>/sovereign` with `origin: creation`, unless a key is there already. It probes the key and goes on. A key found there that the cloud refuses is set aside at `.../sovereign-set-aside`, the notice `cloudKey.notice` with the reason `new-key-refused` is written, and the first key is taken. When the cloud refuses the first key too, the step fails with the cloud's answer: enter a key the cloud accepts on the cutover card and run the hand-over again.
+2. *credential-revoke* in mode supplied moves nothing and ends nothing. It proves that the cloud accepts the own key, that the plan gate passed with it, and that the bring-up Secret of every region holds the own key or the first one. When the two differ, `cloudKey.state` reads `replacing`.
+3. *release-call* is made only when the custody bundle holds the state file of every cloud of the Sovereign. The parent compares the key with its own operator credential and with its other deployments, saves the result, and then purges every working directory of the deployment.
+4. *custody-proof* asks for an empty custody report. It no longer asks that the cloud refuses the first key.
+
+A Sovereign that an earlier release left waiting (`ownerWait` in the status ConfigMap `catalyst/self-sovereign-cutover-status`) goes on by itself: the next run of the step removes the wait. The engine looks every few minutes. On a Sovereign whose catalyst-api has `CATALYST_FIRE_CUTOVER_ON_HANDOVER=false`, start it with `POST /api/v1/sovereign/cutover/start`.
+
+**An older parent.** A new Sovereign still sends `cloudCredentialRevoked: true` in the body of the release call, because an older parent refuses the call without it, and adds `credential=adopted` to the address. An older parent ignores the address part and logs the release with that field, which is not true: the key was kept. A parent that knows it writes `credentialAdopted: true` on the record. An older parent also reports no comparison, so the key counts as shared.
+
+**The mark of the key.** `cloudCredentialShared` of the create request says whether something else uses the cloud key. Absent means `true`. Only `false`, together with the fingerprint of the same key, lets a later run end the key, so say `false` only for a key made for this one Sovereign. Every request that creates a test installation says `true`. The parent turns `false` into `true` when it uses the key itself or when another deployment has it. `cloudKey.shared` in the status ConfigMap shows the mark. A key once found shared stays on the list `secret/catalyst/cloud/<provider>/sovereign-shared`; nothing removes an entry.
+
+**A create that answers 409 `cloud-key-in-use`.** The key was promised to another Sovereign alone, or that Sovereign's record was deleted without a wipe. Use another key. A wipe that ended well frees the key; deleting the record does not, because the Sovereign may still run.
+
+**Mode minted.** Before parent-release revokes the bootstrap key, credential-revoke takes four steps:
 
 1. It probes the own key.
 2. It records the bootstrap key at `secret/catalyst/cloud/<provider>/bootstrap`.
-3. It writes the own key into that Secret in every region.
+3. It writes the own key into `flux-system/cloud-credentials` in every region, from which the disk drivers and cloud controllers read it.
 4. It waits until every reader of the pack (`infra/providers/<pack>/workspaces/bring-up-readers.yaml`) runs on the own key. A pack whose drivers use the role of their machine lists `readers: []`; the step then waits for the Secret of each region alone.
 
 The wait is bounded by `stepTimeouts.parentReleasePropagateSeconds` of the cutover chart. At the bound the step fails as transient. The failure names every reader still on the old key, and the bootstrap key stays valid.
 
-**The two acts of the owner (mode supplied).** Two conditions of the cutover can only be met by the owner of the Sovereign, at the cloud. The chain waits for each of them. A wait is not a failed attempt: it uses none of the automatic repetitions, the status shows it as `ownerWait`, and the console's cutover card says "Waiting for you" with the name of the cloud.
-
-1. *The own key* (step ownership-pivot, reasons `own-key-required` and `own-key-refused`). The owner creates a second access key in the account at the cloud named on the card and enters it in the card's form. The console sends it once, to `PUT /api/v1/sovereign/cutover/own-cloud-key`, which only an owner of the Sovereign may call. The API writes it to `secret/catalyst/cloud/<provider>/sovereign` and answers only "stored" or the reason of a refusal. It refuses the key the Sovereign was created with, also when only one part of it is the same: a new key has a new value in every field but the project and the region.
-2. *The bootstrap key* (step parent-release, reason `bootstrap-key-still-valid`). The owner deletes the key the Sovereign was created with, and only that key, at the cloud named on the card. On a Sovereign with two clouds the card names the one cloud whose key this is; the keys at the other cloud stay. Not before the card asks for it: until then the bring-up drivers still run on it. When the cloud refuses the key, the card shows since when it is dead.
-
-The reason `bootstrap-key-in-use` says that both keys are one key, or share one part that identifies it: enter another own key, and delete nothing at the cloud.
-
-The engine looks again every few minutes and goes on by itself. "Check now" on the card, or `POST /api/v1/sovereign/cutover/start`, looks at once. On a Sovereign whose catalyst-api has `CATALYST_FIRE_CUTOVER_ON_HANDOVER=false` nothing looks by itself: use "Check now" after each act.
-
-**The node DaemonSet of the first cloud's disk driver.** `csi-evs-node` in namespace `huawei-evs-csi` updates OnDelete. Its chart states that a replaced node Pod drops the stage mount of every volume attached to its node (`platform/huawei-evs-csi/chart/templates/node-daemonset.yaml`, the comment on `updateStrategy`). The step therefore never deletes those Pods; it names the nodes whose Pod still runs on the old key. For each named node, one at a time:
+**The node DaemonSet of the first cloud's disk driver.** `csi-evs-node` in namespace `huawei-evs-csi` updates OnDelete. Its chart states that a replaced node Pod drops the stage mount of every volume attached to its node (`platform/huawei-evs-csi/chart/templates/node-daemonset.yaml`, the comment on `updateStrategy`). A step that moves the drivers to another key (credential-revoke in mode minted, rotate-credential) therefore never deletes those Pods; it names the nodes whose Pod still runs on the old key. For each named node, one at a time:
 
 1. `kubectl cordon <node>`, then `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`.
 2. Wait for the Event `NodePodReplaced` of the node roll on DaemonSet `csi-evs-node` (the chart's `csi-evs-node-roll`, README "Upgrading the node plugin").
 3. `kubectl uncordon <node>`.
 
-Then run the hand-over again: the step goes on from where it stopped and sets `release.bringUpPropagatedAt` in the cutover's status ConfigMap. In mode supplied, delete the bootstrap key in the cloud's console only after that.
+Then run the hand-over again: the step goes on from where it stopped and sets `release.bringUpPropagatedAt` in the cutover's status ConfigMap.
 
-**The etcd snapshots.** Where the object storage signs with the cloud key, each control-plane node uploads its etcd snapshots with the key pair that first boot wrote into `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml`. No step rewrites that file. Once the old key is deleted, the snapshots stay on the nodes' own disks and none reaches the bucket. credential-revoke and rotate-credential name the nodes in their evidence and in the key `etcdSnapshots.warning` of the cutover's status ConfigMap. In mode supplied they go on, and the message about the old key says the same. In mode minted they do not revoke the old key while a node is named. To restore the upload, on one control-plane node after the other:
+**The etcd snapshots.** Where the object storage signs with the cloud key, each control-plane node uploads its etcd snapshots with the key pair that first boot wrote into `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml`. No step rewrites that file. Once the old key is deleted, the snapshots stay on the nodes' own disks and none reaches the bucket. credential-revoke in mode minted and rotate-credential name the nodes in their evidence and in the key `etcdSnapshots.warning` of the cutover's status ConfigMap. In mode supplied rotate-credential goes on, and the message about the old key says the same. In mode minted they do not revoke the old key while a node is named. To restore the upload, on one control-plane node after the other:
 
 1. Put the key pair of `secret/catalyst/cloud/<provider>/sovereign` into `etcd-s3-access-key` and `etcd-s3-secret-key` of the file.
 2. Restart k3s on the node.
@@ -1338,7 +1344,7 @@ Then run the hand-over again: the step goes on from where it stopped and sets `r
 
 The next run that finds every node recorded clears the warning.
 
-**A refused own key.** The step stops before it writes anything when the cloud rejects the own key. When a reader with a report (the cloud controller's `kube-system/cloud-controller-status`) answers the own key with one of its refusals after the roll, the step does four things:
+**A refused own key (mode minted).** credential-revoke stops before it writes anything when the cloud rejects the own key. When a reader with a report (the cloud controller's `kube-system/cloud-controller-status`) answers the own key with one of its refusals after the roll, the step does four things:
 
 1. It records `release.bringUpRefused`.
 2. It writes the bootstrap key back in every region.
