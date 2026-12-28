@@ -31,8 +31,9 @@ func eventTime(t time.Time) time.Time {
 	return t.UTC().Truncate(time.Millisecond)
 }
 
-// notYetAt matches a record whose field is absent or older than at. It is part
-// of the update's own filter: comparison and write are one atomic step.
+// notYetAt matches a record whose field is absent or older than at. The database
+// does not hold the comparison and the write together (see recordLocks): the
+// caller holds the record's lock.
 func notYetAt(field string, at time.Time) bson.E {
 	return bson.E{Key: field, Value: bson.D{{Key: "$not", Value: bson.D{{Key: "$gte", Value: at}}}}}
 }
@@ -42,6 +43,7 @@ func notYetAt(field string, at time.Time) bson.E {
 // same or a later time, when the Organization is deleted, or when there is no
 // such record any more.
 func (s *Store) ApplyProvisionStatus(ctx context.Context, id, status string, at time.Time) (bool, error) {
+	defer s.locks.acquire(id)()
 	at = eventTime(at)
 	res, err := s.tenants().UpdateOne(ctx,
 		bson.D{
@@ -60,11 +62,15 @@ func (s *Store) ApplyProvisionStatus(ctx context.Context, id, status string, at 
 	return res.MatchedCount > 0, nil
 }
 
-// StatusIsNewerThan reports whether the record's status was set by an event or
-// a decision of the same or a later time than at. False when there is no record.
-func (s *Store) StatusIsNewerThan(ctx context.Context, id string, at time.Time) (bool, error) {
+// statusIsNewerThan reports whether an event or a decision of the same or a
+// later time than at brought the Organization back or kept it. False when there
+// is no record, and always false for the status "deleted": however late it was
+// written, it asks for the removal and does not stop it. The caller holds the
+// record's lock until it has acted on the answer.
+func (s *Store) statusIsNewerThan(ctx context.Context, id string, at time.Time) (bool, error) {
 	n, err := s.tenants().CountDocuments(ctx, bson.D{
 		{Key: "_id", Value: id},
+		{Key: "status", Value: bson.D{{Key: "$ne", Value: "deleted"}}},
 		{Key: statusEventTimeField, Value: bson.D{{Key: "$gte", Value: eventTime(at)}}},
 	})
 	if err != nil {
@@ -100,6 +106,7 @@ func (s *Store) ApplyAppFailed(ctx context.Context, tenantID, appID string, at t
 // applyAppEvent runs one conditional update for one application: the change
 // itself and the event's time, or nothing.
 func (s *Store) applyAppEvent(ctx context.Context, tenantID, appID string, at time.Time, change bson.D, set ...bson.E) (bool, error) {
+	defer s.locks.acquire(tenantID)()
 	at = eventTime(at)
 	field := appEventTimesField + "." + appID
 	setFields := append(bson.D{

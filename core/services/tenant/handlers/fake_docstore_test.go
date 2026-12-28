@@ -24,6 +24,20 @@ type fakeDocStore struct {
 	mu          sync.Mutex
 	collections map[string][]map[string]any
 	failUpdate  func(update map[string]any) bool
+	// afterMatch runs, with the store open to other clients, when a command has
+	// evaluated its filter and before an update writes. The database the chart
+	// deploys leaves the same gap: two updates of one document at the same
+	// moment can both match before either has written.
+	afterMatch func(command string)
+}
+
+// matched leaves the gap described at afterMatch. The caller holds f.mu.
+func (f *fakeDocStore) matched(command string) {
+	if hook := f.afterMatch; hook != nil {
+		f.mu.Unlock()
+		defer f.mu.Lock()
+		hook(command)
+	}
 }
 
 const opMsg = 2013
@@ -178,6 +192,7 @@ func (f *fakeDocStore) answer(sections []byte) (bson.M, error) {
 	case "aggregate": // CountDocuments: $match, then $group
 		match := cmd["pipeline"].([]any)[0].(map[string]any)["$match"]
 		docs, _, err := f.split(coll, match)
+		f.matched(name)
 		if len(docs) == 0 {
 			return cursor(coll, nil), err
 		}
@@ -200,6 +215,7 @@ func (f *fakeDocStore) answer(sections []byte) (bson.M, error) {
 		if err != nil {
 			return nil, err
 		}
+		f.matched(name)
 		for _, d := range docs {
 			if err := change(d, update); err != nil {
 				return nil, err

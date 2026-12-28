@@ -18,16 +18,12 @@ type fakeMembersDeleter struct {
 	err   error
 }
 
-func (f *fakeMembersDeleter) StatusIsNewerThan(context.Context, string, time.Time) (bool, error) {
-	return false, nil
-}
-
-func (f *fakeMembersDeleter) DeleteMembersByTenant(_ context.Context, tenantID string) (int64, error) {
+func (f *fakeMembersDeleter) DeleteMembersByTenant(_ context.Context, tenantID string, _ time.Time) (int64, bool, error) {
 	f.calls = append(f.calls, tenantID)
 	if f.err != nil {
-		return 0, f.err
+		return 0, false, f.err
 	}
-	return f.n, nil
+	return f.n, true, nil
 }
 
 func mkMembersTenantDeletedEvent(tenantID, slug string) *events.Event {

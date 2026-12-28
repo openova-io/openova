@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -177,20 +178,143 @@ func TestRedeliveryAfterAStoreErrorFinishesTheRest(t *testing.T) {
 	}
 }
 
+// adminSetsStatus sends the administrator's request through its real handler.
+func adminSetsStatus(t *testing.T, s *store.Store, status string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"status":"`+status+`"}`))
+	req.SetPathValue("id", lateOrg)
+	req = req.WithContext(middleware.WithClaims(t.Context(), map[string]any{"sub": "u-1", "role": "superadmin"}))
+	rec := httptest.NewRecorder()
+	(&Handler{Store: s}).AdminUpdateStatus(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"`+status+`"`) {
+		t.Fatalf("set status %s: %d %s", status, rec.Code, rec.Body)
+	}
+}
+
+// The administrator's route also accepts "deleted". Written while a removal is
+// on its way it is newer than both events of that removal, and is no restore:
+// each of the two still removes what it removes.
+func TestStatusSetToDeletedDoesNotStopTheRemoval(t *testing.T) {
+	t.Run("members", func(t *testing.T) {
+		f, s := newFakeDocStore(t)
+		seedOrg(f, "deleted")
+		adminSetsStatus(t, s, "deleted")
+		if err := (&MembersCleanupConsumer{Store: s}).Start(t.Context(), feed{orgEvent("tenant.deleted", olderTime)}); err != nil {
+			t.Fatalf("members cleanup: %v", err)
+		}
+		if n := f.count("members"); n != 0 {
+			t.Fatalf("a deleted Organization keeps %d members", n)
+		}
+	})
+	t.Run("record", func(t *testing.T) {
+		f, s := newFakeDocStore(t)
+		seedOrg(f, "deleted")
+		adminSetsStatus(t, s, "deleted")
+		consume(t, s, orgEvent("provision.tenant_removed", olderTime))
+		if n, m := f.count("tenants"), f.count("members"); n != 0 || m != 0 {
+			t.Fatalf("a deleted Organization keeps %d records and %d members", n, m)
+		}
+	})
+}
+
+// overlap runs first, and starts second when first has evaluated its filter in
+// the given command and has not yet acted on it. It returns both errors.
+func overlap(f *fakeDocStore, command string, first, second func() error) (firstErr, secondErr error) {
+	matched, done := make(chan struct{}), make(chan struct{})
+	var held atomic.Bool // not a sync.Once: that would hold second as well
+	f.mu.Lock()
+	f.afterMatch = func(name string) {
+		if name != command || !held.CompareAndSwap(false, true) {
+			return
+		}
+		close(matched)
+		select {
+		case <-done:
+		case <-time.After(300 * time.Millisecond): // second waits for first
+		}
+	}
+	f.mu.Unlock()
+	go func() {
+		defer close(done)
+		<-matched
+		secondErr = second()
+	}()
+	firstErr = first()
+	<-done
+	return firstErr, secondErr
+}
+
+// Every subject has a consumer of its own, so an older and a newer event can be
+// at work at the same moment. The newer one still wins.
+func TestOlderEventAtTheSameMomentAsTheNewer(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		older, newer *events.Event
+		apps         []string
+		status       string
+	}{
+		{"applications", appEvent("provision.app_ready", olderTime, lateApp),
+			appEvent("provision.app_removed", newerTime, lateApp), []string{}, "provisioning"},
+		{"status", orgEvent("provision.completed", olderTime),
+			orgEvent("provision.failed", newerTime), []string{lateApp}, "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, s := newFakeDocStore(t)
+			f.insert("tenants", map[string]any{"_id": lateOrg, "status": "provisioning", "apps": []any{lateApp}})
+			take := func(e *events.Event) func() error {
+				return func() error { return (&ConsumerHandler{Store: s}).Start(t.Context(), feed{e}) }
+			}
+			if a, b := overlap(f, "update", take(tc.older), take(tc.newer)); a != nil || b != nil {
+				t.Fatalf("consume: %v, %v", a, b)
+			}
+			if org := getOrg(t, s); org.Status != tc.status || !reflect.DeepEqual(org.Apps, tc.apps) {
+				t.Fatalf("status %q, apps %v, want %q, %v", org.Status, org.Apps, tc.status, tc.apps)
+			}
+		})
+	}
+}
+
+// A restore while a late removal is at work either keeps everything or is told
+// that the record is gone. It never succeeds on a record that then disappears.
+func TestRestoreAtTheSameMomentAsALateRemoval(t *testing.T) {
+	for _, typ := range []string{"tenant.deleted", "provision.tenant_removed"} {
+		t.Run(typ, func(t *testing.T) {
+			f, s := newFakeDocStore(t)
+			seedOrg(f, "deleted")
+			gone := feed{orgEvent(typ, olderTime)}
+			var membersAtRestore int
+			remove := func() error {
+				if typ == "tenant.deleted" {
+					return (&MembersCleanupConsumer{Store: s}).Start(t.Context(), gone)
+				}
+				return (&ConsumerHandler{Store: s}).Start(t.Context(), gone)
+			}
+			restore := func() error {
+				err := s.UpdateTenantStatus(t.Context(), lateOrg, "active")
+				membersAtRestore = f.count("members")
+				return err
+			}
+			removeErr, restoreErr := overlap(f, "aggregate", remove, restore)
+			if removeErr != nil {
+				t.Fatalf("remove: %v", removeErr)
+			}
+			if n := f.count("members"); n != membersAtRestore {
+				t.Fatalf("%d members after the restore, %d when it answered", n, membersAtRestore)
+			}
+			if n := f.count("tenants"); restoreErr == nil && n != 1 {
+				t.Fatal("the restore succeeded and the record is gone")
+			}
+		})
+	}
+}
+
 // An administrator restores a deleted Organization; the removal of before the
 // restore, and the deletion notice the members cleanup listens to, arrive late.
 func TestLateRemovalKeepsARestoredOrganizationAndItsMembers(t *testing.T) {
 	f, s := newFakeDocStore(t)
 	seedOrg(f, "deleted")
 
-	req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"status":"active"}`))
-	req.SetPathValue("id", lateOrg)
-	req = req.WithContext(middleware.WithClaims(t.Context(), map[string]any{"sub": "u-1", "role": "superadmin"}))
-	rec := httptest.NewRecorder()
-	(&Handler{Store: s}).AdminUpdateStatus(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"active"`) {
-		t.Fatalf("restore: %d %s", rec.Code, rec.Body)
-	}
+	adminSetsStatus(t, s, "active")
 
 	removed, deleted := orgEvent("provision.tenant_removed", olderTime), orgEvent("tenant.deleted", olderTime)
 	cleanup := &MembersCleanupConsumer{Store: s}

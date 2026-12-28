@@ -223,7 +223,7 @@ func (c *ConsumerHandler) onAppFailed(ctx context.Context, event *events.Event) 
 	return err
 }
 
-// applyToApps applies the event to each application it names, one atomic
+// applyToApps applies the event to each application it names, one
 // update per id, and returns how many took it. An id that already holds the
 // outcome of an event of the same or a later time is left as it is. A store
 // error is returned so the event is redelivered: the ids that took it the first
@@ -269,18 +269,14 @@ func (c *ConsumerHandler) onTenantRemoved(ctx context.Context, event *events.Eve
 	}
 	// An Organization whose status was set after this event (an administrator
 	// restored it) keeps its record and members.
-	newer, err := c.Store.StatusIsNewerThan(ctx, event.TenantID, event.Timestamp)
+	removed, err := c.Store.DeleteTenant(ctx, event.TenantID, event.Timestamp)
 	if err != nil {
-		slog.Error("failed to compare tenant_removed with the record", "tenant_id", event.TenantID, "error", err)
-		return err
-	}
-	if newer {
-		logWithoutEffect(event, event.TenantID, "")
-		return nil
-	}
-	if err := c.Store.DeleteTenant(ctx, event.TenantID); err != nil {
 		slog.Error("failed to hard-delete tenant record", "tenant_id", event.TenantID, "error", err)
 		return err
+	}
+	if !removed {
+		logWithoutEffect(event, event.TenantID, "")
+		return nil
 	}
 	slog.Info("tenant record removed", "tenant_id", event.TenantID)
 	return nil
