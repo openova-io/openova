@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -141,7 +142,7 @@ func TestAccessPublisherNeedsNoNodeTrust(t *testing.T) {
 // The publisher, the Plan and the grant name the same ConfigMap: a name that differs in one of
 // them would leave the nodes without the authority, and nothing would fail.
 func TestNodeTrustConfigMapIsOneNameInBothCharts(t *testing.T) {
-	const platform = "../../../../../../../platform/"
+	const platform = "../../../../../../../platform"
 	for file, wants := range map[string][]string{
 		"system-upgrade-controller/chart/templates/node-ssh-trust.yaml": {
 			"kind: ConfigMap\nmetadata:\n  name: " + TrustConfigMap + "\n",
@@ -152,7 +153,7 @@ func TestNodeTrustConfigMapIsOneNameInBothCharts(t *testing.T) {
 			"    resources: [configmaps]\n    resourceNames: [" + TrustConfigMap + "]\n    verbs: [get, update]\n",
 		},
 	} {
-		b, err := os.ReadFile(platform + file)
+		b, err := fs.ReadFile(os.DirFS(platform), file)
 		if err != nil {
 			t.Fatal(err)
 		}
