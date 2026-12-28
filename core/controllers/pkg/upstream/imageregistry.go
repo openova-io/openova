@@ -3,7 +3,9 @@ package upstream
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -19,14 +21,18 @@ const (
 	keyLocalRegistry  = "LOCAL_REGISTRY_HOST"
 	keyOriginRegistry = "ORIGIN_REGISTRY_HOST"
 	keyOriginProxies  = "ORIGIN_PROXY_ENDPOINTS_JSON"
+	keyProxyProjects  = "REGISTRY_PROXY_PROJECTS_JSON"
 )
 
 // imageRegistryKeys are the keys ImageRegistryOf reads.
-var imageRegistryKeys = []string{keyConsume, keyLocalRegistry, keyOriginRegistry, keyOriginProxies}
+var imageRegistryKeys = []string{keyConsume, keyLocalRegistry, keyOriginRegistry, keyOriginProxies, keyProxyProjects}
 
 // registryHost is a host name with an optional port: the value is written into
 // manifests as it is.
 var registryHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
+
+// portRe is the port at the end of a registry host.
+var portRe = regexp.MustCompile(`:[0-9]{1,5}$`)
 
 // ImageRegistry is the registry the releases of an Organization name.
 type ImageRegistry struct {
@@ -68,23 +74,51 @@ func ImageRegistryOf(data map[string]string, configured string) (ImageRegistry, 
 	if !registryHost.MatchString(local) {
 		return ImageRegistry{}, fmt.Errorf("%s is %s and %s is %q, not a registry host", keyConsume, ConsumeLocal, keyLocalRegistry, local)
 	}
-	hosts := []string{configured, data[keyOriginRegistry]}
-	if raw := strings.TrimSpace(data[keyOriginProxies]); raw != "" {
-		var endpoints map[string]string
-		if err := json.Unmarshal([]byte(raw), &endpoints); err != nil {
-			return ImageRegistry{}, fmt.Errorf("%s is not a JSON object of addresses: %w", keyOriginProxies, err)
-		}
-		for _, e := range endpoints {
-			hosts = append(hosts, e)
+	endpoints, err := jsonObject(data, keyOriginProxies)
+	if err != nil {
+		return ImageRegistry{}, err
+	}
+	projects, err := jsonObject(data, keyProxyProjects)
+	if err != nil {
+		return ImageRegistry{}, err
+	}
+	// A name with a project path is a public registry the Sovereign's own
+	// serves below that path, not at the same one. The nodes redirect that name
+	// themselves, and only they know the exceptions of the hosted project, so
+	// a reference that names it is right as it stands.
+	proxied := map[string]bool{}
+	for name, path := range projects {
+		if path != "" {
+			proxied[hostOf(name)] = true
 		}
 	}
 	reg := ImageRegistry{Host: local, Local: true, origins: map[string]bool{}}
-	for _, h := range hosts {
-		if h = hostOf(h); h != "" && h != hostOf(local) {
+	add := func(h string) {
+		if h != "" && h != hostOf(local) {
 			reg.origins[h] = true
 		}
 	}
+	add(hostOf(configured))
+	for _, h := range append(slices.Collect(maps.Values(endpoints)), data[keyOriginRegistry]) {
+		if h = hostOf(h); !proxied[h] {
+			add(h)
+		}
+	}
 	return reg, nil
+}
+
+// jsonObject decodes the JSON object of strings under key. An absent or empty
+// value is no entry.
+func jsonObject(data map[string]string, key string) (map[string]string, error) {
+	raw := strings.TrimSpace(data[key])
+	if raw == "" {
+		return nil, nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return nil, fmt.Errorf("%s is not a JSON object of strings: %w", key, err)
+	}
+	return m, nil
 }
 
 // SameImageRegistry reports whether two states of the document give the same
@@ -99,15 +133,17 @@ func SameImageRegistry(a, b map[string]string) bool {
 }
 
 // Rewrite replaces an origin registry's host at the head of value,
-// "<origin>" or "<origin>/<path>", by the Sovereign's own. The path stays: the
-// Sovereign's registry serves the origin's projects under the same names. Any
-// other value, and every value before the switch, is returned unchanged.
+// "<origin>" or "<origin>/<path>", each with or without a port, by the
+// Sovereign's own. The path stays: the Sovereign's registry serves the origin's
+// projects under the same names. Any other value is returned unchanged: every
+// value before the switch, a public registry the Sovereign serves through a
+// proxy project, and a head that holds more than a host.
 func (r ImageRegistry) Rewrite(value string) string {
 	if !r.Local || strings.Contains(value, "://") {
 		return value
 	}
 	head, path, hasPath := strings.Cut(value, "/")
-	if !r.origins[hostOf(head)] {
+	if !r.origins[portRe.ReplaceAllString(strings.ToLower(head), "")] {
 		return value
 	}
 	if hasPath {

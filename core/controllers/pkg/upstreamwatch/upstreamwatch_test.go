@@ -2,11 +2,7 @@ package upstreamwatch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/openova-io/openova/core/controllers/pkg/upstreamwatch/upstreamwatchtest"
 )
 
 const (
@@ -118,37 +116,9 @@ func TestAFailedListIsMappedAgain(t *testing.T) {
 // then sends the switched one: the objects are enqueued again and the Source
 // answers the local host.
 func TestWatchEnqueuesEveryObjectAfterTheSwitch(t *testing.T) {
-	flip := make(chan struct{})
-	var foreign atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path != "/api/v1/namespaces/flux-system/configmaps" ||
-			req.URL.Query().Get("fieldSelector") != "metadata.name=sovereign-variables" {
-			foreign.Add(1)
-			http.NotFound(w, req)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if req.URL.Query().Get("watch") == "" {
-			_ = json.NewEncoder(w).Encode(&corev1.ConfigMapList{
-				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMapList"},
-				ListMeta: metav1.ListMeta{ResourceVersion: "1"},
-				Items:    []corev1.ConfigMap{*variables("1", "origin")},
-			})
-			return
-		}
-		w.(http.Flusher).Flush()
-		select {
-		case <-flip:
-		case <-req.Context().Done():
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"type": "MODIFIED", "object": variables("2", "local")})
-		w.(http.Flusher).Flush()
-		<-req.Context().Done()
-	}))
-	t.Cleanup(srv.Close)
+	srv := upstreamwatchtest.Serve(t, variables("1", "origin").Data, variables("2", "local").Data)
 
-	mgr, err := ctrl.NewManager(&rest.Config{Host: srv.URL}, ctrl.Options{
+	mgr, err := ctrl.NewManager(&rest.Config{Host: srv.URL()}, ctrl.Options{
 		NewCache:               func(*rest.Config, cache.Options) (cache.Cache, error) { return &informertest.FakeInformers{}, nil },
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
@@ -211,9 +181,9 @@ func TestWatchEnqueuesEveryObjectAfterTheSwitch(t *testing.T) {
 		}
 	}
 	expect(origin)
-	close(flip)
+	srv.Switch()
 	expect(local)
-	if n := foreign.Load(); n != 0 {
+	if n := srv.Foreign(); n != 0 {
 		t.Errorf("%d requests outside the one named ConfigMap", n)
 	}
 }
