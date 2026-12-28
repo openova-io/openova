@@ -24517,7 +24517,7 @@ packages:
   - id: A1
     run: "python3 -c 'import importlib.util, re, subprocess, yaml; s = importlib.util.spec_from_file_location(\"kfs\", \"scripts/tests/test-kit-flux-substitution.py\"); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); hr = [d for d in m.load(\"clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml\") if d.get(\"kind\") == \"HelmRelease\"]; assert len(hr) == 1, len(hr); values = lambda net: m.flux_render(hr[0], {}, dict(m.env(m.FIXTURE), CILIUM_NATIVE_ROUTING_CIDR=net))[0][\"spec\"][\"values\"]; job = lambda v: subprocess.run([\"helm\", \"template\", \"t\", \"platform/self-sovereign-cutover/chart\", \"--show-only\", \"templates/08-egress-block-test-job.yaml\", \"-f\", \"-\"], input=yaml.safe_dump(v), capture_output=True, text=True, check=True).stdout; got = {net: {yaml.safe_load(x) for x in re.findall(r\"- name: ALLOW_CIDRS\\n +value: (.*)\", job(values(net)))} for net in (\"10.42.0.0/15\", \"10.40.0.0/13\")}; assert got == {\"10.42.0.0/15\": {\"10.42.0.0/15 10.96.0.0/12\"}, \"10.40.0.0/13\": {\"10.40.0.0/13 10.96.0.0/12\"}}, got'"
   - id: A2
-    run: "python3 -c 'import yaml; r = [x for x in yaml.safe_load_all(open(\"clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml\")) if x and x.get(\"kind\") == \"HelmRelease\"]; assert len(r) == 1, len(r); e = r[0][\"spec\"][\"values\"][\"egressTest\"]; assert e[\"allowIntraClusterCIDRs\"] == [\"${CILIUM_NATIVE_ROUTING_CIDR}\", \"10.96.0.0/12\"], e.get(\"allowIntraClusterCIDRs\"); assert e[\"allowProviderCIDRs\"] == \"${PROVIDER_API_CIDRS_YAML:=[]}\" and e[\"enforceCIDRBlock\"] is True, e' && test \"$(grep -c -F \"$(printf 'platform/self-sovereign-cutover/chart/templates/08-egress-block-test-job.yaml\\tNET-153\\t')\" scripts/network-guards-exceptions.tsv)\" = 1 && python3 scripts/check-network-guards.py check > /dev/null && bash scripts/check-kit-render-equivalence.sh --print > /dev/null && python3 scripts/tests/test-kit-flux-substitution.py > /dev/null && bash platform/self-sovereign-cutover/chart/tests/cutover-contract.sh > /dev/null && bash platform/self-sovereign-cutover/chart/tests/egress-hold-invariant.sh > /dev/null"
+    run: "python3 -c 'import yaml; r = [x for x in yaml.safe_load_all(open(\"clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml\")) if x and x.get(\"kind\") == \"HelmRelease\"]; assert len(r) == 1, len(r); e = r[0][\"spec\"][\"values\"][\"egressTest\"]; assert e[\"allowIntraClusterCIDRs\"] == [\"${CILIUM_NATIVE_ROUTING_CIDR}\", \"10.96.0.0/12\"], e.get(\"allowIntraClusterCIDRs\"); assert \"allowProviderCIDRs\" not in e and e[\"enforceCIDRBlock\"] is True, e' && test \"$(grep -c -F \"$(printf 'platform/self-sovereign-cutover/chart/templates/08-egress-block-test-job.yaml\\tNET-153\\t')\" scripts/network-guards-exceptions.tsv)\" = 1 && python3 scripts/check-network-guards.py check > /dev/null && bash scripts/check-kit-render-equivalence.sh --print > /dev/null && python3 scripts/tests/test-kit-flux-substitution.py > /dev/null && bash platform/self-sovereign-cutover/chart/tests/cutover-contract.sh > /dev/null && bash platform/self-sovereign-cutover/chart/tests/egress-hold-invariant.sh > /dev/null"
   rollback: revert
   adr: null
   due: null
@@ -24525,7 +24525,7 @@ packages:
   repeatable: false
   ticket_rev: 1
   dropped: false
-  delivers: 'The bootstrap-kit slot of the cutover sets the intra-cluster allow-list of the deny-egress hold itself: the pod supernet from the kit key CILIUM_NATIVE_ROUTING_CIDR and the service range that holds every region''s service range, so the chart''s two-region default is no longer used, while the cloud API ranges keep coming from PROVIDER_API_CIDRS_YAML and the deny-egress object stays a named exception of guard G2.'
+  delivers: 'The bootstrap-kit slot of the cutover sets the intra-cluster allow-list of the deny-egress hold itself: the pod supernet from the kit key CILIUM_NATIVE_ROUTING_CIDR and the service range that holds every region''s service range, so the chart''s two-region default is no longer used, while the step opens each region''s own cloud API from that region''s own variables (SOV-679) and the deny-egress object stays a named exception of guard G2.'
 - id: NET-161
   title: Audit run and flow report
   area: NET
@@ -67801,7 +67801,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A chat model runs inside the customer's own environment also on the cards that this cloud has. The rows for the model server and for the runtime are written for one maker's cards; the Huawei cloud offers another's. PRD-090 measures whether a model answers there and by which driver route, and this task starts from its record: when the answer is no, it ends with that and changes nothing. It is needed only when an installation gets such cards. Now both charts know the second kind of card by one setting, bring its device plugin and its build of the model server, and with the first kind render what they rendered before. Proof: a render test for each kind of card, the one of the first kind without a difference to before. On a node with that card a model answers and calls a tool. The last part needs a machine with that card."
+  delivers: "A chat model runs inside the customer's own environment also on the cards that this cloud has. The rows for the model server and for the runtime are written for one maker's cards; the Huawei cloud offers another's. PRD-090 measures whether a model answers there and by which driver route, and this task starts from its record: when the answer is no, it ends with that and changes nothing. It is needed only when an installation gets such cards. Now both charts know the second kind of card by one setting, bring its device plugin and its build of the model server, and with the first kind render what they rendered before. These cards also sit in ARM servers: there the driver is checked before the installation, and the device plugin and the model server are builds for that architecture. Proof: a render test for each kind of card, the one of the first kind without a difference to before. On a node with that card a model answers and calls a tool. The same is read on an ARM server with that card. The last two parts need a machine with that card."
 - id: INF-632
   title: "A pool of machines names its own image and disk size"
   area: INF
@@ -68091,7 +68091,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: []
-  after: [SOV-674]
+  after: [SOV-674, SOV-681, SOV-682]
   touches:
   - core/cmd/sovereign-ops/internal/bringup/**
   - core/cmd/sovereign-ops/internal/firstboot/**
@@ -68140,13 +68140,17 @@ packages:
   after: [SOV-674]
   touches:
   - core/cmd/sovereign-ops/internal/bringup/**
+  - core/cmd/sovereign-ops/internal/ownerwait/**
   - core/cmd/sovereign-ops/internal/pivot/**
   - core/cmd/sovereign-ops/internal/release/**
+  - core/cmd/sovereign-ops/internal/restore/**
   - docs/RUNBOOKS.md
+  - docs/adr/0060-*.md
   - platform/self-sovereign-cutover/chart/**
   - products/catalyst/bootstrap/api/internal/handler/cutover*.go
   - products/catalyst/bootstrap/api/internal/handler/tofu_archive_handover*.go
   - products/catalyst/bootstrap/api/internal/lifecycle/**
+  - products/catalyst/bootstrap/api/internal/ownerkey/**
   - tests/acceptance/sovereign/**
   resources: []
   flips: []
@@ -68263,12 +68267,21 @@ packages:
   after: []
   touches:
   - clusters/_template/bootstrap-kit/26-network-policies.yaml
+  - core/cmd/sovereign-ops/go.mod
+  - core/cmd/sovereign-ops/internal/cloudopening/**
+  - core/cmd/sovereign-ops/internal/egressways/**
+  - core/cmd/sovereign-ops/internal/imagehosts/**
   - core/cmd/sovereign-ops/internal/proof/**
+  - core/cmd/sovereign-ops/internal/releaseowners/**
+  - core/cmd/sovereign-ops/main.go
+  - core/cmd/sovereign-ops/main_test.go
   - docs/RUNBOOKS.md
   - docs/SECURITY.md
   - platform/network-policies/**
   - platform/self-sovereign-cutover/chart/**
+  - scripts/lifecycle-ratchets-baseline.txt
   - tests/acceptance/sovereign/**
+  - tools/guards/cmd/installation-literals/**
   resources: []
   flips: []
   implements: []
@@ -68380,7 +68393,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "An ARM machine can join a Sovereign as a node. Before, 1 of 156 workflow files built for linux/arm64, so the platform's own Pods could not start on such a machine. Now every first-party image is published under one digest for both architectures: first the images that a DaemonSet runs on every node, because a node without them is not Ready, then the rest. The programs that check and copy a release read both architectures, so that a missing one is found at the cut and not on the node. An image of another project that a DaemonSet of the kit runs and that has no linux/arm64 is named in a list with its reason. The builds stay on the platform's own check machines, and the time that a build takes before and after stands in the change. When the change is larger than one task may be, the DaemonSets' images are this row and the rest becomes a row of its own. Proof: a guard reads which first-party images the DaemonSets of the kit run and fails for one that is not built for both; it is red before. The release builder refuses a first-party image that lacks one of the two. On an installation an ARM machine joins, becomes Ready and runs every DaemonSet of the kit that is not on the list. The last part needs an installation with such a machine."
+  delivers: "An ARM machine can join a Sovereign as a node. Before, 1 of 156 workflow files built for linux/arm64, so the platform's own Pods could not start on such a machine. Now every first-party image is published under one digest for both architectures: first the images that a DaemonSet runs on every node, because a node without them is not Ready, then the rest. The programs that check and copy a release read both architectures, so that a missing one is found at the cut and not on the node. An image of another project that a DaemonSet of the kit runs and that has no linux/arm64 is named in a list with its reason. Both architectures stay together on the whole way of a release: the signature covers both, and the copy into the parent's registry and the closure of an installation without a network keep both and their one digest. The builds stay on the platform's own check machines, and the time that a build takes before and after stands in the change. When the change is larger than one task may be, the DaemonSets' images are this row and the rest becomes a row of its own. Proof: a guard reads which first-party images the DaemonSets of the kit run and fails for one that is not built for both; it is red before. The release builder refuses a first-party image that lacks one of the two. On an installation an ARM machine joins, becomes Ready and runs every DaemonSet of the kit that is not on the list. The last part needs an installation with such a machine."
 - id: SOV-681
   title: "The node disk driver takes a changed cloud key with no act by hand"
   area: SOV
@@ -68853,3 +68866,755 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A check round is red only when something is wrong. Before, seen in a round of an unrelated change, a test of the sign-in chart ended with exit 141 after every case before it had passed: it sends the chart's render through a pipe to a program that stops reading at its first match, and by chance of timing the renderer was still writing. The guard pipe-cannot-break refuses this shape for grep, head, awk and sed, and does not know a program in another language that leaves its loop early. Now that test takes the whole render first and searches it then. Every chart test is searched for the same shape and repaired where it is found, and the guard names a new one, for a program written in the line as well. Proof: a test of the guard gives it such a reader and finds it refused with file and line, and one that reads to the end accepted; the first is red before, and so is the guard over the chart tests of today. The repaired test passes many times in a row with a renderer that writes slowly."
+- id: SOV-691
+  title: "The release closes and asks every cloud of a Sovereign"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-676]
+  touches:
+  - core/cmd/sovereign-ops/internal/pivot/**
+  - core/cmd/sovereign-ops/internal/release/**
+  - docs/RUNBOOKS.md
+  - platform/self-sovereign-cutover/chart/**
+  - products/catalyst/bootstrap/api/cmd/provider-identity/**
+  - products/catalyst/bootstrap/api/internal/providers/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A Sovereign on two clouds is as much its owner's own on the second cloud as on the first. SOV-676 takes the state and the key of every cloud over. Now the last two questions of the release are asked of every cloud as well. What was opened for the parent at the creation is closed on each cloud and read back as closed. And each cloud is asked whether it accepts the Sovereign's key before the parent erases what it holds. A key with a wrong secret half reads as refused and not as unknown, on every cloud. A cloud that does not answer, or where something stays open, holds the release with its name and the reason. Proof: tests give the release a Sovereign on two clouds, leave the second one open, let it refuse the key and let it stay silent, and find the release held each time with that cloud's name; they are red before. A Sovereign on one cloud runs as before. On an installation on two clouds both are read as closed after the cutover. The last part needs such an installation. A second reader reads the change before it merges."
+- id: SOV-692
+  title: "The parent erases its copy only when the Sovereign's own store shows the newest state"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-676]
+  touches:
+  - core/cmd/sovereign-ops/internal/pivot/**
+  - core/cmd/sovereign-ops/internal/release/**
+  - core/cmd/sovereign-ops/internal/restore/**
+  - platform/self-sovereign-cutover/chart/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The record of an owner's infrastructure is never only in the parent's hands and never lost between two. SOV-676 compares the states when the Sovereign takes them over. Now they are read once more, in the Sovereign's own store and right before the parent erases its copy: every cloud's state is there, belongs to this Sovereign and is not older than what the parent holds. And when the parent sends a newer hand-over bundle after the take-over, the next run takes it, and the cutover goes on by itself. Before, read in the code, that run kept the older one and the cutover stood still, with nothing lost. Proof: one test removes a state from the store after the take-over and finds nothing erased and the state named; another sends a newer bundle after the take-over and finds the newer state in the store and the cutover going on; both are red before. A second reader reads the change before it merges."
+- id: SOV-693
+  title: "A Sovereign watches every one of its clouds for drift"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-676]
+  touches:
+  - core/cmd/sovereign-ops/internal/bringup/**
+  - core/cmd/sovereign-ops/internal/pivot/**
+  - core/cmd/sovereign-ops/internal/restore/**
+  - docs/RUNBOOKS.md
+  - infra/providers/*/workspaces/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An owner of a Sovereign on two clouds learns of a change that somebody made by hand, on either cloud. Before, a Sovereign watched the first cloud after its cutover; of a further one it held the state and the key, and could remove it, but it did not compare it with what is wanted. Now the base of each further cloud is a managed object of the Sovereign as the first one is, with its own state and key, and a difference is shown with the name of the cloud. Nothing is changed or removed at a cloud when the watch begins: it starts only after a plan without a change. Proof: a test gives the take-over two clouds and finds one managed object for each; a difference on the second is reported and one on the first as before; it is red before. A plan with a change starts no watch and is named. On an installation on two clouds a tag changed by hand on the second is reported. The last part needs such an installation. A second reader reads the change before it merges."
+- id: SOV-694
+  title: "The proof's closing of the network never outlives its step"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-680]
+  touches:
+  - platform/self-sovereign-cutover/chart/**
+  - products/catalyst/bootstrap/api/internal/handler/cutover*.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whatever happens to the independence proof, the Sovereign's network is open again shortly after it. SOV-680 lets the step itself open every region and read it back. Now the engine does the same when the step was killed and could not. Each region has a time of its own, so that one that does not answer takes none from the others, the first region is not behind another, and the engine tries again until every region is read back as open, also after it was itself restarted. And the step reacts to a request to stop also while a long program of its own runs. Until all are open the status names the regions that are left. Proof: a test kills the step, lets one region accept the call and never answer, and finds the other one opened at once and the first when it answers again; a second one restarts the engine in between; a third stops the step during a long program and finds the network open within the grace period. All are red before. A second reader reads the change before it merges."
+- id: SOV-695
+  title: "The proof closes no more than it needs and says what it did not judge"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-680]
+  touches:
+  - core/cmd/sovereign-ops/internal/cloudopening/**
+  - core/cmd/sovereign-ops/internal/egressways/**
+  - docs/SECURITY.md
+  - platform/self-sovereign-cutover/chart/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The independence proof does not disturb what runs on the Sovereign, and its report is complete. SOV-680 closes for the length of the proof the ways out that other policies open. Now such a closing holds for the Pods of the policy that made it necessary, so that no other Pod, the disk driver above all, loses its way to its own cloud. The Sovereign's own hosts stay reachable at each of their addresses in every region. A cluster that also speaks IPv6 is judged for both families or refused with that reason. And the report says from which source it knows that the closing was in force, and lists each thing it did not judge. Proof: one test for each of the four, all red before. On an installation a volume is attached during the proof while an Organization has a policy of its own with a way out. The last part needs an installation. A second reader reads the change before it merges."
+- id: SOV-696
+  title: "An older Sovereign's new nodes use its own registry after the next upgrade"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-677]
+  touches:
+  - core/cmd/sovereign-ops/internal/flip/**
+  - core/cmd/sovereign-ops/internal/pivot/**
+  - core/cmd/sovereign-ops/internal/releasesync/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A Sovereign that was handed over under an earlier release gets by an ordinary upgrade what a new one has from its hand-over. Today a hand-over writes into the inputs of the base that nodes ask the Sovereign's own registry. Before, read in the code, a file of inputs that exists already is left as it is, so an older Sovereign kept the earlier value for the machines it makes later. Now the first upgrade after the hand-over corrects this one input by a commit to the Sovereign's own Git, once, and touches no other one. A Sovereign that has not switched yet is left alone. Proof: a test upgrades a Sovereign with the inputs of an earlier release and finds the one value changed and every other byte the same; a second run changes nothing, and one before the switch neither; the first is red before. On an installation a node made after the upgrade pulls its first images from the Sovereign's own registry. The last part needs an installation."
+- id: SOV-697
+  title: "A region or a node added after the hand-over starts from the Sovereign alone"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-677]
+  touches:
+  - core/cmd/sovereign-ops/internal/firstboot/**
+  - core/cmd/sovereign-ops/internal/seedrepo/**
+  - docs/RUNBOOKS.md
+  - infra/providers/_shared/**
+  - products/catalyst/bootstrap/api/internal/lifecycle/regions*.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An owner who grows an independent Sovereign needs nobody else for it. A region that is added after the hand-over asks the Sovereign's own registry alone. Now its first machine also has a login that this registry accepts, in time for its first image and not only once the kit runs, and the login is one that the Sovereign made itself. The first step is a test that shows whether it has one today; that it has not is so far only read in the code and not settled, and when the test is green this part ends with it. A node that joins a pool finds its first images the same way, also on a cloud whose machines cannot reach their own region's public address. A machine that boots the document of an earlier time says which one it booted. Proof: that test, and one that finds neither the parent's login nor its host in the document of a new region. On an installation a pool gets one node and the Sovereign one region after the cutover, and the log of their first pulls names the Sovereign's own registry or a neighbour and nothing else. The last part needs an installation on each cloud. A second reader reads the change before it merges."
+- id: SOV-698
+  title: "The etcd snapshots in the object store are kept for each server, as decided"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: []
+  after: [SOV-682]
+  touches:
+  - core/cmd/sovereign-ops/internal/firstboot/**
+  - core/cmd/sovereign-ops/internal/restore/**
+  - docs/RUNBOOKS.md
+  - infra/providers/_shared/**
+  - tests/e2e/bootstrap-kit/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Every control-plane server has its newest five snapshots in the object store. Decision record 0036 says so in its point B1. Before, read in the source of K3s, the count is taken over all snapshots in the folder of a region, so that a region with several servers keeps fewer of each. Now the count is of one server: the clean-up of one never removes a snapshot of another, also when the name of one begins with the name of the other. A server that is gone leaves its last snapshots until the region's own clean-up takes them after their time, and the restore finds the newest snapshot of a region wherever it lies, also one from before this change. Proof: a test with three servers, two with names that begin alike, uploads seven snapshots of each and finds the newest five of each; it is red before. A second one restores from a store with old and new places. On an installation with three servers the store holds five of each after three days. The last part needs an installation."
+- id: CTL-632
+  title: "A record that was deleted does not come back"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: [CTL-841]
+  touches:
+  - products/catalyst/bootstrap/api/internal/handler/deployments*.go
+  - products/catalyst/bootstrap/api/internal/handler/phase1_watch*.go
+  - products/catalyst/bootstrap/api/internal/store/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An installation that was removed from the list stays removed, also after a restart. Before, a background check that began before the removal saved the record it still held, and the row was back after the next start, without its access files. Now the one place that saves a record first asks whether the record is still held, under the lock that the removal takes, so that no writer can bring one back. Proof: a test removes a record while the background check runs and finds nothing on the disk when it ends; it is red before. A second one runs every other writer of a record after a removal and finds the same, and a new installation of the same name is saved as before."
+- id: CTL-633
+  title: "A Sovereign's own regions are not entries that can be removed from its list"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: [CTL-841]
+  touches:
+  - products/catalyst/bootstrap/api/internal/handler/deployments_delete*.go
+  - products/catalyst/bootstrap/api/internal/handler/jobs*_test.go
+  - products/catalyst/bootstrap/api/internal/handler/jobs.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A Sovereign's own regions cannot be lost through its list of installations. Opening a page saves no record for a region of the Sovereign itself: the page reads the Sovereign's own record. And the removal of a record refuses, with the reason, every id that belongs to the Sovereign or to one of its regions, and leaves their access files alone. A child is removed as before. Proof: a test opens the pages for a region of the Sovereign and finds no new record, and one asks for the removal of each own id and finds it refused and every file in place; both are red before. A second reader reads the change before it merges."
+- id: CTL-634
+  title: "The parent learns that a released Sovereign is gone and frees its key"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-674]
+  touches:
+  - docs/RUNBOOKS.md
+  - docs/adr/0060-the-cutover-ends-without-an-act-of-the-owner.md
+  - docs/contracts/C9-mutating-routes.yaml
+  - products/catalyst/bootstrap/api/cmd/api/routes_sovereign.go
+  - products/catalyst/bootstrap/api/internal/handler/deployments*.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/custody*.go
+  - scripts/sovereign-lifecycle.sh
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An owner who has removed an independent Sovereign can use its cloud key for the next one. Decision record 0060 describes the report of such a removal and says that it is not built yet: until then the parent counts the key as taken. Now the script that removes a released Sovereign tells the parent when the removal has ended well, and the parent takes the key's fingerprint off the record that it keeps and writes down when. Only the owner of that record and a sovereign-admin of the parent may do it, also by hand for a Sovereign that was removed in another way; each call is one audit event, and a repeated one changes nothing. A Sovereign that is not released, and a removal that failed, free nothing. Proof: tests refuse the same key for a second Sovereign before the report and accept it after; others find every other caller refused and nothing freed by a failed removal; the first is red before. The record then no longer says that this is not built. A second reader reads the change before it merges."
+- id: FND-647
+  title: "The test of the progress of a new Organization does not depend on a busy machine"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONSOLE
+  depends_on: []
+  after: []
+  touches:
+  - products/catalyst/bootstrap/ui/src/pages/org/CreateOrganizationPage*
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A pull request is not stopped by a test that is sometimes red. The test `gives the progress the focus` of `CreateOrganizationPage.progress.test.tsx` failed about once in several rounds: the focus was on the page and not yet on the progress. The first step is to find out whether only the test looks too early, or whether a person with a slow machine meets the same. In the first case the test waits for the focus itself, in the second the page sets it with the change that shows the progress. Proof: the test passes 200 times in a row on a machine under full load, where it fails before, and it is still red when the page does not set the focus."
+- id: FND-648
+  title: "The copy of a release writes its log without a data race"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - core/cmd/sovereign-ops/internal/closure/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The round of the operations tool is red only for a fault. The race detector reports now and then a race in `TestCountsTheFailuresByKind` of the package that copies a release. The first step is to read whether the program writes one log from several copies at once, or only the test does. When it is the program, its lines go through one writer, so that no line is torn on an installation; when it is the test, the test gets a safe buffer. Proof: the package passes 200 times in a row under the race detector, and the same command shows the race before."
+- id: FND-649
+  title: "Every render of the charts takes the Kubernetes version of the release"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - core/cmd/sovereign-ops/internal/releasebuild/**
+  - scripts/check-budgets-allow-drain.py
+  - scripts/check-freshprov-image-registry.sh
+  - scripts/check-no-nodeports.sh
+  - tools/guards/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "What the checks judge and what a release lists is what a Sovereign installs. A chart may render something else for another Kubernetes version. Before, read in the code, the release builder renders without naming one, so it gets the version that is built into its Helm, and six checks each hold the number by hand. Now the builder and the checks read it from the one place that says which K3s a node gets, and a rise of K3s is one change. Proof: a test with a chart that brings another image from the release's version on finds that image in the release's list; it is red before. A guard refuses a version of Kubernetes written by hand in a render."
+- id: FND-650
+  title: "A cut refuses node content that is older than its first-boot program"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/build-node-content.yaml
+  - infra/node-content/**
+  - scripts/release-candidate.sh
+  - tools/guards/cmd/release-cut/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A new installation boots with the first-boot program of its own release. Before, read in the code, the cut compares the version of the node content with the version in its list and nothing else, so a program that changed under an unchanged version passed. Now the pin also says from which commit the content was built, and the cut refuses when a file that the content is built from changed after that commit. The refusal names the files, the commits and the workflow that builds it anew. A change of a file that is not in the content does not stop a cut. Proof: tests give the guard a changed program under the same version and find the cut refused with its name, and a change beside it and find the cut allowed; the first is red before."
+- id: FND-651
+  title: "One command names every image of ours that is older than its code"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/release-candidate.sh
+  - tools/guards/cmd/release-cut/**
+  - tools/guards/cmd/sovereign-ops-pin/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A release holds the code that its commit shows. Before, the cut knew of one image, the operations tool, whether it was built from the newest code; for each other image a person compared by hand. Now one command reads every workflow that builds an image of ours, the paths that start it and the pin that names its result, and prints for each image fresh, or older with the changes it lacks, or not judged with the reason. The cut runs it on the commit it cuts and refuses while one is older or not judged. A build that is held back until the cut counts as built. The command starts nothing and writes nothing. Proof: tests with a repository of their own find an image without a change, with one, with a held pin and with a workflow that cannot be read, each named rightly; run over the commits of two past cuts it names the images that were built late there. The first is red before, because there is no such command."
+- id: FND-652
+  title: "The cut builds the whole release before it publishes anything"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - core/cmd/sovereign-ops/internal/releasebuild/**
+  - scripts/release-candidate.sh
+  - tools/guards/cmd/release-cut/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A release that cannot be built is found before it is cut and not an hour later. Before, read in the code, the cut runs a part of the release builder, and the whole one runs afterwards in the release chain, over the charts that the cut has published. Now the cut runs the whole builder over the charts of its own commit: every image is listed, every one that no build of the cut makes exists, and nothing is missing from the kit. What only the cut itself publishes is named as not judged there. A fault stops the cut with nothing published. Proof: a test gives the cut a chart that names an image that does not exist and finds the cut refused with the chart and the image and nothing pushed; it is red before. The time that this adds to a cut stands in the change."
+- id: FND-653
+  title: "The runbook holds the one ordered list of a release cut"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTRACTS
+  depends_on: []
+  after: [FND-650, FND-651, FND-652]
+  touches:
+  - docs/RUNBOOKS.md
+  - tools/guards/cmd/release-cut/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Anyone who may cut a release can do it from the runbook alone. Its steps stand in one list in their order: the builds that are owed, the pins, the node content, the machine image of each cloud, the trial cut, the filling of the parent's registry, the cut itself and what follows it. Each step has its command, what it must print, about how long it takes, what may not be merged meanwhile, and what to do when it fails. A step without a way back is marked. Proof: a check reads the list and fails when it names a workflow, a script or an option that does not exist, or when a workflow that builds a part of a release is in no step; it is red before. The next cut is made from this list, and what was missing in it is added in the same change."
+- id: INF-635
+  title: "A whole Sovereign installs on one server that exists already"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches:
+  - core/cmd/sovereign-ops/internal/firstboot/**
+  - docs/RUNBOOKS.md
+  - docs/contracts/**
+  - infra/providers/**
+  - products/catalyst/bootstrap/api/internal/providers/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An owner who has one strong server gets a whole Sovereign on it: control plane, worker and every part of the kit on the one machine. He gives its address and a key, and no cloud is asked for anything. Before, every pack made its machines itself. Now a pack takes one that is there. It looks at the machine before it changes anything: the version of the control groups, the modules of the kernel, the security module, empty disks for the data, the name servers, the room and what listens there already. What does not fit is refused with the reason and the act that repairs it, and the machine is left as it was. Only a disk that is named and empty is used. An installation that was broken off is finished by a second run, and a removal leaves nothing of the cluster on the machine. The page says plainly what one machine means: when it or a disk without a mirror is lost, the installation is lost up to its last backup. INF-634 lets such a machine join as a worker; this row makes it the Sovereign itself. Proof: tests with a stand-in machine find each unfit state refused with nothing changed, a run that broke off finished, and nothing left after a removal; they are red before. On a server a person signs in, installs an Application and opens it, before and after a restart of the machine. The last part needs such a server. A second reader reads the change before it merges."
+- id: INF-636
+  title: "The node content and the pack for a given machine work on arm64"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: SUBSTRATE
+  depends_on: []
+  after: [INF-633, INF-635]
+  touches:
+  - .github/workflows/build-node-content.yaml
+  - .github/workflows/conformance-local.yaml
+  - core/cmd/sovereign-ops/internal/firstboot/**
+  - infra/node-content/**
+  - infra/providers/_shared/**
+  - infra/providers/local/**
+  - scripts/local-pack.sh
+  - tools/guards/cmd/release-cut/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A Sovereign installs on an ARM server as it does on any other. INF-633 builds the platform's own images for both architectures. Now everything a node takes at its first boot exists for both as well: the list of the pinned inputs names each file for amd64 and for arm64 with the sum that its authors publish, the content of one version is built for each, and a machine takes the one of its own architecture and refuses the other. No first-boot file names an architecture by hand. Proof: a test boots with the content of the wrong architecture and finds it refused by name before K3s starts; another fails for an input that has only one of the two; both are red before. The conformance run of the pack passes on an arm64 machine with the same checks as on amd64. On an ARM server the installation of INF-635 ends well. The last two parts need an arm64 machine."
+- id: INF-637
+  title: "The checks after a build judge both architectures of an image"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [INF-633]
+  touches:
+  - .github/actions/sign-and-attest/**
+  - .github/workflows/build-*.yaml
+  - tools/guards/cmd/image-path/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "What is known of an image is true on every machine that runs it. INF-633 publishes each image of ours for two architectures under one digest. Before, read in the code, the bill of materials describes one of them, and the guard over the paths inside an image looks into one. Now each architecture has its own bill of materials, signed with the image, the scan for known faults reads both, and the guard walks both. An image with one architecture goes the way it went before. Proof: a test gives both checks an image whose arm64 half holds a package and a path that its amd64 half does not have, and finds both named; it is red before."
+- id: INF-638
+  title: "The Sovereign's registry runs on arm64"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - clusters/_template/bootstrap-kit/19-harbor.yaml
+  - platform/harbor/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A Sovereign whose only server is an ARM machine has its own registry, and with it can become independent. The registry at the pinned version, 2.14.6, has no arm64 image; its authors publish them from 2.16.0 on. Now the Blueprint installs a release that has both. An installation with an older one is upgraded with its projects, robots, rules and images, one version after the other where its authors ask for that, and the way back is a restore from the backup taken before. If a part still lacks arm64 in that release, it is built by us from the same source and offered to its authors. Proof: a check reads every image of the chart and fails for one that lacks one of the two; it is red before. A test upgrades a filled registry and finds each project, robot and rule and pulls an image from before. On an installation nodes pull during the upgrade, and on an ARM machine a push and a pull succeed. The last part needs both. A second reader reads the change before it merges."
+- id: INF-639
+  title: "A bare-metal machine starts from an image of our own where a cloud offers none"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/build-machine-image.yaml
+  - docs/RUNBOOKS.md
+  - infra/machine-images/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An owner can order a bare-metal server although the cloud has no image for it. Now the platform has a recipe that makes one from the unchanged release of a distribution. The base and every package are checked against their authors' signatures and pinned, so that a second build has the same packages, and the change says which bytes may differ. The driver of the storage card is in the start-up image. The login is by key only: there is no password, no key of ours in it, and each machine makes its own host keys. When the start-up finds no disk it says so on the console and does not stop in silence. The image holds what INF-635 asks of a machine, or that pack says what it adds. Proof: trial starts without a cloud show the login by the given key, a refused password, a second start, the network from the cloud's own description with cards that are not for the network, and the report when no disk is there; each fails on an image without the recipe's step for it. On a cloud a bare-metal server starts from it and is reached. The last part needs such a server. A second reader reads the change before it merges."
+- id: INF-641
+  title: "The traffic between nodes is encrypted also where the kernel has no WireGuard"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: SUBSTRATE
+  depends_on: []
+  after: [INF-634, INF-635]
+  touches:
+  - core/cmd/sovereign-ops/internal/firstboot/**
+  - docs/SECURITY.md
+  - docs/adr/**
+  - infra/providers/_shared/**
+  - platform/cilium/**
+  - products/catalyst/bootstrap/api/internal/machines/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "No traffic between two machines of a Sovereign is ever in the clear. The kit encrypts it with WireGuard, and some distributions ship a kernel without that module. One machine alone has no such traffic, so INF-635 may install there. Now a second machine cannot join such a cluster unencrypted: the join is refused with the reason before anything is changed. What the platform does instead, among the module built for that kernel, the other encryption that the network layer offers and another kernel, is measured for its speed and its upkeep and decided in a decision record, and then built. After that the join succeeds and the traffic is encrypted. A cluster never has two ways at once without a sign of it in the status. Proof: a test joins a machine to a cluster without encryption and finds it refused; it is red before. A second one captures the packets between two nodes without the module and finds none readable. On an installation with such a machine the same is read. The last part needs an installation with it. A second reader reads the change before it merges."
+- id: INF-642
+  title: "The OpenTofu provider packages exist for arm64"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [INF-633]
+  touches:
+  - clusters/_template/**
+  - core/cmd/sovereign-ops/internal/releasebuild/**
+  - infra/providers/*/tofu-providers.txt
+  - tools/guards/cmd/tofu-providers/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A Sovereign on ARM machines changes its own infrastructure after its hand-over as any other does. Its OpenTofu runs take the provider programs from its own registry. Before, read in the code, each is packed there for amd64 alone. Now each provider lies there once for both architectures, under one digest and each with the sum its authors publish, and the lists of every pack and of the kit name that digest. A provider whose authors have none for arm64 is named with its reason, and the release says on which clouds that matters. Proof: a test runs the installation of a provider as an arm64 machine from a local registry and finds it; it is red before. The release builder refuses a provider that has only one of the two and is not on that list."
+- id: INF-643
+  title: "The other upstream parts of the kit have an arm64 image"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: [INF-633, INF-635]
+  touches:
+  - platform/cilium/chart/**
+  - platform/harbor/chart/**
+  - platform/trivy/chart/**
+  - platform/vpa/chart/**
+  - tools/guards/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "No part of the kit is missing on an ARM machine without a word. Most projects publish arm64 images; a measurement over all images of the kit found few that do not. The registry is INF-638 and the model servers are PRD-611. Left are the filter on the edge, whose program is the same for every architecture and only its wrapper is not, the registry's link to the scanner and the image of one chart test. Now each has an image for both: a release of its authors that has one, or one built by us from the same source and offered to them. Proof: a guard reads every image that the kit installs and fails for one without arm64 that is not on a list with its reason and its row; it is red before. On an ARM machine a request that the filter must refuse is refused. The last part needs an installation with such a machine."
