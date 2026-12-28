@@ -16,6 +16,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
 import { PortalShell } from '@/pages/sovereign/PortalShell'
+import { isRefused, unreadableText } from '@/shared/lib/refusedRead'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import {
   auditActionVerb,
@@ -78,13 +79,15 @@ export function AuditPage({
     enabled: !!deploymentId && !initialAudit,
     staleTime: 5_000,
   })
+  // Who may not read the list may not read its live tail either.
+  const refused = isRefused(auditQ.error)
 
   // SSE live tail — prepends new events into the streamed buffer. The
   // buffer is bounded so a long-lived tab can't grow unbounded; older
   // events drop off. Heartbeat pings (`: ping ...`) are ignored.
   const esRef = useRef<EventSource | null>(null)
   useEffect(() => {
-    if (disableStream || !deploymentId) return
+    if (disableStream || !deploymentId || refused) return
     if (typeof window === 'undefined' || typeof EventSource === 'undefined') return
     const es = new EventSource(rbacAuditStreamURL(deploymentId), { withCredentials: true })
     esRef.current = es
@@ -107,7 +110,7 @@ export function AuditPage({
       es.close()
       esRef.current = null
     }
-  }, [deploymentId, disableStream])
+  }, [deploymentId, disableStream, refused])
 
   const audit: AuditListResponse =
     initialAudit ??
@@ -158,12 +161,19 @@ export function AuditPage({
           </div>
         </div>
 
-        {streamErr ? (
+        {auditQ.isError ? (
+          <div data-testid="audit-err" className="mb-3 rounded-md border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">
+            {unreadableText(auditQ.error, 'RBAC audit trail')}
+          </div>
+        ) : null}
+
+        {streamErr && !refused ? (
           <div data-testid="audit-stream-err" className="mb-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
             {streamErr}
           </div>
         ) : null}
 
+        {auditQ.isError && allRows.length === 0 ? null : (
         <div className="overflow-x-auto rounded-md border border-[var(--color-border)]">
           <table className="w-full text-sm">
             <thead>
@@ -198,6 +208,7 @@ export function AuditPage({
             </tbody>
           </table>
         </div>
+        )}
       </div>
     </PortalShell>
   )

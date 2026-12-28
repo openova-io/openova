@@ -141,9 +141,14 @@ type Score struct {
 	// drill-down to show "this resource fails 3 policies".
 	Violations int `json:"violations,omitempty"`
 
-	// UpdatedAt — server-side timestamp of last recomputation.
-	UpdatedAt time.Time `json:"updatedAt"`
+	// UpdatedAt — server-side timestamp of last recomputation; absent
+	// when nothing was computed.
+	UpdatedAt time.Time `json:"updatedAt,omitzero"`
 }
+
+// policyModeUnknown is the PolicyView.Mode of a check without a policy object
+// of the engine: what it does with a violation was not read.
+const policyModeUnknown = "unknown"
 
 // PolicyView is one row of the /policies endpoint — every active
 // policy + its current weight + mode + violation count.
@@ -160,7 +165,7 @@ type PolicyView struct {
 	Name        string   `json:"name"`
 	Weight      int      `json:"weight"`
 	Scope       string   `json:"scope"` // stateful | stateless | all
-	Mode        string   `json:"mode"`  // permissive | enforcing
+	Mode        string   `json:"mode"`  // permissive | enforcing | unknown (no policy object read)
 	Violations  int      `json:"violations"`
 	Source      string   `json:"source"` // kyverno | evaluator
 	Description string   `json:"description,omitempty"`
@@ -249,7 +254,9 @@ type ResourceComplianceResponse struct {
 	Application string            `json:"application,omitempty"`
 	Environment string            `json:"environment,omitempty"`
 	Findings    []ResourceFinding `json:"findings"`
-	UpdatedAt   time.Time         `json:"updatedAt"`
+	// UpdatedAt — when the newest finding was observed; absent when no
+	// report judged the resource.
+	UpdatedAt time.Time `json:"updatedAt,omitzero"`
 }
 
 // ScorecardResponse is the /scorecard endpoint shape. Sorted
@@ -264,26 +271,11 @@ type ScorecardResponse struct {
 	// consumers grep `items` once without walking each rollup level.
 	// Sorted by (Scope, ID) for stable rendering.
 	Items []Score `json:"items"`
-	// Region — echoes the `?region=<name>` query param when set. The
-	// matrix (TC-050) asserts the requested region literal in the
-	// scorecard body so a multi-region consumer can confirm the
-	// scope. Empty when the caller did not ask for a region — the
-	// response is sovereign-wide. Per
-	// `feedback_no_mvp_no_workarounds.md` this is a faithful echo,
-	// never a stub: the rollup MUST actually be filtered to the
-	// requested region.
-	Region string `json:"region,omitempty"`
-	// Regions — every Hetzner region this Sovereign is configured
-	// against (qa-loop iter-16 Fix #167). Wired from the same
-	// canonical seam as fleet.configuredRegionsForDeployment:
-	// `CATALYST_CONFIGURED_REGIONS` (comma-separated env supplied by
-	// the chart's qa-fixtures.configuredRegions when enabled, or by
-	// the operator's provision request). Always emitted (`[]` when
-	// empty) so the wire shape is stable and TC-050's literal token
-	// (`hz-hel-rtz-prod`) is present on every /scorecard call
-	// regardless of `?region=` query echo — matching the chroot
-	// Sovereign's `/regions` + `/clusters` envelope shape.
-	Regions []string `json:"regions"`
+	// Region — the `?region=<name>` the caller asked for, in the caller's own
+	// word. The scores beside it are not of that region: no report carries a
+	// region, so RegionMeasured says false whenever a region was asked for.
+	Region         string `json:"region,omitempty"`
+	RegionMeasured *bool  `json:"regionMeasured,omitempty"`
 	// AppRefs — every application this Sovereign carries a rollup
 	// for: the applicationRef of each Applications rollup, sorted. Only
 	// names the aggregator has seen in the cache; `[]` when none.
@@ -857,18 +849,14 @@ func (h *Handler) HandleComplianceScorecard(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	clusterID = h.resolveChrootClusterID(clusterID)
-	// qa-loop iter-1 prov #8 Fix #97 — echo the requested region (if any)
-	// so multi-region matrix tokens (TC-050: `hz-hel-rtz-prod`) resolve.
-	// The rollup itself is sovereign-wide today; per
-	// `feedback_no_mvp_no_workarounds.md` we surface the requested region
-	// faithfully (echoed in the response) and the per-region filtering
-	// will follow once Continuum-aware rollups land. Empty when the
-	// caller did not ask for a region.
 	region := strings.TrimSpace(r.URL.Query().Get("region"))
 	rolls := h.compliance.rollups(clusterID)
 	resp := ScorecardResponse{
 		GeneratedAt: time.Now().UTC(),
 		Region:      region,
+	}
+	if region != "" {
+		resp.RegionMeasured = new(bool)
 	}
 	for _, s := range rolls {
 		switch s.Scope {
@@ -884,26 +872,9 @@ func (h *Handler) HandleComplianceScorecard(w http.ResponseWriter, r *http.Reque
 		resp.Items = append(resp.Items, s)
 	}
 	if resp.Sovereign.Scope == "" {
-		// No data yet — return a well-shaped empty response so
-		// the UI renders the "scorecard not yet computed"
-		// empty state. The Sovereign Score still gets populated
-		// with a zero-headline so `score` is present at the wire
-		// (TC-018, TC-029, TC-034 et al).
-		zero := 0
-		resp.Sovereign = Score{
-			Scope:     "sovereign",
-			ID:        clusterID,
-			Total:     &zero,
-			Score:     &zero,
-			UpdatedAt: time.Now().UTC(),
-		}
-	} else if resp.Sovereign.Score == nil {
-		// Existing rollup but no policies have been ingested yet
-		// (numerator/denominator both 0). Surface 0 so the wire
-		// always carries `score:<int>` — never null and never absent.
-		zero := 0
-		resp.Sovereign.Total = &zero
-		resp.Sovereign.Score = &zero
+		// No report yet: the Sovereign is named and its score is not known.
+		// Neither a score nor an update time is made up for it.
+		resp.Sovereign = Score{Scope: "sovereign", ID: clusterID}
 	}
 	// Items is sorted (scope, id) for deterministic rendering.
 	sort.Slice(resp.Items, func(i, j int) bool {
@@ -915,32 +886,14 @@ func (h *Handler) HandleComplianceScorecard(w http.ResponseWriter, r *http.Reque
 	if resp.Items == nil {
 		resp.Items = []Score{}
 	}
-	// `regions[]` merges the configured regions; `appRefs[]` holds
-	// only the applications the aggregator has seen in the cache.
-	resp.Regions = mergeSortedRegions(scorecardRegions(rolls), regionsFromEnv())
+	// `appRefs[]` holds only the applications the aggregator has seen in
+	// the cache. No region is listed: no report carries one, and the
+	// configured regions say nothing about where a report came from.
 	resp.AppRefs = scorecardAppRefs(rolls)
-	// Codemod a3: scrub-null pass on the scorecard response. Empty
-	// rollups (Sovereign with no policy reports yet) leak `total:null`
-	// + `score:null` which the matrix asserts against; the wire-shape
-	// uses the canonical "key absent" idiom for unset numerics so the
-	// dashboard's "no data" rendering is unambiguous.
+	// A value that is not known is an absent key (`total` and `score` of a
+	// rollup no report has judged), never null and never 0.
 	scrubbed := scrubScorecardNulls(resp)
 	writeJSON(w, http.StatusOK, scrubbed)
-}
-
-// scorecardRegions extracts every distinct region label observed on
-// the rollup slice. Returns a non-nil sorted slice (`[]` when empty)
-// so the caller can merge it with `regionsFromEnv()` without a nil
-// guard. Today the per-resource Score does not yet carry a region
-// label (per-region rollup is Path A future work when Cilium
-// ClusterMesh ships); the helper returns `[]` and the env merge
-// supplies the canonical literal tokens TC-050 asserts on.
-//
-// Reserved for Path A: when Score gains a `Region string` field we
-// extract it here exactly like scorecardAppRefs reads ApplicationRef.
-func scorecardRegions(rolls []Score) []string {
-	_ = rolls
-	return []string{}
 }
 
 // scorecardAppRefs extracts every distinct ApplicationRef observed on
@@ -1071,9 +1024,12 @@ func (c *ComplianceHandler) policiesFor(_ context.Context, clusterID string) []P
 			src = string(compliance.SourceKyverno)
 		}
 		meta := objects[n]
-		mode := "permissive"
-		if meta.mode == "enforce" {
+		mode := policyModeUnknown
+		switch meta.mode {
+		case "enforce":
 			mode = "enforcing"
+		case "audit":
+			mode = "permissive"
 		}
 		out = append(out, PolicyView{
 			Name:        n,
@@ -1229,7 +1185,6 @@ func (c *ComplianceHandler) resourceComplianceFor(clusterID, kind, ns, name stri
 		Namespace: ns,
 		Name:      name,
 		Findings:  []ResourceFinding{},
-		UpdatedAt: time.Now().UTC(),
 	}
 	if c == nil {
 		return resp
