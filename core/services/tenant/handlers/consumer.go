@@ -104,16 +104,6 @@ func endLaunch(ctx context.Context, s launchStore, id, run, to, reason string, f
 	return false, nil
 }
 
-// waiting is the statuses in which a launch has not ended. The first launch
-// has its workflow from billing; when tenant.created did not reach the broker,
-// the record is back at pending_payment while that workflow runs.
-func waiting(run string) []string {
-	if run == "" {
-		return []string{statusProvisioning, statusPendingPayment}
-	}
-	return []string{statusProvisioning}
-}
-
 func (c *ConsumerHandler) onProvisionCompleted(ctx context.Context, s launchStore, event *events.Event) error {
 	if event.TenantID == "" {
 		return nil
@@ -122,10 +112,12 @@ func (c *ConsumerHandler) onProvisionCompleted(ctx context.Context, s launchStor
 		LaunchRun string `json:"launch_run"`
 	}
 	c.unmarshalPayload(event, "provision.completed", &payload)
-	// failed too: the launch may have been announced although the broker's
-	// answer was lost, and this event says that this very launch runs.
+	// pending_payment too: the first launch has its workflow from billing's
+	// order, which can end before the launch is written; and a launch may have
+	// been announced although the broker's answer was lost. failed for the same
+	// reason: this event says that this very launch runs.
 	ended, err := endLaunch(ctx, s, event.TenantID, payload.LaunchRun, statusActive, "",
-		append(waiting(payload.LaunchRun), statusFailed)...)
+		statusProvisioning, statusPendingPayment, statusFailed)
 	if err != nil {
 		slog.Error("failed to mark tenant active", "tenant_id", event.TenantID, "error", err)
 		return err
@@ -137,6 +129,11 @@ func (c *ConsumerHandler) onProvisionCompleted(ctx context.Context, s launchStor
 // onProvisionFailed: a tenant that failed already keeps its reason. The
 // workflow of a refused launch gives up minutes later with a cause that says
 // less.
+//
+// A paid order whose launch has not arrived here stays at pending_payment:
+// that is the status billing's settlement launches from. The record keeps the
+// reason and that it was given up, which the administrator's list shows and
+// lets him launch, and which gives the launch a workflow of its own.
 func (c *ConsumerHandler) onProvisionFailed(ctx context.Context, s launchStore, event *events.Event) error {
 	if event.TenantID == "" {
 		return nil
@@ -152,13 +149,15 @@ func (c *ConsumerHandler) onProvisionFailed(ctx context.Context, s launchStore, 
 	if reason == "" {
 		reason = "provisioning did not finish"
 	}
-	ended, err := endLaunch(ctx, s, event.TenantID, payload.LaunchRun, statusFailed, reason, waiting(payload.LaunchRun)...)
+	status, err := s.GiveUpLaunch(ctx, event.TenantID, payload.LaunchRun, reason, store.LaunchStatuses{
+		Unpaid: statusPendingPayment, Launched: statusProvisioning, Failed: statusFailed,
+	})
 	if err != nil {
-		slog.Error("failed to mark tenant failed", "tenant_id", event.TenantID, "error", err)
+		slog.Error("the failed launch was not written down", "tenant_id", event.TenantID, "error", err)
 		return err
 	}
 	slog.Warn("a launch failed", "tenant_id", event.TenantID, "launch_run", payload.LaunchRun,
-		"reason", reason, "marked_failed", ended)
+		"reason", reason, "status", status)
 	return nil
 }
 

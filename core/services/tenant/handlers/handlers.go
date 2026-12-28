@@ -1024,7 +1024,7 @@ func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if body.Status == statusProvisioning && relaunchable(tenant.Status) {
+	if body.Status == statusProvisioning && relaunchable(tenant) {
 		h.adminRelaunch(w, r, h.Store, id, tenant.Status)
 		return
 	}

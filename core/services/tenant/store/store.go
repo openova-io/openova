@@ -2,8 +2,8 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -113,14 +113,24 @@ type Tenant struct {
 	// "active-hot-standby"), written by LaunchTenant.
 	Topology string `bson:"topology,omitempty" json:"topology,omitempty"`
 	Status   string `bson:"status" json:"status"` // pending_payment, provisioning, active, failed, suspended, deleted
-	// FailureReason says why a launched Organization could not be made. Set
-	// with the status failed (EndLaunch), removed by the next launch.
+	// FailureReason says why an Organization could not be made. Set with the
+	// status failed (EndLaunch) or with LaunchGivenUp, removed by the next
+	// launch.
 	FailureReason string `bson:"failure_reason,omitempty" json:"failure_reason,omitempty"`
 	// LaunchRun is the mark of the launch this record is in: absent for the
 	// first one, the time of the press in milliseconds for a launch again. The
 	// events of a launch carry it, so the end of an earlier launch does not
 	// judge a later one.
-	LaunchRun string    `bson:"launch_run,omitempty" json:"-"`
+	LaunchRun string `bson:"launch_run,omitempty" json:"-"`
+	// AnnounceBy: the launch is written and its announcement is not out yet;
+	// after this moment another caller announces it (launch_announcement.go).
+	AnnounceBy *time.Time `bson:"announce_by,omitempty" json:"-"`
+	// LaunchGivenUp: provisioning gave up waiting for this paid order before
+	// it was launched. The order is paid, and its launch needs a new workflow
+	// (GiveUpLaunch).
+	LaunchGivenUp bool `bson:"launch_given_up,omitempty" json:"launch_given_up,omitempty"`
+	// Version counts the changes of this record (organization_change.go).
+	Version   int64     `bson:"version,omitempty" json:"-"`
 	CreatedAt time.Time `bson:"created_at" json:"created_at"`
 	UpdatedAt time.Time `bson:"updated_at" json:"updated_at"`
 }
@@ -170,8 +180,9 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 }
 
 // ReplaceUnpaidTenant replaces the record t.ID with t, but only while it still
-// has the status `unpaid` and the same owner. It returns false when the record
-// is no longer in that state: the settlement of the order won.
+// has the status `unpaid` and the same owner, and provisioning has not given
+// it up (its order is paid then). It returns false when the record is no longer
+// in that state: the settlement of the order won.
 func (s *Store) ReplaceUnpaidTenant(ctx context.Context, t *Tenant, unpaid string) (bool, error) {
 	o, err := s.lockOrganization(ctx, t.ID)
 	if err != nil {
@@ -188,11 +199,18 @@ func (o *LockedOrganization) ReplaceUnpaidTenant(ctx context.Context, t *Tenant,
 	}
 	t.UpdatedAt = time.Now().UTC()
 	t.fillEmptyLists()
-	res, err := o.store.tenants().ReplaceOne(ctx, unpaidFilter(t, unpaid), t)
+	done, err := o.change(ctx, unpaidFilter(t, unpaid), func(ctx context.Context, c fencedChange) (bool, error) {
+		t.Version = c.version
+		res, err := o.store.tenants().ReplaceOne(ctx, c.filter, t)
+		if err != nil {
+			return false, err
+		}
+		return res.MatchedCount > 0, nil
+	})
 	if err != nil {
 		return false, fmt.Errorf("store: replace unpaid tenant %s: %w", t.ID, err)
 	}
-	return res.MatchedCount > 0, nil
+	return done, nil
 }
 
 func unpaidFilter(t *Tenant, unpaid string) bson.D {
@@ -200,6 +218,7 @@ func unpaidFilter(t *Tenant, unpaid string) bson.D {
 		{Key: "_id", Value: t.ID},
 		{Key: "owner_id", Value: t.OwnerID},
 		{Key: "status", Value: unpaid},
+		{Key: "launch_given_up", Value: bson.D{{Key: "$ne", Value: true}}},
 	}
 }
 
@@ -331,9 +350,14 @@ func launchUpdate(c Commerce, to string, now time.Time) bson.D {
 // nothing was written. A settlement repeated after this call therefore
 // launches nothing (#4956), and status and contents are written together.
 //
-// Of two calls in the same moment one gets the record and the other nil: the
-// condition alone would not give that (organization_lock.go), so both take the
-// lock of the Organization.
+// Of two calls in the same moment one gets the record and the other nil, also
+// from two processes (organization_change.go).
+//
+// The record says from this write on that the launch is to be announced
+// (launch_announcement.go). An error does not say that nothing was written:
+// whoever gets one asks again. The launch of an order that provisioning gave up
+// earlier gets a mark also when `run` is "" (GiveUpLaunch): the caller takes the
+// mark from the record.
 func (s *Store) LaunchTenant(ctx context.Context, id, from, to, run string, c Commerce) (*Tenant, error) {
 	o, err := s.lockOrganization(ctx, id)
 	if err != nil {
@@ -348,19 +372,21 @@ func (o *LockedOrganization) LaunchTenant(ctx context.Context, id, from, to, run
 	if err := o.holds(id); err != nil {
 		return nil, err
 	}
-	var t Tenant
-	err := o.store.tenants().FindOneAndUpdate(ctx,
-		launchFilter(id, from, run),
-		withLaunchRun(launchUpdate(c, to, time.Now().UTC()), run),
-		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&t)
-	if errors.Is(err, mongo.ErrNoDocuments) {
-		return nil, nil
-	}
+	t, err := o.updateAndRead(ctx, launchFilter(id, from, run), func(cur *Tenant) bson.D {
+		now, mark := time.Now().UTC(), run
+		if mark == "" && cur.LaunchGivenUp {
+			mark = NewLaunchRun(now)
+		}
+		return withField(withLaunchRun(launchUpdate(c, to, now), mark), "$set", "announce_by", now.Add(AnnounceLimit))
+	})
 	if err != nil {
 		return nil, fmt.Errorf("store: launch tenant %s (%s to %s): %w", id, from, to, err)
 	}
-	return &t, nil
+	return t, nil
 }
+
+// NewLaunchRun is the mark of a launch that starts now.
+func NewLaunchRun(now time.Time) string { return strconv.FormatInt(now.UnixMilli(), 10) }
 
 // EndLaunch ends the launch `run` of a tenant that has the status `from`: the
 // tenant gets the status `to` and the reason it did not succeed ("" when it
@@ -381,11 +407,13 @@ func (o *LockedOrganization) EndLaunch(ctx context.Context, id, from, run, to, r
 	if err := o.holds(id); err != nil {
 		return false, err
 	}
-	res, err := o.store.tenants().UpdateOne(ctx, endLaunchFilter(id, from, run), endLaunchUpdate(to, reason, time.Now().UTC()))
+	ended, err := o.update(ctx, endLaunchFilter(id, from, run), func(*Tenant) bson.D {
+		return withField(endLaunchUpdate(to, reason, time.Now().UTC()), "$unset", "announce_by", "")
+	})
 	if err != nil {
 		return false, fmt.Errorf("store: end the launch of tenant %s (%s to %s): %w", id, from, to, err)
 	}
-	return res.MatchedCount > 0, nil
+	return ended, nil
 }
 
 // launchFilter: a launch again must be newer than the one the record is in, so
@@ -404,23 +432,22 @@ func launchFilter(id, from, run string) bson.D {
 // withLaunchRun adds the mark to the update of a launch; the first launch has
 // none.
 func withLaunchRun(update bson.D, run string) bson.D {
-	op, value := "$set", run
 	if run == "" {
-		op = "$unset"
+		return withField(update, "$unset", "launch_run", "")
 	}
-	for i := range update {
-		if fields, ok := update[i].Value.(bson.D); ok && update[i].Key == op {
-			update[i].Value = append(fields, bson.E{Key: "launch_run", Value: value})
-		}
-	}
-	return update
+	return withField(update, "$set", "launch_run", run)
 }
 
 func endLaunchFilter(id, status, run string) bson.D {
+	return append(statusFilter(id, status), runCondition(run))
+}
+
+// runCondition: the record is in the launch `run`; "" is the first one.
+func runCondition(run string) bson.E {
 	if run == "" {
-		return append(statusFilter(id, status), bson.E{Key: "launch_run", Value: bson.D{{Key: "$exists", Value: false}}})
+		return bson.E{Key: "launch_run", Value: bson.D{{Key: "$exists", Value: false}}}
 	}
-	return append(statusFilter(id, status), bson.E{Key: "launch_run", Value: run})
+	return bson.E{Key: "launch_run", Value: run}
 }
 
 func statusFilter(id, status string) bson.D {

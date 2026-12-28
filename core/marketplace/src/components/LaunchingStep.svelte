@@ -364,7 +364,11 @@
         {:else}
           Something went wrong while setting up your Organization.
         {/if}
-        Our team has been notified — you can try again or contact support.
+      </p>
+      <p class="mt-2 text-sm text-[var(--color-text-dim)]" data-testid="launching-failed-next">
+        Your order stays on record: please do not order or pay again. Write to
+        support, they can start the setup again. We email you when your
+        Organization is ready, and this page shows it too.
       </p>
       {#if stages.length > 0}
         <div class="mt-6 text-left">
@@ -378,14 +382,8 @@
           data-testid="launching-retry"
           class="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)]"
         >
-          Try again
+          Check again
         </button>
-        <a
-          href="/checkout"
-          class="inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--color-border)] px-5 py-2.5 text-sm font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface-hover)] no-underline"
-        >
-          Back to checkout
-        </a>
       </div>
     {:else if phase === 'timeout'}
       <div class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--color-warn)]/15">

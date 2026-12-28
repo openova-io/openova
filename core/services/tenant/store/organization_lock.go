@@ -14,10 +14,9 @@ import (
 //
 // So this process lets the changes of one Organization's records wait for each
 // other. The lock is taken in the store itself, so that no caller can forget
-// it. It holds between the changes of ONE process, which is all of them while
-// this service is the only writer of its records and runs as one Pod that is
-// replaced and never rolled beside itself. The chart declares that and
-// products/catalyst/chart/tests/organization-one-writer.sh keeps it.
+// it. It is the cheap first net: it holds between the changes of ONE process.
+// Between two processes (the short overlap while a Pod is replaced, a Pod whose
+// node is cut off) the claim of a version holds: organization_change.go.
 
 // organizationLocks holds one lock per Organization, for as long as somebody
 // holds it or waits for it.

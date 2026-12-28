@@ -28,8 +28,13 @@ func (s *oneTenantStore) LaunchTenant(_ context.Context, id, from, to, run strin
 	if s.t.ID != id || s.t.Status != from || run != "" && s.t.LaunchRun >= run {
 		return nil, nil
 	}
+	if run == "" && s.t.LaunchGivenUp {
+		run = store.NewLaunchRun(time.Now())
+	}
 	s.got, s.reason = c, ""
 	s.t.Status, s.t.LaunchRun = to, run
+	due := time.Now().Add(store.AnnounceLimit)
+	s.t.AnnounceBy = &due
 	s.t.UpdatedAt = s.t.UpdatedAt.Add(time.Second)
 	if c.Cart != nil {
 		s.t.Apps, s.t.AddOns, s.t.Topology = c.Cart.Apps, c.Cart.AddOns, c.Cart.Topology
@@ -45,8 +50,46 @@ func (s *oneTenantStore) EndLaunch(ctx context.Context, id, from, run, to, reaso
 	if s.t.ID != id || s.t.Status != from || s.t.LaunchRun != run {
 		return false, nil
 	}
-	s.t.Status, s.reason = to, reason
+	s.t.Status, s.reason, s.t.AnnounceBy = to, reason, nil
 	return true, nil
+}
+
+func (s *oneTenantStore) LaunchAnnounced(ctx context.Context, id, run string) error {
+	if s.t.ID == id && s.t.LaunchRun == run {
+		s.t.AnnounceBy = nil
+	}
+	return ctx.Err()
+}
+
+func (s *oneTenantStore) TakeOverAnnouncement(_ context.Context, id, launched string) (*store.Tenant, error) {
+	if s.t.ID != id || s.t.Status != launched || s.t.AnnounceBy == nil || s.t.AnnounceBy.After(time.Now()) {
+		return nil, nil
+	}
+	due := time.Now().Add(store.AnnounceLimit)
+	s.t.AnnounceBy = &due
+	after := s.t
+	return &after, nil
+}
+
+func (s *oneTenantStore) GiveUpLaunch(_ context.Context, id, run, reason string, is store.LaunchStatuses) (string, error) {
+	if s.t.ID != id || s.t.LaunchRun != run {
+		return "", nil
+	}
+	switch s.t.Status {
+	case is.Unpaid:
+		s.t.LaunchGivenUp = true
+	case is.Launched:
+		s.t.Status, s.t.AnnounceBy = is.Failed, nil
+	default:
+		return "", nil
+	}
+	s.reason = reason
+	return s.t.Status, nil
+}
+
+func (s *oneTenantStore) GetTenant(context.Context, string) (*store.Tenant, error) {
+	t := s.t
+	return &t, nil
 }
 
 type deadProducer struct{}

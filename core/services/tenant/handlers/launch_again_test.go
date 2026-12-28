@@ -133,7 +133,8 @@ func TestLaunchedAgain_AnEarlierLaunchDoesNotJudgeIt(t *testing.T) {
 func TestEndOfWorkflow_OnlyAWaitingTenant(t *testing.T) {
 	for _, tc := range []struct{ status, completed, failed string }{
 		{statusProvisioning, statusActive, statusFailed},
-		{statusPendingPayment, statusActive, statusFailed},
+		// A paid order that is not launched yet stays where billing launches it.
+		{statusPendingPayment, statusActive, statusPendingPayment},
 		{statusFailed, statusActive, statusFailed},
 		{statusActive, statusActive, statusActive},
 		{"suspended", "suspended", "suspended"},

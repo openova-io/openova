@@ -105,8 +105,11 @@ describe('checkAddress', () => {
   it('a name of an Organization that is already paid is taken, also for its owner', async () => {
     localStorage.setItem('org-token', 'signed-in');
     answers['/api/tenant/check-slug/acme'] = taken;
-    answers['/api/tenant/orgs'] = held({ status: 'active' });
-    expect(await checkAddress('acme', 'one.example')).toEqual({ status: 'taken', reason: AS.taken('acme.one.example') });
+    // the second one: paid, its setup failed before the launch
+    for (const paid of [{ status: 'active' }, { launch_given_up: true }]) {
+      answers['/api/tenant/orgs'] = held(paid);
+      expect(await checkAddress('acme', 'one.example')).toEqual({ status: 'taken', reason: AS.taken('acme.one.example') });
+    }
   });
 });
 

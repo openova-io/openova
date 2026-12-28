@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -37,6 +36,8 @@ const (
 // order waits for a payment.
 func paymentRefusal(t *store.Tenant) string {
 	switch {
+	case t.Status == statusPendingPayment && t.LaunchGivenUp:
+		return paymentRefusedPaid
 	case t.Status == statusPendingPayment:
 		return ""
 	case t.Status == statusDeleted:
@@ -51,43 +52,78 @@ func paymentRefusal(t *store.Tenant) string {
 // launchStore is the part of the store a launch needs.
 type launchStore interface {
 	LaunchTenant(ctx context.Context, id, from, to, run string, c store.Commerce) (*store.Tenant, error)
+	LaunchAnnounced(ctx context.Context, id, run string) error
+	TakeOverAnnouncement(ctx context.Context, id, launched string) (*store.Tenant, error)
 	EndLaunch(ctx context.Context, id, from, run, to, reason string) (bool, error)
+	GiveUpLaunch(ctx context.Context, id, run, reason string, is store.LaunchStatuses) (string, error)
 }
+
+// announceTime is how long the announcement of a launch may take; it ends
+// before another caller may take it over (store.AnnounceLimit).
+const announceTime = 20 * time.Second
 
 // launchFrom launches a tenant that has the status `from`: the status and the
 // purchase change in one conditional call, then the events go out for the
 // record as that call left it. nil without an error: another call was
-// first, or the tenant has another status.
-//
-// When the broker does not take tenant.created, the tenant gets the status
-// `from` back and the caller an error, so the next attempt (billing's
-// reconciler, or the administrator) launches it. Otherwise it would stay at
-// provisioning with nobody working on it. A tenant that was at provisioning
-// already gets failed: nothing ends the launch that was just given up.
+// first, or the tenant has another status. An error says "unknown", never "not
+// launched": the caller asks again and gets what holds then.
 //
 // Every launch after the first has a mark, written onto the record and carried
 // by its events: what an earlier launch still sends does not end this one.
 func (h *Handler) launchFrom(ctx context.Context, s launchStore, id, from string, c store.Commerce) (*store.Tenant, error) {
 	run, back := "", from
 	if from != statusPendingPayment {
-		run, back = strconv.FormatInt(time.Now().UnixMilli(), 10), statusFailed
+		run, back = store.NewLaunchRun(time.Now()), statusFailed
 	}
 	t, err := s.LaunchTenant(ctx, id, from, statusProvisioning, run, c)
 	if err != nil || t == nil {
 		return nil, err
 	}
-	pubErr := h.launchTenantRun(ctx, t, run)
-	if pubErr == nil {
-		return t, nil
-	}
-	// The caller may have hung up; the status must go back all the same.
-	backCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	return t, h.announceLaunch(ctx, s, t, back)
+}
+
+// announceLaunch sends the events of the launch that is written on the record,
+// also when the caller has hung up meanwhile: nobody else knows of it.
+//
+// When the broker does not take tenant.created, the tenant gets the status
+// `back` and the caller an error, so the next attempt (billing's reconciler, or
+// the administrator) launches it. Otherwise it would stay at provisioning with
+// nobody working on it. A tenant that was at provisioning already gets failed:
+// nothing ends the launch that was just given up.
+func (h *Handler) announceLaunch(ctx context.Context, s launchStore, t *store.Tenant, back string) error {
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), announceTime)
 	defer cancel()
-	if _, err := s.EndLaunch(backCtx, id, statusProvisioning, run, back, "the launch could not be announced"); err != nil {
-		slog.Error("launch: the tenant stays at provisioning although nothing was announced; launch it again",
-			"tenant_id", id, "error", err)
+	pubErr := h.launchTenantRun(sendCtx, t, t.LaunchRun)
+
+	noteCtx, cancelNote := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelNote()
+	if pubErr == nil {
+		// Without the note the launch is announced a second time, and its
+		// receivers know it by its key.
+		if err := s.LaunchAnnounced(noteCtx, t.ID, t.LaunchRun); err != nil {
+			slog.Warn("launch: announced, but not noted", "tenant_id", t.ID, "error", err)
+		}
+		return nil
 	}
-	return nil, pubErr
+	if _, err := s.EndLaunch(noteCtx, t.ID, statusProvisioning, t.LaunchRun, back, "the launch could not be announced"); err != nil {
+		slog.Error("launch: not announced and not taken back; the next offer of the order announces it",
+			"tenant_id", t.ID, "error", err)
+	}
+	return pubErr
+}
+
+// finishLaunch announces a launch that was written and never announced: its
+// process ended in between. nil without an error: there is none.
+func (h *Handler) finishLaunch(ctx context.Context, s launchStore, id string) (*store.Tenant, error) {
+	t, err := s.TakeOverAnnouncement(ctx, id, statusProvisioning)
+	if err != nil || t == nil {
+		return nil, err
+	}
+	back := statusFailed
+	if t.LaunchRun == "" || t.LaunchGivenUp {
+		back = statusPendingPayment
+	}
+	return t, h.announceLaunch(ctx, s, t, back)
 }
 
 // launchTenant fires the provisioning triggers for a tenant: the
@@ -183,8 +219,9 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 // skip payment; only billing (post-settlement) can.
 //
 // Idempotent: the pending_payment→provisioning transition is a conditional
-// store call, so settlement dispatches that follow each other launch once (two
-// in the same moment too: store.LaunchTenant). A tenant already past pending_payment is a benign 200 no-op.
+// store call, so settlement dispatches launch once, also two in the same moment
+// (store.LaunchTenant). A tenant already past pending_payment is a benign 200
+// no-op, except when its launch was never announced: this offer announces it.
 // The downstream tenant.created (409 AlreadyExists) + cart-install
 // (idempotency-key) dedups are the defence-in-depth backstop.
 //
@@ -202,7 +239,15 @@ func (h *Handler) InternalLaunchTenant(w http.ResponseWriter, r *http.Request) {
 	}
 	launch := decodeLaunchRequest(r.Body, id)
 
-	t, err := h.launchFrom(r.Context(), h.Store, id, statusPendingPayment, launchCommerce(launch))
+	h.launchPaid(w, r, h.Store, id, launch)
+}
+
+// launchPaid launches the paid order, or finishes the launch it has already.
+func (h *Handler) launchPaid(w http.ResponseWriter, r *http.Request, s paidStore, id string, launch launchRequest) {
+	t, err := h.launchFrom(r.Context(), s, id, statusPendingPayment, launchCommerce(launch))
+	if err == nil && t == nil {
+		t, err = h.finishLaunch(r.Context(), s, id)
+	}
 	if err != nil {
 		slog.Error("internal launch: not launched, billing tries again",
 			"tenant_id", id, "order_id", launch.OrderID, "error", err)
@@ -219,7 +264,7 @@ func (h *Handler) InternalLaunchTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	t, err = h.Store.GetTenant(r.Context(), id)
+	t, err = s.GetTenant(r.Context(), id)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to fetch tenant")
 		return
@@ -234,6 +279,12 @@ func (h *Handler) InternalLaunchTenant(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(w, http.StatusOK, map[string]any{
 		"id": id, "launched": false, "status": t.Status,
 	})
+}
+
+// paidStore is what a settlement needs of the store.
+type paidStore interface {
+	launchStore
+	GetTenant(ctx context.Context, id string) (*store.Tenant, error)
 }
 
 // launchRequest is the optional POST /tenant/internal/tenants/{id}/launch
@@ -341,10 +392,12 @@ func launchCommerce(req launchRequest) store.Commerce {
 }
 
 // relaunchable: the administrator may launch an Organization again whose
-// launch failed or got stuck. The Organization resource is made once, however
-// often it is asked for.
-func relaunchable(status string) bool {
-	return status == statusFailed || status == statusProvisioning
+// launch failed or got stuck, or whose order is paid and was given up before
+// billing launched it. The Organization resource is made once, however often it
+// is asked for.
+func relaunchable(t *store.Tenant) bool {
+	return t.Status == statusFailed || t.Status == statusProvisioning ||
+		t.Status == statusPendingPayment && t.LaunchGivenUp
 }
 
 // adminRelaunch is AdminUpdateStatus with the status provisioning on a
