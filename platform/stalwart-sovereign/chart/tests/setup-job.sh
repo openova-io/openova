@@ -15,7 +15,8 @@
 #   R2  Exactly one Job, named <fullname>-setup-<10 hex>: the suffix is a checksum of its pod
 #       template and its bounds, so a change of them gets a new Job and an unchanged one is
 #       left alone. Changing the script changes the name. And one CronJob, <fullname>-setup,
-#       with the same pod template on a schedule: a green Job never runs a second time.
+#       with the same pod template on a schedule: a green Job never runs a second time. Its
+#       Jobs carry the label by which the policy flux-managed admits them.
 #   R3  The Job is bounded: activeDeadlineSeconds and backoffLimit are set.
 #   R4  The mirror Secret carries every key its readers use (smtp-*, user, password, SMTP_*)
 #       and the reflector annotations, with the default reflection namespace chargeback.
@@ -452,9 +453,10 @@ check() { # <chart dir>; prints one line per failed rule
   local cron
   cron="$(awk '/^kind: CronJob$/{f=1} f&&/^---/{exit} f' "$out")"
   if [ "$(grep -c '^kind: CronJob$' "$out" || true)" != "1" ] \
+     || ! grep -q '^        app.kubernetes.io/managed-by: flux$' <<<"$cron" \
      || ! grep -q '^  name: stalwart-sovereign-bp-stalwart-sovereign-setup$' <<<"$cron" || ! grep -q '^  schedule: "[^"]' <<<"$cron" \
      || [ "$(awk 't{sub(/^    /,""); print} /^      template:$/{t=1}' <<<"$cron")" != "$(awk 't{print} /^  template:$/{t=1}' <<<"$spec")" ]; then
-    echo "FAIL R2: there is not one CronJob <fullname>-setup that runs the Job's own pod template on a schedule"; fail=1
+    echo "FAIL R2: there is not one CronJob <fullname>-setup that runs the Job's own pod template on a schedule, in Jobs labelled managed-by flux"; fail=1
   fi
 
   if ! grep -qE '^  activeDeadlineSeconds: [1-9][0-9]*$' <<<"$spec" || ! grep -qE '^  backoffLimit: [0-9]+$' <<<"$spec"; then
@@ -676,6 +678,7 @@ PY
   }
   mutate R1 setup-job.yaml $'kind: Job\nmetadata:\n' $'kind: Job\nmetadata:\n  annotations:\n    "helm.sh/hook": post-install\n'
   mutate R2 setup-job.yaml '($hashed | sha256sum | trunc 10)' '"fixed"'
+  mutate R2 setup-job.yaml 'app.kubernetes.io/managed-by: flux' 'app.kubernetes.io/managed-by: Helm'
   mutate R2 setup-job.yaml '{{- $pod | nindent 8 }}' '{{- $pod | replace "set -eu" "set -u" | nindent 8 }}'
   mutate R22 setup-job.yaml '($hashed | sha256sum | trunc 10)' '($pod | sha256sum | trunc 10)'
   mutate R22 setup-job.yaml '{{ .Values.setupJob.activeDeadlineSeconds }}' '1800'

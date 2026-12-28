@@ -433,6 +433,10 @@ spec:
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 1
   jobTemplate:
+    metadata:
+      labels:
+        # The Job is not an object of the release: Kyverno flux-managed reads this.
+        app.kubernetes.io/managed-by: flux
     spec:
       # One run waits at most 420 s for the server; the next one comes by itself.
       activeDeadlineSeconds: 840
