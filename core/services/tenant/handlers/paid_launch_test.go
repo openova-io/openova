@@ -50,13 +50,16 @@ func (s *oneTenantStore) EndLaunch(ctx context.Context, id, from, run, to, reaso
 	if s.t.ID != id || s.t.Status != from || s.t.LaunchRun != run {
 		return false, nil
 	}
+	if reason == "" || s.t.AnnounceBy == nil {
+		s.t.LaunchGivenUp = false
+	}
 	s.t.Status, s.reason, s.t.AnnounceBy = to, reason, nil
 	return true, nil
 }
 
 func (s *oneTenantStore) LaunchAnnounced(ctx context.Context, id, run string) error {
 	if s.t.ID == id && s.t.LaunchRun == run {
-		s.t.AnnounceBy = nil
+		s.t.AnnounceBy, s.t.LaunchGivenUp = nil, false
 	}
 	return ctx.Err()
 }
@@ -79,12 +82,17 @@ func (s *oneTenantStore) GiveUpLaunch(_ context.Context, id, run, reason string,
 	case is.Unpaid:
 		s.t.LaunchGivenUp = true
 	case is.Launched:
-		s.t.Status, s.t.AnnounceBy = is.Failed, nil
+		s.t.Status, s.t.AnnounceBy, s.t.LaunchGivenUp = is.Failed, nil, false
 	default:
 		return "", nil
 	}
 	s.reason = reason
 	return s.t.Status, nil
+}
+
+func (s *oneTenantStore) UpdateTenant(_ context.Context, _ string, t *store.Tenant) error {
+	s.t = *t
+	return nil
 }
 
 func (s *oneTenantStore) GetTenant(context.Context, string) (*store.Tenant, error) {
@@ -210,7 +218,7 @@ func TestRefusedByProvisioning_FailsAndIsLaunchedAgain(t *testing.T) {
 	prod.published = nil
 
 	rec := httptest.NewRecorder()
-	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed)
+	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed, store.Commerce{})
 	if rec.Code != http.StatusOK || s.t.Status != statusProvisioning || s.reason != "" {
 		t.Fatalf("launch again = %d, status %q, reason %q", rec.Code, s.t.Status, s.reason)
 	}
@@ -226,7 +234,7 @@ func TestRefusedByProvisioning_FailsAndIsLaunchedAgain(t *testing.T) {
 	s.t.Status = statusFailed
 	time.Sleep(2 * time.Millisecond) // a mark of its own
 	rec = httptest.NewRecorder()
-	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed)
+	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed, store.Commerce{})
 	if rec.Code != http.StatusServiceUnavailable || s.t.Status != statusFailed {
 		t.Errorf("not announced = %d, status %q, want 503 and failed", rec.Code, s.t.Status)
 	}

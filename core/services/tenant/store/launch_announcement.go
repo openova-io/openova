@@ -22,7 +22,8 @@ import (
 // announcement to itself.
 const AnnounceLimit = 30 * time.Second
 
-// LaunchAnnounced notes that the announcement of the launch `run` is out.
+// LaunchAnnounced notes that the announcement of the launch `run` is out. The
+// order is launched then, so it is given up no longer.
 func (s *Store) LaunchAnnounced(ctx context.Context, id, run string) error {
 	o, err := s.lockOrganization(ctx, id)
 	if err != nil {
@@ -32,7 +33,7 @@ func (s *Store) LaunchAnnounced(ctx context.Context, id, run string) error {
 	filter := append(bson.D{{Key: "_id", Value: id}}, runCondition(run),
 		bson.E{Key: "announce_by", Value: bson.D{{Key: "$exists", Value: true}}})
 	_, err = o.update(ctx, filter, func(*Tenant) bson.D {
-		return bson.D{{Key: "$unset", Value: bson.D{{Key: "announce_by", Value: ""}}}}
+		return bson.D{{Key: "$unset", Value: bson.D{{Key: "announce_by", Value: ""}, {Key: "launch_given_up", Value: ""}}}}
 	})
 	if err != nil {
 		return fmt.Errorf("store: note the announced launch of tenant %s: %w", id, err)
@@ -75,7 +76,7 @@ type LaunchStatuses struct {
 // A launched tenant has failed. A tenant that is not launched yet stays as it
 // is, so that billing's settlement still launches it, and remembers that the
 // workflow of its first launch is gone: LaunchTenant then gives the launch a
-// mark, which starts a new one.
+// mark, which starts a new one. Neither says that the order is paid.
 func (s *Store) GiveUpLaunch(ctx context.Context, id, run, reason string, is LaunchStatuses) (string, error) {
 	o, err := s.lockOrganization(ctx, id)
 	if err != nil {
@@ -95,7 +96,8 @@ func (s *Store) GiveUpLaunch(ctx context.Context, id, run, reason string, is Lau
 			return withField(endLaunchUpdate(status, reason, now), "$set", "launch_given_up", true)
 		}
 		status = is.Failed
-		return withField(endLaunchUpdate(status, reason, now), "$unset", "announce_by", "")
+		return withField(withField(endLaunchUpdate(status, reason, now),
+			"$unset", "announce_by", ""), "$unset", "launch_given_up", "")
 	})
 	if err != nil {
 		return "", fmt.Errorf("store: give up the launch of tenant %s: %w", id, err)

@@ -93,6 +93,7 @@ func main() {
 		Catalog:         catalogClient,
 		Offer:           catalog.NewOffer(billingURL),
 		ProvisioningURL: provisioningURL,
+		BillingURL:      billingURL,
 		Pool:            pool,
 		DayTwoLocks:     handlers.NewTenantLocks(),
 	}

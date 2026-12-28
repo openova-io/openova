@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -100,6 +101,9 @@ type Handler struct {
 	// it directly for day-2 install/uninstall so the pipeline works even
 	// when the event bus is unavailable.
 	ProvisioningURL string
+	// BillingURL is the internal base URL of billing, which alone knows whether
+	// an order is paid (paidOrder). Empty: billing inside the cluster.
+	BillingURL string
 
 	// Pool is the installation's domain pool: the domains a customer's address
 	// can be made in. The storefront offers exactly these (the
@@ -403,6 +407,10 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 	if parked != nil {
 		tenant.ID, tenant.CreatedAt = parked.ID, parked.CreatedAt
 		won, err := takeUpUnpaidOrder(r.Context(), h.Store, tenant)
+		if errors.Is(err, context.DeadlineExceeded) {
+			stillChanging(w, tenant.ID, err)
+			return
+		}
 		if err != nil {
 			slog.Error("CreateOrg: the unpaid order was not taken up", "tenant_id", tenant.ID, "error", err)
 			respond.Error(w, http.StatusServiceUnavailable, orderNotSaved)
@@ -991,8 +999,7 @@ func (h *Handler) AdminGetTenant(w http.ResponseWriter, r *http.Request) {
 }
 
 // AdminUpdateStatus changes a tenant's status (superadmin only). The status
-// provisioning on an Organization whose launch failed or got stuck launches it
-// again (adminRelaunch).
+// provisioning asks for a launch (setStatus).
 func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	if !requireSuperadmin(r) {
 		respond.Error(w, http.StatusForbidden, "superadmin role required")
@@ -1014,27 +1021,7 @@ func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tenant, err := h.Store.GetTenant(r.Context(), id)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get tenant")
-		return
-	}
-	if tenant == nil {
-		respond.Error(w, http.StatusNotFound, "tenant not found")
-		return
-	}
-
-	if body.Status == statusProvisioning && relaunchable(tenant) {
-		h.adminRelaunch(w, r, h.Store, id, tenant.Status)
-		return
-	}
-
-	tenant.Status = body.Status
-	if err := h.Store.UpdateTenant(r.Context(), id, tenant); err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to update tenant status")
-		return
-	}
-	respond.OK(w, tenant)
+	h.setStatus(w, r, h.Store, id, body.Status)
 }
 
 // AdminDeleteTenant soft-deletes any tenant and publishes tenant.deleted

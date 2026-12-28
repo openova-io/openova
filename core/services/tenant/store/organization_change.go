@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"sync"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -24,9 +26,10 @@ import (
 // meanwhile finds another version in the record and reads again.
 //
 // The times below hold it together. A change writes for at most writeLimit
-// after it began to claim, and a claim is respected for claimLife, so a claim
-// is only passed over when its owner has long given up. That compares the
-// clocks of two machines: they may differ by the seconds between the two.
+// after it began to claim, and a claim is respected for claimLife after THIS
+// process saw it first, so a claim is only passed over when its owner has long
+// given up. Both times are measured by one clock each, the clocks of two
+// machines are never compared: At is for the reader of the row.
 const (
 	// writeLimit bounds everything from the claim to the answer of the write.
 	writeLimit = 5 * time.Second
@@ -48,6 +51,46 @@ type claim struct {
 }
 
 func (s *Store) changes() *mongo.Collection { return s.db.Collection("tenant_changes") }
+
+// seenClaims remembers when this process first saw the claim of another change.
+// The zero value is ready.
+type seenClaims struct {
+	mu        sync.Mutex
+	byTenants map[string]map[claimKey]time.Time
+}
+
+// claimKey names one claim: its number may be claimed again after it was tidied
+// away.
+type claimKey struct {
+	id string
+	at int64
+}
+
+// note takes the claims of a tenant as they are listed now and returns when
+// each was seen first. What is no longer listed is forgotten.
+func (s *seenClaims) note(tenantID string, claims []claim, now time.Time) []time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before := s.byTenants[tenantID]
+	if len(claims) == 0 {
+		delete(s.byTenants, tenantID)
+		return nil
+	}
+	seen, first := map[claimKey]time.Time{}, make([]time.Time, len(claims))
+	for i, c := range claims {
+		key := claimKey{id: c.ID, at: c.At.UnixMilli()}
+		at, known := before[key]
+		if !known {
+			at = now
+		}
+		seen[key], first[i] = at, at
+	}
+	if s.byTenants == nil {
+		s.byTenants = map[string]map[claimKey]time.Time{}
+	}
+	s.byTenants[tenantID] = seen
+	return first
+}
 
 // fencedChange is what the write of a change gets.
 type fencedChange struct {
@@ -83,7 +126,7 @@ func withField(update bson.D, op, key string, value any) bson.D {
 // stays, and holds the next change off until a late write can no longer come.
 func (o *LockedOrganization) change(ctx context.Context, filter bson.D,
 	write func(context.Context, fencedChange) (bool, error)) (bool, error) {
-	pause := firstPause
+	pause, began, told := firstPause, time.Now(), false
 	for {
 		cur, err := o.read(ctx, filter)
 		if err != nil || cur == nil {
@@ -99,6 +142,11 @@ func (o *LockedOrganization) change(ctx context.Context, filter bson.D,
 			if done || err != nil {
 				return done, err
 			}
+		}
+		if waited := time.Since(began); waited > writeLimit && !told {
+			told = true
+			slog.Warn("store: another change of this organization has not ended in time; waiting for it",
+				"tenant_id", o.id, "waited", waited.Round(time.Second).String())
 		}
 		select {
 		case <-ctx.Done():
@@ -169,15 +217,21 @@ func (o *LockedOrganization) nextVersion(ctx context.Context, version int64) (ne
 	if err := cur.All(ctx, &claims); err != nil {
 		return 0, false, fmt.Errorf("store: read the changes of organization %s: %w", o.id, err)
 	}
-	next, busy = nextClaim(version, claims, time.Now())
+	now := time.Now()
+	next, busy = nextClaim(version, claims, o.store.seen.note(o.id, claims, now), now)
+	if len(claims) > 0 && !busy {
+		slog.Warn("store: a change of this organization was claimed and never finished; passing over it",
+			"tenant_id", o.id, "version", version, "claims", len(claims))
+	}
 	return next, busy, nil
 }
 
-// nextClaim decides on the claims above version. Pure.
-func nextClaim(version int64, claims []claim, now time.Time) (next int64, busy bool) {
+// nextClaim decides on the claims above version; seen[i] is when this process
+// saw claims[i] first. Pure.
+func nextClaim(version int64, claims []claim, seen []time.Time, now time.Time) (next int64, busy bool) {
 	next = version + 1
-	for _, c := range claims {
-		if now.Sub(c.At) < claimLife {
+	for i, c := range claims {
+		if now.Sub(seen[i]) < claimLife {
 			return 0, true
 		}
 		next = max(next, c.N+1)

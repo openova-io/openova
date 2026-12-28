@@ -36,9 +36,8 @@ func TestTakenSlugRefusal(t *testing.T) {
 			}
 		})
 	}
-	paid := takenSlugRefusal(with(func(c *store.Tenant) { c.LaunchGivenUp = true }), "u-1", "one.example", true, offered)
-	if !strings.Contains(paid, "already paid") {
-		t.Fatalf("his own order, paid and not set up yet: refusal = %q, want that he paid", paid)
+	if got := takenSlugRefusal(with(func(c *store.Tenant) { c.LaunchGivenUp = true }), "u-1", "one.example", true, offered); got != "" {
+		t.Fatalf("his own order, whose first workflow ended: refusal = %q, want none", got)
 	}
 	got := takenSlugRefusal(&parked, "u-1", "two.example", true, offered)
 	if !strings.Contains(got, `under "one.example"`) || got == slugTaken {

@@ -33,11 +33,14 @@
     deleting = false;
   }
 
-  // A paid order whose Organization was not made. The tenant service launches
-  // the paid order again; nothing is charged. It is also offered while the
-  // status is provisioning, for a launch whose message was lost.
+  // An Organization that was not made. The tenant service launches its paid
+  // order again; nothing is charged. It is also offered while the status is
+  // provisioning, for a launch whose message was lost, and for an order whose
+  // setup ended before its launch: the tenant service then asks billing whether
+  // it is paid, and refuses when it is not.
   let launching = $state('');
-  const canLaunchAgain = (tenant: Tenant) => tenant.status === 'failed' || tenant.status === 'provisioning' || tenant.launch_given_up;
+  const endedBeforeLaunch = (tenant: Tenant) => tenant.status === 'pending_payment' && !!tenant.launch_given_up;
+  const canLaunchAgain = (tenant: Tenant) => tenant.status === 'failed' || tenant.status === 'provisioning' || endedBeforeLaunch(tenant);
   async function launchAgain(tenant: Tenant) {
     launching = tenant.id;
     error = '';
@@ -145,10 +148,10 @@
                 >
                   {tenant.status}
                 </span>
-                {#if tenant.launch_given_up}
-                  <p class="mt-1 max-w-xs text-xs text-[var(--color-danger)]">Paid, not launched yet</p>
+                {#if endedBeforeLaunch(tenant)}
+                  <p class="mt-1 max-w-xs text-xs text-[var(--color-danger)]">Not launched: its setup ended before billing confirmed a payment</p>
                 {/if}
-                {#if (tenant.status === 'failed' || tenant.launch_given_up) && tenant.failure_reason}
+                {#if (tenant.status === 'failed' || endedBeforeLaunch(tenant)) && tenant.failure_reason}
                   <p class="mt-1 max-w-xs text-xs text-[var(--color-danger)]">{tenant.failure_reason}</p>
                 {/if}
               </td>
@@ -158,7 +161,7 @@
                   <button
                     onclick={() => launchAgain(tenant)}
                     disabled={launching !== ''}
-                    title="Set up the paid order again. Nothing is charged."
+                    title="Launch the paid order. Nothing is charged."
                     class="rounded-md border border-[var(--color-border)] px-2 py-1 text-xs text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] disabled:opacity-50"
                   >{launching === tenant.id ? 'Launching…' : 'Launch again'}</button>
                 {/if}

@@ -69,7 +69,9 @@ func TestACallerThatHangsUpLeavesNoLaunchUnannounced(t *testing.T) {
 }
 
 // A process that ended in the middle of a change leaves its claim behind. It
-// holds others off while its write could still come, and no longer.
+// holds others off while its write could still come, and no longer. How long that
+// is, the waiting process measures itself: the time on the claim comes from
+// another machine, whose clock may be behind or ahead.
 func TestAClaimOfAnEndedProcess(t *testing.T) {
 	db := newDatabase(t)
 	s := store.New(client, db)
@@ -79,16 +81,24 @@ func TestAClaimOfAnEndedProcess(t *testing.T) {
 				{Key: "at", Value: time.Now().UTC().Add(-age)}})
 		must(t, err)
 	}
-	t.Run("old", func(t *testing.T) {
-		o := newOrganization(t, s, unpaid)
-		claimed(o.ID, time.Minute)
-		var won bool
-		launch(t, s, o.ID, unpaid, "", &won)()
-		if !won {
-			t.Error("a claim nobody writes for any more stops the launch")
-		}
-	})
+	for name, age := range map[string]time.Duration{"a clock behind": time.Minute, "a clock ahead": -time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			o := newOrganization(t, s, unpaid)
+			claimed(o.ID, age)
+			var won bool
+			begun := time.Now()
+			launch(t, s, o.ID, unpaid, "", &won)()
+			if !won {
+				t.Error("a claim nobody writes for any more stops the launch")
+			}
+			if took := time.Since(begun); took < 25*time.Second {
+				t.Errorf("the claim was passed over after %s, while its write could still come", took)
+			}
+		})
+	}
 	t.Run("fresh", func(t *testing.T) {
+		t.Parallel()
 		o := newOrganization(t, s, unpaid)
 		claimed(o.ID, 0)
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)

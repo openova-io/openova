@@ -50,6 +50,8 @@ func createOwned(ctx context.Context, s ownerStore, t *store.Tenant) error {
 // only by that is a missing owner row written again. false: the order was paid
 // in the meantime, or the caller has another role there by now.
 func takeUpUnpaidOrder(ctx context.Context, s ownerStore, t *store.Tenant) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, userWait)
+	defer cancel()
 	role, err := s.GetMemberRole(ctx, t.ID, t.OwnerID)
 	if err != nil {
 		return false, err

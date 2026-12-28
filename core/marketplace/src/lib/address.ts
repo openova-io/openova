@@ -88,7 +88,7 @@ export async function checkAddress(slug: string, tld: string): Promise<AddressCh
   const taken: AddressCheck = { status: 'taken', reason: ADDRESS_STRINGS.taken(`${slug}.${tld}`) };
   if (!localStorage.getItem('org-token')) return taken;
   try {
-    const mine = ((await getMyOrgs()) ?? []).find(o => o.slug === slug && o.status === 'pending_payment' && !o.launch_given_up);
+    const mine = ((await getMyOrgs()) ?? []).find(o => o.slug === slug && o.status === 'pending_payment');
     if (!mine) return taken;
     if (!mine.parent_domain || mine.parent_domain === tld) return { status: 'yours' };
     return { status: 'taken', reason: ADDRESS_STRINGS.heldUnder(slug, mine.parent_domain) };

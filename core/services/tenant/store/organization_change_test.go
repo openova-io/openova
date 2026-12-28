@@ -11,24 +11,58 @@ import (
 func TestNextClaim(t *testing.T) {
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 	fresh, old := now.Add(-writeLimit), now.Add(-claimLife)
+	// What a claim says about its own time comes from another machine's clock.
+	ahead := now.Add(10 * time.Minute)
 	for name, c := range map[string]struct {
 		claims []claim
+		seen   []time.Time
 		next   int64
 		busy   bool
 	}{
-		"nobody writes":                   {nil, 8, false},
-		"somebody writes":                 {[]claim{{N: 8, At: fresh}}, 0, true},
-		"its owner ended":                 {[]claim{{N: 8, At: old}}, 9, false},
-		"two owners ended":                {[]claim{{N: 9, At: old}, {N: 8, At: old}}, 10, false},
-		"the one after an ended one runs": {[]claim{{N: 8, At: old}, {N: 9, At: fresh}}, 0, true},
+		"nobody writes":                   {nil, nil, 8, false},
+		"somebody writes":                 {[]claim{{N: 8, At: old}}, []time.Time{fresh}, 0, true},
+		"its owner ended":                 {[]claim{{N: 8, At: ahead}}, []time.Time{old}, 9, false},
+		"two owners ended":                {[]claim{{N: 9}, {N: 8}}, []time.Time{old, old}, 10, false},
+		"the one after an ended one runs": {[]claim{{N: 8}, {N: 9}}, []time.Time{old, fresh}, 0, true},
 	} {
-		if next, busy := nextClaim(7, c.claims, now); next != c.next || busy != c.busy {
+		if next, busy := nextClaim(7, c.claims, c.seen, now); next != c.next || busy != c.busy {
 			t.Errorf("%s: next %d, busy %v, want %d, %v", name, next, busy, c.next, c.busy)
 		}
 	}
 	// Nothing may still be written for a claim that is passed over.
 	if claimLife <= 2*writeLimit {
 		t.Errorf("a claim holds for %s, a write may take %s", claimLife, writeLimit)
+	}
+}
+
+// A claim is timed from the moment this process saw it first, for as long as it
+// is listed.
+func TestSeenClaims(t *testing.T) {
+	var s seenClaims
+	first := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	c := claim{ID: "t-1|8", N: 8, At: first.Add(-time.Hour)}
+	again := claim{ID: c.ID, N: 8, At: c.At.Add(time.Second)}
+	for _, step := range []struct {
+		name   string
+		claims []claim
+		after  time.Duration
+		want   []time.Duration
+	}{
+		{"seen first", []claim{c}, 0, []time.Duration{0}},
+		{"still listed", []claim{c}, time.Second, []time.Duration{0}},
+		{"its number was claimed again", []claim{again}, 2 * time.Second, []time.Duration{2 * time.Second}},
+		{"none is listed", nil, 3 * time.Second, nil},
+		{"and it is a new one", []claim{again}, 4 * time.Second, []time.Duration{4 * time.Second}},
+	} {
+		got := s.note("t-1", step.claims, first.Add(step.after))
+		if len(got) != len(step.want) {
+			t.Fatalf("%s: %v, want %v", step.name, got, step.want)
+		}
+		for i := range got {
+			if got[i].Sub(first) != step.want[i] {
+				t.Errorf("%s: seen after %s, want %s", step.name, got[i].Sub(first), step.want[i])
+			}
+		}
 	}
 }
 
