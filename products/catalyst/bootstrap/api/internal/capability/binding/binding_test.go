@@ -83,10 +83,13 @@ func TestPlan(t *testing.T) {
 }
 
 func TestPath(t *testing.T) {
-	if got := Path("acme", "objects", 7); got != "mounted/data/acme/shared/binding-objects/e7" {
+	if got := Path("acme", "", "objects", 7); got != "mounted/data/acme/shared/binding-objects/e7" {
 		t.Fatalf("Path = %q", got)
 	}
-	if got := PendingPath("acme", "objects", "object-storage"); got != "mounted/data/acme/shared/binding-objects/e{object-storage}" {
+	if got := Path("acme", "vault", "sql", 7); got != "mounted/data/acme/sa/vault/binding-sql/e7" {
+		t.Fatalf("Path of one service account = %q", got)
+	}
+	if got := PendingPath("acme", "", "objects", "object-storage"); got != "mounted/data/acme/shared/binding-objects/e{object-storage}" {
 		t.Fatalf("PendingPath = %q", got)
 	}
 	if got := MountPath("objects"); got != "/bindings/objects" {

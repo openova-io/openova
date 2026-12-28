@@ -148,7 +148,7 @@ func summary(verb, name string) string {
 	return s
 }
 
-// ApplicationEdit is a change a create makes to the file of an existing
+// ApplicationEdit is a change a create or an update makes to the file of an existing
 // Application of the same Organization: a reused backing instance takes the
 // new Application's Context. Mutate is applied to the file as Git holds it,
 // never to the live object, and the file's blob is the precondition of the
@@ -446,17 +446,36 @@ func commitFiles(ctx context.Context, d Deps, org string, files []appFile, msg s
 // is retried, and the check runs again on the fresh tree, whether or not
 // ifMatch was given. A mark that cannot be read refuses only an update that
 // touches a Context.
-func UpdateApplication(ctx context.Context, d Deps, org, name, ifMatch string, mutate func(*unstructured.Unstructured) error, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
+//
+// Each edit changes the file of another Application of the Organization in the
+// same commit (a binding that moves is written on both sides), under the blob
+// it was read with; a conflict on such a file is retried like one on the mark.
+// A pending binding path (PendingPath) gets the same epoch in all files.
+func UpdateApplication(ctx context.Context, d Deps, org, name, ifMatch string, mutate func(*unstructured.Unstructured) error, author gitwrite.Identity, via gitwrite.Via, edits ...ApplicationEdit) (Outcome, error) {
 	if d.Git == nil || d.Cache == nil || mutate == nil {
 		return Outcome{}, fmt.Errorf("%w: UpdateApplication needs Git, Cache and mutate", ErrInvalid)
+	}
+	edited := map[string]bool{EpochsPath: true}
+	for _, e := range edits {
+		if e.Mutate == nil {
+			return Outcome{}, fmt.Errorf("%w: the edit of Application %s has no Mutate", ErrInvalid, e.Name)
+		}
+		edited[ApplicationPath(e.Name)] = true
 	}
 	scope, repo := gitwrite.OrgIntent(org), TenantRepo(org)
 	for try := 0; ; try++ {
 		ep, readErr := readEpochs(ctx, d, org)
+		if len(edits) > 0 && readErr != nil {
+			return Outcome{}, readErr
+		}
 		var before []pathUse
 		obj, sha, err := editFile(ctx, d, org, name, func(u *unstructured.Unstructured) error {
 			before = contextPaths(u)
-			return mutate(u)
+			if err := mutate(u); err != nil || len(edits) == 0 {
+				return err
+			}
+			u.Object = ep.assign(u.Object).(map[string]interface{})
+			return nil
 		})
 		if err != nil {
 			return Outcome{}, err
@@ -465,24 +484,40 @@ func UpdateApplication(ctx context.Context, d Deps, org, name, ifMatch string, m
 		if want == "" {
 			want = sha
 		}
+		files, objs := []appFile{{obj, want}}, []*unstructured.Unstructured{obj}
+		for _, e := range edits {
+			other, blob, err := editFile(ctx, d, org, e.Name, func(u *unstructured.Unstructured) error {
+				if err := e.Mutate(u); err != nil {
+					return err
+				}
+				u.Object = ep.assign(u.Object).(map[string]interface{})
+				return nil
+			})
+			if err != nil {
+				return Outcome{}, err
+			}
+			files, objs = append(files, appFile{other, blob}), append(objs, other)
+		}
 		var mark *gitwrite.FileChange
-		if len(before) > 0 || len(contextPaths(obj)) > 0 {
+		if len(edits) > 0 || len(before) > 0 || len(contextPaths(obj)) > 0 {
 			if readErr != nil {
 				return Outcome{}, readErr
 			}
-			if mark, err = ep.guard([]*unstructured.Unstructured{obj}); err != nil {
+			if mark, err = ep.guard(objs); err != nil {
 				return Outcome{}, err
 			}
 		}
 		var out Outcome
-		if mark == nil {
+		if mark == nil && len(edits) > 0 {
+			out, err = commitFiles(ctx, d, org, files, summary("Update", name), author, via, true)
+		} else if mark == nil {
 			out, err = Submit(ctx, d, scope, repo, []*unstructured.Unstructured{obj}, nil, applicationPathOf, summary("Update", name), author, via, want, nil)
 		} else {
 			markFile := *mark
-			out, err = commitFiles(ctx, d, org, []appFile{{obj, want}}, summary("Update", name), author, via, true, markFile)
+			out, err = commitFiles(ctx, d, org, files, summary("Update", name), author, via, true, markFile)
 		}
 		var conflict *gitwrite.ConflictError
-		if gitwrite.IsConflict(err) && (ifMatch == "" || (errors.As(err, &conflict) && conflict.Path == EpochsPath)) && try < updateRetries {
+		if gitwrite.IsConflict(err) && (ifMatch == "" || (errors.As(err, &conflict) && edited[conflict.Path])) && try < updateRetries {
 			continue
 		}
 		return out, err

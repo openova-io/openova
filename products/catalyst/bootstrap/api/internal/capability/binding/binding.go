@@ -31,21 +31,27 @@ import (
 )
 
 // Path is the OpenBao path of one binding, in the mounted tier of the secrets area:
-// mounted/data/<consumer namespace>/shared/binding-<alias>/e<epoch>. One object at that path holds exactly the
-// contract keys, written by the one provider Application whose Context names it.
-func Path(consumerNamespace, alias string, epoch int) string {
-	return fmt.Sprintf("%se%d", pathStem(consumerNamespace, alias), epoch)
+// mounted/data/<consumer namespace>/shared/binding-<alias>/e<epoch>, which every service account of the
+// namespace reads, or mounted/data/<consumer namespace>/sa/<serviceAccount>/binding-<alias>/e<epoch>, which
+// this one alone reads. One object at that path holds exactly the contract keys, written by the one provider
+// Application whose Context names it.
+func Path(consumerNamespace, serviceAccount, alias string, epoch int) string {
+	return fmt.Sprintf("%se%d", pathStem(consumerNamespace, serviceAccount, alias), epoch)
 }
 
 // PendingPath is the path the install route writes into a Context and a consumer's binding: its epoch is the
 // pending one of the capability (intent.PendingEpoch), which the commit that creates them replaces by an epoch
 // of the Organization never handed out before. So every provider Application writes a path of its own.
-func PendingPath(consumerNamespace, alias, capabilityName string) string {
-	return pathStem(consumerNamespace, alias) + intent.PendingEpoch(capabilityName)
+func PendingPath(consumerNamespace, serviceAccount, alias, capabilityName string) string {
+	return pathStem(consumerNamespace, serviceAccount, alias) + intent.PendingEpoch(capabilityName)
 }
 
-func pathStem(consumerNamespace, alias string) string {
-	return fmt.Sprintf("mounted/data/%s/shared/binding-%s/", consumerNamespace, alias)
+func pathStem(consumerNamespace, serviceAccount, alias string) string {
+	readers := "shared"
+	if serviceAccount != "" {
+		readers = "sa/" + serviceAccount
+	}
+	return fmt.Sprintf("mounted/data/%s/%s/binding-%s/", consumerNamespace, readers, alias)
 }
 
 // MountPath is where a consumer container mounts the files of one binding.
@@ -86,7 +92,8 @@ var ProvidersDir = cloudprofile.DefaultDir
 // capability-not-required (the element's alias and capability are not a requires entry);
 // implementation-not-offered (the requested or default implementation is not offered on this Sovereign, or it
 // satisfies another contract version); implementation-wrong-capability (the requested Blueprint does not
-// provide the capability); context-field-invalid. HTTP 500 capability-index-invalid; HTTP 503
+// provide the capability); service-account-not-supported (the requires entry names a service account and the
+// implementation cannot keep a binding for one); context-field-invalid. HTTP 500 capability-index-invalid; HTTP 503
 // blueprint-unavailable when the Blueprint objects cannot be listed.
 func Resolve(ctx context.Context, client dynamic.Interface, idx capability.Index, consumer string, requires []capability.Requirement, sels []instances.BackingSelection) ([]*Resolved, *Refusal) {
 	refuse := func(code, format string, args ...interface{}) *Refusal {
@@ -148,6 +155,9 @@ func Resolve(ctx context.Context, client dynamic.Interface, idx capability.Index
 		if impl.Contract != req.Contract {
 			return nil, refuse("implementation-not-offered", "%s provides %s %s; %s requires %s", impl.Blueprint, sel.Capability, impl.Contract, consumer, req.Contract)
 		}
+		if err := req.CheckServiceAccount(impl.Blueprint); err != nil {
+			return nil, refuse("service-account-not-supported", "%v", err)
+		}
 		contract, ok := idx.Contract(sel.Capability, req.Contract)
 		if !ok {
 			return nil, refuse("implementation-not-offered", "the capability index declares no %s contract %s", sel.Capability, req.Contract)
@@ -200,13 +210,17 @@ func ContextEntry(r *Resolved, consumerBlueprint, consumerApp, consumerNS, conte
 			},
 		}
 	}
+	consumer := map[string]interface{}{"blueprint": consumerBP, "application": consumerApp, "namespace": consumerNS, "mode": "shared"}
+	if r.ServiceAccount != "" {
+		consumer["serviceAccount"] = r.ServiceAccount
+	}
 	e := map[string]interface{}{
 		"name":       consumerApp,
 		"capability": r.Capability,
 		"contract":   r.Contract,
 		"alias":      r.Alias,
-		"consumer":   map[string]interface{}{"blueprint": consumerBP, "application": consumerApp, "namespace": consumerNS, "mode": "shared"},
-		"binding":    map[string]interface{}{"path": PendingPath(consumerNS, r.Alias, r.Capability)},
+		"consumer":   consumer,
+		"binding":    map[string]interface{}{"path": PendingPath(consumerNS, r.ServiceAccount, r.Alias, r.Capability)},
 	}
 	for k, v := range r.Context {
 		e[k] = v
@@ -223,7 +237,7 @@ func Add(bindings map[string]interface{}, r *Resolved, consumerNS string) {
 	bindings[r.Alias] = map[string]interface{}{
 		"capability": r.Capability,
 		"contract":   r.Contract,
-		"path":       PendingPath(consumerNS, r.Alias, r.Capability),
+		"path":       PendingPath(consumerNS, r.ServiceAccount, r.Alias, r.Capability),
 		"mountPath":  MountPath(r.Alias),
 	}
 }
@@ -323,7 +337,8 @@ func sameContext(a, b map[string]interface{}) bool {
 }
 
 // Write sets spec.parameters.bindings of a consumer Application object, the reserved key the consumer chart
-// reads as .Values.bindings; the install route is its only writer. No bindings writes nothing.
+// reads as .Values.bindings. Its writers are the install route and, for a binding that goes to another service
+// account, the update route (move.go). No bindings writes nothing.
 func Write(app map[string]interface{}, bindings map[string]interface{}) error {
 	if len(bindings) == 0 {
 		return nil

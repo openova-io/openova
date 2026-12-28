@@ -200,6 +200,9 @@ func TestBuildRefuses(t *testing.T) {
 		{name: "alias required twice", file: "products/wiki/blueprint.yaml",
 			body: blueprint("bp-wiki", "  requires:\n    - {capability: object-storage, contract: v1, alias: objects}\n    - {capability: object-storage, contract: v1, alias: objects}\n"),
 			want: `products/wiki/blueprint.yaml: spec.requires lists alias "objects" twice`},
+		{name: "a service account for a capability that keeps no binding for one", file: "products/wiki/blueprint.yaml",
+			body: blueprint("bp-wiki", "  requires:\n    - {capability: object-storage, contract: v1, alias: objects, serviceAccount: vault}\n"),
+			want: `products/wiki/blueprint.yaml: spec.requires: `},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -225,6 +228,27 @@ func TestBuildRefuses(t *testing.T) {
 	})
 }
 
+// TestCheckServiceAccount — SEC-622: only bp-postgres keeps a binding for one service account; every other kind is
+// refused with a message that says what to choose, and an entry without an account is never touched.
+func TestCheckServiceAccount(t *testing.T) {
+	cases := []struct{ capability, account, implementation, want string }{
+		{"postgres", "", "bp-anything", ""},
+		{"object-storage", "", "", ""},
+		{"postgres", "vault", "", ""},
+		{"postgres", "vault", "bp-postgres", ""},
+		{"postgres", "vault", "bp-postgres-managed", "choose bp-postgres"},
+		{"object-storage", "vault", "", "cannot belong to one service account"},
+		{"postgres", "vault/../shared", "bp-postgres", "is not the name of a service account"},
+		{"postgres", "+", "bp-postgres", "is not the name of a service account"},
+	}
+	for _, tc := range cases {
+		err := Requirement{Capability: tc.capability, Contract: "v1", Alias: "sql", ServiceAccount: tc.account}.CheckServiceAccount(tc.implementation)
+		if (tc.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
+
 // TestBlueprintSchemaCapabilityFields — platform/_schemas/blueprint.schema.json: provides and requires as the
 // definition declares them, and a Blueprint with provides must be shareable.
 func TestBlueprintSchemaCapabilityFields(t *testing.T) {
@@ -246,6 +270,8 @@ func TestBlueprintSchemaCapabilityFields(t *testing.T) {
 	}{
 		{"provides on a shareable Blueprint", shareable + provides, true},
 		{"requires with an optional entry", "  requires: [{capability: object-storage, contract: v1, alias: objects, optional: true}]\n", true},
+		{"requires for one service account", "  requires: [{capability: postgres, contract: v1, alias: sql, serviceAccount: vault}]\n", true},
+		{"requires for a service account that is no name", "  requires: [{capability: postgres, contract: v1, alias: sql, serviceAccount: Vault/x}]\n", false},
 		{"provides without shareable", provides, false},
 		{"provides with shareable false", "  shareable: false\n" + provides, false},
 		{"provides with an unknown implementation", shareable + "  provides: [{capability: object-storage, contract: v1, implementation: managed}]\n", false},

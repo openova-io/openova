@@ -81,7 +81,8 @@
 #       names the fault.
 #   T11 the binding Jobs of bp-postgres (SVC-320): policy postgres-binding,
 #       exactly create and update on mounted/data/<caller's namespace>/
-#       shared/binding-* and read and delete on its metadata, nothing else
+#       shared/binding-* and sa/<any account>/binding-* (SEC-622), and read
+#       and delete on their metadata, nothing else
 #       (no read of a value); role postgres-binding (service accounts
 #       postgres-binding and *-postgres-binding of any namespace, audience
 #       openbao, 15m / 1h); both also with engines.db null.
