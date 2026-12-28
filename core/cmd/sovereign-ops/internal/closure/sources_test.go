@@ -56,8 +56,10 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
-// flags are the two maps as a child Sovereign's variables hold them: every
+// flags are the two maps in the form a child Sovereign's variables have: every
 // registry is read on the parent's, but the Crossplane packages at their own.
+// They hold every project of proxyKinds; the variables of a child whose parent
+// has no document of its own hold none for public.ecr.aws.
 func (w *world) flags(t *testing.T) []string {
 	t.Helper()
 	projects := map[string]string{w.origin.host(): "proxy-ghcr", w.parent.host(): "", xpkgName: "", "registry-1.docker.io": "proxy-dockerhub"}

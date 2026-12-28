@@ -194,7 +194,12 @@ registry everything without an endpoint, come from the origin. An image of a reg
 without a project is read at the host the release records for it (`source` in
 `release.yaml`). An artifact none of this gives a source is refused by name before a
 request, unless the Sovereign's registry already holds it. The digests of the signed bill
-decide what is accepted, whatever the source. The projects it pushes into are those of
+decide what is accepted, whatever the source. A follower region's copy asks that region's
+own addresses: `ORIGIN_PROXY_ENDPOINTS_JSON` and, for a candidate, `CATALOG_URL` depend on
+the region's cloud, so step 3 reads both from the follower's own
+`flux-system/sovereign-variables` and hands them to its Job. The same document renders the
+network rules of that region (slot 26), so the copy asks only what they admit. A follower
+whose document cannot be read stops the step by its name. The projects it pushes into are those of
 the registry projects Job of `platform/harbor`; a missing one is named.
 
 No channel is read. Before it copies anything, and so before a node or a Flux source

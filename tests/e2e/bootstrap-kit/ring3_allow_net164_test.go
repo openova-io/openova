@@ -1145,7 +1145,7 @@ const n164PackPush = "app.kubernetes.io/name=pack-push"
 var n164Reference = map[string]string{
 	"upstream.repoURL":                     "upstream.repoURL",
 	"closureCopy.originHost":               "bp-self-sovereign-cutover.closureCopyEnv",
-	"closureCopy.originProxyEndpointsJSON": "bp-self-sovereign-cutover.closureCopyEnv",
+	"closureCopy.originProxyEndpointsJSON": "closureCopy.originProxyEndpointsJSON",
 }
 
 // n164Denied are the rows of intended-denials.yaml: per namespace and

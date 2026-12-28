@@ -784,7 +784,8 @@ data:
      no-op): (1) a coredns-custom pin of registry.<fqdn> to THAT region's gateway
      (its load balancer address); (2) its ghcr-pull dockerconfig copied into the harbor ns (a
      secretKeyRef cannot cross namespaces) and its harbor-admin converged; (3) the
-     shared script, the release key and the version as a region-local ConfigMap
+     shared script, the release key, the version and the addresses that region's own
+     document reads from as a region-local ConfigMap
      and the rendered Job (default SA in the harbor ns, the follower runs no
      cutover release), whose closure-copy copies and verifies the same release.
     */}}
@@ -844,10 +845,26 @@ data:
       fi
 
       {{- /*
-       (3) distribute the shared script, the release key and the version the
-       primary copied into a region-local ConfigMap, then (re)create the Job
-       (delete a prior attempt first — a Job pod template is immutable). Only
-       __REGION__ and __REGISTRY_PIN_IP__ are substituted.
+       (2c) SOV-660: where THIS region reads. The endpoints of the other
+       registries and the address of a candidate's kit depend on the region's
+       cloud, so in a pair of two clouds they are not the primary's; the
+       network rules of the region (slot 26) admit those of its own document,
+       the one its slots are substituted from.
+      */}}
+      if ! kubectl --kubeconfig "${skc}" -n flux-system get configmap sovereign-variables -o json >/tmp/sec-variables.json; then
+        echo "[harbor-prewarm] FATAL: #6764 secondary region ${region}: its ConfigMap flux-system/sovereign-variables cannot be read, so the addresses this region pulls from are not known and its copy is not started" >&2
+        exit 1
+      fi
+      sec_endpoints=$(jq -r '.data.ORIGIN_PROXY_ENDPOINTS_JSON // ""' /tmp/sec-variables.json)
+      sec_kit=""
+      if [ -n "${RELEASE_CANDIDATE}" ]; then sec_kit=$(jq -r '.data.CATALOG_URL // ""' /tmp/sec-variables.json); fi
+
+      {{- /*
+       (3) distribute the shared script, the release key, the version the
+       primary copied and the region's own addresses (2c) into a region-local
+       ConfigMap, then (re)create the Job (delete a prior attempt first — a Job
+       pod template is immutable). Only __REGION__ and __REGISTRY_PIN_IP__ are
+       substituted.
       */}}
       echo "[harbor-prewarm] #7938 secondary region ${region}: also mirrors the pins of ${UPSTREAM_BRANCH} — closure-copy of release ${_cc_version} into this region's registry"
       kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" create configmap cutover-secondary-harbor-prewarm \
@@ -855,7 +872,8 @@ data:
         --from-literal=release-public-key-b64="${RELEASE_PUBLIC_KEY_B64}" \
         --from-literal=release-version="${_cc_version}" \
         --from-literal=release-candidate="${RELEASE_CANDIDATE}" \
-        --from-literal=release-candidate-kit="${RELEASE_CANDIDATE_KIT}" \
+        --from-literal=release-candidate-kit="${sec_kit}" \
+        --from-literal=origin-proxy-endpoints="${sec_endpoints}" \
         --dry-run=client -o yaml | kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" apply --server-side --force-conflicts --field-manager=self-sovereign-cutover -f -
       kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" delete job "${jobname}" --ignore-not-found=true >/dev/null 2>&1 || true
       sed "s/__REGION__/${region}/g; s/__REGISTRY_PIN_IP__/${_pin_ips:-}/g" /secondary-harbor-prewarm/secondary-harbor-prewarm-job.yaml >/tmp/sec-harbor-job.yaml
@@ -952,6 +970,8 @@ data:
            the two registries are reached and which version (closureCopy, values.yaml).
           */}}
           {{- include "bp-self-sovereign-cutover.closureCopyEnv" . | nindent 10 }}
+          {{- /* This region's own; a follower's come from its own document (2c). */}}
+          - {name: ORIGIN_PROXY_ENDPOINTS_JSON, value: {{ .Values.closureCopy.originProxyEndpointsJSON | quote }}}
           - name: RELEASE_VERSION
             value: {{ .Values.closureCopy.version | quote }}
           - {name: RELEASE_CANDIDATE, value: {{ .Values.closureCopy.candidate | quote }}}

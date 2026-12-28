@@ -19,8 +19,12 @@ the signed release's closure (every artifact its release.yaml lists) from the
 origin into THIS region's local Harbor and verifies that the registry serves
 it, before step 04 pivots this region's nodes at it. The release public key, the
 version step 03 copied (the Job stops without one) and, while that release is
-still a candidate, its id and its kit's address arrive as keys of the region-local
-ConfigMap `cutover-secondary-harbor-prewarm` the region-A leg creates. The API-scoped
+still a candidate, its id arrive as keys of the region-local ConfigMap
+`cutover-secondary-harbor-prewarm` the region-A leg creates. So do the two
+addresses that depend on the region's cloud, read from THIS region's own
+flux-system/sovereign-variables: its ORIGIN_PROXY_ENDPOINTS_JSON and the address of
+a candidate's kit, CATALOG_URL. They are what this region's network rules admit;
+in a pair of two clouds the primary's are others (SOV-660). The API-scoped
 prep a secondary's `default` SA cannot do — install the region-local CoreDNS
 pin, copy the ghcr cred, create that ConfigMap — is done by the region-A step-03
 leg through that region's admin kubeconfig (cutover-secondary-kubeconfigs).
@@ -60,6 +64,7 @@ data:
     RELEASE_VERSION=$(cat /work/release-version 2>/dev/null || true)
     RELEASE_CANDIDATE=$(cat /work/release-candidate 2>/dev/null || true)
     RELEASE_CANDIDATE_KIT=$(cat /work/release-candidate-kit 2>/dev/null || true)
+    ORIGIN_PROXY_ENDPOINTS_JSON=$(cat /work/origin-proxy-endpoints 2>/dev/null || true)
     echo "[secondary-harbor-prewarm] region-local release copy -> ${HARBOR_HOST}"
     if [ -z "${RELEASE_PUBLIC_KEY_B64}" ]; then
       echo "[secondary-harbor-prewarm] FATAL: no release public key in the ConfigMap cutover-secondary-harbor-prewarm — the release cannot be verified" >&2

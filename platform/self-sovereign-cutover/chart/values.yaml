@@ -867,6 +867,7 @@ closureCopy:
   # its CATALOG_URL. An id in the candidate form reads the release beside that
   # kit, on the kit's own registry when that is another than originHost,
   # verified with the same key; any other value is a promoted release.
+  # candidateKit is this region's; a follower's copy uses its own CATALOG_URL.
   candidate: ""
   candidateKit: ""
   # Where the artifacts of other registries are read, by the rule the nodes
@@ -875,6 +876,9 @@ closureCopy:
   # REGISTRY_PATH_XPKG, as slot 06a passes them, each a string. An artifact
   # none of them says a source for stops the step with its name. An empty
   # proxyProjectsJSON reads every artifact from originHost at its path.
+  # originProxyEndpointsJSON is this region's: it depends on the region's cloud,
+  # so step 3 reads a follower's from that follower's own
+  # flux-system/sovereign-variables.
   proxyProjectsJSON: ""
   originProxyEndpointsJSON: ""
   xpkgPath: "proxy-xpkg"
