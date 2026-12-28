@@ -1213,20 +1213,10 @@ spec:
       allowIntraClusterCIDRs:
         - "${CILIUM_NATIVE_ROUTING_CIDR}"
         - "10.96.0.0/12"
-      # #5017 keystone (a test Sovereign, 2026-07-12): the deny-egress hold must ALLOW
-      # the IaaS provider control-plane API so the CSI driver can attach
-      # volumes for pods that (re)schedule DURING the hold — step-08's own
-      # force-roll guarantees such pods. This was EMPTY on that test Sovereign (the #4596
-      # chart comment claimed "cloud-init populates per region" but the
-      # population site never existed) → the CCNP omitted the second cloud's API /24
-      # (one /24 — the ecs/evs/obs/iam/vpc/elb endpoints of one region of the
-      # second cloud all resolve there) → every EVS attach froze for the
-      # whole hold. PROVIDER_API_CIDRS_YAML is an inline-YAML array threaded
-      # from infra/providers/<cloud>/variables.tf provider_api_cidrs (Huawei
-      # default: the second cloud's API /24, Hetzner default []) via the cloud-init
-      # postBuild substitute map. Provider API ranges ONLY — the mothership
-      # + bastion live in different ranges and stay denied.
-      allowProviderCIDRs: ${PROVIDER_API_CIDRS_YAML:=[]}
+      # SOV-679: the opening to the cloud a region runs on (its API and its
+      # object storage) is not set here. This release runs in one region and
+      # its step holds every region, so the step reads the opening of each
+      # region from that region's own variables.
       # #4975 (Refs #3379 #3695): the Sovereign-local registry host is the FULL
       # `registry.${SOVEREIGN_FQDN}` (bp-harbor's HTTPRoute, see 19-harbor.yaml +
       # harborPublicURL above). The step-08 roll-set classifies a workload as

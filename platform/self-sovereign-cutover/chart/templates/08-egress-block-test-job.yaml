@@ -12,7 +12,8 @@ registry, and a cloud Workspace Ready and Synced before it must stay so.
 ALSO applied to every secondary region's cluster (kubeconfigs from the
 optional /secondary-kubeconfigs mount; empty on single-region = block
 inert), immediately before the survival window, with the SAME manifest
-(ALLOW_CIDRS + the #4596/#5020-5025 provider-API carve-outs inherited)
+(ALLOW_CIDRS inherited; SOV-679: the opening to the cloud's API and object
+storage is each region's own, read from that region's variables)
 plus a mesh-wide toEndpoints allow (cross-cluster pod identities that
 toCIDR never matches) and the Sovereign's OWN registry./gitea. gateway
 IPs. Every region's Flux must stay regression-free through the window
@@ -120,26 +121,15 @@ data:
           - name: ALLOW_CIDRS
             value: {{ .Values.egressTest.allowIntraClusterCIDRs | default (list "10.42.0.0/16" "10.43.0.0/16" "10.96.0.0/12") | join " " | quote }}
           {{- /*
-           #4596 — IaaS PROVIDER control-plane API CIDR allow-list. The deny-egress
-           hold must black-hole the MOTHERSHIP but NOT the cloud the Sovereign runs
-           ON: the CSI driver needs the provider API (Huawei ECS/EVS, Hetzner API)
-           to attach volumes for any pod that (re)schedules DURING the hold (the
-           catalyst-api-env-patch restart). Empty by default (no-op on providers
-           whose CSI/control-plane is reachable via the cluster/host paths);
-           cloud-init sets it per region (Huawei kom4dc: "212.72.2.0/24" — the API
-           /24, which EXCLUDES the bastion .24.x + the GitHub/mothership ranges).
-          */}}
-          - name: PROVIDER_API_CIDRS
-            value: {{ .Values.egressTest.allowProviderCIDRs | default (list) | join " " | quote }}
-          {{- /*
            #5359 — SECONDARY-REGION deny-egress legs. The sovereignty hold is
            applied to EVERY region's cluster (kubeconfigs from the optional
            /secondary-kubeconfigs mount) and every region must stay green
            through the window — a region-A-only hold proved nothing about
            region-B (hw288 false-positive cc=true). The secondary manifest
-           is the region-A manifest (ALLOW_CIDRS + PROVIDER_API_CIDRS
-           carve-outs inherited verbatim — the #4596/#5020-5025 CSI-freeze
-           trap catalog applies per-region) PLUS: a mesh-wide toEndpoints
+           is the region-A manifest without region-A's own cloud opening
+           PLUS: the secondary's own cloud opening (SOV-679 — the
+           #4596/#5020-5025 CSI-freeze trap catalog applies per-region, and
+           a region may run on another cloud), a mesh-wide toEndpoints
            allow (cross-cluster pod dials carry a ClusterMesh identity that
            toCIDR NEVER matches — the ipBlock/remote-identity lesson), the
            auto-resolved public IPs of the Sovereign's OWN
@@ -1285,6 +1275,24 @@ data:
               exit 1
             fi
             # tofu-pre-hold END
+            {{- /*
+             SOV-679 — what the hold leaves open to the cloud a region runs ON:
+             the cloud's API (the disk driver creates and attaches disks for
+             every pod that (re)schedules during the hold, #4596) and the
+             region's object storage (the databases archive there). The step
+             knows no cloud: cloud-opening reads each region's own variables
+             and writes one list of egress rules per region. A region whose
+             variables name no cloud API fails here, by its name, before any
+             region is under the hold.
+            */}}
+            # cloud-opening BEGIN
+            if [ "${ENFORCE_CIDR_BLOCK}" = "true" ] && [ "${DEFAULT_DENY_EGRESS}" = "true" ]; then
+              if ! co_out=$(/ops/sovereign-ops cloud-opening --out /work/cloud-opening --variables-namespace {{ $ip.variablesNamespace | quote }} --variables-name {{ $ip.variablesName | quote }}); then
+                step_fail "SOV-679: the hold did not begin, a region's opening to its own cloud is not known: $(printf '%s' "${co_out}" | jq -r '.error' 2>/dev/null || printf '%s' "${co_out}")"
+              fi
+              printf '%s' "${co_out}" | jq -r '.evidence[] | "[egress-block-test] SOV-679: " + .'
+            fi
+            # cloud-opening END
 
             POLICY_APPLIED=""
             if [ "${ENFORCE_CIDR_BLOCK}" = "true" ]; then
@@ -1340,24 +1348,6 @@ data:
                   */}}
                   echo "    - toCIDR:"
                   for cidr in ${ALLOW_CIDRS}; do
-                    echo "        - ${cidr}"
-                  done
-                  {{- /*
-                   #4596 — allow the IaaS PROVIDER control-plane API (Huawei
-                   ECS/EVS, Hetzner API, …) so the CSI driver can attach volumes
-                   for any pod that (re)schedules DURING the hold — notably the
-                   catalyst-api-env-patch restart that runs just before this step.
-                   The hold must black-hole the MOTHERSHIP (github.com / ghcr.io /
-                   harbor.openova.io), NOT the underlying IaaS the Sovereign runs
-                   ON. Denying the cloud CSI API wedged the cutover engine's own
-                   catalyst-api (live on 5150f96: FailedAttachVolume x5000 →
-                   ContainerCreating → engine down → cutoverComplete never set).
-                   These are the provider API ranges ONLY; the mothership + bastion
-                   live in DIFFERENT ranges and stay denied. Provider sets them via
-                   .Values.egressTest.allowProviderCIDRs (cloud-init populates per
-                   region, e.g. Huawei kom4dc "212.72.2.0/24").
-                  */}}
-                  for cidr in ${PROVIDER_API_CIDRS}; do
                     echo "        - ${cidr}"
                   done
                   {{- /*
@@ -1441,6 +1431,16 @@ data:
                  applies whichever branch emitted it.
                 */}}
               fi
+              {{- /*
+               SOV-679 — the manifest without a cloud is the base of every
+               region; region-A's own cloud opening goes into region-A's.
+              */}}
+              # cloud-opening-primary BEGIN
+              [ ! -f /work/egress-deny.yaml ] || cp /work/egress-deny.yaml /work/egress-deny-common.yaml
+              if [ "${DEFAULT_DENY_EGRESS}" = "true" ]; then
+                cat /work/cloud-opening/primary.yaml >>/work/egress-deny.yaml
+              fi
+              # cloud-opening-primary END
               {{- /*
                ── #3379 (omantel.biz, 2026-06-24): SHARED apply path. The
                `kubectl apply` + POLICY_APPLIED + teardown trap PREVIOUSLY
@@ -2131,7 +2131,7 @@ data:
             done
             if [ "${secondary_kubeconfig_count}" -gt 0 ] && [ "${POLICY_APPLIED}" = "yes" ]; then
               echo "[egress-block-test] #5359: extending the deny-egress hold to ${secondary_kubeconfig_count} secondary region(s)"
-              cp /work/egress-deny.yaml /work/egress-deny-secondary.yaml
+              cp /work/egress-deny-common.yaml /work/egress-deny-secondary.yaml
               if [ "${DEFAULT_DENY_EGRESS}" = "true" ]; then
                 {
                   {{- /*
@@ -2168,7 +2168,12 @@ data:
                  SIGKILLed prior run (idempotent re-run self-heal).
                 */}}
                 kubectl --kubeconfig "${sc_kc}" delete ciliumclusterwidenetworkpolicy cutover-egress-block --ignore-not-found=true 2>/dev/null || true
-                if kubectl --kubeconfig "${sc_kc}" apply -f /work/egress-deny-secondary.yaml; then
+                {{- /* SOV-679 — this region's own cloud opening, never region-A's. */}}
+                cp /work/egress-deny-secondary.yaml "/work/hold-${sc_region}.yaml"
+                if [ "${DEFAULT_DENY_EGRESS}" = "true" ]; then
+                  cat "/work/cloud-opening/${sc_region}.yaml" >>"/work/hold-${sc_region}.yaml"
+                fi
+                if kubectl --kubeconfig "${sc_kc}" apply -f "/work/hold-${sc_region}.yaml"; then
                   SECONDARY_POLICY_APPLIED="${SECONDARY_POLICY_APPLIED} ${sc_region}"
                   echo "[egress-block-test] #5359: deny-egress applied on secondary region ${sc_region}"
                 else

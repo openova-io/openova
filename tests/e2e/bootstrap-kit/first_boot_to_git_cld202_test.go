@@ -30,12 +30,14 @@ import (
 // door, so its ConfigMap holds the switches and ports that front door relies
 // on, and the cloud's API domain, the same in every region of that cloud; it
 // leaves out CILIUM_LB_IPAM_ENABLED, which no slot reads (NET-186). Every pack
-// names the release that brings its default StorageClass (SOV-642).
+// names the release that brings its default StorageClass (SOV-642) and the
+// addresses of its cloud's API, which the cutover's hold leaves open (SOV-679).
 var cld202Values = map[string]map[string]string{
-	"hetzner": {"POWERDNS_DNSDIST_HOSTPORT": "true", "STORAGE_DRIVER_RELEASE": "bp-hcloud-csi"},
-	"huawei":  cld202HostPortPack("bp-huawei-evs-csi"),
-	"local":   cld202HostPortPack("local-path"),
-	"aws":     cld202AWSPack,
+	"hetzner": {"POWERDNS_DNSDIST_HOSTPORT": "true", "STORAGE_DRIVER_RELEASE": "bp-hcloud-csi",
+		"PROVIDER_API_ENDPOINTS_YAML": `["https://api.hetzner.cloud","http://169.254.169.254"]`},
+	"huawei": cld202HostPortPack("bp-huawei-evs-csi", `["https://*.${OBJECT_STORAGE_REGION}.${CLOUD_API_DOMAIN}","${CLOUD_AUTH_URL}"]`),
+	"local":  cld202HostPortPack("local-path", "[]"),
+	"aws":    cld202AWSPack,
 }
 
 var cld202AWSPack = map[string]string{
@@ -49,9 +51,10 @@ var cld202AWSPack = map[string]string{
 	"SOVEREIGN_GATEWAY_HTTP_PORT":        "80",
 	"CLOUD_API_DOMAIN":                   "amazonaws.com",
 	"STORAGE_DRIVER_RELEASE":             "bp-aws-ebs-csi",
+	"PROVIDER_API_ENDPOINTS_YAML":        `["https://*.${OBJECT_STORAGE_REGION}.amazonaws.com","https://iam.amazonaws.com","http://169.254.169.254"]`,
 }
 
-func cld202HostPortPack(storageDriver string) map[string]string {
+func cld202HostPortPack(storageDriver, apiEndpoints string) map[string]string {
 	return map[string]string{
 		"CILIUM_LB_IPAM_ENABLED":             "true",
 		"CILIUM_CLUSTERMESH_PROXY_ENABLED":   "true",
@@ -62,6 +65,7 @@ func cld202HostPortPack(storageDriver string) map[string]string {
 		"SOVEREIGN_GATEWAY_HTTPS_PORT":       "443",
 		"SOVEREIGN_GATEWAY_HTTP_PORT":        "80",
 		"STORAGE_DRIVER_RELEASE":             storageDriver,
+		"PROVIDER_API_ENDPOINTS_YAML":        apiEndpoints,
 	}
 }
 

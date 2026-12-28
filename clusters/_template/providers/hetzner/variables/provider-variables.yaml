@@ -10,3 +10,8 @@ data:
   # The release of this pack that brings the default StorageClass; storage-ready
   # (slot 15b) waits for it.
   STORAGE_DRIVER_RELEASE: "bp-hcloud-csi"
+  # What the deny-egress hold of the cutover leaves open to this region's own
+  # cloud, beside its object storage (SOV-679). The API has one host name and no
+  # fixed address. The disk driver reads its server from the metadata address,
+  # which stays closed to every pod without the metadata label.
+  PROVIDER_API_ENDPOINTS_YAML: '["https://api.hetzner.cloud","http://169.254.169.254"]'

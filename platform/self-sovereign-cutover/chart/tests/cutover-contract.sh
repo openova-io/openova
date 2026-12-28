@@ -971,45 +971,18 @@ if ! grep -A1 'name: LOCAL_REGISTRY_PIN_ENABLED' "$TMP/render.yaml" | grep_q 'va
 fi
 echo "  PASS (step-04 pins registry.<fqdn> to the gateway VIP on the node /etc/hosts; LB-ingress VIP with HOST_IP hostNetwork fallback; DNS-free; removed on rollback; default enabled)"
 
-echo "[cutover-contract] Case 47: Step-08 deny-egress CCNP allows the IaaS provider API CIDRs — egressTest.allowProviderCIDRs threads into PROVIDER_API_CIDRS + the CCNP writer's toCIDR loop (#5017 keystone, Refs #4596 #3379)"
-# hw242 live (2026-07-12): the deny-egress hold omitted the Huawei kom4dc API
-# /24 (212.72.2.0/24) because egressTest.allowProviderCIDRs was EMPTY — the
-# #4596 comment claimed "cloud-init populates per region" but the population
-# site never existed. Every EVS attach froze for the whole hold, so the
-# step-08 force-rolls could never complete. This case locks the CHART half of
-# the population chain (infra provider_api_cidrs → cloudinit
-# PROVIDER_API_CIDRS_YAML → 06a slot → these values): the value must reach the
-# Job env AND the CCNP writer must emit each entry under the allow toCIDR.
-helm template smoke-providercidr . --set 'egressTest.allowProviderCIDRs={212.72.2.0/24}' > "$TMP/render-providercidr.yaml"
-# (1) the Job env carries the provider CIDR (space-joined list).
-if ! grep -A1 'name: PROVIDER_API_CIDRS' "$TMP/render-providercidr.yaml" | grep_q 'value: "212.72.2.0/24"'; then
-  echo "FAIL: egressTest.allowProviderCIDRs does not reach the Step-08 Job env PROVIDER_API_CIDRS (#5017)" >&2
+echo "[cutover-contract] Case 47: Step-08 deny-egress hold leaves open each region's own cloud, read from that region's variables (SOV-679, was #5017)"
+# The chart carries no cloud's address: a value or an env of the Job would be the
+# first region's for every region. tests/egress-hold-own-cloud.sh runs the blocks.
+if grep_q 'PROVIDER_API_CIDRS$\|allowProviderCIDRs' "$TMP/render.yaml"; then
+  echo "FAIL: the Step-08 Job is given one cloud's API ranges for every region (SOV-679)" >&2
   exit 1
 fi
-# (2) default render → env EMPTY (providers without a pinnable API range are a
-# no-op; the allow-list never silently widens).
-if ! grep -A1 'name: PROVIDER_API_CIDRS' "$TMP/render.yaml" | grep_q 'value: ""'; then
-  echo "FAIL: PROVIDER_API_CIDRS must default to empty (chart default allowProviderCIDRs: []) (#5017)" >&2
+if ! grep_q '/ops/sovereign-ops cloud-opening --out /work/cloud-opening --variables-namespace "flux-system" --variables-name "sovereign-variables"' "$TMP/render.yaml"; then
+  echo "FAIL: Step-08 does not read each region's own cloud opening from its variables (SOV-679)" >&2
   exit 1
 fi
-# (3) the step-08 script writes each PROVIDER_API_CIDRS entry into the CCNP —
-# the writer loop must sit INSIDE the default-deny allow-list (toCIDR) section,
-# i.e. after the ALLOW_CIDRS loop and before the toEntities block.
-step08_block="$(awk '/name: cutover-egress-block-test-script|cutover-order: "6"/{c=1} c{print}' "$TMP/render-providercidr.yaml")"
-if ! grep -q 'for cidr in ${PROVIDER_API_CIDRS}' <<<"$step08_block"; then
-  echo "FAIL: Step-08 CCNP writer has no PROVIDER_API_CIDRS loop — provider API CIDRs never reach the deny-egress allow-list (#5017)" >&2
-  exit 1
-fi
-# Line-order anchors: the PROVIDER loop must sit after the ALLOW_CIDRS loop
-# and before the EMITTED toEntities line (not a comment mention of it).
-a_ln="$(grep -n 'for cidr in ${ALLOW_CIDRS}' <<<"$step08_block" | head1 | cut -d: -f1)"
-p_ln="$(grep -n 'for cidr in ${PROVIDER_API_CIDRS}' <<<"$step08_block" | head1 | cut -d: -f1)"
-e_ln="$(grep -n 'echo "    - toEntities:"' <<<"$step08_block" | head1 | cut -d: -f1)"
-if [ -z "$a_ln" ] || [ -z "$p_ln" ] || [ -z "$e_ln" ] || [ "$a_ln" -ge "$p_ln" ] || [ "$p_ln" -ge "$e_ln" ]; then
-  echo "FAIL: PROVIDER_API_CIDRS loop must emit inside the CCNP toCIDR allow-list (after ALLOW_CIDRS at line ${a_ln:-?}, before the toEntities emit at line ${e_ln:-?}; got PROVIDER at line ${p_ln:-?}) (#5017)" >&2
-  exit 1
-fi
-echo "  PASS (allowProviderCIDRs → Job env → CCNP toCIDR allow-list; default empty)"
+echo "  PASS (no cloud's address in the chart; the openings come from each region's variables)"
 
 echo "[cutover-contract] Case 48: Step-08 fresh-pull budget — 600s default + per-node DaemonSet scaling (#5022, hw242 run 3)"
 # A 6-node DaemonSet rolls per-node SEQUENTIALLY under RollingUpdate
@@ -1690,12 +1663,12 @@ if ! grep -qF -- '--kubeconfig-dir=/secondary-kubeconfigs' "$S05"; then
   c71_fail=1
 fi
 # (c) Step-08 leg: the secondary hold manifest is a COPY of the region-A
-# manifest (so ALLOW_CIDRS + the #4596/#5020-5025 provider-API carve-outs are
-# inherited verbatim), plus the mesh toEndpoints allow (toCIDR never matches a
+# manifest before region-A's own cloud opening goes in (so ALLOW_CIDRS is
+# inherited verbatim; SOV-679: the cloud opening is each region's own), plus the mesh toEndpoints allow (toCIDR never matches a
 # ClusterMesh remote identity), delete-before-apply self-heal, teardown on
 # every path, and per-region verdicts.
-if ! grep -q 'cp /work/egress-deny.yaml /work/egress-deny-secondary.yaml' "$S08"; then
-  echo "FAIL: step-08 secondary manifest is not derived from the region-A manifest — the provider-API carve-outs (#4596/#5020-5025) would not be inherited (#5359)" >&2
+if ! grep -q 'cp /work/egress-deny-common.yaml /work/egress-deny-secondary.yaml' "$S08"; then
+  echo "FAIL: step-08 secondary manifest is not derived from the manifest all regions share — the Sovereign's own ranges would not be inherited (#5359)" >&2
   c71_fail=1
 fi
 # #7900: the allow must select the endpoints of EVERY cluster of the mesh. An
