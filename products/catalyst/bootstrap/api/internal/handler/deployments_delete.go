@@ -46,8 +46,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudkeyuse"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // noteAppend joins a new note fragment onto an existing one with "; ".
@@ -115,6 +117,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	poolDomain := dep.pdmPoolDomain
 	subdomain := dep.pdmSubdomain
 	domainMode := dep.Request.SovereignDomainMode
+	owner, req := dep.OwnerEmail, dep.Request
 	dep.mu.Unlock()
 
 	// Adopted deployments are customer-owned Sovereigns. Don't allow
@@ -148,6 +151,16 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		DeploymentID:  id,
 		SovereignFQDN: fqdn,
 		Mode:          "record-only",
+	}
+
+	// The Sovereign may still run with its cloud key: the key's fingerprint and mark outlive the record (package cloudkeyuse).
+	if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, status, owner, req, provisioner.New().WorkDir)); ok && h.store != nil {
+		if err := h.store.KeepDeleted(kept); err != nil {
+			h.log.Error("delete-deployment: the fingerprint of the cloud key was not kept; nothing was deleted", "id", id, "err", err)
+			out.Note = "nothing was deleted: the fingerprint of the cloud key could not be kept: " + err.Error()
+			writeJSON(w, http.StatusInternalServerError, out)
+			return
+		}
 	}
 
 	// First the in-memory row: background work that still holds it reads

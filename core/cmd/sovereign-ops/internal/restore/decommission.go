@@ -8,6 +8,8 @@ package restore
 // under tofu-state/ of the Sovereign's bucket, destroys every bootstrap unit
 // of the provider's pack, then the base, and prints OpenTofu's destroy log.
 // The bucket of the state stays: it holds the state of the destroy itself.
+// decommission-check runs every check of it and destroys nothing; it is the
+// gate before the owner deletes the Sovereign's OpenBao.
 
 import (
 	"bytes"
@@ -63,6 +65,8 @@ var unitName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 type decom struct {
 	config
 	module, inputs, fqdn string
+	// check stops before the first destroy.
+	check bool
 }
 
 // decomFlags is every string flag of decommission: those of restore-drill
@@ -83,19 +87,33 @@ func decomFlags(c *decom) []stringFlag {
 
 // DecommissionMain runs decommission with the flags of args.
 func DecommissionMain(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
-	c := decom{}
+	return decommissionMain(ctx, decom{}, args, stderr)
+}
+
+// CheckMain runs decommission-check: the refusals of decommission with the
+// same flags, and no destroy.
+func CheckMain(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
+	return decommissionMain(ctx, decom{check: true}, args, stderr)
+}
+
+func decommissionMain(ctx context.Context, c decom, args []string, stderr io.Writer) ([]string, error) {
+	name, usage := "decommission", decommissionUsage
+	if c.check {
+		name += "-check"
+		usage = strings.Replace(usage, "decommission", name, 1)
+	}
 	flags := decomFlags(&c)
-	set := flag.NewFlagSet("decommission", flag.ContinueOnError)
+	set := flag.NewFlagSet(name, flag.ContinueOnError)
 	set.SetOutput(stderr)
 	for _, f := range flags {
 		set.StringVar(f.v, f.name, f.def, f.help)
 	}
 	if err := set.Parse(args); err != nil || set.NArg() != 0 {
-		return nil, errors.New(decommissionUsage)
+		return nil, errors.New(usage)
 	}
 	for _, f := range flags {
 		if *f.v == "" && f.name != "tofu-cli-config" {
-			return nil, fmt.Errorf("--%s is required; %s", f.name, decommissionUsage)
+			return nil, fmt.Errorf("--%s is required; %s", f.name, usage)
 		}
 	}
 	for _, f := range flags {
@@ -109,7 +127,8 @@ func DecommissionMain(ctx context.Context, args []string, stderr io.Writer) ([]s
 
 // decommission refuses before anything starts unless it runs outside any
 // cluster, the inputs name the Sovereign of --confirm-fqdn, the module's
-// pack reads and the folder _shared is beside the module; it refuses before
+// pack reads, every further cloud of the Sovereign is proven destroyed and the
+// folder _shared is beside the module; it refuses before
 // the first destroy unless the base pulls as a state that names the
 // Sovereign of --confirm-fqdn and every state with resources is the base, a
 // unit of the pack with its var-file, or the canary's with terraform_data
@@ -118,7 +137,12 @@ func decommission(ctx context.Context, c decom, d deps, log io.Writer) (evidence
 	if os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
 		return nil, errors.New("decommission runs on the owner's machine outside any cluster, and this process runs in a Pod (KUBERNETES_SERVICE_HOST is set); nothing is destroyed")
 	}
-	if err := confirm(c); err != nil {
+	base, err := confirm(c)
+	if err != nil {
+		return nil, err
+	}
+	others, err := provenDestroyed(c, base)
+	if err != nil {
 		return nil, err
 	}
 	units, err := packUnits(c.module)
@@ -154,7 +178,7 @@ func decommission(ctx context.Context, c decom, d deps, log io.Writer) (evidence
 			evidence = append(evidence, fmt.Sprintf("the scratch OpenBao (pid %d) is stopped", ch.pid))
 		}()
 	}
-	evidence = append(evidence, opened...)
+	evidence = append(append(evidence, others...), opened...)
 	if err != nil {
 		return evidence, err
 	}
@@ -177,6 +201,9 @@ func decommission(ctx context.Context, c decom, d deps, log io.Writer) (evidence
 	if len(plan.order) == 0 {
 		return append(evidence, "no state holds a resource to destroy: nothing is left to destroy"), nil
 	}
+	if c.check {
+		return append(evidence, "checked only, nothing is destroyed: decommission would destroy "+strings.Join(plan.order, ", ")), nil
+	}
 	if err := copyTree(filepath.Dir(c.module), filepath.Join(work, "tree")); err != nil {
 		return evidence, fmt.Errorf("copy the module: %w", err)
 	}
@@ -191,24 +218,24 @@ func decommission(ctx context.Context, c decom, d deps, log io.Writer) (evidence
 }
 
 // confirm refuses var-files that are not JSON objects and a --confirm-fqdn
-// that is not the sovereign_fqdn of the base inputs. An error never holds
+// that is not the sovereign_fqdn of the base inputs, which it returns. An error never holds
 // the content of a var-file.
-func confirm(c decom) error {
+func confirm(c decom) (map[string]json.RawMessage, error) {
 	base, err := varFile(filepath.Join(c.inputs, baseInputs), "the base inputs")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := varFile(filepath.Join(c.inputs, secretInputs), "the base secret inputs"); err != nil {
-		return err
+		return nil, err
 	}
 	var fqdn string
 	if json.Unmarshal(base["sovereign_fqdn"], &fqdn) != nil || fqdn == "" {
-		return fmt.Errorf("the base inputs %s name no sovereign_fqdn; nothing is destroyed", filepath.Join(c.inputs, baseInputs))
+		return nil, fmt.Errorf("the base inputs %s name no sovereign_fqdn; nothing is destroyed", filepath.Join(c.inputs, baseInputs))
 	}
 	if fqdn != c.fqdn {
-		return fmt.Errorf("--confirm-fqdn %s is not the Sovereign of the inputs, %s; nothing is destroyed", c.fqdn, fqdn)
+		return nil, fmt.Errorf("--confirm-fqdn %s is not the Sovereign of the inputs, %s; nothing is destroyed", c.fqdn, fqdn)
 	}
-	return nil
+	return base, nil
 }
 
 // varFile reads a var-file of the inputs, which must be a JSON object.
@@ -295,12 +322,12 @@ type decomRun struct {
 	log  io.Writer
 }
 
-// state is a pulled state: the managed resource instances it holds.
 // state is a pulled state: its managed resource instances, whether it pulled
-// as nothing, and the Sovereign its output sovereign_fqdn names.
+// as nothing, its lineage, and the Sovereign its output sovereign_fqdn names.
 type state struct {
 	instances []instance
 	absent    bool
+	lineage   string
 	fqdn      string
 }
 
@@ -374,7 +401,7 @@ func parseState(pulled []byte) (state, error) {
 	if err := json.Unmarshal(pulled, &doc); err != nil {
 		return state{}, errors.New("it did not open to a state document")
 	}
-	s := state{absent: doc.Lineage == "" && doc.Serial == 0 && len(doc.Resources) == 0}
+	s := state{lineage: doc.Lineage, absent: doc.Lineage == "" && doc.Serial == 0 && len(doc.Resources) == 0}
 	_ = json.Unmarshal(doc.Outputs["sovereign_fqdn"].Value, &s.fqdn)
 	for _, res := range doc.Resources {
 		if res.Mode != "managed" {
