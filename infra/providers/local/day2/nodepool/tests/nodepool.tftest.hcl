@@ -173,7 +173,7 @@ run "node_registry_file_before_the_switch" {
   }
 
   assert {
-    condition     = one([for f in yamldecode(one([for u in docker_container.node[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]) == var.registry_mirror_yaml
+    condition     = jsonencode(yamldecode(one([for f in yamldecode(one([for u in docker_container.node[0].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]))) == jsonencode(yamldecode(var.registry_mirror_yaml))
     error_message = "The node registry file is not the body of registry_mirror_yaml."
   }
 }
