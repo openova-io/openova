@@ -21,5 +21,6 @@ data:
   # cloud, beside its object storage and the installation's address ranges
   # (PROVIDER_API_CIDRS_YAML), which may be empty (SOV-679). Every service of a
   # region answers one label under the region's domain; the identity address is
-  # the installation's.
-  PROVIDER_API_ENDPOINTS_YAML: '["https://*.${OBJECT_STORAGE_REGION}.${CLOUD_API_DOMAIN}","${CLOUD_AUTH_URL}"]'
+  # the installation's. A region first booted by an older release holds the two
+  # values under their former names, as slots 55b and 55c read them.
+  PROVIDER_API_ENDPOINTS_YAML: '["https://*.${OBJECT_STORAGE_REGION}.${CLOUD_API_DOMAIN:=${HUAWEI_CLOUD_DOMAIN}}","${CLOUD_AUTH_URL:=${HUAWEI_AUTH_URL}}"]'

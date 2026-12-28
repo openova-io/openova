@@ -1,6 +1,7 @@
 package cloudopening
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,9 @@ const repo = "../../../../.."
 // sovereign-variables, and what its hold must and must not leave open.
 type region struct {
 	vars map[string]string
+	// former names the keys a region first booted by an older release holds
+	// under another name; its variables are written at first boot only.
+	former map[string]string
 	// open and shut are "host:port"; a host is a name or an address.
 	open, shut []string
 }
@@ -66,6 +70,7 @@ var packs = map[string]region{
 			"OBJECT_STORAGE_REGION": "region-b", "OBJECT_STORAGE_ENDPOINT": "https://obs.region-b.cloud.example.test",
 			"CLOUD_API_DOMAIN": "cloud.example.test", "CLOUD_AUTH_URL": "https://identity.example.test/v3",
 		},
+		former: map[string]string{"CLOUD_API_DOMAIN": "HUAWEI_CLOUD_DOMAIN", "CLOUD_AUTH_URL": "HUAWEI_AUTH_URL"},
 		open: []string{
 			"evs.region-b.cloud.example.test:443", "ecs.region-b.cloud.example.test:443", "identity.example.test:443",
 			"obs.region-b.cloud.example.test:443", "a-bucket.obs.region-b.cloud.example.test:443", "198.51.100.7:443",
@@ -82,15 +87,18 @@ var packs = map[string]region{
 }
 
 // packConstants reads provider-variables of a pack from the kit, substituted
-// with the region's own variables as Flux does, with no substitution left open.
+// with the region's own variables as Flux does: ${KEY}, or ${KEY:=${FORMER}},
+// which takes the second key where the first is absent or empty.
 func packConstants(t *testing.T, pack string, vars map[string]string) map[string]string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(repo, "clusters", "_template", "providers", pack, "variables", "provider-variables.yaml")) //nolint:gosec // G304: a file of the kit
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := regexp.MustCompile(`\$\{([A-Z_]+)\}`).ReplaceAllStringFunc(string(raw), func(s string) string {
-		return vars[strings.Trim(s, "${}")]
+	ref := regexp.MustCompile(`\$\{([A-Z_]+)(?::=\$\{([A-Z_]+)\})?\}`)
+	text := ref.ReplaceAllStringFunc(string(raw), func(s string) string {
+		m := ref.FindStringSubmatch(s)
+		return cmp.Or(vars[m[1]], vars[m[2]])
 	})
 	var cm struct {
 		Data map[string]string `json:"data"`
@@ -180,6 +188,17 @@ func TestEveryPackSuppliesItsOpening(t *testing.T) {
 		// that rule is there only when a name is.
 		if strings.Contains(opening, "toFQDNs") != strings.Contains(opening, `"dns":[{"matchPattern":"*"}]`) {
 			t.Errorf("pack %s: rules by name and the DNS rule do not go together\n%s", pack, opening)
+		}
+		// A region that still holds the former names has the same opening.
+		if len(r.former) > 0 {
+			old := maps.Clone(r.vars)
+			for key, former := range r.former {
+				old[former] = old[key]
+				delete(old, key)
+			}
+			if got, err := Opening(merged(packConstants(t, pack, old), old)); err != nil || got != opening {
+				t.Errorf("pack %s: a region with the former names of its variables opens %q (%v), want\n%s", pack, got, err, opening)
+			}
 		}
 		// Without what the pack writes, and with no range, the region is refused.
 		bare := merged(r.vars, map[string]string{"PROVIDER_API_CIDRS_YAML": "[]"})

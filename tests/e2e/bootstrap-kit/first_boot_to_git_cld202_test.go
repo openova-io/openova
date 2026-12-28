@@ -35,7 +35,7 @@ import (
 var cld202Values = map[string]map[string]string{
 	"hetzner": {"POWERDNS_DNSDIST_HOSTPORT": "true", "STORAGE_DRIVER_RELEASE": "bp-hcloud-csi",
 		"PROVIDER_API_ENDPOINTS_YAML": `["https://api.hetzner.cloud","http://169.254.169.254"]`},
-	"huawei": cld202HostPortPack("bp-huawei-evs-csi", `["https://*.${OBJECT_STORAGE_REGION}.${CLOUD_API_DOMAIN}","${CLOUD_AUTH_URL}"]`),
+	"huawei": cld202HostPortPack("bp-huawei-evs-csi", `["https://*.${OBJECT_STORAGE_REGION}.${CLOUD_API_DOMAIN:=${HUAWEI_CLOUD_DOMAIN}}","${CLOUD_AUTH_URL:=${HUAWEI_AUTH_URL}}"]`),
 	"local":  cld202HostPortPack("local-path", "[]"),
 	"aws":    cld202AWSPack,
 }
