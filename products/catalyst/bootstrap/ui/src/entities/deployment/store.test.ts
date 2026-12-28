@@ -150,4 +150,15 @@ describe('wizard store — persistence hygiene', () => {
       expect(parsed.state.registrarType).toBe('cloudflare')
     }
   })
+
+  it('never keeps the answer on the cloud key, and forgets it with the key', () => {
+    useWizardStore.setState({ ...INITIAL_WIZARD_STATE })
+    expect(useWizardStore.getState().credentialShared).toBeNull()
+    useWizardStore.getState().setCredentialShared(false)
+    const raw = window.localStorage.getItem('openova-catalyst-wizard')
+    expect(raw).toBeTruthy()
+    expect('credentialShared' in (JSON.parse(raw!) as { state: object }).state).toBe(false)
+    useWizardStore.getState().setCredential('access_key', 'another')
+    expect(useWizardStore.getState().credentialShared).toBeNull()
+  })
 })

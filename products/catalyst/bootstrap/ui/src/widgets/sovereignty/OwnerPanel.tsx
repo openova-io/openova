@@ -81,7 +81,7 @@ export function OwnerPanel({ status, onCheckNow, checking, checkError, onKeyStor
             data-reason={wait.reason}
             className="mb-3 rounded-md border border-[oklch(60%_0.18_220)] bg-[var(--color-bg)] p-3 text-xs text-[var(--color-text)]"
           >
-            <h4 className="text-sm font-semibold text-[var(--color-text-strong)]">Waiting for you</h4>
+            <h4 className="text-sm font-semibold text-[var(--color-text-strong)]">Your cloud key</h4>
             <div className="mt-1">
               <WaitText wait={wait} />
             </div>
@@ -101,7 +101,7 @@ export function OwnerPanel({ status, onCheckNow, checking, checkError, onKeyStor
       </div>
 
       {request && (asksForKey || mayReplace) ? (
-        <OwnCloudKeyForm request={request} replacing={mayReplace} onStored={onKeyStored} />
+        <OwnCloudKeyForm request={request} next="The cutover goes on with it." replacing={mayReplace} onStored={onKeyStored} />
       ) : null}
 
       {wait && !asksForKey && onCheckNow && status.failedStep !== undefined ? (
