@@ -4,6 +4,7 @@
 schema: openova.io/mutating-routes/v1
 operations: [restart, exec, job-retry, reconcile, machine-run]
 routes:
+  - {component: alert-relay, method: POST, path: "/webhook", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: auth, method: POST, path: "/auth/google/callback", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: auth, method: POST, path: "/auth/login", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: auth, method: POST, path: "/auth/logout", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
@@ -344,6 +345,7 @@ routes:
   - {component: domain, method: DELETE, path: "/domain/domains/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: domain, method: POST, path: "/domain/subdomains", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: domain, method: POST, path: "/domain/verify/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: model-meter, method: POST, path: "/v1/", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: POST, path: "/notification/send", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: PUT, path: "/v1/caller/keys", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: DELETE, path: "/v1/callers/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
