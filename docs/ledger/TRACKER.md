@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T04:15:03Z` |
+| Last refreshed | `2026-12-28T04:30:08Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-28T04:29 | [#11620](https://github.com/openova-io/openova/pull/11620) | #7087 | docs(plan): rows from the install of a pair and from the sec |
 | 2026-12-28T03:32 | [#11607](https://github.com/openova-io/openova/pull/11607) | #7087 | docs(plan): rows from the second readers of the last repairs |
 | 2026-12-28T04:07 | [#11605](https://github.com/openova-io/openova/pull/11605) | #7087 | docs(plan): the tasks merged on 28 December carry their merg |
 | 2026-12-28T02:59 | [#11578](https://github.com/openova-io/openova/pull/11578) | #7087 | docs(plan): two finished repairs carry their merge commits |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-27T14:31 | [#11467](https://github.com/openova-io/openova/pull/11467) | #7087 | docs(plan): 22 more merged repairs carry their merge commit |
 | 2026-12-27T14:30 | [#11466](https://github.com/openova-io/openova/pull/11466) | #7087 | docs(plan): nine tasks found today and the right size of thi |
 | 2026-12-27T11:32 | [#11463](https://github.com/openova-io/openova/pull/11463) | #11394 | fix(node-content): a new content version for the first-boot  |
-| 2026-12-27T12:52 | [#11462](https://github.com/openova-io/openova/pull/11462) | #7087 | fix(harbor): each region of a multi-region Sovereign keeps i |
 
 ---
 
