@@ -35,19 +35,32 @@ are available, fewer than `OWNCI_MAX_LIGHT` (8) light workflows run, and 20 seco
 since the last start. A light workflow first waits for the run of the same workflow that goes
 on, so that it holds no place while it waits. The jobs of `host-jobs.txt` (the install check
 `conformance-local` and `test-mesh-hermetic`, which bring two regions of the local pack up) run
-on the machine itself, one at a time.
+on a machine itself, one at a time on each machine.
+
+**Where a host workflow runs.** All host workflows of a head queue at once, each on the machine
+where it starts soonest (`host-run.sh`, `pick-host.sh`: fewest host workflows running and waiting
+(a release chain that runs there counts as one, and so does a workflow of the same run that was just
+sent there), memory over the floor, no light workflow waiting, then the load; the head's own machine unless
+another is better). A machine with less than `OWNCI_MIN_DISK_GB` (40) of free disk is passed over.
+Choosing takes nothing: the one place of a machine is `host.lock`, taken by that
+machine's own admission, so a machine never runs two and the cleanup of the local pack's leftovers
+meets no other. A host workflow that waits looks every `OWNCI_HOST_REPICK` (120) seconds for a
+machine where it would start now; it then gives its ticket up itself (exit 77, nothing of it has
+run) and is placed again. Its age goes with it. Before each new placement there is a pause that grows to a
+minute, and after `OWNCI_HOST_MOVES` (20) moves the workflow ends with an error that says so.
 
 **Priority, light first (the install-after-merge rule: the install is judged on main after merges and gates no merge).** While `/var/lib/ci/queue/priority` names pull requests,
 only they run: a run of any other is stopped and its head waits behind them. On a machine an
-install starts only when no light workflow waits there, or when its own ticket has waited
-`OWNCI_HOST_MAX_WAIT` (1200) seconds (on 17 December the light queue was never empty and the
+install starts only when no light workflow waits there, or when the head's host work has waited
+`OWNCI_HOST_MAX_WAIT` (1200) seconds, once for all host workflows of the head (`OWNCI_HOST_SINCE`; on 17 December the light queue was never empty and the
 host workflows the merge gate needs waited for hours); up to 14 light workflows run on a
 machine without an install, 6 beside one. A heavy workflow (`heavy-workflows.txt`:
 `<workflow> <others>`; `test-bootstrap-api-integration.yaml` with 6) starts only when at most
 `<others>` light workflows run, and while it runs the machine takes no more than that; a light
 workflow does not wait behind the ticket of a heavy workflow that cannot start because another
 heavy one runs (that ticket is first again as soon as the running one ends). `test-queue.sh`
-checks the gap between starts and both of these rules. `ci-gate` judges the light jobs alone and names the
+checks the gap between starts and both of these rules, `test-host-place.sh` the place of a host
+workflow. `ci-gate` judges the light jobs alone and names the
 install's state in its description (`ownci gate -exclude`); it is posted when the light
 workflows have ended, and again when the install has. Every run plays its own copy of a
 workflow, named `<name> #<pr> <head> <pid>` (act names its containers after that name), so one
@@ -63,6 +76,24 @@ are in its `/etc/ownci/machine.env` (ci-runner-3: `OWNCI_MAX_LIGHT=14`, `OWNCI_M
 memory rule unchanged). `relight.sh <pr>` hands the light workflows of a running head that have
 not started yet to it. The unit there is kept when it fails, until its exit status is read: a unit
 that systemd has unloaded answers with status 0.
+
+**The newest result wins.** A workflow may run twice for one head: by name, while the head's whole
+run goes on, or on two machines. Each try writes its part of a check, with the time the try
+began, into the ledger of the first machine (`/var/lib/ci/ledger/`, `ownci ledger`); the state of a
+check is made from the newest try of each workflow that has a part in it, whoever posts, also at
+the end of a run (`ownci restate`), and is read again after the post until it is what the ledger
+says. `ownci gate` reads the head's statuses once more after its own post in the same way. A machine that
+cannot reach the ledger posts from what it knows itself. The machines' clocks must agree: the time
+a try began decides which is newer.
+
+The ledger keeps the newest result and the newest waiting try as two entries. A later try that
+waits or runs shows the check as pending, and `ownci gate` counts it as not ended; it never erases
+the result, so an older green cannot come out over a newer red. The wait ends with the try's own
+result, with `ownci unrun` (`error`) when its workflow ended without one, or when the poll starts
+a lost run again. The entry of `ownci queue` is as old as its run, so that the error of a workflow
+that never started ends it; the time in its text is the time it was queued. A try that was killed with nobody left to report it ends after
+`OWNCI_WAIT_LIMIT` (12 hours): the poll calls `ownci settle` for a head whose run has ended, and
+the newest result counts again, or `error` where there is none.
 
 **A workflow that did not run.** When a workflow of a run has ended, `ownci unrun` looks for a
 result of every job it was selected for. A job without one gets the status `error` "the workflow
@@ -122,8 +153,8 @@ seconds; the image events of the pack's clusters every minute) into the run fold
    step left out of a workflow (run from a copy). `selection-all.tsv` gives every decision.
 3. Writes the `pull_request` event (`synchronize`) from the pull request object of the API.
 4. Posts `pending` for every selected job and for `ci-gate`, then runs each workflow under act:
-   light workflows in a job container (`ownci/ubuntu:24.04`), host workflows on the machine. A
-   workflow runs once at a time on the machine (act names a job's container after the
+   light workflows in a job container (`ownci/ubuntu:24.04`), host workflows on a machine
+   itself, theirs or another (`host-run.sh`). A workflow runs once at a time on the machine (act names a job's container after the
    workflow's and job's names only); one that uses kind runs alone among those and the
    clusters it leaves are deleted.
 5. `ownci watch` runs act and reads its JSON log: one log per job, a status per job — `pending`
@@ -357,8 +388,8 @@ systemctl enable --now ownci-poll.timer       # then every open pull request
 ```
 
 **More machines** (ci-runner-2, ci-runner-3: same size, image, network and security group).
-One queue, on the first machine: `poll.sh` gives each head to one machine, whole (its light
-workflows and its install; its statuses written there, once per job), starts it there over
+One queue, on the first machine: `poll.sh` gives each head to one machine (its run and its gate are
+there; its light and host workflows run where there is room), starts it there over
 ssh on the private network and copies its logs back when it ends; a run lost with its machine
 is queued again (see the header of `poll.sh`). A whole run of a head claims it first, on the
 first machine of `/etc/ownci/machines` (`ownci claim`, `/var/lib/ci/claims/<pr>-<sha>`), from

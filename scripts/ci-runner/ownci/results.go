@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// result is one line of a run's results.tsv: workflow, context, state, seconds, log and try. The
+// result is one line of a run's results.tsv: the fields below, in their order. The
 // watcher of each try of a workflow writes a line "start" (no context, no job) when it begins,
 // one line for every terminal state of every job, before it posts the status (a matrix job that
 // was never expanded: no context, its job's id), and a line "end" (no context, no job) when the
@@ -22,6 +22,7 @@ type result struct {
 	Log                      string
 	Try                      int
 	Job                      string // the job's id; "" in a line written before ids were written
+	Start                    int64  // when the try started (Unix milliseconds); 0 in a line written before that was kept
 }
 
 // latestResults is the one reader of results.tsv (run-pr.sh, run-push.sh, run-main.sh and ownci
@@ -49,6 +50,7 @@ func readResults(path string) (rows, unexpanded []result, err error) {
 		return nil, nil, err
 	}
 	latest := map[string]int{}
+	start := map[string]int64{}
 	contexts := map[string]map[string]bool{}
 	cur := map[string]result{}
 	var all []result
@@ -70,11 +72,14 @@ func readResults(path string) (rows, unexpanded []result, err error) {
 		if len(f) > 6 {
 			r.Job = f[6]
 		}
+		if len(f) > 7 {
+			r.Start, _ = strconv.ParseInt(f[7], 10, 64)
+		}
 		if r.Job != "" && matrixExpr.MatchString(r.Context) {
 			r.Context = ""
 		}
 		if t, ok := latest[r.Workflow]; !ok || r.Try > t {
-			latest[r.Workflow] = r.Try
+			latest[r.Workflow], start[r.Workflow] = r.Try, r.Start
 		}
 		all = append(all, r)
 	}
@@ -131,7 +136,7 @@ func readResults(path string) (rows, unexpanded []result, err error) {
 			if r, ok := cur[id]; ok {
 				rows = append(rows, r)
 			} else if !bare[id] && (owed[id] || !ended[wf]) {
-				rows = append(rows, result{Workflow: wf, Context: c, State: "pending", Try: latest[wf]})
+				rows = append(rows, result{Workflow: wf, Context: c, State: "pending", Try: latest[wf], Start: start[wf]})
 			}
 		}
 	}
@@ -140,7 +145,7 @@ func readResults(path string) (rows, unexpanded []result, err error) {
 			if len(ranNow[id]) > 0 {
 				continue
 			}
-			r.State, r.Try = "pending", latest[r.Workflow]
+			r.State, r.Try, r.Start = "pending", latest[r.Workflow], start[r.Workflow]
 		}
 		unexpanded = append(unexpanded, r)
 	}
