@@ -18,6 +18,10 @@ var collectionWrites = map[string]bool{
 	"BulkWrite": true,
 }
 
+// asksForTheHeld are the calls that refuse an Organization that is not held:
+// holds itself, and change, whose claim asks it.
+var asksForTheHeld = map[string]bool{"holds": true, "change": true}
+
 // Every write of an Organization's records is a method of LockedOrganization
 // that first asks whether it holds the Organization. A new write anywhere else
 // in this package is one that overlaps with the others.
@@ -40,7 +44,7 @@ func TestOnlyAHeldOrganizationIsWritten(t *testing.T) {
 			if !ok || fn.Body == nil || !calls(fn, collectionWrites) {
 				continue
 			}
-			if receiver(fn) != "LockedOrganization" || !calls(fn, map[string]bool{"holds": true}) {
+			if receiver(fn) != "LockedOrganization" || !calls(fn, asksForTheHeld) {
 				t.Errorf("%s: %s writes without asking for the held Organization", e.Name(), fn.Name.Name)
 				continue
 			}

@@ -1,0 +1,199 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+)
+
+// A change of an Organization's record holds also between two processes.
+//
+// Every change raises the version of the record and names the version it read
+// as a condition (compare-and-set). The deployed document database checks a
+// condition and writes the record in two steps, so the condition alone lets
+// two writers in the same moment through. What it does keep, by a unique
+// index, is that one id is inserted once. So a change first claims the version
+// it is going to write by inserting that number (tenant_changes); of two
+// changes that read the same version one gets the claim, the other waits and
+// reads again. The condition on the version covers what a claim cannot: a
+// change that read long ago and claims a number that was used and tidied away
+// meanwhile finds another version in the record and reads again.
+//
+// The times below hold it together. A change writes for at most writeLimit
+// after it began to claim, and a claim is respected for claimLife, so a claim
+// is only passed over when its owner has long given up. That compares the
+// clocks of two machines: they may differ by the seconds between the two.
+const (
+	// writeLimit bounds everything from the claim to the answer of the write.
+	writeLimit = 5 * time.Second
+	// readLimit bounds one read before the claim.
+	readLimit = 5 * time.Second
+	// claimLife is how long a claim holds others off when its owner ended, or
+	// never learned what became of its write.
+	claimLife = 30 * time.Second
+	// The pause before a change looks again at a record another one is changing.
+	firstPause, longestPause = 2 * time.Millisecond, 50 * time.Millisecond
+)
+
+// claim is one row of tenant_changes: somebody writes version N of the tenant.
+type claim struct {
+	ID       string    `bson:"_id"` // <tenant id>|<N>: the unique index decides
+	TenantID string    `bson:"tenant_id"`
+	N        int64     `bson:"n"`
+	At       time.Time `bson:"at"`
+}
+
+func (s *Store) changes() *mongo.Collection { return s.db.Collection("tenant_changes") }
+
+// fencedChange is what the write of a change gets.
+type fencedChange struct {
+	current *Tenant // the record as it was read
+	filter  bson.D  // the caller's condition and the version of current
+	version int64   // the version the write leaves in the record
+}
+
+// raise adds the new version to an update.
+func (c fencedChange) raise(update bson.D) bson.D {
+	return withField(update, "$set", "version", c.version)
+}
+
+// withField adds one field to the operator op of an update.
+func withField(update bson.D, op, key string, value any) bson.D {
+	for i := range update {
+		if fields, ok := update[i].Value.(bson.D); ok && update[i].Key == op {
+			update[i].Value = append(fields, bson.E{Key: key, Value: value})
+			return update
+		}
+	}
+	return append(update, bson.E{Key: op, Value: bson.D{{Key: key, Value: value}}})
+}
+
+// change runs write for the record that fulfils filter, as the only change of
+// that record. false: no record fulfils the filter and nothing was written.
+//
+// ctx is the caller's and bounds only the reading and the waiting. From the
+// claim on the change has its own time limit: a caller who hangs up would
+// otherwise leave a write behind that nobody waits for and nobody announces.
+//
+// An error therefore does not say that nothing was written. The claim then
+// stays, and holds the next change off until a late write can no longer come.
+func (o *LockedOrganization) change(ctx context.Context, filter bson.D,
+	write func(context.Context, fencedChange) (bool, error)) (bool, error) {
+	pause := firstPause
+	for {
+		cur, err := o.read(ctx, filter)
+		if err != nil || cur == nil {
+			return false, err
+		}
+		next, busy, err := o.nextVersion(ctx, cur.Version)
+		if err != nil {
+			return false, err
+		}
+		if !busy {
+			c := fencedChange{current: cur, filter: fence(filter, cur.Version), version: next}
+			done, err := o.claimAndWrite(ctx, c, write)
+			if done || err != nil {
+				return done, err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false, fmt.Errorf("store: waiting for another process's change of organization %s: %w", o.id, ctx.Err())
+		case <-time.After(pause):
+			pause = min(2*pause, longestPause)
+		}
+	}
+}
+
+// claimAndWrite is one attempt. false: another change was first.
+func (o *LockedOrganization) claimAndWrite(ctx context.Context, c fencedChange,
+	write func(context.Context, fencedChange) (bool, error)) (bool, error) {
+	if err := o.holds(o.id); err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeLimit)
+	defer cancel()
+	_, err := o.store.changes().InsertOne(ctx, claim{
+		ID:       fmt.Sprintf("%s|%d", o.id, c.version),
+		TenantID: o.id, N: c.version, At: time.Now().UTC(),
+	})
+	if mongo.IsDuplicateKeyError(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: claim a change of organization %s: %w", o.id, err)
+	}
+	done, err := write(ctx, c)
+	if err != nil {
+		return false, err
+	}
+	// The write has its answer. A claim that cannot be removed now costs the
+	// next change nothing (its number is not above the record's version), or
+	// claimLife when the write did not fit.
+	_, _ = o.store.changes().DeleteMany(ctx, bson.D{
+		{Key: "tenant_id", Value: o.id},
+		{Key: "n", Value: bson.D{{Key: "$lte", Value: c.version}}},
+	})
+	return done, nil
+}
+
+// read returns the record that fulfils filter, nil when none does.
+func (o *LockedOrganization) read(ctx context.Context, filter bson.D) (*Tenant, error) {
+	ctx, cancel := context.WithTimeout(ctx, readLimit)
+	defer cancel()
+	var t Tenant
+	err := o.store.tenants().FindOne(ctx, filter).Decode(&t)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: read organization %s before a change: %w", o.id, err)
+	}
+	return &t, nil
+}
+
+// nextVersion is the number a change of the record at version has to claim.
+// busy: another change has claimed one and may still write.
+func (o *LockedOrganization) nextVersion(ctx context.Context, version int64) (next int64, busy bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, readLimit)
+	defer cancel()
+	cur, err := o.store.changes().Find(ctx, bson.D{
+		{Key: "tenant_id", Value: o.id},
+		{Key: "n", Value: bson.D{{Key: "$gt", Value: version}}},
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("store: read the changes of organization %s: %w", o.id, err)
+	}
+	var claims []claim
+	if err := cur.All(ctx, &claims); err != nil {
+		return 0, false, fmt.Errorf("store: read the changes of organization %s: %w", o.id, err)
+	}
+	next, busy = nextClaim(version, claims, time.Now())
+	return next, busy, nil
+}
+
+// nextClaim decides on the claims above version. Pure.
+func nextClaim(version int64, claims []claim, now time.Time) (next int64, busy bool) {
+	next = version + 1
+	for _, c := range claims {
+		if now.Sub(c.At) < claimLife {
+			return 0, true
+		}
+		next = max(next, c.N+1)
+	}
+	return next, false
+}
+
+// fence adds the version that was read to a condition. A record nobody has
+// changed since the version exists has none.
+func fence(filter bson.D, version int64) bson.D {
+	var is any = version
+	if version == 0 {
+		is = bson.D{{Key: "$exists", Value: false}}
+	}
+	return append(append(bson.D{}, filter...), bson.E{Key: "version", Value: is})
+}

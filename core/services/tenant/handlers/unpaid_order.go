@@ -9,6 +9,10 @@ import (
 // slugTaken is the reason for a name that another Organization holds.
 const slugTaken = "slug is already taken"
 
+// orderPaid is the reason for a name whose own order is paid and not set up
+// yet: a second order would be paid a second time.
+const orderPaid = "You already paid for %q and it is not set up yet. Please do not order it again: write to support, they can start the setup again."
+
 // takenSlugRefusal decides an order for a name that already has a record. ""
 // means the caller takes up his own unpaid order again: the payment failed, or
 // he went back and changed the cart. Anything else is the reason to refuse.
@@ -19,6 +23,9 @@ const slugTaken = "slug is already taken"
 func takenSlugRefusal(holder *store.Tenant, userID, parentDomain string, deferred bool, offered func(domain string) bool) string {
 	if holder == nil || !deferred || holder.OwnerID != userID || holder.Status != statusPendingPayment {
 		return slugTaken
+	}
+	if holder.LaunchGivenUp {
+		return fmt.Sprintf(orderPaid, holder.Slug)
 	}
 	if holder.ParentDomain != parentDomain {
 		if holder.ParentDomain == "" || !offered(holder.ParentDomain) {

@@ -1060,8 +1060,10 @@ func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if body.Status == statusProvisioning && relaunchable(tenant.Status) {
-		h.adminRelaunch(w, r, org, id, tenant.Status)
+	if body.Status == statusProvisioning && relaunchable(tenant) {
+		// The launch takes the lock itself and reads again.
+		org.Release()
+		h.adminRelaunch(w, r, h.Store, id, tenant.Status)
 		return
 	}
 
