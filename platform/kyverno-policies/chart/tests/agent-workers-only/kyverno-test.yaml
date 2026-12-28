@@ -1,0 +1,109 @@
+# Suite of the policy agent-workers-only
+# (templates/baseline/28-agent-workers-only.yaml), SEC-636.
+#
+# The worker's Pod, its Deployment and its ReplicaSet pass. A Pod that differs
+# from the worker in one thing fails, and so does every other kind that starts
+# Pods. A Pod in another namespace is skipped, also in an Organization's own
+# namespace whose name begins like the workers'. Updates are judged by
+# tests/agent-workers-update.sh, because a suite holds no old object.
+#
+# policy.yaml is the render of the template with the chart defaults;
+# tests/suites-current.sh fails when it is not the current render.
+# Run: kyverno test platform/kyverno-policies/chart/tests/agent-workers-only
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: agent-workers-only-test
+policies:
+  - policy.yaml
+resources:
+  - resources.yaml
+results:
+  - policy: agent-workers-only
+    isValidatingPolicy: true
+    kind: Pod
+    resources:
+      - organization-agent-worker-pool-acme/worker
+    result: pass
+  - policy: agent-workers-only
+    isValidatingPolicy: true
+    kind: Deployment
+    resources:
+      - organization-agent-worker-pool-acme/worker
+    result: pass
+  - policy: agent-workers-only
+    isValidatingPolicy: true
+    kind: ReplicaSet
+    resources:
+      - organization-agent-worker-pool-acme/worker
+    result: pass
+  - policy: agent-workers-only
+    isValidatingPolicy: true
+    kind: Pod
+    resources:
+      - organization-agent-worker-pool-acme/other-image
+      - organization-agent-worker-pool-acme/image-by-tag
+      - organization-agent-worker-pool-acme/other-init-image
+      - organization-agent-worker-pool-acme/other-ephemeral-image
+      - organization-agent-worker-pool-acme/other-host-path
+      - organization-agent-worker-pool-acme/host-path-below
+      - organization-agent-worker-pool-acme/no-worker-label
+      - organization-agent-worker-pool-acme/no-labels
+      - organization-agent-worker-pool-acme/other-service-account
+      - organization-agent-worker-pool-acme/host-network
+      - organization-agent-worker-pool-acme/host-pid
+      - organization-agent-worker-pool-acme/host-ipc
+      - organization-agent-worker-pool-acme/host-port
+      - organization-agent-worker-pool-acme/privileged
+      - organization-agent-worker-pool-acme/escalation-unset
+      - organization-agent-worker-pool-acme/other-capability
+    result: fail
+  - policy: agent-workers-only
+    isValidatingPolicy: true
+    kind: Deployment
+    resources:
+      - organization-agent-worker-pool-acme/other-image
+    result: fail
+  - policy: agent-workers-only
+    isValidatingPolicy: true
+    kind: ReplicaSet
+    resources:
+      - organization-agent-worker-pool-acme/other-host-path
+    result: fail
+  - policy: agent-workers-only
+    isValidatingPolicy: true
+    kind: StatefulSet
+    resources:
+      - organization-agent-worker-pool-acme/stateful-set
+    result: fail
+  - policy: agent-workers-only
+    isValidatingPolicy: true
+    kind: DaemonSet
+    resources:
+      - organization-agent-worker-pool-acme/daemon-set
+    result: fail
+  - policy: agent-workers-only
+    isValidatingPolicy: true
+    kind: Job
+    resources:
+      - organization-agent-worker-pool-acme/job
+    result: fail
+  - policy: agent-workers-only
+    isValidatingPolicy: true
+    kind: CronJob
+    resources:
+      - organization-agent-worker-pool-acme/cron-job
+    result: fail
+  - policy: agent-workers-only
+    isValidatingPolicy: true
+    kind: ReplicationController
+    resources:
+      - organization-agent-worker-pool-acme/replication-controller
+    result: fail
+  - policy: agent-workers-only
+    isValidatingPolicy: true
+    kind: Pod
+    resources:
+      - example/outside
+      - organization-agent-worker-pool-x/organizations-own
+    result: skip

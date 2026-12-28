@@ -1,0 +1,1252 @@
+# The resources of the suite agent-workers-only. Each refused one differs from the
+# worker, as docs/ledger/plan/spikes/AIP-030.md measured it, in the one thing its name says.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: worker
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: organization-agent-worker-pool-acme
+spec:
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: kagent-default
+        policy.cilium.io/enforced: 'true'
+    spec:
+      serviceAccountName: kagent-default
+      containers:
+        - name: ateom
+          image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            runAsUser: 0
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - NET_ADMIN
+                - SYS_ADMIN
+                - SETUID
+                - SETGID
+                - DAC_OVERRIDE
+                - FOWNER
+                - CHOWN
+                - NET_RAW
+                - SETFCAP
+      volumes:
+        - name: ate
+          hostPath:
+            path: /var/lib/ate
+            type: DirectoryOrCreate
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+  selector:
+    matchLabels:
+      ate.dev/worker-pool: kagent-default
+---
+apiVersion: apps/v1
+kind: ReplicaSet
+metadata:
+  name: worker
+  namespace: organization-agent-worker-pool-acme
+spec:
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: kagent-default
+        policy.cilium.io/enforced: 'true'
+    spec:
+      serviceAccountName: kagent-default
+      containers:
+        - name: ateom
+          image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            runAsUser: 0
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - NET_ADMIN
+                - SYS_ADMIN
+                - SETUID
+                - SETGID
+                - DAC_OVERRIDE
+                - FOWNER
+                - CHOWN
+                - NET_RAW
+                - SETFCAP
+      volumes:
+        - name: ate
+          hostPath:
+            path: /var/lib/ate
+            type: DirectoryOrCreate
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+  selector:
+    matchLabels:
+      ate.dev/worker-pool: kagent-default
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: other-image
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/library/busybox@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: image-by-tag
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor:v1
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: other-init-image
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+  initContainers:
+    - name: init
+      image: registry.example/library/busybox@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: other-ephemeral-image
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+  ephemeralContainers:
+    - name: debug
+      image: registry.example/library/busybox@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: other-host-path
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+    - name: host
+      hostPath:
+        path: /etc
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-path-below
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+    - name: host
+      hostPath:
+        path: /var/lib/ate/../kubelet
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: no-worker-label
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: no-labels
+  namespace: organization-agent-worker-pool-acme
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: other-service-account
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-network
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+  hostNetwork: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-pid
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+  hostPID: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-ipc
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+  hostIPC: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-port
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+      ports:
+        - containerPort: 8080
+          hostPort: 8080
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: privileged
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: true
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: escalation-unset
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: other-capability
+  namespace: organization-agent-worker-pool-acme
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+            - SYS_PTRACE
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: other-image
+  namespace: organization-agent-worker-pool-acme
+spec:
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: kagent-default
+        policy.cilium.io/enforced: 'true'
+    spec:
+      serviceAccountName: kagent-default
+      containers:
+        - name: ateom
+          image: registry.example/library/busybox@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            runAsUser: 0
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - NET_ADMIN
+                - SYS_ADMIN
+                - SETUID
+                - SETGID
+                - DAC_OVERRIDE
+                - FOWNER
+                - CHOWN
+                - NET_RAW
+                - SETFCAP
+      volumes:
+        - name: ate
+          hostPath:
+            path: /var/lib/ate
+            type: DirectoryOrCreate
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+  selector:
+    matchLabels:
+      ate.dev/worker-pool: kagent-default
+---
+apiVersion: apps/v1
+kind: ReplicaSet
+metadata:
+  name: other-host-path
+  namespace: organization-agent-worker-pool-acme
+spec:
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: kagent-default
+        policy.cilium.io/enforced: 'true'
+    spec:
+      serviceAccountName: kagent-default
+      containers:
+        - name: ateom
+          image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            runAsUser: 0
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - NET_ADMIN
+                - SYS_ADMIN
+                - SETUID
+                - SETGID
+                - DAC_OVERRIDE
+                - FOWNER
+                - CHOWN
+                - NET_RAW
+                - SETFCAP
+      volumes:
+        - name: ate
+          hostPath:
+            path: /var/lib/ate
+            type: DirectoryOrCreate
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+        - name: host
+          hostPath:
+            path: /
+  selector:
+    matchLabels:
+      ate.dev/worker-pool: kagent-default
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: stateful-set
+  namespace: organization-agent-worker-pool-acme
+spec:
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: kagent-default
+        policy.cilium.io/enforced: 'true'
+    spec:
+      serviceAccountName: kagent-default
+      containers:
+        - name: ateom
+          image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            runAsUser: 0
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - NET_ADMIN
+                - SYS_ADMIN
+                - SETUID
+                - SETGID
+                - DAC_OVERRIDE
+                - FOWNER
+                - CHOWN
+                - NET_RAW
+                - SETFCAP
+      volumes:
+        - name: ate
+          hostPath:
+            path: /var/lib/ate
+            type: DirectoryOrCreate
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+  selector:
+    matchLabels:
+      ate.dev/worker-pool: kagent-default
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: daemon-set
+  namespace: organization-agent-worker-pool-acme
+spec:
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: kagent-default
+        policy.cilium.io/enforced: 'true'
+    spec:
+      serviceAccountName: kagent-default
+      containers:
+        - name: ateom
+          image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            runAsUser: 0
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - NET_ADMIN
+                - SYS_ADMIN
+                - SETUID
+                - SETGID
+                - DAC_OVERRIDE
+                - FOWNER
+                - CHOWN
+                - NET_RAW
+                - SETFCAP
+      volumes:
+        - name: ate
+          hostPath:
+            path: /var/lib/ate
+            type: DirectoryOrCreate
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+  selector:
+    matchLabels:
+      ate.dev/worker-pool: kagent-default
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: job
+  namespace: organization-agent-worker-pool-acme
+spec:
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: kagent-default
+        policy.cilium.io/enforced: 'true'
+    spec:
+      serviceAccountName: kagent-default
+      containers:
+        - name: ateom
+          image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            runAsUser: 0
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - NET_ADMIN
+                - SYS_ADMIN
+                - SETUID
+                - SETGID
+                - DAC_OVERRIDE
+                - FOWNER
+                - CHOWN
+                - NET_RAW
+                - SETFCAP
+      volumes:
+        - name: ate
+          hostPath:
+            path: /var/lib/ate
+            type: DirectoryOrCreate
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+      restartPolicy: Never
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cron-job
+  namespace: organization-agent-worker-pool-acme
+spec:
+  schedule: 0 0 * * *
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            ate.dev/worker-pool: kagent-default
+            policy.cilium.io/enforced: 'true'
+        spec:
+          serviceAccountName: kagent-default
+          containers:
+            - name: ateom
+              image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+              securityContext:
+                privileged: false
+                allowPrivilegeEscalation: false
+                runAsUser: 0
+                capabilities:
+                  drop:
+                    - ALL
+                  add:
+                    - NET_ADMIN
+                    - SYS_ADMIN
+                    - SETUID
+                    - SETGID
+                    - DAC_OVERRIDE
+                    - FOWNER
+                    - CHOWN
+                    - NET_RAW
+                    - SETFCAP
+          volumes:
+            - name: ate
+              hostPath:
+                path: /var/lib/ate
+                type: DirectoryOrCreate
+            - name: identity
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+          restartPolicy: Never
+---
+apiVersion: v1
+kind: ReplicationController
+metadata:
+  name: replication-controller
+  namespace: organization-agent-worker-pool-acme
+spec:
+  template:
+    metadata:
+      labels:
+        ate.dev/worker-pool: kagent-default
+        policy.cilium.io/enforced: 'true'
+    spec:
+      serviceAccountName: kagent-default
+      containers:
+        - name: ateom
+          image: registry.example/kagent-dev/substrate/ateworker-gvisor@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            runAsUser: 0
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - NET_ADMIN
+                - SYS_ADMIN
+                - SETUID
+                - SETGID
+                - DAC_OVERRIDE
+                - FOWNER
+                - CHOWN
+                - NET_RAW
+                - SETFCAP
+      volumes:
+        - name: ate
+          hostPath:
+            path: /var/lib/ate
+            type: DirectoryOrCreate
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+  selector:
+    ate.dev/worker-pool: kagent-default
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: outside
+  namespace: example
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/library/busybox@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: organizations-own
+  namespace: organization-agent-worker-pool-x
+  labels:
+    ate.dev/worker-pool: kagent-default
+    policy.cilium.io/enforced: 'true'
+spec:
+  serviceAccountName: kagent-default
+  containers:
+    - name: ateom
+      image: registry.example/library/busybox@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+            - SETUID
+            - SETGID
+            - DAC_OVERRIDE
+            - FOWNER
+            - CHOWN
+            - NET_RAW
+            - SETFCAP
+  volumes:
+    - name: ate
+      hostPath:
+        path: /var/lib/ate
+        type: DirectoryOrCreate
+    - name: identity
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token

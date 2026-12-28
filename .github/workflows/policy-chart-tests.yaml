@@ -12,13 +12,16 @@ name: policy-chart-tests
 # KYVERNO_SHA256 below in the same pull request.
 #
 # The merge-group event has no path filter. The step "Decide whether to run"
-# applies the same four paths to it.
+# applies the same paths to it. The values of the kagent chart are among them,
+# because the policy agent-workers-only holds the digest of the worker image
+# that stands there (chart/tests/agent-worker-digest.sh).
 
 on:
   pull_request:
     paths:
       - 'platform/kyverno-policies/**'
       - 'platform/kyverno/**'
+      - 'platform/kagent/chart/values.yaml'
       - 'scripts/run-policy-chart-tests.sh'
       - '.github/workflows/policy-chart-tests.yaml'
       - 'scripts/helm-dep.sh'
@@ -53,7 +56,7 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          paths='^(platform/kyverno-policies/|platform/kyverno/|scripts/run-policy-chart-tests\.sh$|\.github/workflows/policy-chart-tests\.yaml$)'
+          paths='^(platform/kyverno-policies/|platform/kyverno/|platform/kagent/chart/values\.yaml$|scripts/run-policy-chart-tests\.sh$|\.github/workflows/policy-chart-tests\.yaml$)'
           if ! git fetch --no-tags --depth=1 origin "$BASE_SHA" || ! changed="$(git diff --name-only "$BASE_SHA" HEAD)"; then
             echo "The changed files of this merge group could not be listed. The tests run."
             echo "run=true" >> "$GITHUB_OUTPUT"

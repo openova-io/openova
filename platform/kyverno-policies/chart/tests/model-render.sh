@@ -84,6 +84,7 @@ WANT_SHARED="multi-replica-drainability,pdb-permits-eviction,topology-spread,pro
 # each add one merge into both lines; a bare count did not (SOV-740 and CMP-068
 # each moved it from 38 to 39, and main rendered 40 against a pin of 39).
 WANT_CHECKS=(
+  agent-workers-only
   backup-recent
   backup-schedule-declared
   base-workspace-maintenance-window
@@ -290,7 +291,7 @@ assert_follows() {
     fi
   done < <(yq '.checks[] | select(.source == "kyverno") | .id + " " + .valuesKey' "$chart/model/checks.yaml")
   expect "6 each of the $off checks with a values block turned off alone leaves the model and the render" "${bad:-none}" "none"
-  expect "6 the checks with a values block" "$off" "22"
+  expect "6 the checks with a values block" "$off" "23"
   [ -z "$FAILED" ]
 }
 

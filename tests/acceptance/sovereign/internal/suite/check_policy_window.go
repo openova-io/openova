@@ -46,8 +46,8 @@ const (
 // policyWindowEnforced are the policies of the chart that enforce in the
 // posture this check measures, the window closed by sovereignConsume local: the
 // ones whose values block sets action Enforce, which the window holds at
-// audit, and the three whose template denies outside the window too
-// (base-workspace-maintenance-window, forbid-local-path-storage,
+// audit, and the four whose template denies outside the window too
+// (agent-workers-only, base-workspace-maintenance-window, forbid-local-path-storage,
 // forbid-nodeport-service). cosign-verified is not
 // listed: its mode is the helper bp-kyverno-policies.imageActions, which holds
 // it at [Audit] for any sovereignConsume other than origin whatever its
@@ -55,7 +55,7 @@ const (
 // after its cutover.
 // TestPolicyWindowEnforcedIsTheChartsList ties the list to the chart.
 var policyWindowEnforced = []string{
-	"base-workspace-maintenance-window", "cilium-l7-mtls", "flux-managed", "forbid-local-path-storage",
+	"agent-workers-only", "base-workspace-maintenance-window", "cilium-l7-mtls", "flux-managed", "forbid-local-path-storage",
 	"forbid-nodeport-service", "harbor-proxy-pull", "image-tag-pinned", "probes-present", "resource-requests",
 	"substrate-stays-on-host",
 }

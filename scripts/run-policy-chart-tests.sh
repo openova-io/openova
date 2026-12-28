@@ -39,6 +39,8 @@ SHELL_TESTS=(
   job-stamped-at-create.sh
   base-workspace-window-now.sh
   kagent-workers-exception.sh
+  agent-worker-digest.sh
+  agent-workers-update.sh
 )
 
 # step <label> <command...>
