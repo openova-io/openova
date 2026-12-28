@@ -685,6 +685,10 @@ func fgfShell(t *testing.T, input string, env ...string) (string, string, error)
 	t.Helper()
 	dir := t.TempDir()
 	kc, bao, log := filepath.Join(dir, "kcadm.sh"), filepath.Join(dir, "bao"), filepath.Join(dir, "log")
+	pass := filepath.Join(dir, "admin-password") // the Pod holds the password as a file, never as a variable
+	if err := os.WriteFile(pass, []byte(fgfAdminPass), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(kc, []byte(fgfStubKC), 0o700); err != nil { //nolint:gosec // the stub runs as kcadm.sh
 		t.Fatal(err)
 	}
@@ -695,7 +699,7 @@ func fgfShell(t *testing.T, input string, env ...string) (string, string, error)
 	cmd := exec.Command("sh", "-s")
 	cmd.Stdin = strings.NewReader("bao() { sh \"$STUB_BAO\" \"$@\"; }\n" + input)
 	cmd.Env = append(os.Environ(), append([]string{"LOG=" + log, "STUB_BAO=" + bao,
-		"KC_BOOTSTRAP_ADMIN_USERNAME=admin", "KC_BOOTSTRAP_ADMIN_PASSWORD=" + fgfAdminPass}, env...)...)
+		"KC_BOOTSTRAP_ADMIN_USERNAME=admin", "KC_BOOTSTRAP_ADMIN_PASSWORD_FILE=" + pass}, env...)...)
 	out, err := cmd.Output()
 	b, _ := os.ReadFile(filepath.Clean(log))
 	return string(out), string(b), err
