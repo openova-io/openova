@@ -78,6 +78,11 @@ spec:
   interval: 15m
   releaseName: vllm
   targetNamespace: vllm
+  # The model cache is a volume, so the release waits for the storage gate
+  # (slot 15b) without holding one of helm-controller's places.
+  dependsOn:
+    - name: storage-ready
+      namespace: flux-system
   chart:
     spec:
       chart: bp-vllm
