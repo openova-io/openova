@@ -13,6 +13,8 @@
 #                cas 0, so the store refuses a write on a path that already holds a binding, and
 #                nothing is overwritten. The install route gives each provider Application a path of
 #                its own (an epoch never handed out before), so the path's one writer is this Context.
+#                With WRITE_PREFIX the bucket is another Context's: the run changes nothing on it and
+#                makes a key that reads it and writes only the keys under that prefix.
 #   MODE=remove  delete the key and the binding; the bucket and its objects are kept. With
 #                DELETE_BUCKET=true (the Organization was removed) the bucket is deleted with its
 #                objects and its storage rule, and the run ends only when it is gone.
@@ -134,58 +136,65 @@ false) ;;
 *) fail "objectLock $OBJECT_LOCK is not true or false" ;;
 esac
 
-if bucket_exists; then
-  bucket=kept
+if [ -n "$WRITE_PREFIX" ]; then
+  # A second key of a bucket that its own Context makes, in a Job of the same release: until then
+  # this run fails, and the kubelet starts it again.
+  bucket_exists || fail "bucket $BUCKET is not made yet: the Context that owns it makes it"
+  bucket="read, written under $WRITE_PREFIX"
 else
-  # -withLock makes the bucket with its lock and versioning in one write, so a run that stops here
-  # leaves no bucket without the lock.
-  lock=
-  [ "$OBJECT_LOCK" = true ] && lock=-withLock
-  wsh /dev/null s3.bucket.create -name "$BUCKET" ${lock:+"$lock"} || fail "create bucket $BUCKET: $(oneline "$W/err")"
-  bucket=made
+  if bucket_exists; then
+    bucket=kept
+  else
+    # -withLock makes the bucket with its lock and versioning in one write, so a run that stops here
+    # leaves no bucket without the lock.
+    lock=
+    [ "$OBJECT_LOCK" = true ] && lock=-withLock
+    wsh /dev/null s3.bucket.create -name "$BUCKET" ${lock:+"$lock"} || fail "create bucket $BUCKET: $(oneline "$W/err")"
+    bucket=made
+    if [ "$OBJECT_LOCK" = true ]; then
+      wsh /dev/null s3.bucket.lock -name "$BUCKET" -enable || fail "lock bucket $BUCKET: $(oneline "$W/err")"
+    fi
+  fi
   if [ "$OBJECT_LOCK" = true ]; then
-    wsh /dev/null s3.bucket.lock -name "$BUCKET" -enable || fail "lock bucket $BUCKET: $(oneline "$W/err")"
+    wsh "$W/lock" s3.bucket.lock -name "$BUCKET" || fail "object lock of bucket $BUCKET: $(oneline "$W/err")"
+    # weed would lock a kept bucket in place, but the objects written before stay without a lock while
+    # the bucket reads as locked: the run stops instead.
+    grep -q '^Object Lock: Enabled' "$W/lock" ||
+      fail "bucket $BUCKET exists without object lock: the objects in it are not locked, it must be deleted and made again"
   fi
-fi
-if [ "$OBJECT_LOCK" = true ]; then
-  wsh "$W/lock" s3.bucket.lock -name "$BUCKET" || fail "object lock of bucket $BUCKET: $(oneline "$W/err")"
-  # weed would lock a kept bucket in place, but the objects written before stay without a lock while
-  # the bucket reads as locked: the run stops instead.
-  grep -q '^Object Lock: Enabled' "$W/lock" ||
-    fail "bucket $BUCKET exists without object lock: the objects in it are not locked, it must be deleted and made again"
-fi
 
-# One volume per growth: a new bucket otherwise takes 7 of the kit's 30 volume slots at its first
-# write, and the sixth bucket cannot be written (spike SVC-250, item 7). The bucket's collection is
-# its name: weed 4.22 refuses -collection on a /buckets/ prefix.
-# fs.configure reads the whole of /etc/seaweedfs/filer.conf, changes it and writes it back with no
-# lock, so the Job of another Context running at the same time can write over this rule and neither
-# sees an error. The rule is read back after a pause and written again until the filer holds it.
-ttl=
-[ "$RETENTION_DAYS" -gt 0 ] && ttl=${RETENTION_DAYS}d
-rule_holds() {  # the filer's rule of /buckets/$BUCKET/ has one volume per growth and time to live $ttl
-  read_rule
-  grep -q -F "\"ttl\":\"$ttl\"," "$W/rule" && grep -q -F '"volumeGrowthCount":1,' "$W/rule"
-}
-writes=0
-until rule_holds; do
-  [ "$writes" -lt 5 ] || fail "storage rule of bucket $BUCKET: not held by the filer after $writes writes"
-  if [ -s "$W/rule" ] && [ -z "$ttl" ]; then
-    # fs.configure keeps a time to live it is not given: the rule is dropped, then written.
-    wsh /dev/null fs.configure -locationPrefix="/buckets/$BUCKET/" -delete -apply ||
-      fail "drop the storage rule of bucket $BUCKET: $(oneline "$W/err")"
+  # One volume per growth: a new bucket otherwise takes 7 of the kit's 30 volume slots at its first
+  # write, and the sixth bucket cannot be written (spike SVC-250, item 7). The bucket's collection is
+  # its name: weed 4.22 refuses -collection on a /buckets/ prefix.
+  # fs.configure reads the whole of /etc/seaweedfs/filer.conf, changes it and writes it back with no
+  # lock, so the Job of another Context running at the same time can write over this rule and neither
+  # sees an error. The rule is read back after a pause and written again until the filer holds it.
+  ttl=
+  [ "$RETENTION_DAYS" -gt 0 ] && ttl=${RETENTION_DAYS}d
+  rule_holds() {  # the filer's rule of /buckets/$BUCKET/ has one volume per growth and time to live $ttl
+    read_rule
+    grep -q -F "\"ttl\":\"$ttl\"," "$W/rule" && grep -q -F '"volumeGrowthCount":1,' "$W/rule"
+  }
+  writes=0
+  until rule_holds; do
+    [ "$writes" -lt 5 ] || fail "storage rule of bucket $BUCKET: not held by the filer after $writes writes"
+    if [ -s "$W/rule" ] && [ -z "$ttl" ]; then
+      # fs.configure keeps a time to live it is not given: the rule is dropped, then written.
+      wsh /dev/null fs.configure -locationPrefix="/buckets/$BUCKET/" -delete -apply ||
+        fail "drop the storage rule of bucket $BUCKET: $(oneline "$W/err")"
+    fi
+    wsh /dev/null fs.configure -locationPrefix="/buckets/$BUCKET/" -volumeGrowthCount=1 ${ttl:+"-ttl=$ttl"} -apply ||
+      fail "storage rule of bucket $BUCKET: $(oneline "$W/err")"
+    writes=$((writes + 1))
+    sleep "${RULE_SETTLE_SECONDS:-5}"
+  done
+
+  wsh "$W/versioning" s3.bucket.versioning -name "$BUCKET" || fail "versioning of bucket $BUCKET: $(oneline "$W/err")"
+  if [ "$VERSIONING" = true ] && ! grep -q '^Versioning: Enabled' "$W/versioning"; then
+    wsh /dev/null s3.bucket.versioning -name "$BUCKET" -enable || fail "enable versioning of bucket $BUCKET: $(oneline "$W/err")"
+  elif [ "$VERSIONING" != true ] && grep -q '^Versioning: Enabled' "$W/versioning"; then
+    wsh /dev/null s3.bucket.versioning -name "$BUCKET" -suspend || fail "suspend versioning of bucket $BUCKET: $(oneline "$W/err")"
   fi
-  wsh /dev/null fs.configure -locationPrefix="/buckets/$BUCKET/" -volumeGrowthCount=1 ${ttl:+"-ttl=$ttl"} -apply ||
-    fail "storage rule of bucket $BUCKET: $(oneline "$W/err")"
-  writes=$((writes + 1))
-  sleep "${RULE_SETTLE_SECONDS:-5}"
-done
-
-wsh "$W/versioning" s3.bucket.versioning -name "$BUCKET" || fail "versioning of bucket $BUCKET: $(oneline "$W/err")"
-if [ "$VERSIONING" = true ] && ! grep -q '^Versioning: Enabled' "$W/versioning"; then
-  wsh /dev/null s3.bucket.versioning -name "$BUCKET" -enable || fail "enable versioning of bucket $BUCKET: $(oneline "$W/err")"
-elif [ "$VERSIONING" != true ] && grep -q '^Versioning: Enabled' "$W/versioning"; then
-  wsh /dev/null s3.bucket.versioning -name "$BUCKET" -suspend || fail "suspend versioning of bucket $BUCKET: $(oneline "$W/err")"
 fi
 
 has_user=no
@@ -207,8 +216,16 @@ else
   fi
   ak=$(tr -dc 'A-Z0-9' </dev/urandom | head -c 20)
   sk=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40)
-  wsh /dev/null s3.configure -user="$USER_NAME" -buckets="$BUCKET" -actions=Read,Write,List,Tagging \
+  actions=Read,Write,List,Tagging
+  [ -z "$WRITE_PREFIX" ] || actions=Read,List
+  wsh /dev/null s3.configure -user="$USER_NAME" -buckets="$BUCKET" -actions="$actions" \
     -access_key="$ak" -secret_key="$sk" -apply || fail "make the key of user $USER_NAME: $(oneline "$W/err")"
+  if [ -n "$WRITE_PREFIX" ]; then
+    # weed keeps an action as <action>:<bucket>[/<pattern of keys>] and adds it to the ones the user
+    # has. A run that stops between the two calls leaves no binding, so the next one makes the user again.
+    wsh /dev/null s3.configure -user="$USER_NAME" -buckets="$BUCKET/$WRITE_PREFIX*" -actions=Write -apply ||
+      fail "let user $USER_NAME write under $WRITE_PREFIX: $(oneline "$W/err")"
+  fi
   printf '{"data":{"type":"s3","provider":%s,"endpoint":%s,"region":%s,"bucket":"%s","path-style":"true","access-key-id":"%s","secret-access-key":"%s","ca.crt":%s},"options":{"cas":0}}' \
     "$PROVIDER_JSON" "$ENDPOINT_JSON" "$REGION_JSON" "$BUCKET" "$ak" "$sk" "$CA_JSON" >"$W/binding.json"
   code=$(bao POST "$BINDING_PATH" "$W/binding.json")

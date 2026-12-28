@@ -35,6 +35,11 @@ For each entry of `buckets` the chart runs one Job (`chart/files/context.sh`) in
    `binding.path` in OpenBao, as the producer `binding` of bp-openbao, which may write and never read.
    A key whose binding already exists is kept, so a re-run never changes the key a consumer holds.
 
+An entry with `bucketOf: <alias>` and `writePrefix: <name>/` makes no bucket. It is a second key of
+the bucket that the same consumer's Context `<alias>` makes: it reads the whole bucket and writes
+only the keys under the prefix, so a program that only derives something from the objects cannot
+change them. Its Job changes nothing on the bucket and is started again until the bucket is there.
+
 Removing an entry runs a pre-upgrade Job that deletes the identity and the binding and keeps the
 bucket: the ConfigMap `<release>-contexts` goes on listing it (`kept`). When the Organization itself is
 removed, its section is an empty map (`organizationContexts.<Organization>: {}`) and the Job deletes its

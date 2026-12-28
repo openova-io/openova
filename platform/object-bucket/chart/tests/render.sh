@@ -117,7 +117,7 @@ yq '.spec.values' "$SLOT" | sed 's|\${OPENBAO_LISTENER_STAGE:=both-clients-plain
 printf '{"organizationContexts":{"acme":{"acme-prod":[%s]}}}' "$(ctx acme-prod probe objects)" >"$TMP/section.json"
 # Flux applies valuesFrom (the ConfigMap's values.yaml) first and the slot's values over it.
 helm template ob "$CHART" --namespace seaweedfs -f "$TMP/section.json" -f "$TMP/slot-values.yaml" >"$TMP/merged.yaml"
-check "R8 the slot's two Contexts and the section's one render three Jobs" test "$(count "$TMP/merged.yaml" Job)" = 3
+check "R8 the slot's three Contexts and the section's one render four Jobs" test "$(count "$TMP/merged.yaml" Job)" = 4
 check "R8 the section's Context writes its own binding path" \
   bash -c 'grep -qx "mounted/data/acme-prod/shared/binding-objects/e1" <<<"$1"' _ "$(jobenv "$TMP/merged.yaml" BINDING_PATH)"
 check "R8 the slot's Contexts stay" \
@@ -125,7 +125,7 @@ check "R8 the slot's Contexts stay" \
 # The writer of the recordings puts every object with a compliance lock (core/controllers/access/internal/recording/store.go).
 check "R8 the slot asks for an object lock on the recordings bucket, and on no other" \
   test "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].env | map(select(.name == "CONTEXT" or .name == "VERSIONING" or .name == "OBJECT_LOCK") | .value) | join(" ")' "$TMP/merged.yaml" | sort | tr '\n' ',')" \
-  = "acme-prod/probe/objects false false,guacamole/guacamole/recordings true true,machine-ops/machine-operations/evidence false false,"
+  = "acme-prod/probe/objects false false,guacamole/guacamole/frames false false,guacamole/guacamole/recordings true true,machine-ops/machine-operations/evidence false false,"
 check "R8 refuses a section entry of another namespace" refused "consumer.namespace \"acme\" is not the section's namespace other" '[]' \
   --set-json "organizationContexts={\"o\":{\"other\":[$(ctx acme probe objects)]}}"
 check "R8 refuses a Context in buckets and in a section" refused 'the Context acme/probe/objects is listed twice' "[$(ctx acme probe objects)]" \
@@ -213,6 +213,51 @@ render "$TMP/first.yaml" "[$(ctx acme probe objects | with_id first)]"
 render "$TMP/second.yaml" "[$(ctx acme probe objects | with_id second)]"
 check "R12 an Organization's id is in the bucket's name: a second Organization of the name has another bucket" \
   test "$(jobenv "$TMP/first.yaml" BUCKET) $(jobenv "$TMP/second.yaml" BUCKET)" = "$(expected_bucket acme probe objects /first) $(expected_bucket acme probe objects /second)"
+# R13 A second key of a bucket (bucketOf, writePrefix).
+SECOND=$(ctx acme probe pictures ',"bucketOf":"objects","writePrefix":"pictures/"')
+LOCKED=$(ctx acme probe objects ',"versioning":true,"objectLock":true')
+render "$TMP/pair.yaml" "[$LOCKED,$SECOND]"
+render "$TMP/pair-turned.yaml" "[$SECOND,$LOCKED]"
+q 'select(.kind == "Job") | select(.spec.template.spec.containers[0].env[] | select(.name == "CONTEXT") | .value == "acme/probe/pictures")' \
+  "$TMP/pair.yaml" >"$TMP/second.yaml"
+U2=probe-$(printf 'acme/probe/pictures/%s/pictures/' "$BL" | sha256sum | cut -c1-8)
+check "R13 the second key's Job names the other Context's bucket, an identity of its own, its path and its prefix" \
+  test "$(for v in BUCKET USER_NAME BINDING_PATH WRITE_PREFIX VERSIONING OBJECT_LOCK; do jobenv "$TMP/second.yaml" $v; done | tr '\n' ' ')" \
+  = "$BL $U2 mounted/data/acme/shared/binding-pictures/e1 pictures/ false false "
+check "R13 the Context that makes the bucket renders the Job it renders alone" \
+  bash -c 'helm template ob "$1" --namespace seaweedfs --set-json "buckets=[$2]" | grep "^  name: ob-[0-9a-f]\{16\}$" >"$3.name" && [ "$(wc -l <"$3.name")" = 1 ] && grep -q -x -F -f "$3.name" "$3"' \
+  _ "$CHART" "$LOCKED" "$TMP/pair.yaml"
+check "R13 the order of the two entries changes no Job" test "$(q 'select(.kind == "Job") | .metadata.name' "$TMP/pair.yaml" | sort | tr '\n' ' ')" \
+  = "$(q 'select(.kind == "Job") | .metadata.name' "$TMP/pair-turned.yaml" | sort | tr '\n' ' ')"
+check "R13 the list of Contexts names both, one per identity" \
+  test "$(q 'select(.kind == "ConfigMap" and .metadata.name == "ob-contexts") | .data | keys | .[]' "$TMP/pair.yaml" | sort | tr '\n' ' ')" \
+  = "$(printf '%s\n%s\n' "$BL" "$U2" | sort | tr '\n' ' ')"
+check "R13 refuses a second key of a bucket nobody makes" refused 'no Context acme/probe/objects makes a bucket in this release' "[$SECOND]"
+check "R13 refuses a second key of another namespace's bucket" refused 'no Context acme/probe/objects makes a bucket in this release' \
+  "[$(ctx beta probe objects),$SECOND]"
+check "R13 refuses a second key of a second key" refused 'no Context acme/probe/pictures makes a bucket in this release' \
+  "[$LOCKED,$SECOND,$(ctx acme probe third ',"bucketOf":"pictures","writePrefix":"third/"')]"
+for bad in '"bucketOf":"objects"|is not a name that ends with /' '"writePrefix":"pictures/"|is not an alias' \
+  '"bucketOf":"objects","writePrefix":"/"|is not a name that ends with /' '"bucketOf":"objects","writePrefix":"*/"|is not a name that ends with /' \
+  '"bucketOf":"objects","writePrefix":"pictures/","objectLock":true|belongs to the Context that makes the bucket' \
+  '"bucketOf":"objects","writePrefix":"pictures/","versioning":true|belongs to the Context that makes the bucket' \
+  '"bucketOf":"objects","writePrefix":"pictures/","retentionDays":7|belongs to the Context that makes the bucket'; do
+  check "R13 refuses ${bad%%|*}" refused "${bad#*|}" "[$LOCKED,$(ctx acme probe pictures ",${bad%%|*}")]"
+done
+# The prefix the frame renderer writes its index under (core/controllers/access/internal/frame/index.go).
+check "R13 the slot gives the frame renderer a key that writes only frames/ of the recordings bucket" \
+  test "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].env | map(select(.name == "CONTEXT" or .name == "WRITE_PREFIX") | .value) | join(" ")' "$TMP/merged.yaml" | grep '^guacamole/' | sort | tr '\n' ',')" \
+  = "guacamole/guacamole/frames frames/,guacamole/guacamole/recordings ,"
+render "$TMP/pair-gone.yaml" "[$LOCKED]" --set-json "previousContexts=$(list_of "$TMP/pair.yaml")"
+check "R13 a second key that is gone: its Job deletes the key and the binding, never the bucket, and it leaves the list" \
+  test "$(removal "$TMP/pair-gone.yaml" | jq -c 'map(select(.[0] == "pre-upgrade"))') $(list_of "$TMP/pair-gone.yaml" | jq -c keys)" = "[[\"pre-upgrade\",\"remove $BL\"]] [\"$BL\"]"
+check "R13 the removal of a second key names its own identity" \
+  test "$(q 'select(.metadata.annotations["helm.sh/hook"] == "pre-upgrade") | .spec.template.spec.containers[0].env[] | select(.name == "USER_NAME") | .value' "$TMP/pair-gone.yaml")" = "$U2"
+OBJECTS=$(ctx acme probe objects)
+render "$TMP/org-pair.yaml" '[]' --set-json "organizationContexts={\"acme\":{\"acme\":[$OBJECTS,$SECOND]}}"
+gone "$TMP/org-pair-gone.yaml" "$TMP/org-pair.yaml" '{"acme":{}}'
+check "R13 a removed Organization: the bucket goes with its own Context alone, the second key's Job deletes the key" \
+  test "$(removal "$TMP/org-pair-gone.yaml" | jq -c 'map(.[1]) | sort') $(list_of "$TMP/org-pair-gone.yaml")" = "[\"remove $B1\",\"remove true $B1\"] null"
 
 echo "S  the rendered script against stubs of weed and curl"
 STUB=$TMP/stub
@@ -556,6 +601,31 @@ check "S11 another writer writes the path between the read and the write: the ru
 check "S11 the store refuses the write (cas 0) and the other writer's binding stays" \
   test "$(tail -n 1 "$TMP/s11.out")" = "OBJECT-BUCKET fail acme/probe/objects write binding $P: refused, the path already holds a binding (cas 0), nothing is written over" \
   -a "$(jq -r '.data["access-key-id"]' "$KV")" = FOREIGN
+
+# A second key of a bucket: it changes nothing on the bucket, reads it and writes under its prefix.
+KV2=$STATE/kv/acme/shared/binding-pictures/e1
+reset_state
+check "S13 the bucket is not made yet: the run of the second key fails" fails runs "$TMP/second.yaml" "$TMP/s13.out"
+check "S13 it says so and makes no bucket, no key and no binding" \
+  test "$(tail -n 1 "$TMP/s13.out")" = "OBJECT-BUCKET fail acme/probe/pictures bucket $BL is not made yet: the Context that owns it makes it" \
+  -a -z "$(ls -A "$STATE/buckets" "$STATE/users" | grep -v :)" -a ! -e "$KV2"
+runs "$TMP/locked.yaml" "$TMP/s13b.out" || true
+cp "$STATE/users/$BL" "$TMP/first-key"
+: >"$STATE/weed.log"
+check "S13 with the bucket there the run exits 0" runs "$TMP/second.yaml" "$TMP/s13c.out"
+check "S13 its last line says what the key may do" \
+  test "$(tail -n 1 "$TMP/s13c.out")" = "OBJECT-BUCKET pass acme/probe/pictures bucket $BL read, written under pictures/, key of $U2 made, binding mounted/data/acme/shared/binding-pictures/e1"
+check "S13 the identity reads and lists the bucket and writes only under its prefix" \
+  test "$(cut -d' ' -f1,2 "$STATE/users/$U2" | tr '\n' ',')" = "$BL Read,List,$BL/pictures/* Write,"
+check "S13 no call changes the bucket: no create, lock, rule or versioning" \
+  bash -c '! grep -q -E "^(s3\.bucket\.(create|lock|versioning)|fs\.configure)" "$1"' _ "$STATE/weed.log"
+check "S13 the binding names the bucket and the second key, and the first key is as it was" \
+  test "$(jq -r '.data.bucket + " " + .data["access-key-id"]' "$KV2")" = "$BL $(head -n 1 "$STATE/users/$U2" | cut -d' ' -f3)" \
+  -a "$(cat "$STATE/users/$BL")" = "$(cat "$TMP/first-key")"
+check "S13 a second run keeps the key" test "$(runs "$TMP/second.yaml" "$TMP/s13d.out"; echo $?) $(wc -l <"$STATE/users/$U2" | tr -d ' ')" = "0 2"
+check "S13 remove deletes the second key and its binding; the bucket, the first key and its binding stay" \
+  test "$(runs "$TMP/second.yaml" "$TMP/s13e.out" MODE=remove; echo $?)" = 0 -a ! -e "$STATE/users/$U2" -a ! -e "$KV2" \
+  -a -e "$STATE/buckets/$BL" -a -e "$STATE/users/$BL" -a -e "$KV"
 
 if [ "$FAIL" -ne 0 ]; then
   for o in "$TMP"/s*.out; do echo "── $(basename "$o")"; cat "$o"; done
