@@ -103,6 +103,7 @@ type world struct {
 	tofuArgs [][]string
 	rotates  [][]byte
 	probes   [][]byte
+	refuse   map[string]bool // access keys the cloud refuses
 	envs     [][]string
 	failAt   string
 	pushed   bool
@@ -609,7 +610,11 @@ func (f identityFake) probe(stdin []byte, args []string) ([]byte, []byte, int, e
 		w.t.Errorf("provider-identity %v: the arguments are the verb and --provider <pack>, nothing else", args)
 	}
 	w.probes = append(w.probes, stdin)
+	var in struct{ Credentials map[string]string }
+	must(w.t, json.Unmarshal(stdin, &in))
 	switch {
+	case w.refuse[in.Credentials["access_key"]]:
+		return []byte(`{"accepted":false}`), []byte("status 401: the key does not exist"), 3, nil
 	case w.hit("probe-refused"):
 		return []byte(`{"accepted":false}`), nil, 3, nil
 	case w.hit("probe-unsupported"):

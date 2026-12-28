@@ -108,19 +108,14 @@ func awsWorld(t *testing.T) (w *world, own map[string]string) {
 
 // TestRunOnThePackAws is a whole run on a Sovereign of the pack aws with the
 // pack's own main.tf, profile, readers and base Workspace: it records the two
-// fields of the bootstrap key and that no driver reads it, refuses the
-// bootstrap key as the own key, puts the own key in its place in the plan's
+// fields of the bootstrap key and that no driver reads it, takes the
+// bootstrap key where it has no other, puts the own key in its place in the plan's
 // variables and commits the base of the pack's module.
 func TestRunOnThePackAws(t *testing.T) {
 	w, _ := awsWorld(t)
 	_, err := w.run()
-	wantErr(t, err, "aws_access_key", "aws_secret_key")
-
-	w, _ = awsWorld(t)
-	w.setOwnKey(map[string]string{"aws_access_key": bootKey["access_key"], "aws_secret_key": bootKey["secret_key"]})
-	if _, err := w.run(); err == nil {
-		t.Error("a run took the bootstrap key as the Sovereign's own key")
-	}
+	must(t, err)
+	w.holds("catalyst/cloud/aws/sovereign", map[string]string{"aws_access_key": bootKey["access_key"]})
 
 	w, own := awsWorld(t)
 	w.setOwnKey(own)

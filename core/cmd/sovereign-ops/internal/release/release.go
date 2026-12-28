@@ -4,15 +4,20 @@
 // parent still holds, in four sub-steps, each recorded in the status
 // ConfigMap as release.<sub-step>: done:
 //
-//	credential-revoke  the bootstrap cloud key is recorded in the own store,
+//	credential-revoke  mode supplied: the Sovereign goes on with the key it was
+//	                   created with, so nothing moves and nothing is ended. The
+//	                   cloud must accept the own key, and the bootstrap Secret
+//	                   of every region of its provider must hold the own key or
+//	                   the bootstrap key. Mode minted:
+//	                   the bootstrap cloud key is recorded in the own store,
 //	                   the own key is written into the bootstrap Secret of
 //	                   every region of its provider and, where the object
 //	                   storage signs with the cloud key, given to the
 //	                   object storage (store), and the step waits until every
 //	                   bring-up driver, the registry and the backups of those
-//	                   regions run on it (propagate, package bringup); only then is the bootstrap key
-//	                   revoked with the own key as signer (mode minted) and a
-//	                   probe with it rejected (both modes); revoke runs only
+//	                   regions run on it (propagate, package bringup); only
+//	                   then is the bootstrap key revoked with the own key as
+//	                   signer and a probe with it rejected; revoke runs only
 //	                   after verify-new;
 //	access-revoke      the handover-peer token of every peer region is
 //	                   re-issued and stored in the own OpenBao, then the
@@ -23,17 +28,21 @@
 //	                   repository of the regions, so the unit's managed
 //	                   Workspace removes the parent's rule;
 //	release-call       the parent is asked to release the Sovereign and purge
-//	                   what it holds; its custody report is stored;
+//	                   what it holds, once the custody bundle is seen to hold
+//	                   the state of every cloud of the Sovereign; its custody
+//	                   report is stored, and a key the parent uses itself, or
+//	                   knows from another installation, is marked shared;
 //	custody-proof      the Sovereign proves on its own that the parent holds
-//	                   nothing: the bootstrap key is rejected, no
-//	                   parent-bootstrap object is left, every bootstrap
+//	                   nothing: in mode minted the bootstrap key is rejected,
+//	                   no parent-bootstrap object is left, every bootstrap
 //	                   unit's address list is empty, the stored report is
 //	                   empty and no Secret carries a parent credential. Only
 //	                   then is the custody holder written as self. The
 //	                   custody bundle is kept, as the cutover's retry and
 //	                   its internal trigger read it until the chain is
-//	                   complete; its deletion is recorded as owed
-//	                   (custodyBundleDeletionOwed).
+//	                   complete, and as it is then the only copy of the
+//	                   state of a second cloud; its deletion is recorded as
+//	                   owed (custodyBundleDeletionOwed).
 //
 // A failure before release-call never reaches the parent, so the parent's
 // record stays as it was and the hand-over stays retryable. The parent's report
@@ -174,6 +183,7 @@ type kit struct {
 	regions                                             []string
 	providers                                           map[string]string // the provider of each region, as SOVEREIGN_REGIONS_JSON names it
 	mailService                                         string            // own or parent (ADR-0044 N9)
+	sharedMark, sharedFor                               string            // whether something else uses the key of creation, and the fingerprint of the key that is said of
 }
 
 var (
@@ -219,7 +229,8 @@ func readKit(ctx context.Context, c cluster) (kit, error) {
 		}
 	}
 	k := kit{provider: vals["PROVIDER"], deploymentID: vals["SOVEREIGN_DEPLOYMENT_ID"], mode: vals["CLOUD_CREDENTIAL_MODE"],
-		parentURL: vals["ORIGIN_PARENT_API_URL"], self: vals["SOVEREIGN_REGION_CANONICAL_LABEL"], fqdn: vals["SOVEREIGN_FQDN"]}
+		parentURL: vals["ORIGIN_PARENT_API_URL"], self: vals["SOVEREIGN_REGION_CANONICAL_LABEL"], fqdn: vals["SOVEREIGN_FQDN"],
+		sharedMark: vals["CLOUD_CREDENTIAL_SHARED"], sharedFor: vals["CLOUD_CREDENTIAL_FINGERPRINT"]}
 	for key, v := range map[string]string{"PROVIDER": k.provider, "SOVEREIGN_DEPLOYMENT_ID": k.deploymentID, "CLOUD_CREDENTIAL_MODE": k.mode,
 		"ORIGIN_PARENT_API_URL": k.parentURL, "SOVEREIGN_REGION_CANONICAL_LABEL": k.self, "SOVEREIGN_FQDN": k.fqdn} {
 		if v == "" || !safe.MatchString(v) {
@@ -271,9 +282,6 @@ type step struct {
 	do    func(ctx context.Context) (string, map[string]string, error)
 }
 
-// chainStep is the cutover step that runs this command.
-const chainStep = "parent-release"
-
 func subKey(name string) string { return "release." + name }
 
 // run runs the four sub-steps in order. A sub-step recorded as done is
@@ -306,7 +314,7 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 			}
 			_ = d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, map[string]string{"rotation.lastError": msg})
 		}
-		evidence, err = ownerwait.Record(ctx, evidence, err, ownerwait.Patch(err, chainStep, d.now(), red.clean, status), red.clean,
+		evidence, err = ownerwait.Record(ctx, evidence, err, ownerwait.Patch(status), red.clean,
 			func(patch map[string]string) error {
 				return d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, patch)
 			})
