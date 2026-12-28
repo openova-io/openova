@@ -39,7 +39,8 @@ import (
 //
 // Only an Organization whose slug starts with "gate-" is created, installed
 // into or removed. A run without a console session (cc.API nil) gets an
-// error: there is no other way in.
+// error: there is no other way in. The one Organization the suite makes under
+// another name, and never removes, is conformance (conformance_org.go).
 
 // fixturePlan is the plan of a test Organization: plan m, the plan that journey
 // ISO gives the Organization in which it installs an Application (isoPlanA).
@@ -98,6 +99,11 @@ func EnsureOrganization(ctx context.Context, cc *CheckContext, slug string) erro
 	if err := fixtureRefuse(cc, slug); err != nil {
 		return err
 	}
+	return ensureOrganization(ctx, cc, slug)
+}
+
+// ensureOrganization is EnsureOrganization for a slug its caller has judged.
+func ensureOrganization(ctx context.Context, cc *CheckContext, slug string) error {
 	row, err := fixtureFind(ctx, cc, slug)
 	if err != nil {
 		return err

@@ -13,7 +13,9 @@
 #          controller from this chart's own templates, which watches that
 #          namespace only, its Harness and WorkerPool, the ModelConfigs of the
 #          model aliases, the RemoteMCPServer of the platform's tool server, the
-#          agent conformance-probe and the network fence. It renders no Secret.
+#          agent conformance-probe and the network fence, and with
+#          database.create the PostgreSQL server of its sessions. Its
+#          controller and agents read no Secret.
 # The default is false: that render needs no value of a Sovereign. A boolean.
 cluster: false
 
@@ -65,7 +67,12 @@ harnessImages:
 # server ordered through the platform carries the name of its Application;
 # namespace "" is the
 # Organization's namespace.
+# create true makes the database with the release: the CloudNativePG Cluster
+# kagent-postgres of the Organization's namespace, from cnpg below, with the
+# sign-in and the network rule its one client needs. service is then not read,
+# namespace stays empty and port 5432. The Organization controller sets it.
 database:
+  create: false
   service: postgres-rw
   namespace: ""
   port: 5432
@@ -115,10 +122,23 @@ callers: []
 
 # The WorkerPool kagent-default the Harness runs its workers in (gVisor).
 workerPool:
+  # The namespace the workers run in. Empty: the release's own. The Organization
+  # controller names one here, made for this Organization's workers alone: Pod
+  # Security baseline, the level of an Organization's namespace, refuses them.
+  # The release does not make the namespace.
+  namespace: ""
   replicas: 1
   image:
     repository: harbor.openova.io/proxy-ghcr/kagent-dev/substrate/ateworker-gvisor
     digest: sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee
+  # One worker's Pod.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
 
 # The agent conformance-probe (gate check AIP-G08): its model alias, one of
 # aliases, and its one tool, list_applications of the tool server.
@@ -179,7 +199,8 @@ substrate-atelet:
     tag: ""
 
 # The database of the Substrate's API server (templates/postgres.yaml), one
-# CloudNativePG Cluster in each region.
+# CloudNativePG Cluster in each region, and of an Organization release with
+# database.create (templates/organization-postgres.yaml).
 cnpg:
   # The daily backup and the write-ahead log archive of the Cluster (decision
   # record 0036, B1). On as soon as objectStore.bucket is set: the kit's slot
@@ -225,7 +246,7 @@ substrate-podcert:
 # (templates/podcert-ca-pools-job.yaml), the one that makes the pools of the
 # actors (templates/actor-pools-job.yaml) and the one that makes the database's
 # client authority (templates/postgres-client-ca.yaml); all three render with the
-# Substrate.
+# Substrate, and with the Organization release that has database.create.
 podcertCAPools:
   image:
     # In the registry of the signer it serves, substrate-podcert.image.registry.

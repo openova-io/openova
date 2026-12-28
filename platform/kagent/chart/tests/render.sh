@@ -38,6 +38,10 @@
 #       store's key from the Secret the values name. The Job that makes the
 #       signer's CA pools has another name whenever its pod template differs,
 #       so no upgrade changes an immutable field, and the same name otherwise.
+#       With database.create the Organization release makes its own database,
+#       kagent-postgres: its one client signs in by certificate, its URL names
+#       that database's Service, it trusts that server's authority, and only
+#       the controller's Pods reach its port.
 #   R7  Every CRD is kept when its release is uninstalled
 #       (helm.sh/resource-policy: keep). The controller's API mode is
 #       trusted-proxy unless auth.mode says insecure, and only insecure admits
@@ -115,6 +119,7 @@ accepts() {
 
 CL=(--set cluster=true)
 render org "$NS" > "$TMP/org.yaml" 2> "$TMP/err" || die "the Organization release does not render: $(cat "$TMP/err")"
+render org "$NS" --set database.create=true > "$TMP/orgdb.yaml" 2> "$TMP/err" || die "the Organization release with its own database does not render: $(cat "$TMP/err")"
 render substrate-crds ate-system "${CL[@]}" --set clusterSubstrate=false > "$TMP/crds.yaml" 2> "$TMP/err" || die "the release substrate-crds does not render: $(cat "$TMP/err")"
 render substrate ate-system "${CL[@]}" --set clusterCRDs=false > "$TMP/sub.yaml" 2> "$TMP/err" || die "the release substrate does not render: $(cat "$TMP/err")"
 render substrate-atelet ate-system "${CL[@]}" --set clusterCRDs=false --set clusterSubstrate=false --set clusterAtelet=true > "$TMP/atelet.yaml" 2> "$TMP/err" || die "the release substrate-atelet does not render: $(cat "$TMP/err")"
@@ -220,6 +225,7 @@ refuses "the node agent naming another Substrate release" 'substrate-atelet.subs
 refuses "a cluster release outside ate-system" 'the cluster release must be in the namespace ate-system, not "kube-system"' substrate kube-system "${CL[@]}"
 refuses "a node agent release outside ate-system" 'the cluster release must be in the namespace ate-system, not "acme"' substrate-atelet "$NS" "${CL[@]}" --set clusterCRDs=false --set clusterSubstrate=false --set clusterAtelet=true
 refuses "an Organization release in ate-system" "an Organization release cannot be in ate-system, the namespace of the shared Substrate: install it in the Organization's namespace" org ate-system
+refuses "the workers in ate-system" "workerPool.namespace cannot be ate-system, the namespace of the shared Substrate: one Organization's workers run in a namespace of their own" org "$NS" --set workerPool.namespace=ate-system
 
 echo "R2 refusals of the Organization's values"
 for img in controller.image harnessImages.kagent harnessImages.claude harnessImages.codex workerPool.image; do
@@ -237,6 +243,9 @@ refuses "database.namespace not a name" 'database.namespace must be a namespace 
 refuses "database.port 0" 'database.port must be a port number, not "0"' org "$NS" --set database.port=0
 refuses "database.port 65536" 'database.port must be a port number, not "65536"' org "$NS" --set database.port=65536
 refuses "database.port a word" 'database.port must be a port number, not "pg"' org "$NS" --set database.port=pg
+refuses "database.create not a boolean" 'database.create must be true or false, not "yes"' org "$NS" --set-string database.create=yes
+refuses "database.create with a namespace" 'database.create makes the database in the release namespace on port 5432' org "$NS" --set database.create=true --set database.namespace=db
+refuses "database.create on another port" 'database.create makes the database in the release namespace on port 5432' org "$NS" --set database.create=true --set database.port=5433
 accepts "database.port 65535" org "$NS" --set database.port=65535
 refuses "database.name with a dash" 'database.name must be a database name of ^[a-z_][a-z0-9_]{0,62}$, not "kagent-db"' org "$NS" --set database.name=kagent-db
 refuses "database.name of 64 characters" 'database.name must be a database name' org "$NS" --set "database.name=k$(printf 'a%.0s' $(seq 1 63))"
@@ -506,6 +515,36 @@ for f in sub both; do
     "$(get "$F" NetworkPolicy substrate-postgres '.spec.ingress[] | select(.ports[0].port == 5432) | .from[].podSelector.matchLabels.app')" "ate-api-server"
   is "R6 $f: the issuer of the callers' tokens" "$(get "$F" ConfigMap ate-api-authentication '.data["authentication.yaml"]' | yq -N '.jwtProviders[].issuer')" "https://kubernetes.default.svc.cluster.local"
 done
+F="$TMP/orgdb.yaml"
+is "R6 org: database.create adds the database and what it needs, and nothing else" \
+  "$( (kinds "$TMP/org.yaml"; kinds "$F") | tr ' ' '\n' | sed '/^$/d' | sort | uniq -c | awk '$1 % 2 == 1 {print $2}' | tr '\n' ' ')" "Cluster ConfigMap ExternalSecret Job NetworkPolicy ServiceAccount "
+is "R6 org: every added object is in the Organization's namespace" "$(yq -N '.metadata.namespace' "$F" | sort -u | tr '\n' ' ')" "$NS "
+is "R6 org: both URLs name the database of the release" \
+  "$(get "$F" ConfigMap kagent-database '.data[]' | grep -c -F "@kagent-postgres-rw.$NS.svc.cluster.local:5432/kagent?" || true)" "2"
+is "R6 org: the server's certificate holds the name of the URLs" \
+  "$(get "$F" Cluster kagent-postgres '.spec.certificates.serverAltDNSNames[]' | grep -c -x -F "kagent-postgres-rw.$NS.svc.cluster.local" || true)" "1"
+trust='.spec.template.spec.volumes[] | select(.name == "postgres-client-certificate") | .projected.sources[]'
+is "R6 org: the controller trusts that server's authority, by its public certificate alone" \
+  "$(get "$F" Deployment kagent-controller "$trust | select(has(\"secret\")) | .secret.name + \" \" + (.secret.items[] | .key + \" \" + .path)")/$(get "$F" Deployment kagent-controller "$trust | select(has(\"clusterTrustBundle\")) | .clusterTrustBundle.path")" \
+  "kagent-postgres-ca ca.crt trust-bundle.pem/"
+is "R6 org: a client reaches the database by its certificate or not at all" \
+  "$(get "$F" Cluster kagent-postgres '.spec.postgresql.pg_hba[]' | tr -s ' ' | tr '\n' ';') $(get "$F" Cluster kagent-postgres '.spec.enableSuperuserAccess')" \
+  "hostssl kagent kagent_owner_user,kagent_readwrite_user all cert;host all all all reject; false"
+job="$(names "$F" Job | tr ' ' '\n' | grep -E '^postgres-client-ca-[0-9a-f]{8}$' || true)"
+get "$F" Job "${job:-none}" '.spec' > "$TMP/job.yaml"
+is "R6 org: one Job makes the authority of the clients, as a birth Job of the namespace, without a deadline" \
+  "$(yq -N '.template.spec.serviceAccountName' "$TMP/job.yaml") $(yq -N '.template.spec.containers[0].env[] | select(.name == "BAO_ROLE") | .value' "$TMP/job.yaml") $(yq -N '.activeDeadlineSeconds' "$TMP/job.yaml")" \
+  "org-secrets-birth secrets-birth null"
+is "R6 org: that ServiceAccount is rendered" "$(names "$F" ServiceAccount)" "kagent-controller kagent-default org-secrets-birth "
+is "R6 org: that Job's Pod is counted with the release" "$(yq -N '.template.metadata.labels["app.kubernetes.io/instance"]' "$TMP/job.yaml")" "org"
+is "R6 org: the store's Secret reads the entry that Job writes and is the one the database checks by" \
+  "$(get "$F" ExternalSecret kagent-postgres-client-ca '.spec.data[].remoteRef.key' | sort -u) $(get "$F" ExternalSecret kagent-postgres-client-ca '.spec.target.name')" \
+  "openova/apps/$NS/$(yq -N '.template.spec.containers[0].env[] | select(.name == "ENTRY_NAME") | .value' "$TMP/job.yaml") $(get "$F" Cluster kagent-postgres '.spec.certificates.clientCASecret')"
+is "R6 org: only the controller's Pods reach the database port" \
+  "$(get "$F" NetworkPolicy kagent-postgres '.spec.ingress[] | select(.ports[0].port == 5432) | .from[] | (.podSelector.matchLabels | to_entries | map(.key + "=" + .value) | sort | join(",")) + "/" + ((.namespaceSelector // "own") | tostring)')" \
+  "$(get "$F" Deployment kagent-controller '.spec.selector.matchLabels | to_entries | map(.key + "=" + .value) | sort | join(",")')/own"
+is "R6 org: a worker's Pod is counted with the release and bounded" \
+  "$(yq -N 'select(.kind == "WorkerPool") | .spec.template | .labels["app.kubernetes.io/instance"] + " " + .resources.limits.cpu + " " + .resources.limits.memory' "$F")" "org 1 1Gi"
 refuses "an issuer that is not https" 'apiAuthentication.issuer must be the https URL' substrate ate-system "${CL[@]}" --set clusterCRDs=false --set apiAuthentication.issuer=http://kubernetes.default.svc
 for r in org crds atelet; do
   is "R6 $r: nothing of the actors' pools or the database and no Secret from the store" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/$r.yaml" | grep -c -E '^(Job/actor-pools|Job/postgres-client-ca|Cluster/|NetworkPolicy/substrate-postgres|SecretProviderClass/|ExternalSecret/|PushSecret/|SecretStore/|ConfigMap/ate-api-authentication)' || true)" "0"
@@ -553,6 +592,21 @@ accepts "auth.mode insecure" org "$NS" --set auth.mode=insecure
 get "$TMP/accepted.yaml" ConfigMap kagent-controller '.data["controller.yaml"]' > "$TMP/controller-insecure.yaml"
 is "auth.mode insecure reaches the controller" "$(yq -N '.server.auth.mode' "$TMP/controller-insecure.yaml")" "insecure"
 is "auth.mode insecure admits the Pods of ate-system on 8083" "$(cnp "$TMP/accepted.yaml" kagent-controller '.spec.ingress[] | select(.fromEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] == "ate-system") | .toPorts[].ports[] | .port + "/" + .protocol')" "8083/TCP"
+
+echo "R9 the workers in a namespace of their own"
+W="$TMP/workers.yaml"
+helm template org "$CHART_DIR" --namespace "$NS" --set workerPool.namespace=example-workers > "$W"
+is "R9 the Harness's namespace keeps a pool without a worker; the workers' namespace runs them" \
+  "$(yq -N 'select(.kind == "WorkerPool") | .metadata.namespace + "/" + .metadata.name + " " + (.spec.replicas | tostring) + " " + .metadata.labels["kagent.dev/worker-pool-namespace"]' "$W" | tr '\n' ';')" \
+  "$NS/kagent-default 0 $NS;example-workers/kagent-default 1 $NS;"
+is "R9 their ServiceAccount and their network policy are where they run, nothing else is" \
+  "$(yq -N 'select(.metadata.namespace == "example-workers") | .kind + "/" + .metadata.name' "$W" | sort | tr '\n' ' ')" \
+  "CiliumNetworkPolicy/kagent-workers ServiceAccount/kagent-default WorkerPool/kagent-default "
+is "R9 the controller admits the workers from their namespace" \
+  "$(cnp "$W" kagent-controller '.spec.ingress[] | select(.fromEndpoints[0].matchExpressions) | .fromEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"]')" "example-workers"
+is "R9 the workers dial the controller in the Organization's namespace" \
+  "$(cnp "$W" kagent-workers '.spec.egress[2].toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"]')" "$NS"
+refuses "R9 the workers in the shared Substrate's namespace" 'workerPool.namespace cannot be ate-system' org "$NS" --set workerPool.namespace=ate-system
 
 echo "R8 the vendored CRDs are the generator's output"
 D="$CHART_DIR/files/crds"

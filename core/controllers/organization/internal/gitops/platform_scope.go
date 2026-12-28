@@ -22,7 +22,7 @@ import (
 //
 // Until this split they shared ONE ResourceQuota sized plan + control plane +
 // stack, and the transients rode "the plan's unconsumed slack". Measured on
-// hw307 acmewalk307 (plan M, 2026-11-08): the customer's purchase took that
+// a live Organization (plan M, 2026-11-08): the customer's purchase took that
 // slack (Stalwart 500m + webmail + WordPress + its database + a synced
 // bookstack pod), plan-quota sat at requests.cpu 5205m / 4694m, and the
 // post-upgrade hook `bp-keycloak-keycloak-config-cli` (250m / 256Mi) was
@@ -43,7 +43,7 @@ import (
 //     platform pod at CREATE — the long-running stack, its hook Jobs, its
 //     CronJob runs, its surge replicas and its CNPG
 //     pods alike. A mutating admission policy is used, not chart values,
-//     because the hook that wedged hw307 is the bitnami subchart's
+//     because the hook that wedged there is the bitnami subchart's
 //     keycloak-config-cli Job, whose template has NO priorityClassName knob
 //     (bitnami/keycloak 25.2.0 keycloak-config-cli-job.yaml), and Helm 3 runs
 //     no post-renderer over hooks — so no values change and no Flux
@@ -83,8 +83,8 @@ import (
 // hard cap every reconcile (Inputs.ClasslessPlatformCredit, computed by the
 // controller from the namespace's pods) and shrinks to zero as those pods are
 // replaced — each replacement is stamped and charged to platform-quota. There
-// is NO unscoped transitional quota: #7078 shipped one, and on hw307
-// acmewalk307 it stayed over hard (requests.memory 9808Mi of 9286Mi), refused
+// is NO unscoped transitional quota: #7078 shipped one, and on that
+// Organization it stayed over hard (requests.memory 9808Mi of 9286Mi), refused
 // the keycloak-config-cli hook, and would have refused a platform pod
 // restarted to obtain the class — a deadlock. With the credit, every new
 // platform pod is admitted against platform-quota from the first render.
@@ -167,6 +167,9 @@ func (s platformScopeSelectors) matches(labels map[string]string) bool {
 		return true
 	}
 	c := labels["cnpg.io/cluster"]
+	if in(c, s.CNPGClusters) {
+		return true
+	}
 	for _, suffix := range s.CNPGClusterSuffixes {
 		if c != "" && strings.HasSuffix(c, suffix) {
 			return true
@@ -213,11 +216,18 @@ type platformScopeSelectors struct {
 	// CNPGClusterSuffixes — a database pod (and its initdb Job pod) that
 	// carries only cnpg.io/cluster=<fullname><suffix>.
 	CNPGClusterSuffixes []string
+	// CNPGClusters — the same label where the name is fixed: a customer's
+	// database whose name only ends so is the customer's.
+	CNPGClusters []string
 	// ExcludeComponents — app.kubernetes.io/component values that are the
 	// customer's usage even under a platform release (they apply to every
 	// clause, as the Policy's not-the-customers-usage condition).
 	ExcludeComponents []string
 }
+
+// agenityRelease is the Blueprint, the chart and the release of an
+// Organization's agent workspace.
+const agenityRelease = "bp-agenity"
 
 // platformScope is what every Organization runs. It holds no per-Organization
 // gateway and no proxy shell: the platform no longer writes either
@@ -226,7 +236,7 @@ type platformScopeSelectors struct {
 var platformScope = platformScopeSelectors{
 	InstanceReleases: []string{"bp-keycloak", "bp-agenity"},
 	ChartNames:       []string{"bp-agenity", "bp-oidc-gate"},
-	Blueprints:       []string{"bp-agenity"},
+	Blueprints:       []string{agenityRelease},
 	ControlPlaneApp:  "vcluster",
 }
 
@@ -324,7 +334,8 @@ var retiring = []retiringRelease{
 }
 
 // recognisedScope is the selection the Policy renders and InPlatformScope
-// applies: platformScope plus every retiring release's selectors.
+// applies: platformScope plus the selectors of every retiring release and of the
+// agent runtime.
 var recognisedScope = func() platformScopeSelectors {
 	s := platformScopeSelectors{
 		InstanceReleases: append([]string(nil), platformScope.InstanceReleases...),
@@ -332,23 +343,29 @@ var recognisedScope = func() platformScopeSelectors {
 		Blueprints:       append([]string(nil), platformScope.Blueprints...),
 		ControlPlaneApp:  platformScope.ControlPlaneApp,
 	}
-	for _, r := range retiring {
+	for _, r := range append(append([]retiringRelease(nil), retiring...), agentRuntime) {
 		s.InstanceReleases = append(s.InstanceReleases, r.Scope.InstanceReleases...)
 		s.ChartNames = append(s.ChartNames, r.Scope.ChartNames...)
 		s.Blueprints = append(s.Blueprints, r.Scope.Blueprints...)
 		s.CNPGClusterSuffixes = append(s.CNPGClusterSuffixes, r.Scope.CNPGClusterSuffixes...)
+		s.CNPGClusters = append(s.CNPGClusters, r.Scope.CNPGClusters...)
 		s.ExcludeComponents = append(s.ExcludeComponents, r.Scope.ExcludeComponents...)
 	}
 	return s
 }()
 
-// retiringIn is the retiring releases whose rows platform-quota carries for
-// these Inputs: the ones the controller saw running (Inputs.RetiringReleases).
+// conditionalReleasesIn is the releases beside the static table whose rows
+// platform-quota carries for these Inputs: the agent runtime while it is
+// rendered (Inputs.AgentRuntime), and the retiring releases the controller saw
+// running (Inputs.RetiringReleases).
 // With the pods unlistable none is added here; the hard cap is then held at
 // the live platform-quota instead (platformQuotaHardFor), so it never shrinks
 // under pods that still run and a new Organization gets the static table.
-func retiringIn(in Inputs) []retiringRelease {
+func conditionalReleasesIn(in Inputs) []retiringRelease {
 	var out []retiringRelease
+	if in.AgentRuntime != nil {
+		out = append(out, agentRuntime)
+	}
 	for _, r := range retiring {
 		for _, name := range in.RetiringReleases {
 			if name == r.Release {
@@ -388,7 +405,7 @@ type platformTransient struct {
 // The pin test re-reads each figure from its Source.
 var platformTransients = []platformTransient{
 	{
-		Name: "bp-keycloak-keycloak-config-cli", Release: "bp-keycloak",
+		Name: OrgTenantKeycloakRelease + "-keycloak-config-cli", Release: OrgTenantKeycloakRelease,
 		Source:     "org_tenant.go orgTenantKeycloakTemplate spec.values.keycloak.keycloakConfigCli.resources (post-install/post-upgrade hook)",
 		Containers: []containerShape{{RequestsCPU: "250m", RequestsMemory: "256Mi", LimitsCPU: "250m", LimitsMemory: "256Mi"}},
 	},
@@ -512,19 +529,19 @@ func platformQuotaHard(q PlanQuota, rs []retiringRelease) quotaHard {
 // sized from for these Inputs (the static table plus the present retiring
 // rows), for the quota's annotations.
 func presentPlatformOverhead(q PlanQuota, in Inputs) (PlatformStackOverhead, PlatformTransientHeadroom) {
-	stack, transients := modelledPlatform(retiringIn(in))
+	stack, transients := modelledPlatform(conditionalReleasesIn(in))
 	def := limitRangeDefaults(q)
 	return platformStackOverheadOf(stack, def), transientHeadroomOf(stack, transients, def)
 }
 
 // platformQuotaHardFor is platform-quota's hard cap for these Inputs: the
 // static table plus the rows of every retiring release still running
-// (retiringIn). With the pods unlistable it never shrinks: per resource, the
+// (conditionalReleasesIn). With the pods unlistable it never shrinks: per resource, the
 // larger of the live platform-quota hard (LivePlatformQuotaHard) and the
 // static table, so an existing Organization keeps the room its running
 // retiring pods hold and a new one (no live quota) gets the static table.
 func platformQuotaHardFor(q PlanQuota, in Inputs) quotaHard {
-	h := platformQuotaHard(q, retiringIn(in))
+	h := platformQuotaHard(q, conditionalReleasesIn(in))
 	if !in.CreditUnknown {
 		return h
 	}
@@ -723,7 +740,7 @@ spec:
 // PreemptLowerPriority for a classless pod); it is re-invoked after the
 // webhook mutates the pod, and it refuses a pod whose provided figures differ
 // from the ones it computes from the class name ("the integer value of
-// priority (0) must not be provided in pod spec" — proven on the hw307-A
+// priority (0) must not be provided in pod spec" — proven on a live
 // apiserver 2026-11-08 with a name-only patch). Removing both lets the
 // re-invoked plugin compute them from catalyst-org-platform. Where the plugin
 // is NOT re-invoked (the first preflight run on kind + Kyverno 3.8.0: the pod
@@ -786,7 +803,8 @@ spec:
       expression: >-
         variables.labels[?'app.kubernetes.io/instance'].orValue('') in [{{ celList .Scope.InstanceReleases }}] ||
         variables.labels[?'app.kubernetes.io/name'].orValue('') in [{{ celList .Scope.ChartNames }}] ||
-        variables.labels[?'catalyst.openova.io/blueprint'].orValue('') in [{{ celList .Scope.Blueprints }}] ||{{ range .Scope.CNPGClusterSuffixes }}
+        variables.labels[?'catalyst.openova.io/blueprint'].orValue('') in [{{ celList .Scope.Blueprints }}] ||{{ if .Scope.CNPGClusters }}
+        variables.labels[?'cnpg.io/cluster'].orValue('') in [{{ celList .Scope.CNPGClusters }}] ||{{ end }}{{ range .Scope.CNPGClusterSuffixes }}
         variables.labels[?'cnpg.io/cluster'].orValue('').endsWith('{{ . }}') ||{{ end }}
         variables.labels[?'app'].orValue('') == '{{ .Scope.ControlPlaneApp }}'
   mutations:

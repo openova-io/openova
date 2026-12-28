@@ -1,0 +1,160 @@
+{{/*
+agent-workers-admission.yaml - agent-workers-only (SEC-636): what starts in the
+namespace of an Organization's agent workers. A native admission policy with one
+binding (as decision-admission.yaml): the API server judges it itself, so it
+holds for every object of the namespace and while the policy engine is down.
+tests/agent-workers-admission.sh holds that form.
+
+The gVisor workers of an Organization's agent runtime run in a namespace of
+their own, organization-agent-worker-pool-<slug>, that the Organization
+controller makes (core/controllers/organization/internal/gitops/agent_runtime.go).
+Pod Security is privileged there, because level baseline refuses the worker
+(docs/ledger/plan/spikes/AIP-030.md). This policy puts back what that level
+gives up for everything but the worker: only what is shaped like the worker of
+this release starts there.
+
+What a worker is, as AIP-030 measured it: one Deployment per WorkerPool, made by
+the Substrate's controller, whose Pods carry the label ate.dev/worker-pool, run
+one image, mount the host path /var/lib/ate, are not privileged and add nine
+capabilities. The image is judged by its digest alone: the digest names the
+content, while the registry in front of it differs between installations. A worker
+has no volume of type image, so its image is the only one its Pod brings.
+workerImageDigest equals workerPool.image.digest of platform/kagent/chart;
+tests/agent-worker-digest.sh fails when the two differ.
+
+THE LIMIT. The policy narrows what can be started; it does not make a worker
+harmless.
+
+An update that changes neither the Pod's spec nor its worker label is admitted
+(for the other kinds: that leaves the Pod template as it is). So a worker of an
+older release can still be scaled down, lose a finalizer and end after the
+digest moved; a new Pod is judged always. While one release replaces another,
+this chart and the agent runtime's arrive minutes apart: a worker that starts in
+between with the other digest is refused, and its controller tries again.
+
+The action is a fixed Deny and the template reads no action value: the namespace
+exists only after an Organization does, and the bootstrap kit starts nothing in
+it, so there is nothing to let pass while the Sovereign bootstraps.
+
+A workers' namespace is longer than 32 characters and an Organization's own
+namespace, its slug, is not, so an Organization whose slug begins like the
+prefix is not matched (as in templates/exceptions/kagent-workers.yaml).
+*/}}
+{{- if .Values.compliancePolicies.agentWorkersOnly.enabled -}}
+{{- $digest := .Values.compliancePolicies.agentWorkersOnly.workerImageDigest | default "" -}}
+{{- if not (regexMatch "^sha256:[0-9a-f]{64}$" $digest) -}}
+{{- fail "compliancePolicies.agentWorkersOnly.workerImageDigest must be sha256: and 64 hexadecimal digits" -}}
+{{- end -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-workers-only
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: agent-workers
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers", "replicationcontrollers"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs", "cronjobs"]
+  matchConditions:
+    - name: workers-namespace
+      expression: >-
+        object.metadata.?namespace.orValue('').startsWith('organization-agent-worker-pool-') &&
+        size(object.metadata.namespace) > 32
+  variables:
+    - name: workerKind
+      expression: "object.kind in ['Pod', 'ReplicaSet', 'Deployment']"
+    - name: pod
+      expression: "object.kind == 'Pod' ? object : object.spec.?template.orValue({})"
+    - name: unchanged
+      expression: >-
+        oldObject != null && has(oldObject.spec) && (
+        object.kind == 'Pod' ?
+        (object.spec == oldObject.spec &&
+        object.metadata.?labels[?'ate.dev/worker-pool'] == oldObject.metadata.?labels[?'ate.dev/worker-pool']) :
+        object.kind == 'CronJob' ? object.spec.jobTemplate == oldObject.spec.jobTemplate :
+        object.spec.?template == oldObject.spec.?template)
+    - name: judged
+      expression: "variables.workerKind && !variables.unchanged"
+    - name: containers
+      expression: >-
+        variables.pod.spec.containers +
+        variables.pod.spec.?initContainers.orValue([]) +
+        variables.pod.spec.?ephemeralContainers.orValue([])
+  validations:
+    - expression: "variables.workerKind || variables.unchanged"
+      message: >-
+        Only the platform's agent workers run in this namespace, and a worker is
+        a Deployment with its ReplicaSets and Pods. Run anything else in the
+        Organization's own namespace.
+    - expression: >-
+        !variables.judged ||
+        variables.pod.?metadata.?labels[?'ate.dev/worker-pool'].orValue('') != ''
+      message: >-
+        Only the platform's agent workers run in this namespace, and this Pod
+        does not carry the label of a worker (ate.dev/worker-pool). Run it in the
+        Organization's own namespace.
+    - expression: >-
+        !variables.judged ||
+        variables.containers.all(c, c.?image.orValue('').endsWith('@{{ $digest }}'))
+      message: >-
+        Only the platform's agent workers run in this namespace, and a container
+        of this Pod runs another image than the worker image of this release
+        ({{ $digest }}).
+    - expression: >-
+        !variables.judged ||
+        variables.pod.spec.?volumes.orValue([]).all(v,
+        !has(v.image) && (!has(v.hostPath) || v.hostPath.path == '/var/lib/ate'))
+      message: >-
+        An agent worker uses one path of the host, /var/lib/ate, and no volume
+        of type image, and this Pod asks for another path or for such a volume.
+    - expression: >-
+        !variables.judged ||
+        variables.pod.spec.?serviceAccountName.orValue('') == 'kagent-default'
+      message: >-
+        An agent worker runs as the service account kagent-default, and this Pod
+        names another one.
+    - expression: >-
+        !variables.judged ||
+        (!variables.pod.spec.?hostNetwork.orValue(false) &&
+        !variables.pod.spec.?hostPID.orValue(false) &&
+        !variables.pod.spec.?hostIPC.orValue(false) &&
+        variables.containers.all(c, c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0)))
+      message: >-
+        An agent worker does not share the network, the processes, the memory or
+        a port of its host, and this Pod asks for one of them.
+    - expression: >-
+        !variables.judged ||
+        variables.containers.all(c,
+        !c.?securityContext.?privileged.orValue(false) &&
+        !c.?securityContext.?allowPrivilegeEscalation.orValue(true) &&
+        c.?securityContext.?capabilities.?add.orValue([]).all(a, a in
+        ['NET_ADMIN', 'SYS_ADMIN', 'SETUID', 'SETGID', 'DAC_OVERRIDE', 'FOWNER', 'CHOWN', 'NET_RAW', 'SETFCAP']))
+      message: >-
+        A container of this Pod asks for more rights than an agent worker needs:
+        it is not privileged, sets allowPrivilegeEscalation to false and adds no
+        capability beyond the nine of a worker.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-workers-only
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: agent-workers
+spec:
+  policyName: agent-workers-only
+  validationActions: ["Deny"]
+{{- end -}}

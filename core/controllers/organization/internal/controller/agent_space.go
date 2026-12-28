@@ -20,8 +20,12 @@
 //   - the credential provider's namespace policies
 //     (ate-system/k8s-credential-provider-agent-spaces, derived from the
 //     chart's k8s-credential-provider-namespace-policy);
+//   - the clients the Pod Certificate signer admits to the Organizations'
+//     agent databases (agent_database_clients.go);
 //   - the two RoleBindings in the Organization's namespace that are the only
-//     write and Secret-read rights the Substrate controllers hold there.
+//     write and Secret-read rights the Substrate controllers hold there (the
+//     namespace of the Organization's workers has its own grant, rendered
+//     beside it: agentWorkerGrant in agent_runtime.go).
 //
 // Design note.
 //
@@ -283,7 +287,11 @@ func (w *AgentSpaceWriter) Ensure(ctx context.Context, org *orgapi.Organization)
 	if err := w.writeConfigs(ctx); err != nil {
 		return false, err
 	}
-	return w.ensureGrants(ctx, slug)
+	if pending, err = w.ensureGrants(ctx, slug); err != nil {
+		return pending, err
+	}
+	// Last: the space and its grants never wait for the signer's list.
+	return pending, w.writeDatabaseClients(ctx)
 }
 
 // Teardown removes the Organization's space and grants and retires its name.
@@ -301,7 +309,7 @@ func (w *AgentSpaceWriter) Teardown(ctx context.Context, org *orgapi.Organizatio
 	case agentSpaceLeave:
 		return nil
 	case agentSpaceRewriteConfigs:
-		return w.writeConfigs(ctx)
+		return w.withdrawConfigs(ctx)
 	}
 	if err := w.withTransport(func(rt http.RoundTripper) error {
 		_, err := w.call(ctx, rt, "DeleteAtespace", deleteAtespaceRequest(slug))
@@ -320,7 +328,7 @@ func (w *AgentSpaceWriter) Teardown(ctx context.Context, org *orgapi.Organizatio
 	if err := w.recordName(ctx, names, slug, AgentSpaceRetired); err != nil {
 		return err
 	}
-	return w.writeConfigs(ctx)
+	return w.withdrawConfigs(ctx)
 }
 
 func (w *AgentSpaceWriter) withTransport(fn func(http.RoundTripper) error) error {

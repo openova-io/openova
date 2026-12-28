@@ -46,12 +46,14 @@ Organization's namespace when it is empty.
 {{/*
 The URL of one database user (dict user, ctx): no password; the client
 certificate and key are the user's Pod Certificate bundle, the server is checked
-against the cluster's service-DNS trust bundle.
+against the trust bundle the controller mounts beside it (controller.yaml). With
+database.create the server is the release's own, kagent-postgres
+(organization-postgres.yaml), and the Service is the operator's.
 */}}
 {{- define "kagent.databaseURL" -}}
 {{- $v := .ctx.Values.database -}}
 {{- $dir := "/run/postgres.podcert.ate.dev" -}}
-postgres://{{ .user }}@{{ $v.service }}.{{ include "kagent.databaseNamespace" .ctx }}.svc.cluster.local:{{ $v.port }}/{{ $v.name }}?sslmode=verify-full&sslcert={{ $dir }}/{{ .user }}.pem&sslkey={{ $dir }}/{{ .user }}.pem&sslrootcert={{ $dir }}/trust-bundle.pem
+postgres://{{ .user }}@{{ ternary "kagent-postgres-rw" $v.service $v.create }}.{{ include "kagent.databaseNamespace" .ctx }}.svc.cluster.local:{{ $v.port }}/{{ $v.name }}?sslmode=verify-full&sslcert={{ $dir }}/{{ .user }}.pem&sslkey={{ $dir }}/{{ .user }}.pem&sslrootcert={{ $dir }}/trust-bundle.pem
 {{- end }}
 
 {{/*
@@ -78,6 +80,11 @@ alone; the node agent names its objects after the release substrate.
 The Organization release: the Organization is the release namespace, never
 ate-system (the Substrate's own); every value of its part is checked below.
 */}}
+{{- /* The namespace the Organization's workers run in. */ -}}
+{{- define "kagent.workerNamespace" -}}
+{{- .Values.workerPool.namespace | default .Release.Namespace -}}
+{{- end -}}
+
 {{- define "kagent.validate" -}}
 {{- if not (kindIs "bool" .Values.cluster) }}
 {{- fail (printf "cluster must be true or false, not %q" (toString .Values.cluster)) }}
@@ -122,6 +129,9 @@ ate-system (the Substrate's own); every value of its part is checked below.
 {{- fail (printf "the cluster release must be in the namespace ate-system, not %q" .Release.Namespace) }}
 {{- end }}
 {{- else }}
+{{- if eq (toString .Values.workerPool.namespace) "ate-system" }}
+{{- fail "workerPool.namespace cannot be ate-system, the namespace of the shared Substrate: one Organization's workers run in a namespace of their own" }}
+{{- end }}
 {{- if eq .Release.Namespace "ate-system" }}
 {{- fail "an Organization release cannot be in ate-system, the namespace of the shared Substrate: install it in the Organization's namespace" }}
 {{- end }}
@@ -149,6 +159,12 @@ ate-system (the Substrate's own); every value of its part is checked below.
 {{- $port := toString .Values.database.port }}
 {{- if or (not (regexMatch "^[1-9][0-9]*$" $port)) (gt (int $port) 65535) }}
 {{- fail (printf "database.port must be a port number, not %q" $port) }}
+{{- end }}
+{{- if not (kindIs "bool" .Values.database.create) }}
+{{- fail (printf "database.create must be true or false, not %q" (toString .Values.database.create)) }}
+{{- end }}
+{{- if and .Values.database.create (or .Values.database.namespace (ne $port "5432")) }}
+{{- fail "database.create makes the database in the release namespace on port 5432: leave database.namespace empty and database.port 5432" }}
 {{- end }}
 {{- if not (regexMatch "^[a-z_][a-z0-9_]{0,62}$" (toString .Values.database.name)) }}
 {{- fail (printf "database.name must be a database name of ^[a-z_][a-z0-9_]{0,62}$, not %q" (toString .Values.database.name)) }}

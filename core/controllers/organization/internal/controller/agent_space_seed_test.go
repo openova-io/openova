@@ -12,7 +12,7 @@ import (
 // kitAgentPlatformFile is the kit file, relative to this package's folder.
 const kitAgentPlatformFile = "../../../../../clusters/_template/bootstrap-kit/86-bp-kagent.yaml"
 
-// TestAgentSpaceSeeds_AreTheDerivationForNoOrganization holds the two
+// TestAgentSpaceSeeds_AreTheDerivationForNoOrganization holds the
 // configurations slot 86 of the kit seeds to this package's derivation: deriving
 // a seed for no Organization gives the seed back, byte for byte, so the
 // controller's first pass changes nothing. That the seeds also match the chart
@@ -49,6 +49,7 @@ func TestAgentSpaceSeeds_AreTheDerivationForNoOrganization(t *testing.T) {
 	}{
 		{agentSpaceRouterDerived, agentSpaceRouterKey, deriveRouterConfig},
 		{agentSpaceInjectorDerived, agentSpaceInjectorKey, deriveNamespacePolicy},
+		{AgentDatabaseClientsConfigMap, agentDatabaseClientsKey, func(_ string, live []string) (string, error) { return deriveDatabaseClients(live) }},
 	} {
 		want := seed(c.name, c.key)
 		got, err := c.derive(want, nil)

@@ -47,7 +47,8 @@
 #     (an Organization's namespace);
 #   - the Substrate controller (ate-controller) keeps cluster-wide reads; its
 #     writes of Deployments, ServiceAccounts, NetworkPolicies, Pods and
-#     WorkerPools are granted per Organization namespace only.
+#     WorkerPools are granted per Organization only: in its namespace and in
+#     the namespace of its workers.
 #
 # No NodePort: every Service of the Substrate is ClusterIP (upstream).
 ---
@@ -217,6 +218,14 @@ spec:
       name: object-storage
       valuesKey: s3-endpoint
       targetPath: cnpg.backup.objectStore.endpoint
+    # The clients the Pod Certificate signer admits to the Organizations' agent
+    # databases, written by the Organization controller. Optional: without the
+    # list the signer admits no Organization's client and the release installs.
+    # A change of the list restarts the signer (its arguments change).
+    - kind: ConfigMap
+      name: bp-kagent-organization-database-clients
+      valuesKey: values.yaml
+      optional: true
   values:
     global:
       # The stage of the store's listener (SEC-330): the Job of the CA pools
@@ -323,7 +332,8 @@ spec:
               metadata:
                 name: k8s-credential-provider-secret-reader
           # The Substrate controller keeps cluster-wide reads; its writes are
-          # bound per Organization namespace (ate-controller-agent-space-writer).
+          # bound per Organization, in its namespace and its workers' namespace
+          # (ate-controller-agent-space-writer).
           # The rules of a ClusterRole have no merge key: this list replaces
           # upstream's whole.
           - patch: |
@@ -887,8 +897,59 @@ data:
   namespace-policy.yaml: |
     policies: []
 ---
-# The Substrate controller's writes, bound by the Organization controller in an
-# Organization's namespace only (RoleBinding ate-controller-agent-space).
+# The signer's client list, a values document of the release bp-kagent: one line
+# per live Organization, written by the Organization controller. The label makes
+# Flux upgrade the release at once when the list changes.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bp-kagent-organization-database-clients
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "86"
+    reconcile.fluxcd.io/watch: Enabled
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+data:
+  values.yaml: |
+    substrate-podcert:
+      postgresClients: []
+---
+# The one object of flux-system the Organization controller writes. No create:
+# it cannot be limited by name, and the seed above exists.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: organization-controller-agent-database-clients
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "86"
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [bp-kagent-organization-database-clients]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: organization-controller-agent-database-clients
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "86"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: organization-controller-agent-database-clients
+subjects:
+  - kind: ServiceAccount
+    name: catalyst-organization-controller
+    namespace: catalyst-system
+---
+# The Substrate controller's writes, bound per Organization only (RoleBinding
+# ate-controller-agent-space): by the Organization controller in the
+# Organization's namespace, and beside the namespace of its workers in the
+# region file that controller renders and Flux applies.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -920,7 +981,8 @@ rules:
 ---
 # The Organization controller's rights over an Organization's agent space:
 # the two RoleBindings in each Organization's namespace, and nothing it could
-# bind beyond the two roles named.
+# bind beyond the two roles named. It reads and watches the WorkerPools to say
+# whether an Organization's workers run, and writes none.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -940,6 +1002,9 @@ rules:
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get]
+  - apiGroups: [ate.dev]
+    resources: [workerpools]
+    verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

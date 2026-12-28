@@ -32,6 +32,7 @@ package gitops
 import (
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -300,10 +301,10 @@ func TestPlatformScope_PolicyMatchesTable(t *testing.T) {
 		"app.kubernetes.io/instance":    recognisedScope.InstanceReleases,
 		"app.kubernetes.io/name":        recognisedScope.ChartNames,
 		"catalyst.openova.io/blueprint": recognisedScope.Blueprints,
-		"cnpg.io/cluster":               recognisedScope.CNPGClusterSuffixes,
+		"cnpg.io/cluster":               slices.Concat(recognisedScope.CNPGClusters, recognisedScope.CNPGClusterSuffixes),
 		"app":                           {recognisedScope.ControlPlaneApp},
 	}
-	if len(got) != len(want) || strings.Count(cond["platform-pod"], "||") != len(want)-2+len(recognisedScope.CNPGClusterSuffixes) {
+	if len(got) != len(want) || strings.Count(cond["platform-pod"], "||") != len(want)-1+len(recognisedScope.CNPGClusterSuffixes) {
 		t.Errorf("selection keys %v, want %v, joined by ||: %q", keys(got), keys(want), cond["platform-pod"])
 	}
 	for k, w := range want {

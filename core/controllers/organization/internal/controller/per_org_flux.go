@@ -425,12 +425,23 @@ func (r *Reconciler) reconcilePerOrgFlux(ctx context.Context, org *orgapi.Organi
 		branch = "main"
 	}
 
+	runtimeInputs, err := r.agentRuntimeInputs(ctx)
+	if err != nil {
+		return err
+	}
+
 	// Render every region first so a render error writes nothing.
 	files := map[string][]byte{}
 	for _, region := range r.Regions.IDs() {
 		objs, err := r.renderPerOrgRegionFlux(org, region)
 		if err != nil {
 			return err
+		}
+		// The workers' namespace and the Substrate controller's grant in it lie
+		// here and not in the host-apps tree, whose Kustomization puts
+		// everything into the Organization's namespace.
+		if runtimeInputs != nil && region == r.perOrgHomeRegion() {
+			objs = append(objs, agentWorkerNamespace(slug), agentWorkerGrant(slug))
 		}
 		data, err := marshalDocs(objs)
 		if err != nil {

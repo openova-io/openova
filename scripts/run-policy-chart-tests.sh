@@ -38,6 +38,10 @@ SHELL_TESTS=(
   decision-admission.sh
   job-stamped-at-create.sh
   base-workspace-window-now.sh
+  kagent-workers-exception.sh
+  agent-worker-digest.sh
+  agent-workers-update.sh
+  agent-workers-admission.sh
 )
 
 # step <label> <command...>

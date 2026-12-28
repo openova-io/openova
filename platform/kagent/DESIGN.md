@@ -18,6 +18,7 @@ The Substrate is per cluster and only kagent is per Organization (spike AIP-030,
 
 The upstream kagent chart refuses to render without a Secret holding the database URL (`database.postgres.readWriteConnectionStringSecretRef.name is required`, spike AIP-030 T9). A post-render patch of its Deployment would still render that reference and leave the Secret to be made; instead the Organization release renders the upstream controller's ConfigMap, Deployment, Service, ServiceAccounts and three Roles from its own templates, with these changes:
 
+- with `database.create` the release also makes the database, so that an Organization needs no PostgreSQL of its own before it can have an agent runtime;
 - the database URLs are files of a ConfigMap with no password, and the credential is one Pod Certificate per database user, which the database checks against the user name (spike AIP-030, T9: with both URLs in a ConfigMap and both Secrets deleted, the controller logged in and served a completed turn);
 - `watchNamespaces` is the Organization's namespace, which leaves no kagent ClusterRole (spike AIP-030: turns still completed);
 - the management Role writes ConfigMaps but not Secrets (upstream stores a ModelConfig's API key in a Secret; these ModelConfigs carry none);
@@ -36,6 +37,12 @@ Spike AIP-031 measured that the control plane separates Organizations by configu
 ## The fence
 
 The controller's ingress is the callers rule of spike AIP-030 T10 (the callers and the Organization's own workers; `ate-system` only with `auth.mode: insecure`, the mode the spike measured). The router admits every namespace at the network layer and every controller must reach it, so the network rule cannot separate Organizations there (spike AIP-031); the separation is the router rule. The model gateway and the tool server are in the primary region behind global Services, and Cilium judges the Pod after the Service is translated, so their egress rules select the Pods by label with the cluster label present; a rule naming no cluster would match the local cluster only.
+
+## The workers' namespace
+
+An Organization's namespace enforces the Pod Security level `baseline` (ADR-0029). The Substrate's worker, a gVisor host, asks for added capabilities, unconfined profiles and host paths, so that namespace refuses its Pods (spike AIP-030). The level is not lowered: with `workerPool.namespace` set, the WorkerPool, its ServiceAccount and its fence are rendered in that namespace, which holds nothing else and in which no User has a role, and the release's own namespace keeps the pool's name with 0 replicas, because an Agent names its pool in its own namespace. The Agent's placement selects workers by label, not by namespace (spike AIP-030, T2).
+
+The Substrate controller reads every namespace and writes in none by itself. The Organization controller renders the workers' namespace and, in the same file, the RoleBinding `ate-controller-agent-space` to the ClusterRole `ate-controller-agent-space-writer`; without it no worker Deployment is made there. Flux applies and prunes the two together. The binding limits the access rules to that namespace and no more: the namespace is Pod Security `privileged`, a level that by itself admits any Pod. The admission policy `agent-workers-only` of the policy chart (`platform/kyverno-policies/chart`), judged by the API server itself, admits there only what is shaped like a worker of the release; it narrows what can be started and does not make a worker harmless. The condition `AgentRuntimeReady` of the Organization is True only when the WorkerPool in that namespace reports all its replicas ready; the pool of the same name with 0 replicas does not count.
 
 ## The probe
 

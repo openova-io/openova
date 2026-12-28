@@ -452,6 +452,10 @@ type Reconciler struct {
 	// catalyst-system/commerce-offer when it is nil; nil in a test reads the
 	// default offer.
 	Offer OfferSource
+
+	// agentPlatform tells the watch of the WorkerPools that this Sovereign has
+	// the agent platform (agent_workers_watch.go). SetupWithManager sets it.
+	agentPlatform *platformSeen
 }
 
 // httpDoer is the narrow HTTP seam the pool-DNS writer needs — *http.Client
@@ -465,9 +469,10 @@ type httpDoer interface {
 // the Organization itself it watches the HelmReleases labelled with an
 // Organization and the console Gateway (organization_watches.go, CTL-420), the
 // Certificates labelled with an Organization (CTL-204) and the retired source
-// flux-system/org-tenants (CTL-208), and the committed offer
+// flux-system/org-tenants (CTL-208), the committed offer
 // catalyst-system/commerce-offer, whose change enqueues every Organization
-// (offer_source.go, BSS-103).
+// (offer_source.go, BSS-103), and, once the kit's agent platform is there, the
+// WorkerPools of the Organizations (agent_workers_watch.go).
 //
 // The Organization's space on the agent platform of kit slot 86 (AIP-204) is
 // not written here but by AgentSpaceReconciler in a Pod of its own
@@ -479,6 +484,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
+	r.agentPlatform = newPlatformSeen()
+	b = b.WatchesRawSource(r.agentWorkersSource(mgr.GetCache()))
 	return b.Complete(r)
 }
 
@@ -829,6 +836,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return fail("ManifestRenderFailed", err.Error())
 	}
+	// ADR-0030 M7: the agent runtime follows the kit's own bp-kagent release.
+	runtimeInputs, err := r.agentRuntimeInputs(ctx)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("agent runtime version unknown, nothing written: %w", err)
+	}
 	// BSS-103 — the plan-quota is sized by the committed offer. An offer that
 	// cannot be known writes nothing: what Git holds stays until it is known,
 	// and so does what the status says — only Ready turns False.
@@ -840,6 +852,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	manifests, err := gitops.Render(gitops.Inputs{
 		Offer:                     committed,
 		OrgTenant:                 tenantInputs,
+		AgentRuntime:              runtimeInputs,
 		ClasslessPlatformCredit:   credit,
 		CreditUnknown:             !creditKnown,
 		LivePlanQuotaHard:         liveHard,
@@ -1198,6 +1211,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if ownCond, ok := r.ownDomainValidatedCondition(ctx, &org); ok {
 		conds = append(conds, ownCond)
 	}
+	// The agent runtime is read back from its release and is no part of Ready.
+	runtimeCond := r.agentRuntimeCondition(ctx, org.Spec.Slug, runtimeInputs)
+	conds = append(conds, runtimeCond)
 	desired := orgapi.OrganizationStatus{
 		VCluster: vclusterStatusFor(org.Spec.Slug, r.HostCluster, vcPhase),
 		KeycloakGroup: orgapi.KeycloakGroupStatus{
@@ -1242,8 +1258,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// never written or was rewritten away) and re-reads the boundary tree, and
 	// the Org converges to Ready=True once the artifacts are genuinely there.
 	// A pending owner grant sets no timer: the create of the grant Flux
-	// applies enqueues the Organization (organization_watches.go).
-	if !vcReady || consoleServingDegraded ||
+	// applies enqueues the Organization (organization_watches.go). Nor do
+	// workers of the agent runtime that are not ready yet: the watch of their
+	// WorkerPool does (agent_workers_watch.go). A pool that could not be read is
+	// one more transient failure for the net.
+	if !vcReady || consoleServingDegraded || runtimeCond.Reason == agentWorkersUnreadable ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
 	}

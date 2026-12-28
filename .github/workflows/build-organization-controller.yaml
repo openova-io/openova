@@ -51,6 +51,8 @@ on:
       # not covered here. Not added to push: a push run builds, signs and
       # deploys a new image, and a chart change does not change the binary.
       - 'clusters/_template/bootstrap-kit/09-keycloak.yaml'
+      # agent_runtime_test.go reads the whole chart the Organization installs.
+      - 'platform/kagent/chart/**'
       - 'platform/secrets-lib/chart/templates/_generated-secrets.tpl'
       - 'platform/stalwart-tenant/chart/templates/deployment.yaml'
       - 'platform/stalwart-tenant/chart/templates/generated-secrets.yaml'

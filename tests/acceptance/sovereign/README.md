@@ -424,6 +424,15 @@ except that a check that needs `node-reboot` runs before all the others: it
 judges every container of a region, and a check before it may leave what it
 bought there until the end of the run (BSS-G01 removes its Organization then).
 
+A run in the cloud makes the Organization `conformance`
+(`internal/suite/conformance_org.go`), the one Organization for which the token
+issuer admits the gate's own identity. The first step of AIP-G04, AIP-G08,
+AIP-G09, AIP-G11 and AIP-G22 (`<check>.0`) finds it, or creates it through the
+console API and waits until it is done; AIP-G08, AIP-G11 and AIP-G22 also wait up
+to 20 minutes for the condition `AgentRuntimeReady` of its object. When that step fails, the check
+does not run. The Organization stays after the run: the name of a removed agent
+space is never given out again.
+
 | Flag (variable) | Default | Meaning |
 |---|---|---|
 | `--manifest` (`ACCEPT_MANIFEST`) | empty | The manifest as JSON: the output of `python3 scripts/acceptance-gate.py export`. Empty: no check runs. |

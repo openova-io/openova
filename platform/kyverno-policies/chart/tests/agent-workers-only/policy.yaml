@@ -1,0 +1,112 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-workers-only
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: agent-workers
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers", "replicationcontrollers"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs", "cronjobs"]
+  matchConditions:
+    - name: workers-namespace
+      expression: >-
+        object.metadata.?namespace.orValue('').startsWith('organization-agent-worker-pool-') &&
+        size(object.metadata.namespace) > 32
+  variables:
+    - name: workerKind
+      expression: "object.kind in ['Pod', 'ReplicaSet', 'Deployment']"
+    - name: pod
+      expression: "object.kind == 'Pod' ? object : object.spec.?template.orValue({})"
+    - name: unchanged
+      expression: >-
+        oldObject != null && has(oldObject.spec) && (
+        object.kind == 'Pod' ?
+        (object.spec == oldObject.spec &&
+        object.metadata.?labels[?'ate.dev/worker-pool'] == oldObject.metadata.?labels[?'ate.dev/worker-pool']) :
+        object.kind == 'CronJob' ? object.spec.jobTemplate == oldObject.spec.jobTemplate :
+        object.spec.?template == oldObject.spec.?template)
+    - name: judged
+      expression: "variables.workerKind && !variables.unchanged"
+    - name: containers
+      expression: >-
+        variables.pod.spec.containers +
+        variables.pod.spec.?initContainers.orValue([]) +
+        variables.pod.spec.?ephemeralContainers.orValue([])
+  validations:
+    - expression: "variables.workerKind || variables.unchanged"
+      message: >-
+        Only the platform's agent workers run in this namespace, and a worker is
+        a Deployment with its ReplicaSets and Pods. Run anything else in the
+        Organization's own namespace.
+    - expression: >-
+        !variables.judged ||
+        variables.pod.?metadata.?labels[?'ate.dev/worker-pool'].orValue('') != ''
+      message: >-
+        Only the platform's agent workers run in this namespace, and this Pod
+        does not carry the label of a worker (ate.dev/worker-pool). Run it in the
+        Organization's own namespace.
+    - expression: >-
+        !variables.judged ||
+        variables.containers.all(c, c.?image.orValue('').endsWith('@sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee'))
+      message: >-
+        Only the platform's agent workers run in this namespace, and a container
+        of this Pod runs another image than the worker image of this release
+        (sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee).
+    - expression: >-
+        !variables.judged ||
+        variables.pod.spec.?volumes.orValue([]).all(v,
+        !has(v.image) && (!has(v.hostPath) || v.hostPath.path == '/var/lib/ate'))
+      message: >-
+        An agent worker uses one path of the host, /var/lib/ate, and no volume
+        of type image, and this Pod asks for another path or for such a volume.
+    - expression: >-
+        !variables.judged ||
+        variables.pod.spec.?serviceAccountName.orValue('') == 'kagent-default'
+      message: >-
+        An agent worker runs as the service account kagent-default, and this Pod
+        names another one.
+    - expression: >-
+        !variables.judged ||
+        (!variables.pod.spec.?hostNetwork.orValue(false) &&
+        !variables.pod.spec.?hostPID.orValue(false) &&
+        !variables.pod.spec.?hostIPC.orValue(false) &&
+        variables.containers.all(c, c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0)))
+      message: >-
+        An agent worker does not share the network, the processes, the memory or
+        a port of its host, and this Pod asks for one of them.
+    - expression: >-
+        !variables.judged ||
+        variables.containers.all(c,
+        !c.?securityContext.?privileged.orValue(false) &&
+        !c.?securityContext.?allowPrivilegeEscalation.orValue(true) &&
+        c.?securityContext.?capabilities.?add.orValue([]).all(a, a in
+        ['NET_ADMIN', 'SYS_ADMIN', 'SETUID', 'SETGID', 'DAC_OVERRIDE', 'FOWNER', 'CHOWN', 'NET_RAW', 'SETFCAP']))
+      message: >-
+        A container of this Pod asks for more rights than an agent worker needs:
+        it is not privileged, sets allowPrivilegeEscalation to false and adds no
+        capability beyond the nine of a worker.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-workers-only
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: agent-workers
+spec:
+  policyName: agent-workers-only
+  validationActions: ["Deny"]

@@ -727,8 +727,8 @@ func TestReconcile_HappyPath(t *testing.T) {
 	// #3084 Part 2 added the PerOrgRealmProvisioned condition — rendered
 	// as Status=False / Reason=RealmDisabled in unit tests where
 	// PerOrgRealmEnabled is not opted in on the base makeReconciler.
-	if len(got.Status.Conditions) != 10 {
-		t.Fatalf("expected 10 conditions (Ready + 2 federation + IacRepoBootstrapped + PerOrgRealmProvisioned + DNSReady + IdentityReady + TLSReady + PlanKnown + OwnerGrantsReady), got %d: %+v",
+	if len(got.Status.Conditions) != 11 {
+		t.Fatalf("expected 11 conditions (Ready + 2 federation + IacRepoBootstrapped + PerOrgRealmProvisioned + DNSReady + IdentityReady + TLSReady + PlanKnown + OwnerGrantsReady + AgentRuntimeReady), got %d: %+v",
 			len(got.Status.Conditions), got.Status.Conditions)
 	}
 	// The owner grants are catalyst-api's to commit; none runs in this fake
