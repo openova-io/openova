@@ -1,0 +1,408 @@
+// real_store_test.go — what the outbox and the inbox promise, on the stand-in
+// in memory and on a document store. The document store is used when
+// PROVISIONING_TEST_MONGO_URI names one (FerretDB on PostgreSQL, as installed);
+// each test takes a database of its own there.
+
+package handlers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"github.com/openova-io/openova/core/services/provisioning/store"
+	"github.com/openova-io/openova/core/services/shared/events"
+)
+
+const (
+	testMongoURI = "PROVISIONING_TEST_MONGO_URI"
+	testDatabase = "PROVISIONING_TEST_DATABASE" // set only for the other process
+)
+
+// testStore is one store that several processes (Handlers) share.
+type testStore struct {
+	process  func(pub *refusingPublisher) *Handler
+	backdate func(t *testing.T, eventID string, by time.Duration)
+	database string // of the document store; empty in memory
+}
+
+func documentStore(t *testing.T, name string) (*store.Store, *mongo.Database) {
+	t.Helper()
+	client, err := mongo.Connect(options.Client().ApplyURI(os.Getenv(testMongoURI)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
+	s := store.New(client, name)
+	if err := errors.Join(s.EnsureProvisionIndexes(context.Background()), s.EnsureJobIndexes(context.Background())); err != nil {
+		t.Fatal(err)
+	}
+	return s, client.Database(name)
+}
+
+func eachStore(t *testing.T, test func(t *testing.T, s testStore)) {
+	t.Run("memory", func(t *testing.T) {
+		jobs, provisions := newMemJobs(), newMemProvisions()
+		out := withOutbox(&Handler{Jobs: jobs, Provisions: provisions}).Outbox.(*memOutbox)
+		test(t, testStore{
+			process: func(pub *refusingPublisher) *Handler {
+				return &Handler{Jobs: jobs, Provisions: provisions, Outbox: out, Producer: pub}
+			},
+			backdate: func(_ *testing.T, id string, by time.Duration) {
+				out.mu.Lock()
+				defer out.mu.Unlock()
+				out.incoming[id].ReceivedAt = time.Now().Add(-by)
+			},
+		})
+	})
+	t.Run("documents", func(t *testing.T) {
+		if os.Getenv(testMongoURI) == "" {
+			t.Skip(testMongoURI + " names no document store")
+		}
+		name := fmt.Sprintf("test_%d", time.Now().UnixNano())
+		s, db := documentStore(t, name)
+		test(t, testStore{
+			database: name,
+			process: func(pub *refusingPublisher) *Handler {
+				return &Handler{Store: s, Producer: pub}
+			},
+			backdate: func(t *testing.T, id string, by time.Duration) {
+				t.Helper()
+				r, err := db.Collection("incoming_events").UpdateByID(context.Background(), id,
+					bson.D{{Key: "$set", Value: bson.D{{Key: "received_at", Value: time.Now().Add(-by).UTC()}}}})
+				if err != nil || r.MatchedCount != 1 {
+					t.Fatalf("backdate %s: %v %+v", id, err, r)
+				}
+			},
+		})
+	})
+}
+
+var errReply = errors.New("the reply is lost")
+
+// flakyOutbox loses writes (lost) or only their replies (unanswered).
+type flakyOutbox struct {
+	outboxStore
+	lost, unanswered int
+}
+
+func (f *flakyOutbox) EndIncoming(ctx context.Context, id string, answer *store.Outgoing) error {
+	if f.lost > 0 {
+		f.lost--
+		return errReply
+	}
+	err := f.outboxStore.EndIncoming(ctx, id, answer)
+	if err == nil && f.unanswered > 0 {
+		f.unanswered--
+		return errReply
+	}
+	return err
+}
+
+type flakyJobs struct {
+	jobStore
+	unanswered int
+}
+
+func (f *flakyJobs) EndJob(ctx context.Context, id string, j *store.Job, out store.Outgoing) error {
+	err := f.jobStore.EndJob(ctx, id, j, out)
+	if err == nil && f.unanswered > 0 {
+		f.unanswered--
+		return errReply
+	}
+	return err
+}
+
+// arrivals lists the types in the order a consumer sees them: the broker drops
+// a second copy of an event id.
+func arrivals(p *refusingPublisher) []string {
+	var types []string
+	seen := map[string]bool{}
+	for _, e := range p.events() {
+		if !seen[e.ID] {
+			seen[e.ID] = true
+			types = append(types, strings.TrimPrefix(e.Type, "provision."))
+		}
+	}
+	return types
+}
+
+func incomingEvent(t *testing.T, id, eventType, org string, data any) *events.Event {
+	t.Helper()
+	e, err := events.NewEvent(eventType, "tenant", org, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.ID = id
+	return e
+}
+
+func createdEvent(t *testing.T, id, org, slug string) *events.Event {
+	t.Helper()
+	order := orderPayload
+	order.ID, order.Slug = org, slug
+	return incomingEvent(t, id, "tenant.created", org, order)
+}
+
+func deletedEvent(t *testing.T, id, org, slug string) *events.Event {
+	t.Helper()
+	return incomingEvent(t, id, "tenant.deleted", org, map[string]string{"id": org, "slug": slug})
+}
+
+// organizations gives h a catalyst-api that holds the given Organizations.
+func organizations(t *testing.T, h *Handler, existing map[string]string) *organizationsFake {
+	t.Helper()
+	rig, api := organizationsRig(t, startBroker(t), existing)
+	h.OrganizationAPI, h.AppsParentDomain, h.SovereignFQDN = rig.OrganizationAPI, rig.AppsParentDomain, rig.SovereignFQDN
+	return api
+}
+
+func (f *organizationsFake) holder(slug string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.exists[slug]
+}
+
+func endAJob(t *testing.T, h *Handler, key, event string) {
+	t.Helper()
+	ctx := context.Background()
+	job := day2Fresh(key)
+	job.ID = key
+	if err := h.jobs().CreateJobIfAbsent(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	e, err := events.NewEvent(event, "provisioning", "t-1", map[string]string{"job": key})
+	h.finishJob(ctx, job, "succeeded", "", e, err)
+}
+
+// TestStored_ARemovalThatComesAgainLeavesTheNextOrganization — the name was
+// taken again meanwhile. Once with the answer stored and refused by the
+// broker, once with the end of the event lost, so that its effect runs again.
+func TestStored_ARemovalThatComesAgainLeavesTheNextOrganization(t *testing.T) {
+	for name, lost := range map[string]int{"the answer is refused": 0, "the end is lost": 1} {
+		t.Run(name, func(t *testing.T) {
+			eachStore(t, func(t *testing.T, s testStore) {
+				ctx, pub := context.Background(), &refusingPublisher{refusals: 1}
+				h := s.process(pub)
+				h.Outbox = &flakyOutbox{outboxStore: h.outboxStore(), lost: lost}
+				api := organizations(t, h, map[string]string{"globex": "org-first"})
+
+				removal := deletedEvent(t, "e-del", "org-first", "globex")
+				if err := h.handle(ctx, removal); (err != nil) != (lost > 0) {
+					t.Fatalf("first delivery: %v", err)
+				}
+				if api.holder("globex") != "" {
+					t.Fatal("the Organization is not removed")
+				}
+				if err := h.handle(ctx, createdEvent(t, "e-new", "org-second", "globex")); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.handle(ctx, removal); err != nil {
+					t.Fatalf("second delivery: %v", err)
+				}
+				if got := api.holder("globex"); got != "org-second" {
+					t.Errorf("globex belongs to %q, want org-second", got)
+				}
+				runSender(t, h)
+				pub.arrivesOnce(t, "provision.tenant_removed")
+			})
+		})
+	}
+}
+
+// TestStored_ACreationThatComesAgainAfterTheRemovalCreatesNothing — the same
+// two ways, for the Organization its owner deleted meanwhile.
+func TestStored_ACreationThatComesAgainAfterTheRemovalCreatesNothing(t *testing.T) {
+	for name, lost := range map[string]int{"the answer is refused": 0, "the end is lost": 1} {
+		t.Run(name, func(t *testing.T) {
+			eachStore(t, func(t *testing.T, s testStore) {
+				ctx, pub := context.Background(), &refusingPublisher{refusals: 1}
+				h := s.process(pub)
+				h.Outbox = &flakyOutbox{outboxStore: h.outboxStore(), lost: lost}
+				api := organizations(t, h, nil)
+
+				creation := createdEvent(t, "e-new", "org-new", "globex")
+				if err := h.handle(ctx, creation); (err != nil) != (lost > 0) {
+					t.Fatalf("first delivery: %v", err)
+				}
+				if err := h.handle(ctx, deletedEvent(t, "e-del", "org-new", "globex")); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.handle(ctx, creation); err != nil {
+					t.Fatalf("second delivery: %v", err)
+				}
+				if got := api.holder("globex"); got != "" {
+					t.Errorf("globex exists again, for %q", got)
+				}
+				if created, removed, _ := api.counts(); created != 1 || removed != 1 {
+					t.Errorf("created %d, removed %d, want 1 and 1", created, removed)
+				}
+			})
+		})
+	}
+}
+
+// TestStored_AnEventWhoseReplyIsLostLeavesWithoutARestart — the write arrived
+// and only its reply did not.
+func TestStored_AnEventWhoseReplyIsLostLeavesWithoutARestart(t *testing.T) {
+	t.Run("a Job", func(t *testing.T) {
+		eachStore(t, func(t *testing.T, s testStore) {
+			pub := &refusingPublisher{}
+			h := s.process(pub)
+			h.Jobs = &flakyJobs{jobStore: h.jobs(), unanswered: 1}
+			runSender(t, h)
+			endAJob(t, h, "job-1", "provision.app_ready")
+			pub.arrivesOnce(t, "provision.app_ready")
+		})
+	})
+	t.Run("an answer", func(t *testing.T) {
+		eachStore(t, func(t *testing.T, s testStore) {
+			pub := &refusingPublisher{}
+			h := s.process(pub)
+			h.Outbox = &flakyOutbox{outboxStore: h.outboxStore(), unanswered: 1}
+			organizations(t, h, nil)
+			runSender(t, h)
+			creation := createdEvent(t, "e-new", "org-new", "globex")
+			if err := h.handle(context.Background(), creation); err == nil {
+				t.Fatal("acknowledged although nothing says that the answer is stored")
+			}
+			if err := h.handle(context.Background(), creation); err != nil {
+				t.Fatal(err)
+			}
+			pub.arrivesOnce(t, "provision.org_created")
+		})
+	})
+}
+
+// TestStored_TheOtherProcessEndsWithAnUnsentEvent — a rolling update: the new
+// process made its first pass before the old one stored its event and ended.
+func TestStored_TheOtherProcessEndsWithAnUnsentEvent(t *testing.T) {
+	eachStore(t, func(t *testing.T, s testStore) {
+		if testing.Short() {
+			t.Skip("waits for the sender's pass")
+		}
+		t.Parallel()
+		pub := &refusingPublisher{}
+		h := s.process(pub)
+		runSender(t, h)
+		<-time.After(2 * time.Second)
+
+		stored := func() bool {
+			waiting, err := h.outboxStore().ListOutgoing(context.Background(), "")
+			return err == nil && len(waiting) == 1
+		}
+		if s.database == "" {
+			endAJob(t, s.process(&refusingPublisher{refusals: 1 << 30}), "job-1", "provision.app_ready")
+			if !stored() {
+				t.Fatal("the other process stored no event")
+			}
+		} else {
+			old := exec.Command(os.Args[0], "-test.run=^TestStored_IsTheOtherProcess$")
+			old.Env = append(os.Environ(), testDatabase+"="+s.database)
+			if err := old.Start(); err != nil {
+				t.Fatal(err)
+			}
+			ok := eventually(30*time.Second, stored)
+			_ = old.Process.Kill()
+			_ = old.Wait()
+			if !ok {
+				t.Fatal("the other process stored no event")
+			}
+		}
+		if !eventually(senderIdle+15*time.Second, func() bool { return pub.byType("provision.app_ready") != nil }) {
+			t.Fatal("the event of the ended process does not leave")
+		}
+		pub.arrivesOnce(t, "provision.app_ready")
+	})
+}
+
+// TestStored_IsTheOtherProcess is the old process of the test above; it is
+// ended from there.
+func TestStored_IsTheOtherProcess(t *testing.T) {
+	name := os.Getenv(testDatabase)
+	if name == "" {
+		t.Skip("runs only as the second process of TestStored_TheOtherProcessEndsWithAnUnsentEvent")
+	}
+	s, _ := documentStore(t, name)
+	endAJob(t, &Handler{Store: s, Producer: &refusingPublisher{refusals: 1 << 30}}, "job-1", "provision.app_ready")
+	<-time.After(time.Minute)
+}
+
+// TestStored_OneOrganizationsEventsLeaveInTheOrderOfTheirWrites — over Jobs, a
+// Provision and an answer, from two processes, with the first sends refused.
+func TestStored_OneOrganizationsEventsLeaveInTheOrderOfTheirWrites(t *testing.T) {
+	eachStore(t, func(t *testing.T, s testStore) {
+		ctx, pub := context.Background(), &refusingPublisher{refusals: 6}
+		one, two := s.process(pub), s.process(pub)
+		organizations(t, two, map[string]string{"globex": "t-1"})
+
+		endAJob(t, one, "job-1", "provision.app_ready")
+		endAJob(t, two, "job-2", "provision.app_removed")
+		endAJob(t, one, "job-3", "provision.app_ready")
+		endAJob(t, one, "job-4", "provision.app_failed")
+		if err := two.handle(ctx, deletedEvent(t, "e-del", "t-1", "globex")); err != nil {
+			t.Fatal(err)
+		}
+		runSender(t, one)
+		want := []string{"app_ready", "app_removed", "app_ready", "app_failed", "tenant_removed"}
+		eventually(30*time.Second, func() bool { return len(arrivals(pub)) == len(want) })
+		if got := arrivals(pub); !slices.Equal(got, want) {
+			t.Errorf("order %v, want %v", got, want)
+		}
+		if !eventually(5*time.Second, func() bool {
+			left, err := one.outboxStore().ListOutgoing(ctx, "")
+			return err == nil && len(left) == 0
+		}) {
+			t.Error("a sent event is still stored")
+		}
+	})
+}
+
+// TestStored_AnEventPastItsDeliveriesIsGoneOnWith — a removal that catalyst-api
+// refuses for longer than the broker delivers ends only when it is done.
+func TestStored_AnEventPastItsDeliveriesIsGoneOnWith(t *testing.T) {
+	eachStore(t, func(t *testing.T, s testStore) {
+		ctx, pub := context.Background(), &refusingPublisher{}
+		h := s.process(pub)
+		api := organizations(t, h, map[string]string{"globex": "org-first"})
+		works := h.OrganizationAPI
+		h.OrganizationAPI = &OrganizationAPI{URL: "http://127.0.0.1:1", TokenFile: works.TokenFile}
+
+		removal := deletedEvent(t, "e-del", "org-first", "globex")
+		if err := h.handle(ctx, removal); err == nil || errors.Is(err, errResumed) {
+			t.Fatalf("a young event: %v, want an error that the broker delivers again", err)
+		}
+		s.backdate(t, "e-del", Day2GiveUpAfter+time.Hour)
+		if err := h.handle(ctx, removal); !errors.Is(err, errResumed) {
+			t.Fatalf("an old event: %v, want errResumed", err)
+		}
+		if err := h.resumeOpen(ctx); err == nil {
+			t.Fatal("resumeOpen says that all is done")
+		}
+		h.OrganizationAPI = works
+		if err := h.resumeOpen(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := api.holder("globex"); got != "" {
+			t.Errorf("globex still belongs to %q", got)
+		}
+		pub.arrivesOnce(t, "provision.tenant_removed")
+		_, _, before := api.counts()
+		if err := h.resumeOpen(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, after := api.counts(); after != before {
+			t.Error("the removal ran again after it was done")
+		}
+	})
+}
