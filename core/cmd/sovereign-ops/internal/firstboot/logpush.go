@@ -49,17 +49,6 @@ func pushClient() *http.Client {
 	}
 }
 
-// logClient is pushClient for the log. The log goes to the same service with
-// the same token as the kubeconfig, so both follow the one value that says
-// whether a fresh node can check that service's certificate (postClient).
-func logClient(v Values) *http.Client {
-	c := pushClient()
-	if v.Bool("kubeconfig_insecure_tls") {
-		c.Transport.(*http.Transport).TLSClientConfig = postClient(true).Transport.(*http.Transport).TLSClientConfig
-	}
-	return c
-}
-
 // nodeLogWriter opens the first boot's log for the lines of the detached
 // uploader, which has no output of its own: a log that does not arrive says
 // why on the node. The caller closes it.

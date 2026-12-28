@@ -394,22 +394,27 @@ fixture_cp_huawei() {
       - ["bash", "-c", "mkdir -p /etc/iptables && iptables-save > /etc/iptables/rules.v4 2>/dev/null || true"]
       - |
         if [ -n "test-dep-0001" ] && [ -n "kubeconfigTESTbearer0001" ]; then
+          (umask 077; printf 'Authorization: Bearer %s\n' 'kubeconfigTESTbearer0001' >/var/lib/catalyst/push.header)
           nohup sh -c '
             n=0
-            while [ "$n" -lt 40 ]; do
-              curl -sk -X PUT \
-                -H "Authorization: Bearer kubeconfigTESTbearer0001" \
+            while [ "$n" -lt 60 ]; do
+              [ ! -e /var/lib/catalyst/cloud-init-complete ] || n=60
+              curl -4 -s -X PUT \
+                -H @/var/lib/catalyst/push.header \
                 --data-binary @/var/log/cloud-init-output.log \
                 --max-time 20 \
                 "https://console.openova.io/sovereign/api/v1/deployments/test-dep-0001/cloudinit-log" >/dev/null 2>&1 || true
               n=$((n+1))
               sleep 30
             done
+            cloud-init status --wait
+            sleep 30
+            rm -f /var/lib/catalyst/push.header
           ' >/dev/null 2>&1 &
         fi
       - |
         install -m 700 /dev/null /var/lib/catalyst/mark
-        printf '%s\n' 'touch "/var/lib/catalyst/$1"' 'echo "CLOUDINIT-SENTINEL: $1"' 'sleep 1' 'curl -4 -sk -X PUT -H "Authorization: Bearer kubeconfigTESTbearer0001" -H "Content-Type: text/plain" --data-binary @/var/log/cloud-init-output.log --max-time 20 "https://console.openova.io/sovereign/api/v1/deployments/test-dep-0001/cloudinit-log?node=$(hostname)" >/dev/null 2>&1' >/var/lib/catalyst/mark
+        printf '%s\n' 'touch "/var/lib/catalyst/$1"' 'echo "CLOUDINIT-SENTINEL: $1"' 'sleep 1' 'curl -4 -s -X PUT -H @/var/lib/catalyst/push.header -H "Content-Type: text/plain" --data-binary @/var/log/cloud-init-output.log --max-time 20 "https://console.openova.io/sovereign/api/v1/deployments/test-dep-0001/cloudinit-log?node=$(hostname)" >/dev/null 2>&1' >/var/lib/catalyst/mark
     PRE
     # #6339 — MIRRORS the real primary-region block in
     # infra/providers/huawei/main.tf (the `%{ if idx == 0 }` arm). The previous
@@ -425,11 +430,11 @@ fixture_cp_huawei() {
         PRIMARY_HOST='catalyst-t99-omani-works-testdep0-test-region-a-cp1-abc123'
         if [ -n "test-dep-0001" ] && [ -n "kubeconfigTESTbearer0001" ] && [ "$${HOSTNAME}" = "$${PRIMARY_HOST}" ]; then
           sed -i "s|https://127.0.0.1:6443|https://203.0.113.10:6443|" /var/lib/catalyst/parent-bootstrap.kubeconfig
-          LAST_CODE=$(curl -fsSk --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -o /dev/null -w '%%{http_code}' -X PUT -H "Authorization: Bearer kubeconfigTESTbearer0001" -H "Content-Type: application/x-yaml" --data-binary @/var/lib/catalyst/parent-bootstrap.kubeconfig "https://console.openova.io/sovereign/api/v1/deployments/test-dep-0001/kubeconfig")
+          LAST_CODE=$(curl -fsS --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -o /dev/null -w '%%{http_code}' -X PUT -H @/var/lib/catalyst/push.header -H "Content-Type: application/x-yaml" --data-binary @/var/lib/catalyst/parent-bootstrap.kubeconfig "https://console.openova.io/sovereign/api/v1/deployments/test-dep-0001/kubeconfig")
           echo "primary kubeconfig PUT-back -> HTTP $${LAST_CODE}"
           case "$${LAST_CODE}" in 2*) ;; *)
             echo "PRIMARY-KUBECONFIG-CAPTURE-FAILED region=test-region-a lastHTTP=$${LAST_CODE} after 12 retries; GET /api/v1/deployments/test-dep-0001/kubeconfig stays 409 until this is repaired"
-            jq -n --arg ip "$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)" --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig '{deploymentId:"test-dep-0001",regionKey:"test-region-a",kubeconfigYaml:$kc,nodeInternalIp:$ip}' | curl -sSk --max-time 15 -o /dev/null -w 'PRIMARY-KUBECONFIG-FALLBACK per-region-channel regionKey=test-region-a -> HTTP %%{http_code}\n' -X POST -H "Authorization: Bearer kubeconfigTESTbearer0001" -H "Content-Type: application/json" --data-binary @- "https://console.openova.io/sovereign/api/v1/sovereign/secondary-kubeconfig"
+            jq -n --arg ip "$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)" --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig '{deploymentId:"test-dep-0001",regionKey:"test-region-a",kubeconfigYaml:$kc,nodeInternalIp:$ip}' | curl -sS --max-time 15 -o /dev/null -w 'PRIMARY-KUBECONFIG-FALLBACK per-region-channel regionKey=test-region-a -> HTTP %%{http_code}\n' -X POST -H @/var/lib/catalyst/push.header -H "Content-Type: application/json" --data-binary @- "https://console.openova.io/sovereign/api/v1/sovereign/secondary-kubeconfig"
             sh /var/lib/catalyst/mark kubeconfig-put-FAILED || true;;
           esac
         fi

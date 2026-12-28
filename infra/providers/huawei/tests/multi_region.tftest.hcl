@@ -1065,13 +1065,60 @@ run "post_back_sends_parent_bootstrap_kubeconfig" {
   }
 
   assert {
-    condition     = length(regexall("(?s)config set-credentials default --token=.*\n *sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|[^\n]*\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n *LAST_CODE=\\$\\(curl -fsSk --retry 12 --retry-delay 30 --retry-all-errors [^\n]*--data-binary @/var/lib/catalyst/parent-bootstrap\\.kubeconfig [^\n]*\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-a"])) == 1 && !strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "/etc/rancher/k3s/k3s.yaml > /tmp/") && !strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "/tmp/kubeconfig-rewritten")
+    condition     = length(regexall("(?s)config set-credentials default --token=.*\n *sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|[^\n]*\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n *LAST_CODE=\\$\\(curl -fsS --retry 12 --retry-delay 30 --retry-all-errors [^\n]*--data-binary @/var/lib/catalyst/parent-bootstrap\\.kubeconfig [^\n]*\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-a"])) == 1 && !strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "/etc/rancher/k3s/k3s.yaml > /tmp/") && !strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "/tmp/kubeconfig-rewritten")
     error_message = "SOV-140: the primary region's post-back must read /var/lib/catalyst/parent-bootstrap.kubeconfig, between the step that writes it and the step that deletes it, and never read /etc/rancher/k3s/k3s.yaml (SOV-153: the address is rewritten in place and one curl retries 12 times, no /tmp copy)."
   }
 
   assert {
-    condition     = length(regexall("(?s)config set-credentials default --token=.*\n      jq -n --arg r \"\\$\\{MY_REGION\\}\" --arg ip \"\\$\\{MY_NODE_IP\\}\" --rawfile kc /var/lib/catalyst/parent-bootstrap\\.kubeconfig [^\n]*,nodeInternalIp:\\$ip\\}' \\| curl -fsSk --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -w 'secondary kubeconfig PUT-back -> HTTP [^']*' -X POST [^\n]*/api/v1/sovereign/secondary-kubeconfig\"\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-b"])) == 1 && !strcontains(local.cp_cloud_init_by_region["me-east-215-b"], "/etc/rancher/k3s/k3s.yaml > /tmp/") && !strcontains(local.cp_cloud_init_by_region["me-east-215-b"], "/tmp/kubeconfig-secondary") && !strcontains(local.cp_cloud_init_by_region["me-east-215-b"], "/tmp/secondary-kubeconfig-body")
+    condition     = length(regexall("(?s)config set-credentials default --token=.*\n      jq -n --arg r \"\\$\\{MY_REGION\\}\" --arg ip \"\\$\\{MY_NODE_IP\\}\" --rawfile kc /var/lib/catalyst/parent-bootstrap\\.kubeconfig [^\n]*,nodeInternalIp:\\$ip\\}' \\| curl -fsS --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -w 'secondary kubeconfig PUT-back -> HTTP [^']*' -X POST [^\n]*/api/v1/sovereign/secondary-kubeconfig\"\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-b"])) == 1 && !strcontains(local.cp_cloud_init_by_region["me-east-215-b"], "/etc/rancher/k3s/k3s.yaml > /tmp/") && !strcontains(local.cp_cloud_init_by_region["me-east-215-b"], "/tmp/kubeconfig-secondary") && !strcontains(local.cp_cloud_init_by_region["me-east-215-b"], "/tmp/secondary-kubeconfig-body")
     error_message = "SOV-140: the secondary region's post-back must read /var/lib/catalyst/parent-bootstrap.kubeconfig, between the step that writes it and the step that deletes it, and never read /etc/rancher/k3s/k3s.yaml (SOV-153: the Hetzner form, jq builds the body with nodeInternalIp, curl retries 12 times, no /tmp copy)."
+  }
+}
+
+# INF-625 — a first boot sends its log and its post-back over a connection whose
+# certificate is checked, and with a right that no process argument shows: no
+# curl of the module switches the check off, each reads its header from the file
+# push.header, and the sender removes that file when cloud-init has ended.
+run "first_boot_sends_over_a_checked_connection" {
+  command = plan
+
+  variables {
+    kubeconfig_bearer_token = "test-bearer"
+    regions = [
+      {
+        code               = "region-a"
+        cloud_region       = "region-1"
+        availability_zone  = "region-1a"
+        role               = "primary"
+        control_plane_size = "s7n.large.4"
+        worker_size        = "m7n.xlarge.8"
+        worker_count       = 2
+      },
+      {
+        code               = "region-b"
+        cloud_region       = "region-1"
+        availability_zone  = "region-1a"
+        role               = "secondary"
+        control_plane_size = "s7n.large.4"
+        worker_size        = "m7n.xlarge.8"
+        worker_count       = 2
+      }
+    ]
+  }
+
+  assert {
+    condition     = alltrue([for t in values(local.cp_cloud_init_by_region) : length(regexall("curl( -4)? -[a-zA-Z]*k |--insecure", t)) == 0])
+    error_message = "INF-625: a curl of the first boot skips the certificate check."
+  }
+
+  assert {
+    condition     = alltrue([for t in values(local.cp_cloud_init_by_region) : length(regexall("curl [^\n]*Authorization: Bearer", t)) == 0 && length(regexall("-H @/var/lib/catalyst/push\\.header", t)) >= 3])
+    error_message = "INF-625: the token must reach curl through /var/lib/catalyst/push.header, never as an argument."
+  }
+
+  assert {
+    condition     = alltrue([for t in values(local.cp_cloud_init_by_region) : length(regexall("umask 077; printf 'Authorization: Bearer [^\n]*>/var/lib/catalyst/push\\.header", t)) == 1 && length(regexall("(?s)cloud-init status --wait\n *sleep 30\n *rm -f /var/lib/catalyst/push\\.header", t)) == 1])
+    error_message = "INF-625: push.header must be written for root only and removed when cloud-init has ended."
   }
 }
 
