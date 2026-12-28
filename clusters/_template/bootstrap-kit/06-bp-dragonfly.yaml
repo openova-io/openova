@@ -87,6 +87,10 @@ spec:
     # rides the pod network. bp-cilium (slot 01) provides both.
     - name: bp-cilium
       namespace: flux-system
+    # The bundled mysql and redis bind volumes: a dependsOn waits without holding
+    # one of helm-controller's places, an install that waits for a volume holds one.
+    - name: storage-ready
+      namespace: flux-system
   chart:
     spec:
       chart: bp-dragonfly

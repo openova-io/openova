@@ -33,6 +33,9 @@ SCRIPT = "scripts/generators/slots.py"
 OUTPUT = "docs/generated/bootstrap-slots.md"
 KIT = "clusters/_template/bootstrap-kit"
 EXPECTED = "scripts/expected-bootstrap-deps.yaml"
+PROVIDERS = "clusters/_template/providers"
+# A dependency the provider pack names: ${NAME} or ${NAME:=default}.
+PACK_NAME = re.compile(r"^\$\{([A-Z][A-Z0-9_]*)(?::=[^}]*)?\}$")
 SLOT_FILE = re.compile(r"^[0-9][^/]*\.yaml$")
 
 
@@ -78,6 +81,28 @@ def depends_on(release):
         if isinstance(item, dict) and item.get("name"):
             names.append(str(item["name"]))
     return names
+
+
+def per_pack(root, needs, known):
+    """The names with every ${NAME:=default} replaced by the releases of the kit the provider
+    packs name: the value of NAME in providers/<pack>/variables/provider-variables.yaml. A pack's
+    own release (the local pack's) is no slot and is not declared."""
+    out = set()
+    for need in needs:
+        match = PACK_NAME.match(need)
+        if not match:
+            out.add(need)
+            continue
+        packs = os.path.join(root, PROVIDERS)
+        for pack in sorted(os.listdir(packs)) if os.path.isdir(packs) else []:
+            relative = "%s/%s/variables/provider-variables.yaml" % (PROVIDERS, pack)
+            if not os.path.isfile(os.path.join(root, relative)):
+                continue
+            for document in load_documents(root, relative):
+                value = (document.get("data") or {}).get(match.group(1))
+                if value in known:
+                    out.add(value)
+    return out
 
 
 def show(value):
@@ -171,7 +196,7 @@ def generate(root):
             entry = expected_by_name.get(release_name)
             if entry is None:
                 verdict = "not declared"
-            elif set(str(x) for x in entry.get("depends_on") or []) == set(needs):
+            elif set(str(x) for x in entry.get("depends_on") or []) == per_pack(root, needs, expected_by_name):
                 verdict = "same"
             else:
                 verdict = "differs"

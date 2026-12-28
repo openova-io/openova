@@ -6,6 +6,7 @@ It reads   clusters/_template/bootstrap-kit/kustomization.yaml   (the slot files
            infra/providers/local/kit-roots.txt                    (releases the pack runs: the roots)
            infra/providers/local/kit-exclude.txt                  (releases the reduced kit leaves out)
            clusters/_template/providers/local/kit/*.yaml          (the pack's own files of the kit)
+           clusters/_template/providers/local/variables/provider-variables.yaml (the names the pack fills)
 It writes  clusters/_template/providers/local/kit/kustomization.yaml
 
 Usage, from any directory:
@@ -24,7 +25,9 @@ The rules:
     not go through it; a release that stays and depends on an excluded release is an error;
   - every root and every name in the exclusion list is defined in a listed slot
     file, every name in spec.dependsOn is defined in a listed slot file, and no name is
-    defined twice;
+    defined twice; a name written ${NAME:=default} is the release this pack names in
+    variables/provider-variables.yaml (slot 15b: STORAGE_DRIVER_RELEASE), and that one may
+    also be a release of the pack's own files, which are always in;
   - the slot files are listed in the order of the shared kit, by a path relative to the
     output folder, then the pack's own files (every *.yaml of the output folder except
     kustomization.yaml) by name.
@@ -35,6 +38,7 @@ This file names no cloud: the provider-leak scanner reads it as shared code.
 """
 import difflib
 import os
+import re
 import sys
 import tempfile
 
@@ -47,6 +51,7 @@ except ImportError:
 SCRIPT = "scripts/generators/local-kit.py"
 KIT = "clusters/_template/bootstrap-kit"
 PACK_KIT = "clusters/_template/providers/local/kit"
+PACK_VARIABLES = "clusters/_template/providers/local/variables/provider-variables.yaml"
 OUTPUT = PACK_KIT + "/kustomization.yaml"
 EXCLUDE = "infra/providers/local/kit-exclude.txt"
 ROOTS = "infra/providers/local/kit-roots.txt"
@@ -54,6 +59,8 @@ RELATIVE = "../../../bootstrap-kit/"
 
 # The kinds whose metadata.name a spec.dependsOn entry names.
 RELEASE_KINDS = ("HelmRelease", "Kustomization")
+# A dependency the provider pack names: ${NAME} or ${NAME:=default}.
+PACK_NAME = re.compile(r"^\$\{([A-Z][A-Z0-9_]*)(?::=[^}]*)?\}$")
 
 
 class InputError(Exception):
@@ -121,9 +128,34 @@ def own_files(root):
     return sorted(n for n in names if n.endswith(".yaml") and n != "kustomization.yaml")
 
 
+def named_by_the_pack(root, known):
+    """Replaces every ${NAME:=default} in known by the value this pack gives NAME; the name of a
+    release of the pack's own files is dropped, for those files are always in the kit."""
+    own = None
+    for release, (slot_file, needs) in known.items():
+        names = []
+        for need in needs:
+            match = PACK_NAME.match(need)
+            if not match:
+                names.append(need)
+                continue
+            if own is None:
+                own = {str((d.get("metadata") or {}).get("name")) for f in own_files(root)
+                       for d in load_documents(root, "%s/%s" % (PACK_KIT, f))
+                       if isinstance(d, dict) and d.get("kind") in RELEASE_KINDS}
+            value = str((load_documents(root, PACK_VARIABLES)[0].get("data") or {}).get(match.group(1)) or "")
+            if not value:
+                raise InputError("%s: does not set %s, which %s of %s/%s depends on" % (
+                    PACK_VARIABLES, match.group(1), release, KIT, slot_file))
+            if value not in own:
+                names.append(value)
+        known[release] = (slot_file, names)
+
+
 def generate(root):
     files = listed_slot_files(root)
     known = releases(root, files)
+    named_by_the_pack(root, known)
     leave_out = listed_names(root, EXCLUDE)
     roots = listed_names(root, ROOTS)
     if not roots:
@@ -306,6 +338,17 @@ def self_test():
 
         put(root, "%s/18-seaweedfs.yaml" % KIT, slot("bp-seaweedfs", ("bp-missing",)))
         case("a dependency that no listed slot defines is an error", input_error(root, "depends on bp-missing"))
+
+        put(root, "%s/18-seaweedfs.yaml" % KIT, slot("bp-seaweedfs", ("bp-flux", "${DRIVER:=DRIVER-is-empty}")))
+        put(root, PACK_KIT + "/local-path.yaml", "kind: HelmRelease\nmetadata:\n  name: local-path\n")
+        put(root, PACK_VARIABLES, "kind: ConfigMap\ndata:\n  DRIVER: local-path\n")
+        case("a name the pack fills with its own release adds no slot", generate(root) == text)
+        put(root, PACK_VARIABLES, "kind: ConfigMap\ndata:\n  DRIVER: bp-unused\n")
+        case("a name the pack fills with a slot's release brings that slot", RELATIVE + "30-unused.yaml" in generate(root))
+        put(root, PACK_VARIABLES, "kind: ConfigMap\ndata:\n  DRIVER: bp-missing\n")
+        case("a name the pack fills with no release is an error", input_error(root, "depends on bp-missing"))
+        put(root, PACK_VARIABLES, "kind: ConfigMap\ndata:\n  OTHER: x\n")
+        case("a name the pack does not fill is an error", input_error(root, "does not set DRIVER"))
         put(root, "%s/18-seaweedfs.yaml" % KIT, slot("bp-seaweedfs", ("bp-flux",)))
 
         put(root, "%s/30-unused.yaml" % KIT, slot("bp-flux"))

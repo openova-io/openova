@@ -39,6 +39,11 @@ package bootstrapkit
 //	    from the cluster at install, gets a stand-in value in the render, and
 //	    a value that is only a variable without a default, which the
 //	    cluster's variables supply, is left to the chart's default.
+//	B6  A test that judges what a later release or Kustomization brings
+//	    (testNeeds, testAsksLater) makes Flux wait at most one minute
+//	    (spec.test.timeout): a wait holds one of the few places of
+//	    helm-controller, and the release waited for may need that place. The
+//	    Job goes on asking until it passes, so nothing is judged less.
 //
 // owed lists the releases that break B1 to B3 and that a later change repairs.
 // The list only shrinks: a release on it that breaks no rule any more fails
@@ -79,6 +84,18 @@ const (
 var testNeeds = map[string]string{
 	"bp-plane-isolation": "bp-keycloak",
 }
+
+// testAsksLater names, for a release whose function test judges what a later
+// object that is no HelmRelease brings, that object. The routes of
+// bp-catalyst-secondary-edge are judged by the Gateway that accepts
+// them, which the Flux Kustomization sovereign-tls applies, and that one waits
+// for the kit.
+var testAsksLater = map[string]string{
+	"bp-catalyst-secondary-edge": "Kustomization/sovereign-tls",
+}
+
+// ftbPlace is the longest wait of B6.
+const ftbPlace = time.Minute
 
 // owed: the tested releases of the kit whose function test is still bounded by
 // the chart default of 300 seconds under a longer install timeout. They have
@@ -227,9 +244,9 @@ func ftbParse(file string, raw []byte, installs map[string]time.Duration) ([]ftb
 
 func ftbSeconds(d time.Duration) string { return fmt.Sprintf("%d s", int(d.Seconds())) }
 
-// ftbFindings applies B1 to B4 to the tested releases: release name ->
+// ftbFindings applies B1 to B4 and B6 to the tested releases: release name ->
 // findings. installs holds the install timeout of every release of the kit.
-func ftbFindings(rels []ftbRelease, installs map[string]time.Duration, needs map[string]string) map[string][]string {
+func ftbFindings(rels []ftbRelease, installs map[string]time.Duration, needs, later map[string]string) map[string][]string {
 	out := map[string][]string{}
 	add := func(r ftbRelease, format string, a ...any) {
 		out[r.Name] = append(out[r.Name], fmt.Sprintf("%s (%s): ", r.Name, r.File)+fmt.Sprintf(format, a...))
@@ -247,6 +264,12 @@ func ftbFindings(rels []ftbRelease, installs map[string]time.Duration, needs map
 		}
 		if !r.Ignore {
 			add(r, "B2 spec.test.ignoreFailures is not true: a failed test holds the kit and starts the remediation of a component that is up")
+		}
+		for _, asks := range []map[string]string{needs, later} {
+			if other, ok := asks[r.Name]; ok && r.Test > ftbPlace {
+				add(r, "B6 its test judges what %s brings later, and Flux waits %s (%s) for it: the wait holds a place of helm-controller; at most %s",
+					other, ftbSeconds(r.Test), r.TestFrom, ftbSeconds(ftbPlace))
+			}
 		}
 		if other, ok := needs[r.Name]; ok {
 			install, found := installs[other]
@@ -317,11 +340,20 @@ func ftbKit(t *testing.T) ([]ftbRelease, map[string]time.Duration) {
 	return rels, installs
 }
 
-// TestFunctionTestBound_KitHoldsTheBound applies B1 to B4 to every tested
+// TestFunctionTestBound_KitHoldsTheBound applies B1 to B4 and B6 to every tested
 // release of the kit, with the owed list.
 func TestFunctionTestBound_KitHoldsTheBound(t *testing.T) {
 	rels, installs := ftbKit(t)
-	findings := ftbFindings(rels, installs, testNeeds)
+	findings := ftbFindings(rels, installs, testNeeds, testAsksLater)
+	tested := map[string]bool{}
+	for _, r := range rels {
+		tested[r.Name] = true
+	}
+	for name := range testAsksLater {
+		if !tested[name] {
+			t.Errorf("testAsksLater names %s, which is not a tested release of the kit", name)
+		}
+	}
 	problems, reported := ftbOwed(rels, findings, owed)
 	for _, line := range reported {
 		t.Logf("owed: %s", line)
@@ -723,7 +755,7 @@ metadata:
 spec:
   test:
     enable: true
-    timeout: 15m
+    timeout: 1m
     ignoreFailures: true
   install:
     timeout: 15m
@@ -738,6 +770,7 @@ metadata:
 spec:
   test:
     enable: true
+    timeout: 60s
     ignoreFailures: true
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -759,7 +792,7 @@ spec:
 	}
 	findingsOf := func(text string, needs map[string]string) map[string][]string {
 		rels, installs := parse(text)
-		return ftbFindings(rels, installs, needs)
+		return ftbFindings(rels, installs, needs, map[string]string{"bp-b": "Kustomization/later"})
 	}
 	if f := findingsOf(good, needs); len(f) != 0 {
 		t.Fatalf("the good kit has findings: %v", f)
@@ -767,10 +800,12 @@ spec:
 	cases := []struct{ name, from, to, rule string }{
 		{"B1 a stated T that is not the install timeout", "timeoutSeconds: 900", "timeoutSeconds: 600", "B1"},
 		{"B1 no T under a longer install timeout", "    functionTest:\n      timeoutSeconds: 900\n", "    functionTest: {}\n", "B1"},
-		{"B2 a test timeout longer than the install timeout", "    enable: true\n    timeout: 15m", "    enable: true\n    timeout: 16m", "B2"},
-		{"B2 a failed test that is not ignored", "    timeout: 15m\n    ignoreFailures: true\n  install:", "    timeout: 15m\n  install:", "B2"},
+		{"B2 a test timeout longer than the install timeout", "    enable: true\n    timeout: 1m", "    enable: true\n    timeout: 16m", "B2"},
+		{"B2 a failed test that is not ignored", "    timeout: 1m\n    ignoreFailures: true\n  install:", "    timeout: 1m\n  install:", "B2"},
 		{"B3 an install timeout shorter than the needed release's", "  install:\n    timeout: 15m\n  values:", "  install:\n    timeout: 10m\n  values:", "B3"},
 		{"B4 T stated as text", "timeoutSeconds: 900", "timeoutSeconds: \"900\"", "B4"},
+		{"B6 a place held for a later release", "    timeout: 1m\n", "    timeout: 2m\n", "B6"},
+		{"B6 a place held for a later release by Flux's default", "    enable: true\n    timeout: 1m\n", "    enable: true\n", "B6"},
 	}
 	for _, c := range cases {
 		if strings.Count(good, c.from) != 1 {
@@ -782,6 +817,9 @@ spec:
 			t.Errorf("%s: no %s finding for bp-a; findings: %v", c.name, c.rule, f)
 		}
 	}
+	if f := findingsOf(strings.Replace(good, "    timeout: 60s\n", "", 1), needs); !strings.Contains(strings.Join(f["bp-b"], "\n"), ": B6 ") {
+		t.Errorf("B6 a place held for a later Kustomization: no finding for bp-b; findings: %v", f)
+	}
 	if f := findingsOf(good, map[string]string{"bp-a": "bp-missing"}); !strings.Contains(strings.Join(f["bp-a"], "\n"), ": B3 ") {
 		t.Errorf("B3 a needed release that is not in the kit: no finding; findings: %v", f)
 	}
@@ -789,7 +827,7 @@ spec:
 	// The owed list: a breaking release on it is reported, one off it fails,
 	// one on it that breaks nothing fails, and a name outside the kit fails.
 	broken, brokenInstalls := parse(strings.Replace(good, "timeoutSeconds: 900", "timeoutSeconds: 600", 1))
-	findings := ftbFindings(broken, brokenInstalls, needs)
+	findings := ftbFindings(broken, brokenInstalls, needs, nil)
 	if p, r := ftbOwed(broken, findings, map[string]bool{"bp-a": true}); len(p) != 0 || len(r) != 1 {
 		t.Errorf("an owed release that breaks a rule: problems %v, reported %v; want none and one", p, r)
 	}

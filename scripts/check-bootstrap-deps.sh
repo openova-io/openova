@@ -235,6 +235,58 @@ if [[ ${#ACTUAL_NAMES[@]} -eq 0 ]]; then
   exit 3
 fi
 
+# A dependency written ${NAME:=default} is a release the provider pack names
+# (SOV-642: storage-ready waits for ${STORAGE_DRIVER_RELEASE}). It stands for
+# the value of NAME in every pack's variables/provider-variables.yaml: a release
+# of this folder, or a release of the pack's own files (providers/<pack>/kit),
+# which is no slot and is left out of the graph. A pack without the key, or a
+# value that is no release, is an error: that dependency is never Ready.
+OVERLAY_ROOT="${KIT_DIR}/../providers"
+for name in "${ACTUAL_NAMES[@]}"; do
+  [[ "${ACTUAL_DEPS[${name}]}" == *'${'* ]] || continue
+  resolved=()
+  for dep in ${ACTUAL_DEPS[${name}]}; do
+    if [[ "${dep}" != '${'* ]]; then
+      resolved+=("${dep}")
+      continue
+    fi
+    if [[ ! "${dep}" =~ ^\$\{([A-Z][A-Z0-9_]*)(:=[^}]*)?\}$ ]]; then
+      _err "${ACTUAL_FILE[${name}]}: '${name}' depends on '${dep}', which is no \${NAME:=default}"
+      exit 3
+    fi
+    var="${BASH_REMATCH[1]}"
+    packs=0
+    for vars in "${OVERLAY_ROOT}"/*/variables/provider-variables.yaml; do
+      [[ -f "${vars}" ]] || continue
+      packs=$((packs + 1))
+      pack_dir="$(dirname "$(dirname "${vars}")")"
+      value="$(yq -r "select(.kind == \"ConfigMap\") | .data.${var} // \"\"" "${vars}")"
+      if [[ -z "${value}" ]]; then
+        _err "'${name}' depends on \${${var}}, which the provider pack '$(basename "${pack_dir}")' does not set"
+        exit 3
+      fi
+      if [[ -n "${ACTUAL_FILE[${value}]+x}" ]]; then
+        resolved+=("${value}")
+        continue
+      fi
+      own=""
+      for f in "${pack_dir}"/kit/*.yaml; do
+        [[ -f "${f}" ]] || continue
+        own+=" $(yq -r 'select(.kind == "HelmRelease") | .metadata.name' "${f}" | tr '\n' ' ')"
+      done
+      if [[ " ${own} " != *" ${value} "* ]]; then
+        _err "'${name}' depends on \${${var}}, which the provider pack '$(basename "${pack_dir}")' sets to '${value}': no release of the kit and none of the pack"
+        exit 3
+      fi
+    done
+    if [[ ${packs} -eq 0 ]]; then
+      _err "'${name}' depends on \${${var}}, and no provider pack sets it"
+      exit 3
+    fi
+  done
+  ACTUAL_DEPS["${name}"]="$(printf '%s\n' "${resolved[@]}" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+done
+
 echo "  Parsed ${#ACTUAL_NAMES[@]} HelmRelease(s) across ${#HR_FILES[@]} file(s)"
 
 # ---------------------------------------------------------------------------
@@ -281,7 +333,6 @@ done < <(yq -r '.resources[]' "${KUSTOMIZATION_FILE}" 2>/dev/null || true)
 # or by nobody is an error. A pack's variables/kustomization.yaml, which the
 # Kustomization provider-variables applies in front of the kit, registers a file
 # in the same way; a file named by it and by the overlay is listed twice.
-OVERLAY_ROOT="${KIT_DIR}/../providers"
 declare -A OVERLAY_OF=()
 for ok in "${OVERLAY_ROOT}"/*/kustomization.yaml "${OVERLAY_ROOT}"/*/variables/kustomization.yaml; do
   [[ -f "${ok}" ]] || continue
