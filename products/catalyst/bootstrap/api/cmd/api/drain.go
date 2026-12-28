@@ -30,6 +30,14 @@ type orphanReleaseJoiner interface {
 	StopCutoverEngine(ctx context.Context)
 }
 
+// loopEnder is the standing-loop surface drainOnSignal needs (the handler's
+// lifecycle.Loops, h.Loops).
+type loopEnder interface {
+	// End ends the loops that link the regions of a Sovereign, which go on
+	// for as long as the server runs. It returns at once.
+	End()
+}
+
 // runJoiner is the provisioning-run surface drainOnSignal needs (the handler's
 // rungroup.Group, h.Provisioning).
 type runJoiner interface {
@@ -40,9 +48,10 @@ type runJoiner interface {
 }
 
 // drainOnSignal blocks until sigCh delivers, then shuts the HTTP server down,
-// joins the provisioning runs within the budget, and joins the in-flight
-// orphan-release goroutines — in that order (#5767). A request can start a
-// provisioning run, so that join, too, comes after the drain.
+// joins the provisioning runs within the budget, ends the loops that link
+// regions, and joins the in-flight orphan-release goroutines — in that order
+// (#5767). A request can start a provisioning run, so that join, too, comes
+// after the drain.
 //
 // The order is the substance of this function, not an implementation detail.
 // Draining first and joining second is what makes the join terminate: past
@@ -58,6 +67,7 @@ func drainOnSignal(
 	srv httpDrainer,
 	joiner orphanReleaseJoiner,
 	provisioning runJoiner,
+	standing loopEnder,
 	budget time.Duration,
 	log *slog.Logger,
 ) {
@@ -94,6 +104,10 @@ func drainOnSignal(
 		log.Warn("provisioning runs still in flight at the end of the drain budget; continuing to the orphan-release join",
 			"budget", budget.String())
 	}
+
+	// Only now: a provisioning run joined above can wait for the regions a
+	// standing loop links.
+	standing.End()
 
 	joiner.WaitOrphanReleases()
 	log.Info("drain complete — orphan PDM releases joined, no persist left in flight")

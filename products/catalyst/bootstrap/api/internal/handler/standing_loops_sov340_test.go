@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -173,7 +174,6 @@ func sov340Handler(t *testing.T, dir string) (*Handler, *sov340Log) {
 	logs := sov340Capture(h)
 	h.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	h.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
-	h.clusterMeshRetryBudget = 2 * time.Hour
 	h.clusterMeshAttemptTimeout = 5 * time.Second
 	h.clusterMeshSteadyStateInterval = time.Hour
 	return h, logs
@@ -193,6 +193,7 @@ func sov340CanHandOver(t *testing.T, h *Handler) {
 // wipe does and waits for it.
 func sov340Go(t *testing.T, h *Handler, dep *Deployment, loop func(*Deployment)) <-chan struct{} {
 	t.Helper()
+	h.deployments.Store(dep.ID, dep) // a loop runs only for a record the handler holds
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -202,7 +203,7 @@ func sov340Go(t *testing.T, h *Handler, dep *Deployment, loop func(*Deployment))
 		dep.mu.Lock()
 		dep.Status = "wiped"
 		dep.mu.Unlock()
-		h.loops.Wake(dep.ID)
+		h.Loops.Wake(dep.ID)
 		select {
 		case <-done:
 		case <-time.After(15 * time.Second):
@@ -429,6 +430,24 @@ func sov340WaitStandingEmpty(t *testing.T, h *Handler, id string) {
 	}
 }
 
+// endLoopsWithTest ends the loops that link the record's regions with the test,
+// as the server's stop does: one left behind works with the clients of the test
+// after it.
+func endLoopsWithTest(t *testing.T, h *Handler, id string) {
+	t.Helper()
+	t.Cleanup(func() {
+		h.Loops.End()
+		linking := func(name string) bool { return name == loopClusterMesh || name == loopClusterMeshStartupRetry }
+		deadline := time.Now().Add(15 * time.Second)
+		for slices.ContainsFunc(h.standingLoops(id), linking) {
+			if time.Now().After(deadline) {
+				t.Fatalf("standingLoops(%s) = %v 15s after the server's stop", id, h.standingLoops(id))
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+}
+
 // sov340Release ends the loops the restore started, the way a wipe does.
 func sov340Release(t *testing.T, h *Handler, deps ...*Deployment) {
 	t.Helper()
@@ -436,7 +455,7 @@ func sov340Release(t *testing.T, h *Handler, deps ...*Deployment) {
 		dep.mu.Lock()
 		dep.Status = "wiped"
 		dep.mu.Unlock()
-		h.loops.Wake(dep.ID)
+		h.Loops.Wake(dep.ID)
 	}
 	for _, dep := range deps {
 		sov340WaitStandingEmpty(t, h, dep.ID)
@@ -470,7 +489,7 @@ func TestStandingLoops_HandoverOfOneChildEndsOnlyItsLoops_SOV340(t *testing.T) {
 	sov340WantStanding(t, h, second.dep.ID, loopClusterMesh)
 
 	beforeSecond := second.requests(t)
-	h.loops.Wake(second.dep.ID)
+	h.Loops.Wake(second.dep.ID)
 	deadline := time.Now().Add(15 * time.Second)
 	for second.requests(t) == beforeSecond {
 		if time.Now().After(deadline) {
@@ -544,7 +563,7 @@ func TestStandingLoops_NotKnownSkipsTheEstablishPass_SOV340(t *testing.T) {
 			child.dep.mu.Lock()
 			tc.known(child.dep, primary)
 			child.dep.mu.Unlock()
-			h.loops.Wake(id)
+			h.Loops.Wake(id)
 			if tc.wantEnd {
 				sov340Ended(t, done, "the loop once the hand-over could be read")
 				if got := child.requests(t) - before; got != 0 {
@@ -581,7 +600,7 @@ func TestStandingLoops_NotKnownSkipsTheHealPass_SOV340(t *testing.T) {
 
 	before := child.requests(t)
 	sov340Stamp(child.dep, true, false)
-	h.loops.Wake(child.dep.ID)
+	h.Loops.Wake(child.dep.ID)
 	logs.waitFor(t, "level=WARN", "standing loop pass skipped", "id=sov340healnk", "handover=not-known")
 	if got := child.requests(t) - before; got != 0 {
 		t.Fatalf("the heal sent %d request(s) while the hand-over state was not known", got)
@@ -589,7 +608,7 @@ func TestStandingLoops_NotKnownSkipsTheHealPass_SOV340(t *testing.T) {
 	sov340WantStanding(t, h, child.dep.ID, loopClusterMesh)
 
 	sov340Stamp(child.dep, false, true)
-	h.loops.Wake(child.dep.ID)
+	h.Loops.Wake(child.dep.ID)
 	sov340Ended(t, done, "the heal once the hand-over could be read")
 	if got := child.requests(t) - before; got != 0 {
 		t.Fatalf("the heal sent %d request(s) to a handed-over Sovereign", got)
@@ -618,7 +637,7 @@ func TestStandingLoops_TheSovereignKeepsItsOwnLoops_SOV340(t *testing.T) {
 	sov340WantStanding(t, h, child.dep.ID, loopClusterMesh)
 
 	healed := child.requests(t)
-	h.loops.Wake(child.dep.ID)
+	h.Loops.Wake(child.dep.ID)
 	deadline := time.Now().Add(15 * time.Second)
 	for child.requests(t) == healed {
 		if time.Now().After(deadline) {

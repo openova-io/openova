@@ -9,7 +9,9 @@ package lifecycle
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sort"
 	"sync"
 	"time"
@@ -17,11 +19,39 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
-// Loops is the list of the loops that run now, per deployment. The zero value
-// is an empty list ready to use. It is safe for concurrent use.
+// Loops is the list of the loops that run now, per deployment, and the context
+// a loop of the list runs under to end with the server (End). The zero value is
+// an empty list ready to use. It is safe for concurrent use.
 type Loops struct {
 	mu      sync.Mutex
 	running map[string]map[string]chan struct{}
+	ctx     context.Context
+	cancel  context.CancelFunc
+}
+
+// Context is the context for a loop that ends with the server. It has no
+// deadline: only End ends it.
+func (l *Loops) Context() context.Context {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.contextLocked()
+}
+
+func (l *Loops) contextLocked() context.Context {
+	if l.ctx == nil {
+		l.ctx, l.cancel = context.WithCancel(context.Background())
+	}
+	return l.ctx
+}
+
+// End ends Context for good: a loop that waits under it returns at once, one in
+// the middle of a pass has that pass's calls cancelled, and one that starts
+// later returns at its first wait. It does not wait for them.
+func (l *Loops) End() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.contextLocked()
+	l.cancel()
 }
 
 // Start adds the loop name of deployment id and returns the channel that Wake
@@ -155,6 +185,29 @@ func NextPass(log *slog.Logger, id, loop string, state HandoverState) Pass {
 		log.Warn("standing loop pass skipped: the hand-over state of the Sovereign cannot be read, so nothing is sent to it; the loop reads it again at its next pass",
 			"id", id, "loop", loop, "handover", state.String())
 		return PassSkip
+	}
+}
+
+// Caught runs one pass of a standing loop and turns a panic in it into the
+// pass's error, so that the loop goes on at its next pause as after any other
+// failed pass, instead of ending until a restart. What the pass computed before
+// the panic is the caller's to ignore.
+func Caught(log *slog.Logger, id, loop string, pass func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error("standing loop: pass panicked, panic recovered; the loop goes on", "id", id, "loop", loop, "panic", r,
+				"stack", string(debug.Stack()))
+			err = fmt.Errorf("the pass panicked: %v", r)
+		}
+	}()
+	return pass()
+}
+
+// LogPanic, deferred by a standing loop itself, logs a panic outside a pass:
+// that one ends the loop, never the process.
+func LogPanic(log *slog.Logger, id, loop string) {
+	if r := recover(); r != nil {
+		log.Error("standing loop ended: panic recovered outside a pass", "id", id, "loop", loop, "panic", r)
 	}
 }
 
