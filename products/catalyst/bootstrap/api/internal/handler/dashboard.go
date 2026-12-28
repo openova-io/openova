@@ -250,17 +250,7 @@ func (h *Handler) GetDashboardTreemap(w http.ResponseWriter, r *http.Request) {
 	}
 	clusterIDs := []string{clusterID}
 	if wantFanOut {
-		// h.k8sCache.Clusters() returns every registered ID. Primary
-		// is included; deduplicate via the local map. When PR B ships
-		// the mothership handover hook, secondaries land here.
-		seen := map[string]struct{}{clusterID: {}}
-		for _, cid := range h.k8sCache.Clusters() {
-			if _, ok := seen[cid]; ok {
-				continue
-			}
-			seen[cid] = struct{}{}
-			clusterIDs = append(clusterIDs, cid)
-		}
+		clusterIDs = h.deploymentScopedClusterIDs(clusterID)
 	}
 
 	var rows []podRow

@@ -891,6 +891,9 @@ func (h *Handler) SetApplicationIntent(f intent.DepsFunc) { h.appIntent = f }
 // user identity (default X-Forwarded-User).
 func (h *Handler) SetK8sCache(f *k8scache.Factory, sar *k8scache.SARCache, userHeader string) {
 	h.k8sCache = f
+	if f != nil {
+		f.SetChildren(func() []string { return childDeployments(h) })
+	}
 	h.sarCache = sar
 	h.k8sUserHeader = userHeader
 	// The Job watch closes the runs of the Jobs page (internal/jobwatch).

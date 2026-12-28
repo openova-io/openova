@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,7 +46,7 @@ users:
 // newParentThatIsASovereign is a Sovereign in the given mode that holds the
 // records of two children of two regions each, of its own and of a child
 // without a stored hash. bearers holds the post-back token of each record.
-func newParentThatIsASovereign(t *testing.T, parentJWK []byte, mode string) (s *sovereign, bearers map[string]string) {
+func newParentThatIsASovereign(t *testing.T, parentJWK []byte, mode string) (s *sovereign, h *handler.Handler, bearers map[string]string) {
 	t.Helper()
 	s = newSovereign(t, parentJWK) // the environment of a Sovereign
 	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", filepath.Join(s.root, "kubeconfigs"))
@@ -90,7 +91,7 @@ func newParentThatIsASovereign(t *testing.T, parentJWK []byte, mode string) (s *
 	variables := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "flux-system", Name: "sovereign-variables"}, Data: map[string]string{"SOVEREIGN_MODE": mode}}
 	d.self = sovself.NewWithClient(d.h.SovereignSelf, d.log, func() (kubernetes.Interface, error) { return fake.NewSimpleClientset(variables), nil })
 	s.router = buildRouter(d)
-	return s, bearers
+	return s, d.h, bearers
 }
 
 func regionCall(t *testing.T, id, region string) string {
@@ -108,7 +109,7 @@ func regionCall(t *testing.T, id, region string) string {
 // and with the address the region sent.
 func TestAParentThatIsASovereignTakesAChildsSecondRegion(t *testing.T) {
 	_, jwk := newParentSigner(t)
-	s, bearers := newParentThatIsASovereign(t, jwk, sovself.ModeMothership)
+	s, h, bearers := newParentThatIsASovereign(t, jwk, sovself.ModeMothership)
 	w := s.post(kubeconfigRoute, regionCall(t, "child-1", "region-b"), bearers["child-1"])
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201; body=%s", w.Code, w.Body.String())
@@ -119,6 +120,14 @@ func TestAParentThatIsASovereignTakesAChildsSecondRegion(t *testing.T) {
 	}
 	if strings.TrimSpace(string(got)) != strings.TrimSpace(childKubeconfig) {
 		t.Errorf("the parent changed the document:\n%s", got)
+	}
+	// The parent holds the region under the child's id, never as its own.
+	cache, held := h.K8sCache(), []string{"child-1-region-b"}
+	if got := cache.Scope("child-1").Clusters(); !slices.Equal(got, held) {
+		t.Errorf("the child's clusters are %v, want %v", got, held)
+	}
+	if got := cache.Scope("").Clusters(); len(got) != 0 {
+		t.Errorf("the parent counts %v as its own", got)
 	}
 }
 
@@ -149,7 +158,7 @@ func TestAParentThatIsASovereignRefusesEveryOtherRegionCall(t *testing.T) {
 		{"a Sovereign that is no parent", sovself.ModeSovereign, "child-1", "region-b", func(b map[string]string) string { return b["child-1"] }, http.StatusUnauthorized, "invalid-parent-token"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s, bearers := newParentThatIsASovereign(t, jwk, c.mode)
+			s, _, bearers := newParentThatIsASovereign(t, jwk, c.mode)
 			w := s.post(kubeconfigRoute, regionCall(t, c.id, c.region), c.token(bearers))
 			if w.Code != c.want {
 				t.Errorf("status = %d, want %d; body=%s", w.Code, c.want, w.Body.String())
@@ -170,7 +179,7 @@ func TestAParentThatIsASovereignRefusesEveryOtherRegionCall(t *testing.T) {
 // its own parent keeps its way in, and its rewrite to the private address.
 func TestAParentThatIsASovereignStillServesItsOwnParent(t *testing.T) {
 	parent, jwk := newParentSigner(t)
-	s, _ := newParentThatIsASovereign(t, jwk, sovself.ModeMothership)
+	s, _, _ := newParentThatIsASovereign(t, jwk, sovself.ModeMothership)
 	w := s.post(kubeconfigRoute, regionCall(t, "own", "region-b"), callToken(t, parent, parentCallFQDN, "handover-secondary-kubeconfig", time.Minute))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201; body=%s", w.Code, w.Body.String())

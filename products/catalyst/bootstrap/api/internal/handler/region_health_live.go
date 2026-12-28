@@ -264,7 +264,7 @@ func (h *Handler) refreshLiveRegionCensus(ctx context.Context, dep *Deployment) 
 	// in-memory loss a catalyst-api restart causes (#4000/#5488), which
 	// matters here because the post-handover chroot is exactly the process
 	// that restarts most often.
-	res := secondaryKubeconfigsForCutover(dep)
+	res := secondaryKubeconfigsForCutover(dep, childDeployments(h)...)
 	if res.expected > len(res.paths) {
 		h.log.Debug("region census: live re-derivation skipped — fewer secondary kubeconfigs resolvable than the spec declares (#5600)",
 			"id", dep.ID, "expected", res.expected, "resolved", len(res.paths))

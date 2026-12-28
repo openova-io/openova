@@ -65,6 +65,30 @@ func (h *Handler) chrootServesDeployment(dep *Deployment) bool {
 	return depFQDN != "" && depFQDN == selfFQDN
 }
 
+// childDeployments is the ids of the records a Sovereign that is itself a
+// parent holds of its children: every record that names another Sovereign. It
+// is empty on the first parent, which runs on none of its deployments. It
+// locks each record: no caller may hold a dep.mu.
+func childDeployments(h *Handler) (ids []string) {
+	if !isChroot() {
+		return nil
+	}
+	h.deployments.Range(func(key, value any) bool {
+		dep, ok := value.(*Deployment)
+		if !ok || dep == nil || h.chrootServesDeployment(dep) {
+			return true
+		}
+		dep.mu.Lock()
+		defer dep.mu.Unlock()
+		if strings.TrimSpace(dep.Request.SovereignFQDN) != "" { // a record without a name says nothing
+			id, _ := key.(string)
+			ids = append(ids, id, strings.TrimSpace(dep.ID))
+		}
+		return true
+	})
+	return ids
+}
+
 // inClusterKubeconfigYAML serializes the in-cluster rest.Config into a
 // kubeconfig YAML pointing at the LOCAL apiserver with the mounted
 // ServiceAccount CA + a REFRESHING token reference. This is a NO-NETWORK

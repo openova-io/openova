@@ -81,6 +81,7 @@ package handler
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -94,6 +95,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/kubeconfig"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 )
 
@@ -229,7 +231,10 @@ func (r secondaryKubeconfigResolution) specAuthoritative() bool {
 // (`hw-ab-east-1-b-rtz-prod`) while the kubeconfig files are keyed by the
 // secondary CP's own regionKey (`ab-east-1-b-1`), so the KEYS still come
 // from disk — the count says how many must be found, the disk says which.
-func secondaryKubeconfigsForCutover(dep *Deployment) secondaryKubeconfigResolution {
+//
+// children are the ids of this Sovereign's child deployments (childDeployments):
+// their files lie in the same folder and are never taken for its own.
+func secondaryKubeconfigsForCutover(dep *Deployment, children ...string) secondaryKubeconfigResolution {
 	envDeclared := len(regionsFromEnv())
 	expected, regionsDeclared, depID := 0, envDeclared, ""
 	paths := map[string]string{}
@@ -263,6 +268,7 @@ func secondaryKubeconfigsForCutover(dep *Deployment) secondaryKubeconfigResoluti
 	prefix := depID
 	if depID == "" {
 		candidates := onDiskSecondaryKubeconfigPrefixes(dir)
+		maps.DeleteFunc(candidates, func(p string, _ []string) bool { return k8scache.BelongsTo(children, p) })
 		switch len(candidates) {
 		case 0:
 			return res // nothing derivable — caller diagnoses.
@@ -381,7 +387,7 @@ func (h *Handler) materializeSecondaryKubeconfigsSecret(ctx context.Context, dep
 	// NEITHER speaks, specAuthoritative is false below and nothing is touched.
 	dep := h.resolveCutoverDeployment()
 
-	res := secondaryKubeconfigsForCutover(dep)
+	res := secondaryKubeconfigsForCutover(dep, childDeployments(h)...)
 	paths, expected := res.paths, res.expected
 
 	// annotationDepID identifies which deployment the Secret was materialized
@@ -785,7 +791,7 @@ func (h *Handler) reapSecondaryCutoverEgressPolicies(ctx context.Context) {
 	if dep == nil {
 		return
 	}
-	paths := secondaryKubeconfigsForCutover(dep).paths
+	paths := secondaryKubeconfigsForCutover(dep, childDeployments(h)...).paths
 	for key, path := range paths {
 		cs, err := h.clientsetFromKubeconfigPath(path)
 		if err != nil {

@@ -1407,7 +1407,7 @@ func (h *Handler) HandleSovereignCloud(w http.ResponseWriter, r *http.Request) {
 	}
 	pairs := []clientPair{}
 	if h.k8sCache != nil {
-		for _, cid := range h.k8sCache.Clusters() {
+		for _, cid := range h.k8sCache.Scope("").Clusters() {
 			cc := h.k8sCache.CoreClient(cid)
 			if cc == nil {
 				continue

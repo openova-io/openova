@@ -713,15 +713,7 @@ type placementOccupancy struct {
 // leg no runtime signal can classify. See the role switch below.
 func (h *Handler) derivePlacementTargets(ident componentWorkloadIdentity, declared declaredPlacement, primaryID string, clusterRegion map[string]string, depID, fqdn string) ([]bpv1.PlacementTarget, placementRuntimeCoverage) {
 	// Fan out across primary + every secondary region cluster.
-	clusterIDs := []string{primaryID}
-	seen := map[string]struct{}{primaryID: {}}
-	for _, cid := range h.k8sCache.Clusters() {
-		if _, ok := seen[cid]; ok {
-			continue
-		}
-		seen[cid] = struct{}{}
-		clusterIDs = append(clusterIDs, cid)
-	}
+	clusterIDs := h.deploymentScopedClusterIDs(primaryID)
 
 	cov := placementRuntimeCoverage{}
 	// key = region|cluster → occupancy.
