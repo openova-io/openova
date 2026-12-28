@@ -198,7 +198,7 @@ type Inputs struct {
 	AgentPodModelProvider bool
 
 	// OrgTenant (CTL-208) is the per-Organization Keycloak and own-domain
-	// Certificate of a signup-funnel Organization (org_tenant.go); nil
+	// Certificate of an Organization with a sign-in of its own (org_tenant.go); nil
 	// renders neither.
 	OrgTenant *OrgTenantInputs
 

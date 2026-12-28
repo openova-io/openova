@@ -571,56 +571,6 @@ func applicationWorkloadPod(labels map[string]string, product string) bool {
 // internal/gitops platform_scope.go and manifests.go).
 const vclusterManagedByLabel = "vcluster.loft.sh/managed-by"
 
-// waitForVclusterApp waits until the workload pod of the product's Application
-// (orgAppPodMatches) is Running and Ready in the Organization's host
-// namespace, or the timeout passes.
-func (h *Handler) waitForVclusterApp(ctx context.Context, namespace, appSlug string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		body, err := h.k8sGet(fmt.Sprintf("/api/v1/namespaces/%s/pods", namespace))
-		if err == nil {
-			var podList struct {
-				Items []struct {
-					Metadata struct {
-						Name   string            `json:"name"`
-						Labels map[string]string `json:"labels"`
-					} `json:"metadata"`
-					Status struct {
-						Phase      string `json:"phase"`
-						Conditions []struct {
-							Type   string `json:"type"`
-							Status string `json:"status"`
-						} `json:"conditions"`
-					} `json:"status"`
-				} `json:"items"`
-			}
-			if jerr := json.Unmarshal(body, &podList); jerr == nil {
-				for _, pod := range podList.Items {
-					name := pod.Metadata.Name
-					if !orgAppPodMatches(name, pod.Metadata.Labels, appSlug) {
-						continue
-					}
-					if pod.Status.Phase != "Running" {
-						continue
-					}
-					for _, c := range pod.Status.Conditions {
-						if c.Type == "Ready" && c.Status == "True" {
-							slog.Info("vcluster app pod ready", "namespace", namespace, "pod", name)
-							return nil
-						}
-					}
-				}
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(10 * time.Second):
-		}
-	}
-	return fmt.Errorf("app %s not ready in %s after %s", appSlug, namespace, timeout)
-}
-
 // k8sGet makes a GET request to the in-cluster Kubernetes API. It is the only
 // request this service makes to that API: it reads and never writes (CTL-205).
 // The Organization is created through catalyst-api (organization_api.go).

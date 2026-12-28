@@ -465,6 +465,9 @@
                 <span class="app-cat">{app.category}</span>
               </div>
               <p class="app-desc">{app.description || app.tagline}</p>
+              {#if st.state === 'installing' && st.message}
+                <p class="app-waits" role="status">{st.message}</p>
+              {/if}
               <div class="app-chips">
                 <span class="chip chip-free">FREE</span>
                 {#if isService}
@@ -907,6 +910,7 @@
   .status-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; display: inline-block; }
   .status-chip .dot-spin { animation: pulse 1.3s ease-in-out infinite; }
   .s-installed { background: color-mix(in srgb, var(--color-success) 16%, transparent); color: var(--color-success); }
+  .app-waits { margin: 0.35rem 0 0; font-size: 0.75rem; color: var(--color-accent); }
   .s-installing { background: color-mix(in srgb, var(--color-accent) 16%, transparent); color: var(--color-accent); }
   .s-pending { background: color-mix(in srgb, var(--color-text-dim) 16%, transparent); color: var(--color-text-dim); }
   .s-failed { background: color-mix(in srgb, var(--color-danger) 16%, transparent); color: var(--color-danger); }

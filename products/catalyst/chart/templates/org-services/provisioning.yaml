@@ -70,6 +70,11 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "list", "watch"]
+  # Applications: read only. While an ordered Application waits for the
+  # Organization's sign-in, the order's step says so (ACC-657).
+  - apiGroups: ["apps.openova.io"]
+    resources: ["applications"]
+    verbs: ["get"]
   # Organizations (orgs.openova.io): the tenant.created consumer
   # creates one Organization CR per voucher checkout (D29 step 5). Without
   # this rule the consumer 403s in a 5s NAK-retry loop forever and the

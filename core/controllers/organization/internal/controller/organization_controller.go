@@ -240,8 +240,8 @@ type Reconciler struct {
 	// Empty = read from OpenBaoAddr (gitops.Inputs.OpenBaoListenerStage).
 	OpenBaoListenerStage string
 
-	// OrgKeycloakChartVersion (CTL-208) OVERRIDES the bp-keycloak version of a
-	// signup-funnel Organization's own Keycloak (env
+	// OrgKeycloakChartVersion (CTL-208) OVERRIDES the bp-keycloak version of an
+	// Organization's own Keycloak (env
 	// CATALYST_ORG_BP_KEYCLOAK_VER, empty by default). Empty is the normal
 	// state: the version is read from the bootstrap kit's HelmRelease
 	// flux-system/bp-keycloak (keycloakChartVersion), the one source. A range

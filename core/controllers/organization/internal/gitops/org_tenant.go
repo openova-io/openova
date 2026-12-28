@@ -24,6 +24,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/openova-io/openova/core/controllers/pkg/orgsignin"
 )
 
 // exactChartVersionRE is an exact semantic version (no range, no "*"): the
@@ -48,7 +50,7 @@ const (
 const (
 	PruneAnnotation          = "kustomize.toolkit.fluxcd.io/prune"
 	PruneDisabled            = "disabled"
-	OrgTenantKeycloakRelease = "bp-keycloak"
+	OrgTenantKeycloakRelease = orgsignin.Release
 )
 
 // OrgTenantCertificateName is the own-domain Certificate's name in the
@@ -64,11 +66,11 @@ const (
 )
 
 // OrgTenantInputs is what the per-Organization Keycloak and Certificate need
-// beyond the Organization's slug. The controller sets it only for an
-// Organization the signup funnel made (label openova.io/source
-// org-tenant-funnel with a tenant id); nil renders neither document.
+// beyond the Organization's slug. The controller sets it for every
+// Organization with a sign-in of its own (pkg/orgsignin.Own: it has a tenant
+// id, whoever made it); nil renders neither document.
 type OrgTenantInputs struct {
-	// TenantID is the funnel's Organization id (label openova.io/tenant-id);
+	// TenantID is the Organization's id (label openova.io/tenant-id);
 	// it is the value of the catalyst.openova.io/org-tenant label.
 	TenantID string
 	// ParentDomain is the zone the Organization's free hosts live under: the

@@ -25,14 +25,14 @@ package controller
 //     renewed Secret is copied into the other regions, without a poll.
 //
 //   - Kustomization (CTL-208): the retired source flux-system/org-tenants
-//     holds back every Organization the signup funnel made while it is present
+//     holds back every Organization with a sign-in of its own while it is present
 //     and not suspended (errRetiredSourceLive), and that hold sets no timer.
 //     A create or a delete of that one Kustomization, or an update that changes
 //     its spec.suspend, enqueues every such Organization, so the hold ends when
 //     the source is suspended or gone. Any other Kustomization passes nothing.
 //
 //   - HelmRelease flux-system/bp-keycloak (CTL-208): the kit's Keycloak
-//     release is the one source of the version of every funnel Organization's
+//     release is the one source of the version of every such Organization's
 //     own Keycloak. Its create, its delete, and an update that changes its
 //     chart version enqueue every such Organization, so the
 //     KeycloakVersionUnknown hold ends without a timer and a kit bump
@@ -93,6 +93,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/organization/internal/gitops"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/organization/internal/sourcehandover"
+	"github.com/openova-io/openova/core/controllers/pkg/orgsignin"
 )
 
 // OrganizationLabel names the Organization an object was rendered for. Every
@@ -215,14 +216,14 @@ func suspendOf(obj client.Object) bool {
 }
 
 // organizationsForRetiredSource maps the retired source to every Organization
-// the signup funnel made (the ones its hold applies to), sorted by name. Any
+// with a sign-in of its own (the ones its hold applies to), sorted by name. Any
 // other Kustomization maps to nothing. A failed list maps to nothing and is
 // logged; the Organization's own next change reconciles it again.
 func (r *Reconciler) organizationsForRetiredSource(ctx context.Context, obj client.Object) []reconcile.Request {
 	if !isRetiredSource(obj) {
 		return nil
 	}
-	return r.funnelOrganizations(ctx, "the retired source")
+	return r.organizationsWithOwnSignIn(ctx, "the retired source")
 }
 
 // isKitKeycloak reports whether obj is the kit's HelmRelease flux-system/bp-keycloak.
@@ -258,12 +259,12 @@ func helmReleaseChanged() predicate.Funcs {
 }
 
 // organizationsForHelmRelease maps a labelled HelmRelease to its Organization,
-// and the kit's Keycloak HelmRelease to every Organization the signup funnel
-// made (a create ends the KeycloakVersionUnknown hold; a version change
+// and the kit's Keycloak HelmRelease to every Organization with a sign-in
+// of its own (a create ends the KeycloakVersionUnknown hold; a version change
 // re-renders their Keycloak), and the agent platform's to every Organization.
 func (r *Reconciler) organizationsForHelmRelease(ctx context.Context, obj client.Object) []reconcile.Request {
 	if isKitKeycloak(obj) {
-		return r.funnelOrganizations(ctx, "the kit's Keycloak HelmRelease")
+		return r.organizationsWithOwnSignIn(ctx, "the kit's Keycloak HelmRelease")
 	}
 	if isKitKagent(obj) {
 		all, err := r.everyOrganization(ctx)
@@ -304,10 +305,10 @@ func (r *Reconciler) organizationsWithSlug(ctx context.Context, slug string) []r
 	return out
 }
 
-// funnelOrganizations is every Organization the signup funnel made, sorted by
-// name. A failed list maps to nothing and is logged; the Organization's own
+// organizationsWithOwnSignIn is every Organization with a sign-in of its own
+// (orgsignin.Own), sorted by name. A failed list maps to nothing and is logged; the Organization's own
 // next change reconciles it again.
-func (r *Reconciler) funnelOrganizations(ctx context.Context, what string) []reconcile.Request {
+func (r *Reconciler) organizationsWithOwnSignIn(ctx context.Context, what string) []reconcile.Request {
 	var orgs orgapi.OrganizationList
 	if err := r.List(ctx, &orgs); err != nil {
 		r.Log.Error(err, "list organizations for a change of "+what)
@@ -315,7 +316,7 @@ func (r *Reconciler) funnelOrganizations(ctx context.Context, what string) []rec
 	}
 	var out []reconcile.Request
 	for i := range orgs.Items {
-		if _, ok := isFunnelOrg(&orgs.Items[i]); ok {
+		if _, ok := orgsignin.Own(orgs.Items[i].Labels); ok {
 			out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: orgs.Items[i].Name}})
 		}
 	}

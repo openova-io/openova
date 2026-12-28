@@ -183,6 +183,12 @@ const (
 	// used, so the registry the release values name is unknown; nothing is
 	// written until it is.
 	ReasonRegistryUnknown = "RegistryUnknown"
+	// ReasonPreparingSignIn — the first install waits for the Organization's
+	// own sign-in (own_sign_in.go). The provisioning service reads this word.
+	ReasonPreparingSignIn = "PreparingSignIn"
+	// ReasonNoOwnSignIn — the settings name a sign-in the Organization does
+	// not have and will not get.
+	ReasonNoOwnSignIn = "NoOwnSignIn"
 	// ReasonUninstallBlocked — a delete pass stopped on an error (Gitea
 	// unreachable, token refused, a cluster call failed). The message carries
 	// the error; the finalizer stays and the next pass retries.
@@ -821,6 +827,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		return r.markFailed(ctx, app, ReasonInvalid,
 			fmt.Sprintf("parameters do not match Blueprint configSchema: %s",
 				strings.Join(rep.Errors, "; ")))
+	}
+
+	// 6.2 — the first install waits for the sign-in its users go to.
+	if reason, message, err := r.signInHold(ctx, app, org, bp, spec.Parameters, identityCond); err != nil {
+		return r.markDegraded(ctx, app, ReasonGiteaError, err.Error())
+	} else if reason != "" {
+		return r.markPending(ctx, app, reason, message)
 	}
 
 	// 6.5 (G117.6, Refs #2745) — Topology fan-out resolution.

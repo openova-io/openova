@@ -77,13 +77,13 @@ func TestWaitForOrderedApp_ARefusedProductIsNotWaitedFor(t *testing.T) {
 	if err := h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, orderPayload)); err != nil {
 		t.Fatal(err)
 	}
-	refused, err := h.waitForOrderedApp(context.Background(), orderPayload.ID, "acme", "stalwart-mail", time.Minute)
+	refused, err := h.waitForOrderedApp(context.Background(), orderPayload.ID, "acme", "stalwart-mail", time.Minute, nil)
 	if err != nil || !strings.Contains(refused, "cannot be installed") {
 		t.Errorf("refused product = %q, %v; want its sentence at once", refused, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if refused, err := h.waitForOrderedApp(ctx, orderPayload.ID, "acme", "wordpress", time.Millisecond); err == nil || refused != "" {
+	if refused, err := h.waitForOrderedApp(ctx, orderPayload.ID, "acme", "wordpress", time.Millisecond, nil); err == nil || refused != "" {
 		t.Errorf("other product = %q, %v; want the failed wait", refused, err)
 	}
 }

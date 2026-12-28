@@ -150,6 +150,7 @@ func TestDeriveOrgOwnerEmail_FallsBackToFirstOwner(t *testing.T) {
 // added; one that the parameters name stays.
 func TestInjectOrgDerivedParameters_NamesNoIssuer(t *testing.T) {
 	funnel := map[string]string{"openova.io/source": "org-tenant-funnel", "openova.io/tenant-id": "t-1"}
+	storefront := map[string]string{"openova.io/source": "tenant-created-event", "openova.io/tenant-id": "t-1"}
 	pool := map[string]interface{}{"slug": "acme", "tenantPublic": map[string]interface{}{"parentDomain": "omani.homes", "subdomain": "www"}}
 	for _, c := range []struct {
 		name   string
@@ -158,6 +159,7 @@ func TestInjectOrgDerivedParameters_NamesNoIssuer(t *testing.T) {
 		want   interface{}
 	}{
 		{"an Organization of the signup funnel", funnel, nil, nil},
+		{"an Organization of a storefront order", storefront, nil, nil},
 		{"with other oidc values", funnel, map[string]interface{}{"oidc": map[string]interface{}{"enabled": true}}, nil},
 		{"any other Organization", nil, nil, nil},
 		{"a named issuer stays", funnel, map[string]interface{}{"oidc": map[string]interface{}{"issuerURL": "https://id.example.com/realms/x"}}, "https://id.example.com/realms/x"},
