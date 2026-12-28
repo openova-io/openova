@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T14:00:07Z` |
+| Last refreshed | `2026-12-28T14:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-28T14:06 | [#11729](https://github.com/openova-io/openova/pull/11729) | #7087 | docs(plan): rows for a cutover that ends by itself and prove |
 | 2026-12-28T12:51 | [#11728](https://github.com/openova-io/openova/pull/11728) | #7087 | fix(nodes): a node asks the origin before the registry that  |
 | 2026-12-28T13:20 | [#11727](https://github.com/openova-io/openova/pull/11727) | #7087 | fix(kit): no release holds a helm-controller place while it  |
 | 2026-12-28T11:18 | [#11721](https://github.com/openova-io/openova/pull/11721) | #7087 | fix(openbao): a pass of the store's configuration keeps its  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-28T02:59 | [#11578](https://github.com/openova-io/openova/pull/11578) | #7087 | docs(plan): two finished repairs carry their merge commits |
 | 2026-12-28T03:22 | [#11577](https://github.com/openova-io/openova/pull/11577) | #7087 | docs(adr): an Organization's agents may run as Pods of their |
 | 2026-12-28T02:43 | [#11575](https://github.com/openova-io/openova/pull/11575) | #7087 | docs(plan): rows for a wipe that ends clean, events that alw |
-| 2026-12-28T03:29 | [#11574](https://github.com/openova-io/openova/pull/11574) | #7087 | fix(gate): the dial from outside takes a region's address fr |
 
 ---
 
