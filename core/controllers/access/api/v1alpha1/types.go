@@ -731,6 +731,10 @@ type RecordingStatus struct {
 	ManifestSHA256 string       `json:"manifestSHA256,omitempty"`
 	SealedAt       *metav1.Time `json:"sealedAt,omitempty"`
 	RetainUntil    *metav1.Time `json:"retainUntil,omitempty"`
+	// LockedUntil is when the object locks of the manifest and its signature
+	// have ended: RetainUntil, or later for a recording sealed after its keeping
+	// time or shortly before the end of it (ACC-651).
+	LockedUntil *metav1.Time `json:"lockedUntil,omitempty"`
 }
 
 // RecordingStream is one stream of a recording: its chunks, their bytes and
@@ -901,7 +905,8 @@ func (in *AccessSession) DeepCopyInto(out *AccessSession) {
 	out.Spec.ReviewerGroups = slices.Clone(in.Spec.ReviewerGroups)
 	if r := in.Status.Recording; r != nil {
 		c := *r
-		c.Streams, c.SealedAt, c.RetainUntil = slices.Clone(r.Streams), r.SealedAt.DeepCopy(), r.RetainUntil.DeepCopy()
+		c.Streams, c.SealedAt = slices.Clone(r.Streams), r.SealedAt.DeepCopy()
+		c.RetainUntil, c.LockedUntil = r.RetainUntil.DeepCopy(), r.LockedUntil.DeepCopy()
 		out.Status.Recording = &c
 	}
 	if r := in.Status.Review; r != nil {
