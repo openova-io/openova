@@ -91,22 +91,34 @@ func (p *poster) standing() map[string]commitStatus {
 	return out
 }
 
+// mayCover says whether the result of a try that began at start may be posted over s, what stands
+// at the commit. A result that was posted after the try began is left: it may be the newer one of
+// another run of the head, and one that did not reach the ledger is known at the commit only.
+func mayCover(s commitStatus, stands bool, start int64) bool {
+	posted, err := time.Parse(time.RFC3339, s.Updated)
+	return !stands || s.State == "pending" || err == nil && posted.UnixMilli() < start
+}
+
 // lostResults is, for a run without a ledger, the state and description of every result of a
-// context of one workflow that the commit does not show. What was posted after the try began and
-// is a result itself is left: it may be the newer one of another run of the head, which only the
-// ledger could tell.
+// context of one workflow that the commit does not show and that may be posted (mayCover); of
+// several results of one context the worst.
 func lostResults(rs []result, shared map[string][]string, at map[string]commitStatus) map[string][2]string {
 	out := map[string][2]string{}
 	if at == nil {
 		return out
 	}
+	worst := map[string]result{}
 	for _, r := range rs {
+		if w, ok := worst[r.Context]; !ok || stateRank[r.State] > stateRank[w.State] {
+			worst[r.Context] = r
+		}
+	}
+	for _, r := range worst {
 		s, stands := at[r.Context]
 		if len(shared[r.Context]) > 0 || r.State == "pending" || stands && s.State == r.State {
 			continue
 		}
-		posted, err := time.Parse(time.RFC3339, s.Updated)
-		if !stands || s.State == "pending" || err == nil && posted.UnixMilli() < r.Start {
+		if mayCover(s, stands, r.Start) {
 			out[r.Context] = [2]string{r.State, r.State + " (posted again at the end of the run); log " + filepath.Base(r.Log)}
 		}
 	}
@@ -116,7 +128,9 @@ func lostResults(rs []result, shared map[string][]string, at map[string]commitSt
 // restateNewest records every result of the run in the commit's ledger (a watcher on a machine
 // that does not reach the ledger could not) and posts from it the contexts this run may have left
 // wrong: the shared ones, those of which another run of the head has the newer result, and those
-// whose status is not what the ledger says, because a posting failed.
+// whose status is not what the ledger says, because a posting failed. A result that stands and is
+// neither in the ledger nor this run's own is another run's that did not reach the ledger: it is
+// left when it was posted after the newest try the ledger knows began (mayCover).
 func restateNewest(p *poster, all []selJob, results string) bool {
 	if p.led == nil {
 		return false
@@ -127,6 +141,7 @@ func restateNewest(p *poster, all []selJob, results string) bool {
 	}
 	shared := sharedContexts(all)
 	own := map[string]int64{}
+	said := map[string]bool{} // context + "\t" + state: this run's own results
 	var mine []share
 	for _, r := range rs {
 		if r.Start == 0 {
@@ -134,6 +149,7 @@ func restateNewest(p *poster, all []selJob, results string) bool {
 		}
 		mine = append(mine, share{r.Context, r.Workflow, r.Start, r.State, ""})
 		own[r.Context+"\t"+r.Workflow] = r.Start
+		said[r.Context+"\t"+r.State] = true
 	}
 	others := func(c string) map[string]string {
 		out := map[string]string{}
@@ -144,17 +160,26 @@ func restateNewest(p *poster, all []selJob, results string) bool {
 	}
 	standing := sync.OnceValue(p.standing)
 	return p.postNewest(mine, others, func(c string, parts []share) bool {
-		for _, e := range parts {
-			if s, ok := own[c+"\t"+e.Workflow]; !ok || e.Start != s {
-				return true
-			}
-		}
 		if len(shared[c]) > 0 {
 			return true
 		}
+		overtaken := false
+		for _, e := range parts {
+			if start, ok := own[c+"\t"+e.Workflow]; !ok || e.Start != start {
+				overtaken = true
+			}
+		}
 		at := standing()
+		s, stands := at[c]
 		state, _ := contextState(parts, nil, "")
-		return at != nil && at[c].State != state
+		switch {
+		case at == nil || s.State == state:
+			return overtaken
+		case len(parts) != 1 || overtaken && said[c+"\t"+s.State]:
+			return true
+		default:
+			return mayCover(s, stands, parts[0].Start)
+		}
 	})
 }
 
@@ -208,17 +233,19 @@ func sharedContexts(all []selJob) map[string][]string {
 	return out
 }
 
+// stateRank orders the states of a status from good to bad.
+var stateRank = map[string]int{"success": 0, "pending": 1, "failure": 2, "error": 2}
+
 // aggregate is the state of a shared context: the worst of its parts (failure or error, then
 // pending, then success; a part without a state is pending) and a description naming each.
 func aggregate(name string, wfs []string, state map[string]string) (string, string) {
-	rank := map[string]int{"success": 0, "pending": 1, "failure": 2, "error": 2}
 	agg, parts := "success", []string{}
 	for _, f := range wfs {
 		s := state[f+"\t"+name]
 		if s == "" {
 			s = "pending"
 		}
-		if rank[s] > rank[agg] {
+		if stateRank[s] > stateRank[agg] {
 			agg = s
 		}
 		parts = append(parts, strings.TrimSuffix(strings.TrimSuffix(filepath.Base(f), ".yaml"), ".yml")+" "+s)

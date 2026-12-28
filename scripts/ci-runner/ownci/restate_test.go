@@ -86,3 +86,18 @@ func TestRestateWithoutALedgerRepeatsAFailedPosting(t *testing.T) {
 		t.Errorf("the commit says %s, want success", got)
 	}
 }
+
+// Matrix jobs of two workflows may have one name; no selection line tells that they share it. The
+// worst of their results is posted, whatever the order they are read in.
+func TestWithoutALedgerTheWorstResultOfAContextIsPostedAgain(t *testing.T) {
+	rs := []result{
+		{Workflow: "a.yaml", Context: "x", State: "failure", Log: "a.log", Start: 1000},
+		{Workflow: "b.yaml", Context: "x", State: "success", Log: "b.log", Start: 1000},
+	}
+	for i := 0; i < 2; i++ {
+		rs[0], rs[1] = rs[1], rs[0]
+		if got := lostResults(rs, nil, map[string]commitStatus{})["x"]; got[0] != "failure" {
+			t.Errorf("posted again %q, want failure", got)
+		}
+	}
+}

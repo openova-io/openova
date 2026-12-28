@@ -91,8 +91,11 @@ says. `ownci gate` reads the head's statuses once more after its own post in the
 cannot reach the ledger posts from what it knows itself: a watcher asks it for 5 seconds at most and,
 without an answer, not again. The end of the run asks afresh, records every result, compares the
 statuses of the commit with the results and posts what is missing, so a posting that failed is
-repeated, with the ledger or without it. The machines' clocks must agree: the time
-a try began decides which is newer.
+repeated, with the ledger or without it. A result that was posted after the try began and that the
+ledger does not have is left, because a newer run that could not reach the ledger may have posted
+it; a "pending" is covered until that run reports its result. A check that several workflows share
+is always written from its parts. The machines' clocks must agree: the time a try began decides
+which is newer.
 
 The ledger keeps the newest result and the newest waiting try as two entries. A later try that
 waits or runs shows the check as pending, and `ownci gate` counts it as not ended; it never erases

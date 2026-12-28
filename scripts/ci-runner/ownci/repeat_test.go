@@ -133,3 +133,81 @@ func TestAFailedPostingIsRepeatedAtTheEndOfTheRun(t *testing.T) {
 		t.Errorf("%d postings, want the refused one and its repetition", c.posts["x"])
 	}
 }
+
+// Two runs of one head, and the newer one does not reach the ledger: its red stands at the commit
+// only. The end of the older run finds its own green in the ledger and leaves the red, and the
+// gate stays red, also after the newer run has ended.
+func TestAnOlderGreenInTheLedgerDoesNotCoverTheRedOfARunWithoutIt(t *testing.T) {
+	older, newer := time.Now().Add(-time.Hour), time.Now().Add(-30*time.Minute)
+	c, p := commitWith(t, older, nil)
+	p.led = ledgerIn(t.TempDir())
+	w := runOf(t, "", "x.yaml", older.UnixMilli())
+	w.p = p
+	w.report(&entry{context: "x"}, "success", "success in 1s; log x.log")
+	alone := newPoster("o/r", "sha", p.tokenFile, false)
+	alone.client = p.client
+	again := runOf(t, "", "x.yaml", newer.UnixMilli())
+	again.p = alone
+	again.report(&entry{context: "x"}, "failure", "failure in 1s; log x-again.log")
+	wantRed := func(when string) {
+		t.Helper()
+		if got := c.statuses["x"]["state"]; got != "failure" {
+			t.Errorf("%s: the commit says %s, want the newer failure", when, got)
+		}
+		all, err := p.latest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := gateVerdict("ci-gate", all); got != "failure" {
+			t.Errorf("%s: the gate says %s, want failure", when, got)
+		}
+	}
+	wantRed("before the older run ends")
+	jobs, res := oneRun(t, "success", older.UnixMilli())
+	if err := restate(p, jobs, res); err != nil {
+		t.Fatal(err)
+	}
+	wantRed("the older run has ended")
+	jobs, res = oneRun(t, "failure", newer.UnixMilli())
+	if err := restate(alone, jobs, res); err != nil {
+		t.Fatal(err)
+	}
+	wantRed("the newer run has ended")
+}
+
+// What the end of a run posts from the ledger over what stands at the commit. The run's try began
+// an hour ago; again is the state of a try the ledger has that began half an hour ago.
+func TestWhatTheEndOfARunPostsFromTheLedger(t *testing.T) {
+	began := time.Now().Add(-time.Hour)
+	again := began.Add(30 * time.Minute)
+	for name, c := range map[string]struct {
+		mine, again, stands string
+		at                  time.Time
+		want                string
+	}{
+		"nothing stands":                       {"success", "", "", began, "success"},
+		"the result of an earlier try":         {"success", "", "failure", began.Add(-time.Minute), "success"},
+		"a result of nobody in the ledger":     {"success", "", "failure", began.Add(time.Minute), "failure"},
+		"this run's stale post over the newer": {"failure", "success", "failure", again.Add(time.Minute), "success"},
+		"a third run's red over the newer":     {"success", "success", "failure", again.Add(time.Minute), "failure"},
+	} {
+		states := map[string]string{}
+		if c.stands != "" {
+			states["x"] = c.stands
+		}
+		page, p := commitWith(t, c.at, states)
+		p.led = ledgerIn(t.TempDir())
+		if c.again != "" {
+			if _, ok := p.led.record([]share{{"x", "x.yaml", again.UnixMilli(), c.again, "the run again"}}); !ok {
+				t.Fatal("not recorded")
+			}
+		}
+		jobs, res := oneRun(t, c.mine, began.UnixMilli())
+		if !restateNewest(p, jobs, res) {
+			t.Fatal("not restated from the ledger")
+		}
+		if got := page.statuses["x"]["state"]; got != c.want {
+			t.Errorf("%s: the commit says %s, want %s", name, got, c.want)
+		}
+	}
+}
