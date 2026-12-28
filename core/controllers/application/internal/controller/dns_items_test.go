@@ -73,6 +73,7 @@ func TestAppDNSItems(t *testing.T) {
 // sets and its console listener have, never one that holds the Sovereign's
 // own names.
 func TestOrgPublicDomain(t *testing.T) {
+	label, parent, _ := strings.Cut(dnsTestFQDN, ".")
 	type spec = map[string]interface{}
 	for _, tc := range []struct {
 		name string
@@ -83,7 +84,7 @@ func TestOrgPublicDomain(t *testing.T) {
 		{"its subdomain", spec{"slug": "acme", "kind": "customer", "sovereignRef": dnsTestFQDN, "tenantPublic": spec{"parentDomain": "Omani.Homes.", "subdomain": "WWW"}}, "www.omani.homes"},
 		{"an internal Organization below the Sovereign", spec{"slug": "openova", "kind": "internal", "sovereignRef": dnsTestFQDN}, "openova." + dnsTestFQDN},
 		{"a customer without a parent domain", spec{"slug": "acme", "kind": "customer", "sovereignRef": dnsTestFQDN}, ""},
-		{"a domain that is the Sovereign's", spec{"slug": "acme", "kind": "customer", "tenantPublic": spec{"parentDomain": "omani.works", "subdomain": "hw307"}}, ""},
+		{"a domain that is the Sovereign's", spec{"slug": "acme", "kind": "customer", "tenantPublic": spec{"parentDomain": parent, "subdomain": label}}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := orgPublicDomain(&unstructured.Unstructured{Object: spec{"spec": tc.spec}}, dnsTestFQDN); got != tc.want {

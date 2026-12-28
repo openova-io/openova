@@ -192,16 +192,16 @@ func TestTeardownTenantDNS_RemovesTheFailoverRecords(t *testing.T) {
 // but the engine's records below its label in the zone of the Sovereign go with
 // their items, and all of them with the Organization.
 func TestTenantDNS_ReleasesTheNamesOfAnOrganizationWithoutAParentDomain(t *testing.T) {
-	const shop = "shop.acme.hw307.omani.works"
+	const fqdn = "s1.cloud.example"
+	const shop = "shop.acme." + fqdn
 	const removed = "DELETE LUA " + shop + "."
-	standing := strings.Join([]string{luaSet(shop + "."), luaSet("shop.other.hw307.omani.works."), luaSet("console.hw307.omani.works.")}, ",")
+	standing := strings.Join([]string{luaSet(shop + "."), luaSet("shop.other." + fqdn + "."), luaSet("console." + fqdn + ".")}, ",")
 	org := func(sovereign string) *orgapi.Organization {
 		o := customerOrg()
 		o.Spec.TenantPublic.ParentDomain = ""
 		o.Spec.SovereignRef = sovereign
 		return o
 	}
-	const fqdn = "hw307.omani.works"
 	for name, tc := range map[string]struct {
 		org            *orgapi.Organization
 		items          client.Reader
@@ -213,7 +213,7 @@ func TestTenantDNS_ReleasesTheNamesOfAnOrganizationWithoutAParentDomain(t *testi
 		"the item went":            {org(fqdn), claiming("shop.other." + fqdn), 0, [][]string{{removed}}, [][]string{{removed}}, 1, ""},
 		"the item stands":          {org(fqdn), claiming(shop), 0, nil, [][]string{{removed}}, 1, ""},
 		"no items":                 {org(fqdn), dnsItemsOf(nil), 0, nil, nil, 0, ""},
-		"no zone of a Sovereign":   {org("hw307"), claiming(), 0, nil, nil, 0, ""},
+		"no zone of a Sovereign":   {org("s1"), claiming(), 0, nil, nil, 0, ""},
 		"the zone is not served":   {org(fqdn), claiming(), http.StatusNotFound, nil, nil, 1, ""},
 		"the items are unknown":    {org(fqdn), claiming(""), 0, nil, nil, 0, dnsReasonItemsUnknown},
 		"the zone is not readable": {org(fqdn), claiming(), http.StatusInternalServerError, nil, nil, 1, dnsReasonPowerDNSError},
@@ -246,9 +246,10 @@ func TestTenantDNS_ReleasesTheNamesOfAnOrganizationWithoutAParentDomain(t *testi
 // An internal Organization has names of its own below its Sovereign, so its
 // pass takes a name back when the item goes, as for any other.
 func TestTenantDNS_AnInternalOrganizationTakesItsNameBack(t *testing.T) {
-	const name = "shop.hw307-omani-works.hw307.omani.works."
+	org := internalOrg()
+	name := "shop." + org.Spec.Slug + "." + org.Spec.SovereignRef + "."
 	z := &failoverZone{rrsets: luaSet(name)}
-	if _, err := z.reconciler(t, claiming()).tenantDNS(context.Background(), internalOrg()); err != nil {
+	if _, err := z.reconciler(t, claiming()).tenantDNS(context.Background(), org); err != nil {
 		t.Fatal(err)
 	}
 	if len(z.patches) != 1 || z.patches[0][0] != "DELETE LUA "+name {
