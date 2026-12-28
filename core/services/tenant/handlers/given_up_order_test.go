@@ -185,7 +185,10 @@ func TestAWaitTheDatabaseEndedIsAnsweredLikeEveryOther(t *testing.T) {
 	broken := answeringStore{parkedOrder(), database}
 	change := func(s answeringStore) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		changeOrganization(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", "missing", "failed", func(*store.Tenant) error { return nil })
+		_, refused := changeOrganization(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", "missing", "failed", func(*store.Tenant) error { return nil })
+		if refused != nil {
+			t.Errorf("a failure of the store is answered here and is no refusal, got %v", refused)
+		}
 		return rec
 	}
 	relaunch := func(s answeringStore) *httptest.ResponseRecorder {
