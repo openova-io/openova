@@ -5,13 +5,13 @@
 // page:
 //
 //   - "Delete record only" — calls DELETE /api/v1/deployments/{id} (this
-//     file). Removes the deployment from the in-memory map + on-disk
-//     store + the kubeconfig file on the catalyst-api Pod. Does NOT
-//     touch Hetzner. The Sovereign that was provisioned by this
-//     deployment KEEPS RUNNING in Hetzner — the operator has chosen to
-//     orphan it. Useful when the customer Sovereign has been handed
-//     over but the breadcrumb row is no longer wanted in the admin UI,
-//     or when a stuck record persists after a manual cleanup.
+//     file). Removes the in-memory row, the on-disk record, the access
+//     files of every region and the work folder of every provider. Does
+//     NOT touch the cloud: a Sovereign that still stands KEEPS RUNNING,
+//     and the answer names its machines and every file that stays.
+//     Useful when the customer Sovereign has been handed over but the
+//     breadcrumb row is no longer wanted in the admin UI, or when a
+//     stuck record persists after a manual cleanup.
 //
 //   - "Delete record AND wipe Sovereign" — the UI calls POST
 //     /api/v1/deployments/{id}/wipe FIRST (existing wipe.go handler,
@@ -40,12 +40,12 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 )
 
@@ -65,10 +65,10 @@ type deleteDeploymentResponse struct {
 	DeploymentID  string `json:"deploymentId"`
 	SovereignFQDN string `json:"sovereignFQDN,omitempty"`
 	StoreDeleted  bool   `json:"storeDeleted"`
-	LocalCleaned  bool   `json:"localCleaned"`
 	PDMReleased   bool   `json:"pdmReleased,omitempty"`
 	Mode          string `json:"mode"`
 	Note          string `json:"note,omitempty"`
+	lifecycle.RecordFiles
 }
 
 // destroyedTerminalStatus reports whether a deployment's infra is already
@@ -176,18 +176,16 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		out.StoreDeleted = true
 	}
 
-	// Step 2 — kubeconfig file on disk. Same mode-0600 file the wipe
-	// path removes. Best-effort; absence is success.
-	if h.kubeconfigsDir != "" {
-		kcPath := filepath.Join(h.kubeconfigsDir, id+".yaml")
-		if err := os.Remove(kcPath); err != nil && !os.IsNotExist(err) {
-			h.log.Warn("delete-deployment: kubeconfig delete failed",
-				"id", id, "path", kcPath, "err", err)
-		} else {
-			out.LocalCleaned = true
-		}
-	} else {
-		out.LocalCleaned = true
+	// Step 2 — the access files of every region and the work folders of every
+	// provider group, read again afterwards (lifecycle/record_files.go). The
+	// files go before the cluster cache's clients: its rescan reads them.
+	files, note := lifecycle.RemoveRecordFiles(custodyChildren{h: h}.Places(), id, destroyedTerminalStatus(status))
+	out.RecordFiles = files
+	if note != "" {
+		out.Note = noteAppend(out.Note, note)
+	}
+	if h.k8sCache != nil {
+		h.k8sCache.RemoveDeployment(id)
 	}
 
 	// Step 2b (Refs #3728) — release the pool subdomain ONLY when the
@@ -226,7 +224,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		"sovereignFQDN", fqdn,
 		"priorStatus", status,
 		"storeDeleted", out.StoreDeleted,
-		"localCleaned", out.LocalCleaned,
+		"localCleaned", out.LocalCleaned, "remains", out.Remains, "machines", out.Machines,
 	)
 
 	writeJSON(w, http.StatusOK, out)
