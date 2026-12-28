@@ -30,6 +30,7 @@ func realKit(t *testing.T) *kitSources {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sets, _ = capabilitySets(sets) // as the build does
 	k, err := readKit(dir, sets)
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +273,7 @@ func TestTheReleaseListsTheMeshAPIServer(t *testing.T) {
 		},
 		render: helmTemplate("helm"),
 	}
-	images, err := chartImages(context.Background(), d, j, t.TempDir())
+	images, err := chartImages(context.Background(), d, j, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,21 +295,28 @@ func TestTheReleaseListsTheMeshAPIServer(t *testing.T) {
 // charts of this tree, give the build the image the capability runs. The first
 // two charts render nothing until their key is true, the third no open-banking
 // init container, so a release built without a value set that holds the keys
-// leaves a Sovereign created with them without the images. The test downloads
-// nothing: the library chart of the first two gives no object and is an empty
+// leaves a Sovereign created with them without the images. Each such image is
+// listed with its key and no other, and every image a rendering with all of them
+// off holds is listed with none, so the copy leaves out no image of the platform
+// and none of a capability that is on. The test downloads nothing: the library chart of the first two gives no object and is an empty
 // stand-in, the dependencies of the third lie in this tree (own).
 func TestTheReleaseListsTheCapabilitiesOfACreation(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Fatal("helm is not on PATH: the build renders with it")
 	}
 	k := realKit(t)
+	sets, err := readValueSets(realTree, defaultValueSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, only := capabilitySets(sets)
 	for name, c := range map[string]struct {
-		folder, image string
-		own           bool
+		folder, image, key string
+		own                bool
 	}{
-		"bp-bge":      {"bge", "michaelf34/infinity:", false},
-		"bp-speech":   {"speech", "speaches-ai/speaches:", false},
-		"bp-keycloak": {"keycloak", "openova-io/openova/keycloak-fapi-consent:", true},
+		"bp-bge":      {"bge", "michaelf34/infinity:", "MODEL_PLANE_EMBEDDINGS", false},
+		"bp-speech":   {"speech", "speaches-ai/speaches:", "MODEL_PLANE_TRANSCRIPTION", false},
+		"bp-keycloak": {"keycloak", "openova-io/openova/keycloak-fapi-consent:", "KEYCLOAK_OPEN_BANKING", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			standIn, skip := map[string]string{
@@ -342,17 +350,39 @@ func TestTheReleaseListsTheCapabilitiesOfACreation(t *testing.T) {
 				},
 				render: helmTemplate("helm"),
 			}
-			images, err := chartImages(context.Background(), d, j, t.TempDir())
+			images, err := chartImages(context.Background(), d, j, t.TempDir(), only)
 			if err != nil {
 				t.Fatal(err)
 			}
+			listed := map[string]string{} // an image, and the keys the release lists it with
+			for _, f := range capabilityImages(images) {
+				if was, ok := listed[f.value]; ok && was != f.only {
+					t.Errorf("%s is listed with %q and with %q", f.value, was, f.only)
+				}
+				listed[f.value] = f.only
+			}
 			for _, f := range images {
-				if strings.Contains(f.value, c.image) {
-					t.Logf("%s (%s)", f.value, f.where)
-					return
+				if f.only == "" && listed[f.value] != "" {
+					t.Errorf("%s runs with every capability off and is listed with %s", f.value, listed[f.value])
 				}
 			}
-			t.Errorf("the renderings of %s list no image %s, which a Sovereign created with this capability pulls", j.where, c.image)
+			ran := false
+			for image, keys := range listed {
+				if keys != "" {
+					t.Logf("%s: %s", keys, image)
+				}
+				if strings.Contains(image, c.image) {
+					ran = true
+					if keys != c.key {
+						t.Errorf("%s is listed with %q, want %q", image, keys, c.key)
+					}
+				} else if keys != "" && keys != c.key {
+					t.Errorf("%s of %s is listed with %q", image, name, keys)
+				}
+			}
+			if !ran {
+				t.Errorf("the renderings of %s list no image %s, which a Sovereign created with this capability pulls", j.where, c.image)
+			}
 		})
 	}
 }

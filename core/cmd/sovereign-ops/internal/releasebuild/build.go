@@ -44,6 +44,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -218,6 +220,7 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(work) }()
+	sets, only := capabilitySets(sets)
 	kit, err := readKit(in.tree, sets)
 	if err != nil {
 		return nil, err
@@ -259,12 +262,13 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 			continue
 		}
 		arts = append(arts, release.Artifact{Path: v["REGISTRY_PATH_CHARTS"] + "/" + path.Base(j.r.Repo), Digest: digest, Kind: release.KindChart, Tags: []string{j.r.Tag}})
-		found, err := chartImages(ctx, d, j, filepath.Join(work, strconv.Itoa(n)))
+		found, err := chartImages(ctx, d, j, filepath.Join(work, strconv.Itoa(n)), only)
 		if err != nil {
 			problems = append(problems, j.where+": "+err.Error())
 		}
 		images = append(images, found...)
 	}
+	images = capabilityImages(images)
 	arts, problems = resolveAll(ctx, d, images, m.path, release.KindImage, arts, problems)
 	arts, problems = resolveAll(ctx, d, kit.xpkgs, xpkgPathOf(v), release.KindXpkg, arts, problems)
 	if len(problems) > 0 {
@@ -305,8 +309,9 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 }
 
 // chartImages fetches the chart of j and returns the images of its
-// annotation and of each rendering.
-func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found, error) {
+// annotation and of each rendering. only names the value sets that switch on
+// one capability alone (capabilitySets).
+func chartImages(ctx context.Context, d deps, j *chartJob, dst string, only map[int]string) ([]found, error) {
 	if err := os.MkdirAll(dst, 0o750); err != nil {
 		return nil, err
 	}
@@ -324,31 +329,39 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 	}
 	var out []found
 	for _, im := range annotated {
-		out = append(out, found{im, j.where + ": " + j.r.String() + " Chart.yaml"})
+		out = append(out, found{value: im, where: j.where + ": " + j.r.String() + " Chart.yaml"})
 	}
 	type rendering struct {
-		release, namespace, where string
-		values                    map[string]interface{}
+		release, namespace, where, only string
+		values                          map[string]interface{}
 	}
 	var todo []rendering
+	// A capability changes the values of few slots; the others render as before.
+	add := func(r rendering) {
+		if r.only == "" || !slices.ContainsFunc(todo, func(t rendering) bool {
+			return t.only == "" && t.release == r.release && t.namespace == r.namespace && reflect.DeepEqual(t.values, r.values)
+		}) {
+			todo = append(todo, r)
+		}
+	}
 	for _, s := range j.slots {
 		for si, own := range s.values {
 			values, err := s.withTargets(si, own)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", s.where, err)
 			}
-			todo = append(todo, rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d", s.where, si+1), values})
+			add(rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d", s.where, si+1), only[si], values})
 		}
 		for _, l := range s.layered {
 			values, err := s.withTargets(l.set, l.values)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", s.where, err)
 			}
-			todo = append(todo, rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d and the values of %s", s.where, l.set+1, l.from), values})
+			add(rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d and the values of %s", s.where, l.set+1, l.from), only[l.set], values})
 		}
 	}
 	if len(j.slots) == 0 {
-		todo = append(todo, rendering{path.Base(j.r.Repo), "default", j.where + " rendered with its defaults", nil})
+		todo = append(todo, rendering{path.Base(j.r.Repo), "default", j.where + " rendered with its defaults", "", nil})
 	}
 	for i, t := range todo {
 		file := ""
@@ -371,7 +384,7 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 			return nil, fmt.Errorf("%s: %w", t.where, err)
 		}
 		for _, im := range ims {
-			out = append(out, found{im, t.where})
+			out = append(out, found{im, t.where, t.only})
 		}
 	}
 	return out, nil
@@ -396,6 +409,9 @@ func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (str
 			continue
 		}
 		a := release.Artifact{Path: p, Digest: digest, Kind: kind}
+		if f.only != "" {
+			a.Capabilities = strings.Fields(f.only)
+		}
 		if r.Tag != "" {
 			a.Tags = []string{r.Tag}
 		}
@@ -422,6 +438,11 @@ func dedupe(in []release.Artifact) []release.Artifact {
 	for _, a := range in {
 		if i, ok := by[a.Path+"@"+a.Digest]; ok {
 			out[i].Tags = append(out[i].Tags, a.Tags...)
+			if len(a.Capabilities) == 0 || len(out[i].Capabilities) == 0 {
+				out[i].Capabilities = nil // one of the two is of the base
+			} else {
+				out[i].Capabilities = append(out[i].Capabilities, a.Capabilities...)
+			}
 			continue
 		}
 		by[a.Path+"@"+a.Digest] = len(out)

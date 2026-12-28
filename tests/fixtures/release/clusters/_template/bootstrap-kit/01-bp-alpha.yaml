@@ -29,3 +29,5 @@ spec:
       repository: docker.io/fixture/alpha
       tag: "${ALPHA_TAG:=1.2.3}"
     role: ${SOVEREIGN_REGION_ROLE:=primary}
+    embeddings: ${MODEL_PLANE_EMBEDDINGS:=false}
+    transcription: ${MODEL_PLANE_TRANSCRIPTION:=false}

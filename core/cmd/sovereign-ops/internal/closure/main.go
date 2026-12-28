@@ -12,7 +12,7 @@ import (
 
 const usage = "usage: closure-copy (--version <v> | --channel <c>) --to <host> --release-path <path> " +
 	"(--from <host> [--candidate <id> --candidate-kit <address>] [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only) " +
-	"[--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir>]"
+	"[--switched-on <variables>] [--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir>]"
 
 // Workers and Attempts of a run: eight artifacts at once, three tries each.
 const (
@@ -26,6 +26,7 @@ type config struct {
 	setChannel, packRepo, packPath, gitCreds, toLoginDir, listCharts            string
 	candidate, candidateKit                                                     string
 	verifyOnly                                                                  bool
+	switchedOn                                                                  string
 	authFiles                                                                   []string
 }
 
@@ -64,6 +65,8 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.listCharts, "list-charts", "", "write the release's chart pins (<chart>\\t<tag> per line) to this file and copy nothing")
 	fs.StringVar(&c.candidate, "candidate", "", "the id of the release when it is a candidate that is not promoted; any other value names none")
 	fs.StringVar(&c.candidateKit, "candidate-kit", "", "the address <scheme>://<host>/<repository>/<kit> of the candidate's kit, on --from or another registry")
+	fs.StringVar(&c.switchedOn, "switched-on", "", "the names of the Sovereign's variables that are set and not false, separated by blanks or commas: "+
+		"an image of capabilities of which none is named is left out; empty: the whole release")
 	err := fs.Parse(args)
 	bad := err != nil || fs.NArg() != 0 || (c.version == "" && c.channel == "") || c.to == "" || c.releasePath == "" ||
 		(c.packPath != "" && c.packRepo == "") || (c.gitCreds != "" && c.packRepo == "") || (c.packRepo != "" && c.gitCreds == "") ||
@@ -149,6 +152,12 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	defer func() { _ = os.RemoveAll(tmp) }()
 	o := Options{Version: c.version, Channel: c.channel, To: to, ReleasePath: c.releasePath, Key: key, VerifyOnly: c.verifyOnly,
 		SetChannel: c.setChannel, ListCharts: c.listCharts, Workers: Workers, Attempts: Attempts, TempDir: tmp, Log: stderr}
+	for _, name := range strings.FieldsFunc(c.switchedOn, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' }) {
+		if o.SwitchedOn == nil {
+			o.SwitchedOn = map[string]bool{}
+		}
+		o.SwitchedOn[name] = true
+	}
 	if !c.verifyOnly {
 		if o.From, err = newRegistry(c.from, c.fromScheme, c.fromCA, logins[c.from]); err != nil {
 			return nil, err
