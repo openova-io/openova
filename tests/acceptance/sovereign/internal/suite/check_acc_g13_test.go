@@ -67,12 +67,35 @@ func (f *g13Cluster) kubectl(r kube.Region, _ context.Context, stdin io.Reader, 
 		}
 		return []byte(`{"items": [` + strings.Join(items, ",") + `]}`), nil
 	case args[0] == "get" && args[1] == "deployment":
-		return []byte(`{"status": {"readyReplicas": 1}}`), nil
-	case args[0] == "get" && args[1] == "pods":
-		if f.defect == "a controller pod in region b" && r.ID == "region-b" {
-			return []byte(`{"items": [{"metadata": {"name": "access-controller-7d9f"}}]}`), nil
+		n, ready, label := 1, 1, "id-of-"+r.ID
+		switch f.defect {
+		case "no controller in " + r.ID:
+			n, ready = 0, 0
+		case "a controller that is not ready":
+			ready = 0
+		case "two controllers in one region":
+			n = 2
+		case "two controllers of one region":
+			label = "id-of-region-a"
+		case "a controller without its region":
+			label = ""
 		}
-		return []byte(`{"items": []}`), nil
+		return fmt.Appendf(nil, `{"spec": {"template": {"metadata": {"labels": {"access.openova.io/region": %q}}}}, "status": {"replicas": %d, "readyReplicas": %d}}`, label, n, ready), nil
+	case args[0] == "get" && args[1] == "service" && args[2] == "access-controller-global":
+		shared, label := r.ID == "region-a", "id-of-region-a"
+		switch f.defect {
+		case "promoted to region-b":
+			shared, label = r.ID == "region-b", "id-of-region-b"
+		case "both regions share":
+			shared = true
+		case "no region shares":
+			shared = false
+		case "each region selects its own":
+			label = "id-of-" + r.ID
+		}
+		return fmt.Appendf(nil, `{"metadata": {"annotations": {"service.cilium.io/shared": "%t"}}, "spec": {"selector": {"access.openova.io/region": %q}}}`, shared, label), nil
+	case args[0] == "get" && args[1] == "pods":
+		return []byte(`{"items": [{"metadata": {"name": "access-controller-7d9f"}}]}`), nil // one in every region
 	}
 	return nil, nil // create namespace, delete namespace
 }
@@ -102,14 +125,23 @@ func TestAccG13Check(t *testing.T) {
 	}
 	root := filepath.Join("..", "..", "..", "..", "..") // the fixtures of this repository
 	for defect, want := range map[string]string{
-		"":                             "",
-		"target not ready":             "ACC-G13.1: the target is not Ready after 30s",
-		"self-approval accepted":       "ACC-G13.2: grant g13-self was accepted",
-		"no writer lock":               "ACC-G13.3: grant g13-admin was accepted",
-		"a slow controller":            "ACC-G13.4: grant g13-active was Active 15 seconds after",
-		"no Scheduled phase":           "ACC-G13.6: grant g13-scheduled went through [Active], want Scheduled and then Active",
-		"a late expiry":                "ACC-G13.7: grant g13-expiring was Expired 1",
-		"a controller pod in region b": "ACC-G13.8: region region-b, not the primary, runs pods of the controller: [access-controller-7d9f]",
+		"":                                "",
+		"target not ready":                "ACC-G13.1: the target is not Ready after 30s",
+		"self-approval accepted":          "ACC-G13.2: grant g13-self was accepted",
+		"no writer lock":                  "ACC-G13.3: grant g13-admin was accepted",
+		"a slow controller":               "ACC-G13.4: grant g13-active was Active 15 seconds after",
+		"no Scheduled phase":              "ACC-G13.6: grant g13-scheduled went through [Active], want Scheduled and then Active",
+		"a late expiry":                   "ACC-G13.7: grant g13-expiring was Expired 1",
+		"promoted to region-b":            "",
+		"no controller in region-a":       "ACC-G13.8: region region-a runs 0 replicas",
+		"no controller in region-b":       "ACC-G13.8: region region-b runs 0 replicas",
+		"a controller that is not ready":  "ACC-G13.8: region region-a runs 1 replicas of Deployment guacamole/access-controller, 0 ready",
+		"two controllers in one region":   "ACC-G13.8: region region-a runs 2 replicas",
+		"two controllers of one region":   "ACC-G13.8: the controller of region region-b has the label access.openova.io/region=\"id-of-region-a\"",
+		"a controller without its region": "ACC-G13.8: the controller of region region-a has the label access.openova.io/region=\"\"",
+		"both regions share":              "ACC-G13.8: the Service guacamole/access-controller-global is shared by the regions [region-a region-b]",
+		"no region shares":                "ACC-G13.8: the Service guacamole/access-controller-global is shared by the regions []",
+		"each region selects its own":     "ACC-G13.8: the Service guacamole/access-controller-global of region region-b selects the controller",
 	} {
 		f := &g13Cluster{now: time.Date(2026, 11, 20, 14, 0, 0, 0, time.UTC), defect: defect, grants: map[string]string{}}
 		c := accG13Check{kubectl: f.kubectl, now: func() time.Time { return f.now },
@@ -124,7 +156,7 @@ func TestAccG13Check(t *testing.T) {
 		calls := strings.Join(f.calls, "\n")
 		switch {
 		case want == "" && (got.Status != Pass || len(r.run.Steps) != 8):
-			t.Errorf("a healthy cluster: want PASS with 8 steps, got %s with %d steps: %v", got.Status, len(r.run.Steps), failed)
+			t.Errorf("a healthy cluster %s: want PASS with 8 steps, got %s with %d steps: %v", defect, got.Status, len(r.run.Steps), failed)
 		case want != "" && (got.Status != Fail || !slices.ContainsFunc(failed, func(s string) bool { return strings.HasPrefix(s, want) })):
 			t.Errorf("%s: want a failed step %q, got %s: %v", defect, want, got.Status, failed)
 		case !strings.Contains(calls, "region-a: delete namespace acc-g13-"):
@@ -143,5 +175,14 @@ func TestAccG13Check(t *testing.T) {
 				t.Errorf("the four grants are not applied as the Flux account, each filled in: %s\n%v", calls, f.grants)
 			}
 		}
+	}
+}
+
+// A single region has no Service access-controller-global and no region label.
+func TestAccG13PlacementSingleRegion(t *testing.T) {
+	f := &g13Cluster{defect: "a controller without its region"}
+	err := accG13Check{kubectl: f.kubectl}.placement(context.Background(), []kube.Region{{ID: "region-a"}}, Evidence{})
+	if err != nil || strings.Contains(strings.Join(f.calls, " "), "access-controller-global") {
+		t.Errorf("one region: %v, calls %v", err, f.calls)
 	}
 }

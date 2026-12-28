@@ -38,6 +38,7 @@ on:
       - 'platform/openbao/chart/**'
       - 'scripts/helm-dep.sh'
       - 'scripts/secret-guard-baselines/secret-object-register.yaml'
+      - 'tests/acceptance/sovereign/fixtures/access/g14/**'
   workflow_dispatch:
 
 env:

@@ -14,7 +14,8 @@
 #      permission of any kind; not-run.txt names those that apply and are not run here;
 #   3. writes the pull_request event from the pull request itself (the API's own object);
 #   4. posts pending for every selected job, then runs the light workflows in job containers,
-#      several at once, and the host workflows (host-jobs.txt) on the machine, one at a time;
+#      several at once, and the host workflows (host-jobs.txt) on a machine itself, one at a
+#      time on each machine, each where it starts soonest (host-run.sh);
 #   5. keeps every log under /var/lib/ci/<pr>/<head sha>/ (the logs of the jobs, results.tsv)
 #      and the checkout, event and selection of this run under .../run-<time>/.
 # A whole run of a head claims it across the machines before it posts anything (ownci claim): never two
@@ -247,18 +248,26 @@ fi
 touch "$run/held.txt"
 awk -F'\t' -v held=" $(tr '\n' ' ' < "$run/held.txt")" 'index(held, " " $2 " ") == 0' "$run/selection.tsv" > "$run/selection-ran.tsv"
 
+# The host workflows of the head, all at once: each waits in the queue of the machine where it
+# starts soonest (host-run.sh), so one does not wait for the end of the one before it while
+# another machine is free. They share the time from which they wait (OWNCI_HOST_SINCE).
 (
+  OWNCI_HOST_SINCE="$(date +%s)"
+  export OWNCI_HOST_SINCE
   n=0
   while read -r wf; do
     n=$((n + 1))
-    log "host workflow $wf waits for the machine"
-    code=0
-    sh "$here/run-workflow.sh" "$run" "$wf" host $((34600 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 || code=$?
-    [ "$code" = 0 ] || log "host workflow $wf failed"
-    ownci unrun -run "$run" -workflow "$wf" -code "$code" -sha "$head_sha" -repo "$REPO" 2>&1 \
-      || log "host workflow $wf ended without a result for every job"
-    log "host workflow $wf ended"
+    (
+      log "host workflow $wf waits for a machine"
+      code=0
+      sh "$here/host-run.sh" "$run" "$wf" $((34600 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 < /dev/null || code=$?
+      [ "$code" = 0 ] || log "host workflow $wf failed"
+      ownci unrun -run "$run" -workflow "$wf" -code "$code" -sha "$head_sha" -repo "$REPO" 2>&1 < /dev/null \
+        || log "host workflow $wf ended without a result for every job"
+      log "host workflow $wf ended"
+    ) &
   done < "$run/host-workflows.txt"
+  wait
 ) &
 host_pid=$!
 

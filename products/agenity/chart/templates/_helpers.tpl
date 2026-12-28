@@ -167,10 +167,51 @@ to catalyst-api, both on a Sovereign host and on an Organization host.
 {{- end -}}
 
 {{- /*
+agenity.podsName — the program that creates the Pods of agents, and each object
+of it. A Service's name has at most 63 characters.
+*/ -}}
+{{- define "agenity.podsName" -}}
+{{- printf "%s-pods" (include "agenity.fullname" . | trunc 58 | trimSuffix "-") -}}
+{{- end -}}
+
+{{- /*
+agenity.podsSelectorLabels — the labels that program's Pod is found by. They
+are not the workspace's, so no Service and no rule for the workspace means it.
+*/ -}}
+{{- define "agenity.podsSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "agenity.name" . | trunc 58 | trimSuffix "-" }}-pods
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{- /*
+agenity.anyPod — the first two expressions of a Cilium selector that denies
+Pods: every Pod of every cluster of the mesh. Cilium means only its own cluster
+when the key of the cluster is not named.
+*/ -}}
+{{- define "agenity.anyPod" -}}
+- key: k8s:io.kubernetes.pod.namespace
+  operator: Exists
+- key: io.cilium.k8s.policy.cluster
+  operator: Exists
+{{- end -}}
+
+{{- /*
+agenity.gitHost — the Organization's own Git server by its public name,
+gitea.<the platform's domain>. The domain is the one the sign-in host has:
+oidcGate.issuerHost, else sovereignFqdn. Empty when neither is set.
+*/ -}}
+{{- define "agenity.gitHost" -}}
+{{- with .Values.oidcGate.issuerHost | default .Values.sovereignFqdn -}}
+{{- printf "gitea.%s" (lower .) -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
 agenity.egressNames — the names of the egress rule toFQDNs, one list item each:
 networkPolicy.egress.hosts, then .extraHosts, then the host of
 agenity.catalystApiUrl while the tool server is on (a name of the cluster's own
-DNS is no host outside and gets no item). A name that starts with * is a
+DNS is no host outside and gets no item), then, while agents have Pods of their
+own, agenity.gitHost. A name that starts with * is a
 matchPattern, every other one a matchName. Whatever Cilium would accept and
 never match (an address with https://, a port or a path, an IP address) stops
 the render: the person who wrote it would only see a call time out.
@@ -183,6 +224,9 @@ the render: the person who wrote it would only see a call time out.
 {{- if not (regexMatch "(^[^.]*|[.]svc|[.]cluster[.]local)$" $console) -}}
 {{- $names = append $names $console -}}
 {{- end -}}
+{{- end -}}
+{{- if .Values.agentPods.enabled -}}
+{{- with include "agenity.gitHost" . -}}{{- $names = append $names . -}}{{- end -}}
 {{- end -}}
 {{- range $name := uniq $names -}}
 {{- if not (regexMatch "^([*]{1,2}[.])?([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$" (toString $name)) -}}

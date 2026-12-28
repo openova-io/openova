@@ -5,6 +5,10 @@
 // completes, and Loops is the one list of the loops that run now: a loop adds
 // itself when it starts and removes itself when it returns, so a reader (the
 // custody report, a test) asks Standing and reads what runs, never a flag.
+//
+// One loop is the exception: InstallationLoop (SEC-613) goes on after the
+// hand-over until every region holds the installation document, or the
+// installation is wiped or released. While it runs, Standing lists it.
 package lifecycle
 
 import (
@@ -146,7 +150,7 @@ const (
 func NextPass(log *slog.Logger, id, loop string, state HandoverState) Pass {
 	switch state {
 	case HandoverDone:
-		log.Info("standing loop ended: the Sovereign is handed over, the parent sends it nothing more",
+		log.Info("standing loop ended: the Sovereign is handed over, this loop sends it nothing more",
 			"id", id, "loop", loop, "handover", state.String())
 		return PassEnd
 	case HandoverNotDone:

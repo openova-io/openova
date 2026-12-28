@@ -1,0 +1,134 @@
+package releasebuild
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/controllers/pkg/release"
+)
+
+const chartUsage = "usage: release-chart --tree <folder> --chart <chart folder> [--values <file>[+<file>]] (repeatable)"
+
+// ChartCheck runs release-chart: it judges one chart folder of a source tree
+// as release-build will judge the chart once it is published. It renders the
+// folder with the values of every slot that installs the chart (a Blueprint no
+// slot installs: with its defaults) and resolves every image of the renders
+// and of its Chart.yaml. The chart itself is asked from no registry: a pull
+// request's chart is published after its merge only. Its dependencies must be
+// in charts/ (scripts/helm-dep.sh build).
+func ChartCheck(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
+	return chartCheck(ctx, args, stderr, deps{resolve: newResolver().Resolve, render: helmTemplate("helm")})
+}
+
+func chartCheck(ctx context.Context, args []string, stderr io.Writer, d deps) ([]string, error) {
+	fs := flag.NewFlagSet("release-chart", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	tree := fs.String("tree", "", "the source tree: clusters/_template, the value sets and the Blueprints (required)")
+	dir := fs.String("chart", "", "the folder of the chart, with its dependencies built (required)")
+	var sets multiFlag
+	fs.Var(&sets, "values", "a value set: files of the tree joined by + (repeatable; default the sets of release-build)")
+	if err := fs.Parse(args); err != nil || *tree == "" || *dir == "" || fs.NArg() != 0 {
+		return nil, errors.New(chartUsage)
+	}
+	if len(sets) == 0 {
+		sets = defaultValueSets
+	}
+	raw, err := os.ReadFile(filepath.Join(*dir, "Chart.yaml")) // #nosec G304 -- the chart the caller names
+	if err != nil {
+		return nil, err
+	}
+	var chart struct{ Name, Version string }
+	if err := yaml.Unmarshal(raw, &chart); err != nil {
+		return nil, fmt.Errorf("%s: %w", *dir, err)
+	}
+	if chart.Name == "" || chart.Version == "" {
+		return nil, fmt.Errorf("%s: its Chart.yaml has no name or no version", *dir)
+	}
+	vars, err := readValueSets(*tree, sets)
+	if err != nil {
+		return nil, err
+	}
+	m, err := newMapper(vars[0]["REGISTRY_PROXY_PROJECTS_JSON"])
+	if err != nil {
+		return nil, err
+	}
+	j, problems, err := jobOf(*tree, chart.Name, vars)
+	if err != nil {
+		return nil, err
+	}
+	var images []found
+	if j != nil {
+		j.r.Tag, j.r.Digest = chart.Version, ""
+		work, err := os.MkdirTemp("", "release-chart-")
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = os.RemoveAll(work) }()
+		d.fetch = func(context.Context, ref, string) (string, error) { return *dir, nil }
+		if images, err = chartImages(ctx, d, j, work); err != nil {
+			problems = append(problems, err.Error())
+		}
+	}
+	arts, problems := resolveAll(ctx, d, images, m.path, release.KindImage, nil, problems)
+	if len(problems) > 0 {
+		sort.Strings(problems)
+		return nil, fmt.Errorf("the release cannot take the chart %s, %d problems:\n  %s", chart.Name, len(problems), strings.Join(problems, "\n  "))
+	}
+	if j == nil {
+		return []string{chart.Name + ": no slot installs it and no built Blueprint names it, so the release does not hold it"}, nil
+	}
+	how := fmt.Sprintf("the values of %d slot(s)", len(j.slots))
+	if len(j.slots) == 0 {
+		how = "its defaults"
+	}
+	return []string{fmt.Sprintf("%s: rendered with %s, %d image(s), each with a digest at its registry", chart.Name, how, len(arts))}, nil
+}
+
+// jobOf returns the job release-build makes of the chart name: every slot that
+// installs it, else the Blueprint that names it, else nil. The cut writes one
+// version into the slots and the Blueprint, so the versions of the tree do not
+// part them. A problem of the kit is returned whatever slot has it: a slot the
+// builder cannot read may be the chart's own.
+func jobOf(tree, name string, vars []map[string]string) (*chartJob, []string, error) {
+	kit, err := readKit(tree, vars)
+	if err != nil {
+		return nil, nil, err
+	}
+	bps, err := blueprintCharts(tree, vars[0]["REGISTRY_HOST"], vars[0]["REGISTRY_PATH_CHARTS"])
+	if err != nil {
+		return nil, nil, err
+	}
+	if bps, err = withoutUnbuilt(tree, bps, kit.slots); err != nil {
+		return nil, nil, err
+	}
+	problems := append([]string(nil), kit.problems...)
+	var j *chartJob
+	for _, s := range kit.slots {
+		if path.Base(s.chart.Repo) != name {
+			continue
+		}
+		if j == nil {
+			j = &chartJob{r: s.chart, where: s.where}
+		}
+		j.slots = append(j.slots, s)
+	}
+	for _, f := range bps {
+		r, err := parseRef(f.value)
+		if err != nil {
+			problems = append(problems, f.where+": "+err.Error())
+		} else if j == nil && path.Base(r.Repo) == name {
+			j = &chartJob{r: r, where: f.where}
+		}
+	}
+	return j, problems, nil
+}
