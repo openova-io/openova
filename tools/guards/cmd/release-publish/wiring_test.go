@@ -246,13 +246,35 @@ var fillJob = yamlMap{
 		loginStep,
 		toolsStep,
 		yamlMap{"name": "Ask the cache for every image of the signed list (the check before a create, run once ahead of it)",
-			"env": yamlMap{"HARBOR_ROBOT_USER": "robot$openova-warmup", "HARBOR_ROBOT_TOKEN": "${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}", "PROBE_FILL_WAIT": "1h"},
+			"env": yamlMap{"HARBOR_ROBOT_USER": "robot$openova-bot", "HARBOR_ROBOT_TOKEN": "${{ secrets.BASTION_HARBOR_PULL_TOKEN }}", "PROBE_FILL_WAIT": "1h"},
 			"run": `set -euo pipefail` + "\n" +
 				`git worktree add --detach "$RUNNER_TEMP/candidate" "$COMMIT"` + "\n" +
+				`rc=0` + "\n" +
 				`ORAS="$RUNNER_TEMP/tools/oras" COSIGN="$RUNNER_TEMP/tools/cosign" bash scripts/check-mothership-proxy-image-path.sh \` + "\n" +
-				`  --fill --release "$CANDIDATE_ID" --root "$RUNNER_TEMP/candidate" | tee "$RUNNER_TEMP/fill.log"` + "\n" +
-				`{ echo "### The images of rc/$CANDIDATE_ID in the cache"; grep '^IMAGE-PATH ' "$RUNNER_TEMP/fill.log"; } >> "$GITHUB_STEP_SUMMARY"` + "\n"},
+				`  --fill --release "$CANDIDATE_ID" --root "$RUNNER_TEMP/candidate" | tee "$RUNNER_TEMP/fill.log" || rc=$?` + "\n" +
+				`{ echo "### The images of rc/$CANDIDATE_ID in the cache"; grep '^IMAGE-PATH ' "$RUNNER_TEMP/fill.log" || echo "The check ended without a verdict (exit $rc)."; } >> "$GITHUB_STEP_SUMMARY"` + "\n" +
+				`exit "$rc"` + "\n"},
 	},
+}
+
+// TestFillHoldsNoPushLogin: the job fill only reads, over the plain-http address of the cache, so
+// it is given the pull-only login of a node and never the robot that may push.
+func TestFillHoldsNoPushLogin(t *testing.T) {
+	job, _ := workflow(t, "release-train.yaml")["jobs"].(yamlMap)["fill"].(yamlMap)
+	if job == nil {
+		t.Fatal("release-train.yaml has no job fill")
+	}
+	text := fmt.Sprint(job)
+	for _, push := range []string{"openova-warmup", "BASTION_HARBOR_ROBOT_TOKEN"} {
+		if strings.Contains(text, push) {
+			t.Errorf("the job fill is given the push robot (%s)", push)
+		}
+	}
+	for _, pull := range []string{"robot$openova-bot", "secrets.BASTION_HARBOR_PULL_TOKEN"} {
+		if !strings.Contains(text, pull) {
+			t.Errorf("the job fill does not name its pull-only login (%s)", pull)
+		}
+	}
 }
 
 // flightCheck is the step of the flight, by value, that refuses before the wipe a candidate the

@@ -87,7 +87,10 @@
 #      of that map, `robot$openova-bot` (read from MIRROR_TF; HARBOR_ROBOT_USER
 #      overrides it) with HARBOR_ROBOT_TOKEN from the environment, else the
 #      `.harbor_robot_token` of HW_TFVARS. Without it the check refuses to run
-#      (exit 2): an anonymous read is not what a node does.
+#      (exit 2): an anonymous read is not what a node does. As on a node it is
+#      sent only to the parent's addresses: the endpoints of the names the map
+#      rewrites into a project of the origin, and the origin itself. A name that
+#      keeps its own registry is read without a login.
 #   4. Per image (tools/guards/cmd/image-path probe): the manifest of the tag,
 #      the linux/amd64 child, then the config AND every layer by HEAD.
 #        - a blob of a PROXY project that answers 404 is "not cached yet". Two
@@ -121,8 +124,10 @@
 #          fetched it whole: minutes for a large layer. That request is HELD, never
 #          cut and sent again (a cut can throw the fetch away), up to
 #          PROBE_FILL_WAIT an image; the PASS line then says "was still filling".
-#          No answer by then is STILL FILLING, which is not the same as not served:
-#          nothing is known to be missing, run the check again. After the first
+#          A blob that answered 404 is then read again for up to once more that
+#          time. No answer by then is STILL FILLING, which is not the same as not
+#          served: the line names a blob that answered 404, or says that nothing
+#          is known to be missing; run the check again. After the first
 #          such image the others wait only PROBE_TIMEOUT, so a cache that answers
 #          nobody ends the run instead of holding it for hours. A registry that
 #          cannot be reached, and one that answers "not there", are named at once;
@@ -168,6 +173,8 @@
 # one the tree of --root gives a new installation (projectRegistry of its
 # provider's adapter); the variables document is the one of the module's test with that
 # address in it. A name without a proxy at the parent keeps its own registry.
+# The login is the pull-only one of a node; any other user name is refused (exit
+# 2), so that a robot that may push never travels this way.
 # Exit: 0 every image resolved whole; 1 at least one failed; 2 nothing could be
 #       judged (no credential, no variables document, a source without image
 #       or with a line that is none, a list that could not be built).
@@ -578,6 +585,8 @@ if [ "$MODE" = "self-test" ]; then
   expect "  an image that the origin lacks is refused and named" 1 "$rc" "^IMAGE-PATH FAIL 1/2: ghcr.io/openova-io/openova/gone:1 (MISSING AT THE ORIGIN)$" "$out"
   expect "  a name without a proxy at the parent keeps its own registry" 0 0 "^https://xpkg.upbound.io http://c.example.test$" \
     "$(fill_document "$HWDOC" http://c.example.test | jq -r '.ORIGIN_PROXY_ENDPOINTS_JSON | fromjson | .["xpkg.upbound.io"] + " " + .["quay.io"]')"
+  out="$(env -u HW_TFVARS HARBOR_ROBOT_USER='robot$openova-warmup' HARBOR_ROBOT_TOKEN=stub-node-token bash "$0" --fill --root "$fr" --images "${WORK}/fill-images" 2>&1)"; rc=$?
+  expect "  a login other than the node's pull-only one -> exit 2, nothing is read" 2 "$rc" "^IMAGE-PATH FAIL 0/0: --fill reads with the node's pull-only login" "$out"
   echo "package fixture" > "$fr/$CACHE_SOURCE"
   out="$(fill ghcr.io/healthy/app:16)"; rc=$?
   expect "  a tree that names no cache -> exit 2, no pass" 2 "$rc" "^IMAGE-PATH FAIL 0/0: no address of the cache" "$out"
@@ -967,6 +976,8 @@ fi
 # The map the module builds from the installation's own variables document,
 # in its pre-fire view.
 if [ "$FILL" = "1" ]; then
+  [ "${HARBOR_ROBOT_USER:-$(node_user "$MIRROR_TF")}" = "$(node_user "$MIRROR_TF")" ] \
+    || { echo "IMAGE-PATH FAIL 0/0: --fill reads with the node's pull-only login ($(node_user "$MIRROR_TF")), HARBOR_ROBOT_USER names another one"; exit 2; }
   cache="$(sed -n -E 's/^const projectRegistry = "(https?:\/\/[^"\/]+)"$/\1/p' "${LIST_ROOT}/${CACHE_SOURCE}" 2>/dev/null)"
   [ -n "$cache" ] || { echo "IMAGE-PATH FAIL 0/0: no address of the cache (projectRegistry) in ${CACHE_SOURCE} of the tree given by --root"; exit 2; }
   tftest_document "$(dirname "$MIRROR_TF")/tests/multi_region.tftest.hcl" > "${WORK}/module-doc.json" \

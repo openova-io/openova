@@ -67,8 +67,11 @@
 //	                        is held open until then, up to -fill-wait for one
 //	                        image, never cut and asked again: a cache may drop
 //	                        a fetch whose reader hangs up. Answered later than
-//	                        -timeout is a PASS that says so
-//	STILL FILLING           no answer within -fill-wait: nothing is known to
+//	                        -timeout is a PASS that says so. A blob that
+//	                        answers 404 is then read again for up to once more
+//	                        -fill-wait
+//	STILL FILLING           no answer within -fill-wait. The line names a blob
+//	                        that answered 404, or says that nothing is known to
 //	                        be missing. After the first such image of a run the
 //	                        others wait only -timeout for a blob, so a cache
 //	                        that never answers ends the run
@@ -80,7 +83,11 @@
 //	                        origin does not have: the project is written by a
 //	                        push, so the remedy is to publish it again.
 //	NOT AT THE ORIGIN       a proxy project answers no manifest for the tag.
-//	CREDENTIAL REFUSED      the origin refuses the node's credential.
+//	CREDENTIAL REFUSED      the origin refuses the node's credential. It is
+//	                        sent only to the parent's addresses, as a node
+//	                        does: the endpoints of the names the map rewrites
+//	                        into a project of the origin, and PROBE_ORIGIN. A
+//	                        name that keeps its own registry is read without it.
 //
 // Exit codes: 0 every image passed; 1 at least one failed; 2 nothing could be
 // judged (no credential, no image, a usage error).
@@ -295,6 +302,10 @@ type client struct {
 	tries  int           // how often one request is sent when it fails in passing (0: once)
 	pause  time.Duration // the pause before the second try, doubled before each further one
 	limit  time.Duration // the time this client has, for the sentence that says it is over
+	// logins holds the hosts (hostKey) the login may be sent to; nil: the
+	// registry this client is given is the only one it reads (origin-has,
+	// origin-copy).
+	logins map[string]bool
 }
 
 // shared is what the copies of one client have in common.
@@ -355,6 +366,47 @@ func (c *client) rest(d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
+}
+
+// mayLogin says whether the login may be sent to the host of u.
+func (c *client) mayLogin(u string) bool {
+	return c.logins == nil || c.logins[hostKey(u)]
+}
+
+// hostKey is the host of u in lower case, without the port its scheme implies.
+func hostKey(u string) string {
+	p, err := url.Parse(u)
+	if err != nil || p.Host == "" {
+		return ""
+	}
+	host := strings.ToLower(p.Host)
+	switch p.Scheme {
+	case "https":
+		return strings.TrimSuffix(host, ":443")
+	case "http":
+		return strings.TrimSuffix(host, ":80")
+	}
+	return host
+}
+
+// parentHosts are the hosts a node sends its login to: the endpoints of the
+// names the node map rewrites into a project of the parent's registry, which is
+// how the provider modules choose the hosts of the node's registry login, and
+// the origin itself. A name that keeps its own registry has no rewrite: that
+// registry belongs to a third party and is read without a login.
+func parentHosts(mirrors map[string]mirror, origin string) map[string]bool {
+	hosts := map[string]bool{}
+	for _, m := range mirrors {
+		if len(m.Rewrite) == 0 {
+			continue
+		}
+		for _, e := range m.Endpoint {
+			hosts[hostKey(e)] = true
+		}
+	}
+	hosts[hostKey(origin)] = true
+	delete(hosts, "")
+	return hosts
 }
 
 // anonymous is c without its login.
@@ -470,11 +522,15 @@ func (c *client) once(method, u string, header http.Header, limit int64) reply {
 
 var challengeParam = regexp.MustCompile(`(\w+)="([^"]*)"`)
 
-// bearer gives the token a challenge asks for, from the cache or from its realm,
+// bearer gives the token a challenge of the registry at asked asks for, from the cache or from its realm,
 // and whether it came from the cache; refused is a cached token the registry no
 // longer takes. Without a token, the reply is that of a realm that could not be
 // read (its err is set), or empty when the realm answered and gave none.
-func (c *client) bearer(challenge, refused string) (tok string, cached bool, bad reply) {
+//
+// The login is sent only when both the registry and the realm it names are
+// hosts the login is for: a token bought with it goes to the registry that
+// asked.
+func (c *client) bearer(asked, challenge, refused string) (tok string, cached bool, bad reply) {
 	params := map[string]string{}
 	for _, m := range challengeParam.FindAllStringSubmatch(challenge, -1) {
 		params[m[1]] = m[2]
@@ -493,14 +549,22 @@ func (c *client) bearer(challenge, refused string) (tok string, cached bool, bad
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
+	login := c.pass != "" && c.mayLogin(asked)
+	if login && !c.mayLogin(realm) {
+		return "", false, reply{err: fmt.Errorf("%s names the token service %s, which is not an address of the parent: the login is not sent there", hostOf(asked), hostOf(realm))}
+	}
+	key := u
+	if !login {
+		key = "without a login " + u
+	}
 	c.shared.mu.Lock()
-	tok, cached = c.shared.token[u]
+	tok, cached = c.shared.token[key]
 	c.shared.mu.Unlock()
 	if cached && tok != refused {
 		return tok, true, reply{}
 	}
 	h := http.Header{"Accept": {"application/json"}}
-	if c.pass != "" {
+	if login {
 		h.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(c.user+":"+c.pass)))
 	}
 	r := c.raw(http.MethodGet, u, h, maxBody)
@@ -523,7 +587,7 @@ func (c *client) bearer(challenge, refused string) (tok string, cached bool, bad
 	}
 	if tok != "" {
 		c.shared.mu.Lock()
-		c.shared.token[u] = tok
+		c.shared.token[key] = tok
 		c.shared.mu.Unlock()
 	}
 	return tok, false, reply{}
@@ -551,7 +615,7 @@ func (c *client) doLimit(method, u string, header http.Header, limit int64) repl
 			ch := r.header.Get("WWW-Authenticate")
 			switch {
 			case strings.HasPrefix(strings.ToLower(ch), "bearer"):
-				tok, cached, bad := c.bearer(ch, stale)
+				tok, cached, bad := c.bearer(u, ch, stale)
 				if bad.err != nil {
 					return bad
 				}
@@ -563,7 +627,7 @@ func (c *client) doLimit(method, u string, header http.Header, limit int64) repl
 					stale = tok
 				}
 				header.Set("Authorization", "Bearer "+tok)
-			case strings.HasPrefix(strings.ToLower(ch), "basic") && c.pass != "":
+			case strings.HasPrefix(strings.ToLower(ch), "basic") && c.pass != "" && c.mayLogin(u):
 				header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(c.user+":"+c.pass)))
 			default:
 				return r
@@ -1128,6 +1192,8 @@ func probe(c *client, cfg probeConfig, ref string) string {
 	where := fmt.Sprintf("%s/%s:%s", res.base, res.repo, res.ref)
 	w := c.manifests(res.base, res.repo, res.ref)
 	switch {
+	case w.stage == "index" && (w.status == http.StatusUnauthorized || w.status == http.StatusForbidden) && !c.mayLogin(res.base):
+		return fmt.Sprintf("FAIL %s stage=index http=%d %s [%s refuses a read without a login; the node's login goes only to the parent's addresses]", ref, w.status, where, hostOf(res.base))
 	case w.stage == "index" && (w.status == http.StatusUnauthorized || w.status == http.StatusForbidden):
 		return fmt.Sprintf("FAIL %s CREDENTIAL REFUSED http=%d %s [the origin refuses the node's credential %s]", ref, w.status, where, cfg.user)
 	case w.stage == "index" && w.status == http.StatusNotFound && !proxy:
@@ -1158,7 +1224,7 @@ func probe(c *client, cfg probeConfig, ref string) string {
 			return fmt.Sprintf("FAIL %s stage=blob %s %v", ref, where, h.err)
 		}
 		cfg.unfilled.Store(true)
-		return stillFilling(ref, where, h.waited, fmt.Sprintf("%d of %d blobs not read", h.unread, len(w.blobs)), h.err)
+		return stillFilling(ref, where, h.waited, fmt.Sprintf("%d of %d blobs not read", h.unread, len(w.blobs)), missing, h.err)
 	}
 	pass := fmt.Sprintf("PASS %s -> %s child=%s blobs=%d", ref, where, short(orDash(w.child)), len(w.blobs))
 	if h.slowest > c.http.Timeout {
@@ -1186,7 +1252,7 @@ func probe(c *client, cfg probeConfig, ref string) string {
 	missing, after, err := patient.reread(res.base, res.repo, missing, since, cfg.fillWait, cfg.fillEvery, o.fetched > 0)
 	if err != nil && unanswered(err) {
 		cfg.unfilled.Store(true)
-		return stillFilling(ref, where, time.Since(since), "read again after a 404", err)
+		return stillFilling(ref, where, time.Since(since), "read again after a 404", asked, err)
 	}
 	if err != nil {
 		return fmt.Sprintf("FAIL %s stage=blob %s %v", ref, where, err)
@@ -1226,10 +1292,15 @@ func readRefs(in io.Reader) ([]string, error) {
 	return refs, sc.Err()
 }
 
-// stillFilling is the line of an image the cache had not finished fetching.
-func stillFilling(ref, where string, waited time.Duration, read string, err error) string {
-	return fmt.Sprintf("FAIL %s STILL FILLING %s [no answer within %s (%v); %s: the cache is still fetching, nothing is known to be missing; run it again, or give it more time with -fill-wait]",
-		ref, where, waited.Round(time.Second), err, read)
+// stillFilling is the line of an image the cache had not finished fetching;
+// absent are its blobs that answered 404.
+func stillFilling(ref, where string, waited time.Duration, read string, absent []string, err error) string {
+	known := "nothing is known to be missing"
+	if len(absent) > 0 {
+		known = fmt.Sprintf("%d blob(s) answered 404, first %s: not cached yet, or absent upstream", len(absent), short(absent[0]))
+	}
+	return fmt.Sprintf("FAIL %s STILL FILLING %s [no answer within %s (%v); %s: the cache is still fetching, %s; run it again, or give it more time with -fill-wait]",
+		ref, where, waited.Round(100*time.Millisecond), err, read, known)
 }
 
 func runProbe(ctx context.Context, args []string, in io.Reader, stdout, stderr io.Writer) int {
@@ -1237,7 +1308,7 @@ func runProbe(ctx context.Context, args []string, in io.Reader, stdout, stderr i
 	fs.SetOutput(stderr)
 	parallel := fs.Int("parallel", 4, "images walked at once")
 	timeout := fs.Duration("timeout", 25*time.Second, "timeout of one request")
-	fillWait := fs.Duration("fill-wait", 10*time.Minute, "how long the blobs of one image may take to fill: a request the cache holds while it fetches, and a blob that is not cached yet")
+	fillWait := fs.Duration("fill-wait", 10*time.Minute, "how long the blobs of one image may take to fill: a request the cache holds while it fetches, and then once more as long for a blob that answered 404")
 	fillEvery := fs.Duration("fill-every", 20*time.Second, "pause between two reads of a blob that is not cached yet")
 	fillMax := fs.Int64("fill-max-bytes", defaultFillMaxBytes, "the most bytes a run reads to fill blobs at the origin (PROBE_ORIGIN)")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || *parallel < 1 || *fillMax < 0 {
@@ -1277,6 +1348,7 @@ func runProbe(ctx context.Context, args []string, in io.Reader, stdout, stderr i
 		return 2
 	}
 	c := newClient(ctx, *timeout, user, token)
+	c.logins = parentHosts(cfg.mirrors, origin)
 	fillDesc := ", no fill: PROBE_ORIGIN names no origin"
 	if origin != "" {
 		cfg.fill = &filler{c: c, origin: origin, max: *fillMax, state: map[string]*fillState{}}

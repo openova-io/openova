@@ -448,7 +448,7 @@ if [ -n "${HW_TFVARS:-}" ] && [ -s "${HW_TFVARS}" ]; then
   if [ "$ip7_rc" -eq 0 ] && [ -n "$ip7_line" ]; then
     pass "7. ${ip7_line} ${ip7_info}"
   else
-    bad "7. ${ip7_line:-check-mothership-proxy-image-path.sh exit ${ip7_rc} with no IMAGE-PATH summary} — a fresh Sovereign WILL ImagePullBackOff on these (hw306/hw307, #6778). Repair what the lines below name (a damaged cache entry registry-side, SOV-162; a first-party image missing at the origin by the warmup workflow for the ref), re-run, and fire only on IMAGE-PATH PASS. ${ip7_info}"
+    bad "7. ${ip7_line:-check-mothership-proxy-image-path.sh exit ${ip7_rc} with no IMAGE-PATH summary} — a fresh Sovereign WILL ImagePullBackOff on these (hw306/hw307, #6778). Repair what the lines below name (a damaged cache entry registry-side, SOV-162; a first-party image missing at the origin by the warmup workflow for the ref; STILL FILLING needs no repair, the cache is still fetching: run it again), re-run, and fire only on IMAGE-PATH PASS. ${ip7_info}"
     printf '%s\n' "$ip7_out" | grep -E '^FAIL ' | head -10 | sed 's/^/       /'
   fi
 else bad "7. HW_TFVARS unset — cannot walk the Phase-1 image path through the mothership proxy (needs harbor_robot_token; #6778)"; fi

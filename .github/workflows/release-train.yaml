@@ -382,15 +382,17 @@ jobs:
           chmod +x "$d/cosign" "$d/oras"
       - name: Ask the cache for every image of the signed list (the check before a create, run once ahead of it)
         env:
-          HARBOR_ROBOT_USER: 'robot$openova-warmup'
-          HARBOR_ROBOT_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+          HARBOR_ROBOT_USER: 'robot$openova-bot'
+          HARBOR_ROBOT_TOKEN: ${{ secrets.BASTION_HARBOR_PULL_TOKEN }}
           PROBE_FILL_WAIT: 1h
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/candidate" "$COMMIT"
+          rc=0
           ORAS="$RUNNER_TEMP/tools/oras" COSIGN="$RUNNER_TEMP/tools/cosign" bash scripts/check-mothership-proxy-image-path.sh \
-            --fill --release "$CANDIDATE_ID" --root "$RUNNER_TEMP/candidate" | tee "$RUNNER_TEMP/fill.log"
-          { echo "### The images of rc/$CANDIDATE_ID in the cache"; grep '^IMAGE-PATH ' "$RUNNER_TEMP/fill.log"; } >> "$GITHUB_STEP_SUMMARY"
+            --fill --release "$CANDIDATE_ID" --root "$RUNNER_TEMP/candidate" | tee "$RUNNER_TEMP/fill.log" || rc=$?
+          { echo "### The images of rc/$CANDIDATE_ID in the cache"; grep '^IMAGE-PATH ' "$RUNNER_TEMP/fill.log" || echo "The check ended without a verdict (exit $rc)."; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
 
   verdict:
     name: verdict
