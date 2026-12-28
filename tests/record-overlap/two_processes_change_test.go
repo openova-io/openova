@@ -40,7 +40,8 @@ func (q request) send(ctx context.Context, h *handlers.Handler, id string) *http
 
 // The payment settles in one process while another process, which has its own
 // locks, changes the same Organization. Both changes were answered with
-// success, so the record holds both, whichever came first.
+// success, so the record holds both, whichever came first. A status set before
+// the launch is refused, and then the record holds the launch alone.
 func TestAChangeInAnotherProcessAndTheLaunchBothStay(t *testing.T) {
 	for name, c := range map[string]struct {
 		request
@@ -58,25 +59,31 @@ func TestAChangeInAnotherProcessAndTheLaunchBothStay(t *testing.T) {
 			one, other := twoProcesses(t)
 			h := &handlers.Handler{Store: other, Producer: &broker{created: map[string]int{}}}
 			ctx := context.Background()
-			undone, lost := 0, 0
+			undone, lost, refused := 0, 0, 0
 			for range rounds {
 				o := newOrganization(t, one, unpaid)
 				must(t, one.AddMember(ctx, &store.Member{TenantID: o.ID, UserID: "owner", Role: "owner"}))
 				var won bool
 				var answer *httptest.ResponseRecorder
 				atOnce(launch(t, one, o.ID, unpaid, "", &won), func() { answer = c.send(ctx, h, o.ID) })
-				if answer.Code != http.StatusOK {
+				status := c.status
+				if name == "admin status" && answer.Code == http.StatusConflict &&
+					strings.Contains(answer.Body.String(), "not launched yet") {
+					refused++
+					status = launched
+				} else if answer.Code != http.StatusOK {
 					t.Fatalf("the change was answered %d: %s", answer.Code, answer.Body)
 				}
 				got := read(t, one, o.ID)
-				if got.Status != c.status || got.Name != c.name {
+				if got.Status != status || got.Name != c.name {
 					lost++
 				}
 				if won && (len(got.Apps) != 1 || got.Apps[0] != paidApp) {
 					undone++
 				}
 			}
-			t.Logf("%d rounds: the launch was undone in %d, the change was lost in %d", rounds, undone, lost)
+			t.Logf("%d rounds: the launch was undone in %d, the change was lost in %d, refused before the launch in %d",
+				rounds, undone, lost, refused)
 			if undone+lost > 0 {
 				t.Errorf("of %d rounds, the launch was undone in %d and the change lost in %d", rounds, undone, lost)
 			}

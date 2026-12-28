@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
@@ -227,5 +228,31 @@ func TestAStrangerNeverTakesUpAnUnpaidOrder(t *testing.T) {
 		if got := takenSlugRefusal(holder, "u-2", domain, true, offered); got != slugTaken {
 			t.Errorf("asked under %q: refusal = %q, want %q", domain, got, slugTaken)
 		}
+	}
+}
+
+// changingStore is a store in which another change of the order does not end.
+type changingStore struct{ *ownerMemStore }
+
+func (changingStore) ReplaceUnpaidTenant(ctx context.Context, _ *store.Tenant, _ string) (bool, error) {
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+// The customer who changes his order while another change of it runs is told so
+// while he still waits, not after his own request has ended.
+func TestTakeUpUnpaidOrderEndsItsWait(t *testing.T) {
+	s, order := changingStore{newOwnerMemStore()}, newOrder("small")
+	order.ID = "t-1"
+	s.roles["t-1/u-1"] = roleOwner
+	begun := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*userWait)
+	defer cancel()
+	won, err := takeUpUnpaidOrder(ctx, s, order)
+	if won || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("won %v, err %v, want the end of the wait", won, err)
+	}
+	if took := time.Since(begun); took > 2*userWait {
+		t.Fatalf("he waited %s", took)
 	}
 }

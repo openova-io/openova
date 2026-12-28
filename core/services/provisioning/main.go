@@ -115,7 +115,8 @@ func main() {
 		Pool:            orgpool.FromEnv(),
 		OrganizationAPI: &handlers.OrganizationAPI{URL: catalystAPIURL, TokenFile: catalystAPITokenFile},
 		// The tenant service says who may change an Organization (caller.go).
-		TenantURL: getEnv("TENANT_URL", handlers.DefaultTenantURL),
+		TenantURL:  getEnv("TENANT_URL", handlers.DefaultTenantURL),
+		BillingURL: getEnv("BILLING_URL", handlers.DefaultBillingURL),
 	}
 	slog.Info("catalyst-api client wired (CTL-205)", "url", catalystAPIURL, "token_file", catalystAPITokenFile)
 

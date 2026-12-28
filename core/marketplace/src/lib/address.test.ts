@@ -105,11 +105,8 @@ describe('checkAddress', () => {
   it('a name of an Organization that is already paid is taken, also for its owner', async () => {
     localStorage.setItem('org-token', 'signed-in');
     answers['/api/tenant/check-slug/acme'] = taken;
-    // the second one: paid, its setup failed before the launch
-    for (const paid of [{ status: 'active' }, { launch_given_up: true }]) {
-      answers['/api/tenant/orgs'] = held(paid);
-      expect(await checkAddress('acme', 'one.example')).toEqual({ status: 'taken', reason: AS.taken('acme.one.example') });
-    }
+    answers['/api/tenant/orgs'] = held({ status: 'active' });
+    expect(await checkAddress('acme', 'one.example')).toEqual({ status: 'taken', reason: AS.taken('acme.one.example') });
   });
 });
 
@@ -132,6 +129,10 @@ describe('orderRefusal', () => {
   it('tells the customer that the order is already paid', () => {
     const paid = 'This order is already paid. Nothing was charged now.';
     expect(orderRefusal(refused(409, paid), 'acme.one.example')).toBe(paid);
+  });
+  it('tells him that another change is still running', () => {
+    const wait = 'another change of this organization is still running, try again';
+    expect(orderRefusal(refused(503, wait), 'acme.one.example')).toBe(wait);
   });
   it('keeps the error\'s own message for a code, another status or an unreadable body', () => {
     expect(orderRefusal(refused(503, 'offer-unavailable'), 'a.b')).toBe('503: raw');

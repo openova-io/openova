@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -36,8 +37,6 @@ const (
 // order waits for a payment.
 func paymentRefusal(t *store.Tenant) string {
 	switch {
-	case t.Status == statusPendingPayment && t.LaunchGivenUp:
-		return paymentRefusedPaid
 	case t.Status == statusPendingPayment:
 		return ""
 	case t.Status == statusDeleted:
@@ -392,19 +391,23 @@ func launchCommerce(req launchRequest) store.Commerce {
 }
 
 // relaunchable: the administrator may launch an Organization again whose
-// launch failed or got stuck, or whose order is paid and was given up before
-// billing launched it. The Organization resource is made once, however often it
-// is asked for.
+// launch failed or got stuck. The Organization resource is made once, however
+// often it is asked for.
 func relaunchable(t *store.Tenant) bool {
-	return t.Status == statusFailed || t.Status == statusProvisioning ||
-		t.Status == statusPendingPayment && t.LaunchGivenUp
+	return t.Status == statusFailed || t.Status == statusProvisioning
 }
 
-// adminRelaunch is AdminUpdateStatus with the status provisioning on a
-// launched Organization that does not run: it launches again what the record
-// holds, which is the paid order.
-func (h *Handler) adminRelaunch(w http.ResponseWriter, r *http.Request, s launchStore, id, from string) {
-	t, err := h.launchFrom(r.Context(), s, id, from, store.Commerce{})
+// adminRelaunch is the administrator's launch of an Organization that has the
+// status `from`. An empty purchase launches again what the record holds, which
+// is the paid order.
+func (h *Handler) adminRelaunch(w http.ResponseWriter, r *http.Request, s launchStore, id, from string, c store.Commerce) {
+	ctx, cancel := context.WithTimeout(r.Context(), userWait)
+	defer cancel()
+	t, err := h.launchFrom(ctx, s, id, from, c)
+	if errors.Is(err, context.DeadlineExceeded) && t == nil {
+		stillChanging(w, id, err)
+		return
+	}
 	if err != nil {
 		slog.Error("the Organization could not be launched again", "tenant_id", id, "error", err)
 		respond.Error(w, http.StatusServiceUnavailable, "the Organization could not be launched again, try again")

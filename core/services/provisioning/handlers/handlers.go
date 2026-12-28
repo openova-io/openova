@@ -53,6 +53,10 @@ type Handler struct {
 	// Organization (caller.go). Empty: DefaultTenantURL.
 	TenantURL string
 
+	// BillingURL is the billing service, which says which order of an
+	// Organization is paid (caller.go). Empty: DefaultBillingURL.
+	BillingURL string
+
 	// day2Cancels tracks in-flight day-2 job wait contexts so tenant.deleted
 	// can preempt them (issue #99). Zero value is ready to use.
 	day2Cancels day2CancelRegistry
@@ -63,7 +67,7 @@ type Handler struct {
 	unstarted sync.Map
 }
 
-// startRequest is the JSON body for manually starting a provision.
+// startRequest is the JSON body of a start: the order the caller has paid.
 type startRequest struct {
 	TenantID  string   `json:"tenant_id"`
 	OrderID   string   `json:"order_id"`
@@ -102,7 +106,10 @@ func (h *Handler) GetByTenant(w http.ResponseWriter, r *http.Request) {
 	respond.OK(w, p)
 }
 
-// Start manually triggers provisioning (admin endpoint).
+// Start launches the paid order of the caller's own Organization. The tenant
+// service says who may ask and at which address the Organization lives, billing
+// says which order is paid and what was bought (caller.go): the plan and the
+// applications of the body are not read for the launch.
 func (h *Handler) Start(w http.ResponseWriter, r *http.Request) {
 	var req startRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -115,7 +122,18 @@ func (h *Handler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	provision, err := h.startProvisioning(r.Context(), req.TenantID, req.OrderID, req.PlanID, req.Apps, req.Subdomain, "")
+	slug, refusal := h.callerOrganization(r, req.TenantID, req.Subdomain)
+	if refusal != nil {
+		respond.Error(w, refusal.status, refusal.msg)
+		return
+	}
+	paid, refusal := h.paidOrderOf(r, req.TenantID, req.OrderID)
+	if refusal != nil {
+		respond.Error(w, refusal.status, refusal.msg)
+		return
+	}
+
+	provision, err := h.startProvisioning(r.Context(), req.TenantID, paid.OrderID, paid.Cart.PlanID, paid.Cart.Apps, slug, "")
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to start provisioning")
 		return
