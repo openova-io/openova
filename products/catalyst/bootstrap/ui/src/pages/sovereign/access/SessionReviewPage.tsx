@@ -32,6 +32,7 @@ import {
   keepingTimeEnded,
   momentOf,
   orderedFindings,
+  removalDue,
   replayAt,
   sentenceOf,
   useAccessSessionList,
@@ -152,7 +153,8 @@ export function SessionReviewPage({ namespace, name }: { namespace: string; name
         ) : null}
         {keepingTimeEnded(s) ? (
           <p data-testid="access-review-not-kept" className="mb-2 text-sm text-[var(--color-text-dim)]">
-            The recording is no longer kept: its keeping time ended on {when(s.status?.recording?.retainUntil)}.
+            The recording is no longer kept for replay: its keeping time ended on {when(s.status?.recording?.retainUntil)}. Its removal is due by{' '}
+            {removalDue(s)}.
           </p>
         ) : null}
         {findings.length === 0 ? (

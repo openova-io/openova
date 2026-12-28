@@ -689,7 +689,7 @@ describe('My access', () => {
 })
 
 describe('Sessions', () => {
-  it('says of a recording whose keeping time has ended that it is no longer kept, and of no other', async () => {
+  it('says of a recording whose keeping time has ended that it is no longer kept for replay, and of no other', async () => {
     const s = (name: string, startedAt: string, retainUntil: string): AccessSessionObject => ({
       metadata: { namespace: 'shop', name, uid: `uid-${name}` },
       spec: { targetRef: { name: 'db' }, grantRef: { name: 'g1' }, subject: { email: 'bo@example.org' }, controls: { keystrokes: true } },
@@ -700,7 +700,7 @@ describe('Sessions', () => {
     const rows = await screen.findAllByTestId('access-session-row')
     expect(rows.map((r) => [r.getAttribute('data-key'), r.querySelectorAll('td')[7].textContent])).toEqual([
       ['shop/kept', 'keystrokes recorded'],
-      ['shop/ended', 'no longer kept: its keeping time has ended'],
+      ['shop/ended', 'no longer kept for replay: its keeping time has ended'],
     ])
   })
 
@@ -803,7 +803,7 @@ describe('Session review', () => {
   })
 
   it.each([
-    ['2026-12-02T09:00:00Z', 0, ['The recording is no longer kept: its keeping time ended on 2026-12-02 09:00 UTC.']],
+    ['2026-12-02T09:00:00Z', 0, ['The recording is no longer kept for replay: its keeping time ended on 2026-12-02 09:00 UTC. Its removal is due by 2026-12-03 09:00 UTC.']],
     ['2999-01-01T00:00:00Z', 1, []],
   ])('offers the recording only inside its keeping time (kept until %s)', async (retainUntil, links, sentences) => {
     const s = reviewed([MODEL])

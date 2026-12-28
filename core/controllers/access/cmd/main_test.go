@@ -364,9 +364,10 @@ func TestVerify(t *testing.T) {
 		}
 		return st, signer
 	}
+	now := until.Add(-time.Second)
 	run := func(st recording.Store, v recording.Verifier) (int, verdict) {
 		var out bytes.Buffer
-		code, got := check(ctx, st, v, prefix, &out), verdict{}
+		code, got := check(ctx, st, v, prefix, now, &out), verdict{}
 		if err := json.Unmarshal(out.Bytes(), &got); err != nil || strings.Count(out.String(), "\n") != 1 {
 			t.Fatalf("the verdict is not one JSON line: %q", out.String())
 		}
@@ -382,10 +383,24 @@ func TestVerify(t *testing.T) {
 	if code, v := run(st, recording.PublicKeys{1: signer.Key.Public().(ed25519.PublicKey)}); code != 0 || v.Verdict != "valid" || v.Manifest == nil {
 		t.Errorf("a whole recording by the public key alone: %d %+v", code, v)
 	}
+	const ends = "the recording is no longer kept for replay: its keeping time ended on 2027-11-20T15:00:00Z"
+	now = until
+	if code, v := run(st, signer); code != 2 || v.Verdict != "no-longer-kept" || v.Detail != ends {
+		t.Errorf("a whole recording at the end of its keeping time: %d %+v", code, v)
+	}
+	now = until.Add(-time.Second)
 	st.Rewrite(prefix+"typescript-0/00000002.chunk", 0, []byte("w0rld"), nil)
 	want := "the chunk " + prefix + "typescript-0/00000002.chunk carries chain \"" + c2 + "\" after \"" + c1 + "\", its bytes give "
 	if code, v := run(st, signer); code != 1 || v.Verdict != "integrity-failed" || !strings.HasPrefix(v.Detail, want) || v.Manifest != nil {
 		t.Errorf("a chunk rewritten: %d %+v", code, v)
+	}
+	ended := recording.Removal{Reminder: recording.Reminder{Prefix: prefix, SessionUID: uid}, RetainUntil: "2026-11-20T15:00:00Z", RemovedAt: "2026-11-21T14:00:30Z"}
+	st = &recordingtest.Store{}
+	if err := recording.PutJSON(ctx, st, recording.RemovedKey(prefix), ended, until); err != nil {
+		t.Fatal(err)
+	}
+	if code, v := run(st, signer); code != 2 || v.Verdict != "no-longer-kept" || v.Detail != "the recording is no longer kept for replay: its keeping time ended on 2026-11-20T15:00:00Z" {
+		t.Errorf("a recording removed after its keeping time: %d %+v", code, v)
 	}
 	st, signer = sealed()
 	signer.Fail = errors.New("transit/verify/access-recordings: connection refused")

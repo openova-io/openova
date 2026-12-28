@@ -1,4 +1,4 @@
-# ADR-0055 — A recording is removed when its keeping time has ended, and an entry stays
+# ADR-0057 — A recording is removed when its keeping time has ended, and an entry stays
 
 Status: Accepted
 Date: 2026-12-28
@@ -17,10 +17,12 @@ Written by work package ACC-643. It adds to [ADR-0033](0033-access-plane.md), de
 1. **The access controller removes a recording when its keeping time has ended.** It removes every version of the chunks, of the pictures taken from them for the review, of the manifest and of the signature.
 2. **One value.** The keeping time of the target is copied into the session when the session opens. The lock, the time the manifest states, the end of replay and the removal are all computed from that copy. A later change of the target concerns later sessions only.
 3. **The lock decides, never the controller's clock alone.** The removal starts when the time in the manifest and the locks of the chunks have ended. The controller never asks the store to bypass a lock. A chunk's lock ends up to about a day after the stated time, so the removal can follow the end of replay by that much.
-4. **The removal is written down before the recording exists.** The first chunk of a session is stored only after a reminder with the due time was stored beside it. The controller reads the reminders at its start and sleeps until the next one is due, so no component polls (ADR-0033 A16). A reminder is deleted last, so a removal that was cut off is taken up again.
-5. **"Removed" is said only after the store has said so.** The controller writes the entry that the removal began, removes, and lists the recording again. Only two empty answers with a pause between them count, because a store that restarts can answer short without an error. Then the entry that the recording was removed is written and the event `catalyst.access.recording_removed.v1` is published. An event can arrive twice and carries the same id.
+   - *A recording that is not sealed* has no manifest. Its keeping time counts from the moment of the seal that its session states. While the session is still open, the time has not begun and nothing is removed. When no session is left that could seal it, or the session states no such moment, the time counts from one day after the session began: a session lasts 12 hours at most, so it had ended by then.
+   - *A session whose recording was not sealed before its keeping time ended* says exactly that, and that the recording is no longer kept. It never says that the recording failed its check.
+4. **The removal is written down before the recording exists.** The first chunk of a session is stored only after a reminder with the due time was stored beside it. The controller reads the reminders at its start and sleeps until the next one is due, one day at most. The daily look is no polling for a change (ADR-0033 A16): a store that restarts can answer an empty list without an error, and such an answer must not put a removal off. A reminder is deleted last, so a removal that was cut off is taken up again.
+5. **An entry is written when the thing it says has happened.** Before the first deletion the controller stores what it is about to remove, and that claims nothing. "Began" is written after the store has deleted the first object. "Removed" is written after the recording was listed again and was empty twice, with a pause between, because a store that restarts can answer short without an error. Then the event `catalyst.access.recording_removed.v1` is published. An event can arrive twice and carries the same id. When the store still refuses a deletion, the controller logs it, writes no further entry, publishes nothing, asks again after ten minutes and goes on with the other recordings.
 6. **The entry that stays.** It holds the session's name and UID, the namespace, the Organization, the target, the reviewer groups, the keeping time, the time it ended, what removed the recording, the reason, and when the removal began and ended. It does not hold the person's name or address, the reason of the access, a finding, a digest, or anything of the content. It is written under a lock of the same length as the recording had. The controller does not remove entries.
-7. **Replay ends with the keeping time.** From that time on, the player answers with a sentence that says the keeping time has ended, or when the recording was removed, and the console offers no link to it.
+7. **Replay ends with the keeping time, for every reader.** The player, the text tool and the frame tool of the review, and the verify command pass the same check. From the end of the keeping time on, also after the removal, each answers that the recording is no longer kept for replay, with the date its keeping time ended, and none calls it a failed check. The console says the same, names the day by which the removal is due, and offers no link.
 
 ### How the right to erasure is met
 
@@ -30,13 +32,14 @@ Written by work package ACC-643. It adds to [ADR-0033](0033-access-plane.md), de
 
 **Why there is no request in the product.** A request could change nothing. Before the end the lock forbids the removal, and after the end the removal happens without being asked. A route that records a request would only store one more personal fact about the person. So there is no mutating route, and the reason in an entry is always `keeping-time-ended`. An Organization that needs a shorter time sets it at the target, before the sessions are recorded.
 
-**What stays.** The entry of point 6, which shows that a recording existed and that it was removed.
+**What stays.** The entry of point 6, which shows that a recording existed and that it was removed. The session object, with the person, the reason of the access and the findings of its review (each with a short excerpt), is deleted about 30 days after the session ended, and the events about the session go by the keeping time of the event stream. This record changes neither.
 
 ### Patterns
 
 - *Write-ahead intent:* the reminder is a durable timer, stored before the first chunk.
-- *Idempotent saga:* each step can be repeated after a restart. Only one instance, the elected leader, runs it.
+- *Idempotent saga:* each step can be repeated after a restart. In each region only one instance, the elected leader, runs it.
 - *At-least-once delivery* of the event, with a stable id.
+- *One policy seam:* every reader of a recording passes the same check of the keeping time before it reads anything else.
 - *Least privilege by interface:* in the code only the remover holds the store's delete operation. The broker, which faces people, does not.
 
 ### Rejected
@@ -48,5 +51,5 @@ Written by work package ACC-643. It adds to [ADR-0033](0033-access-plane.md), de
 ## Consequences
 
 - Recordings that were stored before this decision was released have no reminder. The controller does not remove them.
-- A recording lies in the store of the region that wrote it. After a move of the Primary it is removed only when that region is primary again, because one controller runs at a time (ADR-0033 A21). The reminders wait in that store.
-- The entries grow by two small objects for each recording.
+- A recording and its reminder lie in the store of the region that wrote them. An access controller runs in every region and removes the recordings of its own region's store, whichever region is the Primary. A move of the Primary delays no removal.
+- The entries grow by three small objects for each recording.

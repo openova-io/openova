@@ -102,6 +102,7 @@ func (g *rig) at(now time.Time) { g.b.Now = func() time.Time { return now } }
 func removal(ended bool) func(g *rig, w *watched) {
 	return func(g *rig, w *watched) {
 		_ = g.c.Delete(context.Background(), sealedSession())
+		g.at(keepingEnded.Add(48 * time.Hour))
 		for _, k := range w.Keys() {
 			if ended || !strings.HasSuffix(k, "screen-0/00000001.chunk") {
 				w.Remove(k)
@@ -319,14 +320,14 @@ func TestReplay_EveryCaller(t *testing.T) {
 		"the sessions not readable, by its prefix": {path: stream + "?prefix=" + recPrefix, who: omar, groups: admins,
 			edit: func(g *rig, _ *watched) { g.b.Reader = listFails{g.c, unavailable} }, status: 200, body: "hello world", events: 1},
 		"the keeping time ended, the recording still in the store": {path: stream, who: omar, groups: admins, edit: func(g *rig, _ *watched) { g.at(keepingEnded) },
-			status: 410, code: "retention-ended", says: "the recording was kept until 2027-11-20T15:00:00Z"},
+			status: 410, code: "retention-ended", says: "the recording is no longer kept for replay: its keeping time ended on 2027-11-20T15:00:00Z"},
 		"one second before the keeping time ends": {path: stream, who: omar, groups: admins, edit: func(g *rig, _ *watched) { g.at(keepingEnded.Add(-time.Second)) },
 			status: 200, body: "hello world", events: 1},
 		"a viewer, the keeping time ended": {path: stream, who: omar, groups: viewers, edit: func(g *rig, _ *watched) { g.at(keepingEnded) }, status: 403, code: "not-reviewer"},
 		"a recording being removed": {path: manifestRoute + "?prefix=" + recPrefix, who: omar, groups: admins, edit: removal(false),
-			status: 410, code: "retention-ended", says: "the recording is being removed, because its keeping time ended on 2027-11-20T15:00:00Z"},
+			status: 410, code: "retention-ended", says: "the recording is no longer kept for replay: its keeping time ended on 2027-11-20T15:00:00Z"},
 		"a removed recording, by its old link": {path: stream + "?prefix=" + recPrefix, who: omar, groups: admins, edit: removal(true),
-			status: 410, code: "retention-ended", says: "the recording was removed on 2027-11-21T14:00:30Z, because its keeping time ended on 2027-11-20T15:00:00Z"},
+			status: 410, code: "retention-ended", says: "the recording is no longer kept for replay: its keeping time ended on 2027-11-20T15:00:00Z"},
 		"a viewer, the recording removed":      {path: stream + "?prefix=" + recPrefix, who: omar, groups: viewers, edit: removal(true), status: 403, code: "not-reviewer"},
 		"no group":                             {path: stream, who: omar, status: 403, code: "not-reviewer"},
 		"a group named like the reviewers one": {path: stream, who: omar, groups: admins + "-x", status: 403, code: "not-reviewer"},

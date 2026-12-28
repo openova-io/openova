@@ -10,6 +10,14 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
+	"github.com/openova-io/openova/core/controllers/access/internal/broker"
 	"github.com/openova-io/openova/core/controllers/access/internal/events"
 	"github.com/openova-io/openova/core/controllers/access/internal/recording"
 	"github.com/openova-io/openova/core/controllers/access/internal/recording/recordingtest"
@@ -31,13 +39,14 @@ var (
 type removerRig struct {
 	now time.Time
 	st  *recordingtest.Store
+	c   client.Client // the live sessions: none, unless a test makes one
 	ev  *sender
 	r   *Remover
 }
 
 func newRemoverRig(t *testing.T) *removerRig {
 	t.Helper()
-	g := &removerRig{now: t0, ev: &sender{}}
+	g := &removerRig{now: t0, ev: &sender{}, c: noSessions(t)}
 	g.st = &recordingtest.Store{Now: func() time.Time { return g.now }}
 	g.restart()
 	g.remind(t)
@@ -52,6 +61,10 @@ func newRemoverRig(t *testing.T) *removerRig {
 	g.put(t, keptPrefix+recording.SignatureKey, "vault:v1:x", keptUntil)
 	g.put(t, recording.FrameRoot+keptPrefix+"index.json", "{}", keptUntil)
 	return g
+}
+
+func noSessions(t *testing.T) client.Client {
+	return fake.NewClientBuilder().WithScheme(testScheme(t)).Build()
 }
 
 func (g *removerRig) put(t *testing.T, key, body string, lock time.Time) {
@@ -71,22 +84,19 @@ func (g *removerRig) remind(t *testing.T) {
 
 // restart is a new process: it has the store and nothing in memory.
 func (g *removerRig) restart() {
-	g.r = &Remover{Store: g.st, Now: func() time.Time { return g.now }, Events: g.ev, Source: "test"}
+	g.r = &Remover{Store: g.st, Sessions: g.c, Now: func() time.Time { return g.now }, Events: g.ev, Source: "test"}
 }
 
 // pass is one pass at the present instant, and how long until the next.
 func (g *removerRig) pass() time.Duration {
-	if next := g.r.pass(context.Background()); !next.IsZero() {
-		return next.Sub(g.now)
-	}
-	return -1
+	return g.r.pass(context.Background()).Sub(g.now)
 }
 
-// run passes until nothing is due any more, or n times.
+// run passes until no reminder is left, or n times.
 func (g *removerRig) run(n int) {
 	for range n {
 		d := g.pass()
-		if d < 0 {
+		if !slices.ContainsFunc(g.st.Keys(), func(k string) bool { return strings.HasPrefix(k, recording.DueRoot) }) {
 			return
 		}
 		g.now = g.now.Add(d)
@@ -115,8 +125,8 @@ func (g *removerRig) entry(t *testing.T, key string) *recording.Removal {
 // event was sent and no reminder is left.
 func (g *removerRig) ended(t *testing.T) {
 	t.Helper()
-	if want := []string{recording.BeganKey(keptPrefix), recording.RemovedKey(keptPrefix)}; !slices.Equal(g.st.Keys(), want) {
-		t.Fatalf("the store holds %v, want the entry %v alone", g.st.Keys(), want)
+	if want := []string{recording.BeganKey(keptPrefix), recording.IntentKey(keptPrefix), recording.RemovedKey(keptPrefix)}; !slices.Equal(g.st.Keys(), want) {
+		t.Fatalf("the store holds %v, want the entries %v alone", g.st.Keys(), want)
 	}
 	if e := g.entry(t, recording.RemovedKey(keptPrefix)); e.RemovedAt == "" || e.Reason != recording.ReasonKeepingTimeEnded || e.RemovedBy != removedBy {
 		t.Fatalf("the entry %+v", e)
@@ -292,7 +302,7 @@ func TestRemover_AStoreThatAnswersWrong(t *testing.T) {
 			t.Fatalf("%s: sent %v", name, g.ev.got)
 		}
 		g.st.Kept, g.st.Fail, g.st.Listed = nil, nil, nil
-		if g.entry(t, recording.RemovedKey(keptPrefix)) != nil || len(g.held()) != 5 || !slices.Contains(g.st.Keys(), recording.DueKey(keptDue, keptPrefix)) {
+		if g.entry(t, recording.BeganKey(keptPrefix)) != nil || g.entry(t, recording.RemovedKey(keptPrefix)) != nil || len(g.held()) != 5 || !slices.Contains(g.st.Keys(), recording.DueKey(keptDue, keptPrefix)) {
 			t.Fatalf("%s: the store holds %v", name, g.st.Keys())
 		}
 		g.now = g.now.Add(removeRetry)
@@ -307,7 +317,7 @@ func TestRemover_AnUnreadManifest(t *testing.T) {
 	g := newRemoverRig(t)
 	g.now = keptDue
 	g.r.Store = &manifestUnread{Store: g.st}
-	if d := g.pass(); d > removeRetry || len(g.held()) != 5 || g.entry(t, recording.BeganKey(keptPrefix)) != nil {
+	if d := g.pass(); d > removeRetry || len(g.held()) != 5 || g.entry(t, recording.IntentKey(keptPrefix)) != nil {
 		t.Fatalf("again in %s, the store holds %v", d, g.st.Keys())
 	}
 }
@@ -368,7 +378,7 @@ func TestRemover_EventRefused(t *testing.T) {
 func TestRemover_Loop(t *testing.T) {
 	(*Remover)(nil).Expect(t0)
 	st, ev := &recordingtest.Store{}, &sender{}
-	r := &Remover{Store: st, Now: time.Now, Events: ev}
+	r := &Remover{Store: st, Sessions: noSessions(t), Now: time.Now, Events: ev}
 	r.Expect(t0)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -401,5 +411,273 @@ func TestRemover_Loop(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil || !r.NeedLeaderElection() {
 		t.Errorf("the loop ended with %v; one replica removes: %t", err, r.NeedLeaderElection())
+	}
+}
+
+// TestRemover_OneEmptyListAtTheStart: a store that starts together with the
+// controller answers its first list empty and without an error. The loop looks
+// again soon, also when a new session tells it of an instant a year away.
+func TestRemover_OneEmptyListAtTheStart(t *testing.T) {
+	st, chunk := &recordingtest.Store{}, keptPrefix+"typescript-0/00000001.chunk"
+	for key, body := range map[string]string{recording.DueKey(t0, keptPrefix): `{"prefix":"` + keptPrefix + `","keepDays":1}`, chunk: "$ ls"} {
+		if err := st.Put(context.Background(), key, []byte(body), nil, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &Remover{Store: &emptyAtFirst{Store: st}, Sessions: noSessions(t), Now: time.Now, Events: &sender{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Start(ctx) }()
+	next := func() time.Time {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.next
+	}
+	for end := time.Now().Add(10 * time.Second); next().IsZero() && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	}
+	r.Expect(time.Now().AddDate(1, 0, 1))
+	if in := time.Until(next()); in > sealRetry {
+		t.Errorf("after one empty list the loop looks again in %s", in)
+	}
+	cancel()
+	<-done
+	if r.pass(context.Background()); len(st.Versions(chunk)) != 0 {
+		t.Error("the next look did not remove what is due")
+	}
+}
+
+type emptyAtFirst struct {
+	*recordingtest.Store
+	asked bool
+}
+
+func (e *emptyAtFirst) List(ctx context.Context, prefix string) ([]recording.Object, error) {
+	if !e.asked {
+		e.asked = true
+		return nil, nil
+	}
+	return e.Store.List(ctx, prefix)
+}
+
+// TestRemover_LooksAtLeastOnceADay: whatever the lists say, empty for as long
+// as they like, the time to the next look has an end.
+func TestRemover_LooksAtLeastOnceADay(t *testing.T) {
+	g := newRemoverRig(t)
+	g.st.Listed = func([]recording.Object) []recording.Object { return nil }
+	for want := range slices.Values([]time.Duration{sealRetry, lookAgain, lookAgain}) {
+		if d := g.pass(); d != want {
+			t.Fatalf("an empty list: again in %s, want %s", d, want)
+		}
+		g.now = g.now.Add(sealRetry)
+	}
+	g.st.Listed = nil
+	g.pass()
+	if d := g.pass(); d != lookAgain {
+		t.Errorf("a reminder due in %s: again in %s", keptDue.Sub(g.now), d)
+	}
+}
+
+// TestRemover_NothingEarly: no manifest that is missing, unreadable or
+// changed later, and no reminder that is not the recording's own, removes an
+// object early or leaves an entry that a removal began.
+func TestRemover_NothingEarly(t *testing.T) {
+	manifests := func(bodies ...string) func(*testing.T, *removerRig) {
+		return func(t *testing.T, g *removerRig) {
+			g.st.Remove(keptPrefix + recording.ManifestKey)
+			for _, body := range bodies {
+				g.put(t, keptPrefix+recording.ManifestKey, body, keptDue.AddDate(0, 0, 2))
+			}
+		}
+	}
+	foreign := func(t *testing.T, g *removerRig) {
+		if err := recording.Remind(context.Background(), g.st, t0.Add(time.Second), recording.Reminder{Prefix: keptPrefix, KeepDays: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, c := range map[string]struct {
+		now  time.Time
+		edit func(*testing.T, *removerRig)
+	}{
+		"no manifest, a second before it is due": {keptDue.Add(-time.Second), manifests()},
+		"a manifest without a keeping time":      {keptDue, manifests("{}")},
+		"a manifest that is not JSON":            {keptDue, manifests("x")},
+		"a later manifest with an earlier end": {keptDue, manifests(`{"retainUntil":"`+events.Time(keptDue.AddDate(0, 0, 2))+`"}`,
+			`{"retainUntil":"2020-01-01T00:00:00Z"}`)},
+		"a second reminder that is due":                  {t0.Add(time.Hour), foreign},
+		"a second reminder that is due, and no manifest": {t0.Add(time.Hour), func(t *testing.T, g *removerRig) { manifests()(t, g); foreign(t, g) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRemoverRig(t)
+			c.edit(t, g)
+			g.now = c.now
+			before := g.held()
+			for range 4 {
+				g.pass()
+			}
+			if !slices.Equal(g.held(), before) || g.entry(t, recording.BeganKey(keptPrefix)) != nil || len(g.ev.got) != 0 {
+				t.Errorf("the store holds %v, had %v; events %v", g.st.Keys(), before, g.ev.got)
+			}
+		})
+	}
+}
+
+// TestRemover_OnlyItsOwn: a recording whose UID begins alike, of another
+// Organization, of the platform or of another day is not touched.
+func TestRemover_OnlyItsOwn(t *testing.T) {
+	g := newRemoverRig(t)
+	others := []string{strings.TrimSuffix(keptPrefix, "/") + "0/"}
+	for old, other := range map[string]string{"org/acme/": "org/acme2/", "org/acme": "platform", "/20/": "/21/"} {
+		others = append(others, strings.Replace(keptPrefix, old, other, 1))
+	}
+	for _, o := range others {
+		g.put(t, o+"typescript-0/00000001.chunk", "another recording", keptDue)
+	}
+	g.now = keptDue
+	g.run(9)
+	for _, o := range others {
+		if len(g.st.Versions(o+"typescript-0/00000001.chunk")) != 1 {
+			t.Errorf("%s was touched", o)
+		}
+		g.st.Remove(o + "typescript-0/00000001.chunk")
+	}
+	g.ended(t)
+}
+
+// TestRemover_AStoreThatStillRefuses: a store that refuses a delete although
+// the lock has ended is asked once in removeRetry, writes no second entry and
+// causes no event, and the other recordings are removed all the same.
+func TestRemover_AStoreThatStillRefuses(t *testing.T) {
+	g := newRemoverRig(t)
+	g.put(t, keptPrefix+"typescript-0/00000000.chunk", "held", keptDue.AddDate(1, 0, 0))
+	second := "org/zeta/2026/11/20/7c0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a22/"
+	if err := recording.Remind(context.Background(), g.st, keptDue, recording.Reminder{Prefix: second, SessionUID: "7c0f6f0e", KeepDays: keptDays}); err != nil {
+		t.Fatal(err)
+	}
+	g.put(t, second+"typescript-0/00000001.chunk", "x", keptDue)
+	g.now = keptDue
+	g.run(9)
+	asked := g.now
+	for range 144 {
+		g.now = g.now.Add(g.pass())
+	}
+	if d := g.now.Sub(asked); d < 143*removeRetry {
+		t.Errorf("144 passes in %s: the refusal is asked for too often", d)
+	}
+	if len(g.st.Versions(second+"typescript-0/00000001.chunk")) != 0 || len(g.ev.got) != 1 || g.ev.got[0].ID != "7c0f6f0e/removed" {
+		t.Errorf("the other recording: the store holds %v, sent %v", g.st.Keys(), g.ev.got)
+	}
+	if n := len(g.st.Versions(recording.IntentKey(keptPrefix))); n != 1 || g.entry(t, recording.BeganKey(keptPrefix)) != nil || len(g.held()) != 6 {
+		t.Errorf("the refused one: %d intents, the store holds %v", n, g.st.Keys())
+	}
+}
+
+// unsealedRig is a session of a target with one day of keeping time whose
+// controller was away until the locks of its chunk had ended, and that ends
+// only then, with the Remover beside its controller.
+func unsealedRig(t *testing.T) (g *sessRig, rm *Remover, chunk string) {
+	t.Helper()
+	g = active(t, acmeNS())
+	if code := g.put("typescript-0", 1, "$ ls\r\n"); code != 204 {
+		t.Fatal(code)
+	}
+	g.update(t, &accessv1.AccessSession{}, sessKey, func(o client.Object) { o.(*accessv1.AccessSession).Spec.RetentionDays = 1 })
+	s, ctx := g.session(t), context.Background()
+	prefix, due := s.Status.Recording.Prefix, recording.ChunkLock(s.CreationTimestamp.Time, 1)
+	chunk = prefix + "typescript-0/00000001.chunk"
+	v := g.st.Versions(chunk)[0]
+	for _, k := range g.st.Keys() {
+		if k == chunk || strings.HasPrefix(k, recording.DueRoot) {
+			g.st.Remove(k)
+		}
+	}
+	if err := errors.Join(g.st.Put(ctx, chunk, v.Body, v.Meta, due), recording.Remind(ctx, g.st, due,
+		recording.Reminder{Prefix: prefix, SessionUID: string(s.UID), Namespace: s.Namespace, Session: s.Name, KeepDays: 1})); err != nil {
+		t.Fatal(err)
+	}
+	g.now = due.Add(time.Minute)
+	rm = &Remover{Store: g.st, Sessions: g.c, Now: func() time.Time { return g.now }, Events: &sender{}}
+	if rm.pass(ctx); len(g.st.Versions(chunk)) != 1 {
+		t.Fatal("the recording of a session that has not ended was removed")
+	}
+	g.r.Signals.Post(g.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+	for range 3 {
+		if _, err := g.r.Reconcile(ctx, ctrl.Request{NamespacedName: sessKey}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := g.session(t); s.Status.Recording.SealedAt == nil || s.Status.Recording.State != accessv1.RecordingStreaming {
+		t.Fatalf("the session is not being sealed: %+v", s.Status.Recording)
+	}
+	return g, rm, chunk
+}
+
+// TestRemover_UnsealedCountsFromTheSeal: an unsealed recording stays for its
+// keeping time from the instant its session states as the seal's, also when
+// the locks of its chunks ended before; and it can still be sealed then.
+func TestRemover_UnsealedCountsFromTheSeal(t *testing.T) {
+	g, rm, chunk := unsealedRig(t)
+	end := g.session(t).Status.Recording.SealedAt.Add(24 * time.Hour)
+	back := g.now
+	for _, now := range []time.Time{g.now, end.Add(-time.Second)} {
+		g.now = now
+		if rm.pass(context.Background()); len(g.st.Versions(chunk)) != 1 {
+			t.Fatalf("removed %s before its keeping time ended", end.Sub(now))
+		}
+	}
+	g.now = back.Add(sealRetryMax)
+	if s, h := g.closing(t), g.healthy(t); s.Status.Recording.State != accessv1.RecordingSealed {
+		t.Errorf("the session says %s: %s; the recording %+v", h.Reason, h.Message, s.Status.Recording)
+	}
+}
+
+// TestRemover_NeverSealedInTime: a recording that was not sealed before its
+// keeping time ended is removed then, and its session says that and never that
+// the recording was changed.
+func TestRemover_NeverSealedInTime(t *testing.T) {
+	g, rm, chunk := unsealedRig(t)
+	end := g.session(t).Status.Recording.SealedAt.Add(24 * time.Hour)
+	g.now = end
+	for range 3 {
+		g.now = rm.pass(context.Background())
+	}
+	if len(g.st.Versions(chunk)) != 0 {
+		t.Fatalf("the store holds %v", g.st.Keys())
+	}
+	s, h := g.closing(t), g.healthy(t)
+	if s.Status.Recording.State != accessv1.RecordingFailed || h.Reason != "KeepingTimeEnded" || !strings.Contains(h.Message, events.Time(end)) {
+		t.Errorf("the session says %s: %s; the recording %+v", h.Reason, h.Message, s.Status.Recording)
+	}
+}
+
+// TestRemover_WhichSessionTells: only the recording's own session tells when
+// its keeping time began.
+func TestRemover_WhichSessionTells(t *testing.T) {
+	sealed := metav1.NewTime(keptDue)
+	for name, c := range map[string]struct {
+		uid  string
+		rec  *accessv1.RecordingStatus
+		held bool
+	}{
+		"streaming, no instant yet": {sessUID, &accessv1.RecordingStatus{State: accessv1.RecordingStreaming}, true},
+		"being sealed":              {sessUID, &accessv1.RecordingStatus{State: accessv1.RecordingStreaming, SealedAt: &sealed}, true},
+		"failed, with no instant":   {sessUID, &accessv1.RecordingStatus{State: accessv1.RecordingFailed}, false},
+		"no recording":              {sessUID, nil, false},
+		"another of the same name":  {"7c0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a22", &accessv1.RecordingStatus{State: accessv1.RecordingStreaming}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRemoverRig(t)
+			g.st.Remove(keptPrefix + recording.ManifestKey)
+			g.st.Remove(keptPrefix + recording.SignatureKey)
+			s := &accessv1.AccessSession{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "s-1", UID: types.UID(c.uid)}}
+			s.Status.Recording = c.rec
+			if err := g.c.Create(context.Background(), s); err != nil {
+				t.Fatal(err)
+			}
+			g.now = keptDue
+			g.pass()
+			if held := len(g.held()) != 0; held != c.held {
+				t.Errorf("the store holds %v", g.st.Keys())
+			}
+		})
 	}
 }

@@ -943,6 +943,22 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 			return false, wait, nil // the write of the digest wakes a pass at once
 		}
 	}
+	// The Remover removes nothing of this recording before until, and from its
+	// intent on a missing chunk is a removal, never a broken recording.
+	if !until.After(now) {
+		var gone recording.Removal
+		found, err := recording.ReadJSON(ctx, r.Store, recording.IntentKey(rec.Prefix), &gone)
+		if err != nil {
+			return false, 0, err
+		}
+		if found {
+			r.sealing.Delete(s.UID)
+			rec.State = accessv1.RecordingFailed
+			meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: accessv1.ConditionRecordingHealthy, Status: metav1.ConditionFalse, LastTransitionTime: metav1.NewTime(now),
+				Reason: "KeepingTimeEnded", Message: "the recording was not sealed before its keeping time ended at " + gone.RetainUntil + ", so it is no longer kept and nothing is signed"})
+			return true, 0, nil
+		}
+	}
 	b, signature, err := recording.Seal(ctx, r.Store, r.Signer, rec.Prefix, rec.ManifestSHA256, stored, &m, lock)
 	if errors.Is(err, recording.ErrUnrecorded) {
 		rec.ManifestSHA256 = recording.Digest(b)

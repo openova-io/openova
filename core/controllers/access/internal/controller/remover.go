@@ -8,8 +8,11 @@ import (
 	"sync"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/access/internal/events"
 	"github.com/openova-io/openova/core/controllers/access/internal/recording"
 )
@@ -30,36 +33,49 @@ const removedBy = "access-controller"
 // object whose lock still holds.
 const removeRetry = 10 * time.Minute
 
+// lookAgain is the longest the Remover sleeps, whatever the last list said and
+// whatever an Expect says: a list that lacked a reminder and showed no error
+// delays a removal by a day at most, never until the next session begins.
+const lookAgain = 24 * time.Hour
+
 // Remover removes each recording once its keeping time has ended, and leaves
 // an entry (ACC-643). It works off the reminders the reconciler stores before
-// a recording begins, so it needs neither the session nor its target. It
-// lists them at its start, when the next one is due and after a removal, and
-// sleeps in between.
+// a recording begins, so a recording ends also when its session or its target
+// is gone. It lists them at its start, when the next one is due, after a
+// removal and once in lookAgain, and sleeps in between.
+//
+// The keeping time ends when the signed manifest says so. A recording without
+// one is kept as long from the instant its session states as the seal's; and
+// where no session is left that could state one, until the reminder is due,
+// a day and the keeping time after the session's creation (keptUntil).
 //
 // Every step can be repeated, and the reminder goes last, so a restart at any
-// point begins the same removal again. In this order: the entry that the
-// removal began; the objects of the recording and its frame index, every
-// version, the manifest last; the entry that it is removed, only after two
-// lists sealRetry apart had none of them, as a list of a store that restarts
-// may be empty and show no error; the event; the reminder.
+// point begins the same removal again. In this order: the intent, which claims
+// nothing; the objects of the recording and its frame index, every version,
+// the manifest last, and after the first of them the entry that the removal
+// began; the entry that it is removed, only after two lists sealRetry apart
+// had none of them, as a list of a store that restarts may be empty and show
+// no error; the event; the reminder.
 type Remover struct {
-	Store  RemovalStore
-	Now    func() time.Time
-	Events events.Sender
-	Source string
+	Store    RemovalStore
+	Sessions client.Reader // the live sessions, never a cache that may lag
+	Now      func() time.Time
+	Events   events.Sender
+	Source   string
 
 	mu   sync.Mutex
-	next time.Time     // when the loop looks again; zero: at an Expect
+	next time.Time     // when the loop looks again; zero while a pass runs
 	wake chan struct{} // of one place; made by the loop
 
-	seen  []string                 // the reminders of the list before
-	empty map[string]*emptyListing // by the recording's prefix
+	listed bool                     // whether seen is a list's answer
+	seen   []string                 // the reminders of the list before
+	empty  map[string]*emptyListing // by the recording's prefix
 }
 
 // emptyListing is what was seen since a list first had nothing of a recording.
 type emptyListing struct {
-	since time.Time
-	began bool // the entry that the removal began was read
+	since    time.Time
+	intended bool // the intent was read
 }
 
 // NeedLeaderElection is true: one replica removes.
@@ -95,7 +111,7 @@ func (r *Remover) Start(ctx context.Context) error {
 		r.mu.Unlock()
 		next := r.pass(ctx)
 		r.mu.Lock()
-		if !next.IsZero() && (r.next.IsZero() || next.Before(r.next)) {
+		if r.next.IsZero() || next.Before(r.next) {
 			r.next = next
 		}
 		r.mu.Unlock()
@@ -111,24 +127,21 @@ func (r *Remover) sleep(ctx context.Context) bool {
 		r.mu.Lock()
 		next := r.next
 		r.mu.Unlock()
-		var due <-chan time.Time
-		if !next.IsZero() {
-			t := time.NewTimer(next.Sub(r.Now()))
-			defer t.Stop()
-			due = t.C
-		}
+		t := time.NewTimer(next.Sub(r.Now()))
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return false
-		case <-due:
+		case <-t.C:
 			return true
 		case <-r.wake:
+			t.Stop()
 		}
 	}
 }
 
 // pass carries every due removal one step on and gives the instant of the
-// next pass, zero when no reminder is left.
+// next pass, at most lookAgain away.
 func (r *Remover) pass(ctx context.Context) time.Time {
 	logger, now := log.FromContext(ctx).WithName("recording-remover"), r.Now()
 	objs, err := r.Store.List(ctx, recording.DueRoot)
@@ -137,9 +150,9 @@ func (r *Remover) pass(ctx context.Context) time.Time {
 		return now.Add(sealRetry)
 	}
 	keys := make([]string, 0, len(objs))
-	var next time.Time
+	next := now.Add(lookAgain)
 	at := func(t time.Time) {
-		if next.IsZero() || t.Before(next) {
+		if t.Before(next) {
 			next = t
 		}
 	}
@@ -164,11 +177,12 @@ func (r *Remover) pass(ctx context.Context) time.Time {
 		}
 	}
 	// A list of a store that restarts may be short and show no error, so it
-	// counts only once the next list has the same reminders.
-	if !slices.Equal(keys, r.seen) {
+	// counts only once the next list has the same reminders. The first list
+	// has none before it, so an empty one is asked again too.
+	if !r.listed || !slices.Equal(keys, r.seen) {
 		at(now.Add(sealRetry))
 	}
-	r.seen = keys
+	r.listed, r.seen = true, keys
 	return next
 }
 
@@ -179,25 +193,15 @@ func (r *Remover) remove(ctx context.Context, dueKey, prefix string, now time.Ti
 	if found, err := recording.ReadJSON(ctx, r.Store, dueKey, &rem); err != nil || !found || rem.Prefix != prefix {
 		return time.Time{}, errors.Join(err, fmt.Errorf("the reminder %s was not read (listed: %t, for %q)", dueKey, found, rem.Prefix))
 	}
-	// The manifest states the keeping time as counted from the seal. Where that
-	// ends later, the whole recording stays, also the chunks no lock holds.
-	var m recording.Manifest
-	sealed, err := recording.ReadJSON(ctx, r.Store, prefix+recording.ManifestKey, &m)
-	if err != nil {
-		return time.Time{}, err
-	}
-	if sealed {
-		until, err := time.Parse(time.RFC3339, m.RetainUntil)
-		if err != nil {
-			return time.Time{}, fmt.Errorf("the manifest of %s states no keeping time: %w", prefix, err)
-		}
-		if until.After(now) {
-			return until, nil
-		}
-	}
 	due, _, err := recording.ParseDueKey(dueKey)
 	if err != nil {
 		return time.Time{}, err
+	}
+	// While the keeping time runs, the whole recording stays, also the chunks
+	// no lock holds any more.
+	until, sealed, err := r.keptUntil(ctx, rem, due)
+	if err != nil || until.After(now) {
+		return until, err
 	}
 	var left []recording.Object
 	for _, p := range []string{prefix, recording.FrameRoot + prefix} {
@@ -210,24 +214,32 @@ func (r *Remover) remove(ctx context.Context, dueKey, prefix string, now time.Ti
 	if !sealed && slices.ContainsFunc(left, func(o recording.Object) bool { return o.Key == prefix+recording.ManifestKey }) {
 		return time.Time{}, fmt.Errorf("the manifest of %s is there and was not read", prefix)
 	}
-	var entry recording.Removal
-	began, err := recording.ReadJSON(ctx, r.Store, recording.BeganKey(prefix), &entry)
+	var entry, begun recording.Removal
+	intended, err := recording.ReadJSON(ctx, r.Store, recording.IntentKey(prefix), &entry)
 	if err != nil {
 		return time.Time{}, err
 	}
+	began, err := recording.ReadJSON(ctx, r.Store, recording.BeganKey(prefix), &begun)
+	if err != nil {
+		return time.Time{}, err
+	}
+	begin := func() error {
+		if began {
+			return nil
+		}
+		begun, began = entry, true
+		begun.BeganAt = events.Time(now)
+		return r.keep(ctx, recording.BeganKey(prefix), begun, now)
+	}
 	if len(left) > 0 {
 		delete(r.empty, prefix)
-		if !began {
-			entry = recording.Removal{Reminder: rem, RetainUntil: events.Time(due), RemovedBy: removedBy,
-				Reason: recording.ReasonKeepingTimeEnded, BeganAt: events.Time(now)}
-			if sealed {
-				entry.RetainUntil = m.RetainUntil
-			}
-			if err := r.keep(ctx, recording.BeganKey(prefix), entry, now); err != nil {
+		if !intended {
+			entry = recording.Removal{Reminder: rem, RetainUntil: events.Time(until), RemovedBy: removedBy, Reason: recording.ReasonKeepingTimeEnded}
+			if err := r.keep(ctx, recording.IntentKey(prefix), entry, now); err != nil {
 				return time.Time{}, err
 			}
 		}
-		return now.Add(sealRetry), r.delete(ctx, prefix, left)
+		return now.Add(sealRetry), r.delete(ctx, prefix, left, begin)
 	}
 	seen := r.empty[prefix]
 	if seen == nil {
@@ -237,15 +249,20 @@ func (r *Remover) remove(ctx context.Context, dueKey, prefix string, now time.Ti
 		}
 		r.empty[prefix] = seen
 	}
-	seen.began = seen.began || began
+	seen.intended = seen.intended || intended
 	if now.Sub(seen.since) < sealRetry {
 		return seen.since.Add(sealRetry), nil
 	}
-	if seen.began {
-		if !began {
-			return time.Time{}, fmt.Errorf("the entry %s was listed before and is not now", recording.BeganKey(prefix))
+	if seen.intended {
+		if !intended {
+			return time.Time{}, fmt.Errorf("the entry %s was listed before and is not now", recording.IntentKey(prefix))
 		}
-		if err := r.record(ctx, prefix, entry, now); err != nil {
+		// After a process that ended between its first delete and the entry of
+		// it, nothing is left whose delete could write that entry.
+		if err := begin(); err != nil {
+			return time.Time{}, err
+		}
+		if err := r.record(ctx, prefix, begun, now); err != nil {
 			return time.Time{}, err
 		}
 	} // else nothing was recorded, so nothing was removed and no entry says so
@@ -253,17 +270,54 @@ func (r *Remover) remove(ctx context.Context, dueKey, prefix string, now time.Ti
 	if err != nil {
 		return time.Time{}, err
 	}
-	if err := r.delete(ctx, prefix, vs); err != nil {
+	if err := r.delete(ctx, prefix, vs, func() error { return nil }); err != nil {
 		return time.Time{}, err
 	}
 	delete(r.empty, prefix)
 	return time.Time{}, nil
 }
 
+// keptUntil is the end of a recording's keeping time, and whether its manifest
+// states it. Without a manifest the session tells: the time counts from the
+// instant it states as the seal's, and while it still has a recording to seal
+// and states none, no end is known and nothing is removed. Without such a
+// session the reminder's instant is the end.
+func (r *Remover) keptUntil(ctx context.Context, rem recording.Reminder, due time.Time) (time.Time, bool, error) {
+	var m recording.Manifest
+	sealed, err := recording.ReadJSON(ctx, r.Store, rem.Prefix+recording.ManifestKey, &m)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if sealed {
+		until, err := time.Parse(time.RFC3339, m.RetainUntil)
+		if err != nil {
+			return time.Time{}, true, fmt.Errorf("the manifest of %s states no keeping time: %w", rem.Prefix, err)
+		}
+		return until, true, nil
+	}
+	var s accessv1.AccessSession
+	err = r.Sessions.Get(ctx, client.ObjectKey{Namespace: rem.Namespace, Name: rem.Session}, &s)
+	if client.IgnoreNotFound(err) != nil {
+		return time.Time{}, false, fmt.Errorf("the session of the unsealed recording %s was not read: %w", rem.Prefix, err)
+	}
+	if apierrors.IsNotFound(err) || string(s.UID) != rem.SessionUID || s.Status.Recording == nil {
+		return due, false, nil
+	}
+	switch rec := s.Status.Recording; {
+	case rec.SealedAt != nil:
+		if until := rec.SealedAt.Add(time.Duration(rem.KeepDays) * 24 * time.Hour).UTC(); until.After(due) {
+			return until, false, nil
+		}
+	case rec.State == accessv1.RecordingStreaming:
+		return time.Time{}, false, fmt.Errorf("the session of %s is not closed yet, so the keeping time of its recording has not begun", rem.Prefix)
+	}
+	return due, false, nil
+}
+
 // delete deletes the versions, the manifest's last and its signature's before
 // it, and stops at the first the store refuses: while a manifest is there, it
-// states the keeping time to every reader.
-func (r *Remover) delete(ctx context.Context, prefix string, vs []recording.Object) error {
+// states the keeping time to every reader. It calls deleted after each.
+func (r *Remover) delete(ctx context.Context, prefix string, vs []recording.Object, deleted func() error) error {
 	rank := func(o recording.Object) int {
 		return slices.Index([]string{prefix + recording.SignatureKey, prefix + recording.ManifestKey}, o.Key)
 	}
@@ -271,6 +325,9 @@ func (r *Remover) delete(ctx context.Context, prefix string, vs []recording.Obje
 	for _, o := range vs {
 		if err := r.Store.Delete(ctx, o.Key, o.VersionID); err != nil {
 			return fmt.Errorf("delete %s version %s: %w", o.Key, o.VersionID, err)
+		}
+		if err := deleted(); err != nil {
+			return err
 		}
 	}
 	return nil

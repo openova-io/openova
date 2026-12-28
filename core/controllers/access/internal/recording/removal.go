@@ -3,9 +3,7 @@ package recording
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 )
@@ -13,8 +11,9 @@ import (
 // ChunkLock is the instant until which every chunk of a session's recording
 // is locked, and the earliest at which the recording is removed: the keeping
 // time of the session's target from the session's creation, and one day for
-// the session itself, so a chunk is never free before the keeping time that
-// is counted from the seal has ended.
+// the session itself, which ends within it. A seal that comes later than that
+// day ends the keeping time later than this instant: the seal then locks the
+// chunks longer, and the removal waits for the end the seal states.
 func ChunkLock(created time.Time, keepDays int32) time.Time {
 	return created.Add(time.Duration(keepDays+1) * 24 * time.Hour).UTC()
 }
@@ -79,14 +78,54 @@ type Removal struct {
 	RetainUntil string `json:"retainUntil"`
 	RemovedBy   string `json:"removedBy"`
 	Reason      string `json:"reason"`
-	BeganAt     string `json:"beganAt"`
+	BeganAt     string `json:"beganAt,omitempty"`   // empty while nothing is deleted
 	RemovedAt   string `json:"removedAt,omitempty"` // empty while the removal is under way
 }
 
-// BeganKey is the entry written before the first object of a recording is
-// deleted, RemovedKey the one written once the store holds none of them.
+// IntentKey is written before the first object of a recording is deleted and
+// claims no removal: it lets a controller that starts again tell a recording
+// whose objects are gone from a session that recorded nothing. BeganKey is the
+// entry written once the store has deleted the first object, RemovedKey the
+// one written once it holds none of them.
+func IntentKey(prefix string) string  { return RemovalRoot + prefix + "intent.json" }
 func BeganKey(prefix string) string   { return RemovalRoot + prefix + "began.json" }
 func RemovedKey(prefix string) string { return RemovalRoot + prefix + "removed.json" }
+
+// NoLongerKept is the one sentence every reader gets from the end of the
+// keeping time on, before the removal, during it and after it.
+func (e *Removal) NoLongerKept() string {
+	return "the recording is no longer kept for replay: its keeping time ended on " + e.RetainUntil
+}
+
+// Ended is asked by every reader of a recording before it reads a chunk or
+// judges a seal: ended is not nil from the end of the keeping time on. The
+// manifest as stored says when that is; it goes last in a removal, so without
+// it the entry that stays says so. m is that manifest, not verified, and nil
+// when the store holds none.
+func Ended(ctx context.Context, st Store, prefix string, now time.Time) (m *Manifest, ended *Removal, err error) {
+	past := func(until string) bool {
+		t, err := time.Parse(time.RFC3339, until)
+		return err == nil && !t.After(now)
+	}
+	stored := &Manifest{}
+	if found, err := ReadJSON(ctx, st, prefix+ManifestKey, stored); err != nil {
+		return nil, nil, err
+	} else if found {
+		if past(stored.RetainUntil) {
+			ended = &Removal{Reminder: Reminder{Prefix: prefix, ReviewerGroups: stored.ReviewerGroups}, RetainUntil: stored.RetainUntil}
+		}
+		return stored, ended, nil
+	}
+	for _, key := range []string{RemovedKey(prefix), BeganKey(prefix)} {
+		e := &Removal{}
+		if found, err := ReadJSON(ctx, st, key, e); err != nil {
+			return nil, nil, err
+		} else if found && past(e.RetainUntil) {
+			return nil, e, nil
+		}
+	}
+	return nil, nil, nil
+}
 
 // PutJSON stores v under a key, locked until an instant.
 func PutJSON(ctx context.Context, st Store, key string, v any, retainUntil time.Time) error {
@@ -96,9 +135,6 @@ func PutJSON(ctx context.Context, st Store, key string, v any, retainUntil time.
 	}
 	return st.Put(ctx, key, b, nil, retainUntil)
 }
-
-// maxSmall is more than any reminder, entry or manifest holds.
-const maxSmall = 4 << 20
 
 // ReadJSON reads the oldest version of a key into v; false when the store
 // lists no such key.
@@ -111,16 +147,12 @@ func ReadJSON(ctx context.Context, st Store, key string, v any) (bool, error) {
 		if o.Key != key {
 			continue
 		}
-		body, _, err := st.Get(ctx, o.Key, o.VersionID)
+		b, _, err := read(ctx, st, o, maxManifest)
 		if err != nil {
 			return false, err
 		}
-		b, err := io.ReadAll(io.LimitReader(body, maxSmall))
-		if err := errors.Join(err, body.Close()); err != nil {
-			return false, err
-		}
 		if err := json.Unmarshal(b, v); err != nil {
-			return false, fmt.Errorf("%s: %w", key, err)
+			return false, &IntegrityError{Detail: key + " is not the JSON it should be: " + err.Error()}
 		}
 		return true, nil
 	}

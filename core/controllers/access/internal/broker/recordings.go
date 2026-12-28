@@ -4,14 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 
@@ -254,13 +252,26 @@ func (b *Broker) verified(w http.ResponseWriter, r *http.Request, id Identity) (
 		fail(w, http.StatusServiceUnavailable, "unavailable", "no recordings bucket is bound to this broker")
 		return nil, "", false
 	}
+	// From the end of its keeping time on a recording is not replayed, also
+	// while the store still holds it. The entry of a removed one names no
+	// person, so a reviewer who was the subject reads the same sentence, which
+	// has nothing of the recording in it.
+	stored, ended, err := recording.Ended(r.Context(), b.Store, prefix, b.Now())
+	switch {
+	case err != nil:
+		refuseRead(w, r, err)
+		return nil, "", false
+	case stored != nil && !mayReplay(w, id, stored.Subject, stored.ReviewerGroups),
+		stored == nil && ended != nil && !mayReplay(w, id, "", ended.ReviewerGroups):
+		return nil, "", false
+	case ended != nil:
+		fail(w, http.StatusGone, "retention-ended", ended.NoLongerKept())
+		return nil, "", false
+	}
 	objs, err := b.Store.List(r.Context(), prefix)
 	if err != nil {
 		refuseRead(w, r, err)
 		return nil, "", false
-	}
-	indexOf := func(key string) int {
-		return slices.IndexFunc(objs, func(o recording.Object) bool { return o.Key == prefix+key })
 	}
 	// The seal puts the manifest, has it signed, then puts the signature: only
 	// while the session's status says the seal of this prefix is still going is
@@ -276,86 +287,25 @@ func (b *Broker) verified(w http.ResponseWriter, r *http.Request, id Identity) (
 			fail(w, http.StatusConflict, "integrity-failed", "the recording does not verify, so it is not replayed: "+missing)
 		}
 	}
-	// The manifest goes last when a recording is removed, so without it the
-	// entry that stays says what became of the recording.
-	if indexOf(recording.ManifestKey) < 0 && !sealing {
-		if removed, err := b.removed(w, r, id, prefix); err != nil {
-			refuseRead(w, r, err)
-			return nil, "", false
-		} else if removed {
-			return nil, "", false
-		}
-	}
 	if len(objs) == 0 {
 		fail(w, http.StatusNotFound, "not-found", "no recording of the session "+strconv.Quote(r.PathValue("uid")))
 		return nil, "", false
 	}
-	i := indexOf(recording.ManifestKey)
-	if i < 0 {
+	if stored == nil {
 		unsealed("it has no manifest")
 		return nil, "", false
 	}
-	m := &recording.Manifest{}
-	if err := b.readManifest(r.Context(), objs[i], m); err != nil {
-		refuseRead(w, r, err)
-		return nil, "", false
-	}
-	if !mayReplay(w, id, m.Subject, m.ReviewerGroups) {
-		return nil, "", false
-	}
-	// From the end of its keeping time on a recording is not replayed, also
-	// while the store still holds it: its removal takes the chunks first.
-	if until, err := time.Parse(time.RFC3339, m.RetainUntil); err == nil && !until.After(b.Now()) {
-		fail(w, http.StatusGone, "retention-ended", "the recording was kept until "+m.RetainUntil+"; its keeping time has ended, so it is no longer replayed")
-		return nil, "", false
-	}
 	// A manifest with no signature is never verified.
-	if indexOf(recording.SignatureKey) < 0 {
+	if !slices.ContainsFunc(objs, func(o recording.Object) bool { return o.Key == prefix+recording.SignatureKey }) {
 		unsealed("it has a manifest and no signature")
 		return nil, "", false
 	}
-	if m, err = recording.Verify(r.Context(), b.Store, b.Verifier, prefix); err != nil {
+	m, err := recording.Verify(r.Context(), b.Store, b.Verifier, prefix)
+	if err != nil {
 		refuseRead(w, r, err)
 		return nil, "", false
 	}
 	return m, prefix, mayReplay(w, id, m.Subject, m.ReviewerGroups)
-}
-
-// removed answers for a recording that the controller removed, or is removing,
-// once its keeping time had ended (ACC-643), and is false when no entry says
-// so. The entry names no person, so a reviewer who was the subject reads the
-// same sentence, which has nothing of the recording in it.
-func (b *Broker) removed(w http.ResponseWriter, r *http.Request, id Identity, prefix string) (bool, error) {
-	for _, key := range []string{recording.RemovedKey(prefix), recording.BeganKey(prefix)} {
-		var e recording.Removal
-		if found, err := recording.ReadJSON(r.Context(), b.Store, key, &e); err != nil {
-			return false, err
-		} else if !found {
-			continue
-		}
-		if mayReplay(w, id, "", e.ReviewerGroups) {
-			says := "the recording is being removed"
-			if e.RemovedAt != "" {
-				says = "the recording was removed on " + e.RemovedAt
-			}
-			fail(w, http.StatusGone, "retention-ended", says+", because its keeping time ended on "+e.RetainUntil)
-		}
-		return true, nil
-	}
-	return false, nil
-}
-
-func (b *Broker) readManifest(ctx context.Context, o recording.Object, m *recording.Manifest) error {
-	rc, _, err := b.Store.Get(ctx, o.Key, o.VersionID)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rc.Close() }()
-	body, err := io.ReadAll(io.LimitReader(rc, maxManifest+1))
-	if err == nil && (len(body) > maxManifest || json.Unmarshal(body, m) != nil) {
-		err = &recording.IntegrityError{Detail: "the manifest is not a manifest"}
-	}
-	return err
 }
 
 // mayReplay: a member of one of the recording's reviewer groups, and never
