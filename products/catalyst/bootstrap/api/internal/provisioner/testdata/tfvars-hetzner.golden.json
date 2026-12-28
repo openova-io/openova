@@ -85,9 +85,13 @@
   "sovereign_subdomain": "hz",
   "ssh_public_key": "ssh-ed25519 AAAAgoldentestkeyhz owner@example.com",
   "variables": {
+    "CLOUD_ACCESS_KEYS_URL": "",
+    "CLOUD_CONSOLE_SIGN_IN_URL": "",
     "CLOUD_CREDENTIAL_MODE": "supplied",
     "CLOUD_CREDENTIAL_ROTATION_NONCE": "",
     "CLOUD_CREDENTIAL_ROTATION_SCHEDULE": "0 2 1 * *",
+    "CLOUD_KEY_DISABLED_DAYS": "7",
+    "CLOUD_KEY_QUIET_HOURS": "24",
     "DNS_MODE": "delegated",
     "DNS_UPSTREAM_API_URL": "",
     "GITOPS_REPO_URL": "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack",

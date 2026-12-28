@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bucket"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
@@ -105,6 +106,9 @@ type ckSaga struct {
 	NoBack           bool              `json:"noBack,omitempty"`
 	Moving           bool              `json:"moving,omitempty"`
 	MovedAt          string            `json:"movedAt,omitempty"`
+	SnapWay          string            `json:"snapWay,omitempty"` // which way the etcd snapshots' pair was last asked for
+	SnapAt           string            `json:"snapAt,omitempty"`  // and since when
+	SnapTry          int               `json:"snapTry,omitempty"`
 	CarriedAt        string            `json:"carriedAt,omitempty"`
 	ReplacedAt       string            `json:"replacedAt,omitempty"`
 	CountFrom        string            `json:"countFrom,omitempty"` // the quiet time counts from here at the earliest
@@ -681,6 +685,9 @@ func (c *ckRun) firstKey(ctx context.Context) (key, error) {
 			return key{}, err
 		}
 		if k.creds != nil && c.print(k.creds) == c.saga.FirstFingerprint {
+			if k.unsaid {
+				k.shared = c.saga.EndBy == ckByNobody
+			}
 			return k, nil
 		}
 	}
@@ -761,6 +768,9 @@ func (c *ckRun) wrong(ctx context.Context, err error) error {
 // record it deletes itself, in this process.
 func (c *ckRun) make(ctx context.Context) error {
 	s := c.saga
+	if s.KeyID != "" {
+		return nil // Made and recorded by a run that ended right after.
+	}
 	first, err := c.firstKey(ctx)
 	if err != nil {
 		return err
@@ -849,15 +859,20 @@ func (c *ckRun) probeNew(ctx context.Context) error {
 	return &ckRest{reason: whyRefused, keyID: id, detail: "the cloud refuses the entered key; nothing was changed"}
 }
 
-// record is a key as the store holds it.
+// record is a key as the store holds it. A key whose record had no mark gets
+// none: a reading is not written down as a finding.
 func (c *ckRun) record(k key) map[string]interface{} {
-	return map[string]interface{}{"credentials": k.creds, "keyId": k.id, "mode": c.kit.mode, "storedAt": c.stamp(),
+	rec := map[string]interface{}{"credentials": k.creds, "keyId": k.id, "mode": c.kit.mode, "storedAt": c.stamp(),
 		"origin": k.origin, "shared": k.shared, "fingerprint": c.print(k.creds)}
+	if k.unsaid {
+		delete(rec, "shared")
+	}
+	return rec
 }
 
 // install makes k the key in use, unless it is.
 func (c *ckRun) install(ctx context.Context, k key) error {
-	if k.shared {
+	if k.shared && !k.unsaid {
 		if err := c.addTo(ctx, ckListShared, c.print(k.creds)); err != nil {
 			return err
 		}
@@ -982,6 +997,9 @@ func (c *ckRun) goBack(ctx context.Context) error {
 		} else if err != nil {
 			return err
 		}
+		if err := c.unloaded(ctx); err != nil {
+			return err
+		}
 	}
 	if !s.Owner && s.KeyID != "" {
 		if err := c.change(ctx, "own-key-delete", first.creds, s.KeyID); err != nil && ckCode(err) != codeNoKey {
@@ -1011,14 +1029,49 @@ func (c *ckRun) goBack(ctx context.Context) error {
 }
 
 // snapVersion names a key pair of the etcd snapshots for the units that take
-// it: which pair, for which replacement, and in which direction.
-func (c *ckRun) snapVersion(pairPrint string, back bool) string {
-	sum := sha256.Sum256([]byte(c.saga.RequestID + "/" + c.saga.IntentAt))
-	way := "to"
+// it: which pair, for which attempt, and in which direction. The unit of one
+// version repeats only until its deadline, so nodes that lack the pair after it
+// are asked again under a new name.
+func (c *ckRun) snapVersion(ctx context.Context, pairPrint string, back bool) (string, error) {
+	s, way := c.saga, "to"
 	if back {
 		way = "back"
 	}
-	return pairPrint[:16] + "-" + hex.EncodeToString(sum[:])[:8] + "-" + way
+	again := false
+	if s.SnapWay == way && c.now().Sub(when(s.SnapAt)) > ckSnapTry {
+		nodes, err := c.nodesWithout(ctx, bringup.SnapshotMark)
+		if err != nil {
+			return "", ops.Transient(err)
+		}
+		again = nodes != ""
+	}
+	if s.SnapWay != way || again {
+		s.SnapWay, s.SnapAt = way, c.stamp()
+		s.SnapTry++
+		if err := c.save(ctx); err != nil {
+			return "", err
+		}
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%d", s.RequestID, s.IntentAt, s.SnapTry)))
+	return pairPrint[:16] + "-" + hex.EncodeToString(sum[:])[:8] + "-" + way, nil
+}
+
+// unloaded holds the end of a new key back while the K3s of a control-plane
+// node still runs with it: the file of the node is back on the first pair, the
+// process takes it at its next start.
+func (c *ckRun) unloaded(ctx context.Context) error {
+	if c.saga.Owner || c.saga.KeyID == "" {
+		return nil
+	}
+	nodes, err := c.nodesWithout(ctx, bringup.SnapshotLoaded)
+	if err != nil {
+		return ops.Transient(err)
+	}
+	if nodes == "" {
+		return nil
+	}
+	return &ckPause{until: c.now().Add(time.Hour), reason: whyReader, keyID: c.saga.KeyID,
+		detail: "K3s of these control-plane nodes may still hold the new key, which is not deleted before; this ends by itself at the node's next restart: " + nodes}
 }
 
 // relink lets a run plan twice: initPack links the variables into the module.

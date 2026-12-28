@@ -70,6 +70,10 @@ func example() map[string]string {
 		"KURED_START_TIME":                   "01:00",
 		"KURED_END_TIME":                     "05:00",
 		"KURED_TIME_ZONE":                    "",
+		"CLOUD_KEY_QUIET_HOURS":              "24",
+		"CLOUD_KEY_DISABLED_DAYS":            "7",
+		"CLOUD_ACCESS_KEYS_URL":              "",
+		"CLOUD_CONSOLE_SIGN_IN_URL":          "",
 		"RINGS_DISABLED_JSON":                `["ai","commerce"]`,
 	}
 }
@@ -136,8 +140,8 @@ func TestRoundTrip(t *testing.T) {
 	if got["ORIGIN_PROXY_ENDPOINTS_JSON"] != "{}" || got["MAIL_RELAY_PORT"] != "587" {
 		t.Errorf("defaults not rendered: %q %q", got["ORIGIN_PROXY_ENDPOINTS_JSON"], got["MAIL_RELAY_PORT"])
 	}
-	if len(got) != 48 {
-		t.Errorf("ToMap renders %d keys, want the 48 contract keys", len(got))
+	if len(got) != 52 {
+		t.Errorf("ToMap renders %d keys, want the 52 contract keys", len(got))
 	}
 }
 
@@ -156,8 +160,8 @@ func TestSparseDocumentEqualsTheFullOne(t *testing.T) {
 		t.Fatalf("the drop map of /var/lib/catalyst/variables.env is not in the template")
 	}
 	pairs := regexp.MustCompile(`([A-Z0-9_]+) = "([^"]*)"`).FindAllStringSubmatch(string(tpl[start:end]), -1)
-	if len(pairs) != 22 {
-		t.Fatalf("the drop map holds %d keys, want 22", len(pairs))
+	if len(pairs) != 26 {
+		t.Fatalf("the drop map holds %d keys, want 26", len(pairs))
 	}
 	raw, err := os.ReadFile(filepath.Clean("contract/c5-upstream-variables.schema.json"))
 	if err != nil {
@@ -213,6 +217,10 @@ func TestFromMapRejectsUnknownKey(t *testing.T) {
 	cases := map[string]map[string]string{
 		"a required key is missing":   func() map[string]string { m := example(); delete(m, "LOCAL_REGISTRY_HOST"); return m }(),
 		"a value outside its enum":    with(example(), "SOVEREIGN_CONSUME", "elsewhere"),
+		"a quiet time below 24 hours": with(example(), "CLOUD_KEY_QUIET_HOURS", "23"),
+		"no quiet time":               with(example(), "CLOUD_KEY_QUIET_HOURS", "0"),
+		"a key off for under 7 days":  with(example(), "CLOUD_KEY_DISABLED_DAYS", "6"),
+		"a key page without TLS":      with(example(), "CLOUD_ACCESS_KEYS_URL", "http://console.example.test/"),
 		"a value outside its pattern": with(example(), "K3S_VERSION", "1.32"),
 		"a map that is not JSON":      with(example(), "REGISTRY_PROXY_PROJECTS_JSON", "quay.io=proxy-quay"),
 	}

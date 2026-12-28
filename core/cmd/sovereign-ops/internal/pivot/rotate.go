@@ -241,6 +241,7 @@ type key struct {
 	id     string
 	origin string
 	shared bool
+	unsaid bool // its record has no mark: shared is only the safe reading of that
 }
 
 // rotationRun is one run of rotate-credential.
@@ -551,7 +552,7 @@ func (r *rotationRun) recordKey(rec map[string]interface{}, path string) (key, e
 	}
 	// A minted key is the Sovereign's own whatever its record says.
 	shared := rec["shared"] != false && r.kit.mode != "minted"
-	return key{creds: creds, id: id, origin: origin, shared: shared}, nil
+	return key{creds: creds, id: id, origin: origin, shared: shared, unsaid: shared && rec["shared"] == nil}, nil
 }
 
 // whole tells why next is not a key that replaces old, or "" when it is.

@@ -30,8 +30,13 @@ const (
 	snapVersionKey             = "version"
 	keyQuietHours, keyDisabled = "CLOUD_KEY_QUIET_HOURS", "CLOUD_KEY_DISABLED_DAYS"
 	quietFloor, disabledFloor  = 24, 7
+	// settingMost is the highest value the contract admits for either.
+	settingMost = 999
 	// ckSlow is how long a reader may lag before the owner is told.
 	ckSlow = time.Hour
+	// ckSnapTry is longer than the unit that changes the etcd snapshots' pair on
+	// the nodes repeats itself (six hours).
+	ckSnapTry = 6*time.Hour + 30*time.Minute
 	// ckGap is the longest time without a look at the readers that still counts
 	// as days during which they were healthy.
 	ckGap = 6 * time.Hour
@@ -58,11 +63,12 @@ func (c *ckRun) setting(ctx context.Context, name string, floor int) int {
 	if err != nil {
 		return floor
 	}
+	// Atoi gives the nearest whole number for one out of its range.
 	n, err := strconv.Atoi(strings.TrimSpace(vars[name]))
-	if err != nil || n < floor || n > 24*365 {
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return floor
 	}
-	return n
+	return max(floor, min(n, settingMost))
 }
 
 // give writes the key to in place of the key from everywhere a reader takes it:
@@ -93,7 +99,10 @@ func (c *ckRun) give(ctx context.Context, from, to key, back bool) error {
 	if err != nil {
 		return err
 	}
-	version := c.snapVersion(bringup.Fingerprint(pair), back)
+	version, err := c.snapVersion(ctx, bringup.Fingerprint(pair), back)
+	if err != nil {
+		return err
+	}
 	for _, g := range c.up.storageRegs {
 		s := c.kv
 		if g.Name != self {

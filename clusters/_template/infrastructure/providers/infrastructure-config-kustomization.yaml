@@ -57,7 +57,7 @@ spec:
   # replaces the Job of the rotation request, whose rerun of a finished request
   # does nothing.
   force: true
-  # SOV-730: the image of the rotation's CronJob and Job
+  # SOV-730: the image of the rotation's CronJobs and Job
   # (../base/credential-rotation.yaml). The tag below is written by
   # .github/workflows/build-sovereign-ops.yaml after every main build.
   images:
