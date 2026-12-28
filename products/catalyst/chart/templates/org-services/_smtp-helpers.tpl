@@ -114,7 +114,7 @@ that offers no service itself.
 {{/*
 "true" where a parent carries the sign-in codes: catalyst-api sends them there,
 or this Sovereign's own notification service forwards them (MAIL_MODE parent).
-auth then hands the storefront's codes to catalyst-api (ADR-0049).
+auth then hands the storefront's codes to catalyst-api (ADR-0056).
 */}}
 {{- define "catalyst.signInCodesByNotification" -}}
 {{- $mode := dig "notification" "mailMode" "local" (.Values.catalystApi | default dict) -}}

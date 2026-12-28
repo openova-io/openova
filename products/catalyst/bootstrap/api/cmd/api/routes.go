@@ -54,7 +54,7 @@ type routeDeps struct {
 	// makes it.
 	orgStream *orgstream.Route
 	// signInRelay sends the codes of the storefront's sign-in service
-	// (internal/signinrelay, ADR-0049). buildRouter makes it.
+	// (internal/signinrelay, ADR-0056). buildRouter makes it.
 	signInRelay *signinrelay.Route
 }
 

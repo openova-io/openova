@@ -22,7 +22,7 @@ two front ends stay on their 60-second fallback.
 Where a parent carries the sign-in codes (helper
 catalyst.signInCodesByNotification), a second rule admits the pods of auth
 (label `app: org-auth`) for POST /api/v1/internal/sign-in-codes, by which the
-storefront's code leaves through the parent (ADR-0049). Elsewhere auth never
+storefront's code leaves through the parent (ADR-0056). Elsewhere auth never
 calls catalyst-api and the rule is not rendered.
 
 WHY A SEPARATE POLICY
@@ -59,7 +59,7 @@ metadata:
       ServiceAccount-authenticated state stream of an Organization
       (GET /api/v1/internal/organizations/{id}/stream, CTL-710). Where a
       parent carries the sign-in codes, also the pods of auth, for
-      POST /api/v1/internal/sign-in-codes (ADR-0049).
+      POST /api/v1/internal/sign-in-codes (ADR-0056).
 spec:
   description: "org-services/app=org-gateway -> catalyst-api:8080 — state stream of an Organization (CTL-710)."
   endpointSelector:

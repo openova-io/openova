@@ -1,7 +1,7 @@
 // Package signinrelay lets the storefront's sign-in service (namespace
 // org-services, Deployment auth) send its codes on the way the codes of the
 // console take: through the notification service this API is a registered
-// caller of (ADR-0044, ADR-0045, ADR-0049).
+// caller of (ADR-0044, ADR-0045, ADR-0056).
 //
 // A parent knows one identity of a Sovereign, the account of its catalyst-api,
 // and the network lets only the pods of catalyst-api reach the parent. So the
@@ -13,7 +13,7 @@
 // answer says who carries the code. Carrier "own" means that nothing was sent
 // and that the caller uses the Sovereign's own mail server, with its own text
 // and its own mail login. "notification" is said only of a code that the
-// notification service took; an unknown outcome is an error (ADR-0049).
+// notification service took; an unknown outcome is an error (ADR-0056).
 //
 // No log line and no answer holds the code or the address.
 package signinrelay

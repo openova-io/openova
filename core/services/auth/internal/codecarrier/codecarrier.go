@@ -1,6 +1,6 @@
 // Package codecarrier offers the storefront's sign-in code to this Sovereign's
 // catalyst-api, which sends it through the parent's notification service where
-// one carries the codes (ADR-0044, ADR-0045, ADR-0049).
+// one carries the codes (ADR-0044, ADR-0045, ADR-0056).
 //
 // The answer says who carries the code. There is no second attempt and no fall
 // back to the own mail server after a refusal: a code that may be on its way

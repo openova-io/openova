@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bp-catalyst-platform: the storefront's sign-in code leaves through the parent
-# where the parent carries the console's codes (SVC-621, ADR-0049).
+# where the parent carries the console's codes (SVC-621, ADR-0056).
 #   1. with a parent's address, or in the mail mode parent: auth has the address
 #      of catalyst-api, a token file and a token where it reads it, and the
 #      network policy admits the pods of auth, on TCP 8080 only;

@@ -50,7 +50,7 @@ by baseline-allow-billing-offer of bp-catalyst-platform. From auth only
 (label app=org-auth, the list pods), on 8080: catalyst-api of namespace
 catalyst-system, which sends the storefront's sign-in code through the parent,
 POST /api/v1/internal/sign-in-codes (CATALYST_API_URL of
-templates/org-services/auth.yaml, ADR-0049); its receiving side is admitted by
+templates/org-services/auth.yaml, ADR-0056); its receiving side is admitted by
 baseline-allow-gateway-org-stream of bp-catalyst-platform where it is used.
 In as well: the collector of namespace opentelemetry reads the metrics of each
 database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
