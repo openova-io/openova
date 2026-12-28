@@ -55,12 +55,13 @@ spec:
   # else helm-controller defaults it to the HR's own namespace
   # and fails with namespace not found storing the release inside
   # the vCluster (createNamespace only creates the target `tempo`).
-  # dependsOn: (key removed #4341) — #4325 de-vcluster dropped the last
-  # vcluster array item; leaving the bare `dependsOn:` key
-  # rendered `dependsOn: null`, which the HelmRelease CRD rejects and wedged
-  # the WHOLE bootstrap-kit Kustomization. With the planes now native host
-  # namespaces there is no vCluster Secret gate, so Tempo has no remaining
-  # hard dependency.
+  # The chart's StatefulSets bind volumes, so the release waits for the storage
+  # gate (slot 15b): a dependsOn holds none of helm-controller's places, an
+  # install that waits for a volume holds one. A list without an entry renders
+  # `dependsOn: null`, which the HelmRelease CRD rejects (#4341).
+  dependsOn:
+    - name: storage-ready
+      namespace: flux-system
   # bp-seaweedfs dependency REMOVED (Refs #840) — mirrors the slot-19
   # bp-harbor seaweedfs-dep removal (ADR-0001 §13). The DEFAULT Tempo
   # render is `tempo.storage.trace.backend: local` (platform/tempo/chart/
@@ -72,7 +73,7 @@ spec:
   # Tempo — and grafana (slot 25, which dependsOn bp-tempo) — on the
   # vCluster seaweedfs HR reaching Ready, needlessly wedging the
   # LGTM+grafana chain in the SECONDARY region when seaweedfs is
-  # slow/not-Ready there (hw159 region-b 41/55). Decoupled, Tempo
+  # slow/not-Ready there (measured: 41/55 there). Decoupled, Tempo
   # converges on its own PVC in BOTH regions. NOTE: a future overlay that
   # flips Tempo to SeaweedFS S3 MUST re-add this edge in lockstep.
   chart:

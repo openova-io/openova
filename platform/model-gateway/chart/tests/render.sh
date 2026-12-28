@@ -472,9 +472,14 @@ is "slot 81 depends on slot 81a" \
 # Each slot is installed in every region, so it may wait only for releases that are Ready in every
 # region: none the kit suspends anywhere (suspend set, SECONDARY_HR_SUSPEND among the values: such a
 # release is never Ready where it is suspended), and none the kit does not hold; directly or through
-# another release. releases <files...>: one line per HelmRelease, "<name> <suspended> <dependency,...>".
+# another release. One form is let through: a dependency whose readyExpr is exactly SUSPENDED_OR_READY,
+# which passes where the kit suspends the release and asks for Ready of its current generation where it
+# does not. The storage driver that the provider pack names (STORAGE_DRIVER_RELEASE) is no release of
+# the kit; tests/e2e/bootstrap-kit/storage_places_sov642_test.go judges it in every pack.
+# releases <files...>: one line per HelmRelease, "<name> <suspended> <dependency,...>".
+SUSPENDED_OR_READY="(has(dep.spec.suspend) && dep.spec.suspend) || (has(dep.status.observedGeneration) && dep.status.observedGeneration == dep.metadata.generation && has(dep.status.conditions) && dep.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True'))"
 releases() {
-  yq -N 'select(.kind == "HelmRelease") | .metadata.name + " " + ((.spec.suspend // false) != false | tostring) + " " + ([.spec.dependsOn[].name] | join(","))' "$@" | sort -u
+  E="$SUSPENDED_OR_READY" yq -N 'select(.kind == "HelmRelease") | .metadata.name + " " + ((.spec.suspend // false) != false | tostring) + " " + ([.spec.dependsOn[] | select((.readyExpr // "") != strenv(E)) | .name | select(test("^\\$\\{STORAGE_DRIVER_RELEASE:=") | not)] | join(","))' "$@" | sort -u
 }
 # unready <release> <releases file>: every release it waits for that is not Ready in every region, with the reason.
 unready() {
@@ -499,12 +504,13 @@ for s in "$SLOT" "$SLOT_A"; do
   name="$(yq ea 'select(.kind == "HelmRelease") | .metadata.name' "$s")"
   is "$name waits only for releases of the kit that are Ready in every region" "$(unready "$name" "$TMP/releases.txt" | tr '\n' ';')" ""
 done
-# The check sees the trap of 13d-bp-openova-mcp.yaml: slot 81 waiting for bp-catalyst-platform.
-yq '(select(.kind == "HelmRelease") | .spec.dependsOn) += [{"name": "bp-catalyst-platform", "namespace": "flux-system"}]' "$SLOT" > "$TMP/slot-trap.yaml"
+# The check sees the trap of 13d-bp-openova-mcp.yaml: slot 81 waiting for bp-catalyst-platform by
+# Flux's own check, without the expression.
+yq 'del(select(.kind == "HelmRelease") | .spec.dependsOn[] | select(.name == "bp-catalyst-platform") | .readyExpr)' "$SLOT" > "$TMP/slot-trap.yaml"
 kit_trap=()
 for f in "$KIT_DIR"/*.yaml; do [ "$f" = "$SLOT" ] || kit_trap+=("$f"); done
 releases "${kit_trap[@]}" "$TMP/slot-trap.yaml" > "$TMP/releases-trap.txt"
-is "a slot 81 that waits for bp-catalyst-platform is refused" \
+is "a slot 81 that waits for bp-catalyst-platform by a plain dependency is refused" \
   "$(unready bp-model-gateway "$TMP/releases-trap.txt" | grep -c -x -F 'bp-catalyst-platform (suspended in some region)' || true)" "1"
 chart_name="$(yq '.name' "$CHART_DIR/Chart.yaml")"
 is "both slots install this chart, into model-gateway" \

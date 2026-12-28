@@ -29,11 +29,12 @@ import (
 // cloud wrote none of them at first boot but builds the same host-port front
 // door, so its ConfigMap holds the switches and ports that front door relies
 // on, and the cloud's API domain, the same in every region of that cloud; it
-// leaves out CILIUM_LB_IPAM_ENABLED, which no slot reads (NET-186).
+// leaves out CILIUM_LB_IPAM_ENABLED, which no slot reads (NET-186). Every pack
+// names the release that brings its default StorageClass (SOV-642).
 var cld202Values = map[string]map[string]string{
-	"hetzner": {"POWERDNS_DNSDIST_HOSTPORT": "true"},
-	"huawei":  cld202HostPortPack,
-	"local":   cld202HostPortPack,
+	"hetzner": {"POWERDNS_DNSDIST_HOSTPORT": "true", "STORAGE_DRIVER_RELEASE": "bp-hcloud-csi"},
+	"huawei":  cld202HostPortPack("bp-huawei-evs-csi"),
+	"local":   cld202HostPortPack("local-path"),
 	"aws":     cld202AWSPack,
 }
 
@@ -47,17 +48,21 @@ var cld202AWSPack = map[string]string{
 	"SOVEREIGN_GATEWAY_HTTPS_PORT":       "443",
 	"SOVEREIGN_GATEWAY_HTTP_PORT":        "80",
 	"CLOUD_API_DOMAIN":                   "amazonaws.com",
+	"STORAGE_DRIVER_RELEASE":             "bp-aws-ebs-csi",
 }
 
-var cld202HostPortPack = map[string]string{
-	"CILIUM_LB_IPAM_ENABLED":             "true",
-	"CILIUM_CLUSTERMESH_PROXY_ENABLED":   "true",
-	"POWERDNS_DNSDIST_HOSTPORT":          "true",
-	"CILIUM_GATEWAY_HOSTNETWORK_ENABLED": "true",
-	"CONSOLE_GATEWAY_HTTPS_PORT":         "8443",
-	"CONSOLE_GATEWAY_HTTP_PORT":          "8080",
-	"SOVEREIGN_GATEWAY_HTTPS_PORT":       "443",
-	"SOVEREIGN_GATEWAY_HTTP_PORT":        "80",
+func cld202HostPortPack(storageDriver string) map[string]string {
+	return map[string]string{
+		"CILIUM_LB_IPAM_ENABLED":             "true",
+		"CILIUM_CLUSTERMESH_PROXY_ENABLED":   "true",
+		"POWERDNS_DNSDIST_HOSTPORT":          "true",
+		"CILIUM_GATEWAY_HOSTNETWORK_ENABLED": "true",
+		"CONSOLE_GATEWAY_HTTPS_PORT":         "8443",
+		"CONSOLE_GATEWAY_HTTP_PORT":          "8080",
+		"SOVEREIGN_GATEWAY_HTTPS_PORT":       "443",
+		"SOVEREIGN_GATEWAY_HTTP_PORT":        "80",
+		"STORAGE_DRIVER_RELEASE":             storageDriver,
+	}
 }
 
 // cld202Gone are the keys no substitutes file may carry: the eight moved to
