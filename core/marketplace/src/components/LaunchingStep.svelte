@@ -41,7 +41,7 @@
   import { latest, openOrgStream } from '../lib/orgStream';
   import ProvisioningTimeline from './ProvisioningTimeline.svelte';
   import CorrectAddress from './CorrectAddress.svelte';
-  import { getOrg, ownerEmailCorrected, type ProvisionStep } from '../lib/api';
+  import { getOrg, orderSentAgain, ownerEmailCorrected, type ProvisionStep, type Tenant } from '../lib/api';
 
   // 'address': the order waits for another address of its owner.
   type Phase = 'provisioning' | 'forwarding' | 'timeout' | 'error' | 'failed' | 'address';
@@ -196,6 +196,10 @@
   // A terminal `failed` stops the wait and surfaces which stage broke;
   // `completed` does NOT forward here — the console host's DNS/TLS/HTTPRoute
   // can still be landing, so forwarding stays gated on the readiness probe.
+  // An order sent again with a corrected address starts a new record, which
+  // names the correction (`corrected_by`). Until it is there, the read gives
+  // the record of the first attempt: usually failed, and never this one's end.
+  let sentAgain = false;
   const statusRead = latest();
   async function readStatus(id: string) {
     if (cancelled || terminated) return;
@@ -207,9 +211,10 @@
       );
       if (res.ok) {
         const data = (await res.json().catch(() => null)) as
-          | { status?: string; steps?: ProvisionStep[] }
+          | { status?: string; steps?: ProvisionStep[]; corrected_by?: string }
           | null;
         if (!current()) return;
+        if ((sentAgain || orderSentAgain(id)) && !data?.corrected_by) return;
         if (data && Array.isArray(data.steps)) stages = data.steps;
         if (data && typeof data.status === 'string') provisionStatus = data.status;
         if (data?.status === 'failed') {
@@ -335,6 +340,11 @@
     start();
   }
 
+  function followCorrected(org: Tenant) {
+    sentAgain = org.status !== 'pending_payment';
+    retry();
+  }
+
   // Manual "open anyway" — for the rare case the host is up but the probe is
   // blocked (corp proxy stripping no-cors). Forwards to the handoff directly.
   function openAnyway() {
@@ -381,7 +391,7 @@
       {/if}
     {:else if phase === 'address' && orgId}
       <h1 class="mb-2 text-xl font-bold text-[var(--color-text-strong)]">Your order needs another address</h1>
-      <CorrectAddress {orgId} problem={addressProblem} onCorrected={retry} />
+      <CorrectAddress {orgId} problem={addressProblem} onCorrected={followCorrected} />
     {:else if phase === 'failed'}
       <!-- Terminal backend failure (#3860). Show WHICH stage failed and STOP —
            never a premature success, never an indefinite spinner on a dead

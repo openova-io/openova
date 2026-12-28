@@ -591,6 +591,13 @@ func appConfigsKeys(m map[string]map[string]any) []string {
 // startProvisioning creates the provision record and kicks off the workflow
 // goroutine. Steps are laid out up front so the UI knows what to render.
 func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, planID string, apps []string, subdomain string) (*store.Provision, error) {
+	return h.startProvision(ctx, store.Provision{TenantID: tenantID, OrderID: orderID, PlanID: planID, Apps: apps, Subdomain: subdomain})
+}
+
+// startProvision starts the progress of order, which names the order and
+// nothing of its progress.
+func (h *Handler) startProvision(ctx context.Context, order store.Provision) (*store.Provision, error) {
+	tenantID, planID, apps, subdomain := order.TenantID, order.PlanID, order.Apps, order.Subdomain
 	appNames := h.resolveAppNames(ctx)
 	appSlugs := h.resolveAppSlugs(ctx, apps)
 
@@ -611,16 +618,8 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 
 	steps := buildProvisionSteps(depSlugs, apps, appNames)
 
-	provision := &store.Provision{
-		TenantID:  tenantID,
-		OrderID:   orderID,
-		PlanID:    planID,
-		Apps:      apps,
-		Subdomain: subdomain,
-		Status:    "provisioning",
-		Steps:     steps,
-		Progress:  0,
-	}
+	provision := &order
+	provision.Status, provision.Steps, provision.Progress = "provisioning", steps, 0
 
 	// #3744 — dedup the provision-create entrypoint. A credit-covered
 	// marketplace checkout fires this path twice (NATS order.placed event +

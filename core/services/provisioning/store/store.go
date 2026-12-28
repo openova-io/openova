@@ -33,6 +33,9 @@ type Provision struct {
 	Progress  int             `bson:"progress" json:"progress"` // 0-100
 	CreatedAt time.Time       `bson:"created_at" json:"created_at"`
 	UpdatedAt time.Time       `bson:"updated_at" json:"updated_at"`
+	// CorrectedBy is the event of the corrected order this record was started
+	// by, "" for every other record.
+	CorrectedBy string `bson:"corrected_by,omitempty" json:"corrected_by,omitempty"`
 }
 
 // Store provides CRUD operations against a FerretDB (MongoDB wire protocol) database.

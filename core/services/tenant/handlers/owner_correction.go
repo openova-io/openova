@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/core/services/shared/respond"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -23,6 +24,10 @@ func ownerEmailProblem(t *store.Tenant) string {
 		", because the sign-in does not take it. Please enter another address of yours. Your order then goes on, and the change costs nothing."
 }
 
+// addressNotProven answers a correction whose new mailbox nobody has shown to
+// be theirs.
+const addressNotProven = "Please confirm the new address with the code we send to it."
+
 // unfinished says that no Organization runs for the order yet. One with an
 // address the identity server refuses never becomes "active".
 func unfinished(status string) bool {
@@ -37,24 +42,34 @@ type ownerCorrector interface {
 // correctOwner replaces the address of a stored order that the identity server
 // refuses, and sends a launched order again. The order stays the same one, so
 // nothing is paid twice; one that still waits for its payment is launched by
-// the payment. Of two corrections at once exactly one wins, and so exactly one
-// sends the order again.
+// the payment. The new address becomes the owner of what may be paid already,
+// and the change is final: it is stored only with a session of that address,
+// which the auth service gives for the code it mailed there. Of two corrections
+// at once exactly one wins, and so exactly one sends the order again.
 func (h *Handler) correctOwner(ctx context.Context, w http.ResponseWriter, orders ownerCorrector, role string, t *store.Tenant, body orgUpdate) {
 	if role != "owner" {
 		respond.Error(w, http.StatusForbidden, "owner role required")
 		return
 	}
-	if !reflect.DeepEqual(body, orgUpdate{OwnerEmail: body.OwnerEmail}) {
+	if !reflect.DeepEqual(body, orgUpdate{OwnerEmail: body.OwnerEmail, OwnerEmailProof: body.OwnerEmailProof}) {
 		respond.Error(w, http.StatusBadRequest, "owner_email is changed alone, without another field")
 		return
 	}
-	address := strings.TrimSpace(*body.OwnerEmail)
+	// In lower case, as the auth service mails and proves it: what is stored is
+	// exactly what was proven.
+	address := strings.ToLower(strings.TrimSpace(*body.OwnerEmail))
 	if msg := orgname.CheckAddress(address); msg != "" {
 		respond.Error(w, http.StatusBadRequest, msg)
 		return
 	}
 	if ownerEmailProblem(t) == "" {
 		respond.Error(w, http.StatusConflict, "The address of this order needs no correction.")
+		return
+	}
+
+	// 403 and not 401: the caller's own session is good.
+	if body.OwnerEmailProof == nil || middleware.ProvenEmail(h.JWTSecret, *body.OwnerEmailProof) != address {
+		respond.Error(w, http.StatusForbidden, addressNotProven)
 		return
 	}
 

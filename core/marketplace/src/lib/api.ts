@@ -430,27 +430,56 @@ export const getMyOrgs = () => request<Tenant[]>('/tenant/orgs');
 
 export const getOrg = (id: string) => request<Tenant>(`/tenant/orgs/${encodeURIComponent(id)}`);
 
+const SENT_AGAIN = 'sent-again';
 const correctedKey = (id: string) => `org-owner-corrected:${id}`;
 
+/** The server's own sentence in the body of a refusal, else the given one. */
+function sentenceOf(body: string, otherwise: string): string {
+  let sentence: unknown;
+  try { sentence = JSON.parse(body)?.error; } catch { /* not JSON: the other sentence */ }
+  return typeof sentence === 'string' && sentence ? sentence : otherwise;
+}
+
 /**
- * Replaces the address of an order that the sign-in does not take. The order
- * goes on by itself, and nothing is paid again. A refusal is thrown with the
- * server's own sentence.
+ * Proves the mailbox of an address with the code mailed to it, and gives the
+ * proof: a session of that address. This browser stays signed in as it is, so
+ * the call goes past `request`, which would send and renew its own session.
  */
-export async function correctOwnerEmail(id: string, address: string): Promise<Tenant> {
+export async function proveAddress(address: string, code: string): Promise<string> {
+  const post = (path: string, body: object) => fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const failed = 'The code could not be checked just now. Please try again.';
+  const res = await post('/auth/verify', { email: address, code }).catch(() => null);
+  if (!res) throw new Error(failed);
+  if (!res.ok) throw new Error(sentenceOf(await res.text(), failed));
+  const session = (await res.json()) as AuthResponse;
+  // Only the short-lived token is needed: end the rest, best-effort.
+  void post('/auth/logout', { refresh_token: session.refresh_token }).catch(() => {});
+  return session.token;
+}
+
+/**
+ * Replaces the address of an order that the sign-in does not take, with the
+ * proof of the new mailbox. The order goes on by itself, and nothing is paid
+ * again. A refusal is thrown with the server's own sentence.
+ */
+export async function correctOwnerEmail(id: string, address: string, proof: string): Promise<Tenant> {
   let org: Tenant;
   try {
     org = await request<Tenant>(`/tenant/orgs/${encodeURIComponent(id)}`, {
       method: 'PUT',
-      body: JSON.stringify({ owner_email: address }),
+      body: JSON.stringify({ owner_email: address, owner_email_proof: proof }),
     });
   } catch (e) {
     if (!(e instanceof RequestError)) throw e;
-    let sentence: unknown;
-    try { sentence = JSON.parse(e.body)?.error; } catch { /* not JSON: the sentence below */ }
-    throw new Error(typeof sentence === 'string' && sentence ? sentence : 'The address could not be changed just now. Please try again.');
+    throw new Error(sentenceOf(e.body, 'The address could not be changed just now. Please try again.'));
   }
-  try { localStorage.setItem(correctedKey(id), '1'); } catch { /* storage blocked: the console asks for a sign-in either way */ }
+  // An order that still waits for its payment is installed for the first time.
+  const mark = org.status === 'pending_payment' ? 'before-payment' : SENT_AGAIN;
+  try { localStorage.setItem(correctedKey(id), mark); } catch { /* storage blocked: the console asks for a sign-in either way */ }
   return org;
 }
 
@@ -460,6 +489,11 @@ export async function correctOwnerEmail(id: string, address: string): Promise<Te
  */
 export function ownerEmailCorrected(id: string): boolean {
   try { return localStorage.getItem(correctedKey(id)) !== null; } catch { return false; }
+}
+
+/** True when the correction made here sent an order again that had been launched before. */
+export function orderSentAgain(id: string): boolean {
+  try { return localStorage.getItem(correctedKey(id)) === SENT_AGAIN; } catch { return false; }
 }
 
 export const checkSlug = (slug: string) =>

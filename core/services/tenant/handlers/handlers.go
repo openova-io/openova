@@ -87,6 +87,9 @@ type Handler struct {
 	// why the legacy Redpanda-only Producer was insufficient on
 	// Sovereigns (no Redpanda exists there).
 	Producer events.BrokerPublisher
+	// JWTSecret checks the session token that proves a corrected address
+	// (owner_correction.go). Empty: nothing is proven, and no address changes.
+	JWTSecret []byte
 	// Catalog is optional; when unset the day-2 app install/uninstall
 	// endpoints return 501. Provisioning-time creation does not need it
 	// because the marketplace already validated capacity at checkout.
@@ -1044,6 +1047,9 @@ type orgUpdate struct {
 	// OwnerEmail corrects an address the identity server refuses: only by the
 	// owner, alone in its body, and only while the order is unfinished.
 	OwnerEmail *string `json:"owner_email"`
+	// OwnerEmailProof is a session token of the corrected address: whoever
+	// sends it has read the code in that mailbox.
+	OwnerEmailProof *string `json:"owner_email_proof"`
 }
 
 // applyOrgUpdate applies body to t, the record UpdateOrg writes, and returns

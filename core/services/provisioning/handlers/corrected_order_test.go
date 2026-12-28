@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -11,79 +12,142 @@ import (
 	"github.com/openova-io/openova/core/services/provisioning/store"
 )
 
-// oneRecord holds the progress of one order and what was asked of it, in order.
-type oneRecord struct {
-	first *store.Provision
-	err   error
-	did   []string
-	got   store.Provision
+// orderRecords holds the records of one order, newest last, and what was done.
+type orderRecords struct {
+	all []*store.Provision
+	err error
+	did []string
 }
 
-func (o *oneRecord) GetProvisionByTenant(context.Context, string) (*store.Provision, error) {
-	return o.first, o.err
+func (o *orderRecords) GetProvisionByTenant(context.Context, string) (*store.Provision, error) {
+	if o.err != nil || len(o.all) == 0 {
+		return nil, o.err
+	}
+	return o.all[len(o.all)-1], nil
 }
 
-func (o *oneRecord) ReapStaleInFlightProvision(_ context.Context, _ string, staleAfter time.Duration) (int, error) {
+func (o *orderRecords) ReapStaleInFlightProvision(_ context.Context, _ string, staleAfter time.Duration) (int, error) {
 	if staleAfter == 0 {
 		o.did = append(o.did, "end")
+		for _, p := range o.all {
+			if p.Status == "provisioning" {
+				p.Status = "failed"
+			}
+		}
 	}
 	return 1, nil
 }
 
-func (o *oneRecord) start(_ context.Context, tenantID, orderID, planID string, apps []string, subdomain string) (*store.Provision, error) {
+func (o *orderRecords) start(_ context.Context, order store.Provision) (*store.Provision, error) {
 	o.did = append(o.did, "start")
-	o.got = store.Provision{TenantID: tenantID, OrderID: orderID, PlanID: planID, Apps: apps, Subdomain: subdomain}
-	return &o.got, nil
+	order.Status = "provisioning"
+	o.all = append(o.all, &order)
+	return &order, nil
+}
+
+func (o *orderRecords) orders() *correctedOrders { return &correctedOrders{records: o, start: o.start} }
+
+func firstAttempt(status string) *store.Provision {
+	return &store.Provision{ID: "p-1", TenantID: "tenant-abc", OrderID: "o-1", PlanID: "m", Apps: []string{"wordpress"}, Subdomain: "acme", Status: status}
 }
 
 func TestCorrectedOrder_IsFollowedAgainWithItsApplications(t *testing.T) {
-	first := &store.Provision{ID: "p-1", TenantID: "t-1", OrderID: "o-1", PlanID: "m", Apps: []string{"wordpress"}, Subdomain: "acme", Status: "provisioning"}
-	r := &oneRecord{first: first}
-	if err := followCorrectedOrder(context.Background(), r, r.start, "t-1"); err != nil {
-		t.Fatal(err)
+	first := firstAttempt("provisioning")
+	r := &orderRecords{all: []*store.Provision{first}}
+	started, err := r.orders().follow(context.Background(), "tenant-abc", "evt-1", false)
+	if err != nil || !started {
+		t.Fatalf("started %v, err %v", started, err)
 	}
 	if !slices.Equal(r.did, []string{"end", "start"}) {
 		t.Fatalf("did %v, want the first record ended before the second starts", r.did)
 	}
-	if r.got.TenantID != "t-1" || r.got.OrderID != "o-1" || r.got.PlanID != "m" || r.got.Subdomain != "acme" || !slices.Equal(r.got.Apps, first.Apps) {
-		t.Errorf("the second record %+v is not the order of the first", r.got)
+	got := r.all[1]
+	if got.TenantID != "tenant-abc" || got.OrderID != "o-1" || got.PlanID != "m" || got.Subdomain != "acme" || !slices.Equal(got.Apps, first.Apps) {
+		t.Errorf("the second record %+v is not the order of the first", got)
+	}
+	if started, err := r.orders().follow(context.Background(), "tenant-abc", "evt-1", false); started || err != nil || len(r.all) != 2 {
+		t.Errorf("the same event started a record again: %v %v, %d records", started, err, len(r.all))
 	}
 
-	none := &oneRecord{}
-	if err := followCorrectedOrder(context.Background(), none, none.start, "t-1"); err != nil || len(none.did) != 0 {
+	none := &orderRecords{}
+	if started, err := none.orders().follow(context.Background(), "tenant-abc", "evt-1", false); started || err != nil || len(none.did) != 0 {
 		t.Errorf("no first record: err %v, did %v; order.placed starts it", err, none.did)
 	}
-	down := &oneRecord{err: errors.New("store down")}
-	if err := followCorrectedOrder(context.Background(), down, down.start, "t-1"); err == nil {
+	down := &orderRecords{err: errors.New("store down")}
+	if _, err := down.orders().follow(context.Background(), "tenant-abc", "evt-1", false); err == nil {
 		t.Error("an unread record must send the event again")
 	}
 }
 
-func TestTenantCreated_OnlyACorrectedOrderIsFollowedAgain(t *testing.T) {
+// What the storefront reads while catalyst-api works on the corrected order,
+// and after its answer: never the first attempt's record, whose failure is
+// history, and never one that hangs after a refusal.
+func TestTenantCreated_ACorrectedOrderLeavesItsFirstAttemptBehindBeforeCatalystAPIIsAsked(t *testing.T) {
 	for _, tc := range []struct {
+		name      string
 		corrected bool
+		first     string
 		status    int
-		want      int
+		asked     string // the newest record's status when catalyst-api is asked
+		after     string
+		records   int
 	}{
-		{true, http.StatusCreated, 1},
-		{true, http.StatusOK, 1},
-		{false, http.StatusCreated, 0},
-		{true, http.StatusBadRequest, 0},
+		{"the first attempt gave up", true, "failed", http.StatusCreated, "provisioning", "provisioning", 2},
+		{"the first attempt still runs", true, "provisioning", http.StatusOK, "provisioning", "provisioning", 2},
+		{"catalyst-api is not ready", true, "failed", http.StatusServiceUnavailable, "provisioning", "provisioning", 2},
+		{"catalyst-api refuses", true, "failed", http.StatusBadRequest, "provisioning", "failed", 2},
+		{"an order that was not corrected", false, "failed", http.StatusCreated, "failed", "failed", 1},
 	} {
-		h, _, _ := apiHarness(t, tc.status, `{"status":"committed"}`)
-		followed := 0
-		h.followCorrected = func(_ context.Context, tenantID string) error {
-			followed++
-			return nil
-		}
+		h, api, _ := apiHarness(t, tc.status, `{"status":"committed"}`)
+		r := &orderRecords{all: []*store.Provision{firstAttempt(tc.first)}}
+		h.corrected = r.orders()
+		newest := func() string { return r.all[len(r.all)-1].Status }
+		asked := ""
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			asked = newest()
+			if tc.corrected && r.all[0].Status != "failed" {
+				t.Errorf("%s: the first record is still %s when catalyst-api is asked", tc.name, r.all[0].Status)
+			}
+			api.ServeHTTP(w, req)
+		}))
+		defer srv.Close()
+		h.OrganizationAPI.URL = srv.URL
+
 		p := orderPayload
 		p.Corrected = tc.corrected
-		if err := h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, p)); err != nil {
-			t.Fatal(err)
+		err := h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, p))
+		if (err != nil) != (tc.status == http.StatusServiceUnavailable) {
+			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if followed != tc.want {
-			t.Errorf("corrected %v, answer %d: followed %d times, want %d", tc.corrected, tc.status, followed, tc.want)
+		if asked != tc.asked || newest() != tc.after || len(r.all) != tc.records {
+			t.Errorf("%s: %q when asked, %q after, %d records; want %q, %q, %d", tc.name, asked, newest(), len(r.all), tc.asked, tc.after, tc.records)
 		}
+	}
+}
+
+// catalyst-api may answer only at a later delivery, when the second progress
+// has already used up its time.
+func TestTenantCreated_ACorrectedOrderSentAgainGetsItsFullTimeOnceCommitted(t *testing.T) {
+	h, api, _ := apiHarness(t, http.StatusServiceUnavailable, `{}`)
+	r := &orderRecords{all: []*store.Provision{firstAttempt("failed")}}
+	h.corrected = r.orders()
+	p := orderPayload
+	p.Corrected = true
+	for range 3 {
+		if err := h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, p)); err == nil {
+			t.Fatal("503 must send the event again")
+		}
+	}
+	if len(r.all) != 2 {
+		t.Fatalf("%d records after three deliveries without a commit, want 2", len(r.all))
+	}
+	r.all[1].Status = "failed" // it gave up
+	api.status = http.StatusCreated
+	if err := h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.all) != 3 || r.all[2].Status != "provisioning" || r.all[2].OrderID != "o-1" {
+		t.Errorf("%d records, the newest %+v; want a running one", len(r.all), r.all[len(r.all)-1])
 	}
 }
 

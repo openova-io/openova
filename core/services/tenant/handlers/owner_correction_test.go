@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -39,11 +41,35 @@ func storedOrder(status, email string) *store.Tenant {
 	}
 }
 
+var testSecret = []byte("test-only")
+
+// sessionOf is what the auth service answers for the right code in the mailbox
+// of address.
+func sessionOf(secret []byte, address, typ string, ends time.Duration) *string {
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": "u-2", "email": address, "typ": typ, "exp": time.Now().Add(ends).Unix(),
+	}).SignedString(secret)
+	if err != nil {
+		panic(err)
+	}
+	return &token
+}
+
+// correct sends body with the proof of the address in it.
 func correct(h *Handler, orders ownerCorrector, role string, t *store.Tenant, body string) *httptest.ResponseRecorder {
 	var update orgUpdate
 	if err := json.Unmarshal([]byte(body), &update); err != nil {
 		panic(err)
 	}
+	return correctWith(h, orders, role, t, body, sessionOf(testSecret, strings.ToLower(strings.TrimSpace(*update.OwnerEmail)), "session", time.Minute))
+}
+
+func correctWith(h *Handler, orders ownerCorrector, role string, t *store.Tenant, body string, proof *string) *httptest.ResponseRecorder {
+	var update orgUpdate
+	if err := json.Unmarshal([]byte(body), &update); err != nil {
+		panic(err)
+	}
+	h.JWTSecret, update.OwnerEmailProof = testSecret, proof
 	w := httptest.NewRecorder()
 	h.correctOwner(context.Background(), w, orders, role, t, update)
 	return w
@@ -86,7 +112,7 @@ func TestCorrectOwner_SendsTheSameOrderAgainOnce(t *testing.T) {
 		h := &Handler{Producer: p}
 		orders := &oneOrder{email: refusedAddress, status: status}
 
-		w := correct(h, orders, "owner", storedOrder(status, refusedAddress), `{"owner_email":" owner@acme.example "}`)
+		w := correct(h, orders, "owner", storedOrder(status, refusedAddress), `{"owner_email":" Owner@Acme.example "}`)
 		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "owner_email_problem") {
 			t.Fatalf("%s: %d %s", status, w.Code, w.Body)
 		}
@@ -162,6 +188,34 @@ func TestCorrectOwner_Refusals(t *testing.T) {
 		}
 		if orders.writes != 0 || len(p.published) != 0 {
 			t.Errorf("%s: %d writes, %d events, want none", name, orders.writes, len(p.published))
+		}
+	}
+}
+
+// A typing error that is still a good address belongs to somebody else, and
+// the change is final: without the proof of that mailbox nothing changes.
+func TestCorrectOwner_OnlyAProvenMailboxGetsTheOrder(t *testing.T) {
+	const address = "owner@acme.example"
+	garbled := "not a token"
+	for name, proof := range map[string]*string{
+		"no proof":                         nil,
+		"not a token":                      &garbled,
+		"the proof of another address":     sessionOf(testSecret, "ovner@acme.example", "session", time.Minute),
+		"the session of the refused one":   sessionOf(testSecret, refusedAddress, "session", time.Minute),
+		"a personal access token":          sessionOf(testSecret, address, "pat", time.Minute),
+		"a session that ended":             sessionOf(testSecret, address, "session", -time.Minute),
+		"a session signed by someone else": sessionOf([]byte("other"), address, "session", time.Minute),
+	} {
+		for _, status := range []string{statusPendingPayment, "provisioning", "failed"} {
+			p := &recordingProducer{}
+			orders := &oneOrder{email: refusedAddress, status: status}
+			w := correctWith(&Handler{Producer: p}, orders, "owner", storedOrder(status, refusedAddress), `{"owner_email":"`+address+`"}`, proof)
+			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), addressNotProven) {
+				t.Errorf("%s, %s: %d %s", name, status, w.Code, w.Body)
+			}
+			if orders.writes != 0 || len(p.published) != 0 {
+				t.Errorf("%s, %s: %d writes, %d events, want none", name, status, orders.writes, len(p.published))
+			}
 		}
 	}
 }

@@ -78,6 +78,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   localStorage.clear();
@@ -94,6 +95,22 @@ describe('LaunchingStep', () => {
   const PROBLEM = 'Your order cannot be finished with the address a@b.example. Please enter another address of yours.';
   const form = () => document.querySelector('[data-testid="correct-address"]') as HTMLFormElement | null;
 
+  // the two steps of the form: the address, and the code mailed to it
+  async function fill(value: string) {
+    const field = form()!.querySelector('input')!;
+    field.value = value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    form()!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+  }
+  async function correct(address: string) {
+    answers['/api/auth/magic-link'] = { message: 'sent' };
+    answers['/api/auth/verify'] = { token: 'tok-new', refresh_token: 'ref-new' };
+    await fill(address);
+    await fill('123456');
+  }
+
   it('shows an order that waits for another address, and follows it again after the correction', async () => {
     answers[ORG] = { id: 't-1', status: 'provisioning', owner_email_problem: PROBLEM };
     const page = mount(LaunchingStep, { target: document.body });
@@ -104,16 +121,50 @@ describe('LaunchingStep', () => {
     expect(count('/api/provisioning/console-ready')).toBe(probes);
 
     answers[ORG] = { id: 't-1', status: 'provisioning' };
-    const field = form()!.querySelector('input')!;
-    field.value = 'new@example.com';
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-    form()!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await settle();
+    await correct('new@example.com');
     expect(form() === null).toBe(true);
     expect(text()).toContain('Setting up your console');
     expect(count('/api/provisioning/console-ready')).toBe(probes + 1);
     // the session still names the old address: the console asks for a sign-in
     expect(ownerEmailCorrected('t-1')).toBe(true);
+    unmount(page);
+  });
+
+  const FAILED = { status: 'failed', steps: [{ name: 'Provisioning vCluster', status: 'failed' }] };
+
+  it.each([true, false])('does not show the failure of the first attempt after a correction, storage open: %s', async (open) => {
+    if (!open) vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    answers[ORG] = { id: 't-1', status: 'failed', owner_email_problem: PROBLEM };
+    answers[PROV] = FAILED;
+    const page = mount(LaunchingStep, { target: document.body });
+    await settle();
+    answers[ORG] = { id: 't-1', status: 'provisioning' };
+    await correct('new@example.com');
+    const stream = Source.all[Source.all.length - 1];
+    stream.send(READY);
+    await settle();
+    expect(text()).not.toContain("Provisioning didn't finish");
+    expect(text()).toContain('Setting up your console');
+
+    // the end of the new attempt is told
+    answers[PROV] = { ...FAILED, corrected_by: 'e-1' };
+    stream.send(PROVISION);
+    await wait(500);
+    expect(text()).toContain("Provisioning didn't finish");
+    unmount(page);
+  });
+
+  it.each([
+    ['sent-again', false],
+    ['before-payment', true],
+  ])('opened after a correction at the checkout (%s), tells a failure without a correction: %s', async (mark, told) => {
+    localStorage.setItem('org-owner-corrected:t-1', mark);
+    answers[PROV] = FAILED;
+    const page = mount(LaunchingStep, { target: document.body });
+    await settle();
+    Source.all[0].send(READY);
+    await settle();
+    expect(text().includes("Provisioning didn't finish")).toBe(told);
     unmount(page);
   });
 
@@ -132,7 +183,7 @@ describe('LaunchingStep', () => {
     [false, 'https://console.acme.omani.homes/auth/org-handover?token=tok-hand'],
     [true, 'https://console.acme.omani.homes'],
   ])('opens the console, corrected before: %s', async (corrected, url) => {
-    if (corrected) localStorage.setItem('org-owner-corrected:t-1', '1');
+    if (corrected) localStorage.setItem('org-owner-corrected:t-1', 'sent-again');
     answers['/api/provisioning/console-ready'] = { ready: true };
     const replace = vi.fn();
     vi.stubGlobal('window', new Proxy(window, {
