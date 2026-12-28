@@ -55,7 +55,8 @@ const lookAgain = 24 * time.Hour
 // the manifest last, and after the first of them the entry that the removal
 // began; the entry that it is removed, only after two lists sealRetry apart
 // had none of them, as a list of a store that restarts may be empty and show
-// no error; the event; the reminder.
+// no error; the event; the reminder. The reminder of a recording of which the
+// store lists nothing and no intent stays, and is looked at once in lookAgain.
 type Remover struct {
 	Store    RemovalStore
 	Sessions client.Reader // the live sessions, never a cache that may lag
@@ -253,19 +254,25 @@ func (r *Remover) remove(ctx context.Context, dueKey, prefix string, now time.Ti
 	if now.Sub(seen.since) < sealRetry {
 		return seen.since.Add(sealRetry), nil
 	}
-	if seen.intended {
-		if !intended {
-			return time.Time{}, fmt.Errorf("the entry %s was listed before and is not now", recording.IntentKey(prefix))
-		}
-		// After a process that ended between its first delete and the entry of
-		// it, nothing is left whose delete could write that entry.
-		if err := begin(); err != nil {
-			return time.Time{}, err
-		}
-		if err := r.record(ctx, prefix, begun, now); err != nil {
-			return time.Time{}, err
-		}
-	} // else nothing was recorded, so nothing was removed and no entry says so
+	if !seen.intended {
+		// A session that recorded nothing, or a list that lacks what the store
+		// holds: nothing tells the two apart, and without its reminder the
+		// recording would stay for ever.
+		log.FromContext(ctx).WithName("recording-remover").Info("nothing is listed of a recording that is due, so its reminder stays",
+			"prefix", prefix, "lookAgainIn", lookAgain.String())
+		return now.Add(lookAgain), nil
+	}
+	if !intended {
+		return time.Time{}, fmt.Errorf("the entry %s was listed before and is not now", recording.IntentKey(prefix))
+	}
+	// After a process that ended between its first delete and the entry of it,
+	// nothing is left whose delete could write that entry.
+	if err := begin(); err != nil {
+		return time.Time{}, err
+	}
+	if err := r.record(ctx, prefix, begun, now); err != nil {
+		return time.Time{}, err
+	}
 	vs, err := r.Store.ListVersions(ctx, dueKey)
 	if err != nil {
 		return time.Time{}, err

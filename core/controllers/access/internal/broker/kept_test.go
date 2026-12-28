@@ -58,14 +58,26 @@ func TestReaders_AfterTheKeepingTime(t *testing.T) {
 		}
 		g.at(keepingEnded.Add(48 * time.Hour))
 	}
+	unsealed := func(g *rig, w *watched) {
+		w.Remove(recPrefix + recording.ManifestKey)
+		w.Remove(recPrefix + recording.SignatureKey)
+		if err := recording.PutJSON(context.Background(), w.Store, recording.IntentKey(recPrefix), recording.Removal{
+			Reminder:    recording.Reminder{Prefix: recPrefix, SessionUID: recUID, ReviewerGroups: []string{admins}},
+			RetainUntil: "2027-11-20T15:00:00Z",
+		}, keepingEnded); err != nil {
+			panic(err)
+		}
+		g.at(keepingEnded.Add(time.Minute))
+	}
 	for reader, read := range readers {
 		for name, c := range map[string]struct {
 			edit  func(*rig, *watched)
 			ended bool
 		}{
-			"one second before the end": {func(g *rig, _ *watched) { g.at(keepingEnded.Add(-time.Second)) }, false},
-			"at the end":                {func(g *rig, _ *watched) { g.at(keepingEnded) }, true},
-			"after the removal":         {removed, true},
+			"one second before the end":             {func(g *rig, _ *watched) { g.at(keepingEnded.Add(-time.Second)) }, false},
+			"at the end":                            {func(g *rig, _ *watched) { g.at(keepingEnded) }, true},
+			"never sealed, before the first delete": {unsealed, true},
+			"after the removal":                     {removed, true},
 		} {
 			t.Run(reader+", "+name, func(t *testing.T) {
 				code, text := read(t, c.edit)

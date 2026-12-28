@@ -12,8 +12,10 @@ import (
 // is locked, and the earliest at which the recording is removed: the keeping
 // time of the session's target from the session's creation, and one day for
 // the session itself, which ends within it. A seal that comes later than that
-// day ends the keeping time later than this instant: the seal then locks the
-// chunks longer, and the removal waits for the end the seal states.
+// day ends the keeping time later than this instant. It locks the manifest and
+// the signature until then, and nothing extends the lock of a chunk: from this
+// instant until that end no lock keeps the chunks, only the controller, which
+// removes nothing before the end the seal states.
 func ChunkLock(created time.Time, keepDays int32) time.Time {
 	return created.Add(time.Duration(keepDays+1) * 24 * time.Hour).UTC()
 }
@@ -100,8 +102,10 @@ func (e *Removal) NoLongerKept() string {
 // Ended is asked by every reader of a recording before it reads a chunk or
 // judges a seal: ended is not nil from the end of the keeping time on. The
 // manifest as stored says when that is; it goes last in a removal, so without
-// it the entry that stays says so. m is that manifest, not verified, and nil
-// when the store holds none.
+// it an entry of the removal says so. Of a recording that was never sealed the
+// first of them is the intent, stored before the first delete: until then no
+// end is known here, and ended is nil. m is that manifest, not verified, and
+// nil when the store holds none.
 func Ended(ctx context.Context, st Store, prefix string, now time.Time) (m *Manifest, ended *Removal, err error) {
 	past := func(until string) bool {
 		t, err := time.Parse(time.RFC3339, until)
@@ -116,7 +120,7 @@ func Ended(ctx context.Context, st Store, prefix string, now time.Time) (m *Mani
 		}
 		return stored, ended, nil
 	}
-	for _, key := range []string{RemovedKey(prefix), BeganKey(prefix)} {
+	for _, key := range []string{RemovedKey(prefix), BeganKey(prefix), IntentKey(prefix)} {
 		e := &Removal{}
 		if found, err := ReadJSON(ctx, st, key, e); err != nil {
 			return nil, nil, err

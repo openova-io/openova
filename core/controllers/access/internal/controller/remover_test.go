@@ -331,7 +331,7 @@ func (m *manifestUnread) List(ctx context.Context, prefix string) ([]recording.O
 
 // TestRemover_WithoutAManifest: a recording that was never sealed goes as well,
 // its entry stating the end of its locks; a session that recorded nothing
-// leaves no entry and no reminder.
+// leaves its reminder, which is looked at once a day, and no entry.
 func TestRemover_WithoutAManifest(t *testing.T) {
 	g := newRemoverRig(t)
 	g.st.Remove(keptPrefix + recording.ManifestKey)
@@ -348,9 +348,28 @@ func TestRemover_WithoutAManifest(t *testing.T) {
 		g.st.Remove(k)
 	}
 	g.now = keptDue
-	if g.run(9); len(g.st.Keys()) != 0 || len(g.ev.got) != 0 {
-		t.Errorf("nothing was recorded: the store holds %v, sent %v", g.st.Keys(), g.ev.got)
+	g.run(5)
+	if d := g.pass(); d != lookAgain || !slices.Equal(g.st.Keys(), []string{recording.DueKey(keptDue, keptPrefix)}) || len(g.ev.got) != 0 {
+		t.Errorf("nothing was recorded: again in %s, the store holds %v, sent %v", d, g.st.Keys(), g.ev.got)
 	}
+}
+
+// TestRemover_ListsWithoutTheRecording: a store that lists the reminder and,
+// however often it is asked, nothing of its recording costs the recording its
+// reminder never; once the store lists it, it is removed whole.
+func TestRemover_ListsWithoutTheRecording(t *testing.T) {
+	g := newRemoverRig(t)
+	g.now = keptDue
+	g.st.Listed = func(objs []recording.Object) []recording.Object {
+		return slices.DeleteFunc(objs, func(o recording.Object) bool { return !strings.HasPrefix(o.Key, recording.DueRoot) })
+	}
+	g.run(5)
+	g.st.Listed = nil
+	if len(g.held()) != 5 || !slices.Contains(g.st.Keys(), recording.DueKey(keptDue, keptPrefix)) || len(g.ev.got) != 0 {
+		t.Fatalf("the store holds %v, sent %v", g.st.Keys(), g.ev.got)
+	}
+	g.run(9)
+	g.ended(t)
 }
 
 // TestRemover_EventRefused: the event is sent again with the same id and the
