@@ -272,7 +272,8 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	}
 	// The Organization's own service says whether this person may order for it
 	// and whether the order can be delivered, before anything is written.
-	if !h.orderAccepted(w, r, req) {
+	applied, ok := h.orderAccepted(w, r, req)
+	if !ok {
 		return
 	}
 	priced, err := h.priceOrder(ctx, req.pricing(topology))
@@ -334,6 +335,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		OverageMode: priced.OverageMode, GrowCeiling: priced.growCeilingJSON(), SpendLimitMonth: priced.SpendLimitMonth,
 		PrepaidBaisa: priced.PrepaidBaisa,
 		Change:       req.Change.column(),
+		AppliedOrder: applied,
 	}
 	balanceAfter, err := h.Store.CreditOnlyCheckout(ctx, order)
 	if err != nil {
@@ -342,6 +344,17 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 			slog.Info("checkout: promo not redeemed",
 				"customer_id", cust.ID, "code", req.PromoCode, "reason", invalid.Error())
 			respond.Error(w, http.StatusBadRequest, "invalid promo code: "+invalid.Error())
+			return
+		}
+		var pending *store.OrderPendingError
+		if errors.As(err, &pending) {
+			slog.Info("checkout: an earlier order is not applied yet",
+				"tenant_id", req.TenantID, "order_id", pending.OrderID)
+			respond.JSON(w, http.StatusConflict, map[string]any{
+				"error": "order-pending",
+				"message": "An earlier order of this organization is paid and is still being applied. " +
+					"Nothing was charged now. Order again when the plan shows it; if it does not, contact support.",
+			})
 			return
 		}
 		var short *store.InsufficientCreditError

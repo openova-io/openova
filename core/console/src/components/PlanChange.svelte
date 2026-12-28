@@ -37,18 +37,21 @@
   let quoteError = $state('');
   let ordering = $state(false);
   let orderError = $state('');
-  let placed = $state<'' | 'waiting' | 'settled' | 'late'>('');
+  let placed = $state<'' | 'waiting' | 'settled' | 'late' | 'unanswered'>('');
 
   const current = $derived(planFor(plans, org.plan_id, org.package_sku));
   const chosen = $derived(plans.find(p => p.sku === sku) ?? start);
   const offeredAddons = $derived(addonsFromOffer(offer, chosen.sku));
   const ending = $derived(endingAddons(offer, org, chosen.sku));
   const ownApps = $derived(appsOf(org, catalog));
-  const order = $derived(changeOrder(offer, org, current, ownApps, { plan: chosen, addons, installApps, removeApps }));
+  const order = $derived(changeOrder(offer, org, current, { plan: chosen, addons, installApps, removeApps }));
   const priceKey = $derived(JSON.stringify([order.package_sku, order.addons, order.overage_mode, order.grow_ceiling, order.spend_limit_month]));
   const price = $derived(quoted?.key === priceKey ? quoted.amount : null);
+  // An order is under way: until this page has seen it settled, another one
+  // would be paid in full on top of it. After a reload billing refuses it.
+  const underWay = $derived(ordering || placed === 'waiting' || placed === 'late' || placed === 'unanswered');
   const ready = $derived(
-    catalogRead && changesAnything(order, org, current, ownApps) && price !== null && !ordering && placed !== 'waiting'
+    catalogRead && changesAnything(order, org, current, ownApps) && price !== null && !underWay
       && (removeApps.length === 0 || removalConfirmed),
   );
 
@@ -94,9 +97,13 @@
       followSettlement(result.order_id);
     } catch (err) {
       const refusal = refusalOf(err);
-      orderError = refusal.missing_baisa > 0
-        ? `Your credit balance is ${formatOMR(refusal.missing_baisa)} short. Nothing was ordered and your plan stays as it is.`
-        : refusal.message || 'The answer did not arrive. Press the button again: the same order is not paid twice.';
+      if (refusal.missing_baisa > 0) {
+        orderError = `Your credit balance is ${formatOMR(refusal.missing_baisa)} short. Nothing was ordered and your plan stays as it is.`;
+      } else if (refusal.message) {
+        orderError = refusal.message;
+      } else {
+        placed = 'unanswered';
+      }
     } finally {
       ordering = false;
     }
@@ -137,7 +144,7 @@
     The new monthly price is paid now, in full, from your credit balance. Your plan changes once the order is settled.
   </p>
 
-  <fieldset class="mt-4" disabled={ordering || placed === 'waiting'}>
+  <fieldset class="mt-4" disabled={underWay}>
     <legend class="mb-2 text-sm font-semibold text-[var(--color-text-strong)]">Plan</legend>
     <div class="grid gap-2 sm:grid-cols-2">
       {#each plans as plan (plan.sku)}
@@ -151,7 +158,7 @@
   </fieldset>
 
   {#if offeredAddons.length > 0}
-    <fieldset class="mt-4" disabled={ordering || placed === 'waiting'}>
+    <fieldset class="mt-4" disabled={underWay}>
       <legend class="mb-2 text-sm font-semibold text-[var(--color-text-strong)]">Add-ons</legend>
       {#each offeredAddons as addon (addon.sku)}
         <label class="flex cursor-pointer items-center gap-3 py-1 text-sm text-[var(--color-text)]">
@@ -176,7 +183,7 @@
   {/if}
 
   {#if ownApps.length > 0 || installApps.length > 0}
-    <fieldset class="mt-4" disabled={ordering || placed === 'waiting'}>
+    <fieldset class="mt-4" disabled={underWay}>
       <legend class="mb-2 text-sm font-semibold text-[var(--color-text-strong)]">Applications</legend>
       {#each ownApps as app (app.id)}
         <label class="flex cursor-pointer items-center gap-3 py-1 text-sm text-[var(--color-text)]">
@@ -236,7 +243,9 @@
     {:else if placed === 'settled'}
       <p class="text-[var(--color-success)]">Your order is settled. {org.name} has what you ordered; its resources follow within minutes.</p>
     {:else if placed === 'late'}
-      <p class="text-[var(--color-text)]">Your order is paid and not settled yet. Nothing more is needed from you; look at this page again later.</p>
+      <p class="text-[var(--color-text)]">Your order is paid and not settled yet. Nothing more is needed from you; you can order another change once it is. If your plan has not changed by tomorrow, contact support.</p>
+    {:else if placed === 'unanswered'}
+      <p class="text-[var(--color-danger)]">The answer did not arrive, so your order may be paid. Reload this page and look at your balance and your plan before you order again.</p>
     {/if}
   </div>
 </section>

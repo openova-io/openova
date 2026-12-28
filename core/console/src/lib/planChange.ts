@@ -3,9 +3,9 @@
 // of the page or the network, so it runs under `node --test` as it is.
 //
 // The order says what the Organization shall have: its add-ons and its overage
-// choice are replaced whole, its applications are only added to by `apps`, and
-// an application goes only when `change.remove_apps` names it. So an
-// application installed after the page was opened is never removed by it.
+// choice are replaced whole. Its applications change one by one: `apps` names
+// only the ones to install and `change.remove_apps` the ones to remove. So one
+// that was installed or removed after the page was opened stays as it is.
 
 import { addonsFromOffer, growAllowed, type Plan } from './offer.ts';
 
@@ -70,7 +70,6 @@ export function changeOrder(
   doc: unknown,
   org: OrderingOrg,
   current: Plan | undefined,
-  ownApps: readonly OrderableApp[],
   choice: PlanChoice,
 ): ChangeOrder {
   const sku = choice.plan.sku;
@@ -80,7 +79,7 @@ export function changeOrder(
     tenant_id: org.id,
     plan_id: choice.plan.id,
     package_sku: sku,
-    apps: [...new Set([...ownApps.map(a => a.slug), ...choice.installApps])].filter(s => !removed.has(s)),
+    apps: [...new Set(choice.installApps)].filter(s => !removed.has(s)),
     addons: addonsFromOffer(doc, sku).map(a => a.sku).filter(s => wanted.has(s)),
     overage_mode: 'capped',
     change: { remove_apps: [...removed] },
@@ -112,7 +111,7 @@ export function changesAnything(
     || order.addons.some(s => !had.has(s));
 }
 
-/** The key of one order: the same content keeps it, so a repeated request is the same order. */
+/** The key of one order: the same content keeps it, so a service can tell a repeated request from a new order. */
 export class OrderKey {
   private content = '';
   private key = '';

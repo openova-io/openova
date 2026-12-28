@@ -38,6 +38,13 @@ type orderCheck struct {
 	Change     *orderChange `json:"change,omitempty"`
 }
 
+// orderCheckAnswer is the yes of orgroutes.OrderCheck. Launched says that an
+// earlier purchase reached the Organization, OrderID which order it holds.
+type orderCheckAnswer struct {
+	Launched bool   `json:"launched"`
+	OrderID  string `json:"order_id"`
+}
+
 var orderCheckClient = &http.Client{Timeout: 10 * time.Second}
 
 const orderNotChecked = "your organization could not be checked right now; no order was placed, please try again"
@@ -48,12 +55,16 @@ const orderNotChecked = "your organization could not be checked right now; no or
 // fit the plan, its add-ons are offered with it. It answers the request itself
 // and returns false on every other answer than a yes, an unreadable one
 // included: nothing is debited on a guess.
-func (h *Handler) orderAccepted(w http.ResponseWriter, r *http.Request, req checkoutRequest) bool {
+//
+// applied is the order the Organization holds, for an order that comes after a
+// first one; nil for a first order. The checkout refuses while a paid order is
+// newer than it (store.Order.AppliedOrder).
+func (h *Handler) orderAccepted(w http.ResponseWriter, r *http.Request, req checkoutRequest) (applied *string, ok bool) {
 	base := strings.TrimRight(h.TenantURL, "/")
 	if base == "" {
 		slog.Error("checkout: the organization service's address is not set")
 		respond.Error(w, http.StatusBadGateway, orderNotChecked)
-		return false
+		return nil, false
 	}
 	sku := strings.ToLower(strings.TrimSpace(req.PackageSKU))
 	if sku == "" {
@@ -65,7 +76,7 @@ func (h *Handler) orderAccepted(w http.ResponseWriter, r *http.Request, req chec
 	if err != nil {
 		slog.Error("checkout: build order check", "error", err)
 		respond.Error(w, http.StatusBadGateway, orderNotChecked)
-		return false
+		return nil, false
 	}
 	ask.Header.Set("Content-Type", "application/json")
 	ask.Header.Set("Authorization", r.Header.Get("Authorization"))
@@ -73,18 +84,27 @@ func (h *Handler) orderAccepted(w http.ResponseWriter, r *http.Request, req chec
 	if err != nil {
 		slog.Error("checkout: order check", "tenant_id", req.TenantID, "error", err)
 		respond.Error(w, http.StatusBadGateway, orderNotChecked)
-		return false
+		return nil, false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
 		slog.Error("checkout: read order check", "tenant_id", req.TenantID, "error", err)
 		respond.Error(w, http.StatusBadGateway, orderNotChecked)
-		return false
+		return nil, false
 	}
 	switch resp.StatusCode {
 	case http.StatusOK:
-		return true
+		var yes orderCheckAnswer
+		if err := json.Unmarshal(answer, &yes); err != nil {
+			slog.Error("checkout: order check answer", "tenant_id", req.TenantID, "error", err)
+			respond.Error(w, http.StatusBadGateway, orderNotChecked)
+			return nil, false
+		}
+		if yes.Launched || req.Change != nil {
+			applied = &yes.OrderID
+		}
+		return applied, true
 	case http.StatusUnauthorized:
 		respond.Error(w, http.StatusUnauthorized, "your sign-in was not accepted; please sign in again")
 	case http.StatusForbidden, http.StatusNotFound:
@@ -94,7 +114,7 @@ func (h *Handler) orderAccepted(w http.ResponseWriter, r *http.Request, req chec
 	case http.StatusConflict, http.StatusUnprocessableEntity:
 		if !json.Valid(answer) {
 			respond.Error(w, http.StatusBadGateway, orderNotChecked)
-			return false
+			return nil, false
 		}
 		slog.Info("checkout: order refused by the organization service",
 			"tenant_id", req.TenantID, "status", resp.StatusCode, "answer", string(answer))
@@ -105,5 +125,5 @@ func (h *Handler) orderAccepted(w http.ResponseWriter, r *http.Request, req chec
 		slog.Error("checkout: order check", "tenant_id", req.TenantID, "status", resp.StatusCode)
 		respond.Error(w, http.StatusBadGateway, orderNotChecked)
 	}
-	return false
+	return nil, false
 }

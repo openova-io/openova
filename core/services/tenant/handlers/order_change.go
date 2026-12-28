@@ -45,7 +45,9 @@ type orderCheckRequest struct {
 // person place this order for this Organization, and can it be delivered? It
 // writes nothing. The billing service asks it with the customer's own token
 // before anything is debited, so a refusal costs nothing. 200 is a yes; 403 is
-// no right to order; 409 and 422 name what the order gets wrong.
+// no right to order; 409 and 422 name what the order gets wrong. A yes also
+// says whether an earlier purchase was launched and which order the record
+// holds, so billing can refuse a second one while a paid order is on its way.
 func (h *Handler) OrderCheck(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, ok := h.requireOwnerOrAdmin(w, r, id); !ok {
@@ -82,15 +84,18 @@ func (h *Handler) OrderCheck(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.Change != nil && !h.checkChange(r.Context(), w, t, req, pkg) {
+	if t.Status == "active" && !h.checkChange(r.Context(), w, t, req, pkg) {
 		return
 	}
-	respond.OK(w, map[string]string{"status": "ok"})
+	respond.OK(w, map[string]any{
+		"status": "ok", "launched": t.Status != statusPendingPayment, "order_id": t.OrderID,
+	})
 }
 
-// checkChange checks the applications a change order leaves: each ordered one
-// can be installed, none that goes is needed by one that stays, and together
-// they fit the ordered plan.
+// checkChange checks the applications an order leaves on an Organization that
+// runs: each ordered one can be installed, none that goes is needed by one that
+// stays, and together they fit the ordered plan. An order without a change
+// leaves the applications as they are, so only the plan is judged.
 func (h *Handler) checkChange(ctx context.Context, w http.ResponseWriter, t *store.Tenant, req orderCheckRequest, pkg *catalog.Package) bool {
 	known, err := h.listApps(ctx)
 	if err != nil {
@@ -98,13 +103,17 @@ func (h *Handler) checkChange(ctx context.Context, w http.ResponseWriter, t *sto
 		respond.Error(w, http.StatusBadGateway, "failed to look up apps")
 		return false
 	}
-	for _, sent := range req.Change.RemoveApps {
-		if slices.Contains(req.Apps, sent) {
+	var ordered, gone []string
+	if req.Change != nil {
+		ordered, gone = req.Apps, req.Change.RemoveApps
+	}
+	for _, sent := range gone {
+		if slices.Contains(ordered, sent) {
 			refuseWish(w, "app-conflict", fmt.Sprintf("The order both keeps and removes the app %q.", sent))
 			return false
 		}
 	}
-	plan := planAppChange(t, req.Apps, req.Change.RemoveApps, known)
+	plan := planAppChange(t, ordered, gone, known)
 	switch {
 	case len(plan.undeployable) > 0:
 		refuseWish(w, "app-not-deployable", fmt.Sprintf("The app %q cannot be installed yet.", plan.undeployable[0]))

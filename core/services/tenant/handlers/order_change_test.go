@@ -62,6 +62,8 @@ func TestOrderCheck(t *testing.T) {
 	stranger := map[string]any{"sub": "user-2", "role": "member"}
 	suspended := ownersOrg()
 	suspended.Status = "suspended"
+	crowded := ownersOrg()
+	crowded.Apps = append(crowded.Apps, "app-gh")
 	for name, tc := range map[string]struct {
 		row    *store.Tenant
 		caller map[string]any
@@ -72,6 +74,7 @@ func TestOrderCheck(t *testing.T) {
 		"a larger plan":             {ownersOrg(), owner, `{"package_sku":"plan.m","change":{}}`, 200, ""},
 		"an app and an add-on":      {ownersOrg(), owner, `{"package_sku":"plan.m","apps":["ghost"],"addons":["addon.dedicated-ip"],"change":{}}`, 200, ""},
 		"no change":                 {suspended, owner, `{"package_sku":"plan.m","apps":["ghost"]}`, 200, ""},
+		"no change, too small":      {crowded, owner, `{"package_sku":"plan.s"}`, 409, "plan capacity exceeded"},
 		"another person":            {ownersOrg(), stranger, `{"package_sku":"plan.m","change":{}}`, 403, ""},
 		"a sovereign-admin":         {ownersOrg(), admin, `{"package_sku":"plan.m","change":{}}`, 403, ""},
 		"not running":               {suspended, owner, `{"package_sku":"plan.m","change":{}}`, 409, "organization-not-ready"},
@@ -98,6 +101,34 @@ func TestOrderCheck(t *testing.T) {
 			}
 			if got := db.organization(t); !reflect.DeepEqual(got, before) {
 				t.Errorf("a question changed the record: %+v", got)
+			}
+		})
+	}
+}
+
+// The yes names the order the record holds, so billing knows whether a paid one
+// is still on its way. A first order has nothing to wait for.
+func TestOrderCheck_NamesTheOrderTheOrganizationHolds(t *testing.T) {
+	waiting := ownersOrg()
+	waiting.Status, waiting.OrderID = statusPendingPayment, ""
+	for name, tc := range map[string]struct {
+		row      *store.Tenant
+		launched bool
+		orderID  string
+	}{
+		"runs":              {ownersOrg(), true, "ord-1"},
+		"waits for payment": {waiting, false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _, _ := overScriptedDatabase(t, tc.row)
+			withChangeCatalog(t, h)
+			req := httptest.NewRequest(http.MethodPost, "/tenant/orgs/org-1/order-check", strings.NewReader(`{"package_sku":"plan.m"}`))
+			req.SetPathValue("id", "org-1")
+			rec := httptest.NewRecorder()
+			h.OrderCheck(rec, req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": "user-1", "role": "member"})))
+			got := decode(t, rec)
+			if rec.Code != http.StatusOK || got["launched"] != tc.launched || got["order_id"] != tc.orderID {
+				t.Errorf("answer = %d %v, want launched %v with order %q", rec.Code, got, tc.launched, tc.orderID)
 			}
 		})
 	}

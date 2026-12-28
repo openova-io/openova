@@ -68,6 +68,11 @@ type Order struct {
 	// "active". See #91.
 	PromoDeleted bool `json:"promo_deleted,omitempty"`
 
+	// AppliedOrder is, for an order that comes after a first one, the order the
+	// Organization's record held at the check ("" when it names none). Not a
+	// column: CreditOnlyCheckout compares it with the newest paid order.
+	AppliedOrder *string `json:"-"`
+
 	// #6971 — where the money on this order came from, so the receipt and
 	// the later reconciliation with BSS match line by line.
 	//
@@ -1074,6 +1079,49 @@ func (s *Store) ListCreditEntries(ctx context.Context, customerID string, limit 
 // the wallet below zero. Nothing is written: there is no partial debit.
 var ErrInsufficientFunds = errors.New("store: insufficient funds")
 
+// unnamedOrderWait is how long a paid order holds the next one back when the
+// Organization's record names no order at all (a record older than the field):
+// as long as the settlement reconciler offers it (24 hours).
+const unnamedOrderWait = 24 * time.Hour
+
+// OrderPendingError: the Organization's newest paid order is not the one its
+// record holds, so it is still on its way there. Nothing was written.
+type OrderPendingError struct{ OrderID string }
+
+func (e *OrderPendingError) Error() string {
+	return "store: order " + e.OrderID + " is paid and not applied yet"
+}
+
+// refusePendingOrderTx refuses the next order of an Organization while its
+// newest paid order is not applied. The debit is the whole plan again and the
+// Organization takes only the newest order, so a second one placed meanwhile
+// would charge for something the customer never gets. The lock is on the
+// Organization, not the customer: two of its owners are two customers. applied
+// was read before the lock; when it is stale the newest order differs from it
+// and the answer is a refusal, never a debit too many.
+func refusePendingOrderTx(ctx context.Context, tx *sql.Tx, tenantID, applied string) error {
+	if _, err := tx.ExecContext(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended('orders/' || $1, 0))`, tenantID); err != nil {
+		return fmt.Errorf("store: lock the organization's orders: %w", err)
+	}
+	var newest string
+	var recent bool
+	err := tx.QueryRowContext(ctx,
+		`SELECT id, created_at > now() - make_interval(secs => $2)
+		   FROM orders WHERE tenant_id = $1 AND status = 'completed'
+		  ORDER BY created_at DESC LIMIT 1`, tenantID, unnamedOrderWait.Seconds()).Scan(&newest, &recent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("store: read the organization's newest order: %w", err)
+	}
+	if newest == applied || (applied == "" && !recent) {
+		return nil
+	}
+	return &OrderPendingError{OrderID: newest}
+}
+
 // InsufficientCreditError: CreditOnlyCheckout found the balance, read under the
 // customer row lock after the order's voucher was redeemed in the same
 // transaction, MissingMicro short of the total. The transaction rolls back:
@@ -1246,8 +1294,11 @@ func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amo
 // of what was bought, and no subscription row is written. balanceAfterMicro is
 // the balance after the debit, read under the lock.
 //
-// Lock order is customer row, then promo_codes row; no other path takes them
-// the other way round.
+// With order.AppliedOrder set it first refuses, as *OrderPendingError, while an
+// earlier paid order of the Organization is not applied.
+//
+// Lock order is customer row, then the Organization's order lock, then
+// promo_codes row; no other path takes them the other way round.
 //
 // `order` is populated with the returned ID + timestamp, so the caller can
 // emit the order.placed event with the real ID after Commit.
@@ -1290,6 +1341,11 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order) (balanceAf
 		`SELECT id FROM customers WHERE id = $1 FOR UPDATE`, order.CustomerID,
 	).Scan(&lockedID); err != nil {
 		return 0, fmt.Errorf("store: credit-only lock customer: %w", err)
+	}
+	if order.AppliedOrder != nil {
+		if err := refusePendingOrderTx(ctx, tx, order.TenantID, *order.AppliedOrder); err != nil {
+			return 0, err
+		}
 	}
 	credit := 0
 	if order.PromoCode != "" {

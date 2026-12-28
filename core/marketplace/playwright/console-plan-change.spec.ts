@@ -9,9 +9,10 @@ import { readFixture } from './offer-stub'
  * Playwright setup of the customer's pages.
  *
  * Held here: the order names the Organization that is open and no second one
- * is made; the plan on the page changes only after the order is settled; a
- * repeated request carries the same key; fewer add-ons and applications are
- * named, and an application goes only after its owner confirmed it.
+ * is made; the plan on the page changes only after the order is settled, and
+ * until then the page takes no second order; a refused order that is sent again
+ * carries the same key; only the applications that come or go are named, and
+ * one goes only after its owner confirmed it.
  */
 const CONSOLE = process.env.CONSOLE_BASE_URL ?? 'http://localhost:4322'
 const ORG_ID = 'org-0001'
@@ -30,6 +31,8 @@ interface Services {
   /** Any request that would make an Organization. */
   created: string[]
   answer: { status: number; body: Record<string, unknown> }
+  /** The next checkout is taken and its answer gets lost. */
+  loseAnswer: boolean
   /** What the settlement does to the Organization's record. */
   settle(): void
 }
@@ -44,6 +47,7 @@ async function openBilling(page: Page, query = ''): Promise<Services> {
     checkouts: [],
     created: [],
     answer: { status: 200, body: { order_id: 'order-1', paid_by_credit: true } },
+    loseAnswer: false,
     settle() {
       const { body } = this.checkouts[this.checkouts.length - 1]
       const id = (slug: string) => catalog.find(a => a.slug === slug)!.id
@@ -76,6 +80,7 @@ async function openBilling(page: Page, query = ''): Promise<Services> {
       case '/billing/quote': return json({ amount_baisa: amountOf(request.postDataJSON()) })
       case '/billing/checkout':
         services.checkouts.push({ key: request.headers()['idempotency-key'] ?? '', body: request.postDataJSON() })
+        if (services.loseAnswer) return route.abort()
         return json(services.answer.body, services.answer.status)
       default: return json({})
     }
@@ -109,7 +114,7 @@ test.describe('An owner changes the plan of an Organization that exists', () => 
     expect(services.checkouts).toHaveLength(1)
     expect(services.checkouts[0].key).not.toBe('')
     expect(services.checkouts[0].body).toEqual({
-      tenant_id: ORG_ID, plan_id: 'm', package_sku: 'plan.m', apps: ['wordpress'], addons: ['addon.backup'],
+      tenant_id: ORG_ID, plan_id: 'm', package_sku: 'plan.m', apps: [], addons: ['addon.backup'],
       overage_mode: 'capped', change: { remove_apps: [] },
     })
     // Paid and not settled: the Organization still has its former plan.
@@ -158,7 +163,39 @@ test.describe('An owner changes the plan of an Organization that exists', () => 
     await expect(page.getByText('Nextcloud is installed with this order.')).toBeVisible()
     await orderButton(page).click()
     await expect(page.getByText('Your order is paid.')).toBeVisible()
-    expect(services.checkouts[0].body).toMatchObject({ package_sku: 'plan.l', apps: ['wordpress', 'nextcloud'] })
+    expect(services.checkouts[0].body).toMatchObject({ package_sku: 'plan.l', apps: ['nextcloud'] })
+  })
+
+  test('an order that is not settled in time still holds the next one back', async ({ page }) => {
+    await page.clock.install()
+    const services = await openBilling(page)
+    await plan(page, 'plan.m').check()
+    await orderButton(page).click()
+    await expect(page.getByText('Your order is paid.')).toBeVisible()
+
+    await page.clock.runFor(121_000)
+    await expect(page.getByText('Your order is paid and not settled yet.')).toBeVisible()
+    await expect(currentLabel(page)).toHaveValue('plan.s')
+    await expect(plan(page, 'plan.l')).toBeDisabled()
+    await expect(orderButton(page)).toBeDisabled()
+    expect(services.checkouts).toHaveLength(1)
+  })
+
+  test('after a lost answer the page asks to look first and sends no second order', async ({ page }) => {
+    const services = await openBilling(page)
+    services.loseAnswer = true
+    await plan(page, 'plan.m').check()
+    await orderButton(page).click()
+    await expect(page.getByText('The answer did not arrive, so your order may be paid.')).toBeVisible()
+    await expect(orderButton(page)).toBeDisabled()
+    await expect(page.getByText('not paid twice')).toHaveCount(0)
+
+    // The order had arrived and was settled: the page read again shows its plan.
+    services.settle()
+    await page.reload()
+    await expect(currentLabel(page)).toHaveValue('plan.m')
+    await expect(orderButton(page)).toBeDisabled()
+    expect(services.checkouts).toHaveLength(1)
   })
 
   test('a service\'s refusal is shown in its own words', async ({ page }) => {

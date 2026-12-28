@@ -50,49 +50,49 @@ test('the add-ons of a plan are the ones the offer sells with it', () => {
 });
 
 test('an order for a larger plan names the Organization and removes nothing', () => {
-  const order = changeOrder(offer, org, small, own, { plan: medium, ...keep });
+  const order = changeOrder(offer, org, small, { plan: medium, ...keep });
   assert.deepEqual(order, {
     tenant_id: 'o1', plan_id: 'm', package_sku: 'plan.m',
-    apps: ['wordpress'], addons: ['addon.backup'], overage_mode: 'capped',
+    apps: [], addons: ['addon.backup'], overage_mode: 'capped',
     change: { remove_apps: [] },
   });
   assert.equal(changesAnything(order, org, small, own), true);
 });
 
 test('an add-on the chosen plan does not sell leaves the order and is named as ending', () => {
-  const order = changeOrder(offer, org, small, own, { plan: xl, ...keep });
+  const order = changeOrder(offer, org, small, { plan: xl, ...keep });
   assert.deepEqual(order.addons, []);
   assert.deepEqual(endingAddons(offer, org, 'plan.xl'), ['addon.backup']);
   assert.deepEqual(endingAddons(offer, org, 'plan.m'), []);
 });
 
 test('fewer and more applications are named one by one', () => {
-  const order = changeOrder(offer, org, small, own, { plan: small, ...keep, installApps: ['nextcloud'], removeApps: ['wordpress'] });
+  const order = changeOrder(offer, org, small, { plan: small, ...keep, installApps: ['nextcloud'], removeApps: ['wordpress'] });
   assert.deepEqual(order.apps, ['nextcloud']);
   assert.deepEqual(order.change, { remove_apps: ['wordpress'] });
   assert.equal(changesAnything(order, org, small, own), true);
 });
 
 test('an order that changes nothing is known as one', () => {
-  assert.equal(changesAnything(changeOrder(offer, org, small, own, { plan: small, ...keep }), org, small, own), false);
-  assert.equal(changesAnything(changeOrder(offer, org, small, own, { plan: small, ...keep, addons: [] }), org, small, own), true);
+  assert.equal(changesAnything(changeOrder(offer, org, small, { plan: small, ...keep }), org, small, own), false);
+  assert.equal(changesAnything(changeOrder(offer, org, small, { plan: small, ...keep, addons: [] }), org, small, own), true);
 });
 
 test('the overage choice goes with the order; its ceiling stays with its package', () => {
   const grow = { ...org, overage_mode: 'grow', grow_ceiling: { vcpu: 2 }, spend_limit_month: '25.000' };
-  const same = changeOrder(offer, grow, small, own, { plan: small, ...keep });
+  const same = changeOrder(offer, grow, small, { plan: small, ...keep });
   assert.deepEqual([same.overage_mode, same.grow_ceiling, same.spend_limit_month], ['grow', { vcpu: 2 }, '25.000']);
-  const larger = changeOrder(offer, grow, small, own, { plan: medium, ...keep });
+  const larger = changeOrder(offer, grow, small, { plan: medium, ...keep });
   assert.deepEqual([larger.overage_mode, larger.grow_ceiling, larger.spend_limit_month], ['grow', undefined, '25.000']);
-  const cannotGrow = changeOrder(offer, grow, small, own, { plan: xl, ...keep });
+  const cannotGrow = changeOrder(offer, grow, small, { plan: xl, ...keep });
   assert.deepEqual([cannotGrow.overage_mode, cannotGrow.spend_limit_month], ['capped', undefined]);
 });
 
 test('a repeated request keeps its key; other content and the next order get a new one', () => {
   let n = 0;
   const keys = new OrderKey(() => `k${++n}`);
-  const a = changeOrder(offer, org, small, own, { plan: medium, ...keep });
-  const b = changeOrder(offer, org, small, own, { plan: xl, ...keep });
+  const a = changeOrder(offer, org, small, { plan: medium, ...keep });
+  const b = changeOrder(offer, org, small, { plan: xl, ...keep });
   assert.deepEqual([keys.for(a), keys.for({ ...a }), keys.for(b)], ['k1', 'k1', 'k2']);
   keys.placed();
   assert.equal(keys.for(b), 'k3');

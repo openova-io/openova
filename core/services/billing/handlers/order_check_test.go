@@ -99,6 +99,8 @@ func TestCheckout_ChangeOfARunningOrganization(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/tenant/orgs/org-1/order-check":
 			bearer = r.Header.Get("Authorization")
 			_ = json.Unmarshal(b, &asked)
+			_, _ = w.Write([]byte(`{"status":"ok","launched":true,"order_id":"order-b"}`))
+			return
 		case strings.HasSuffix(r.URL.Path, "/launch"):
 			_ = json.Unmarshal(b, &launched)
 		}
@@ -109,7 +111,13 @@ func TestCheckout_ChangeOfARunningOrganization(t *testing.T) {
 	h := &Handler{Store: store.New(db), Packages: packages.NewClient(bss.URL, nil), Producer: prod, TenantURL: tenant.URL}
 
 	expectCustomer(mock, "user-change", "cust-1", "org-1")
-	expectLockedBalance(mock, "cust-1", 5000000)
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM customers WHERE id = $1 FOR UPDATE")).
+		WithArgs("cust-1").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust-1"))
+	mock.ExpectExec("pg_advisory_xact_lock").WithArgs("org-1").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("FROM orders WHERE tenant_id").WithArgs("org-1", sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recent"}).AddRow("order-b", true))
+	expectBalance(mock, "cust-1", 5000000)
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO orders")).
 		WithArgs("cust-1", "org-1", "m", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
 			sqlmock.AnyArg(), int64(4490), "completed", sqlmock.AnyArg(), sqlmock.AnyArg(),
