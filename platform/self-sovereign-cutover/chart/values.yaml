@@ -867,8 +867,21 @@ closureCopy:
   # its CATALOG_URL. An id in the candidate form reads the release beside that
   # kit, on the kit's own registry when that is another than originHost,
   # verified with the same key; any other value is a promoted release.
+  # candidateKit is this region's; a follower's copy uses its own CATALOG_URL.
   candidate: ""
   candidateKit: ""
+  # Where the artifacts of other registries are read, by the rule the nodes
+  # pull by: REGISTRY_PROXY_PROJECTS_JSON (registry to its project),
+  # ORIGIN_PROXY_ENDPOINTS_JSON (registry to the address it is read at) and
+  # REGISTRY_PATH_XPKG, as slot 06a passes them, each a string. An artifact
+  # none of them says a source for stops the step with its name. An empty
+  # proxyProjectsJSON reads every artifact from originHost at its path.
+  # originProxyEndpointsJSON is this region's: it depends on the region's cloud,
+  # so step 3 reads a follower's from that follower's own
+  # flux-system/sovereign-variables.
+  proxyProjectsJSON: ""
+  originProxyEndpointsJSON: ""
+  xpkgPath: "proxy-xpkg"
   # Base64 PEM of the release public key. Empty reads the key the Sovereign was
   # installed with (flux-system/release-signing-key, data key cosign.pub).
   publicKeyB64: ""
@@ -1848,7 +1861,7 @@ upstreamFlip:
 
 # Step 03x (ownership-pivot, templates/03x-ownership-pivot-job.yaml): the
 # ServiceAccount (also the OpenBao login role), the Sovereign's OpenBao, and the
-# Secrets in flux-system the step reads through the API server (it mounts none):
+# Secrets in flux-system the step reads through the API server (it mounts neither):
 # the bucket's key pair and the bootstrap cloud key the provider's module writes.
 # The keys of each provider are in core/cmd/sovereign-ops/internal/pivot.
 ownershipPivot:

@@ -18,7 +18,7 @@ Image pinning:
 
   WHY v1.24 NOT v2.x: FerretDB v2.x requires PostgreSQL with the
   DocumentDB extension (microsoft/documentdb fork). The org-pg CNPG
-  Cluster from #859/PR #860 uses ghcr.io/cloudnative-pg/postgresql:16
+  Cluster from #859/PR #860 uses ghcr.io/cloudnative-pg/postgresql:16.15-202608310817-system-bullseye
   which ships vanilla Postgres without that extension — so a v2 image
   would error out on first connect. v1.24 works against vanilla
   Postgres and is the proven path on contabo. Bumping to v2 is a

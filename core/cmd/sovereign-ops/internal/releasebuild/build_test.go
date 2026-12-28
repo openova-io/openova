@@ -40,6 +40,9 @@ func readFile(p string) []byte {
 // randomPackage is the one OpenTofu provider package the fixture lists, at its origin.
 const randomPackage = "ghcr.io/openova-io/tofu-providers/hashicorp/random:3.9.1@sha256:20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e"
 
+// unmappedImage is the one image the fixture names at a registry without a project.
+const unmappedImage = "harbor.openova.io/proxy-dockerhub/library/busybox:1.36"
+
 // registry is the stand-in registry: every reference the fixture names, and
 // its digest.
 func registry() map[string]string {
@@ -48,9 +51,9 @@ func registry() map[string]string {
 		"ghcr.io/openova-io/bp-gamma:0.3.0": dg("c"), "docker.io/fixture/alpha:1.2.3": dg("1"),
 		"quay.io/fixture/standby:4.5": dg("2"), "registry.k8s.io/fixture/beta:2.0.0@" + dg("b"): dg("b"),
 		"ghcr.io/openova-io/openova/beta-worker:0.4.0": dg("3"), "ghcr.io/fixture/gamma:0.3.0": dg("4"),
-		"ghcr.io/openova-io/openova/sovereign-ops:abc1234":       dg("5"),
-		"harbor.openova.io/proxy-dockerhub/library/busybox:1.36": dg("6"),
-		"xpkg.upbound.io/upbound/provider-opentofu:v1.0.0":       dg("7"),
+		"ghcr.io/openova-io/openova/sovereign-ops:abc1234": dg("5"),
+		unmappedImage: dg("6"),
+		"xpkg.upbound.io/upbound/provider-opentofu:v1.0.0": dg("7"),
 		randomPackage: strings.SplitN(randomPackage, "@", 2)[1],
 	}
 }
@@ -211,11 +214,19 @@ func TestBuildListsEveryKitChart(t *testing.T) {
 	}
 	r := readRelease(t, out)
 	packDigest, packFiles := artifact(t, out, "openova-io/provider-packs/example:1.4.0")
-	got := map[string]bool{}
+	got, sources := map[string]bool{}, map[string]string{}
 	var rows []string
 	for _, a := range r.Artifacts {
 		rows = append(rows, a.Kind+" "+a.Path+" "+a.Digest+" "+strings.Join(a.Tags, ","))
 		got[a.Kind+" "+a.Path+" "+strings.Join(a.Tags, ",")] = true
+		if a.Source != "" {
+			sources[a.Path] = a.Source
+		}
+	}
+	// The one image of a registry without a project keeps the host its path drops.
+	host, _, _ := strings.Cut(unmappedImage, "/")
+	if want := map[string]string{"proxy-dockerhub/library/busybox": host}; !reflect.DeepEqual(sources, want) {
+		t.Errorf("sources %v, want %v", sources, want)
 	}
 	want := []string{
 		"chart openova-io/bp-alpha " + dg("a") + " 1.0.0", "chart openova-io/bp-beta " + dg("b") + " 2.0.0",
