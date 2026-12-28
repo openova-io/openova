@@ -48,6 +48,8 @@ func TestNormalize(t *testing.T) {
 	}{
 		{"good", nil, nil, ""},
 		{"a backup store", map[string]string{credEndpoint: "https://s3.example.test", credRegion: "r", credBucket: "b", credAccessKey: "a", credSecretKey: "s"}, nil, ""},
+		{"a key pasted into a field of one line", map[string]string{credKey: strings.ReplaceAll(key, "\n", "")}, nil, ""},
+		{"a key with spaces for its line breaks", map[string]string{credKey: strings.ReplaceAll(key, "\n", " ")}, nil, ""},
 		{"the key of a stored record", map[string]string{credKey: provisioner.RedactedMarker}, nil, ""},
 		{"two regions", nil, func(s *providers.ProvisionSpec) { s.Regions = append(s.Regions, providers.RegionSpec{Code: "b"}) }, "regions"},
 		{"no region", nil, func(s *providers.ProvisionSpec) { s.Regions = nil }, "regions"},

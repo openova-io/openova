@@ -373,7 +373,7 @@ func (p *Provider) PostApply(ctx context.Context, in providers.PostApplyInput) (
 	}
 	switch end := a.ended(); {
 	case strings.HasPrefix(end, "restart-needed"):
-		return done, errors.New("the server is prepared and needs one restart: restart it, wait until it answers, and retry this installation (Retry on this page); it goes on where it stopped")
+		return done, errors.New("the server is prepared and needs one restart: restart it, wait until it answers, and retry this installation; it goes on where it stopped")
 	case !strings.HasPrefix(end, "ready"):
 		return done, fmt.Errorf("machine-prepare ended with %q and not with ready", end)
 	}

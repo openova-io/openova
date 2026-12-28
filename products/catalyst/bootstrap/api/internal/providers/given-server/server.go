@@ -173,12 +173,20 @@ func (s server) login(creds providers.ProviderCreds) (login, error) {
 	return login{addr: netip.AddrPortFrom(s.address, s.port).String(), user: s.user, hostKey: s.hostKey, signer: signer}, nil
 }
 
+// oneLineKey is a key without its line breaks: a field of one line in a
+// browser drops them when a key is pasted, or puts spaces in their place.
+var oneLineKey = regexp.MustCompile(`^(-----BEGIN [A-Z ]+-----)([A-Za-z0-9+/= ]+)(-----END [A-Z ]+-----)$`)
+
 // parseKey never says what it was given.
 func parseKey(key string) (ssh.Signer, error) {
 	if k := strings.TrimSpace(key); k == "" || k == provisioner.RedactedMarker {
 		return nil, bad(credKey, "the key of the server is needed again: no copy of it is kept")
 	}
-	signer, err := ssh.ParsePrivateKey([]byte(strings.TrimSpace(strings.ReplaceAll(key, "\r\n", "\n")) + "\n"))
+	key = strings.TrimSpace(strings.ReplaceAll(key, "\r\n", "\n"))
+	if m := oneLineKey.FindStringSubmatch(key); m != nil {
+		key = m[1] + "\n" + strings.ReplaceAll(m[2], " ", "") + "\n" + m[3]
+	}
+	signer, err := ssh.ParsePrivateKey([]byte(key + "\n"))
 	var locked *ssh.PassphraseMissingError
 	if errors.As(err, &locked) {
 		return nil, bad(credKey, "the key has a passphrase: give one without")

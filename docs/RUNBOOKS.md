@@ -3774,14 +3774,19 @@ The order is fixed: the target is stopped (`StoppingTarget`), the source gets it
 
 A machine its owner has already, for example one strong server, can carry a
 whole Sovereign: control plane, worker and every part of the kit. No cloud is
-asked for anything. Three actions of `sovereign-ops firstboot` make the machine
-fit and clean it again (`core/cmd/sovereign-ops/internal/firstboot/machine.go`,
-contract `core/cmd/sovereign-ops/internal/firstboot/given-machine.schema.json`).
+asked for anything. The provider pack `given-server` does it: its module plans the
+first-boot document and makes no resource (`infra/providers/given-server`), its
+adapter reaches the machine over SSH, and the first-boot program does every
+change on it (`core/cmd/sovereign-ops/internal/firstboot/machine.go`, contract
+`core/cmd/sovereign-ops/internal/firstboot/given-machine.schema.json`).
 
-**What works today:** the three actions below, on the machine. The provider pack
-that takes the address and the key in the console, sends these actions to the
-machine and starts the first boot there is not built. Until it is, the console
-offers no such machine.
+**What works today:** the actions on the machine (16.3) and the pack with tests
+against a stand-in machine. No real server has been installed with it. Two things
+are missing before the console can: the engine does not yet hand the planned
+document to the adapter, so an installation ends before anything on the server is
+changed; and it asks every request for an object store, so leave the store out
+only when that is changed. On an arm64 server the installation ends at the first
+look until the node content is built for arm64.
 
 ### 16.1 What one machine means
 
@@ -3802,8 +3807,11 @@ offers no such machine.
 
 ### 16.2 The plan
 
+The pack writes the plan from the owner's answers (16.5). By hand it is:
+
 ```json
 {
+  "installation": "0123456789abcdef",
   "architecture": "arm64",
   "nodeIP": "192.0.2.10",
   "clusterCIDR": "10.42.0.0/16",
@@ -3815,7 +3823,9 @@ offers no such machine.
 }
 ```
 
-The numbers of `minimum` are an example. Name each disk as
+`installation` is the id of the deployment: a machine that carries another one is
+refused, so two installations are never laid over each other. The numbers of
+`minimum` are an example. Name each disk as
 `ls -l /dev/disk/by-id` shows it: a name like `/dev/sdb` can mean another disk
 after a restart and is refused. A name of `/dev/disk/by-path` is taken too, but
 it names the slot and not the disk: use it only for a disk without an
@@ -3830,6 +3840,8 @@ the node content: its files would count as an earlier cluster. Run as root:
 ```bash
 sovereign-ops firstboot machine-check --plan plan.json
 sovereign-ops firstboot machine-prepare --plan plan.json
+sovereign-ops firstboot machine-content --want <version> --layer-sha256 <sum> < layer.tar.gz
+sovereign-ops firstboot run --document-file=- < document
 sovereign-ops firstboot machine-remove
 sovereign-ops firstboot machine-remove --erase-data
 ```
@@ -3872,6 +3884,12 @@ line is one of two:
   `/etc/default/grub`.
 - `ready`: the first boot can run. It refuses a machine that is not ready.
 
+**`machine-content`** lays the k3s program, its images and the tools of the node
+content onto a prepared machine. The version is marked last and only when the
+whole layer had the sum. While the cluster runs it changes nothing, and it
+refuses another version. **`run`** is the first boot. Started again it skips the
+steps that ended.
+
 The old boot menu and the old `/etc/fstab` stay beside the new ones, with the
 ending `.before-kube` (`.before-kube-2` when that name was taken). A machine that
 does not start is repaired from its console with them. A removal deletes them.
@@ -3905,6 +3923,33 @@ again after a run that broke off.
 - `/var/log/cloud-init-output.log` stays when the machine had one before, with
   the lines of the first boot in it.
 - A machine without a record is left alone: this program changed nothing there.
+- `--installation <id>` removes only that installation. The pack always gives it.
+
+### 16.5 From the console: what the owner gives
+
+| Field | What to give |
+|---|---|
+| Address | The IPv4 address the parent reaches; `:port` when SSH does not listen on 22 |
+| Host key | On the server's own console: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, the part `SHA256:...`. Another key ends the run: nothing is accepted at first sight |
+| User, key | `root`, or a user with `sudo` without a password. A key made for this only, without a passphrase. Take it off the server after the installation |
+| Disks | One or two empty ones, `ls -l /dev/disk/by-id` |
+| Object store | Address, region, bucket and keys of a store **outside** the server, for the backups |
+
+- **The key is kept nowhere.** It is in the memory of the run that uses it. After
+  a restart of the parent's API and for a removal it is asked again. The keys of
+  the object store are kept as every pack keeps a cloud's keys: in the variables
+  and the state of the deployment at the parent.
+- **When the run says that the server needs a restart:** restart it, wait until it
+  answers, then `POST /api/v1/deployments/{id}/phases/tofu-apply/retry`. The same
+  call finishes a run that broke off. It takes no new key: when the parent's API
+  was restarted in between, end the deployment and create it again.
+- **A wipe keeps the data.** It takes the cluster off and leaves the volumes and
+  the key of the secret store. The last lines name them. To erase them, bring the
+  program onto the server and run `machine-remove --erase-data`. Until then the
+  server takes no new installation.
+- **Encryption between nodes** is off only when the machine's kernel has no
+  WireGuard: the first boot writes that one word for the one node. Every other
+  installation keeps it on.
 
 ## See also
 
