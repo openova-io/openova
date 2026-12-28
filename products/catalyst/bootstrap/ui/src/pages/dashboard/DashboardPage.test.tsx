@@ -128,3 +128,25 @@ describe('DashboardPage breadcrumb (qa-loop iter-7 TC-383)', () => {
     expect(current.getAttribute('aria-current')).toBe('page')
   })
 })
+
+describe('DashboardPage without an answer (CTL-617)', () => {
+  it('a failed call reads "Not known", never zero Sovereigns or no Applications', async () => {
+    globalThis.fetch = (async () => new Response('{}', { status: 503 })) as never
+    renderPage()
+    await waitFor(() => screen.getByTestId('dashboard-error'), { timeout: 5000 })
+    await waitFor(() => screen.getByTestId('dashboard-recent-apps-error'), { timeout: 5000 })
+    for (const stat of ['total', 'healthy', 'failed', 'page']) {
+      const text = screen.getByTestId(`dashboard-stat-${stat}`).textContent ?? ''
+      expect(text).toContain('Not known')
+      expect(text).not.toMatch(/[0-9]/)
+    }
+    expect(screen.queryByTestId('dashboard-recent-apps-empty')).toBeNull()
+  })
+
+  it('names no Application that no call reported', async () => {
+    renderPage()
+    await waitFor(() => screen.getByTestId('dashboard-recent-apps-empty'))
+    expect(screen.getByTestId('dashboard-page').textContent).not.toContain('qa-wp')
+    expect(screen.getByTestId('dashboard-stat-total').textContent).toContain('0')
+  })
+})

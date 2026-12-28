@@ -1289,8 +1289,8 @@ export type EndpointVisibility = 'public' | 'private' | 'internal'
 
 /**
  * ResolvedEndpoint mirrors the Go `resolvedEndpoint` (endpoint_handler.go:102)
- * VERBATIM. `status`/`name`/`hostname` are always present; the rest are
- * `omitempty` on the wire so they may be absent.
+ * VERBATIM. `name`/`hostname` are always present; an absent field is not
+ * known and is shown so.
  */
 export interface ResolvedEndpoint {
   name: string
@@ -1302,7 +1302,7 @@ export interface ResolvedEndpoint {
   visibility?: EndpointVisibility
   launchDefault?: boolean
   ssoEnabled?: boolean
-  status: string
+  status?: string
   certificateStatus?: string
   launchURL?: string
 }

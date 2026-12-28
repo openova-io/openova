@@ -160,19 +160,10 @@ func netGet(t *testing.T, h *Handler, fn http.HandlerFunc, clusterID, slug strin
 
 // ── /networking/policies ────────────────────────────────────────────
 
-func TestHandleNetworkingPolicies_NoCache(t *testing.T) {
+// Without a source there is no answer: neither "no policies" nor "not installed".
+func TestHandleNetworking_WithoutTheCacheNothingIsKnown(t *testing.T) {
 	h := NewWithPDM(quietHandlerLogger(), &fakePDM{})
-	code, body := netGet(t, h, h.HandleNetworkingPolicies, "missing", "policies")
-	if code != http.StatusOK {
-		t.Fatalf("status: %d body=%s", code, string(body))
-	}
-	var resp networkingPoliciesResponse
-	if err := json.Unmarshal(body, &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if resp.Total != 0 || len(resp.Items) != 0 {
-		t.Fatalf("expected empty rows, got %+v", resp)
-	}
+	netWantReadFailed(t, h, "missing")
 }
 
 func TestHandleNetworkingPolicies_HappyPath(t *testing.T) {
@@ -239,7 +230,7 @@ func TestHandleNetworkingClusterMesh_HappyPath(t *testing.T) {
 		t.Fatalf("status: %d body=%s", code, string(body))
 	}
 	bodyStr := string(body)
-	for _, want := range []string{"clusters", "connected", "omantel-fsn", "omantel-hel", "mesh_keys_present", "true"} {
+	for _, want := range []string{"clusters", "omantel-fsn", "omantel-hel", "mesh_keys_present", "true"} {
 		if !contains(bodyStr, want) {
 			t.Errorf("missing token %q in body: %s", want, bodyStr)
 		}
@@ -248,8 +239,11 @@ func TestHandleNetworkingClusterMesh_HappyPath(t *testing.T) {
 	if err := json.Unmarshal(body, &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if resp.Total != 2 {
-		t.Errorf("Total: got %d want 2", resp.Total)
+	if resp.Total == nil || *resp.Total != 2 {
+		t.Errorf("Total: got %v want 2", resp.Total)
+	}
+	if contains(bodyStr, "connected") {
+		t.Errorf("a configured peer is shown as a connected one: %s", bodyStr)
 	}
 	if resp.SelfClusterName != "omantel-fsn" {
 		t.Errorf("SelfClusterName: got %q want omantel-fsn", resp.SelfClusterName)
