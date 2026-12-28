@@ -19,6 +19,7 @@ type result struct {
 	Log                      string
 	Try                      int
 	Job                      string // the job's id; "" in a line written before ids were written
+	Start                    int64  // when the try started (Unix milliseconds); 0 in a line written before that was kept
 }
 
 // latestResults is the one reader of results.tsv (run-pr.sh, run-push.sh, run-main.sh and ownci
@@ -33,6 +34,7 @@ func latestResults(path string) ([]result, error) {
 		return nil, err
 	}
 	latest := map[string]int{}
+	start := map[string]int64{}
 	contexts := map[string]map[string]bool{}
 	cur := map[string]result{}
 	var all []result
@@ -54,8 +56,11 @@ func latestResults(path string) ([]result, error) {
 		if len(f) > 6 {
 			r.Job = f[6]
 		}
+		if len(f) > 7 {
+			r.Start, _ = strconv.ParseInt(f[7], 10, 64)
+		}
 		if t, ok := latest[r.Workflow]; !ok || r.Try > t {
-			latest[r.Workflow] = r.Try
+			latest[r.Workflow], start[r.Workflow] = r.Try, r.Start
 		}
 		all = append(all, r)
 	}
@@ -77,7 +82,7 @@ func latestResults(path string) ([]result, error) {
 			if r, ok := cur[wf+"\t"+c]; ok {
 				out = append(out, r)
 			} else {
-				out = append(out, result{Workflow: wf, Context: c, State: "pending", Try: latest[wf]})
+				out = append(out, result{Workflow: wf, Context: c, State: "pending", Try: latest[wf], Start: start[wf]})
 			}
 		}
 	}

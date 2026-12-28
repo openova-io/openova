@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-reloader
 spec:
-  version: 1.0.7
+  version: 1.0.8
   visibility: unlisted
   class: platform-component
   lifecycle: supported
