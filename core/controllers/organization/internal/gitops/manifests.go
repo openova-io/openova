@@ -1989,11 +1989,15 @@ const (
 )
 
 // AgentWorkspaceName is the app.kubernetes.io/name label of the agent
-// workspace's Pod and AgentWorkspacePort the port it serves agent Pods on
-// (service.mcpPort): products/agenity/chart.
+// workspace's Pod, which is the name of its chart, and AgentWorkspacePort the
+// port it serves agent Pods on (service.mcpPort): products/agenity/chart. An
+// agent Pod and the spawner (agentSpawnerComponent) come from the same product
+// and wear the same name; the workspace's Pod carries no component label.
 const (
-	AgentWorkspaceName = "agenity"
+	AgentWorkspaceName = "bp-agenity"
 	AgentWorkspacePort = 9090
+
+	agentSpawnerComponent = "agent-spawner"
 )
 
 // AuthzProductHost is the label of spec.tenantPublic.passthroughHosts that the
@@ -2237,8 +2241,10 @@ spec:
 // a deny: a deny of world would also close the four names of
 // agentPodModelProviderTemplate.
 //
-// A Pod synced out of the vCluster is the customer's to label, so it is never
-// the workspace: neither end of the dial takes one.
+// The workspace's name alone does not make a Pod the workspace. A Pod synced
+// out of the vCluster is the customer's to label, and an agent Pod and the
+// spawner wear the product's name themselves: neither end of the dial takes
+// one of them for the workspace.
 //
 // Known limits: the DNS answers questions about outside names, and Cilium's
 // port rules do not cover an ICMP echo to the workspace's Pod.
@@ -2329,6 +2335,18 @@ spec:
               operator: Exists
             - key: k8s:vcluster.loft.sh/managed-by
               operator: Exists
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: In
+              values:
+                - {{ .AgentNamespace | quote }}
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:app.kubernetes.io/component
+              operator: In
+              values:
+                - {{ .AgentPodComponent | quote }}
+                - {{ .AgentSpawnerComponent | quote }}
     - toEndpoints:
         - matchExpressions:
             - key: k8s:io.kubernetes.pod.namespace
@@ -2385,6 +2403,11 @@ spec:
     matchExpressions:
       - key: vcluster.loft.sh/managed-by
         operator: DoesNotExist
+      - key: app.kubernetes.io/component
+        operator: NotIn
+        values:
+          - {{ .AgentPodComponent | quote }}
+          - {{ .AgentSpawnerComponent | quote }}
   enableDefaultDeny:
     ingress: false
     egress: false
@@ -2905,6 +2928,7 @@ type renderView struct {
 	AgentPodModelProvider   bool
 	AgentNamespace          string
 	AgentPodComponent       string
+	AgentSpawnerComponent   string
 	AgentWorkspaceName      string
 	AgentWorkspacePort      int
 	AgentWorkspacePortBelow int
@@ -3079,6 +3103,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 		AgentPodModelProvider:   in.AgentPodModelProvider,
 		AgentNamespace:          in.Slug,
 		AgentPodComponent:       platformscope.AgentPod,
+		AgentSpawnerComponent:   agentSpawnerComponent,
 		AgentWorkspaceName:      AgentWorkspaceName,
 		AgentWorkspacePort:      AgentWorkspacePort,
 		AgentWorkspacePortBelow: AgentWorkspacePort - 1,

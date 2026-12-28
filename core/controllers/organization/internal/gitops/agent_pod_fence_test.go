@@ -1,15 +1,15 @@
 package gitops
 
 import (
+	"encoding/json"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"sigs.k8s.io/yaml"
-
-	"github.com/openova-io/openova/core/controllers/pkg/platformscope"
 )
 
 // SEC-627 — an agent Pod reaches the agent workspace's port and the cluster's
@@ -143,13 +143,81 @@ func agentTestPod(ns string, labels ...string) dialPod {
 	return p
 }
 
+// sharedPod is a Pod of the fixture the plan's scope and the billing read too,
+// in the Organization's namespace: the labels are the ones the chart renders,
+// never a second spelling of what the code under test says.
+func sharedPod(name string, labels ...string) dialPod {
+	raw, err := os.ReadFile("../../../pkg/platformscope/testdata/pods.json")
+	if err != nil {
+		panic(err)
+	}
+	var pods []struct {
+		Name   string            `json:"name"`
+		Labels map[string]string `json:"labels"`
+	}
+	if err := json.Unmarshal(raw, &pods); err != nil {
+		panic(err)
+	}
+	for _, p := range pods {
+		if p.Name == name {
+			pod := agentTestPod("acme", labels...)
+			maps.Copy(pod, p.Labels)
+			return pod
+		}
+	}
+	panic("no Pod " + name + " in the fixture")
+}
+
+// An agent Pod and the spawner wear the workspace's name label: one release.
 var (
-	agentPod         = agentTestPod("acme", platformscope.ComponentLabel, platformscope.AgentPod)
-	agentWorkspace   = agentTestPod("acme", "app.kubernetes.io/name", "agenity", "app.kubernetes.io/instance", "agents")
+	agentPod         = sharedPod("agent")
+	renamedAgent     = sharedPod("agent-of-a-renamed-release")
+	agentSpawner     = sharedPod("agent-spawner")
+	agentWorkspace   = sharedPod("agent-workspace")
 	modelNames       = []string{"api.anthropic.com", "claude.ai", "claude.com", "platform.claude.com"}
-	syncedAgentLabel = agentTestPod("acme", platformscope.ComponentLabel, platformscope.AgentPod, "vcluster.loft.sh/managed-by", "acme")
-	syncedWorkspace  = agentTestPod("acme", "app.kubernetes.io/name", "agenity", "vcluster.loft.sh/managed-by", "acme")
+	syncedAgentLabel = sharedPod("agent", "vcluster.loft.sh/managed-by", "acme")
+	syncedWorkspace  = sharedPod("agent-workspace", "vcluster.loft.sh/managed-by", "acme")
 )
+
+// The fixture's workspace is the Pod the product's chart renders: its name
+// label is the chart's name (agenity.name; values.yaml sets no nameOverride)
+// and the port of the dial is service.mcpPort.
+func TestAgentPodFence_TheWorkspaceIsTheChartsPod(t *testing.T) {
+	t.Parallel()
+	decode := func(raw []byte, err error, into any) {
+		if err == nil {
+			err = yaml.Unmarshal(raw, into)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var chart struct {
+		Name string `json:"name"`
+	}
+	raw, err := os.ReadFile("../../../../../products/agenity/chart/Chart.yaml")
+	decode(raw, err, &chart)
+	var values struct {
+		NameOverride string `json:"nameOverride"`
+		Service      struct {
+			MCPPort int `json:"mcpPort"`
+		} `json:"service"`
+	}
+	raw, err = os.ReadFile("../../../../../products/agenity/chart/values.yaml")
+	decode(raw, err, &values)
+	if values.NameOverride != "" {
+		t.Fatalf("values.yaml renames the workspace to %q", values.NameOverride)
+	}
+	if got := agentWorkspace["app.kubernetes.io/name"]; got != chart.Name {
+		t.Errorf("the fixture names the workspace %q, its chart %q", got, chart.Name)
+	}
+	if AgentWorkspaceName != chart.Name {
+		t.Errorf("AgentWorkspaceName = %q, the chart labels the Pod %q", AgentWorkspaceName, chart.Name)
+	}
+	if AgentWorkspacePort != values.Service.MCPPort {
+		t.Errorf("AgentWorkspacePort = %d, the chart serves %d", AgentWorkspacePort, values.Service.MCPPort)
+	}
+}
 
 func TestAgentPodFence_AnAgentPodReachesTheWorkspacesPortAndDNSOnly(t *testing.T) {
 	t.Parallel()
@@ -192,6 +260,8 @@ func TestAgentPodFence_AnAgentPodReachesTheWorkspacesPortAndDNSOnly(t *testing.T
 			{"database of the Organization", egressPeer{pod: agentTestPod("acme", "cnpg.io/cluster", "org-pg")}, "TCP", 5432, "deny"},
 			{"sign-in service of the Organization", egressPeer{pod: agentTestPod("acme", "app.kubernetes.io/name", "keycloak")}, "TCP", 9090, "deny"},
 			{"another agent Pod", egressPeer{pod: agentPod}, "TCP", 9090, "deny"},
+			{"an agent Pod of a renamed release", egressPeer{pod: renamedAgent}, "TCP", 9090, "deny"},
+			{"spawner", egressPeer{pod: agentSpawner}, "TCP", 9090, "deny"},
 			{"a customer's Pod named as the workspace", egressPeer{pod: syncedWorkspace}, "TCP", 9090, "deny"},
 			{"the workspace of another Organization", egressPeer{pod: otherRegion}, "TCP", 9090, "deny"},
 			{"an outside name", egressPeer{entity: "world", name: "example.org"}, "TCP", 443, "deny"},
@@ -226,7 +296,8 @@ func TestAgentPodFence_AnAgentPodReachesTheWorkspacesPortAndDNSOnly(t *testing.T
 
 func TestAgentPodFence_TheWorkspaceAdmitsAnAgentPodOnItsPortOnly(t *testing.T) {
 	t.Parallel()
-	foreign := agentTestPod("globex", platformscope.ComponentLabel, platformscope.AgentPod)
+	foreign := maps.Clone(agentPod)
+	foreign[dialNamespaceKey] = "globex"
 	neighbour := agentTestPod("acme", "app.kubernetes.io/name", "bp-oidc-gate")
 	policies := agentPodPolicies(t, false)
 	for _, c := range []struct {
@@ -245,6 +316,7 @@ func TestAgentPodFence_TheWorkspaceAdmitsAnAgentPodOnItsPortOnly(t *testing.T) {
 		{"neighbour to an agent Pod", neighbour, agentPod, 8080, "deny"},
 		{"workspace to an agent Pod", agentWorkspace, agentPod, 8080, "deny"},
 		{"agent Pod to an agent Pod", agentPod, agentPod, 9090, "deny"},
+		{"agent Pod of a renamed release to the workspace's port", renamedAgent, agentWorkspace, 9090, "allow"},
 	} {
 		if got := dialVerdict(t, policies, c.src, c.dst, c.port); got != c.want {
 			t.Errorf("%s (%d): the render gives %s, want %s", c.name, c.port, got, c.want)
@@ -291,8 +363,8 @@ func TestAgentPodFence_EveryRuleHoldsWithoutTheRestOfTheTree(t *testing.T) {
 	closed := sibling("ingress: [{fromEndpoints: [{matchLabels: {none: none}}]}], egress: [{toEndpoints: [{matchLabels: {none: none}}]}]")
 	open := sibling("ingress: [{fromEntities: [all]}], egress: [{toEntities: [all]}]")
 
-	otherWorkspace := maps.Clone(agentWorkspace)
-	otherWorkspace[dialNamespaceKey] = "globex"
+	otherWorkspace, foreign := maps.Clone(agentWorkspace), maps.Clone(agentPod)
+	otherWorkspace[dialNamespaceKey], foreign[dialNamespaceKey] = "globex", "globex"
 	for _, c := range []struct {
 		name  string
 		dst   egressPeer
@@ -307,6 +379,8 @@ func TestAgentPodFence_EveryRuleHoldsWithoutTheRestOfTheTree(t *testing.T) {
 		{"another Pod of kube-system", egressPeer{pod: agentTestPod("kube-system", "k8s-app", "hubble-relay")}, "TCP", 4245, "deny"},
 		{"workspace of another Organization", egressPeer{pod: otherWorkspace}, "TCP", 9090, "deny"},
 		{"neighbour", egressPeer{pod: agentTestPod("acme", "app.kubernetes.io/name", "keycloak")}, "TCP", 9090, "deny"},
+		{"another agent Pod", egressPeer{pod: renamedAgent}, "TCP", 9090, "deny"},
+		{"spawner", egressPeer{pod: agentSpawner}, "TCP", 9090, "deny"},
 		{"customer's Pod named as the workspace", egressPeer{pod: syncedWorkspace}, "TCP", 9090, "deny"},
 		{"API server", egressPeer{entity: "kube-apiserver"}, "TCP", 6443, "deny"},
 		{"public gateway", egressPeer{entity: "ingress"}, "TCP", 443, "deny"},
@@ -327,13 +401,20 @@ func TestAgentPodFence_EveryRuleHoldsWithoutTheRestOfTheTree(t *testing.T) {
 	}{
 		{"agent Pod", agentPod, 9090, "allow"},
 		{"agent Pod, the page", agentPod, 8080, "deny"},
-		{"agent Pod of another Organization", agentTestPod("globex", platformscope.ComponentLabel, platformscope.AgentPod), 9090, "deny"},
+		{"agent Pod of another Organization", foreign, 9090, "deny"},
 		{"customer's Pod with the agent label", syncedAgentLabel, 9090, "deny"},
 	} {
 		for beside, other := range map[string]dialPolicy{"closed": closed, "open": open} {
 			if got := dialVerdict(t, []dialPolicy{atWorkspace, other}, c.src, agentWorkspace, c.port); got != c.want {
 				t.Errorf("beside the %s policy, the workspace to an %s (%d): %s, want %s", beside, c.name, c.port, got, c.want)
 			}
+		}
+	}
+	// The workspace's policy is the workspace's alone: it opens no port of the
+	// Pods that wear its name.
+	for name, dst := range map[string]dialPod{"agent Pod": agentPod, "agent Pod of a renamed release": renamedAgent, "spawner": agentSpawner} {
+		if got := dialVerdict(t, []dialPolicy{atWorkspace, closed}, agentPod, dst, 9090); got != "deny" {
+			t.Errorf("agent-pod-workspace opens the %s: %s, want deny", name, got)
 		}
 	}
 }
