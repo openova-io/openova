@@ -189,6 +189,11 @@ func (r Registrar) registerUntilDone(child Child) {
 // Put reads the keys of every region and puts the whole set. The set is all or
 // nothing: the service replaces the keys it holds, so a set without a region
 // that did not answer would lock that region out.
+//
+// One cluster may be stored under two names: a repeated call at first boot
+// stores the first region under its own name as well. The service refuses a set
+// that holds one key twice, so each key goes in once, under the first name, and
+// Put gives the names it registered.
 func (r Registrar) Put(ctx context.Context, child Child) ([]string, error) {
 	client := OwnService()
 	if client == nil {
@@ -203,13 +208,21 @@ func (r Registrar) Put(ctx context.Context, child Child) ([]string, error) {
 	if len(paths) == 0 {
 		return nil, ErrNoKubeconfig
 	}
-	clusters := make([]string, 0, len(paths))
-	for cluster := range paths {
-		clusters = append(clusters, cluster)
+	names := make([]string, 0, len(paths))
+	for name := range paths {
+		names = append(names, name)
 	}
-	sort.Strings(clusters)
+	sort.Slice(names, func(a, b int) bool {
+		if first := names[a] == PrimaryCluster; first || names[b] == PrimaryCluster {
+			return first
+		}
+		return names[a] < names[b]
+	})
 	reg := Registration{DisplayName: child.FQDN, Subject: child.subject()}
-	for _, cluster := range clusters {
+	clusters := make([]string, 0, len(names))
+	// A cluster publishes its key in the same bytes at every read.
+	taken := map[string]bool{}
+	for _, cluster := range names {
 		document, err := r.Keys(ctx, paths[cluster])
 		if err != nil {
 			return nil, fmt.Errorf("signing keys of cluster %s: %w", cluster, err)
@@ -218,7 +231,16 @@ func (r Registrar) Put(ctx context.Context, child Child) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		reg.Keys = append(reg.Keys, keys...)
+		before := len(reg.Keys)
+		for _, key := range keys {
+			if !taken[string(key.JWK)] {
+				taken[string(key.JWK)] = true
+				reg.Keys = append(reg.Keys, key)
+			}
+		}
+		if len(reg.Keys) > before {
+			clusters = append(clusters, cluster)
+		}
 	}
 	if err := client.Put(ctx, child.ID, reg); err != nil {
 		return nil, err
