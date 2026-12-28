@@ -30,7 +30,10 @@
 // overrides; every Crossplane package of the kit;
 // every line of each pack's tofu-providers.txt; and the provider packs. Each
 // reference is resolved to a digest at the registry it names: one that cannot
-// be fails the build, and all such are named. The value sets are KEY=VALUE
+// be fails the build, and all such are named. An OpenTofu provider package is
+// asked for at the origin the cutover copies it from, by its listed digest
+// (tofuorigin.go); --tofu-providers asks that alone, before a candidate
+// exists. The value sets are KEY=VALUE
 // files of the commit; the first gives the registry keys and K3S_VERSION.
 // Two runs on one commit write the same bytes.
 package releasebuild
@@ -73,6 +76,8 @@ type input struct {
 	valueSets, upgradeFrom                       []string
 	// kitOnly: write the kit artifact alone (kitOnlyBuild).
 	kitOnly bool
+	// tofuOnly: ask the origin for the listed provider packages alone (tofuOriginCheck).
+	tofuOnly bool
 	// outside: the paths outside the kit that it names (kitOutside).
 	outside []string
 }
@@ -82,7 +87,7 @@ type multiFlag []string
 func (m *multiFlag) String() string     { return strings.Join(*m, " ") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
-const usage = "usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable) [--kit-only]"
+const usage = "usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable) [--kit-only | --tofu-providers]"
 
 // Main runs release-build with the registries, helm and git of this machine.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -102,8 +107,9 @@ func mainWith(ctx context.Context, args []string, stderr io.Writer, d deps) ([]s
 	var sets, upgrade multiFlag
 	fs.Var(&sets, "values", "a value set: files of the commit joined by + (repeatable)")
 	fs.BoolVar(&in.kitOnly, "kit-only", false, "write the kit artifact alone: no release.yaml, no chart, image or provider pack")
+	fs.BoolVar(&in.tofuOnly, "tofu-providers", false, "ask the origin for every listed OpenTofu provider package and write nothing")
 	fs.Var(&upgrade, "upgrade-from", "a version range that may upgrade to this one (repeatable; default >=<major>.0.0 <version>)")
-	if err := fs.Parse(args); err != nil || *commit == "" || in.version == "" || fs.NArg() != 0 {
+	if err := fs.Parse(args); err != nil || *commit == "" || in.version == "" || fs.NArg() != 0 || (in.kitOnly && in.tofuOnly) {
 		return nil, errors.New(usage)
 	}
 	in.valueSets, in.upgradeFrom = sets, upgrade
@@ -132,6 +138,9 @@ func mainWith(ctx context.Context, args []string, stderr io.Writer, d deps) ([]s
 	defer func() { _ = os.RemoveAll(tree) }()
 	if in.commit, in.created, err = extract(ctx, "git", *repo, *commit, tree, keep); err != nil {
 		return nil, err
+	}
+	if in.tofuOnly {
+		return tofuOriginCheck(ctx, tree, d)
 	}
 	// SOV-510: the kit artifact also holds every file outside the kit that a
 	// kustomization.yaml of the kit names, at its path in the tree.
@@ -264,6 +273,12 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	}
 	arts, problems = resolveAll(ctx, d, images, m.path, m.source, release.KindImage, arts, problems)
 	arts, problems = resolveAll(ctx, d, kit.xpkgs, xpkgPathOf(v), nil, release.KindXpkg, arts, problems)
+	packages, err := listedPackages(in.tree)
+	if err != nil {
+		return nil, err
+	}
+	absent, unread := askTofuOrigin(ctx, d, packages)
+	problems = append(append(problems, absent...), unread...)
 	if len(problems) > 0 {
 		sort.Strings(problems)
 		return nil, fmt.Errorf("%d references cannot be resolved to a digest:\n  %s", len(problems), strings.Join(problems, "\n  "))
