@@ -146,9 +146,20 @@ func TestFixtureOrgInstall(t *testing.T) {
 	fixtureWant(t, "bodies", bodies, fixtureInstall+` {"blueprint":"bp-wordpress-tenant","environment":"gate-a-prod","name":"wp-1","org":"gate-a",`+
 		`"placement":{"regions":["r-a"]},"topology":"singleton","values":{"replicas":1}}`)
 
+	// Pass: 202, the commit is in Git and Flux has not applied it yet. The
+	// wait reads the Application until it is there and Ready.
+	calls, _, err = fixtureRun(t, answers(`202 {"changeId":"c-1","state":"committed"}`, `404 {"code":"application-not-found"}`, `200 {"name":"wp-1","conditions":[{"type":"Ready","status":"True"}]}`),
+		func(_ context.Context, cc *CheckContext) error { return install(cc) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureWant(t, "calls after a 202", calls, fixtureEnvs+", "+fixtureEnvs+", "+fixtureInstall+", "+fixtureApp+", "+fixtureApp)
+
 	// Failures.
+	_, _, err = fixtureRun(t, answers(`202 {"changeId":"c-1","state":"committed"}`, `404 {"code":"application-not-found"}`), func(_ context.Context, cc *CheckContext) error { return install(cc) })
+	fixtureFails(t, err, "the Application wp-1 in gate-a is not Ready: timed out after 300ms")
 	_, _, err = fixtureRun(t, answers(`409 {"code":"organization-not-ready"}`), func(_ context.Context, cc *CheckContext) error { return install(cc) })
-	fixtureFails(t, err, `POST /catalyst/v1/apps/instances wp-1 of bp-wordpress-tenant in gate-a: HTTP 409 (want 201): {"code":"organization-not-ready"}`)
+	fixtureFails(t, err, `POST /catalyst/v1/apps/instances wp-1 of bp-wordpress-tenant in gate-a: HTTP 409 (want 201 or 202): {"code":"organization-not-ready"}`)
 	_, _, err = fixtureRun(t, answers(`201 {"id":"u-1"}`, notReady), func(_ context.Context, cc *CheckContext) error { return install(cc) })
 	fixtureFails(t, err, "the Application wp-1 in gate-a is not Ready: timed out after 300ms; last observed: Ready=False Installing: helm install")
 	calls, _, err = fixtureRun(t, nil, func(_ context.Context, cc *CheckContext) error { cc.Deploy = nil; return install(cc) })

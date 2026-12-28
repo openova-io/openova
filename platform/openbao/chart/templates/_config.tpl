@@ -1089,9 +1089,19 @@ own role axon-credential (15 minutes, at most 15 minutes). */ -}}
 each ClusterIssuer of bp-cert-manager-issuers: audiences vault://<issuer> and
 openbao (serviceAccountRef.audiences). The role requires openbao, so a token
 cert-manager asked for another audience is refused. The bootstrap Job where it
-renders: the primary region of the PKI, and with engines.ssh every region. */ -}}
+renders: the primary region of the PKI, and with engines.ssh every region.
+A region that is not the primary gets its authority from the primary or from
+its parent, minutes or hours after its first start. cert-manager calls an
+issuer Ready as soon as its login works, and a signing that is refused then is
+asked again only after one hour, then two. So role cert-manager-pki is written
+there only once pki/ serves its default issuer: its public read answers 200
+then, and an error on an empty mount, on a request nobody signed and on a mount
+that holds the listener CA alone (OpenBao 2.7.2). Until then the login is
+refused, the ClusterIssuers are not Ready and requests wait. */ -}}
 {{- if $pki.enabled -}}
-{{- $roles = append $roles (dict "name" "cert-manager-pki" "sa" "cert-manager" "ns" "cert-manager" "policies" (list "pki-sign-internal") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
+{{- $cm := dict "name" "cert-manager-pki" "sa" "cert-manager" "ns" "cert-manager" "policies" (list "pki-sign-internal") "ttl" "15m" "max" "1h" "aud" "openbao" -}}
+{{- if not $pki.primary }}{{ $_ := set $cm "probe" (printf "%s/v1/pki/issuer/default/pem" (include "openbao.baoAddr" (dict "ctx" .))) }}{{ end -}}
+{{- $roles = append $roles $cm -}}
 {{- end -}}
 {{- if $boot.render -}}
 {{- $roles = append $roles (dict "name" "pki-bootstrap" "sa" "openbao-pki-bootstrap" "ns" $ns "policies" (list "pki-bootstrap") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
@@ -1244,7 +1254,9 @@ which no service account name equals. */ -}}
 {{- $body := dict "bound_service_account_names" $sas "policies" .policies "ttl" .ttl "max_ttl" .max -}}
 {{- if .selector }}{{ $_ := set $body "bound_service_account_namespace_selector" (toJson .selector) }}{{ else }}{{ $_ := set $body "bound_service_account_namespaces" $nss }}{{ end -}}
 {{- if .aud }}{{ $_ := set $body "audience" .aud }}{{ end -}}
-{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/%s" $mount .name) "payload" $body) -}}
+{{- $op := dict "kind" "write" "path" (printf "auth/%s/role/%s" $mount .name) "payload" $body -}}
+{{- if .probe }}{{ $_ := set $op "probe" .probe }}{{ end -}}
+{{- $ops = append $ops $op -}}
 {{- end -}}
 {{- /* Token role tofu-state: what External Secrets mints every 15 minutes for
 the provider pod (an orphan, not renewable, at most 1h, policy tofu-state). */ -}}
