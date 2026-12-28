@@ -31,7 +31,8 @@ import (
 //
 // The request is taken back after more than RegionLoss of a lost region, or of
 // readings in which the peer never followed for StandbyHold: with the bound
-// above this keeps the field from flapping. A reading that says nothing
+// above this keeps the field from flapping, and settingWaits does where two
+// regions judge the standby differently. A reading that says nothing
 // (StandbyStream.Streams Unknown) counts for neither. Whatever makes the writer
 // wait and is not released is said on the record (writesWait).
 //
@@ -321,7 +322,7 @@ func waitsFor(m Member, writer, sr string, v View, p Policy) string {
 	if !lasted(v.Standbys[m.Key()][writer].CaughtUpSince, v.Now) {
 		return fmt.Sprintf("the standby in %s has caught up for less than %s", sr, StandbyHold)
 	}
-	return ""
+	return settingWaits(m, writer, v)
 }
 
 // notApplying reports that the writer's file asks for its standby and the

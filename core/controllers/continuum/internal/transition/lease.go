@@ -19,7 +19,8 @@ package transition
 //     into its own Continuum status.
 //
 // The lease is held only while a transition runs; an idle group writes
-// nothing (no heartbeat commits). Fencing between a holder that lost the
+// nothing (no heartbeat commits), and how many commits a group makes in a day
+// is bounded (budget.go). Fencing between a holder that lost the
 // lease and the new holder: both evaluate the same record against the same
 // Git files, so the commits they could make are identical desired-state
 // writes, each itself compare-and-swapped on the region file's SHA.
@@ -47,6 +48,11 @@ type LeaseFile struct {
 	Gaps map[string]StandbyGap `json:"gaps,omitempty"`
 	// Promotions are the promotions out of such a gap. Nothing shortens it.
 	Promotions []StandbyGap `json:"promotions,omitempty"`
+	// Commits counts the commits of the day of the last write.
+	Commits *LeaseCommits `json:"commits,omitempty"`
+	// Settings are the times of the last day at which a writer was made to wait
+	// for its standby, by member key and writer region.
+	Settings map[string][]string `json:"settings,omitempty"`
 }
 
 // ParseLease decodes a lease file (empty input = zero lease).

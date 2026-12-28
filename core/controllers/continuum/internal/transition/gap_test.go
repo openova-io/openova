@@ -105,7 +105,7 @@ func TestGap_APlannedMoveIsNone(t *testing.T) {
 	}
 }
 
-// Positions are kept in memory and written at most hourly.
+// Positions are kept in memory and written every gapWriteEvery.
 func TestGap_PositionsAreWrittenSparingly(t *testing.T) {
 	t0 := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
 	at := func(d time.Duration, behind int64) map[string]StandbyGap {
@@ -120,8 +120,9 @@ func TestGap_PositionsAreWrittenSparingly(t *testing.T) {
 		"nothing known":            {none, none, 0, false},
 		"the first position":       {none, at(0, 5), 0, true},
 		"another one a minute on":  {at(0, 5), at(time.Minute, 6), time.Minute, false},
-		"another one an hour on":   {at(0, 5), at(time.Hour, 6), time.Hour, true},
-		"the same one an hour on":  {at(0, 5), at(time.Hour, 5), time.Hour, false},
+		"another one an hour on":   {at(0, 5), at(time.Hour, 6), time.Hour, false},
+		"another one 6 hours on":   {at(0, 5), at(6*time.Hour, 6), 6 * time.Hour, true},
+		"the same one 6 hours on":  {at(0, 5), at(6*time.Hour, 5), 6 * time.Hour, false},
 		"no reading since, a year": {at(0, 5), at(0, 5), 8760 * time.Hour, false},
 	} {
 		if got := GapsDue(c.stored, c.next, t0.Add(c.now)); got != c.want {

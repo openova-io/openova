@@ -506,6 +506,10 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked, message: err.Error()})
 	}
 
+	commits := lease.CommitsOn(now)
+	reportCommits(g, lease, now)
+	view.Settings, view.Spent = lease.Settings, commits.Spent()
+
 	res := transition.Plan(g, lease.Transition, view, policy)
 	if blocked != "" {
 		res = transition.PlanBlocked(g, lease.Transition, view, policy, blocked)
@@ -514,8 +518,8 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		known: blocked == "", judged: true, interruption: res.Interruption, standbyReleased: res.StandbyReleased, standbyWaiting: res.StandbyWaiting}
 
 	changed := res.Record != nil && !reflect.DeepEqual(normalize(res.Record), normalize(lease.Transition))
-	gaps, promotions, gapped := c.nextGaps(g, lease, res, view)
-	changed = changed || gapped
+	gaps, promotions, gapped, due := c.nextGaps(g, lease, res, view)
+	changed = changed || gapped || due
 	transitioning := res.Outcome == transition.OutcomeTransitioning || res.Outcome == transition.OutcomeFailed
 	ttl := c.LeaseTTL
 	if ttl <= 0 {
@@ -537,8 +541,16 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return c.statusAll(ctx, members, st)
 	}
 
+	// Each write is a commit: a write that is no step is a renewal, and those
+	// are bounded for the day.
+	renewal := res.Commit == nil && !gapped && transition.SameStep(res.Record, lease.Transition)
+	if renewal && (!renewDue && !due || !commits.MayRenew()) {
+		st.record = res.Record
+		return c.statusAll(ctx, members, st)
+	}
+
 	next := transition.LeaseFile{Group: g.ID, Holder: c.Region, RenewedAt: now.Format(time.RFC3339), TTLSeconds: int(ttl / time.Second), Transition: res.Record,
-		Gaps: gaps, Promotions: promotions}
+		Gaps: gaps, Promotions: promotions, Commits: commits.With(res.Commit, renewal), Settings: transition.NextSettings(lease.Settings, res.Commit, view)}
 	if !transitioning && res.Commit == nil {
 		next.Holder, next.RenewedAt = "", "" // release: the transition is over (or nothing is moving)
 	}
@@ -555,6 +567,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return fmt.Errorf("write lease %s: %w", leasePath, err)
 	}
 	st.lease, st.record = next, res.Record
+	reportCommits(g, next, now)
 	for _, p := range promotions[len(lease.Promotions):] {
 		c.promotedEvent(members, p)
 	}
@@ -638,8 +651,9 @@ func (c *Controller) observeRegion(ctx context.Context, region string, targets [
 }
 
 // nextGaps carries the gaps of the lease file on by this tick
-// (transition.NextGaps). changed = the lease file must be written.
-func (c *Controller) nextGaps(g transition.Group, lease transition.LeaseFile, res transition.Result, v transition.View) (map[string]transition.StandbyGap, []transition.StandbyGap, bool) {
+// (transition.NextGaps). The first bool: a gap opened or ended, which must be
+// written; the second: a position is worth a write.
+func (c *Controller) nextGaps(g transition.Group, lease transition.LeaseFile, res transition.Result, v transition.View) (map[string]transition.StandbyGap, []transition.StandbyGap, bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gaps == nil {
@@ -647,7 +661,7 @@ func (c *Controller) nextGaps(g transition.Group, lease transition.LeaseFile, re
 	}
 	gaps, promotions, changed := transition.NextGaps(transition.RememberGaps(lease.Gaps, c.gaps[g.ID]), lease.Promotions, g, res.Record, v, res.Commit)
 	c.gaps[g.ID] = gaps
-	return gaps, promotions, changed || transition.GapsDue(lease.Gaps, gaps, v.Now)
+	return gaps, promotions, changed, transition.GapsDue(lease.Gaps, gaps, v.Now)
 }
 
 // promotedEvent records the one event of a promotion out of a gap, on the

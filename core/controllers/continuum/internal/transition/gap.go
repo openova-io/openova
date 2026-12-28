@@ -109,7 +109,9 @@ func NextGaps(gaps map[string]StandbyGap, promotions []StandbyGap, g Group, rec 
 		case !asked && !open:
 			gap = StandbyGap{Member: k, Writer: w, Peer: sr, ReleasedAt: ts(v.Now), Why: why}
 			open, changed = true, true
-		case open && asked && s.CaughtUp():
+		case open && asked && s.CaughtUp() && !v.Spent:
+			// Past the bound of the day the gap stays open: it then says that
+			// more may be missing than is, never less.
 			delete(next, k)
 			open, changed = false, true
 		}
@@ -140,8 +142,9 @@ func writerOf(m Member, old string, v View) string {
 }
 
 // gapWriteEvery is how often a new position alone is written: each write is a
-// commit.
-const gapWriteEvery = time.Hour
+// commit. The regions that see the writer hold the later ones in memory, and a
+// promotion writes them.
+const gapWriteEvery = 6 * time.Hour
 
 // RememberGaps is the stored gaps with the later positions this controller has
 // seen since they were written.

@@ -122,7 +122,7 @@ stays open until the Cluster names it.
 *The record of a gap.* From the moment a writer does not wait for its peer the
 group's lease file keeps, per member, `gaps`: the writer, since when, and the last
 known distance of the peer in bytes (the exporter gives distances, not absolute
-positions; written at most once an hour while only the distance changes). Everything
+positions; written at most every six hours while only the distance changes). Everything
 confirmed before that moment is in the peer. The entry goes when the peer
 confirms again. If the peer becomes the writer through the loss of the region
 while the entry stands, it moves to `promotions`, which Continuum never removes: the
@@ -158,10 +158,44 @@ condition `Interrupted`, reasons `DemotionInterrupted` /
 `DemotionReissueExhausted`). It happens only inside traffic-off, before
 anything is committed to the new primary.
 
+## How many commits a lease writes
+
+Every write of the lease file is a commit in the Git history of the
+installation. The file counts its own commits of the day (`commits`, UTC),
+together with the region-file commits they fence. Three rules keep the number
+small, also while the writer of a database runs outside the region that holds
+Git:
+
+| Write | Bound |
+|---|---|
+| A step of a transition, a release, a gap that opens | none: it is written at once, because it fences or records a loss. It is counted |
+| A renewal: nothing changes but the time, a position or a text | 120 a day, and none once the group has 200 commits that day |
+| A writer is made to wait for its standby again | the first three times in 24 hours at once, then two hours apart; once the day has 200 commits, the next day |
+
+A changed text alone is no reason to write: the Continuum status carries the
+running text. Past the bound of the renewals the lease lapses, as it does while
+nothing moves. Every write still compares and swaps the file, so a lapsed lease
+lets nobody act on an old state, and a takeover waits for nothing. On a day whose
+200 commits are spent a gap that has closed stays recorded as open until the next
+day: that errs to the safe side.
+
+A writer that is made to wait for its standby and is released again, over and
+over, is a fault to be seen, not only to be slowed down:
+`RegionLossUnprotected` says how often it happened, when the writer is asked to
+wait again, and that the regions named to the Continuum of each region must be
+the same. Until then the loss of the region is not protected, and the condition
+says that too.
+
+Three metrics on the metrics port of the controller carry the state, for each
+group and each of its databases: `continuum_lease_commits_today`,
+`continuum_lease_renewals_today` and the bound, `continuum_lease_commits_bound`.
+Databases that move together share one lease file and so one number. The first
+stands above the bound only on a day of many real moves.
+
 ## Code
 
 - `core/controllers/continuum/internal/transition` — the pure phase machine,
-  dependency groups, the lease file format.
+  dependency groups, the lease file format and the bound on its commits.
 - `core/controllers/continuum/internal/observe` — read-only native observer +
   the `/v1/observations` HTTP transport.
 - `core/controllers/continuum/internal/controller` — the tick loop: read Git,
