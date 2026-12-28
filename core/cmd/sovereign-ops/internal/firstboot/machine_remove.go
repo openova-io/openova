@@ -87,7 +87,7 @@ func (m *machine) remove(ctx context.Context, erase bool) ([]string, error) {
 		}
 		f.add("data", findingStated, strings.Join(names, " "), "the data of the Applications' volumes is still there (file system kube-volumes), and the record "+machineRecord+" names it"+seal,
 			"when it is not needed any more: machine-remove --erase-data")
-		if err := m.keepOnly(&record{NodeIP: rec.NodeIP, Before: rec.Before, Disks: rec.Disks, Kept: true}, true); err != nil {
+		if err := m.keepOnly(&record{NodeIP: rec.NodeIP, Installation: rec.Installation, Before: rec.Before, Disks: rec.Disks, Kept: true}, true); err != nil {
 			return f.lines(), err
 		}
 		return append(f.lines(), machineRemoved+": the cluster is gone, the data is kept"), nil

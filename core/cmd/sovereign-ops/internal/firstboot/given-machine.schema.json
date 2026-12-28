@@ -10,6 +10,7 @@
       "additionalProperties": false,
       "required": ["architecture", "nodeIP", "clusterCIDR", "serviceCIDR", "disks", "minimum"],
       "properties": {
+        "installation": {"type": "string", "description": "Whose machine it is. A machine made fit for another installation is refused, and machine-remove --installation leaves it alone."},
         "architecture": {"enum": ["amd64", "arm64"], "description": "The processor kind the content was chosen for. Another one is refused."},
         "nodeIP": {"type": "string", "format": "ipv4", "description": "The address of the machine's own network card."},
         "clusterCIDR": {"type": "string", "description": "The network of the Pods. It must not hold the machine's address or name servers."},

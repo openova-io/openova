@@ -154,6 +154,30 @@ func TestContentThatIsNotWholeLeavesNoMark(t *testing.T) {
 	}
 }
 
+func TestAMachineOfAnotherInstallationIsLeftAlone(t *testing.T) {
+	s := newStandIn(t)
+	p := testPlan(diskA, diskB)
+	p.Installation = "one"
+	s.ready(p)
+	before := s.state()
+	p.Installation = "two"
+	if _, err := s.m.prepare(context.Background(), p); err == nil || !strings.Contains(err.Error(), "another installation") {
+		t.Fatalf("prepare: %v", err)
+	}
+	if _, err := Main(context.Background(), []string{"machine-remove", "--installation=two", "--erase-data", "--root=" + s.root}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "nothing was removed") {
+		t.Fatalf("remove: %v", err)
+	}
+	if d := diff(before, s.state()); len(d) > 0 {
+		t.Fatalf("changed: %v", d)
+	}
+	if _, err := s.m.remove(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err := s.m.loadRecord(); err != nil || rec == nil || rec.Installation != "one" {
+		t.Fatalf("the kept data has no owner: %+v, %v", rec, err)
+	}
+}
+
 func TestContentArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{"machine-content"},
