@@ -145,8 +145,8 @@ topology:
   # ── Split-side — WHICH HALF of the cross-region pair this install renders.
   # primary|replica|secondary (secondary aliases replica so the bootstrap-kit
   # substitutes the per-region SOVEREIGN_REGION_ROLE verbatim). Empty/unset →
-  # primary, so a singleton install (where the split never applies) is
-  # unchanged. ONLY consulted in active-hot-standby mode.
+  # primary, so a singleton install is unchanged. A replica side whose pair is
+  # not switched on yet runs no database at all (_helpers.tpl).
   side: primary
   # ── Region pinning (active-hot-standby only). Canonical openova.io/region
   # node labels the primary / replica Cluster CRs pin on. Stamped from the
