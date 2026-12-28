@@ -332,7 +332,8 @@ EOF
 printf '%s\n' '#!/bin/sh' 'for a in "$@"; do echo "$a"; done >"${ARGS}"' >"${W}/ops/sovereign-ops"
 chmod +x "${W}/bin/kubectl" "${W}/ops/sovereign-ops"
 : >"${W}/kc/region-b.yaml"
-here() { sed "s#/ops/sovereign-ops#${W}/ops/sovereign-ops#g; s#/secondary-kubeconfigs/#${W}/kc/#g; s#/secondary-harbor-prewarm/#${W}/script/#g; s#/work/#${W}/work/#g; s#/tmp/#${W}/t/#g"; }
+# ${W} goes in last: it lies under /tmp where TMPDIR is unset, and /tmp/ is one of the paths replaced.
+here() { sed "s#/ops/sovereign-ops#@W@/ops/sovereign-ops#g; s#/secondary-kubeconfigs/#@W@/kc/#g; s#/secondary-harbor-prewarm/#@W@/script/#g; s#/work/#@W@/work/#g; s#/tmp/#@W@/t/#g; s#@W@#${W}#g"; }
 # Step 03 from its copy to the end of its follower leg; the follower's script but its readiness probe.
 { echo 'set -eu'; cat "${W}/run.env"; echo 'install_coredns_registry_pin() { _pin_ips=192.0.2.9; }; HARBOR_HOST=h HARBOR_PASSWORD='
   awk '/^_cc_version=/{p=1} p {print} p && /^done$/{exit}' "${W}/run.sh" | here; } >"${W}/leg.sh"
