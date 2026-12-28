@@ -25,6 +25,7 @@ type twoStores struct {
 	own, peer map[string]map[string]string // path below mounted/data/ → fields
 	requests  []string
 	peerHost  string // the host name the writer asked for
+	onLook    func() // runs after a look that found nothing
 }
 
 func (s *twoStores) kv(w http.ResponseWriter, r *http.Request, token string, values map[string]map[string]string) {
@@ -51,6 +52,9 @@ func (s *twoStores) kv(w http.ResponseWriter, r *http.Request, token string, val
 		w.WriteHeader(http.StatusOK)
 	case isMeta && r.Method == http.MethodGet && values[meta] == nil:
 		http.Error(w, `{"errors":[]}`, http.StatusNotFound)
+		if s.onLook != nil {
+			s.onLook()
+		}
 	case isMeta && r.Method == http.MethodGet:
 		_, _ = w.Write([]byte(`{"data":{"current_version":1,"versions":{"1":{"deletion_time":"","destroyed":false}}}}`))
 	case isMeta && r.Method == http.MethodDelete:
@@ -188,6 +192,17 @@ func TestGitClientStore_AGrantOutlivesItsClientsValue(t *testing.T) {
 	delete(s.own, testGrantPlace)
 	if has, err := store.Has(ctx, "", testGitClient); err != nil || has {
 		t.Errorf("without the grant's place: has=%v, %v", has, err)
+	}
+}
+
+// TestGitClientStore_AGrantWrittenMeanwhileStays: the product writes its grant
+// between the writer's look at the place and the writer's empty value.
+func TestGitClientStore_AGrantWrittenMeanwhileStays(t *testing.T) {
+	s, store := newTwoStores(t)
+	s.onLook = func() { s.own[testGrantPlace] = map[string]string{"grant": "of person 1"} }
+	_ = store.Put(context.Background(), "", testGitClient, "id-1", "secret-1")
+	if s.own[testGrantPlace]["grant"] != "of person 1" {
+		t.Errorf("the grant was written over: %v", s.own)
 	}
 }
 

@@ -71,26 +71,118 @@ func TestGitClient_EachPersonHasTheirOwn(t *testing.T) {
 	w.idle()
 }
 
-// TestGitClient_Disconnect: the grant of exactly that person at exactly that Git
-// server ends, with everything that was given to it; the order is carried out
-// once, and the person can connect again with a new client.
+// TestGitClient_Disconnect: a product knows only the client of its own region.
+// Whichever region's client it names, the grant of exactly that person ends in
+// every region, with everything that was given to it; the order is carried out
+// once, and the person can connect again with new clients.
 func TestGitClient_Disconnect(t *testing.T) {
+	for _, from := range []string{"a", "b"} {
+		t.Run("from region "+from, func(t *testing.T) {
+			w := twoPeople(t)
+			inA, inB := w.gitA.clientOf(boardApp), w.gitB.clientOf(boardApp)
+			bobInA, bobInB := w.gitA.clientOf(bobsApp), w.gitB.clientOf(bobsApp)
+			endA := []string{"delete " + adasPlace, "a DELETE"}
+			endB := []string{"delete b" + adasPlace, "b DELETE"}
+			// The named one ends last: until then its id is the order.
+			c, id, want := w.own, inA, append(endB, endA...)
+			if from == "b" {
+				c, id, want = w.b, inB, append(endA, endB...)
+			}
+			w.disconnect(c, ada, "an-older-one "+id)
+			w.mustPass()
+			want = append(want, "delete "+adasPlace, "a POST", "put "+adasPlace, "delete b"+adasPlace, "b POST", "put b"+adasPlace)
+			if !reflect.DeepEqual(*w.steps, want) {
+				t.Errorf("order\n got %v\nwant %v", *w.steps, want)
+			}
+			w.want(map[string]string{boardApp: boardURI, bobsApp: boardURI})
+			if w.gitA.clientOf(boardApp) == inA || w.gitB.clientOf(boardApp) == inB {
+				t.Error("an application with the grant is still there")
+			}
+			if w.gitA.clientOf(bobsApp) != bobInA || w.gitB.clientOf(bobsApp) != bobInB {
+				t.Error("another person's grant ended too")
+			}
+			if want := map[string]string{adasPlace: "", "b" + adasPlace: "", bobsPlace: "a grant", "b" + bobsPlace: "a grant"}; !reflect.DeepEqual(w.store.grants, want) {
+				t.Errorf("grants: %v", w.store.grants)
+			}
+			w.idle()
+		})
+	}
+}
+
+// adasRequest keeps ada's request to disconnect for the region that is left.
+const adasRequest = "Disconnected: acme/board/" + ada
+
+// TestGitClient_DisconnectReachesARegionLater: a region that does not carry out
+// the ending holds the others back in nothing. The request outlives the client
+// that it named, the region carries it out as soon as it answers, and what the
+// person allowed after the request stays.
+func TestGitClient_DisconnectReachesARegionLater(t *testing.T) {
+	for name, set := range map[string]func(w *gitClientWorld, fails bool){
+		"its Git server is away": func(w *gitClientWorld, fails bool) { w.gitB.down = fails },
+		"its Git server refuses": func(w *gitClientWorld, fails bool) {
+			w.gitB.refuses = map[bool]string{true: "DELETE"}[fails]
+		},
+		"its store is sealed": func(w *gitClientWorld, fails bool) { w.store.sealed = map[string]bool{"b": fails} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := twoPeople(t)
+			inA, inB := w.gitA.clientOf(boardApp), w.gitB.clientOf(boardApp)
+			w.disconnect(w.own, ada, inA)
+			set(w, true)
+			for range 2 {
+				if _, err := w.pass(); err == nil {
+					t.Fatal("an ending that failed is no error")
+				}
+			}
+			now := w.gitA.clientOf(boardApp)
+			if now == inA || now == "" || w.store.grants[adasPlace] != "" {
+				t.Errorf("region a waits for region b: client %q, grant %q", now, w.store.grants[adasPlace])
+			}
+			if w.gitA.clientOf(adasRequest) == "" || len(w.gitA.apps) != 3 {
+				t.Errorf("the request is not kept once: %+v", w.gitA.apps)
+			}
+			if w.gitB.clientOf(boardApp) != inB || len(w.gitB.apps) != 2 {
+				t.Errorf("something new beside the old grant: %+v", w.gitB.apps)
+			}
+			w.store.grants[adasPlace] = "a new grant" // she connected again
+
+			set(w, false)
+			w.mustPass()
+			w.mustPass()
+			w.want(map[string]string{boardApp: boardURI, bobsApp: boardURI})
+			if w.gitB.clientOf(boardApp) == inB || w.store.grants["b"+adasPlace] != "" {
+				t.Error("the grant in region b did not end")
+			}
+			if w.gitA.clientOf(boardApp) != now || w.store.grants[adasPlace] != "a new grant" {
+				t.Error("what she allowed after the request ended too")
+			}
+			if w.store.grants[bobsPlace] != "a grant" || w.store.grants["b"+bobsPlace] != "a grant" {
+				t.Error("bob's grant is gone")
+			}
+			w.idle()
+		})
+	}
+}
+
+// TestGitClient_ARequestThatCannotBeKeptIsNotLost: region b is away and region a
+// takes no application that would keep the request: the named client stays, so
+// that its id is the request, until one of the two answers.
+func TestGitClient_ARequestThatCannotBeKeptIsNotLost(t *testing.T) {
 	w := twoPeople(t)
-	old, bobs, inB := w.gitA.clientOf(boardApp), w.gitA.clientOf(bobsApp), w.gitB.clientOf(boardApp)
-	w.disconnect(w.own, ada, "an-older-one "+old)
+	inA, inB := w.gitA.clientOf(boardApp), w.gitB.clientOf(boardApp)
+	w.disconnect(w.own, ada, inA)
+	w.gitB.down, w.gitA.refuses = true, "POST"
+	if _, err := w.pass(); err == nil || !strings.Contains(err.Error(), "could not be kept") {
+		t.Fatalf("error: %v", err)
+	}
+	if w.gitA.clientOf(boardApp) != inA {
+		t.Error("the only record of the request is gone")
+	}
+	w.gitB.down, w.gitA.refuses = false, ""
 	w.mustPass()
 	w.want(map[string]string{boardApp: boardURI, bobsApp: boardURI})
-	if now := w.gitA.clientOf(boardApp); now == old {
-		t.Error("the application with the grant is still there")
-	}
-	if w.gitA.clientOf(bobsApp) != bobs || w.gitB.clientOf(boardApp) != inB {
-		t.Error("another grant ended too")
-	}
-	if want := []string{"delete " + adasPlace, "a DELETE", "delete " + adasPlace, "a POST", "put " + adasPlace}; !reflect.DeepEqual(*w.steps, want) {
-		t.Errorf("order\n got %v\nwant %v", *w.steps, want)
-	}
-	if got := w.store.grants; got[adasPlace] != "" || got[bobsPlace] != "a grant" || got["b"+adasPlace] != "a grant" {
-		t.Errorf("grants: %v", got)
+	if w.gitA.clientOf(boardApp) == inA || w.gitB.clientOf(boardApp) == inB {
+		t.Error("the grant did not end in both regions")
 	}
 	w.idle()
 }
@@ -118,6 +210,10 @@ func TestGitClient_AFailedEndingIsNotHidden(t *testing.T) {
 	}
 	if _, there := w.store.grants[adasPlace]; there {
 		t.Error("the grant is still in the store")
+	}
+	// The next pass carries the request out again, in every region.
+	if w.gitB.clientOf(boardApp) != "" {
+		t.Error("a new client in region b that the next pass would end")
 	}
 	w.gitA.refuses = ""
 	w.mustPass()
@@ -216,6 +312,12 @@ func TestGitMembers_WhoComesOrLeavesStartsAPassOverTheClients(t *testing.T) {
 	wantSynced(t, r, kc, org)
 	if !said() {
 		t.Error("a person left and nothing was said")
+	}
+	if err := r.closeGitOrganization(context.Background(), org.Name); err != nil {
+		t.Fatal(err)
+	}
+	if !said() {
+		t.Error("the organization at the Git server is closed and nothing was said")
 	}
 }
 

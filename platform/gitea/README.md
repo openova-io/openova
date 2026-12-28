@@ -189,8 +189,9 @@ A Blueprint declares its client at the Git server in one ConfigMap (label
 in every region, once for each person of the Organization, so that one person's
 grant can be ended alone: [`docs/RUNBOOKS.md`](../../docs/RUNBOOKS.md) §3.4b. A
 registration the platform keeps ends in
-`(<namespace>/<declaration>/<account>/<person>)`. An application
-without that ending is never changed by the platform. The declared scopes do not
+`(<namespace>/<declaration>/<account>/<person>)`. One named `Disconnected:` keeps a
+request to disconnect until every region has carried it out. An application of
+neither kind is never changed by the platform. The declared scopes do not
 limit the product: at the shipped version a consent gives it the person's whole
 right.
 

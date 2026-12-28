@@ -116,6 +116,7 @@ type secretStore struct {
 	values  map[string]string
 	grants  map[string]string
 	failPut bool
+	sealed  map[string]bool // regions whose store deletes nothing
 	log     *[]string
 }
 
@@ -146,6 +147,9 @@ func (s *secretStore) Withdraw(_ context.Context, region string, ref iacbootstra
 }
 
 func (s *secretStore) Delete(_ context.Context, region string, ref iacbootstrap.GitClientRef) error {
+	if s.sealed[region] {
+		return errors.New("the store is sealed")
+	}
 	*s.log = append(*s.log, "delete "+placeOf(region, ref))
 	delete(s.values, placeOf(region, ref))
 	delete(s.grants, placeOf(region, ref))

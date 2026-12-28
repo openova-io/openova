@@ -48,11 +48,18 @@
 //     too. An Organization without any member there, whose people were never
 //     brought, ends nobody (GitMembersReady says so, git_members.go).
 //   - The person pressed "Disconnect". The product writes on its own declaration
-//     the annotation "end-grant.git.openova.io/<person>" with the ids of the
-//     clients to end, separated by spaces. The person gets a new client at once,
-//     under another id, so the request is carried out once and the person can
-//     connect again. One annotation for each person: two requests at the same
-//     time never overwrite each other.
+//     the annotation "end-grant.git.openova.io/<person>" with the id of the
+//     client to end (several are separated by spaces). It knows only the client
+//     of the region it runs in, but the person means the product: one id that is
+//     theirs ends their registrations of this declaration in EVERY region. They
+//     get new clients under other ids, so the request is carried out once and
+//     the person can connect again. One annotation for each person: two requests
+//     at the same time never overwrite each other.
+//     The named registration goes last: until then its id is the record of the
+//     request. A region that does not answer does not hold it back: first an
+//     application "Disconnected: <namespace>/<declaration>/<person>" is made
+//     beside it, which nobody can use and which keeps the request for the other
+//     regions until each has carried it out (disconnected, below).
 //   - The declaration names another account, or is gone. The second counts only
 //     when the declarations of EVERY region were read: a region that does not
 //     answer says nothing about what it declares.
@@ -132,7 +139,13 @@ var (
 	// A mark without a person is the shared application of SVC-638: nobody
 	// holds it any more, so it is ended.
 	gitClientMark = regexp.MustCompile(`^[A-Za-z0-9 .-]+ \(([a-z0-9-]+)/([a-z0-9-]+)/([a-z0-9-]+)(?:/([a-z0-9-]+))?\)$`)
+	// The colon keeps it apart from every display name and every mark.
+	gitClientDisconnected = regexp.MustCompile(`^Disconnected: ([a-z0-9-]+)/([a-z0-9-]+)/([a-z0-9-]+)$`)
 )
+
+// gitClientNowhere is the redirect of an application that only keeps a request:
+// a name that never resolves (RFC 2606).
+const gitClientNowhere = "https://ended.invalid/"
 
 // GitClientStore keeps a person's Git client and the place of the grant in one
 // region's secret store (iacbootstrap.GitClientStore).
@@ -209,11 +222,34 @@ type gitClientHolder struct {
 	cm corev1.ConfigMap
 }
 
+// gitClientSeat is one person at one declaration: at most one registration in
+// each region.
+type gitClientSeat struct {
+	id     gitClientID
+	person string // "" is the shared application of SVC-638
+}
+
+// gitClientServer is one region's Git server as this pass found it.
+type gitClientServer struct {
+	gitea.OAuthRegion
+	regs map[gitClientSeat][]gitClientRegistration
+	// disconnected are the applications that keep a request to disconnect for
+	// the other regions.
+	disconnected map[gitClientSeat][]gitea.OAuthApplication
+	// closed are the seats that get nothing new in this pass.
+	closed map[gitClientSeat]bool
+	unread bool // its applications could not be listed
+	errs   []error
+}
+
+func (s *gitClientServer) fail(id gitClientID, err error) {
+	s.errs = append(s.errs, fmt.Errorf("%s/%s: %w", id.namespace, id.name, err))
+}
+
 // gitClientRegistration is one application at a Git server that carries a mark.
 type gitClientRegistration struct {
 	app     gitea.OAuthApplication
 	account string
-	person  string // "" is the shared application of SVC-638
 }
 
 // SetupWithManager runs one pass at the start, one for each change of a
@@ -267,9 +303,13 @@ func (r *GitClientReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ct
 			errs = append(errs, fmt.Errorf("the Organization of declaration %s/%s or its people could not be read: %w", id.namespace, id.name, d.unread))
 		}
 	}
-	for _, region := range r.Git.OAuthRegions() {
-		if err := r.region(ctx, region, declared, len(unreadRegions) == 0); err != nil {
-			errs = append(errs, fmt.Errorf("git server of region %q: %w", region.Region, err))
+	servers := r.servers(ctx)
+	// The endings of every declaration come before the first registration.
+	r.end(ctx, servers, declared, len(unreadRegions) == 0)
+	for _, s := range servers {
+		r.registerAll(ctx, s, declared)
+		if err := errors.Join(s.errs...); err != nil {
+			errs = append(errs, fmt.Errorf("git server of region %q: %w", s.Region, err))
 		}
 	}
 	return ctrl.Result{}, errors.Join(errs...)
@@ -442,74 +482,150 @@ func (r *GitClientReconciler) refuse(ctx context.Context, id gitClientID, d *git
 	return errors.Join(errs...)
 }
 
-// region brings one Git server to the declarations. A fault of one client does
-// not hold the others.
-func (r *GitClientReconciler) region(ctx context.Context, region gitea.OAuthRegion, declared map[gitClientID]*gitClientDeclaration, mayRemove bool) error {
-	apps, err := region.Client.ListOAuthApplications(ctx)
-	if err != nil {
-		return err
-	}
-	registered := map[gitClientID][]gitClientRegistration{}
-	for _, app := range apps {
-		if m := gitClientMark.FindStringSubmatch(app.Name); m != nil {
-			id := gitClientID{m[1], m[2]}
-			registered[id] = append(registered[id], gitClientRegistration{app, m[3], m[4]})
+// servers lists the applications of every region's Git server.
+func (r *GitClientReconciler) servers(ctx context.Context) []*gitClientServer {
+	var out []*gitClientServer
+	for _, region := range r.Git.OAuthRegions() {
+		s := &gitClientServer{
+			OAuthRegion:  region,
+			regs:         map[gitClientSeat][]gitClientRegistration{},
+			disconnected: map[gitClientSeat][]gitea.OAuthApplication{},
+			closed:       map[gitClientSeat]bool{},
+		}
+		out = append(out, s)
+		apps, err := region.Client.ListOAuthApplications(ctx)
+		if err != nil {
+			s.unread, s.errs = true, []error{err}
+			continue
+		}
+		for _, app := range apps {
+			if m := gitClientMark.FindStringSubmatch(app.Name); m != nil {
+				seat := gitClientSeat{gitClientID{m[1], m[2]}, m[4]}
+				s.regs[seat] = append(s.regs[seat], gitClientRegistration{app, m[3]})
+			} else if m := gitClientDisconnected.FindStringSubmatch(app.Name); m != nil {
+				seat := gitClientSeat{gitClientID{m[1], m[2]}, m[3]}
+				s.disconnected[seat] = append(s.disconnected[seat], app)
+			}
 		}
 	}
-	var errs []error
-	type place struct {
-		id     gitClientID
-		person string
+	return out
+}
+
+// end ends in every region what the declarations do not keep. A fault of one
+// client or one region does not hold the others.
+func (r *GitClientReconciler) end(ctx context.Context, servers []*gitClientServer, declared map[gitClientID]*gitClientDeclaration, mayRemove bool) {
+	seats := map[gitClientSeat]bool{}
+	for _, s := range servers {
+		for seat := range s.regs {
+			seats[seat] = true
+		}
+		for seat := range s.disconnected {
+			seats[seat] = true
+		}
 	}
-	stands := map[place]bool{} // could not be ended: nothing new beside it
-	fail := func(id gitClientID, err error) {
-		errs = append(errs, fmt.Errorf("%s/%s: %w", id.namespace, id.name, err))
-	}
-	// The endings of every declaration come before the first registration.
-	stay := map[gitClientID]map[string][]gitClientRegistration{}
-	for id, regs := range registered {
-		d := declared[id]
+	for seat := range seats {
+		d := declared[seat.id]
 		if d == nil && !mayRemove || d != nil && d.unread != nil {
 			continue
 		}
-		stay[id] = map[string][]gitClientRegistration{}
-		for _, reg := range regs {
-			if d != nil && d.keeps(reg) {
-				stay[id][reg.person] = append(stay[id][reg.person], reg)
-				continue
+		r.endSeat(ctx, servers, d, seat)
+	}
+}
+
+// endSeat ends the registrations of one person at one declaration; d is nil when
+// the declaration is gone.
+func (r *GitClientReconciler) endSeat(ctx context.Context, servers []*gitClientServer, d *gitClientDeclaration, seat gitClientSeat) {
+	named := func(reg gitClientRegistration) bool { return d != nil && d.ended(seat.person, reg.app.ClientID) }
+	order := slices.ContainsFunc(servers, func(s *gitClientServer) bool { return slices.ContainsFunc(s.regs[seat], named) })
+	// elsewhere says whether another region than s is as asked.
+	elsewhere := func(s *gitClientServer, is func(*gitClientServer) bool) bool {
+		return slices.ContainsFunc(servers, func(o *gitClientServer) bool { return o != s && is(o) })
+	}
+	keepsRequest := func(s *gitClientServer) bool { return len(s.disconnected[seat]) > 0 }
+	left := func(s *gitClientServer) bool { return s.unread || s.closed[seat] }
+
+	// First everything but the registration that the request names.
+	for _, s := range servers {
+		// A request that lies in this region was carried out here: what stands
+		// here now came after it.
+		all := order || elsewhere(s, keepsRequest)
+		var stay []gitClientRegistration
+		for _, reg := range s.regs[seat] {
+			if named(reg) || !all && d != nil && d.keeps(seat.person, reg) {
+				stay = append(stay, reg)
+			} else if !r.remove(ctx, s, seat, reg) {
+				stay = append(stay, reg)
 			}
-			if err := r.remove(ctx, region, id, reg); err != nil {
-				fail(id, err)
-				stands[place{id, reg.person}] = true
-				continue
-			}
-			r.Log.Info("git client ended", "namespace", id.namespace, "declaration", id.name, "person", reg.person, "region", region.Region, "clientId", reg.app.ClientID)
 		}
+		s.regs[seat] = stay
+	}
+	// Then the named one, with the request kept beside it when a region is left.
+	for _, s := range servers {
+		if s.closed[seat] || !slices.ContainsFunc(s.regs[seat], named) {
+			continue
+		}
+		if elsewhere(s, left) && !keepsRequest(s) {
+			app, err := s.Client.CreateOAuthApplication(ctx, fmt.Sprintf("Disconnected: %s/%s/%s", seat.id.namespace, seat.id.name, seat.person), gitClientNowhere)
+			if err != nil {
+				s.fail(seat.id, fmt.Errorf("the request to disconnect could not be kept for the other regions: %w", err))
+				s.closed[seat] = true
+				continue
+			}
+			s.disconnected[seat] = append(s.disconnected[seat], *app)
+		}
+		s.regs[seat] = slices.DeleteFunc(s.regs[seat], func(reg gitClientRegistration) bool { return r.remove(ctx, s, seat, reg) })
+	}
+	// A request is done when no region is left.
+	if !slices.ContainsFunc(servers, left) {
+		for _, s := range servers {
+			s.disconnected[seat] = slices.DeleteFunc(s.disconnected[seat], func(app gitea.OAuthApplication) bool {
+				err := s.Client.DeleteOAuthApplication(ctx, app.ID)
+				if err != nil {
+					s.fail(seat.id, err)
+				}
+				return err == nil
+			})
+		}
+	}
+	// While another region still holds the request, the next pass ends what
+	// stands here: nothing new until then.
+	stillNamed := func(s *gitClientServer) bool { return slices.ContainsFunc(s.regs[seat], named) }
+	for _, s := range servers {
+		if elsewhere(s, keepsRequest) || elsewhere(s, stillNamed) {
+			s.closed[seat] = true
+		}
+	}
+}
+
+// registerAll brings one Git server to the declarations. A fault of one client
+// does not hold the others.
+func (r *GitClientReconciler) registerAll(ctx context.Context, s *gitClientServer, declared map[gitClientID]*gitClientDeclaration) {
+	if s.unread {
+		return
 	}
 	for id, d := range declared {
 		if d.fault != "" || d.unread != nil {
 			continue
 		}
 		for _, person := range slices.Sorted(maps.Keys(d.people)) {
-			if stands[place{id, person}] {
+			seat := gitClientSeat{id, person}
+			if s.closed[seat] {
 				continue
 			}
-			if err := r.register(ctx, region, id, d.spec, person, stay[id][person]); err != nil {
-				fail(id, err)
+			if err := r.register(ctx, s.OAuthRegion, id, d.spec, person, s.regs[seat]); err != nil {
+				s.fail(id, err)
 			}
 		}
 	}
-	return errors.Join(errs...)
 }
 
 // keeps says whether a registration goes on. A wrong declaration says nothing
-// about its account; who is a member and what was disconnected is known all the
-// same.
-func (d *gitClientDeclaration) keeps(reg gitClientRegistration) bool {
+// about its account; who is a member is known all the same.
+func (d *gitClientDeclaration) keeps(person string, reg gitClientRegistration) bool {
 	switch {
-	case reg.person == "", d.ended(reg.person, reg.app.ClientID):
+	case person == "":
 		return false
-	case d.people != nil && !d.people[reg.person]:
+	case d.people != nil && !d.people[person]:
 		return false
 	default:
 		return d.fault != "" || reg.account == d.spec.ServiceAccount
@@ -529,7 +645,7 @@ func (r *GitClientReconciler) register(ctx context.Context, region gitea.OAuthRe
 	if len(regs) > 1 {
 		// Which of them the stored values belong to is not known.
 		for _, reg := range regs {
-			if err := r.remove(ctx, region, id, reg); err != nil {
+			if err := r.drop(ctx, region, gitClientSeat{id, person}, reg); err != nil {
 				return err
 			}
 		}
@@ -570,10 +686,22 @@ func (r *GitClientReconciler) register(ctx context.Context, region gitea.OAuthRe
 	return nil
 }
 
-// remove ends one registration: the stored grant and client, then the
-// application, with which the Git server drops every token given to it.
-func (r *GitClientReconciler) remove(ctx context.Context, region gitea.OAuthRegion, id gitClientID, reg gitClientRegistration) error {
-	ref := iacbootstrap.GitClientRef{Namespace: id.namespace, Account: reg.account, Declaration: id.name, Person: reg.person}
+// remove ends one registration and says whether it is gone. Where it is not,
+// nothing new comes beside it.
+func (r *GitClientReconciler) remove(ctx context.Context, s *gitClientServer, seat gitClientSeat, reg gitClientRegistration) bool {
+	if err := r.drop(ctx, s.OAuthRegion, seat, reg); err != nil {
+		s.fail(seat.id, err)
+		s.closed[seat] = true
+		return false
+	}
+	r.Log.Info("git client ended", "namespace", seat.id.namespace, "declaration", seat.id.name, "person", seat.person, "region", s.Region, "clientId", reg.app.ClientID)
+	return true
+}
+
+// drop deletes the stored grant and client, then the application, with which the
+// Git server drops every token given to it.
+func (r *GitClientReconciler) drop(ctx context.Context, region gitea.OAuthRegion, seat gitClientSeat, reg gitClientRegistration) error {
+	ref := iacbootstrap.GitClientRef{Namespace: seat.id.namespace, Account: reg.account, Declaration: seat.id.name, Person: seat.person}
 	if err := r.Store.Delete(ctx, region.Region, ref); err != nil {
 		return err
 	}
