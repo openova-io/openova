@@ -42,7 +42,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
@@ -1163,6 +1162,7 @@ func (h *Handler) spawnPostHandoverHook(fn func()) {
 // facts; the registry also travels earlier (DeliverRegistryWhile,
 // DeliverRegistryOnce). It creates no cloud claim, never fails the hand-over.
 // It lifts the quarantine an earlier failed verdict left (#5285); no caller does.
+// It returns once every region holds the document (lifecycle.InstallationLoop).
 func (h *Handler) runPostHandoverStateDelivery(dep *Deployment) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -1177,7 +1177,11 @@ func (h *Handler) runPostHandoverStateDelivery(dep *Deployment) {
 		h.k8sCache.UnquarantineDeployment(dep.ID)
 		latehandover.AwaitClusters(h.k8sCache.Clusters, dep.ID, len(dep.Request.Regions))
 	}
-	h.log.Info("cloud-installation", "id", dep.ID, "regions", lifecycle.DeliverCloudInstallation(context.Background(), dep.Request.Provider, dep.Request.Installation, dep.ID, h.k8sCache, lifecycle.ApplyCloudInstallation))
+	installationLoop(h, dep).Run(func() { deliverStateFacts(h, dep) })
+}
+
+// deliverStateFacts delivers what the deploy workdir's terraform.tfstate holds.
+func deliverStateFacts(h *Handler, dep *Deployment) {
 	stateRaw, statePath, err := providergroup.DeliveredState(provisioner.New().WorkDir, dep.ID, dep.Request)
 	if err != nil {
 		h.log.Warn("state-delivery: read terraform.tfstate failed; skipping", "id", dep.ID, "path", statePath, "err", err)
@@ -2455,6 +2459,7 @@ func fireHandoverOf(h *Handler, dep *Deployment, held bool) {
 	if completed {
 		dep.Result.HandoverFiredAt = &now
 		dep.Result.HandoverCompletedAt = &now
+		dep.installation.Owe()
 		// The post-back bearer was for the installation. It ends here; only
 		// a region the export below still waits for may use it, for as long
 		// as that wait lasts (kubeconfigroute).
@@ -3070,7 +3075,7 @@ func (h *Handler) waitForWildcardCert(dep *Deployment) {
 
 	for {
 		getCtx, cancelGet := context.WithTimeout(context.Background(), pollEvery)
-		ready, observed, certErr := wildcardCertReady(getCtx, dyn)
+		ready, observed, certErr := lifecycle.WildcardCertReady(getCtx, dyn.Resource(certificateGVR).Namespace(sovereignWildcardCertNamespace), sovereignWildcardCertName)
 		cancelGet()
 		if certErr == nil && ready {
 			h.emitWatchEvent(dep, provisioner.Event{
@@ -3133,75 +3138,6 @@ func (h *Handler) sovereignDynamicClientForCertWait(dep *Deployment) (dynamic.In
 		return h.dynamicFactory(string(raw))
 	}
 	return helmwatch.NewDynamicClientFromKubeconfig(string(raw))
-}
-
-// wildcardCertReady inspects the `sovereign-wildcard-tls` Certificate
-// in `kube-system` and returns (ready, observedStatus, err). `ready`
-// is true iff status.conditions has an entry with type=Ready,
-// status=True. `observedStatus` is the raw Ready condition status
-// string (or "<not-found>" / "<no-conditions>" / "<missing-ready>")
-// for telemetry.
-func wildcardCertReady(ctx context.Context, dyn dynamic.Interface) (bool, string, error) {
-	u, err := dyn.Resource(certificateGVR).
-		Namespace(sovereignWildcardCertNamespace).
-		Get(ctx, sovereignWildcardCertName, metav1.GetOptions{})
-	if err == nil {
-		return certificateReady(u)
-	}
-	// PR N (2026-05-17 t143 LE rate-limit incident): when the canonical
-	// `sovereign-wildcard-tls` cert is unavailable (404 / 429 LE rate
-	// limit on the parent domain / DNS01 propagation lag), fall back to
-	// ANY per-FQDN sibling cert matching `sovereign-wildcard-tls-*`
-	// that's already Ready=True. The chart renders both names in
-	// multi-zone configurations (sovereign-wildcard-tls per-zone +
-	// sovereign-wildcard-tls-<fqdn> per-FQDN); either reaching Ready
-	// proves the operator's console.<fqdn> TLS handshake will succeed.
-	// Without this fallback, handover waits the full 10-min budget
-	// before firing degraded — operator browser can't reach the new
-	// Sovereign for that whole window.
-	list, listErr := dyn.Resource(certificateGVR).
-		Namespace(sovereignWildcardCertNamespace).
-		List(ctx, metav1.ListOptions{})
-	if listErr == nil && list != nil {
-		for i := range list.Items {
-			item := &list.Items[i]
-			name := item.GetName()
-			if !strings.HasPrefix(name, sovereignWildcardCertName+"-") {
-				continue
-			}
-			ok, _, _ := certificateReady(item)
-			if ok {
-				return true, "True (via fallback " + name + ")", nil
-			}
-		}
-	}
-	return false, "<not-found>", err
-}
-
-// certificateReady — returns (ready, observedStatus, nil) for a
-// cert-manager.io/v1.Certificate's status.conditions[type=Ready]
-// entry. Mirrors helmReleaseReady's Ready-True scan but on the
-// Certificate shape. Pulled out so the wait helper + a future
-// cutover-time check can share one parser.
-func certificateReady(u *unstructured.Unstructured) (bool, string, error) {
-	conds, ok, err := unstructured.NestedSlice(u.Object, "status", "conditions")
-	if err != nil {
-		return false, "<status-parse-error>", err
-	}
-	if !ok || len(conds) == 0 {
-		return false, "<no-conditions>", nil
-	}
-	for _, c := range conds {
-		m, ok := c.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		if m["type"] == "Ready" {
-			status, _ := m["status"].(string)
-			return status == "True", status, nil
-		}
-	}
-	return false, "<missing-ready>", nil
 }
 
 // probeReachableForTest runs defaultConsoleReachable's real status-bar

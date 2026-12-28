@@ -172,6 +172,59 @@ for key in sorted(blocks):
 ' || die "could not decode the rendered blocks"
 }
 
+# prelude_senders <root> — every provider whose prelude (the commands before
+# k3s) holds a log uploader, as the path of its main.tf below <root>.
+prelude_senders() {
+  ( cd "$1" && grep -lE '^  provider_prelude_[a-z0-9]+ = <<-EOT$' infra/providers/*/main.tf |
+    xargs -r grep -lF '/cloudinit-log' )
+}
+
+# prelude_sends <main.tf> — render the real prelude of that provider through
+# tofu, run its uploader item with a stub curl and a sleep that does not wait,
+# and print how many times it sent the log. A shell the node refuses prints 0:
+# the uploader's own message goes to /dev/null there, so only a run shows it.
+prelude_sends() {
+  local work
+  work="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap "rm -rf '${work}'" RETURN
+  mkdir "${work}/bin"
+  {
+    cat <<'HCL'
+variable "deployment_id" { default = "6339cafe6339cafe" }
+variable "kubeconfig_bearer_token" { default = "bearerFIXTURE0001" }
+variable "catalyst_api_url" { default = "https://parent.example" }
+output "prelude" { value = local.prelude }
+locals {
+HCL
+    awk '
+      sub(/^  provider_prelude_[a-z0-9]+ = <<-EOT$/, "  prelude = <<-EOT") { grab = 1 }
+      grab { print }
+      grab && /^[[:space:]]*EOT[[:space:]]*$/ { grab = 0 }
+    ' "$1"
+    printf '}\n'
+  } > "${work}/main.tf"
+  ( cd "${work}" && "${TOFU_BIN}" init -backend=false -input=false -no-color &&
+    "${TOFU_BIN}" apply -auto-approve -input=false -no-color ) > "${work}/tofu.out" 2>&1 ||
+    { cat "${work}/tofu.out" >&2; die "tofu could not render the prelude of $1"; }
+  ( cd "${work}" && "${TOFU_BIN}" output -raw -no-color prelude ) > "${work}/prelude" ||
+    die "tofu could not print the rendered prelude"
+  # The one literal item ("- |") of the prelude that starts the uploader.
+  awk '
+    function done_item() { if (item ~ /nohup/ && item ~ /cloudinit-log/) { found++; loop = item }; item = "" }
+    /^- / { done_item(); take = ($0 == "- |"); next }
+    take  { item = item $0 "\n" }
+    END   { done_item(); if (found != 1) exit 1; printf "%s\nwait\n", loop }
+  ' "${work}/prelude" > "${work}/uploader.sh" ||
+    die "the rendered prelude does not hold exactly one uploader item"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n' "${work}/sent" > "${work}/bin/curl"
+  printf '#!/bin/sh\nexit 0\n' > "${work}/bin/sleep"
+  chmod +x "${work}/bin/curl" "${work}/bin/sleep"
+  : > "${work}/sent"
+  PATH="${work}/bin:${PATH}" sh "${work}/uploader.sh" > /dev/null 2>&1
+  grep -c -F "/cloudinit-log?node=$(hostname)" "${work}/sent" || true
+}
+
 # section <rendered> <region-key> — the rendered text for one region.
 section() {
   printf '%s\n' "$1" | awk -v want="=== $2" '
@@ -249,6 +302,19 @@ run_checks() {
   file_has "catalyst-api keeps a per-node capture alongside the shared one" \
     "${root}/${LOG_HANDLER}" 'id+"-cloudinit-"+node+".log"'
 
+  # The texts above can all be there in a loop the shell refuses: run it.
+  local sends sender senders
+  senders="$(prelude_senders "${root}")"
+  [ -n "${senders}" ] || fail "no provider prelude holds a log uploader any more"
+  for sender in ${senders}; do
+    sends="$(prelude_sends "${root}/${sender}")" || return 2
+    if [ "${sends}" -gt 1 ]; then
+      pass "the prelude uploader runs under sh and sends the log again and again (${sends} times, ${sender})"
+    else
+      fail "the prelude uploader sent the log ${sends} times: this region's log never reaches the parent (${sender})"
+    fi
+  done
+
   # ── (5) the OTHER cloud-init gates are not lying about their subject ──
   # scripts/lint-cloudinit.sh (dash -n) and scripts/cloudinit-size-check.sh
   # (byte cap) both render the SHARED template with a HAND-WRITTEN
@@ -274,7 +340,7 @@ run_checks() {
 # the guard goes RED on it. A guard nobody has watched fail is not evidence.
 # ─────────────────────────────────────────────────────────────────────────────
 self_test() {
-  local tmp rc st_fail=0
+  local tmp rc sender st_fail=0
   printf '[self-test] positive control — the real tree must PASS\n'
   FAILURES=0
   run_checks "${ROOT}" >/dev/null 2>&1
@@ -378,6 +444,26 @@ PY
     st_fail=1
   fi
   rm -rf "${tmp}" "${tmp}.b"
+
+  # Regression 4 — the counter with the doubled dollar: tofu leaves it as it
+  # is, and sh refuses the whole loop. Exactly this check has to be the red one.
+  tmp="$(mktemp -d)"
+  cp -r "${ROOT}/infra" "${ROOT}/products" "${ROOT}/scripts" "${tmp}/" 2>/dev/null
+  sender="$(prelude_senders "${ROOT}" | head -n 1)"
+  [ "$(grep -c -F 'n=$((n+1))' "${ROOT}/${sender}")" = 1 ] &&
+    sed 's/n=\$((n+1))/n=$$((n+1))/' "${ROOT}/${sender}" > "${tmp}/${sender}" &&
+    grep -q -F 'n=$$((n+1))' "${tmp}/${sender}"
+  [ $? -eq 0 ] || { fail "self-test: could not apply the doubled-dollar mutation"; st_fail=1; }
+  FAILURES=0
+  run_checks "${tmp}" >"${tmp}/out" 2>&1
+  rc=$?
+  if [ "${rc}" -eq 1 ] && [ "${FAILURES}" -eq 1 ] && grep -F "the prelude uploader sent the log 0 times" "${tmp}/out" >/dev/null; then
+    pass "self-test: RED when sh refuses the prelude uploader"
+  else
+    fail "self-test: guard PASSED a prelude uploader that sh refuses"
+    st_fail=1
+  fi
+  rm -rf "${tmp}"
 
   if [ "${st_fail}" -eq 0 ]; then
     printf '\n[self-test] PASS — cluster-free; every regression above was watched RED.\n'

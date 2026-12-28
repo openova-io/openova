@@ -1499,7 +1499,7 @@ func (h *Handler) buildRegionSlots(
 	}
 
 	for idx, rs := range regions {
-		key := regionKeyFromSpec(rs, idx)
+		key := lifecycle.RegionKey(rs, idx)
 		kc := ""
 		if idx == 0 {
 			kc = pickPrimaryPath()
@@ -1554,27 +1554,6 @@ func (h *Handler) buildRegionSlots(
 		out = append(out, slot)
 	}
 	return out
-}
-
-// regionKeyFromSpec returns the per-region key string used to disambiguate
-// kubeconfig filenames + secondaryWatchers / secondaryKubeconfigPaths
-// map keys. The primary region (idx 0) returns "" so its kubeconfig
-// path stays `<dir>/<id>.yaml`.
-func regionKeyFromSpec(rs provisioner.RegionSpec, idx int) string {
-	if idx == 0 {
-		return ""
-	}
-	// Convention used by tofu's `secondary_regions = { for i, r in
-	// var.regions : "${r.cloudRegion}-${i}" => r if i > 0 }` AND by
-	// PutKubeconfig (?region=<k>) AND by spawnSecondaryRegionWatchers
-	// (scan of `<id>-<rest>.yaml`): the suffix is the ORIGINAL spec
-	// index `i`, NOT `i+1`. With 3 regions (idx 0=primary, idx 1, idx 2)
-	// the secondary keys are `<region>-1` and `<region>-2` respectively.
-	// The prior `idx+1` here returned `<region>-2`/`<region>-3` and
-	// missed the kubeconfigs cloud-init had stored under `-1`/`-2`,
-	// silently producing empty peer entries and `fullyMeshed=0` —
-	// caught on t124 (2026-05-16).
-	return fmt.Sprintf("%s-%d", rs.CloudRegion, idx)
 }
 
 // countFullyMeshedRegions returns how many regions in the status

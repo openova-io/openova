@@ -10,7 +10,7 @@
  * and the router served no `/apps/$appId/...` route at all: only `/apps`
  * (the grid) and `/app/$componentId[/$tab]` (singular). So every
  * Blueprint-registered sidebar entry landed on the SPA's Not Found page.
- * Reported live on hw307 for both entries (2026-09-02).
+ * Reported live for both entries (2026-09-02).
  *
  * Landing here means the operator asked to OPEN the application, so this
  * route resolves its front door the same way the /apps card's Open button
@@ -18,18 +18,21 @@
  * app's own externalURL as the fallback — and navigates in this tab. It
  * never renders a second copy of the app's chrome.
  *
- * When the front door cannot be resolved the page says which of the three
- * real states it is in, because they need different actions from the
- * operator: not in the catalog at all, in the catalog but not installed,
- * or installed and still coming up (the bp-chargeback case on hw307 while
- * its pre-install hook could not pull its image).
+ * When the front door cannot be resolved the page says which of the real
+ * states it is in, because they need different actions from the operator:
+ * not in the catalog at all, in the catalog but not installed, installed and
+ * still coming up (the bp-chargeback case, while its pre-install hook
+ * could not pull its image), or an application that lives at the address of an
+ * Organization, asked for without one (AIP-618: Agenity on an installation
+ * that has no Organization yet).
  */
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { useSovereignApps } from '@/lib/liveApps'
-import { getLaunchURL } from '@/lib/catalog.api'
+import { getLaunchAnswer, ORGANIZATION_REQUIRED, type LaunchAnswer } from '@/lib/catalog.api'
+import { listRefOrganizations } from '@/lib/installRefs.api'
 import { PortalShell } from './PortalShell'
 
 /** One row of `GET /api/v1/sovereign/apps`, narrowed to what this route reads. */
@@ -41,23 +44,32 @@ export interface AppRow {
   blueprint?: string
 }
 
+/**
+ * What is known of the installation's Organizations. `unread` is its own
+ * answer: a list that could not be read never counts as an empty one.
+ */
+export type OrganizationsKnown = 'none' | 'some' | 'unread'
+
 /** The state the page renders when it cannot hand the operator a front door. */
 export type AppConsoleState =
   | { kind: 'launch'; url: string }
   | { kind: 'installing'; appId: string; status: string }
   | { kind: 'address-unread'; appId: string }
+  | { kind: 'needs-organization'; appId: string; organizations: OrganizationsKnown }
   | { kind: 'not-installed'; appId: string }
   | { kind: 'unknown-app'; appId: string }
 
 /**
  * resolveAppConsoleState — pure decision, kept out of the component so the
- * three no-front-door states are testable without a router or a network.
+ * no-front-door states are testable without a router or a network.
  *
  * `launchURL` is the silent-SSO URL when the resolver produced one (null
  * when the app has no SSO endpoint — the documented 404/409/503 branch of
  * getLaunchURL), and `row` is the app's row from the live estate, or
  * undefined when the estate does not carry it. `launchFailed` says the
  * request for the address failed: that is not "no front door yet".
+ * `needsOrganization` is set when the resolver refused because the address is
+ * the one of an Organization and the request names none.
  */
 export function resolveAppConsoleState(
   appId: string,
@@ -65,10 +77,14 @@ export function resolveAppConsoleState(
   launchURL: string | null,
   inCatalog: boolean,
   launchFailed = false,
+  needsOrganization?: OrganizationsKnown,
 ): AppConsoleState {
   if (launchURL) return { kind: 'launch', url: launchURL }
   if (row?.externalURL) return { kind: 'launch', url: row.externalURL }
   if (row && launchFailed) return { kind: 'address-unread', appId }
+  if (row && needsOrganization) {
+    return { kind: 'needs-organization', appId, organizations: needsOrganization }
+  }
   if (row) return { kind: 'installing', appId, status: row.status ?? 'pending' }
   if (inCatalog) return { kind: 'not-installed', appId }
   return { kind: 'unknown-app', appId }
@@ -113,25 +129,41 @@ export function AppConsoleRoute() {
   }, [estate.data, appId])
 
   const row = view?.rows[0]
-  const launch = useQuery<string | null>({
+  const launch = useQuery<LaunchAnswer>({
     queryKey: ['app-console-launch', appId, row?.status ?? ''],
     // Only ask for a launch URL once the estate says the app is there — the
     // resolver 404s for an app that is not installed and that answer carries
     // no information the estate has not already given us.
     enabled: appId !== '' && !!row,
     retry: false,
-    queryFn: async () => {
-      const resolved = await getLaunchURL(launchKeyFor(appId))
-      return resolved?.url ?? null
-    },
+    queryFn: () => getLaunchAnswer(launchKeyFor(appId)),
   })
+  const answer = launch.data
+  const organizationRequired =
+    answer !== undefined && 'refused' in answer && answer.refused === ORGANIZATION_REQUIRED
+
+  // Read only when the answer asks for an Organization: it decides whether the
+  // way on is to make the first one or to choose one that exists. The
+  // platform's own Organization holds no applications of a customer.
+  const organizations = useQuery({
+    queryKey: ['install-refs-organizations', deploymentId ?? ''],
+    enabled: organizationRequired,
+    retry: false,
+    queryFn: listRefOrganizations,
+  })
+  const organizationsKnown: OrganizationsKnown = !organizations.data
+    ? 'unread'
+    : organizations.data.some((o) => !o.platform)
+      ? 'some'
+      : 'none'
 
   const state = resolveAppConsoleState(
     appId,
     row,
-    launch.data ?? null,
+    answer !== undefined && 'launch' in answer ? answer.launch.url : null,
     view?.catalog.has(appId) ?? false,
     launch.isError,
+    organizationRequired ? organizationsKnown : undefined,
   )
 
   useEffect(() => {
@@ -147,7 +179,7 @@ export function AppConsoleRoute() {
   }, [state.kind, state.kind === 'launch' ? state.url : ''])
 
   const label = appLabel(appId)
-  const loading = estate.isLoading || (!!row && launch.isLoading)
+  const loading = estate.isLoading || (!!row && launch.isLoading) || organizations.isLoading
 
   return (
     <PortalShell deploymentId={deploymentId ?? ''}>
@@ -176,6 +208,32 @@ export function AppConsoleRoute() {
           <p data-testid="app-console-address-unread">
             {label} is installed, but its address could not be read. Reload this page to try again.
           </p>
+        )}
+        {!loading && state.kind === 'needs-organization' && (
+          <div data-testid="app-console-needs-organization">
+            <p>
+              {label} belongs to an Organization and opens at that Organization&rsquo;s own address.
+              {state.organizations === 'none' && ' There is no Organization here yet.'}
+              {state.organizations === 'unread' && ' The list of Organizations could not be read.'}
+            </p>
+            <p>
+              {state.organizations === 'none' && (
+                <Link to={'/organizations/new' as never} data-testid="app-console-new-organization-link">
+                  Create an Organization →
+                </Link>
+              )}
+              {state.organizations === 'some' && (
+                <Link to={`/catalog/${appId}` as never} data-testid="app-console-instances-link">
+                  See {label} in your Organizations, or add it to one →
+                </Link>
+              )}
+              {state.organizations === 'unread' && (
+                <Link to={'/organizations' as never} data-testid="app-console-organizations-link">
+                  Go to Organizations →
+                </Link>
+              )}
+            </p>
+          </div>
         )}
         {!loading && state.kind === 'not-installed' && (
           <div data-testid="app-console-not-installed">
