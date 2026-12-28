@@ -31,8 +31,9 @@ type organizationLock struct {
 }
 
 // acquire waits until nobody else holds the lock of the Organization id, or
-// until ctx ends. The caller releases it exactly once.
-func (l *organizationLocks) acquire(ctx context.Context, id string) (release func(), err error) {
+// until ctx ends. waited: somebody else held it at first. The caller releases it
+// exactly once.
+func (l *organizationLocks) acquire(ctx context.Context, id string) (release func(), waited bool, err error) {
 	l.mu.Lock()
 	if l.m == nil {
 		l.m = make(map[string]*organizationLock)
@@ -42,6 +43,7 @@ func (l *organizationLocks) acquire(ctx context.Context, id string) (release fun
 		lock = &organizationLock{held: make(chan struct{}, 1)}
 		l.m[id] = lock
 	}
+	waited = lock.users > 0
 	lock.users++
 	l.mu.Unlock()
 
@@ -50,10 +52,10 @@ func (l *organizationLocks) acquire(ctx context.Context, id string) (release fun
 		return func() {
 			<-lock.held
 			l.leave(id, lock)
-		}, nil
+		}, waited, nil
 	case <-ctx.Done():
 		l.leave(id, lock)
-		return nil, fmt.Errorf("store: waiting for another change of organization %s: %w", id, ctx.Err())
+		return nil, waited, fmt.Errorf("store: waiting for another change of organization %s: %w", id, ctx.Err())
 	}
 }
 
@@ -77,6 +79,7 @@ type LockedOrganization struct {
 	store   *Store
 	id      string
 	release func()
+	waited  bool // another change of this process held the lock at first
 }
 
 // LockOrganization waits for the lock of the Organization id, for a change that
@@ -85,11 +88,11 @@ type LockedOrganization struct {
 // through the value it got: a method of Store would wait for its own caller.
 // Reads take no lock.
 func (s *Store) LockOrganization(ctx context.Context, id string) (*LockedOrganization, error) {
-	release, err := s.locks.acquire(ctx, id)
+	release, waited, err := s.locks.acquire(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	return &LockedOrganization{store: s, id: id, release: release}, nil
+	return &LockedOrganization{store: s, id: id, release: release, waited: waited}, nil
 }
 
 // Release lets the next change of this Organization in. A second call does
