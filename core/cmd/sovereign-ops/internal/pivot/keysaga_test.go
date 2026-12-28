@@ -1201,3 +1201,23 @@ func TestCutoverLeftTwoKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestOffWaitsForSnapshotFile: after step 7 the file of a control-plane node is
+// no longer known to hold the new pair. The first key is not switched off.
+func TestOffWaitsForSnapshotFile(t *testing.T) {
+	for _, mark := range []string{"changing", "", pairMark(ownKeyFix)} {
+		c := newCkWorld(t)
+		c.upTo(7)
+		c.stuck[peerID], c.unchecked = true, true
+		c.up[peerID].cpNodes[peerID+"-cp1"] = mark
+		for i := 0; i < 20; i++ {
+			c.now = c.now.Add(6 * hour)
+			c.slot()
+		}
+		if c.cloud.changes() != "make by first" {
+			t.Errorf("a node says %q: calls %s", mark, c.cloud.changes())
+		}
+		c.stuck[peerID], c.unchecked = false, false
+		c.settled()
+	}
+}

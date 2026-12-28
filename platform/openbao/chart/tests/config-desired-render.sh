@@ -633,9 +633,11 @@ blocks_of() {  # $1 render, $2 policy -> one line "<path pattern> <capabilities>
 }
 paths_of() { blocks_of "$1" "$2" | cut -d' ' -f1; }   # $1 render, $2 policy
 # covers <pattern> <path>: as OpenBao's glob, a trailing * matches any rest
-# (a bare * matches every path); 2 for a pattern with + (not modelled here).
+# (a bare * matches every path) and + is one segment; 2 for a pattern with both
+# (not modelled here).
 covers() {
-  case "$1" in *+*) return 2 ;; *'*') case "$2" in "${1%\*}"*) return 0 ;; esac; return 1 ;; *) [ "$1" = "$2" ] ;; esac
+  case "$1" in *+*'*' | *+*+*) return 2 ;; *+*) case "$2" in "${1%%+*}"*"${1#*+}") ;; *) return 1 ;; esac
+    local mid="${2#"${1%%+*}"}"; mid="${mid%"${1#*+}"}"; case "$mid" in '' | */*) return 1 ;; esac; return 0 ;; *'*') case "$2" in "${1%\*}"*) return 0 ;; esac; return 1 ;; *) [ "$1" = "$2" ] ;; esac
 }
 # reaches_in <render> <policy> <path>: a block with exactly create, update and
 # read covers the path. misses_in: the policy has blocks and none covers the
@@ -662,6 +664,9 @@ jq -n '{peerTrust: {selfRegion: "hw-a", regions: ([{cloudRegion: "hw-a"}, {cloud
 "${R[@]}" --set-json 'handoverReaders=[]' > "$TMP/hr-empty.yaml"
 "${R[@]}" -f "$TMP/hr3.json" --set-json 'handoverReaders=[]' > "$TMP/hr-peers-empty.yaml"
 { head -n 21 "$TMP/want-sovops.hcl"; cat "$TMP/want-hr.hcl"; printf 'path "identity/oidc/token/openbao-peer-sovereign-ops" {\n  capabilities = ["read"]\n}\n'; tail -n +22 "$TMP/want-sovops.hcl"; } > "$TMP/want-sovops-hr-peers.hcl"
+CK=secret/metadata/catalyst/cloud
+check "C13 vacuity: + is one segment" \
+  test "$(for q in "$CK/a/bootstrap" "$CK/a/b/bootstrap" "$CK//bootstrap" "$CK/a/sovereign"; do covers "$CK/+/bootstrap" "$q" && printf y || printf n; done)" = ynnn
 A=secret/data/openova/apps
 # One check per cell: each default reader path, in policy sovereign-ops (no
 # peers) and in policy sovereign-ops-peer (two peers).

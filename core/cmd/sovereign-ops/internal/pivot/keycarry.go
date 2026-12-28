@@ -511,8 +511,17 @@ func (c *ckRun) quiet(ctx context.Context) error {
 	if err := c.storageView(ctx); err != nil {
 		return err
 	}
-	held, err := c.nodesWithout(ctx, bringup.SnapshotLoaded)
+	// A node whose file is not on the new pair, or being changed, takes the old
+	// key at its next start: it holds the switch off back as a running one does.
+	held, err := c.nodesWithout(ctx, bringup.SnapshotMark)
 	if err != nil {
+		return ops.Transient(err)
+	}
+	if held != "" {
+		return &ckPause{until: hour, reason: whyReader, keyID: s.FirstKeyID,
+			detail: "the etcd snapshots of these control-plane nodes are not on the new key: " + held}
+	}
+	if held, err = c.nodesWithout(ctx, bringup.SnapshotLoaded); err != nil {
 		return ops.Transient(err)
 	}
 	if held != "" {
