@@ -103,6 +103,8 @@ set -eu
 date() { if [ -f "${D}/stop" ]; then echo 1000000; else echo $((1000 + $(cat "${D}/clock"))); fi; }
 sleep() { if [ "$(cat "${D}/phase")" = during ]; then : >"${D}/stop"; else echo $(($(cat "${D}/clock") + $1)) >"${D}/clock"; fi; }
 reboot_hold_release() { echo "reboot hold released"; }
+# The other policies of the regions: tests/egress-hold-is-true.sh.
+egress_judge() { :; }
 kubectl() {
   _r=primary
   case "$1" in

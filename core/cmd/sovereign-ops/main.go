@@ -34,6 +34,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/release"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasebuild"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releaselogin"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releaseowners"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasesync"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/restore"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/seedrepo"
@@ -74,6 +75,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"release-build":      releasebuild.Main,
 	"release-chart":      releasebuild.ChartCheck,
 	"release-login":      releaselogin.Main,
+	"release-owners":     releaseowners.Main,
 	"release-refs":       releasebuild.KitRefs,
 	"release-sync":       releasesync.Main,
 	"restore-drill":      restore.Main,

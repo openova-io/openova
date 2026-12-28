@@ -1,10 +1,16 @@
 {{- /*
 Step 08 — egress-block-test.
 
-The proof-of-sovereignty step. Applies a CiliumNetworkPolicy denying
-egress to upstream domains for .Values.egressTest.durationSeconds, then
-asserts every HelmRelease + Kustomization stays Ready throughout. The
-policy is removed at end-of-test regardless of pass/fail. SOV-344: before
+The proof-of-sovereignty step. Holds every region under a default-deny
+egress policy for .Values.egressTest.durationSeconds and asserts every
+HelmRelease + Kustomization stays Ready throughout. SOV-680: the allow
+rules of all policies add up, so the hold also denies, by name, each way
+out another policy opens (sovereign-ops egress-ways), and the step fails
+when one appears that it does not close. A Pod on the host network has
+its node's identity and is selected by no part of the hold: the step names
+those Pods and proves where their images come from (image-hosts), not
+their own connections. All of it is one object, removed on every exit,
+so nothing that Flux applies is changed. SOV-344: before
 the hold the OpenTofu CLI configuration may name only the Sovereign's
 registry, and a cloud Workspace Ready and Synced before it must stay so.
 
@@ -41,23 +47,6 @@ metadata:
     bp.openova.io/cutover-mode: "job"
 data:
   stepName: egress-block-test
-  {{- /*
-   Cilium 1.16 has no FQDN match in `egressDeny`, so the step asserts the
-   post-cutover state (local URLs everywhere) and polls every Kustomization
-   and HelmRelease for `durationSeconds`: a silent re-tether shows as a
-   NotReady transition (otech103, 2026-05-04).
-  */}}
-  cilium-policy.yaml: |
-    {{- /*
-     No-op placeholder — kept as a ConfigMap entry so the volume mount
-     in the podSpec still resolves. The egress-block test below ignores
-     this file (apply/delete are skipped via $SKIP_POLICY=true env).
-    */}}
-    apiVersion: v1
-    kind: ConfigMap
-    metadata:
-      name: cutover-egress-block-noop
-      namespace: {{ .Release.Namespace }}
   podSpec: |
     serviceAccountName: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}
     restartPolicy: Never
@@ -279,6 +268,8 @@ data:
             value: {{ .Values.egressTest.perOrgHelmReleaseValuesLint.mothershipHosts | default (list) | join " " | quote }}
           - name: PERORG_HR_ALLOW_RELEASES
             value: {{ .Values.egressTest.perOrgHelmReleaseValuesLint.allowReleases | default (list) | join " " | quote }}
+          - name: PERORG_HR_WAIT_SECONDS
+            value: {{ .Values.egressTest.perOrgHelmReleaseValuesLint.waitSeconds | quote }}
           {{- /*
            #5650 — pre-hold Crossplane Provider PACKAGE host lint. Same class
            as FLUX_SOURCE_HOST_LINT, different controller: Crossplane's
@@ -515,116 +506,20 @@ data:
             # closure-check END
 
             {{- /*
-             #5026 — PRE-HOLD REF-HOST LINT (treadmill-breaker). Complements the
-             closure check above: that proves the release's IMAGES are in local
-             Harbor; this proves the pod-spec REF RESOLVES to local Harbor. A ref
-             on a host that is NEITHER the local registry NOR a step-04 redirect-
-             covered host is a genuine deny-egress tether (a raw github.com/… ref
-             with NO containerd redirect) → latent ImagePullBackOff under the hold.
-             This lists EVERY such offender at once and fails BEFORE the hold so
-             the whole un-covered set surfaces in a single prov.
-
-             #5036 (Refs #5026 #5027 #4975 — hw246) — REDIRECT-AWARE. The premise
-             is NOT "the ref host must be registry.<fqdn>". Step-04 (04-registry-
-             pivot-daemonset.yaml, which PASSED before this step) writes a
-             containerd certs.d/<host>/hosts.toml redirect to registry.<fqdn> for
-             EVERY host in HOST_PROJECT_MAP — the mothership harbor.openova.io
-             host-swap AND ghcr.io/docker.io/quay.io/registry.k8s.io/… (proxy-cache
-             pull-through). So a pod-spec ref like harbor.openova.io/proxy-<x>/PATH
-             pulls from the LOCAL Harbor via that redirect and NEVER dials the
-             mothership — it is already sovereign (verified live hw246:
-             certs.d/harbor.openova.io/hosts.toml → server="https://harbor.openova.io",
-             host."https://registry.<fqdn>"). Requiring step-07 to TEXTUALLY rewrite
-             those ~40 chart-default refs (Option B, deferred backlog) is
-             belt-and-suspenders, not a sovereignty requirement. This lint therefore
-             exempts a host if it is the local registry OR appears in HOST_PROJECT_MAP
-             (the SAME single-source env step-04 reads — no fresh hardcoded literal).
-             SOUNDNESS: the deny-egress hold below is the authoritative proof; a
-             redirect-covered ref that could NOT actually pull locally would still
-             ImagePullBackOff during the hold and fail the proof, so exempting it
-             here removes only a false positive on an already-local ref, never a
-             real tether. The closure check above independently proves content.
+             #5026, SOV-680 — the image hosts of EVERY region, those of the Pods on
+             the host network included: core/cmd/sovereign-ops/internal/imagehosts.
+             A host of HOST_PROJECT_MAP is the Sovereign's own only where the nodes
+             acknowledged the redirects of registry-pivot, which it reads as well.
             */}}
-            run_podspec_refhost_lint() {
-              echo "[egress-block-test] #5026/#5036: PRE-HOLD ref-host lint — every rolled workload pod-spec image host must be ${LOCAL_REGISTRY_HOST} OR a step-04 redirect-covered host (HOST_PROJECT_MAP: harbor.openova.io/ghcr.io/…); genuine offenders are hosts with NO containerd redirect that deny-egress would block"
-              _lint_off="/work/refhost-offenders.$$"; : > "${_lint_off}"
-              for _lk in deployments daemonsets statefulsets; do
-                kubectl get "${_lk}" -A \
-                  -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' 2>/dev/null \
-                | while IFS=' ' read -r _lns _lname; do
-                    [ -n "${_lns}" ] && [ -n "${_lname}" ] || continue
-                    {{- /* roll-set workload exclusions (registry-pivot etc.) — never linted. */}}
-                    _lex=0
-                    for _lw in ${FRESH_PULL_EXCLUDE_WORKLOADS}; do
-                      [ "${_lns}/${_lname}" = "${_lw}" ] && { _lex=1; break; }
-                    done
-                    [ "${_lex}" = "1" ] && continue
-                    kubectl get "${_lk}" "${_lname}" -n "${_lns}" \
-                      -o jsonpath='{range .spec.template.spec.containers[*]}{.name}{"="}{.image}{"\n"}{end}{range .spec.template.spec.initContainers[*]}{.name}{"="}{.image}{"\n"}{end}' 2>/dev/null \
-                    | while IFS='=' read -r _lcn _limg; do
-                        [ -n "${_limg}" ] || continue
-                        {{- /* Excluded image substrings (rancher/k3s, loft-sh/vcluster) → not an offender. */}}
-                        _sk=0
-                        for _es in ${EXCLUDED_SUBSTRINGS}; do
-                          case "${_limg}" in *"${_es}"*) _sk=1; break ;; esac
-                        done
-                        [ "${_sk}" = "1" ] && continue
-                        {{- /*
-                         Host classification — mirrors step-08's roll-set + the sweep's
-                         podspec_pivot_ref EXACTLY: a bare `name[:tag]` or an implicit
-                         docker.io `ns/name` (first segment has NO dot/:port) is NOT a
-                         tether (containerd default mirror covers it) → skip.
-                        */}}
-                        case "${_limg}" in
-                          */*)
-                            _lh="${_limg%%/*}"
-                            case "${_lh}" in
-                              *.*|*:*|localhost) : ;;
-                              *) continue ;;
-                            esac ;;
-                          *) continue ;;
-                        esac
-                        {{- /* Excluded hosts (xpkg.upbound.io, a declared exception) → skip. */}}
-                        for _eh in ${EXCLUDED_HOSTS}; do
-                          [ "${_lh}" = "${_eh}" ] && { _sk=1; break; }
-                        done
-                        [ "${_sk}" = "1" ] && continue
-                        {{- /* The local registry host is sovereign. */}}
-                        [ "${_lh}" = "${LOCAL_REGISTRY_HOST}" ] && continue
-                        {{- /*
-                         #5036 — a host that step-04's containerd registries redirect
-                         maps to the local registry is ALSO sovereign. HOST_PROJECT_MAP
-                         is the SAME space-separated `host:project` env step-04 loops
-                         over to write each certs.d/<host>/hosts.toml redirect to
-                         registry.<fqdn> (harbor.openova.io host-swap + ghcr.io/docker.io/
-                         … proxy-cache), so a ref on any of those hosts pulls locally via
-                         the redirect and never dials the mothership → not an offender.
-                        */}}
-                        _redir=0
-                        for _rp in ${HOST_PROJECT_MAP:-}; do
-                          [ "${_lh}" = "${_rp%%:*}" ] && { _redir=1; break; }
-                        done
-                        [ "${_redir}" = "1" ] && continue
-                        printf '%s/%s [%s] %s (host:%s)\n' "${_lns}" "${_lname}" "${_lcn}" "${_limg}" "${_lh}" >> "${_lint_off}"
-                      done
-                  done
-              done
-              if [ -s "${_lint_off}" ]; then
-                echo "  FAIL — these rolled workload pod-spec image(s) reference a registry host that is NEITHER the local registry NOR step-04 redirect-covered (each is a genuine deny-egress tether with NO containerd redirect; fix = add the host to offlineMirror.hostProjects so step-04 redirects it, OR pivot the chart's default image host to registry.<fqdn> / a HOST_PROJECT_MAP host):"
-                sort -u "${_lint_off}" | while IFS= read -r _o; do echo "    UNCOVERED ${_o}"; done
-                rm -f "${_lint_off}"
-                return 1
-              fi
-              rm -f "${_lint_off}"
-              echo "  PASS — every rolled workload pod-spec references the local registry ${LOCAL_REGISTRY_HOST}, a step-04 redirect-covered host (HOST_PROJECT_MAP: harbor.openova.io/ghcr.io/…), implicit docker.io, or an excluded host — no un-covered tether refs (#5026 #5036)"
-              return 0
-            }
+            # image-hosts BEGIN
             if [ "${PODSPEC_REFHOST_LINT}" = "true" ]; then
-              if ! run_podspec_refhost_lint; then
-                echo "[egress-block-test] ref-host lint FAILED before the hold — sovereignty proof FAILED (cutoverComplete stays false; every offender above must be pivoted to ${LOCAL_REGISTRY_HOST} — fix the step-07 sweep coverage or the workload chart's default image host)"
-                exit 1
-              fi
+              im_rc=0; im_out=$(/ops/sovereign-ops image-hosts) || im_rc=$?
+              printf '%s' "${im_out}" | jq -r '(.evidence[]?, (.error // "" | split("\n")[] | select(. != ""))) | "[egress-block-test] image hosts: " + .' || printf '%s\n' "${im_out}"
+              [ "${im_rc}" = 0 ] || step_fail "ref-host lint FAILED before the hold — an image of the region(s) above comes from a host that is not the Sovereign's (offlineMirror.hostProjects redirects a host; a chart's own image host is re-pointed), or a region could not be read"
+              printf '%s' "${im_out}" | jq -r '.evidence[] | split(": on the host network, not selected by the hold: ") | select(length == 2) | (.[0] | ltrimstr("region ")) + " " + .[1]' >/work/host_network
+              while read -r im_r im_pods; do status_record "step.egress-block-test.region.${im_r}.hostNetwork" "${RUN_ID}:${im_pods}"; done </work/host_network
             fi
+            # image-hosts END
 
             {{- /*
              #5650 Flux source host lint, per region (#5359): described above values
@@ -868,7 +763,7 @@ data:
                   [ -n "${_pname}" ] && [ -n "${_ppkg}" ] || continue
                   {{- /*
                    spec.package is an IMAGE ref (host[:port]/path[:tag|@digest]),
-                   never a URL with a scheme. UNLIKE run_podspec_refhost_lint,
+                   never a URL with a scheme. UNLIKE sovereign-ops image-hosts,
                    a ref with NO explicit host segment is NOT skipped here: the
                    podspec lint may treat an implicit "docker.io" ref as covered
                    because the kubelet's containerd default-registry mirror
@@ -1049,6 +944,32 @@ data:
               return 0
             }
             {{- /*
+             SOV-680 — after the registry switch the controllers write these releases
+             again, which takes them a while. A red lint is measured again until
+             perOrgHelmReleaseValuesLint.waitSeconds is over, counted once for all
+             regions from the first red; a green one never waits. A lint still red
+             then stays red, and each release is named with its owner's Ready reason.
+            */}}
+            # perorg-wait BEGIN
+            perorg_lint_wait() {
+              until run_perorg_hr_values_registry_lint "$1" "$2" >/work/perorg_lint 2>&1; do
+                _pw_rel=$(sed -n 's/^ *PERORG-MOTHERSHIP-REGISTRY \[[^]]*\] \([^ ]*\) .*$/\1/p' /work/perorg_lint | sort -u | tr '\n' ' ')
+                : "${_pw_until:=$(($(date +%s) + PERORG_HR_WAIT_SECONDS))}"
+                _pw_left=$((_pw_until - $(date +%s)))
+                if [ "${_pw_left}" -le 0 ]; then
+                  cat /work/perorg_lint
+                  [ -n "${_pw_rel}" ] || return 1
+                  _pw_out=$(/ops/sovereign-ops release-owners --region "$1" --releases "${_pw_rel}") || true
+                  printf '%s' "${_pw_out}" | jq -r '.evidence[]?, (.error // "" | select(. != ""))' >>/work/perorg_owners || printf '%s\n' "${_pw_out}" >>/work/perorg_owners
+                  return 1
+                fi
+                echo "[egress-block-test] region $1: not yet written again for the Sovereign's registry: ${_pw_rel:-(the lint could not measure the region)}; ${_pw_left}s left of ${PERORG_HR_WAIT_SECONDS}s"
+                sleep "${PERORG_HR_POLL_SECONDS:-15}"
+              done
+              cat /work/perorg_lint
+            }
+            # perorg-wait END
+            {{- /*
              ── #5359 PER-REGION DRIVER ────────────────────────────────────
              Every region is evaluated — no short-circuit — so one run names
              every offender in the fleet instead of stopping at the first. The
@@ -1058,7 +979,7 @@ data:
              unconverged Flux source.
             */}}
             if [ "${FLUX_SOURCE_HOST_LINT}" = "true" ] || [ "${FLUX_SOURCE_HEALTH_LINT}" = "true" ] || [ "${PROVIDER_PACKAGE_HOST_LINT}" = "true" ] || [ "${PERORG_HR_VALUES_LINT}" = "true" ]; then
-              _fs_verdict=0
+              _fs_verdict=0; : >/work/perorg_owners
               for _fs_target in "primary=" $(for _k in /secondary-kubeconfigs/*.yaml; do [ -e "${_k}" ] && printf '%s=%s ' "$(basename "${_k}" .yaml)" "${_k}"; done); do
                 _fs_rlabel="${_fs_target%%=*}"
                 _fs_rkc="${_fs_target#*=}"
@@ -1082,13 +1003,14 @@ data:
                 */}}
                 _pv_rstate="pass"
                 if [ "${PERORG_HR_VALUES_LINT}" = "true" ]; then
-                  run_perorg_hr_values_registry_lint "${_fs_rlabel}" "${_fs_rkc}" || { _fs_verdict=1; _pv_rstate="failed"; }
+                  perorg_lint_wait "${_fs_rlabel}" "${_fs_rkc}" || { _fs_verdict=1; _pv_rstate="failed"; }
                 fi
                 [ "${_fs_rlabel}" = "primary" ] || kubectl -n "${CUTOVER_NAMESPACE:-catalyst}" patch configmap "${STATUS_CONFIGMAP}" --type=merge \
                   -p "{\"data\":{\"step.egress-block-test.region.${_fs_rlabel}.fluxSourceLint\":\"${_fs_rstate}\",\"step.egress-block-test.region.${_fs_rlabel}.providerPackageLint\":\"${_pp_rstate}\",\"step.egress-block-test.region.${_fs_rlabel}.perOrgHelmReleaseLint\":\"${_pv_rstate}\"}}" >/dev/null 2>&1 || true
               done
               if [ "${_fs_verdict}" != "0" ]; then
                 echo "[egress-block-test] Flux source / Provider package / per-Org HelmRelease lint FAILED before the hold — sovereignty proof FAILED (cutoverComplete stays false). This is the dependency half of Pillar 5: surviving a 600s isolation window is necessary but not sufficient when a source keeps fetching from the public internet on its own interval once the policy is gone (#5650), when a Flux-owned HelmRelease keeps DECLARING a mothership registry the hold's containerd redirect merely papered over (#5439), and it proves nothing at all about a region the hold never measured (#5359)"
+                [ ! -s /work/perorg_owners ] || step_fail "per-Organization releases still name the origin's registry after ${PERORG_HR_WAIT_SECONDS}s: $(tr '\n' ' ' </work/perorg_owners)"
                 exit 1
               fi
             fi
@@ -1290,6 +1212,39 @@ data:
             fi
             # cloud-opening END
 
+            {{- /*
+             SOV-680 — egress_close adds to a region's manifest a deny for each way out
+             its other policies open beyond the hold's own list (a deny wins over every
+             allow in Cilium) and records that list; egress_check fails when a live
+             policy opens one that the live hold does not close, also one added later.
+            */}}
+            # egress-ways BEGIN
+            egress_close() {
+              [ "${DEFAULT_DENY_EGRESS}" = "true" ] || return 0
+              if ! ew_out=$(/ops/sovereign-ops egress-ways --phase close --region "$1" --manifest "$2"); then
+                step_fail "SOV-680: the hold did not begin in region $1, what its other network policies open cannot be closed: $(printf '%s' "${ew_out}" | jq -r '.error' 2>/dev/null || printf '%s' "${ew_out}")"
+              fi
+              ew_open=$(printf '%s' "${ew_out}" | jq -r '.evidence[0]')
+              printf '%s' "${ew_out}" | jq -r --arg r "$1" '.evidence[1:][] | "[egress-block-test] region " + $r + ": " + .'
+              echo "[egress-block-test] region $1: beside the cluster itself, these stay open during the hold: ${ew_open}"
+              status_record "step.egress-block-test.region.$1.stayedOpen" "${RUN_ID}:${ew_open}"
+            }
+            egress_check() {
+              [ "${DEFAULT_DENY_EGRESS}" = "true" ] && [ "${POLICY_APPLIED}" = "yes" ] || return 0
+              ew_out=$(/ops/sovereign-ops egress-ways --phase check --regions "$1") && return 0
+              ew_why=$(printf '%s' "${ew_out}" | jq -r '.error' 2>/dev/null || printf '%s' "${ew_out}")
+              echo "[egress-block-test] SOV-680: ${ew_why}"
+              return 1
+            }
+            egress_judge() {
+              for ew_r in primary ${SECONDARY_POLICY_APPLIED}; do
+                egress_check "${ew_r}" && continue
+                new_failures=$((new_failures+1))
+                if [ "${ew_r}" = primary ]; then echo "network-policies" >>/work/own_region_failed.txt; else echo "${ew_r}" >>/work/secondary_failed_regions.txt; fi
+              done
+            }
+            # egress-ways END
+
             POLICY_APPLIED=""
             if [ "${ENFORCE_CIDR_BLOCK}" = "true" ]; then
               echo "[egress-block-test] enforce mode ON — resolving upstream hosts to CIDRs"
@@ -1309,24 +1264,10 @@ data:
                 echo "  WARN — zero public upstream IPs resolved; assertion-only fallback (fail-safe)"
               elif [ "${DEFAULT_DENY_EGRESS}" = "true" ]; then
                 {{- /*
-                 ── #3678 TRUE DEFAULT-DENY EGRESS ────────────────────────
-                 The PROOF the founder demands: block EVERY mothership
-                 tether, not 4 hand-picked CIDRs. We emit a cluster-wide
-                 default-deny egress policy (enableDefaultDeny.egress:true —
-                 NOT the #3640 retreat to false) with an explicit allow-list
-                 of the Sovereign's OWN intra-cluster ranges. Result: pods
-                 can reach the apiserver (10.96.0.1, inside 10.96/12), CoreDNS,
-                 each other (10.42/16) and node-local services, but EVERY
-                 public destination — console.openova.io, ghcr.io,
-                 harbor.openova.io, and any host nobody enumerated — is
-                 black-holed. The #3640 apiserver-strand is avoided by the
-                 allow-list, not by making the policy subtractive.
-
-                 Cilium semantics: a CCNP with endpointSelector:{} and ANY
-                 egress: rule sets enableDefaultDeny.egress=true implicitly,
-                 so listing only the allow `egress:` toCIDR/toEntities rules
-                 denies everything else. We set it explicitly for clarity and
-                 to be robust against future Cilium default changes.
+                 #3678 — a cluster-wide default-deny of egress with an explicit
+                 allow-list of the Sovereign's OWN ranges: every public destination
+                 is black-holed, also one nobody enumerated. enableDefaultDeny is
+                 stated, though an egress rule implies it.
                 */}}
                 {
                   echo "apiVersion: cilium.io/v2"
@@ -1432,35 +1373,19 @@ data:
               [ ! -f /work/egress-deny.yaml ] || cp /work/egress-deny.yaml /work/egress-deny-common.yaml
               if [ "${DEFAULT_DENY_EGRESS}" = "true" ]; then
                 cat /work/cloud-opening/primary.yaml >>/work/egress-deny.yaml
+                egress_close primary /work/egress-deny.yaml
               fi
               # cloud-opening-primary END
-              {{- /*
-               ── #3379 (omantel.biz, 2026-06-24): SHARED apply path. The
-               `kubectl apply` + POLICY_APPLIED + teardown trap PREVIOUSLY
-               lived ONLY in the legacy subtractive `else` branch above, so
-               under the shipped `defaultDenyEgress: true` (#3678) the
-               default-deny CCNP was WRITTEN to /work/egress-deny.yaml but
-               NEVER applied: POLICY_APPLIED stayed empty, the #3678 call-home
-               and #3647 fresh-pull proofs (both gated on POLICY_APPLIED=yes)
-               were skipped, and the 600s survival window degenerated to an
-               assertion-only hold. cutoverComplete=true could then be earned
-               WITHOUT a witnessed deny-egress — the exact opposite of the
-               ADR-0002 proof. Applying whichever manifest the branch above
-               emitted (default-deny OR legacy subtractive), once, fixes both.
-              */}}
+              {{- /* #3379 — one apply for whichever manifest the branch above wrote. */}}
               if [ -f /work/egress-deny.yaml ]; then
                 {{- /*
-                 Delete-before-apply, IDENTICAL to what the #5359 secondary-region
-                 leg below already does (search: "clears a stale hold policy
-                 leaked by a SIGKILLed prior run"). Region A was the ONLY leg
-                 without it, and that asymmetry is half of the false-PASS below:
-                 `kubectl apply` on an ALREADY-EXISTING cutover-egress-block
-                 issues a PATCH, not a POST, and until 0.1.189 the runner
-                 ClusterRole granted ciliumclusterwidenetworkpolicies
-                 {create,delete,get} but NOT {update,patch} — so a re-run, or any
-                 run following a SIGKILLed one that leaked the policy, was
-                 refused 403 on exactly this line.
+                 The trap stands before the hold does: a Pod that is ended in the
+                 apply itself must not leave the region closed. TERM ends the shell,
+                 so EXIT releases; a SIGKILL is the bootstrap API's (#5014).
+                 Delete-before-apply clears a hold a SIGKILLed run left (#6309).
                 */}}
+                trap 'exit 143' TERM
+                trap 'kubectl delete ciliumclusterwidenetworkpolicy cutover-egress-block --ignore-not-found=true 2>/dev/null || true' EXIT
                 kubectl delete ciliumclusterwidenetworkpolicy cutover-egress-block --ignore-not-found=true 2>/dev/null || true
                 {{- /*
                  Capture stdout+stderr ONCE so the FATAL branch can name the
@@ -1486,13 +1411,6 @@ data:
                 printf '%s\n' "${_eb_apply_out}" | sed 's/^/[egress-block-test]   apply: /'
                 if [ "${_eb_apply_rc}" -eq 0 ]; then
                   POLICY_APPLIED="yes"
-                  {{- /*
-                   Trap teardown so an abnormal exit (activeDeadline SIGTERM,
-                   eviction) can't strand a cluster-wide egressDeny on the
-                   Sovereign (reviewer PR #3072 — SIGKILL/OOM is the only
-                   uncovered path).
-                  */}}
-                  trap 'kubectl delete ciliumclusterwidenetworkpolicy cutover-egress-block --ignore-not-found=true 2>/dev/null || true' TERM EXIT
                   echo "[egress-block-test] egressDeny applied (default-deny=${DEFAULT_DENY_EGRESS}) — hidden runtime tethers will now surface as NotReady"
                 else
                   {{- /*
@@ -1513,6 +1431,7 @@ data:
                   exit 1
                 fi
               fi
+              egress_check primary || step_fail "SOV-680: the hold does not close region primary: ${ew_why}"
             else
               echo "[egress-block-test] enforce mode OFF (egressTest.enforceCIDRBlock=false — an EXPLICIT opt-out; the chart default and the slot-06a overlay both ship true since 0.1.57/#3379) — assertion + survival-poll only, which the #6309 verdict below will NOT call a sovereignty proof"
             fi
@@ -2124,6 +2043,8 @@ data:
             done
             if [ "${secondary_kubeconfig_count}" -gt 0 ] && [ "${POLICY_APPLIED}" = "yes" ]; then
               echo "[egress-block-test] #5359: extending the deny-egress hold to ${secondary_kubeconfig_count} secondary region(s)"
+              {{- /* The trap covers every region BEFORE the first of them is closed. */}}
+              trap 'kubectl delete ciliumclusterwidenetworkpolicy cutover-egress-block --ignore-not-found=true 2>/dev/null || true; secondary_policy_teardown' EXIT
               cp /work/egress-deny-common.yaml /work/egress-deny-secondary.yaml
               if [ "${DEFAULT_DENY_EGRESS}" = "true" ]; then
                 {
@@ -2165,21 +2086,17 @@ data:
                 cp /work/egress-deny-secondary.yaml "/work/hold-${sc_region}.yaml"
                 if [ "${DEFAULT_DENY_EGRESS}" = "true" ]; then
                   cat "/work/cloud-opening/${sc_region}.yaml" >>"/work/hold-${sc_region}.yaml"
+                  egress_close "${sc_region}" "/work/hold-${sc_region}.yaml"
                 fi
                 if kubectl --kubeconfig "${sc_kc}" apply -f "/work/hold-${sc_region}.yaml"; then
                   SECONDARY_POLICY_APPLIED="${SECONDARY_POLICY_APPLIED} ${sc_region}"
                   echo "[egress-block-test] #5359: deny-egress applied on secondary region ${sc_region}"
+                  egress_check "${sc_region}" || step_fail "SOV-680: the hold does not close region ${sc_region}: ${ew_why}"
                 else
                   echo "[egress-block-test] FATAL: #5359 could not apply the deny-egress hold on secondary region ${sc_region} — a region-A-only hold is NOT the 2-region sovereignty proof; refusing to continue" >&2
-                  secondary_policy_teardown
                   exit 1
                 fi
               done
-              {{- /*
-               Re-arm the teardown trap to cover the secondaries too (the
-               region-A-only trap was set at the region-A apply above).
-              */}}
-              trap 'kubectl delete ciliumclusterwidenetworkpolicy cutover-egress-block --ignore-not-found=true 2>/dev/null || true; secondary_policy_teardown' TERM EXIT
             elif [ "${secondary_kubeconfig_count}" -gt 0 ]; then
               echo "[egress-block-test] #5359: ${secondary_kubeconfig_count} secondary region(s) present but no region-A egressDeny was applied (enforce off / fail-safe fallback) — secondary legs run assertion-only like region-A"
             fi
@@ -2316,6 +2233,8 @@ data:
                 fi
               done
 
+              {{- /* SOV-680 — no policy may open a way out while the window runs. */}}
+              egress_judge
               {{- /* #7900 — a front door that was clean before the hold must stay clean in it. */}}
               if [ -n "${FRONT_DOOR_JUDGED}" ]; then
                 fd_now=$(front_door_bad)
@@ -2325,8 +2244,10 @@ data:
                 fi
               fi
 
-              sleep "${poll_interval}"
+              {{- /* In the background, so that TERM is answered at once and not after the sleep. */}}
+              sleep "${poll_interval}" & wait $!
             done
+            egress_judge
 
             echo "[egress-block-test] window complete; new-regression-cycles=${new_failures}"
             {{- /* SOV-270: the four probes run inside the hold (judged by SOV-G07, never failing the step); "origin login may go" lets the last sub-step drop it. */}}
@@ -2360,7 +2281,7 @@ data:
             /ops/sovereign-ops independence-proof --phase region-verdict --failed-regions /work/secondary_failed_regions.txt --own-region-failures /work/own_region_failed.txt || echo "[egress-block-test] WARNING: sovereign-ops did not write the per-region verdicts under SOVEREIGN_REGION_KEY"
             # region-verdict END
             if [ "${new_failures}" -gt 0 ]; then
-              echo "[egress-block-test] cluster developed NEW NotReady items or front-door failures during the window (any region) — sovereignty proof FAILED"
+              echo "[egress-block-test] cluster developed NEW NotReady items, a way out the hold does not close or front-door failures during the window (any region) — sovereignty proof FAILED"
               exit 1
             fi
             {{- /*

@@ -31,7 +31,7 @@
 
 set -euo pipefail
 
-CHART_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)" # absolute: the check round passes a relative path, and the cd below moves away from it
 # Absolute path to THIS script's own directory (chart/tests), captured BEFORE
 # the `cd "$CHART_DIR"` below. Sibling test scripts (image-registry-coverage.sh)
 # are resolved via ${SCRIPT_DIR} so the lookup is robust when the CI harness
@@ -1040,107 +1040,49 @@ if ! grep -A1 'name: HOST_PROJECT_MAP' "$TMP/render.yaml" | grep_q 'harbor.openo
 fi
 echo "  PASS (the coverage map guarantees the mothership host)"
 
-echo "[cutover-contract] Case 51: step-08 pre-hold ref-host lint is REDIRECT-AWARE — FAILS loud on an un-covered tether host, PASSES step-04 redirect-covered hosts (harbor.openova.io + ghcr.io) and the local registry (#5026 #5036 treadmill-breaker)"
+echo "[cutover-contract] Case 51: step 08 checks the image hosts of every region before the hold, as a hard gate, with the redirect map of step 04 (#5026 #5036 SOV-680)"
+# What passes and what is an offender (a redirected host, the local registry, a
+# ref without a host, an exception, a node that did not acknowledge its redirects,
+# a region that cannot be read) is tested in Go:
+# core/cmd/sovereign-ops/internal/imagehosts/imagehosts_test.go. Here: the step runs
+# it, gives it the map, and a red result ends the step before the hold.
 helm template smoke . --show-only templates/08-egress-block-test-job.yaml > "$TMP/r08.yaml"
-_slice_fn "$TMP/r08.yaml" run_podspec_refhost_lint > "$TMP/c_lint.sh"
-if ! grep -q 'run_podspec_refhost_lint() {' "$TMP/c_lint.sh"; then
-  echo "FAIL: could not slice run_podspec_refhost_lint from step-08 (#5026)" >&2; exit 1
+_c51="$TMP/lint51"; mkdir -p "$_c51/work"
+yq -r '.data.podSpec' "$TMP/r08.yaml" | yq -r '.containers[] | select(.name == "egress-block-test") | .args[0]' > "$_c51/step.sh"
+awk '/^# image-hosts BEGIN$/ {f=1} f {print} /^# image-hosts END$/ {exit}' "$_c51/step.sh" | sed -e "s#/work/#$_c51/work/#g" -e "s#/ops/sovereign-ops#$_c51/sovereign-ops#g" > "$_c51/block.sh"
+_l51=$(grep -n '^# image-hosts BEGIN$' "$_c51/step.sh" | cut -d: -f1)
+_h51=$(grep -n -m1 'kubectl apply -f /work/egress-deny.yaml' "$_c51/step.sh" | cut -d: -f1)
+if [ -z "$_l51" ] || [ -z "$_h51" ] || [ "$_l51" -ge "$_h51" ]; then
+  echo "FAIL: step 08 does not check the image hosts before the hold (#5026)" >&2; exit 1
 fi
-# The lint must be wired as a HARD gate (exit 1 on failure), not fail-open.
-if ! grep -q 'ref-host lint FAILED before the hold' "$TMP/render.yaml"; then
-  echo "FAIL: run_podspec_refhost_lint is not invoked as a hard pre-hold gate (#5026)" >&2; exit 1
-fi
-# #5036 — the lint must derive its redirect-covered exemption set from HOST_PROJECT_MAP
-# (the SAME env step-04 loops over to write each certs.d/<host> redirect), NOT a
-# hardcoded literal. Assert the loop is present so a future refactor can't silently
-# drop redirect-awareness and reintroduce the harbor.openova.io false positive.
-if ! grep -qF 'for _rp in ${HOST_PROJECT_MAP' "$TMP/c_lint.sh"; then
-  echo "FAIL: ref-host lint is not redirect-aware — it does not exempt HOST_PROJECT_MAP hosts (#5036)" >&2; exit 1
-fi
-# Behavioral test with a mock kubectl. Local work dir so /work redirect is safe.
-_lintdir="$TMP/lint"; mkdir -p "$_lintdir/bin" "$_lintdir/work"
-# HOST_PROJECT_MAP mirrors offlineMirror.hostProjects (values.yaml): every upstream
-# registry host is redirect-covered by step-04; github.com is deliberately ABSENT
-# (no containerd redirect → a genuine deny-egress tether).
-_HPM="ghcr.io:proxy-ghcr docker.io:proxy-dockerhub registry-1.docker.io:proxy-dockerhub quay.io:proxy-quay registry.k8s.io:proxy-k8s gcr.io:proxy-gcr harbor.openova.io:"
-# FAIL fixture: badapp on github.com (NO step-04 redirect → genuine tether → offender);
-# velero on harbor.openova.io + cnpg on ghcr.io (BOTH redirect-covered → sovereign, must
-# NOT flag — the #5036 core); reloader already-local; registry-pivot excluded workload;
-# nginx implicit-docker.io; rancher/k3s excluded substring.
-cat > "$_lintdir/bin/kubectl" <<'MOCK'
+for _e in HOST_PROJECT_MAP EXCLUDED_HOSTS EXCLUDED_SUBSTRINGS LOCAL_REGISTRY_HOST CUTOVER_NAMESPACE STATUS_CONFIGMAP; do
+  grep -q -- "- name: $_e\$" "$TMP/r08.yaml" || { echo "FAIL: step 08 has no $_e, which image-hosts reads (#5036)" >&2; exit 1; }
+done
+cat > "$_c51/sovereign-ops" <<'MOCK'
 #!/bin/sh
-kind="$2"
-if [ "$3" = "-A" ]; then
-  case "$kind" in
-    deployments) printf 'bad badapp\nvelero velero\ncnpg cnpg-controller\nreloader reloader-reloader\ncatalyst registry-pivot\norgns myapp\n' ;;
-    daemonsets) printf '' ;; statefulsets) printf '' ;;
-  esac
-else
-  key="$kind/$5/$3"
-  case "$key" in
-    deployments/bad/badapp) printf 'c=github.com/acme/tool:v1\n' ;;
-    deployments/velero/velero) printf 'velero=harbor.openova.io/proxy-dockerhub/velero/velero:v1.18.0\n' ;;
-    deployments/cnpg/cnpg-controller) printf 'c=ghcr.io/cloudnative-pg/postgresql:16.4\n' ;;
-    deployments/reloader/reloader-reloader) printf 'r=registry.t99.omani.works/proxy-ghcr/stakater/reloader:v1.4.16\n' ;;
-    deployments/orgns/myapp) printf 'a=nginx:1.27\ns=rancher/k3s:v1\n' ;;
-    deployments/catalyst/registry-pivot) printf 'p=harbor.openova.io/proxy-ghcr/x/y:z\n' ;;
-    *) printf '' ;;
-  esac
-fi
+[ "$*" = image-hosts ] || { echo "unexpected: $*" >&2; exit 1; }
+cat "$ANSWER"
+! grep -q '"result":"failed"' "$ANSWER"
 MOCK
-chmod +x "$_lintdir/bin/kubectl"
-sed 's#/work/#'"$_lintdir"'/work/#g' "$TMP/c_lint.sh" > "$_lintdir/lint.sh"
-_lint_fail_out=$(
-  set +e; set -u
-  export PATH="$_lintdir/bin:$PATH"
-  export LOCAL_REGISTRY_HOST="registry.t99.omani.works"
-  export HOST_PROJECT_MAP="$_HPM"
-  export EXCLUDED_HOSTS="xpkg.upbound.io"; export EXCLUDED_SUBSTRINGS="rancher/k3s loft-sh/vcluster"
-  export FRESH_PULL_EXCLUDE_WORKLOADS="catalyst/registry-pivot"
-  . "$_lintdir/lint.sh"; run_podspec_refhost_lint; echo "RC=$?"
-)
-if ! grep -q 'RC=1' <<<"$_lint_fail_out"; then
-  echo "FAIL: ref-host lint did not FAIL on an un-covered github.com ref; output:\n$_lint_fail_out" >&2; exit 1
+chmod +x "$_c51/sovereign-ops"
+_run51() {
+  ( set +e
+    ANSWER="$1" sh -c 'set -eu; PODSPEC_REFHOST_LINT=true; RUN_ID=7
+      step_fail() { echo "STEP_FAIL: $1"; exit 1; }
+      status_record() { echo "RECORD $1=$2"; }
+      . "$0"; echo WENT-ON' "$_c51/block.sh" 2>&1; true )
+}
+printf '%s\n' '{"command":"image-hosts","result":"success","evidence":["region primary: 4 image references read, 2 nodes pull from the Sovereign'"'"'s registry alone","region primary: on the host network, not selected by the hold: kube-system/a kube-system/b","region second: 1 image references read, 1 nodes pull from the Sovereign'"'"'s registry alone","region second: on the host network, not selected by the hold: "],"error":""}' > "$_c51/good"
+printf '%s\n' '{"command":"image-hosts","result":"failed","evidence":["region primary: 4 image references read, 2 nodes pull from the Sovereign'"'"'s registry alone"],"error":"region second: UNCOVERED bad/app [c] origin.example/x:1 (host:origin.example)\nregion second: UNCOVERED bad/b [c] origin.example/y:1 (host:origin.example)"}' > "$_c51/bad"
+_o=$(_run51 "$_c51/good")
+if ! grep -qx 'WENT-ON' <<<"$_o" || ! grep -qxF 'RECORD step.egress-block-test.region.primary.hostNetwork=7:kube-system/a kube-system/b' <<<"$_o" || ! grep -qxF 'RECORD step.egress-block-test.region.second.hostNetwork=7:' <<<"$_o"; then
+  printf 'FAIL: clean image hosts do not pass, or the Pods on the host network are not recorded; output:\n%s\n' "$_o" >&2; exit 1
 fi
-if ! grep -q 'UNCOVERED bad/badapp.*host:github.com' <<<"$_lint_fail_out"; then
-  echo "FAIL: ref-host lint did not name the github.com offender (#5036); output:\n$_lint_fail_out" >&2; exit 1
+_o=$(_run51 "$_c51/bad")
+if grep -q 'WENT-ON' <<<"$_o" || ! grep -q '^STEP_FAIL: ref-host lint FAILED before the hold' <<<"$_o" || [ "$(grep -c 'image hosts: region second: UNCOVERED bad/' <<<"$_o")" != 2 ]; then
+  printf 'FAIL: an image host of the second region does not end the step with every offender named; output:\n%s\n' "$_o" >&2; exit 1
 fi
-# #5036 CORE: the redirect-covered mothership (harbor.openova.io) + proxy-cache (ghcr.io)
-# refs, the excluded workload, the implicit-docker.io ref, the excluded substring, and
-# the already-local ref must NOT be flagged.
-if grep -qE 'UNCOVERED (velero/velero|cnpg/cnpg-controller|catalyst/registry-pivot|orgns/myapp|reloader/)' <<<"$_lint_fail_out"; then
-  echo "FAIL: ref-host lint flagged a redirect-covered / excluded / implicit-docker.io / already-local ref (false positive) (#5036); output:\n$_lint_fail_out" >&2; exit 1
-fi
-# PASS fixture: every ref is the local registry OR redirect-covered.
-cat > "$_lintdir/bin/kubectl" <<'MOCK'
-#!/bin/sh
-kind="$2"
-if [ "$3" = "-A" ]; then
-  case "$kind" in deployments) printf 'velero velero\ncnpg cnpg-controller\norgns myapp\n' ;; daemonsets) printf '' ;; statefulsets) printf '' ;; esac
-else
-  key="$kind/$5/$3"
-  case "$key" in
-    deployments/velero/velero) printf 'velero=harbor.openova.io/proxy-dockerhub/velero/velero:v1.18.0\n' ;;
-    deployments/cnpg/cnpg-controller) printf 'c=registry.t99.omani.works/proxy-ghcr/cloudnative-pg/postgresql:16.4\n' ;;
-    deployments/orgns/myapp) printf 'a=nginx:1.27\n' ;;
-    *) printf '' ;;
-  esac
-fi
-MOCK
-chmod +x "$_lintdir/bin/kubectl"
-_lint_pass_out=$(
-  set +e; set -u
-  export PATH="$_lintdir/bin:$PATH"
-  export LOCAL_REGISTRY_HOST="registry.t99.omani.works"
-  export HOST_PROJECT_MAP="$_HPM"
-  export EXCLUDED_HOSTS="xpkg.upbound.io"; export EXCLUDED_SUBSTRINGS="rancher/k3s loft-sh/vcluster"
-  export FRESH_PULL_EXCLUDE_WORKLOADS="catalyst/registry-pivot"
-  . "$_lintdir/lint.sh"; run_podspec_refhost_lint; echo "RC=$?"
-)
-if ! grep -q 'RC=0' <<<"$_lint_pass_out"; then
-  echo "FAIL: ref-host lint did not PASS when every ref is local or redirect-covered; output:\n$_lint_pass_out" >&2; exit 1
-fi
-echo "  PASS (lint fails loud on an un-covered github.com tether; exempts redirect-covered harbor.openova.io + ghcr.io; skips excluded/implicit-docker.io/local)"
+echo "  PASS (every region's image hosts are a hard gate before the hold; the Pods on the host network are recorded)"
 
 echo "[cutover-contract] Case 52: the PRE-pivot step-03 closure-copy PUSH DEST uses HARBOR_PUBLIC_URL behind a readiness probe — Harbor's bearer realm is hard-https on the echoed host (#5036, #5051)"
 # hw246 (dep c38c437f, omani.works): step 03 (harbor-prewarm) runs PRE-pivot,
@@ -1176,40 +1118,6 @@ if ! grep -qF -- '--to "${HARBOR_HOST}"' "$TMP/s03.yaml"; then
   exit 1
 fi
 echo "  PASS (the step-03 closure-copy dest is HARBOR_PUBLIC_URL behind a readiness probe per the #5051 realm invariant; no step-02 renders)"
-
-echo "[cutover-contract] Case 53: step-08 ref-host lint #5036 CONTRACT — a redirect-covered mothership ref (harbor.openova.io/proxy-*) is SOVEREIGN (PASS); an un-covered external ref (github.com/*) is an offender (FAIL). NB: ghcr.io is NOT a valid FAIL example — step-04 redirect-covers it (proxy-ghcr; verified live hw246), so it PASSES too."
-_c53="$TMP/lint53"; mkdir -p "$_c53/bin" "$_c53/work"
-_slice_fn "$TMP/r08.yaml" run_podspec_refhost_lint | sed 's#/work/#'"$_c53"'/work/#g' > "$_c53/lint.sh"
-_run53() { # $1 = mock kubectl body
-  cp "$1" "$_c53/bin/kubectl"; chmod +x "$_c53/bin/kubectl"
-  ( set +e; set -u
-    export PATH="$_c53/bin:$PATH"
-    export LOCAL_REGISTRY_HOST="registry.t99.omani.works"
-    export HOST_PROJECT_MAP="ghcr.io:proxy-ghcr harbor.openova.io:"
-    export EXCLUDED_HOSTS="xpkg.upbound.io"; export EXCLUDED_SUBSTRINGS="rancher/k3s loft-sh/vcluster"
-    export FRESH_PULL_EXCLUDE_WORKLOADS="catalyst/registry-pivot"
-    . "$_c53/lint.sh"; run_podspec_refhost_lint; echo "RC=$?" )
-}
-# (a) redirect-covered mothership ref → SOVEREIGN → PASS (the exact ~40-workload case)
-cat > "$_c53/moth.sh" <<'MOCK'
-#!/bin/sh
-[ "$3" = "-A" ] && { [ "$2" = deployments ] && printf 'velero velero\n'; exit 0; }
-[ "$2/$5/$3" = "deployments/velero/velero" ] && printf 'v=harbor.openova.io/proxy-dockerhub/velero/velero:v1.18.0\n'
-exit 0
-MOCK
-_o=$(_run53 "$_c53/moth.sh")
-grep -q 'RC=0' <<<"$_o" || { printf 'FAIL: #5036 — a redirect-covered harbor.openova.io/proxy-* ref was NOT treated as sovereign; output:\n%s\n' "$_o" >&2; exit 1; }
-# (b) un-covered github.com ref → offender → FAIL, named UNCOVERED
-cat > "$_c53/gh.sh" <<'MOCK'
-#!/bin/sh
-[ "$3" = "-A" ] && { [ "$2" = deployments ] && printf 'bad badapp\n'; exit 0; }
-[ "$2/$5/$3" = "deployments/bad/badapp" ] && printf 'c=github.com/acme/tool:v1\n'
-exit 0
-MOCK
-_o=$(_run53 "$_c53/gh.sh")
-grep -q 'RC=1' <<<"$_o" || { printf 'FAIL: #5036 — an un-covered github.com ref did NOT fail the lint; output:\n%s\n' "$_o" >&2; exit 1; }
-grep -q 'UNCOVERED bad/badapp.*host:github.com' <<<"$_o" || { printf 'FAIL: #5036 — github.com offender not named UNCOVERED; output:\n%s\n' "$_o" >&2; exit 1; }
-echo "  PASS (#5036 contract: mothership redirect-covered ref sovereign; un-covered github.com ref is a named offender; ghcr.io documented as redirect-covered → not a FAIL example)"
 
 # ── Case 54 (#5051 round 2): step-03 push dest = PUBLIC host + fail-loud probe ─
 # Harbor builds its bearer-token realm as https://<request-host>/service/token
