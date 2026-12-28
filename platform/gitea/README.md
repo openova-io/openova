@@ -182,6 +182,29 @@ spec:
 | CNPG | PostgreSQL database |
 | SeaweedFS | LFS and Actions storage |
 
+### Products that connect to the Git server
+
+A Blueprint declares its client at the Git server in one ConfigMap (label
+`git.openova.io/app-registration`), and the organization-controller registers it
+in every region, once for each person of the Organization, so that one person's
+grant can be ended alone: [`docs/RUNBOOKS.md`](../../docs/RUNBOOKS.md) §3.4b. A
+registration the platform keeps ends in
+`(<namespace>/<declaration>/<account>/<person>)`. One named `Disconnected:` keeps a
+request to disconnect until every region has carried it out. An application of
+neither kind is never changed by the platform. The declared scopes do not
+limit the product: at the shipped version a consent gives it the person's whole
+right.
+
+### The people of an Organization
+
+The organization-controller makes the people of each Organization
+(`spec.owners`) members of its Gitea organization, in one team per kind of role,
+and creates the repository `work` for their code, issues and pull requests. Who
+leaves the Organization is a member of nothing. The repository of the desired
+state, `catalyst-tenant`, stays closed to people. Issues and pull requests are
+not copied to a second region, only the repositories are. Rights, conditions and
+steps: [`docs/RUNBOOKS.md`](../../docs/RUNBOOKS.md) §3.4c.
+
 ---
 
 ## Backup

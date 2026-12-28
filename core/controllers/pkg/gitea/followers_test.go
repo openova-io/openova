@@ -56,6 +56,12 @@ func (g *regionGitea) handler() http.Handler {
 		parts := strings.Split(strings.Trim(p, "/"), "/")
 		write := func(what string) { *g.log = append(*g.log, g.name+" "+what) }
 		switch {
+		case r.Method == http.MethodDelete && len(parts) == 3 && parts[0] == "repos":
+			key := parts[1] + "/" + parts[2]
+			delete(g.repos, key)
+			delete(g.empty, key)
+			delete(g.mirrors, key)
+			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "orgs":
 			o, ok := g.orgs[parts[1]]
 			if !ok {
@@ -206,6 +212,33 @@ func TestEnsureRepo_CopiesToEveryFollowerThenMirrors_CTL801(t *testing.T) {
 	}
 	if len(*log) != 0 {
 		t.Errorf("a second EnsureRepo wrote %v", *log)
+	}
+}
+
+// A repository deleted and made again under the same name is copied again: the
+// memory of the first copy goes with it (ACC-639).
+func TestDeleteRepo_ARepositoryMadeAgainIsCopiedAgain(t *testing.T) {
+	c, writer, follower, log := twoRegions(t)
+	writer.set(func(g *regionGitea) { g.orgs["acme"] = Org{Username: "acme", Visibility: "limited"} })
+	ctx := context.Background()
+	if _, err := c.EnsureRepo(ctx, "acme", "work", "", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, region := range c.OAuthRegions() {
+		if err := region.Client.DeleteRepo(ctx, "acme", "work"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(writer.repos)+len(follower.repos) != 0 {
+		t.Fatalf("still there: %v, %v", writer.repos, follower.repos)
+	}
+	*log = nil
+	if _, err := c.EnsureRepo(ctx, "acme", "work", "", true); err != nil {
+		t.Fatal(err)
+	}
+	want := "writer POST repo acme/work\nb POST repo acme/work\nwriter POST mirror acme/work\nwriter POST sync acme/work"
+	if got := strings.Join(*log, "\n"); got != want {
+		t.Errorf("the second repository of the name wrote:\n%s\nwant:\n%s", got, want)
 	}
 }
 

@@ -475,4 +475,26 @@ specs:
           - ports:
               - port: "8080"
                 protocol: TCP
+  # SVC-638: the organization-controller runs in one region and keeps the id and
+  # the secret of each product's Git client in the OpenBao of the region whose
+  # Git server issued them. The cluster key admits the peer region's Pods. Test:
+  # tests/org-git-client-peers.sh.
+  - description: "organization-controller -> OpenBao of every region, the id and secret of a product's Git client."
+    endpointSelector:
+      matchLabels:
+        app.kubernetes.io/name: organization-controller
+    egress:
+      - toEndpoints:
+          - matchLabels:
+              k8s:io.kubernetes.pod.namespace: openbao
+              k8s:app.kubernetes.io/name: openbao
+            matchExpressions:
+              - key: io.cilium.k8s.policy.cluster
+                operator: Exists
+        toPorts:
+          - ports:
+              - port: "8200"
+                protocol: TCP
+              - port: "8202"
+                protocol: TCP
 {{- end }}

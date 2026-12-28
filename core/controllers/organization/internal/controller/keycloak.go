@@ -58,6 +58,10 @@ type KeycloakClient interface {
 	// with these e-mail addresses, creating an account where there is none.
 	EnsureGroupMembers(ctx context.Context, groupID string, emails []string) error
 
+	// GroupMembers returns every member of the group with the subject of
+	// the person's sign-in.
+	GroupMembers(ctx context.Context, groupID string) ([]GroupMember, error)
+
 	// EnsureRealm find-or-creates a per-Org realm named after the Org
 	// slug (#3084 Part 2). Returns the realm name (== slug on success).
 	// Idempotent: a pre-existing realm short-circuits the create. The

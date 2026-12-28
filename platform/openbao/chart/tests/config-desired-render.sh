@@ -39,7 +39,9 @@
 #       +/shared/binding-* for the Jobs of bp-object-bucket (object-bucket of
 #       seaweedfs), and organization-controller (CTL-126), the same on the
 #       robot tokens catalyst-system/sa/catalyst-api-cutover-driver/
-#       gitea-robot-* alone, for catalyst-organization-controller of
+#       gitea-robot-* and (SVC-638) a product's Git client
+#       +/sa/+/git-client-* and the place of a person's grant
+#       +/sa/+/git-grant-* (ACC-640), for catalyst-organization-controller of
 #       catalyst-system, model-upstream-key (AIP-321), the same on
 #       model-gateway/sa/model-meter/upstream-key/e1 alone, for the Job
 #       model-meter-upstream-key of bp-model-gateway, never for the meter
@@ -360,7 +362,7 @@ producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' 'ax
 producer_text '+/shared/binding-*' 'pack-x/sa/probe/binding-x/e1' > "$TMP/want-binding.hcl"
 producer_text '+/shared/sso-oidc/e1' > "$TMP/want-sso.hcl"
 producer_text '+/shared/binding-*' > "$TMP/want-object-bucket.hcl"
-producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' > "$TMP/want-org.hcl"
+producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' '+/sa/+/git-client-*' '+/sa/+/git-grant-*' > "$TMP/want-org.hcl"
 producer_text 'model-gateway/sa/model-meter/upstream-key/e1' > "$TMP/want-model-upstream.hcl"
 producer_text 'notification/sa/notification/mail-login/e1' > "$TMP/want-notification-mail.hcl"
 producer_text 'flux-system/sa/release-sync/registry-login/e1' > "$TMP/want-release-sync-login.hcl"
@@ -390,7 +392,7 @@ check "C8 default producer-binding (SVC-270): create + update on +/shared/bindin
   same_policy "$TMP/default.yaml" producer-binding "$TMP/want-object-bucket.hcl"
 check "C8 default role producer-binding binds object-bucket of seaweedfs, the Jobs of bp-object-bucket, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-binding '{"audience":"openbao","bound_service_account_names":["object-bucket"],"bound_service_account_namespaces":["seaweedfs"],"max_ttl":"1h","policies":["producer-binding"],"ttl":"15m"}'
-check "C8 default producer-organization-controller (CTL-126): create + update on the robot tokens gitea-robot-* below catalyst-api's subtree and nothing else, read + delete on their metadata, update on their destroy/, no read" \
+check "C8 default producer-organization-controller (CTL-126, SVC-638, ACC-640): create + update on the robot tokens gitea-robot-* below catalyst-api's subtree, on the Git clients +/sa/+/git-client-* and on the places of the grants +/sa/+/git-grant-*, nothing else, read + delete on their metadata, update on their destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-organization-controller "$TMP/want-org.hcl"
 check "C8 default role producer-organization-controller binds catalyst-organization-controller of catalyst-system, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-organization-controller '{"audience":"openbao","bound_service_account_names":["catalyst-organization-controller"],"bound_service_account_namespaces":["catalyst-system"],"max_ttl":"1h","policies":["producer-organization-controller"],"ttl":"15m"}'
@@ -664,6 +666,26 @@ for p in hw-b hw-c; do
     test "$(desired "$TMP/hr-peers.yaml" "auth.jwt-peer-$p.role.sovereign-ops.json" | jq -c -S .)" \
     = '{"bound_audiences":["openbao-peer-sovereign-ops"],"bound_claims":{"openova_region":"'"$p"'"},"role_type":"jwt","token_max_ttl":"1h","token_policies":["sovereign-ops-peer"],"token_ttl":"15m","user_claim":"sub"}'
 done
+# SVC-638: the organization-controller writes a product's Git client into every
+# region's OpenBao: its identity token here, a role of that one pattern at each
+# peer, and nothing of it without peers.
+{ cat "$TMP/want-org.hcl"; printf 'path "identity/oidc/token/openbao-peer-git-client" {\n  capabilities = ["read"]\n}\n'; } > "$TMP/want-org-peers.hcl"
+producer_text '+/sa/+/git-client-*' '+/sa/+/git-grant-*' > "$TMP/want-git-client.hcl"
+check "C13 git-client without peers: no object of it" test -z "$(ops_named "$TMP/default.yaml" git-client)"
+check "C13 git-client with peers: policy producer-organization-controller also mints identity token openbao-peer-git-client" \
+  same_policy "$TMP/hr-peers.yaml" producer-organization-controller "$TMP/want-org-peers.hcl"
+check "C13 git-client with peers: no other policy mints that token" \
+  test "$(grep -c -F 'identity/oidc/token/openbao-peer-git-client' "$TMP/hr-peers.yaml")" = 1
+check "C13 git-client with peers: policy git-client-peer writes +/sa/+/git-client-* and +/sa/+/git-grant-* and reads no value" \
+  same_policy "$TMP/hr-peers.yaml" git-client-peer "$TMP/want-git-client.hcl"
+check "C13 git-client with peers: the identity role names this region, 15m, and the key allows its client" \
+  test "$(desired "$TMP/hr-peers.yaml" identity.oidc.role.openbao-peer-git-client.json | jq -c -S .)$(desired "$TMP/hr-peers.yaml" identity.oidc.key.openbao-peer-push.json | jq -r '.allowed_client_ids | index("openbao-peer-git-client") != null')" \
+  = '{"client_id":"openbao-peer-git-client","key":"openbao-peer-push","template":"{\"openova_region\":\"hw-a\"}","ttl":"15m"}true'
+for p in hw-b hw-c; do
+  check "C13 git-client with peers: role git-client on jwt-peer-$p accepts that peer's token for policy git-client-peer alone, 15m / 1h" \
+    test "$(desired "$TMP/hr-peers.yaml" "auth.jwt-peer-$p.role.git-client.json" | jq -c -S .)" \
+    = '{"bound_audiences":["openbao-peer-git-client"],"bound_claims":{"openova_region":"'"$p"'"},"role_type":"jwt","token_max_ttl":"1h","token_policies":["git-client-peer"],"token_ttl":"15m","user_claim":"sub"}'
+done
 check "C13 with peers: the objects of sovereign-ops are its policy, sovereign-ops-peer, its role, the identity role and one role per peer, once each, every policy first" \
   test "$(ops_named "$TMP/hr-peers.yaml" sovereign-ops | cut -d' ' -f1,2)" = "$(printf 'write sys/policies/acl/sovereign-ops\nwrite sys/policies/acl/sovereign-ops-peer\nwrite auth/kubernetes/role/sovereign-ops\nwrite identity/oidc/role/openbao-peer-sovereign-ops\nwrite auth/jwt-peer-hw-b/role/sovereign-ops\nwrite auth/jwt-peer-hw-c/role/sovereign-ops')"
 check "C13 the render refuses handoverReaders that is not a list" \
@@ -882,6 +904,48 @@ check "C15 vacuity: an erase policy widened to a data read lets the controller r
   test "$(on "${CTL[@]}" "$ED" "$TMP/fix15-eraseread")" = 'machine-enrol-erase ["read"]'
 check "C15 vacuity: an erase policy without its grant leaves the controller nothing on $EX" \
   test -z "$(on "${CTL[@]}" "$EX" "$TMP/fix15-erasenone")"
+
+# ── C16 a product keeps what a person allowed it at the Git server (ACC-640) ──
+# writes_of: each block of a policy on the mount mounted/ that grants more than
+# a read. The product's one write is an update of git-grant-* of its own
+# account: with a create it could make a place for itself, with metadata it could
+# remove or bring back one, and on any other path it could change a secret the
+# platform wrote.
+writes_of() { grep -E '^mounted/' "$1" | grep -v -F -x -e "$(printf '%s ["read"]' "mounted/data/$IDNS/sa/$IDSA/*")" -e "$(printf '%s ["read"]' "mounted/data/$IDNS/shared/*")"; }
+GRANT="mounted/data/$IDNS/sa/$IDSA/git-grant-*"
+WL="$TMP/pol-workload"
+P="git-grant-board/person-1"
+check "C16 the one block of policy workload on mounted/ that is more than a read is git-grant-* of the caller's own account, read and update ($(writes_of "$WL" | tr '\n' ' '))" \
+  test "$(writes_of "$WL")" = "$GRANT [\"read\", \"update\"]"
+for f in default hr-peers; do
+  check "C16 $f: exactly one policy of the workload roles names git-grant, one time" \
+    test "$(blocks_of "$TMP/$f.yaml" workload | grep -c git-grant)" = 1
+done
+check "C16 board of acme may read and update its own $P" \
+  test "$(grants "$WL" acme board "mounted/data/acme/sa/board/$P" | LC_ALL=C sort -u | tr '\n' ' ')" = '["read", "update"] ["read"] '
+for other in "acme chat" "acme default" "globex board"; do
+  check "C16 $other reaches nothing of the grants of board of acme" \
+    test -z "$(grants "$WL" ${other% *} ${other#* } "mounted/data/acme/sa/board/$P")"
+done
+for path in "data/acme/sa/board/git-client-board/person-1" "data/acme/sa/board/oidc-client/e1" "data/acme/sa/board/git-grant/x"; do
+  check "C16 board of acme only reads $path" test "$(grants "$WL" acme board "mounted/$path")" = '["read"]'
+done
+check "C16 board of acme only reads what its Organization shares" \
+  test "$(grants "$WL" acme board "mounted/data/acme/shared/git-grant-board/person-1")" = '["read"]'
+for verb in metadata delete undelete destroy; do
+  check "C16 board of acme has nothing on $verb/ of a grant" \
+    test -z "$(grants "$WL" acme board "mounted/$verb/acme/sa/board/$P")"
+done
+fixture16() { sed "$2" "$WL" > "$TMP/fix16-$1"; }
+fixture16 create '/git-grant-/s|"update"|"create", "update"|'
+fixture16 own 's|/git-grant-\*|/*|'
+fixture16 all 's|/sa/'"$IDSA"'/git-grant-\*|/sa/*|'
+fixture16 none '/git-grant-/d'
+for fix in create own all none; do
+  check "C16 vacuity: the fixture $fix differs from the policy" test "$(cmp -s "$WL" "$TMP/fix16-$fix"; echo $?)" = 1
+  check "C16 vacuity: a workload policy changed to $fix is refused by the first check" \
+    test "$(writes_of "$TMP/fix16-$fix")" != "$GRANT [\"read\", \"update\"]"
+done
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao declarative config render"; exit 1; fi
 echo "PASS: bp-openbao declarative config — every legacy policy/role in the desired state, the self-initialisation writes only config-admin, the producer identities, the hand-over identity sovereign-ops, the seed Jobs that write through to their readers, the SSH role of the runner Jobs"

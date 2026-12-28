@@ -10,7 +10,7 @@ overlay this replaces.
 
 The controller reads it through its uncached reader (mgr.GetAPIReader()), one
 get by name, so it needs no list or watch: `get` on the one named ConfigMap is
-the complete grant. Cluster-wide configmaps stay out of
+the complete grant. A cluster-wide `get` or write on configmaps stays out of
 organization-controller-clusterrole.yaml (#1095 CC3 audit).
 */ -}}
 {{- if .Values.controllers.organization.enabled }}

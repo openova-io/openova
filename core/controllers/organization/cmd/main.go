@@ -20,10 +20,15 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/selection"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -243,8 +248,18 @@ func main() {
 	tenantConsoleLBIPv4 := strings.TrimSpace(os.Getenv("CATALYST_TENANT_CONSOLE_LB_IPV4"))
 	tenantPrimaryLBIPv4 := strings.TrimSpace(os.Getenv("CATALYST_OTECH_INGRESS_IPV4"))
 
+	// The only ConfigMaps this program watches are the declarations of Git
+	// clients (SVC-638); every other one is read directly, never cached.
+	gitClientDeclared, err := labels.NewRequirement(controller.GitClientLabel, selection.Exists, nil)
+	if err != nil {
+		log.Error(err, "git client label")
+		os.Exit(1)
+	}
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Scheme:                 scheme,
+		Scheme: scheme,
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&corev1.ConfigMap{}: {Label: labels.NewSelector().Add(*gitClientDeclared)},
+		}},
 		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
@@ -266,6 +281,13 @@ func main() {
 
 	// Decision record 0027 R2: every repository, and the system webhook, on each follower region too.
 	giteaClient := gitea.MustNewWithFollowers(giteaURL, giteaToken, os.Getenv)
+	// ACC-639: the id of the single sign-on source at the Git server, which
+	// binds a person's account to the sign-in.
+	gitSignInSource, err := controller.GitSignInSourceFromEnv(os.Getenv)
+	if err != nil {
+		log.Error(err, "sign-in source of the Git server")
+		os.Exit(2)
+	}
 	// The follower reconcile, the safety net of that copy: every repository of
 	// the writer on every follower with its push mirror, once per interval (the
 	// chart sets GITEA_FOLLOWER_RECONCILE_INTERVAL), on the leader only.
@@ -350,6 +372,7 @@ func main() {
 		AgentSpaceEnabled:         agentSpaceEnabled,
 		GiteaClient:               giteaClient,
 		GitWriter:                 gitWriter,
+		GitSignInSource:           gitSignInSource,
 		HostCluster:               hostCluster,
 		EnvRegionProvider:         envRegionProvider,
 		EnvRegionCode:             envRegionCode,
@@ -405,6 +428,17 @@ func main() {
 			log.Error(err, "setup partnerclient")
 			os.Exit(1)
 		}
+	}
+
+	// SVC-638 — a product's client at the Git server of every region, from the
+	// declaration its Blueprint ships; its id and secret go into the store of
+	// the same region.
+	gitClients := controller.NewGitClientReconciler(r, giteaClient,
+		iacbootstrap.NewGitClientStore(iacTokens, strings.TrimSpace(os.Getenv(regions.EnvRegionID)), nil),
+		log.WithName("gitclient"))
+	if err := gitClients.SetupWithManager(mgr); err != nil {
+		log.Error(err, "setup gitclient")
+		os.Exit(1)
 	}
 
 	// CTL-130 — the one Gitea system webhook that pushes every commit to the

@@ -161,10 +161,19 @@ access-recordings. Each region creates its own key under the same name, so
 with peers (.peers) it may also mint the token that lets it read the public
 keys of its namespace and service account in every peer region (role
 transit-keys of jwt-peer-<region>): a verifier is given all of them, and a
-signature of either region verifies after a failover. */ -}}
+signature of either region verifies after a failover. ACC-640: below its own
+account it may replace the value of one kind of place, git-grant-*: what the
+people who use the product allowed it at the Git server. It has no create and
+nothing on the metadata, so it writes only where the organization-controller
+made the place, for a product that declares a Git client and for a member of its
+Organization, and a place the controller removed stays closed to it. The longer
+path replaces the one above it, so it names read again. */ -}}
 {{- define "openbao.policy.workload" -}}
 path "mounted/data/{{ .ns }}/sa/{{ .sa }}/*" {
   capabilities = ["read"]
+}
+path "mounted/data/{{ .ns }}/sa/{{ .sa }}/git-grant-*" {
+  capabilities = ["read", "update"]
 }
 path "mounted/data/{{ .ns }}/shared/*" {
   capabilities = ["read"]
@@ -1145,12 +1154,20 @@ region the way pki/ is: its own intermediate, which the root signs. */ -}}
 {{- if $hr -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/sovereign-ops-peer" "payload" (dict "policy" (include "openbao.policy.sovereign-ops-peer" $ctx))) -}}
 {{- end -}}
+{{- /* SVC-638: what the organization-controller of a peer region may write
+here: the id and secret of a product's Git client and (ACC-640) the empty place
+of a person's grant, never read back. */ -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/git-client-peer" "payload" (dict "policy" (include "openbao.policy.producer" (dict "paths" (list "+/sa/+/git-client-*" "+/sa/+/git-grant-*"))))) -}}
 {{- end -}}
 {{- range $rn := keys $readerOf | sortAlpha -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/secrets-birth-readers-%s" $rn) "payload" (dict "policy" (include "openbao.policy.secrets-birth-readers" (dict "readers" (index $readerOf $rn) "kv" $kv "apps" $apps)))) -}}
 {{- end -}}
 {{- range $producers -}}
-{{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/producer-%s" .name) "payload" (dict "policy" (include "openbao.policy.producer" .))) -}}
+{{- $policy := include "openbao.policy.producer" . -}}
+{{- if and $pt.peers (eq .name "organization-controller") -}}
+{{- $policy = printf "%spath \"identity/oidc/token/openbao-peer-git-client\" {\n  capabilities = [\"read\"]\n}\n" $policy -}}
+{{- end -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/producer-%s" .name) "payload" (dict "policy" $policy)) -}}
 {{- end -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/axon-credential" "payload" (dict "policy" (include "openbao.policy.axon-credential" $ctx))) -}}
 {{- /* The state key: exportable and with a plaintext backup allowed (both
@@ -1272,6 +1289,7 @@ policy, not renewable, at most 15 minutes. */ -}}
 {{- $clients := list $aud -}}
 {{- range $birthNs }}{{ $clients = append $clients (printf "openbao-peer-birth-%s" .) }}{{ end -}}
 {{- $clients = append $clients "openbao-peer-org-birth" -}}
+{{- $clients = append $clients "openbao-peer-git-client" -}}
 {{- if $hr }}{{ $clients = append $clients "openbao-peer-sovereign-ops" }}{{ end -}}
 {{- if $boot.remote }}{{ $clients = append $clients "openbao-pki" }}{{ end -}}
 {{- if $transit }}{{ $clients = append $clients "openbao-peer-transit-keys" }}{{ end -}}
@@ -1288,6 +1306,9 @@ names the caller's own namespace (the identity template, unquoted: OpenBao
 quotes a string it puts into a JSON template) and this region. Only policy
 org-birth reads it. */ -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-org-birth" "payload" (dict "key" $aud "client_id" "openbao-peer-org-birth" "ttl" "15m" "template" (printf "{\"openova_namespace\":%s,\"openova_region\":%s}" $idNs (toJson $self)))) -}}
+{{- /* SVC-638: the identity role of the organization-controller; the token
+names this region, and only policy producer-organization-controller reads it. */ -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-git-client" "payload" (dict "key" $aud "client_id" "openbao-peer-git-client" "ttl" "15m" "template" (dict "openova_region" $self | toJson))) -}}
 {{- /* PRD-607: the identity role with which a workload reads the public keys
 of its transit keys in the peers; the token names its own namespace and
 service account and this region. Only policy workload reads it. */ -}}
@@ -1326,6 +1347,9 @@ transit keys here (alias metadata openova_namespace, openova_service_account). *
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/transit-keys" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-transit-keys") "user_claim" "sub" "bound_claims" (dict "openova_region" .) "claim_mappings" (dict "openova_namespace" "openova_namespace" "openova_service_account" "openova_service_account") "token_policies" (list (printf "transit-keys-peer-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
 {{- end -}}
 {{- $peer := . -}}
+{{- /* SVC-638: the organization-controller of that peer region writes a
+product's Git client here. */ -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/git-client" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-git-client") "user_claim" "sub" "bound_claims" (dict "openova_region" $peer) "token_policies" (list "git-client-peer") "token_ttl" "15m" "token_max_ttl" "1h")) -}}
 {{- range $birthNs -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/secrets-birth-%s" $m .) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list (printf "openbao-peer-birth-%s" .)) "user_claim" "sub" "bound_claims" (dict "openova_region" $peer "openova_namespace" .) "token_policies" (list (printf "secrets-birth-peer-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
 {{- end -}}
