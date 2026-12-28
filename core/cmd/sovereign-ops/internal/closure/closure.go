@@ -78,7 +78,7 @@
 //
 // --list-charts <file> stops after the two signatures verify: it writes the
 // chart pins of the release ("<chart>\t<tag>" per line, sorted) to <file> and
-// copies nothing. Step 03 of the cutover reads its candidate release this way.
+// copies nothing. The cutover's harbor-prewarm reads its candidate release this way.
 package closure
 
 import (
@@ -311,7 +311,7 @@ func readBom(ctx context.Context, r *registry, repo, tag string, key crypto.Publ
 // of kind chart the release lists (the chart is the last element of its path),
 // sorted, to file, and returns how many lines it wrote. It is the release's
 // answer to "which chart versions does this release run", which the settled-
-// roll pre-flight of step 03 reads for its delivery repair.
+// roll pre-flight of harbor-prewarm reads for its delivery repair.
 func listCharts(rel *release.Release, file string) (int, error) {
 	var lines []string
 	for _, a := range rel.Artifacts {

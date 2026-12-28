@@ -13,14 +13,14 @@ import (
 // hw292 reached `cutoverComplete=true` on chart 0.1.159 while 62 of its
 // platform HelmRepositories were still pointing at `oci://ghcr.io/openova-io`
 // (#5919). The sovereignty proof certified a Sovereign that was still tethered.
-// That was not a flake: on 0.1.159 step-06's secondary leg read its pivot back
+// That was not a flake: on 0.1.159 helmrepository-patches' secondary leg read its pivot back
 // ONCE, immediately after patching, and the owning Kustomization re-applied the
 // pre-cutover Git artifact 55 seconds LATER. The leg measured the *patch* and
 // called it the *pivot*.
 //
 // WHY 0.1.171 SPECIFICALLY
 // ────────────────────────
-// #5710 ("step-06 secondary leg must prove the pivot DURABLE, not merely
+// #5710 ("helmrepository-patches secondary leg must prove the pivot DURABLE, not merely
 // applied") replaced that single-shot read-back with
 // `assert_secondary_pivot_durable()`, which pokes the region's GitRepository +
 // the HR-owning Kustomizations, refuses to certify until one of them reports
@@ -40,7 +40,7 @@ import (
 // A second defect of the same class sits just above it. Below 0.1.172 the
 // cutover pivots the `vcluster-system/loft` chart source in the PRIMARY REGION
 // ONLY (#5650), so a two-region Sovereign reaches cutoverComplete=true with
-// region B still pointed at charts.loft.sh. Step-08's timed deny-egress hold
+// region B still pointed at charts.loft.sh. egress-block-test's timed deny-egress hold
 // cannot see it, because a dormant dependency is not exercised in the window.
 // #5719 fixed that and merged as 901b3da22, whose Chart.yaml reads 0.1.172
 // (parent 0.1.171).
@@ -180,7 +180,7 @@ func (e *cutoverChartFloorError) Error() string { return e.detail }
 // first one and not a single sampled step. A Helm upgrade that partially fails,
 // or a stale step ConfigMap left behind by an earlier release, can leave a mixed
 // set — and the cutover executes ALL of them, so the WEAKEST step governs
-// whether the outcome is provable. Step-06 is exactly the step whose assert the
+// whether the outcome is provable. helmrepository-patches is exactly the step whose assert the
 // floor is about, so "some step is new enough" is not the question worth asking.
 //
 // Certification requires POSITIVE evidence. A step whose version cannot be read
