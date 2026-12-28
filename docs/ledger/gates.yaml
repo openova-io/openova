@@ -339,14 +339,14 @@ checks:
   implemented_by: AIP-131
   delivered_by: AIP-141
 - id: AIP-G05
-  title: Simulation aliases meet the model contract
+  title: Simulation aliases meet the model contract (expected-fail with a nightly record until flipped)
   owner: AIP
   state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
-  asserts: Simulation aliases meet the model contract
+  asserts: Simulation aliases meet the model contract (expected-fail with a nightly record until flipped)
   implementation: tests/acceptance/sovereign/internal/suite/check_aip_g05.go
   implemented_by: AIP-131
   delivered_by: AIP-321
