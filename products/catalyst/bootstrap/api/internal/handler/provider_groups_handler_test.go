@@ -252,6 +252,56 @@ func TestProviderGroupsWipe_SecondGroupFails_FirstGroupUntouched(t *testing.T) {
 	}
 }
 
+// TestProviderGroupsWipe_FoldersGoTogether: the second group is destroyed and
+// checked, the first fails. Both folders stay with their states, the repeated
+// wipe runs through both groups and ends clean, and only then both are gone.
+func TestProviderGroupsWipe_FoldersGoTogether(t *testing.T) {
+	s5Reset(s5A)
+	root := t.TempDir()
+	t.Setenv("CATALYST_TOFU_WORKDIR", root)
+	dep := s5Dep("dep-s5-together", true)
+	dirs := []string{filepath.Join(root, dep.ID), filepath.Join(root, dep.ID+"~r1")}
+	for _, dir := range dirs {
+		s5Seed(t, dir, `{"of":"`+filepath.Base(dir)+`"}`)
+	}
+	s5Wipe(t, dep)
+
+	report := dep.lastWipeReport
+	if len(report.Groups) != 2 || report.Groups[0].TofuDestroyed || !report.Groups[1].TofuDestroyed || !report.Groups[1].VerifiedZeroOrphans || !report.RecordRetained {
+		t.Fatalf("report = %+v, want the first group failed, the second destroyed and checked, the record kept", report)
+	}
+	for i, dir := range dirs {
+		raw, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "terraform.tfstate")))
+		if want := `{"of":"` + filepath.Base(dir) + `"}`; err != nil || string(raw) != want {
+			t.Errorf("state of group %d after the wipe that did not end = %q, %v, want %q", i, raw, err, want)
+		}
+		if !report.Groups[i].WorkdirRetained {
+			t.Errorf("group %d: the report does not say that its folder stayed", i)
+		}
+	}
+
+	s5Reset()
+	s5Wipe(t, dep)
+	if got := s5Providers(s5Calls("wipe")); !reflect.DeepEqual(got, []string{s5B, s5A}) {
+		t.Errorf("repeated wipe ran %v, want both groups", got)
+	}
+	// The fixture has no cluster, so the report itself names the record sets it could not list.
+	r := dep.lastWipeReport
+	if !r.TofuDestroyed || !r.VerifiedZeroOrphans || r.RecordRetained || !r.LocalCleaned || len(r.Groups) != 2 {
+		t.Fatalf("repeated wipe did not end clean: %+v", r)
+	}
+	for i, g := range r.Groups {
+		if len(g.Errors) != 0 || g.WorkdirRetained {
+			t.Errorf("repeated wipe, group %d: errors %v, folder retained %v, want neither", i, g.Errors, g.WorkdirRetained)
+		}
+	}
+	for i, dir := range dirs {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("folder of group %d still stands after the clean wipe: %v", i, err)
+		}
+	}
+}
+
 // TestProviderGroupsJanitor_PerProvider: the probe and the destroy ask each
 // provider with its own credentials; the destroy runs in reverse and stops at
 // the first failure; the sweep resolves a provider's own credentials.

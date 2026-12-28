@@ -664,8 +664,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 
 	// Step 4 — local state cleanup. Three things to clean:
 	//   - kubeconfig file (mode 0600 per file)
-	//   - tofu workdir (already removed by Destroy on success, but be
-	//     defensive in case Destroy returned an error and left it)
+	//   - tofu workdir of each provider group (Destroy leaves them all)
 	//   - on-disk deployment record JSON
 	// A retained record keeps its kubeconfigs: the second wipe drains the cluster with them.
 	if h.kubeconfigsDir != "" && !report.RecordRetained {
@@ -697,7 +696,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// (provisioner.go:workdirKey()), so this matches what was actually
 	// created at provision time. FQDN-keyed lookups would miss when two
 	// reprovs of the same FQDN existed in sequence.
-	// Each group's directory (<id>, then <id>~r<i>) is judged by its own group's verdict.
+	// The directories (<id>, then <id>~r<i>) stay or go together, by the verdict of the whole wipe.
 	for k := len(calls) - 1; k >= 0; k-- {
 		retainOrRemoveGroupDir(&report, &groups[k], providergroup.Dir(prov.WorkDir, id, dep.Request, calls[k].Group), emit)
 	}
@@ -825,20 +824,21 @@ func emitWipeGroupSummary(emit func(phase, level, msg string), g providergroup.R
 	}
 }
 
-// retainOrRemoveGroupDir judges provider group g's working directory by g's own wipe verdict.
+// retainOrRemoveGroupDir judges provider group g's working directory by the verdict of the WHOLE wipe:
+// report's TofuDestroyed and VerifiedZeroOrphans hold only when they hold for every group (AddGroups).
 // Refs #5193 (item 3) — RETAIN the tofu workdir (tfvars + terraform.tfstate) unless the wipe is
 // VERIFIED complete: removing it unconditionally clobbered the state a retried wipe re-destroys
 // against after a PARTIAL destroy (the #5193 shape), leaving only the name-prefix orphan sweep.
 // Reclaim only when tofu destroy returned clean AND the post-wipe zero-orphan verify passed; on a
 // partial wipe the next (idempotent) wipe re-destroys against the preserved tfstate and reclaims it.
 func retainOrRemoveGroupDir(report *wipeResponse, g *providergroup.Report, tofuWorkDir string, emit func(phase, level, msg string)) {
-	if g.TofuDestroyed && g.VerifiedZeroOrphans {
+	if report.TofuDestroyed && report.VerifiedZeroOrphans {
 		if err := os.RemoveAll(tofuWorkDir); err != nil {
 			report.Errors = append(report.Errors, "remove tofu workdir: "+err.Error())
 		}
 	} else {
 		g.WorkdirRetained = true
-		emit("wipe", "warn", "tofu workdir RETAINED at "+tofuWorkDir+" — wipe not verified complete (tofuDestroyed="+boolStr(g.TofuDestroyed)+", verifiedZeroOrphans="+boolStr(g.VerifiedZeroOrphans)+"); a retried wipe re-destroys against the preserved tfstate until it converges (Refs #5193)")
+		emit("wipe", "warn", "tofu workdir RETAINED at "+tofuWorkDir+" — wipe not verified complete (tofuDestroyed="+boolStr(report.TofuDestroyed)+", verifiedZeroOrphans="+boolStr(report.VerifiedZeroOrphans)+"); a retried wipe re-destroys against the preserved tfstate until it converges (Refs #5193)")
 	}
 }
 
