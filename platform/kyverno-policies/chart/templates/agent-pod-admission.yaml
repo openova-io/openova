@@ -127,9 +127,11 @@ spec:
         c.?env.orValue([]).all(e, !has(e.valueFrom))))
       message: "an agent Pod refers to no Secret: no imagePullSecrets, no envFrom and no env valueFrom"
       reason: Forbidden
+    # dyn: the API server's type check knows a volume as an object, not as a map,
+    # and has no type for its size limit.
     - expression: >-
         !variables.created ||
-        object.spec.?volumes.orValue([]).all(v, v.all(k, k in ['name', 'emptyDir']) &&
+        dyn(object.spec.?volumes.orValue([])).all(v, v.all(k, k in ['name', 'emptyDir']) &&
         has(v.emptyDir) && has(v.emptyDir.sizeLimit) &&
         quantity(v.emptyDir.sizeLimit).isGreaterThan(quantity('0')) &&
         v.emptyDir.?medium.orValue('') in ['', 'Memory'])
@@ -191,13 +193,15 @@ spec:
         c.resources.limits.all(k, k in ['cpu', 'memory', 'ephemeral-storage'])))
       message: "every container of an agent Pod has a limit for cpu, memory and ephemeral-storage, and for nothing else"
       reason: Forbidden
+    # Any priority class: the quotas of an Organization select by it, and a Pod
+    # with a class of the platform would leave the customer's plan.
     - expression: >-
         !variables.created ||
         (object.spec.?nodeName.orValue('') == '' &&
-        !object.spec.?priorityClassName.orValue('').startsWith('system-') &&
+        object.spec.?priorityClassName.orValue('') == '' &&
         object.spec.?tolerations.orValue([]).all(t, t.?effect.orValue('') == 'NoExecute' &&
         t.?key.orValue('') in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable']))
-      message: "an agent Pod names no node, tolerates no taint of a reserved node and takes no priority of the system"
+      message: "an agent Pod sets no nodeName, tolerates no taint of a reserved node and takes no priority class"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

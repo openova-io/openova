@@ -72,7 +72,7 @@ const (
 	privilege = "an agent Pod has no privilege: not privileged, no privilege escalation, not root, all capabilities dropped and none added"
 	started   = "the containers, debug containers and tolerations of a started agent Pod never change"
 	limits    = "every container of an agent Pod has a limit for cpu, memory and ephemeral-storage, and for nothing else"
-	node      = "an agent Pod names no node, tolerates no taint of a reserved node and takes no priority of the system"
+	node      = "an agent Pod sets no nodeName, tolerates no taint of a reserved node and takes no priority class"
 )
 
 var (
@@ -465,6 +465,10 @@ func rows() []row {
 		// Node.
 		{name: "a named node", req: create(func(p *corev1.Pod) { p.Spec.NodeName = "control-plane-1" }), want: node},
 		{name: "a priority of the system", req: create(func(p *corev1.Pod) { p.Spec.PriorityClassName = "system-node-critical" }), want: node},
+		// The first leaves the customer's plan-quota for the platform's, the second may evict ordinary Pods.
+		{name: "the platform's priority class in an Organization", req: create(func(p *corev1.Pod) { p.Spec.PriorityClassName = "catalyst-org-platform" }), want: node},
+		{name: "the priority class of the control plane", req: create(func(p *corev1.Pod) { p.Spec.PriorityClassName = "catalyst-control-plane" }), want: node},
+		{name: "any other priority class", req: create(func(p *corev1.Pod) { p.Spec.PriorityClassName = "x" }), want: node},
 		{name: "a toleration of the control plane", req: create(func(p *corev1.Pod) {
 			p.Spec.Tolerations = append(p.Spec.Tolerations, corev1.Toleration{Key: "node-role.kubernetes.io/control-plane", Effect: corev1.TaintEffectNoSchedule})
 		}), want: node},
