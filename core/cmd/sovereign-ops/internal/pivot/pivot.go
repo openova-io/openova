@@ -39,6 +39,7 @@
 //	place                         form       key       when the key cannot be read
 //	custody bundle in OpenBao     as stored  OpenBao's read only here; the run never writes it
 //	work folder (--workdir)       clear      none      must be in memory (tmpfs), else the run refuses before it reads the bundle
+//	tree folder (--tree-dir)      no secret  none      may be on a disk: the pack's tree, its providers, and links to and paths of files of the work folder
 //	push, OpenTofu to the bucket  encrypted  own key   OpenTofu exits non-zero and sends nothing; the sub-step fails with its sentence
 //	object in the bucket          encrypted  own key   nothing is written; an object already there is left as it was
 //	plan file in the work folder  encrypted  own key   no plan file; the plan is not known and the gate refuses
@@ -318,6 +319,7 @@ const defaultRepoURL = "http://gitea-http.gitea.svc.cluster.local:3000/openova/p
 type config struct {
 	statusNS, statusName string
 	workdir              string
+	treeDir              string // where the pack's tree and its providers go; empty: the work folder
 	baoAddr, baoRole     string
 	caFile, peerCAFile   string // the listener CA of the own region, and the one of each peer
 	jwtFile              string
@@ -357,7 +359,7 @@ type deps struct {
 }
 
 // usage is the error of a run with wrong flags.
-const usage = "usage: ownership-pivot [--status-configmap <name>] [--workdir <dir>] [--openbao-addr <url>] [--openbao-ca-file <file>] [--openbao-peer-ca-file <file>] [--openbao-role <role>] [--openbao-jwt <file>] [--bucket-credentials <dir>] [--bootstrap-credentials <dir>] [--bucket-credentials-secret <namespace/name>] [--bootstrap-credentials-secret <namespace/name>] [--tofu-cli-config <file>] [--git-url <url>] [--repo <owner/name>] [--git-token-secret <namespace/name/key>] [--kubeconfig-dir <dir>] [--tofu <bin>] [--provider-identity <bin>]"
+const usage = "usage: ownership-pivot [--status-configmap <name>] [--workdir <dir>] [--tree-dir <dir>] [--openbao-addr <url>] [--openbao-ca-file <file>] [--openbao-peer-ca-file <file>] [--openbao-role <role>] [--openbao-jwt <file>] [--bucket-credentials <dir>] [--bootstrap-credentials <dir>] [--bucket-credentials-secret <namespace/name>] [--bootstrap-credentials-secret <namespace/name>] [--tofu-cli-config <file>] [--git-url <url>] [--repo <owner/name>] [--git-token-secret <namespace/name/key>] [--kubeconfig-dir <dir>] [--tofu <bin>] [--provider-identity <bin>]"
 
 // Main parses the flags of ownership-pivot and runs it in the Pod's cluster.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -474,6 +476,7 @@ func flags(cfg *config, stderr io.Writer) (*flag.FlagSet, *string, *string) {
 	fs.SetOutput(stderr)
 	fs.StringVar(&cfg.statusName, "status-configmap", "self-sovereign-cutover-status", "the cutover's status ConfigMap, in the Pod's namespace")
 	fs.StringVar(&cfg.workdir, "workdir", "/work", "the work folder, an emptyDir of medium Memory")
+	fs.StringVar(&cfg.treeDir, "tree-dir", "", "the folder of the pack's tree and of the OpenTofu providers its plan installs (some 800 MiB), which hold no credential: an emptyDir on the disk; empty is the work folder")
 	fs.StringVar(&cfg.baoAddr, "openbao-addr", "https://openbao.openbao.svc.cluster.local:8202", "the address of the Sovereign's OpenBao")
 	fs.StringVar(&cfg.caFile, "openbao-ca-file", storetls.DefaultCAFile, "the listener CA of the Sovereign's OpenBao (ConfigMap openbao-listener-ca), trusted over https")
 	fs.StringVar(&cfg.peerCAFile, "openbao-peer-ca-file", storetls.DefaultPeerCAFile, "the listener CA of each peer region (ConfigMap openbao-listener-peer-ca), trusted when present")
@@ -483,7 +486,7 @@ func flags(cfg *config, stderr io.Writer) (*flag.FlagSet, *string, *string) {
 	fs.StringVar(&cfg.bootstrapCreds, "bootstrap-credentials", "/var/run/secrets/openova/bootstrap-credential", "the folder of the bootstrap cloud key, one file per credential key of the pack")
 	fs.StringVar(&cfg.bucketSecret, "bucket-credentials-secret", "", "the Secret of the bucket's key pair (keys s3-access-key and s3-secret-key), namespace/name, read through the API server instead of the folder")
 	fs.StringVar(&cfg.bootstrapSecret, "bootstrap-credentials-secret", "", "the Secret of the bootstrap cloud key (the pack's keys of cloud-credentials), namespace/name, read through the API server instead of the folder")
-	fs.StringVar(&cfg.cliConfig, "tofu-cli-config", "", "the OpenTofu CLI configuration (the provider mirror)")
+	fs.StringVar(&cfg.cliConfig, "tofu-cli-config", "", "the OpenTofu CLI configuration (the provider mirror); required once the Sovereign consumes its own registry")
 	fs.StringVar(&cfg.gitURL, "git-url", "http://gitea-http.gitea.svc.cluster.local:3000", "the in-cluster Gitea the base Workspace is committed to and the pack's tree is fetched from, with the login of --git-token-secret")
 	fs.StringVar(&cfg.repo, "repo", "openova/sovereign-regions", "the repository of the regions, owner/name")
 	fs.StringVar(&cfg.gitTokenSecret, "git-token-secret", "catalyst-system/catalyst-gitea-token/token", "the Gitea token, namespace/name/key of a Secret")
@@ -585,6 +588,7 @@ type pivot struct {
 	kv         store
 	red        *redactor
 	work       string
+	trees      string // the folder of the pack's tree: work, or a folder below --tree-dir
 	boot       map[string]string
 	bucket     map[string]string
 	own        map[string]string // the own cloud key, once credential-install holds
@@ -806,8 +810,14 @@ func (p *pivot) workFolder() (func(), error) {
 		cleanup()
 		return nil, fmt.Errorf("make the folder of temporary files: %w", err)
 	}
-	p.work = dir
-	return cleanup, nil
+	p.work, p.trees = dir, dir
+	if p.cfg.treeDir != "" {
+		if p.trees, err = os.MkdirTemp(p.cfg.treeDir, "ownership-pivot-"); err != nil {
+			cleanup()
+			return nil, fmt.Errorf("make a folder in the tree folder %s: %w", p.cfg.treeDir, err)
+		}
+	}
+	return func() { _ = os.RemoveAll(p.trees); cleanup() }, nil
 }
 
 // readFolder reads each file of dir as one value, named by the file. With
