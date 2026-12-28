@@ -4,9 +4,9 @@
 # through this so the wrong order is impossible:
 #   * fire  -> runs the MANDATORY scripts/prov-preflight.sh gate (fail-closed,
 #             docs/PROTOCOL.md §5), then POST /deployments
-#   * wipe  -> CAPTURES the cloud-init log FIRST (GET /cloudinit-log, #3132),
-#             then POST /wipe   <-- debug-before-wipe; no POST when the log is
-#             neither kept nor answered as none
+#   * wipe  -> CAPTURES the cloud-init log of every node that sent one FIRST
+#             (GET /cloudinit-log, #3132), then POST /wipe   <-- debug-before-wipe;
+#             no POST when a log is neither kept nor answered as none
 #   * sweep -> lists what a wiped deployment left (scripts/flight-sweep.sh) until
 #             nothing is left, at most 30 min; fire refuses without a clean sweep
 #   * for .github/workflows/release-flight.yaml, whose one rule is that everything that can refuse the fire is checked
@@ -39,41 +39,103 @@ http() { local c; c="$(curl -sk -w '%{http_code}' "$@" 2>/dev/null)"; printf '%s
 # get <path> <out file> — GET ${API}<path> as the owner; prints the HTTP code (000 when nothing answered).
 get() { http -o "$2" -H "Authorization: Bearer $(_tok)" "${API}$1"; }
 
-# cloudinit-log <id> [<dir>] — the self-uploaded cloud-init log of <id> (GET /cloudinit-log, #3132): the debug of a failed
-# install, read before any wipe of it. Exit 0 when the API serves it (HTTP 200, not empty) and it is kept: at
-# docs/sessions/<date>/prov-diagnostics/<id>-cloudinit.log, or, with <dir>, only sealed as seal does it, at
-# <dir>/<id>-cloudinit.log.sealed, with no clear copy left (a workflow artifact of a public repository can be downloaded
-# by anyone signed in, and the log holds what the bootstrap printed); or when the API answers that it holds none for
-# <id>: HTTP 404 with the error no-cloudinit-log (GetCloudInitLog, products/catalyst/bootstrap/api/internal/handler/
-# cloudinit_log.go lines 304 to 309), with the line "NO CLOUD-INIT LOG <id>" and no file. 2: usage. 3: not measured,
-# nothing kept: no answer, any other answer (401, 403, 5xx, a 404 of another body), an empty log, or a seal that fails.
+# cloudinit-log <id> [<dir> [<request body>]] — the self-uploaded cloud-init logs of <id> (GET /cloudinit-log, #3132): the
+# debug of a failed install, read before any wipe of it. The API holds one log per deployment (of the node that sent last)
+# and one per node that sent a log; the header X-Catalyst-Cloudinit-Nodes of its answer names these nodes (GetCloudInitLog,
+# products/catalyst/bootstrap/api/internal/handler/cloudinit_log.go). Exit 0 when every log the API serves (HTTP 200, not
+# empty) is kept: at docs/sessions/<date>/prov-diagnostics/<id>-cloudinit.log and, per node, <id>-cloudinit-<node>.log, or,
+# with <dir>, only sealed as seal does it, at <dir>/<the same name>.sealed, with no clear copy left (a workflow artifact of a
+# public repository can be downloaded by anyone signed in, and the log holds what the bootstrap printed); or when the API
+# answers that it holds none for <id>: HTTP 404 with the error no-cloudinit-log, with the line "NO CLOUD-INIT LOG <id>".
+# The record (printed, and beside the logs as <id>-cloudinit-nodes.txt when a node is known) names each node whose log is
+# kept and each requested node without one (cloudinit_record). 2: usage. 3: not measured: no answer, any other answer (401,
+# 403, 5xx, a 404 of another body), an empty log, a log that cannot be kept, or one of these for the log of a named node.
 cloudinit_log() {
-  local id="${1:-}" dir="${2:-}" out code
-  case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 cloudinit-log <deployment id> [<dir of the sealed log>]"; return 2 ;; esac
-  out="$(umask 077; mktemp)" || { echo "CLOUD-INIT LOG NOT MEASURED ${id}: no file can be written"; return 3; }
-  code=$(http -o "$out" -H "Authorization: Bearer $(_tok)" "${API}/${id}/cloudinit-log")
+  local id="${1:-}" dir="${2:-}" out hdr code node nodes at
+  case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 cloudinit-log <deployment id> [<dir of the sealed logs> [<request body>]]"; return 2 ;; esac
+  out="$(umask 077; mktemp)" && hdr="$(mktemp)" || { echo "CLOUD-INIT LOG NOT MEASURED ${id}: no file can be written"; return 3; }
+  code=$(http -D "$hdr" -o "$out" -H "Authorization: Bearer $(_tok)" "${API}/${id}/cloudinit-log")
+  nodes="$(tr -d '\r' < "$hdr" | awk 'tolower($1) == "x-catalyst-cloudinit-nodes:" { $1 = ""; gsub(/[ ,]+/, " "); print }')"; rm -f "$hdr"
   if [ "$code" = 404 ] && [ "$(jq -r '.error // ""' "$out" 2>/dev/null)" = no-cloudinit-log ]; then
-    rm -f "$out"; echo "NO CLOUD-INIT LOG ${id}: the API answers that it holds none (HTTP 404 no-cloudinit-log; an install before #3132, or one that never uploaded)"; return 0
+    rm -f "$out"; echo "NO CLOUD-INIT LOG ${id}: the API answers that it holds none (HTTP 404 no-cloudinit-log; an install before #3132, or one that never uploaded)"
+    cloudinit_record "$id" "$dir" "${3:-}" ""; return
   fi
   if [ "$code" != 200 ] || [ ! -s "$out" ]; then
     rm -f "$out"; echo "CLOUD-INIT LOG NOT MEASURED ${id}: HTTP ${code}$([ "$code" != 200 ] || echo ', an empty log'); nothing is kept, so nothing may wipe ${id}"; return 3
   fi
-  if [ -n "$dir" ]; then
-    if ! mkdir -p "$dir" || ! seal "$out" "${dir}/${id}-cloudinit.log.sealed" > /dev/null; then
-      rm -f "$out" "${dir}/${id}-cloudinit.log.sealed"; echo "CLOUD-INIT LOG NOT MEASURED ${id}: the log cannot be sealed into ${dir}"; return 3
+  at="$(keep_log "$out" "$dir" "${id}-cloudinit.log")" || { echo "CLOUD-INIT LOG NOT MEASURED ${id}: ${at}"; return 3; }
+  echo "captured cloud-init log of ${id} -> ${at}"
+  # A node name becomes a part of a file name and of a URL: only the characters the API folds every name to.
+  case "$nodes" in *[!a-z0-9\ -]*) echo "CLOUD-INIT LOG NOT MEASURED ${id}: the API names a node with characters outside a-z, 0-9 and -"; return 3 ;; esac
+  for node in $nodes; do
+    out="$(umask 077; mktemp)" || { echo "CLOUD-INIT LOG NOT MEASURED ${id}: no file can be written"; return 3; }
+    code=$(http -o "$out" -H "Authorization: Bearer $(_tok)" "${API}/${id}/cloudinit-log?node=${node}")
+    if [ "$code" != 200 ] || [ ! -s "$out" ]; then
+      rm -f "$out"; echo "CLOUD-INIT LOG NOT MEASURED ${id}: node ${node}: HTTP ${code}$([ "$code" != 200 ] || echo ', an empty log'), though the API names its log, so nothing may wipe ${id}"; return 3
     fi
-    echo "captured cloud-init log of ${id} ($(wc -l < "$out") lines), sealed -> ${dir}/${id}-cloudinit.log.sealed"; rm -f "$out"; return 0
-  fi
-  if ! mkdir -p "$EVID_DIR" || ! mv "$out" "${EVID_DIR}/${id}-cloudinit.log"; then rm -f "$out"; echo "CLOUD-INIT LOG NOT MEASURED ${id}: ${EVID_DIR} cannot be written"; return 3; fi
-  echo "captured cloud-init log -> ${EVID_DIR}/${id}-cloudinit.log ($(wc -l < "${EVID_DIR}/${id}-cloudinit.log") lines)"
+    at="$(keep_log "$out" "$dir" "${id}-cloudinit-${node}.log")" || { echo "CLOUD-INIT LOG NOT MEASURED ${id}: node ${node}: ${at}"; return 3; }
+    echo "captured cloud-init log of ${id}, node ${node} -> ${at}"
+  done
+  cloudinit_record "$id" "$dir" "${3:-}" "$nodes"
 }
 
-# capture <id> — cloudinit-log <id>, then keep the variables document (keep_vars), also when the log is not measured;
-# exit 1 when the document is not kept, else the exit of cloudinit-log (3: the log is not measured).
+# keep_log <log> <dir> <name> — move <log> to EVID_DIR/<name>, or, with <dir>, seal it to <dir>/<name>.sealed; <log> is gone
+# either way. Prints where it is kept; exit 1, with the reason, when it is not.
+keep_log() {
+  local in="$1" dir="$2" name="$3" n; n="$(( $(wc -l < "$1") ))"
+  if [ -n "$dir" ]; then
+    if mkdir -p "$dir" && seal "$in" "${dir}/${name}.sealed" > /dev/null; then rm -f "$in"; echo "${dir}/${name}.sealed (${n} lines, sealed)"; return 0; fi
+    rm -f "$in" "${dir}/${name}.sealed"; echo "the log cannot be sealed into ${dir}"; return 1
+  fi
+  if mkdir -p "$EVID_DIR" && mv "$in" "${EVID_DIR}/${name}"; then echo "${EVID_DIR}/${name} (${n} lines)"; return 0; fi
+  rm -f "$in"; echo "${EVID_DIR} cannot be written"; return 1
+}
+
+# cloudinit_record <id> <dir> <request body> <nodes whose log is kept> — the record of cloudinit-log, one line per node.
+# The requested nodes are read from the kept variables document of <id>, else from <request body> when it is given (never
+# from FIRE_BODY by itself: before a wipe that is the body of the next install). Per region: the control planes (3 in the
+# first region of a hetzner install with high availability, else 1) and the workers (huawei makes 3 when none is asked).
+# A log belongs to a region when its node name holds the region's code, else its cloud region, between dashes; a control
+# plane without a log is named <region>-cp<N>, a worker, which sends none, <region>-w<N>. A node without a log
+# stops no wipe: a machine that never started has none to wait for. Exit 3: the record cannot be written.
+cloudinit_record() {
+  local id="$1" at="${2:-$EVID_DIR}" doc="${FLIGHT_DIR}/${1}-vars.json" rec
+  [ -s "$doc" ] || doc="$3"
+  rec="$(jq -r --arg id "$id" --arg kept "$4" '
+    def key: ascii_downcase | gsub("[^a-z0-9-]+"; "-") | gsub("^-+|-+$"; "");
+    def take($tag): . as $s | reduce $s.left[] as $k ($s | .left = [];
+      if $tag != "" and (.got | length) < .cp and ("-" + $k + "-" | contains("-" + $tag + "-")) then .got += [$k] else .left += [$k] end);
+    . as $d | [.regions[]] | if length == 0 then error("no region") else . end
+    | [to_entries[] | .key as $i | .value
+      | (.provider // $d.provider // (if ($d.hcloud_token // "") != "" then "hetzner" else "" end)) as $p
+      | (.code // "" | key) as $code | (.cloud_region // .cloudRegion // "" | key) as $cloud | (.worker_count // .workerCount // 0) as $w
+      | {code: $code, cloud: $cloud, name: (if $code != "" then $code elif $cloud != "" then $cloud else "region\($i + 1)" end), got: [],
+         cp: (if $i == 0 and $p == "hetzner" and ($d.ha_enabled // $d.haEnabled // false) then 3 else 1 end),
+         w: (if $w == 0 and ($p | startswith("huawei")) then 3 else $w end)}] as $r
+    | ($kept | split(" ") | map(select(. != ""))) as $keys
+    | reduce ("code", "cloud") as $by ({left: $keys, r: $r}; reduce range($r | length) as $i (.;
+        (.r[$i] + {left: .left} | take(.[$by])) as $s | .left = $s.left | .r[$i].got = $s.got))
+    | ($keys[] | "\(.): log kept, \($id)-cloudinit-\(.).log"),
+      (.r[] | .name as $n | .got as $got
+        | [$got[] | capture("-cp(?<n>[0-9]+)(-|$)").n | tonumber] as $nums
+        | (([range(1; .cp + 1)] - $nums)[(($got | length) - ($nums | length)):][] | "\($n)-cp\(.): NO LOG of its own: the API holds none of this control plane"),
+          (range(1; .w + 1) | "\($n)-w\(.): no log of its own: a worker sends none"))' "$doc" 2>/dev/null)" || rec=""
+  if [ -z "$rec" ]; then
+    echo "the nodes requested for ${id} are not known (no variables document or request body with regions): the record names only the nodes that sent a log"
+    [ -n "$4" ] || return 0
+    rec="$(printf '%s\n' $4 | while read -r node; do echo "${node}: log kept, ${id}-cloudinit-${node}.log"; done)"
+  fi
+  printf '%s\n' "$rec"
+  mkdir -p "$at" && printf '%s\n' "$rec" > "${at}/${id}-cloudinit-nodes.txt" || { echo "CLOUD-INIT LOG NOT MEASURED ${id}: the record cannot be written to ${at}"; return 3; }
+}
+
+# capture <id> — keep the variables document (keep_vars; it names the requested nodes), then cloudinit-log <id>, also when
+# the document is not kept; exit 1 when it is not, else the exit of cloudinit-log (3: a log is not measured).
 capture() {
-  local rc=0
+  local rc=0 kept=0
+  keep_vars "$1" || kept=1
   cloudinit_log "$1" || rc=$?
-  keep_vars "$1" || return 1
+  [ "$kept" = 0 ] || return 1
   return "$rc"
 }
 
@@ -123,7 +185,7 @@ sweep() {
 # second argument, sent as header X-Confirm-Sovereign-FQDN; without it the
 # API answers 412 {"error":"confirm-fqdn-required"} and destroys nothing.
 # Exit 0: the API took the wipe (HTTP 202); `wipe-result <id>` then waits for its end. 1: nothing was wiped: the
-# cloud-init log is neither kept nor answered as none (cloudinit-log; the POST is never sent), or the API did not answer
+# cloud-init log of a node is neither kept nor answered as none (cloudinit-log; the POST is never sent), or the API did not answer
 # 202 and the deployment, read as wipe-result reads it, stands as it was. 4: the API did not answer 202 (no answer, or
 # a gateway's 502 or 504 after the API took it), yet the deployment is wiping or wiped: the wipe was taken. 3: not
 # measured: no 202, and the state of the deployment cannot be read. 2: usage.
@@ -138,8 +200,8 @@ wipe() {
   local id="${1:-}" fqdn="${2:-}" code c st out
   case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 wipe <deployment id> [fqdn [decommission flags]]"; return 2 ;; esac
   echo "== capture-before-wipe (founder rule 2026-06-08) =="
-  cloudinit_log "$id" || { echo "!! WIPE NOT SENT ${id}: its cloud-init log is neither kept nor answered as none (above): debug before wipe; nothing was wiped"; return 1; }
   keep_vars "$id" || echo "WARN: no variables document of ${id} is kept: 'sweep ${id}' and a fire with PREV_ID=${id} will refuse."
+  cloudinit_log "$id" || { echo "!! WIPE NOT SENT ${id}: a cloud-init log of it is neither kept nor answered as none (above): debug before wipe; nothing was wiped"; return 1; }
   echo "== wiping $id =="; mkdir -p "$FLIGHT_DIR"
   code=$(http -o "${FLIGHT_DIR}/${id}-wipe.json" -X POST -H "Authorization: Bearer $(_tok)" -H "Content-Type: application/json" -H "X-Confirm-Sovereign-FQDN: ${fqdn}" -d '{}' "${API}/${id}/wipe")
   cat "${FLIGHT_DIR}/${id}-wipe.json" 2>/dev/null; echo
@@ -824,16 +886,16 @@ writes() {
 }
 
 # --self-test — no network: a stand-in curl answers each call with the next "<HTTP code> <body file>" of a plan
-# (code 000: it prints 000 and exits 7, as curl does when nothing answers) and records each URL; a stand-in kubectl
+# (code 000: it prints 000 and exits 7, as curl does when nothing answers; <body file>.hdr, when there, is the header) and records each URL; a stand-in kubectl
 # serves the file STUB_KUBECTL_DOC as the variables document, and fails when it is not set.
 self_test() {
   local d failed=0 got
   d="$(mktemp -d)" || return 1
   mkdir -p "$d/bin"
-  printf '%s\n' '#!/bin/sh' 'o=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && { o="$2"; shift; }; [ "$1" = -d ] && { printf "%s" "$2" > "$STUB_PLAN.data"; shift; }; u="$1"; shift; done; echo "$u" >> "$STUB_PLAN.urls"' \
+  printf '%s\n' '#!/bin/sh' 'o=""; h=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && { o="$2"; shift; }; [ "$1" = -D ] && { h="$2"; shift; }; [ "$1" = -d ] && { printf "%s" "$2" > "$STUB_PLAN.data"; shift; }; u="$1"; shift; done; echo "$u" >> "$STUB_PLAN.urls"' \
     'n=$(( $(cat "$STUB_PLAN.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_PLAN.n"' \
     'l=$(sed -n "${n}p" "$STUB_PLAN"); [ -n "$l" ] || l=$(tail -n 1 "$STUB_PLAN")' \
-    '[ -n "$o" ] && cat "${l#* }" > "$o" 2>/dev/null; printf "%s" "${l%% *}"; [ "${l%% *}" != 000 ] || exit 7' > "$d/bin/curl"
+    '[ -z "$h" ] || cat "${l#* }.hdr" > "$h" 2>/dev/null; [ -n "$o" ] && cat "${l#* }" > "$o" 2>/dev/null; printf "%s" "${l%% *}"; [ "${l%% *}" != 000 ] || exit 7' > "$d/bin/curl"
   printf '%s\n' '#!/bin/sh' '[ -n "${STUB_KUBECTL_DOC:-}" ] || exit 1' \
     'case "$*" in *"get pods"*) echo pod/catalyst-api-0 ;; *exec*) cat "$STUB_KUBECTL_DOC" ;; *) exit 1 ;; esac' > "$d/bin/kubectl"
   # gh: "api" prints the file STUB_GH (for a run, .../actions/runs/<id>, the file STUB_GH_RUN); "run download ... -D <dir>"
@@ -1138,6 +1200,48 @@ self_test() {
     EVID_DIR="$d/ev5" case_ "cloudinit-log: ${c#* } is not measured" 3 "${c%% *} $f" cloudinit_log ff66
   done
   [ ! -e "$d/ev5" ] && echo "ok   cloudinit-log: an answer that is not measured keeps no file" || { echo "FAIL cloudinit-log kept a file: $(ls "$d/ev5")"; failed=1; }
+  # One log per node: the API names the nodes that sent a log in the header of its answer, and each log is kept under the
+  # name of its node; a node without a log is named in the record. Two regions of one install, each with one control plane.
+  local na=one-a-catalyst-t1-omani-works-cp1 nb=catalyst-t1-omani-works-two-b-cp1 two="$d/fl2"
+  printf 'first boot of region a\n' > "$d/logA"; printf 'first boot of region b\n' > "$d/logB"; cp "$d/logB" "$d/both"
+  printf 'HTTP/2 200\r\nx-catalyst-cloudinit-nodes: %s,%s\r\n\r\n' "$nb" "$na" > "$d/both.hdr"
+  cp "$d/logB" "$d/onlyb"; printf 'HTTP/2 200\r\nX-Catalyst-Cloudinit-Nodes: %s\r\n\r\n' "$nb" > "$d/onlyb.hdr"
+  cp "$d/logB" "$d/badname"; printf 'HTTP/2 200\r\nX-Catalyst-Cloudinit-Nodes: ../%s\r\n\r\n' "$nb" > "$d/badname.hdr"
+  rm -rf "$two"; mkdir -p "$two"
+  echo '{"provider":"hetzner","ha_enabled":false,"regions":[{"code":"one-a","cloud_region":"one","worker_count":1},{"code":"two-b","cloud_region":"two","worker_count":0}]}' > "$two/cc33-vars.json"
+  has_line() { # has_line <name> <line> <file>
+    if grep -q -x -F -- "$2" "$3" 2>/dev/null; then echo "ok   $1"; else echo "FAIL $1: no line '$2' in: $(tr '\n' '|' < "$3" 2>&1)"; failed=1; fi
+  }
+  EVID_DIR="$d/n1" FLIGHT_DIR="$two" case_ "wipe: an install of two regions is wiped once the log of each node is kept" 0 "200 @both;200 @logB;200 @logA;202 @none" wipe cc33 t1.omani.works
+  if cmp -s "$d/n1/cc33-cloudinit-$na.log" "$d/logA" && cmp -s "$d/n1/cc33-cloudinit-$nb.log" "$d/logB" && [ -s "$d/n1/cc33-cloudinit.log" ] \
+      && grep -q -x -F "${API}/cc33/cloudinit-log?node=$na" "$d/plan.urls" && [ "$(tail -n 1 "$d/plan.urls")" = "${API}/cc33/wipe" ]; then
+    echo "ok   wipe: one file per node that sent a log, with the node's name, before the wipe is sent"
+  else echo "FAIL wipe per node: $(ls "$d/n1" 2>&1 | tr '\n' ' ')"; failed=1; fi
+  has_line "wipe: the record names the node whose log is kept" "$na: log kept, cc33-cloudinit-$na.log" "$d/n1/cc33-cloudinit-nodes.txt"
+  has_line "wipe: the record names the worker, which sends no log" "one-a-w1: no log of its own: a worker sends none" "$d/n1/cc33-cloudinit-nodes.txt"
+  [ "$(wc -l < "$d/n1/cc33-cloudinit-nodes.txt")" -eq 3 ] && echo "ok   wipe: the record names no control plane that sent its log as one without" || { echo "FAIL record: $(cat "$d/n1/cc33-cloudinit-nodes.txt")"; failed=1; }
+  for c in "502 none a gateway error" "404 none no log under its name" "200 empty an empty log"; do
+    f="${c#* }"; EVID_DIR="$d/n2" FLIGHT_DIR="$two" case_ "wipe: the log of a named node that is not measured (${f#* }) refuses" 1 "200 @both;200 @logB;${c%% *} @${f%% *};202 @none" wipe cc33 t1.omani.works
+    ! grep -q '/wipe$' "$d/plan.urls" && grep -q -F "node $na" "$d/out" && echo "ok   wipe: not sent, and the node is named" || { echo "FAIL wipe sent without a node's log: $(tr '\n' ' ' < "$d/out")"; failed=1; }
+  done
+  EVID_DIR="$d/n3" FLIGHT_DIR="$two" case_ "cloudinit-log: a region whose node sent no log does not stop it" 0 "200 @onlyb;200 @logB" cloudinit_log cc33
+  has_line "cloudinit-log: the record names the control plane without a log" "one-a-cp1: NO LOG of its own: the API holds none of this control plane" "$d/n3/cc33-cloudinit-nodes.txt"
+  EVID_DIR="$d/n4" FLIGHT_DIR="$two" case_ "cloudinit-log: the answer that the API holds none, with a variables document, passes" 0 "404 @nolog" cloudinit_log cc33
+  has_line "cloudinit-log: the record then names every requested control plane" "two-b-cp1: NO LOG of its own: the API holds none of this control plane" "$d/n4/cc33-cloudinit-nodes.txt"
+  EVID_DIR="$d/n5" case_ "cloudinit-log: a node name that is no file name is not measured" 3 "200 @badname;200 @logB" cloudinit_log cc33
+  EVID_DIR="$d/n6" FLIGHT_DIR="$d/absent" FIRE_BODY="$two/cc33-vars.json" case_ "cloudinit-log: without a document of the deployment the logs are kept" 0 "200 @onlyb;200 @logB" cloudinit_log cc33
+  if grep -q -F "the nodes requested for cc33 are not known" "$d/out" && [ "$(cat "$d/n6/cc33-cloudinit-nodes.txt")" = "$nb: log kept, cc33-cloudinit-$nb.log" ]; then
+    echo "ok   cloudinit-log: it says that the requested nodes are not known, and never reads the body of the next install"
+  else echo "FAIL cloudinit-log unknown nodes: $(tr '\n' ' ' < "$d/out")"; failed=1; fi
+  # The install just fired: its request body names the nodes. High availability: three control planes in the first region.
+  echo '{"haEnabled":true,"regions":[{"provider":"hetzner","code":"one-a","cloudRegion":"one","workerCount":0},{"provider":"huawei","code":"x","cloudRegion":"two-b","workerCount":0}]}' > "$d/body2.json"
+  EVID_DIR="$d/n7" FLIGHT_DIR="$d/absent" KEY="$d/key1" case_ "cloudinit-log: with a folder and the request body, the log of each node is stored sealed" 0 "200 @both;200 @logB;200 @logA" cloudinit_log cc33 "$d/n7s" "$d/body2.json"
+  if [ "$(ls "$d/n7s" | tr '\n' ' ')" = "$(printf '%s\n' cc33-cloudinit.log.sealed "cc33-cloudinit-$na.log.sealed" "cc33-cloudinit-$nb.log.sealed" cc33-cloudinit-nodes.txt | sort | tr '\n' ' ')" ] \
+      && [ ! -e "$d/n7" ] && KEY="$d/key1" unseal_file "$d/n7s/cc33-cloudinit-$na.log.sealed" "$d/n7.out" > /dev/null && cmp -s "$d/n7.out" "$d/logA"; then
+    echo "ok   cloudinit-log: one sealed file per node and the record, no clear copy, and the key opens the file of a node"
+  else echo "FAIL cloudinit-log sealed per node: $(ls "$d/n7s" "$d/n7" 2>&1 | tr '\n' ' ')"; failed=1; fi
+  [ "$(grep -o '^[^:]*' "$d/n7s/cc33-cloudinit-nodes.txt" | tr '\n' ' ')" = "$nb $na one-a-cp2 one-a-cp3 x-w1 x-w2 x-w3 " ] \
+    && echo "ok   cloudinit-log: the record names the two control planes of a region of three that sent no log, and the workers" || { echo "FAIL record of the request body: $(cat "$d/n7s/cc33-cloudinit-nodes.txt")"; failed=1; }
   # The canonical endpoints: every line of this script is read, and its only write calls are the canonical wipe and
   # create; the flight workflow makes no write call at all (its wipe and fire go through this script). One added call of
   # each form, in the middle of a copy of the script, turns the check red (the calls are put together here so that no
@@ -1341,7 +1445,7 @@ case "${1:-}" in
   *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn [decommission flags]] | capture <id> | sweep <id>"
      echo "          | standing | wipe-result <id> | wait-ready <id> | kubeconfig <id> a|b | kubeconfig-match <id> <a> <b> | --self-test"
      echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file> | providers <body file> | requested <id>"
-     echo "          | target flight|resume <id> | record [<id>] | certs <body file> | cloudinit-log <id> [<dir>] | store <dir> | stored <id> <dir>"
+     echo "          | target flight|resume <id> | record [<id>] | certs <body file> | cloudinit-log <id> [<dir> [<body file>]] | store <dir> | stored <id> <dir>"
      echo "          | resume-check <dir> <candidate id> | unseal <sealed file> <out file>}"
      echo "  fire needs PREV_ID=<last wiped id> with a clean sweep; wipe ALWAYS captures first."; exit 2 ;;
 esac
