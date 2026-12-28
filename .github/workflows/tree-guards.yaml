@@ -494,6 +494,10 @@ jobs:
       - name: 'db-binder-reach | OpenBao reaches the database of every database-binding Job of the kit on 5432, and no such Job gives up'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/db-binder-reach -render "$RUNNER_TEMP/kit-render"
+      # cnpg-backup reads the same render; its tests and its look at the source stand below.
+      - name: 'cnpg-backup | Every CloudNativePG Cluster of the kit render archives with the checksum settings and a pinned image, and waits for a login that reaches its namespace (of the QA test pair the settings and the image)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/cnpg-backup -render "$RUNNER_TEMP/kit-render"
       # openbao-plain-address (SEC-330) reads the source and the render of the kit written above.
       - name: 'openbao-plain-address | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
@@ -783,7 +787,7 @@ jobs:
       - name: 'cnpg-backup | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/cnpg-backup
-      - name: 'cnpg-backup | Every CloudNativePG Cluster of a chart has a backup section, a schedule, the checksum settings and a pinned image, and every kit release of such a chart gives it the bucket'
+      - name: 'cnpg-backup | Every CloudNativePG Cluster of a chart has a backup section, a schedule, the checksum settings, a wait for its login and a pinned image, and every kit release of such a chart gives it the bucket'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/cnpg-backup
       - name: 'chart-strict-yaml | Tests of the guard (every rule can fail)'

@@ -45,7 +45,9 @@ instance:
   # anonymous ghcr (#3058). Post-cutover Step-04's containerd mirror
   # redirects harbor.openova.io → local Harbor.
   imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
-  pgVersion: "16.4-1"
+  # PostgreSQL 16.15 with the extension vector 0.8.6; an older build carries an
+  # older vector, which a consumer of vector search may refuse.
+  pgVersion: "16.15-202608310817-system-bullseye"
 
   # Storage for the engine's PVCs.
   storageSize: 5Gi

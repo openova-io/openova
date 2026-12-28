@@ -41,7 +41,7 @@ spec:
   {{- if eq (int (.Values.postgres.cluster.instances | default 1)) 1 }}
   enablePDB: false
   {{- end }}
-  imageName: {{ .Values.postgres.cluster.imageName | default "harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql" }}:{{ .Values.postgres.cluster.pgVersion | default "16.4-1" }}
+  imageName: {{ .Values.postgres.cluster.imageName | default "harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql" }}:{{ .Values.postgres.cluster.pgVersion | default "16.15-202608310817-system-bullseye" }}
 
   {{- /*
   Two or more instances are spread by NODE. All instances of this Cluster

@@ -18,6 +18,13 @@ env:
     value: when_required
   - name: AWS_RESPONSE_CHECKSUM_VALIDATION
     value: when_required
+projectedVolumeTemplate:
+  sources:
+    - secret:
+        name: login
+        items:
+          - key: s3-region
+            path: archive-login/region
 backup:
   barmanObjectStore:
     destinationPath: s3://b/database/r/n
@@ -105,6 +112,7 @@ func second(name, enabled string) string {
 func TestRules(t *testing.T) {
 	const c, h, k = "platform/x/chart/templates/cluster.yaml", "platform/x/chart/templates/_backup.tpl", "clusters/_template/bootstrap-kit/10-x.yaml"
 	const v = "platform/x/chart/values.yaml"
+	digest := "@sha256:" + strings.Repeat("a", 64)
 	cut := func(text, part string) string {
 		if !strings.Contains(text, part) {
 			t.Fatalf("the fixture has no %q", part)
@@ -157,6 +165,16 @@ func TestRules(t *testing.T) {
 			want: []string{"without AWS_RESPONSE_CHECKSUM_VALIDATION=when_required"}},
 		{name: "another checksum value", change: map[string]string{h: strings.Replace(helper, "value: when_required", "value: when_supported", 1)},
 			want: []string{"without AWS_REQUEST_CHECKSUM_CALCULATION=when_required"}},
+		{name: "no wait for the login", change: map[string]string{h: cut(helper, "        name: login\n")},
+			want: []string{"does not wait for the login"}},
+		{name: "a wait that is optional", change: map[string]string{h: strings.Replace(helper, "        name: login\n        items:\n          - key: s3-region\n            path: archive-login/region\n", "        name: login\n        items:\n          - key: s3-region\n            path: archive-login/region\n        optional: true\n", 1)},
+			want: []string{"does not wait for the login"}},
+		{name: "a pin by digest in each place", change: map[string]string{
+			v:                           "a:\n  pgVersion: \"16" + digest + "\"\nb:\n  repository: ghcr.io/cloudnative-pg/postgresql\n  tag: \"16" + digest + "\"\n",
+			c:                           cluster + "# note\n{{- $v := .Values.pgVersion | default \"16" + digest + "\" }}\n",
+			"platform/x/blueprint.yaml": "properties:\n  pgVersion:\n    type: string\n    default: \"16" + digest + "\"\n"}},
+		{name: "half a digest", change: map[string]string{v: "pgVersion: \"16@sha256:abc\"\n"},
+			want: []string{"floating tag 16:"}},
 		{name: "a floating version in the values", change: map[string]string{v: "cluster:\n  pgVersion: \"16\"\n"},
 			want: []string{v + ": the database image stands on the floating tag 16:"}},
 		{name: "a floating default in the template", change: map[string]string{c: cluster + "# note\n{{- $v := .Values.pgVersion | default \"16\" }}\n"},

@@ -90,6 +90,17 @@ spec:
     - name: AWS_RESPONSE_CHECKSUM_VALIDATION
       value: when_required
 
+  # An instance reads the login of the store when it starts. One that starts before the
+  # Secret is there never archives, so it waits for it: kubelet mounts the volume only
+  # when the Secret and the key exist. Mount a key that is not the secret itself.
+  projectedVolumeTemplate:
+    sources:
+      - secret:
+          name: seaweedfs-credentials
+          items:
+            - key: region
+              path: archive-login/region
+
   backup:
     barmanObjectStore:
       destinationPath: s3://cnpg-backups/<org>

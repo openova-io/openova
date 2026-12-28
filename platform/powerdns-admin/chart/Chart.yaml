@@ -57,7 +57,7 @@ name: bp-powerdns-admin
 #       present, Pod template carries `policy.cilium.io/enforced: "true"`
 #       (added 0.1.7/#3242).
 #   • CNPG Cluster `pda-pg`: imageName
-#       harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.4-1 → proxy
+#       harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.15-202608310817-system-bullseye → proxy
 #       glob + pinned. (The `Cluster` CRD itself is not in any baseline
 #       policy `kinds:` match; the postgres Pod CNPG later creates inherits
 #       the pinned proxy image.)

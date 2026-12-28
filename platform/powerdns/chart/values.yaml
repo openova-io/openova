@@ -210,7 +210,7 @@ powerdns:
   # sets PGHOST here with it.
   initContainers:
     - name: wait-for-database
-      image: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.4-1
+      image: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.15-202608310817-system-bullseye
       imagePullPolicy: IfNotPresent
       env:
         - name: PGHOST
@@ -523,7 +523,7 @@ postgres:
     # Step-04's containerd mirror redirects harbor.openova.io → local Harbor.
     # The tag is set separately via pgVersion.
     imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
-    pgVersion: "16.4-1"
+    pgVersion: "16.15-202608310817-system-bullseye"
     database: pdns
     owner: pdns
     resources:

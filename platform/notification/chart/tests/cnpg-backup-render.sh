@@ -13,7 +13,8 @@
 #      kept record names the earlier ones.
 #   5. A Cluster that archives sets the two checksum variables of the S3 client
 #      (some S3-compatible stores refuse the checksum a newer client adds), and its
-#      image names one version, never a floating tag.
+#      image names one version, never a floating tag. Its instances wait for the
+#      login of the store: one that starts before it never archives.
 #
 # Usage: bash tests/cnpg-backup-render.sh [CHART_DIR]   (helm 3, yq v4)
 export KUBECONFIG=/dev/null LC_ALL=C
@@ -55,6 +56,9 @@ while read -r name ns; do
   got="$(q "$CLUSTERS | select(.metadata.name == \"$name\") | .spec.env[] | .name + \"=\" + .value" "$TMP/on.yaml" | sort | paste -sd ' ')"
   if [ "$got" = "AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required" ]; then
     pass "$name sends a checksum only where the store demands one"; else fail "$name: the archiver's checksum variables are '$got'"; fi
+  got="$(q "$CLUSTERS | select(.metadata.name == \"$name\") | .spec | [.projectedVolumeTemplate.sources[].secret | [.name, .items[].key, .optional // false] | join(\" \")] | join(\",\")" "$TMP/on.yaml")"
+  want="$(q "$one.barmanObjectStore.s3Credentials.region | [.name, .key, false] | join(\" \")" "$TMP/on.yaml")"
+  if [ "$got" = "$want" ]; then pass "$name does not start before the store's login is there"; else fail "$name: waits for '$got', want '$want'"; fi
   got="$(q "$CLUSTERS | select(.metadata.name == \"$name\") | .spec.imageName" "$TMP/on.yaml")"
   if [[ "$got" =~ (:[0-9]+\.[0-9][^:/@]*|@sha256:[0-9a-f]{64})$ ]]; then pass "$name names one image version"; else fail "$name: '$got' is a floating image tag"; fi
 done < "$TMP/names"

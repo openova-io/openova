@@ -3498,7 +3498,7 @@ spec:
             description: Per-instance PVC size (k8s resource quantity).
           pgVersion:
             type: string
-            default: 16.4-1
+            default: 16.15-202608310817-system-bullseye
             description: PostgreSQL version (CNPG image tag). One version, never a major number alone.
       topology:
         type: object

@@ -81,6 +81,11 @@ life_of "B2 serverName" shared-pg "$life"
 CHECKSUMS="AWS_REQUEST_CHECKSUM_CALCULATION=when_required,AWS_RESPONSE_CHECKSUM_VALIDATION=when_required"
 checksums() { yq -N 'select(.kind == "Cluster") | [.spec.env[] | .name + "=" + .value] | sort | join(",")' "$1" | sed "/^\$/d"; }
 want "B2 checksum variables" "$CHECKSUMS" "$(checksums "$TMP/on.yaml")"
+# An instance that starts before the store's login never archives, so it waits for the Secret.
+LOGIN="object-storage s3-region false"
+waits() { yq -N 'select(.kind == "Cluster") | .spec.projectedVolumeTemplate.sources[].secret | [.name, .items[].key, .optional // false] | join(" ")' "$1" | sed "/^\$/d"; }
+want "B2 waits for the login" "$LOGIN" "$(waits "$TMP/on.yaml")"
+want "B2 without a bucket nothing to wait for" "" "$(waits "$TMP/default.yaml")"
 want "B2 one image version" "1" "$(c '.spec.imageName' | grep -cE ':[0-9]+\.[0-9][^:/@]*$')"
 want "B2 endpointURL" "https://s3.example.test" "$(c '.spec.backup.barmanObjectStore.endpointURL')"
 for k in accessKeyId:s3-access-key secretAccessKey:s3-secret-key region:s3-region; do
@@ -113,6 +118,7 @@ want "B3 Clusters" "shared-pg-replica" "$(yq -N 'select(.kind == "Cluster") | .m
 life="$(yq -N 'select(.kind == "Cluster") | .spec.backup.barmanObjectStore.serverName' "$TMP/replica.yaml")"
 life_of "B3 serverName" shared-pg-replica "$life"
 want "B3 checksum variables" "$CHECKSUMS" "$(checksums "$TMP/replica.yaml")"
+want "B3 waits for the login" "$LOGIN" "$(waits "$TMP/replica.yaml")"
 want "B3 one image version" "1" "$(yq -N 'select(.kind == "Cluster") | .spec.imageName' "$TMP/replica.yaml" | grep -cE ':[0-9]+\.[0-9][^:/@]*$')"
 want "B3 archive" "s3://sov-bucket/database/region-b/shared-data" \
   "$(yq -N 'select(.kind == "Cluster") | .spec.backup.barmanObjectStore.destinationPath' "$TMP/replica.yaml")"
@@ -207,6 +213,7 @@ for s in 16a-bp-postgres-shared:shared-pg 16c-bp-postgres-shared-b:shared-pg-b 1
   life="$(yq -N 'select(.kind == "Cluster") | .spec.backup.barmanObjectStore.serverName' "$TMP/$db.yaml")"
   life_of "B7 $file serverName" "$db" "$life"
   want "B7 $file checksum variables" "$CHECKSUMS" "$(checksums "$TMP/$db.yaml")"
+  want "B7 $file waits for the login" "$LOGIN" "$(waits "$TMP/$db.yaml")"
   want "B7 $file one image version" "1" "$(yq -N 'select(.kind == "Cluster") | .spec.imageName' "$TMP/$db.yaml" | grep -cE ':[0-9]+\.[0-9][^:/@]*$')"
   want "B7 $file ScheduledBackup" "$life-daily/shared-data/$db" \
     "$(yq -N 'select(.kind == "ScheduledBackup") | .metadata.name + "/" + .metadata.namespace + "/" + .spec.cluster.name' "$TMP/$db.yaml")"

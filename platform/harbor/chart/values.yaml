@@ -803,7 +803,7 @@ postgres:
     # Step-04's containerd mirror redirects harbor.openova.io → local Harbor.
     # The tag is set separately via pgVersion.
     imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
-    pgVersion: "16.4-1"
+    pgVersion: "16.15-202608310817-system-bullseye"
     # MUST match harbor.database.external.coreDatabase. Harbor upstream
     # defaults coreDatabase="registry" and connects to a DB named "registry".
     database: registry
