@@ -2,6 +2,7 @@ package ownerkey
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,6 +50,9 @@ func DepsOf(ops func() cutoverreconcile.Ops, core func() (kubernetes.Interface, 
 			_, err := o.Fire(ctx)
 			return err
 		},
+		Replacement: cronReplacement{core},
+		Cloud:       func(context.Context) (Cloud, error) { return Cloud{}, errors.New("no cloud is wired") },
+		Pages:       func(context.Context, string) Pages { return Pages{} },
 		Audit: func(ctx context.Context, ev audit.Event) {
 			if b := bus(); b != nil {
 				b.Publish(ctx, ev)

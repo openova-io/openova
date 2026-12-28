@@ -104,6 +104,7 @@ GET /api/v1/refs/organizations/{org}/environments handler.(*Handler).HandleListR
 GET /api/v1/refs/regions handler.(*Handler).HandleListRefRegions-fm 3
 GET /api/v1/sovereign/apps handler.(*Handler).HandleSovereignApps-fm 3
 GET /api/v1/sovereign/cloud handler.(*Handler).HandleSovereignCloud-fm 3
+GET /api/v1/sovereign/cloud-key ownerkey.(*Route).Read-fm 3
 GET /api/v1/sovereign/cloud-profile providersapi.(*Routes).Sovereign-fm 3
 GET /api/v1/sovereign/cluster-classes clusterclass.(*Routes).Sovereign-fm 3
 GET /api/v1/sovereign/cutover/events handler.(*Handler).HandleCutoverEvents-fm 3
@@ -258,6 +259,8 @@ POST /api/v1/organizations/{id}/resume handler.(*Handler).HandleResumeOrganizati
 POST /api/v1/organizations/{id}/suspend handler.(*Handler).HandleSuspendOrganization-fm 5
 POST /api/v1/registrar/{registrar}/set-ns handler.(*Handler).SetNSRegistrar-fm 7
 POST /api/v1/registrar/{registrar}/validate handler.(*Handler).ValidateRegistrar-fm 1
+POST /api/v1/sovereign/cloud-key/check ownerkey.(*Route).Check-fm 3
+POST /api/v1/sovereign/cloud-key/shared ownerkey.(*Route).MarkShared-fm 3
 POST /api/v1/sovereign/cutover/start handler.(*Handler).HandleCutoverStart-fm 3
 POST /api/v1/sovereign/infrastructure/base/window lifecycle.(*WindowRoute).Open-fm 3
 POST /api/v1/sovereign/infrastructure/regions lifecycle.(*RegionsRoute).Add-fm 3
@@ -315,6 +318,7 @@ PUT /api/v1/migration/{kind}/{name} migration.(*Route).Put-fm 3
 PUT /api/v1/org/applications/{name} Confine.(closure) 3
 PUT /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceUpdate-fm 3
 PUT /api/v1/organizations/{org}/applications/{app}/credentials/{name} usercredential.(*Route).Put-fm 3
+PUT /api/v1/sovereign/cloud-key ownerkey.(*Route).Put-fm 3
 PUT /api/v1/sovereign/cutover/own-cloud-key ownerkey.(*Route).Put-fm 3
 PUT /api/v1/sovereign/kit-keys/{key} lifecycle.(*KitKeysRoute).Put-fm 3
 PUT /api/v1/sovereign/kubernetes/version lifecycle.(*KubernetesVersionRoute).Put-fm 3

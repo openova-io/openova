@@ -325,7 +325,16 @@ type Seal struct {
 // the ownership pivot: Mode minted (the adapter mints it) or supplied (the
 // owner writes it).
 type Identity struct {
-	Mode string `json:"mode"`
+	Mode    string           `json:"mode"`
+	Console *IdentityConsole `json:"console,omitempty"`
+}
+
+// IdentityConsole is where a person makes an access key at the cloud: the page,
+// whether it opens through single sign-on, and the steps there.
+type IdentityConsole struct {
+	AccessKeysURL string   `json:"accessKeysURL"`
+	SignIn        string   `json:"signIn"`
+	Steps         []string `json:"steps"`
 }
 
 // Registry holds the registry mirror of an installation.

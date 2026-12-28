@@ -1,9 +1,11 @@
-// Package ownerkey is the owner's side of the sovereignty cutover: what the
-// chain waits for from the owner of the Sovereign (View), and the one route
-// that takes the owner's own cloud key (Route).
+// Package ownerkey is the owner's side of the Sovereign's cloud key (ADR-0060):
+// the notice for a Sovereign that cannot replace the key by itself (KeyView),
+// and the routes that read it, take a new key and look again (Route). The
+// notice holds nothing up.
 //
-// The steps (core/cmd/sovereign-ops, package ownerwait) write what they wait
-// for into the cutover status ConfigMap; this package only reads it.
+// sovereign-ops writes the state into the cutover status ConfigMap; this
+// package only reads it. View is what a cutover of an earlier release waits
+// for; the engine reads it for one more release.
 package ownerkey
 
 import (
