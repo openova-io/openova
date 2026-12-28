@@ -45,10 +45,10 @@ every value `blueprint.yaml`'s configSchema refuses.
 
 Slot 39 (`clusters/_template/bootstrap-kit/39-bp-vllm.yaml`) installs the release
 `vllm` in namespace `vllm` with `fullnameOverride: vllm`, so the gateway reaches
-`http://vllm.vllm.svc.cluster.local:8000`. It is off by default
-(`SOVEREIGN_VLLM_ENABLED`); a Sovereign that serves a model sets `gpu.count`,
-`gpu.pool` and the model in its overlay, and `apiKey.secretProviderClass` only
-once the gateway sends the key.
+`http://vllm.vllm.svc.cluster.local:8000`. The kit installs it switched off
+(`enabled: false`), as a release without a server; a Sovereign that serves a
+model sets `enabled: true`, `gpu.count`, `gpu.pool` and the model in its overlay,
+and `apiKey.secretProviderClass` only once the gateway sends the key.
 
 ## Function test
 

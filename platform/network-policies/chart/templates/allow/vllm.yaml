@@ -1,6 +1,6 @@
 {{- /*
 vllm: bp-vllm (kit slot 39). vLLM's OpenAI-compatible server on 8000, which
-renders only while SOVEREIGN_VLLM_ENABLED is true (false by default). Written
+renders only where an overlay of the slot sets enabled: true. Written
 from the charts, not yet from a measured flow report: the 24-hour audit run
 is its proof (platform/network-policies/audit/README.md).
 In, on 8000 (vllm.vllm.svc): NewAPI of namespace newapi (its channel vllm)

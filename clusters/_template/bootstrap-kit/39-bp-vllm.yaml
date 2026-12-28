@@ -12,10 +12,12 @@
 # The one caller is the model gateway of slot 81, its back end selfhosted at
 # http://vllm.vllm.svc.cluster.local:8000 (fullnameOverride vllm below).
 #
-# Off by default: the server renders only where home and enabled are both
-# true. enabled reads SOVEREIGN_VLLM_ENABLED (false by default); home reads
+# Installed switched off, in every region: the kit fixes enabled at false, so
+# this slot gives the namespace and a release without a server. The chart
+# renders the server only where home and enabled are both true; home reads
 # SECONDARY_EDGE_SUSPEND, true in the region that serves the model plane.
-# A Sovereign that turns it on also sets, in its overlay of this slot:
+# A Sovereign that serves a model sets, in its overlay of this slot:
+#   enabled: true;
 #   gpu.count and gpu.pool — the chart default image is a CUDA build, so the
 #     default gpu.count 0 is a render shape, not a server;
 #   model — the chart default is Qwen2.5-1.5B-Instruct at a pinned revision,
@@ -109,7 +111,7 @@ spec:
     timeout: 5m
   values:
     home: ${SECONDARY_EDGE_SUSPEND:=true}
-    enabled: ${SOVEREIGN_VLLM_ENABLED:=false}
+    enabled: false
     fullnameOverride: vllm
     # The Harbor proxy path, so kyverno's harbor-proxy-pull admits the Pod;
     # REGISTRY_MIRROR lets the cutover's registry pivot move the host.
