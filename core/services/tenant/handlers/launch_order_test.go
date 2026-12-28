@@ -197,8 +197,8 @@ func TestInternalLaunchTenant_ALaterOrderReachesARunningOrganization(t *testing.
 			if !reflect.DeepEqual(got.Apps, []string{"wordpress"}) || !reflect.DeepEqual(got.AddOns, []string{"addon.backup", "addon.dedicated-ip"}) {
 				t.Errorf("apps = %v, add-ons = %v", got.Apps, got.AddOns)
 			}
-			if got.Status != "active" || len(producer.published) != 0 {
-				t.Errorf("status = %q, %d events published: launched again", got.Status, len(producer.published))
+			if got.Status != "active" || !reflect.DeepEqual(eventTypes(producer), []string{"tenant.order_applied"}) {
+				t.Errorf("status = %q, events %v, want only the applied order", got.Status, eventTypes(producer))
 			}
 		})
 	}
@@ -219,6 +219,8 @@ func TestInternalLaunchTenant_AnOrderThatIsNotLaterChangesNothing(t *testing.T) 
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, db, _ := overScriptedDatabase(t, tc.row)
+			producer := &recordingProducer{}
+			h.Producer = producer
 			before := db.organization(t)
 			rec := settle(h, strings.Replace(laterPlanOrder, "2026-11-02T09:30:00Z", tc.orderedAt, 1))
 			if rec.Code != http.StatusOK {
@@ -226,6 +228,9 @@ func TestInternalLaunchTenant_AnOrderThatIsNotLaterChangesNothing(t *testing.T) 
 			}
 			if got := db.organization(t); !reflect.DeepEqual(got, before) {
 				t.Errorf("the record changed:\n%+v\nwas\n%+v", got, before)
+			}
+			if len(producer.published) != 0 {
+				t.Errorf("events = %v, want none", eventTypes(producer))
 			}
 		})
 	}
@@ -235,6 +240,7 @@ func TestInternalLaunchTenant_AnOrderThatIsNotLaterChangesNothing(t *testing.T) 
 // again; offered again, it is applied.
 func TestInternalLaunchTenant_AnOrderThatCouldNotBeWrittenIsOfferedAgain(t *testing.T) {
 	h, db, _ := overScriptedDatabase(t, runningOrg())
+	h.Producer = &recordingProducer{}
 	db.failsToSet = "order_id"
 	if rec := settle(h, laterPlanOrder); rec.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d %s, want 500", rec.Code, rec.Body)

@@ -279,8 +279,9 @@ type Commerce struct {
 	OrderedAt *time.Time
 	// ReplaceApps / ReplaceAddons are the whole list the order holds, $set
 	// when non-nil (an empty list is a list): the wish of a create request
-	// gives way to what was bought. nil = the order does not say. Used before
-	// the first launch only; Addons is ignored when ReplaceAddons is set.
+	// gives way to what was bought. nil = the order does not say. ReplaceApps
+	// is used before the first launch only: later an app is installed or
+	// removed, never just listed. Addons is ignored when ReplaceAddons is set.
 	ReplaceApps   []string
 	ReplaceAddons []string
 }

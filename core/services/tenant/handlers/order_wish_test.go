@@ -11,6 +11,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
+	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -239,13 +240,32 @@ func TestLaterOrder(t *testing.T) {
 	full := launchRequest{OrderID: "ord-2", PackageSKU: "plan.m", OrderedAt: &at,
 		Apps: []string{"ghost"}, Addons: []string{"addon.backup", "addon.dedicated-ip"}}
 	row := boughtOrg()
-	got, ok := laterOrder(*row, full)
+	after, got, ok := laterOrder(*row, full)
 	want := store.Commerce{PackageSKU: "plan.m", PlanID: "m", OrderID: "ord-2", OrderedAt: &at, Addons: []string{"addon.dedicated-ip"}}
 	if !ok || !reflect.DeepEqual(got, want) {
 		t.Errorf("laterOrder = %+v, %v\nwant         %+v", got, ok, want)
 	}
+	if after.PlanID != "m" || !reflect.DeepEqual(after.AddOns, []string{"addon.backup", "addon.dedicated-ip"}) {
+		t.Errorf("after the order = %+v", after)
+	}
 	if !reflect.DeepEqual(row, boughtOrg()) {
 		t.Errorf("the record read before changed: %+v", row)
+	}
+	// A change order names the whole purchase: the backup goes, and the limits
+	// of a former growth go with the mode it names.
+	grown := boughtOrg()
+	ceiling := events.GrowCeiling{}
+	grown.OverageMode, grown.GrowCeiling, grown.SpendLimitMonth = "grow", &ceiling, "50"
+	change := full
+	change.Change, change.Addons, change.OverageMode = &orderChange{}, []string{"addon.dedicated-ip"}, "capped"
+	after, got, _ = laterOrder(*grown, change)
+	if !reflect.DeepEqual(got.ReplaceAddons, []string{"addon.dedicated-ip"}) || got.Addons != nil || !got.ClearGrow ||
+		!reflect.DeepEqual(after.AddOns, got.ReplaceAddons) || after.GrowCeiling != nil || after.SpendLimitMonth != "" {
+		t.Errorf("change order: delta = %+v\nafter = %+v", got, after)
+	}
+	change.Addons = nil
+	if _, got, _ = laterOrder(*grown, change); got.ReplaceAddons == nil || len(got.ReplaceAddons) != 0 {
+		t.Errorf("an order without add-ons replaces them with %#v, want an empty list", got.ReplaceAddons)
 	}
 	for name, cut := range map[string]func(*launchRequest){
 		"no order":   func(r *launchRequest) { r.OrderID = "" },
@@ -254,7 +274,7 @@ func TestLaterOrder(t *testing.T) {
 	} {
 		body := full
 		cut(&body)
-		if d, ok := laterOrder(*row, body); ok {
+		if _, d, ok := laterOrder(*row, body); ok {
 			t.Errorf("%s: a later order was made of it: %+v", name, d)
 		}
 	}

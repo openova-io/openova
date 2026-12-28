@@ -54,6 +54,8 @@ func (h *Handler) Routes() http.Handler {
 
 	// Authenticated — day-2 app install/uninstall.
 	mux.HandleFunc("POST /organizations/{id}/apps", h.InstallApp)
+	// Billing asks it with the customer's token before it debits an order.
+	mux.HandleFunc("POST /organizations/{id}/order-check", h.OrderCheck)
 	mux.HandleFunc("DELETE /organizations/{id}/apps/{slug}", h.UninstallApp)
 	// Preview: what data will be purged vs retained before an uninstall. Feeds
 	// the console's confirm modal so the user sees exactly what they're

@@ -624,7 +624,24 @@ func (h *Handler) launchTenant(ctx context.Context, t *store.Tenant) {
 	// store.Tenant record: on the deferred path billing's settlement body landed them via
 	// SetCommerce before this runs. Legacy records carry none → `omitempty`
 	// keeps the wire bytes identical to before.
-	tenantCreatedPayload := events.NewTenantCreatedPayload(
+	if evt, err := events.NewEvent("tenant.created", "tenant-service", t.ID, purchasePayload(t)); err == nil {
+		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
+			slog.Error("failed to publish tenant.created event", "tenant_id", t.ID, "error", pubErr)
+		}
+		pubCancel()
+	}
+
+	// Funnel cart-placement (#4360): render each deployable cart app into the
+	// per-Org gitops tree. Absent here, the customer's purchased apps never land
+	// (the vcluster/apps tree carried only networkpolicy.yaml).
+	h.dispatchFunnelCartInstall(ctx, t)
+}
+
+// purchasePayload is the Organization and its purchase as the tenant.* events
+// carry them, read off the record.
+func purchasePayload(t *store.Tenant) events.TenantCreatedPayload {
+	return events.NewTenantCreatedPayload(
 		t.ID, t.Slug, t.Name, t.OwnerID, t.OwnerEmail,
 		t.PlanID, "", "", t.ParentDomain).
 		WithCommerce(events.TenantCommerce{
@@ -639,18 +656,6 @@ func (h *Handler) launchTenant(ctx context.Context, t *store.Tenant) {
 			SpendLimitMonth: t.SpendLimitMonth,
 			PrepaidAmount:   t.PrepaidAmount,
 		})
-	if evt, err := events.NewEvent("tenant.created", "tenant-service", t.ID, tenantCreatedPayload); err == nil {
-		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
-			slog.Error("failed to publish tenant.created event", "tenant_id", t.ID, "error", pubErr)
-		}
-		pubCancel()
-	}
-
-	// Funnel cart-placement (#4360): render each deployable cart app into the
-	// per-Org gitops tree. Absent here, the customer's purchased apps never land
-	// (the vcluster/apps tree carried only networkpolicy.yaml).
-	h.dispatchFunnelCartInstall(ctx, t)
 }
 
 // InternalLaunchTenant transitions a DEFERRED (pending_payment) Org to
@@ -709,20 +714,13 @@ func (h *Handler) InternalLaunchTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !won {
-		// Already launched. A failed write answers 500, so that billing's
+		// Already launched. A failure answers 500, so that billing's
 		// reconciler offers the order again.
-		if delta, ok := laterOrder(*t, launch); ok {
-			changed, err := h.Store.ApplyOrder(r.Context(), id, delta)
-			if err != nil {
-				slog.Error("internal launch: applying a later order failed",
-					"tenant_id", id, "order_id", delta.OrderID, "error", err)
-				respond.Error(w, http.StatusInternalServerError, "failed to apply the order")
-				return
-			}
-			if changed {
-				slog.Info("internal launch: a later order was applied to a launched Org",
-					"tenant_id", id, "order_id", delta.OrderID, "package_sku", delta.PackageSKU)
-			}
+		if err := h.applyLaterOrder(r.Context(), id, launch); err != nil {
+			slog.Error("internal launch: applying a later order failed",
+				"tenant_id", id, "order_id", launch.OrderID, "error", err)
+			respond.Error(w, http.StatusInternalServerError, "failed to apply the order")
+			return
 		}
 		slog.Info("internal launch: tenant not in pending_payment — no-op",
 			"tenant_id", id, "status", t.Status)
@@ -777,6 +775,8 @@ type launchRequest struct {
 	// BSS add-on lines ("5.990"), on a package order; BSS credits it on the
 	// Organization's first statement.
 	PrepaidAmount string `json:"prepaid_amount"`
+	// Change is set when the order changes an Organization that runs.
+	Change *orderChange `json:"change"`
 }
 
 // nonZeroCeiling copies a ceiling that sets at least one dimension; nil else.
@@ -873,22 +873,6 @@ func applyLaunchCommerce(t *store.Tenant, req launchRequest) store.Commerce {
 		delta.Addons = append(delta.Addons, sku)
 	}
 	return delta
-}
-
-// laterOrder is what a settled order changes on an Organization that already
-// runs: its plan and package, and its add-ons, which are added. Its apps stay:
-// they are changed by installing or uninstalling an app. False when the body
-// does not name an order with a package and its time.
-func laterOrder(t store.Tenant, req launchRequest) (store.Commerce, bool) {
-	if strings.TrimSpace(req.PackageSKU) == "" || strings.TrimSpace(req.OrderID) == "" || req.OrderedAt == nil {
-		return store.Commerce{}, false
-	}
-	at := req.OrderedAt.UTC()
-	t.AddOns = slices.Clone(t.AddOns)
-	req.OrderedAt = nil // merges the add-ons, leaves the apps
-	delta := applyLaunchCommerce(&t, req)
-	delta.OrderedAt = &at
-	return delta, true
 }
 
 // resolveOrgParentDomain picks the org-pool parent zone the Tenant's
