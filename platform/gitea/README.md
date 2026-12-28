@@ -192,6 +192,16 @@ without that ending is never changed by the platform. The declared scopes do not
 limit the product: at the shipped version a consent gives it the person's whole
 right.
 
+### The people of an Organization
+
+The organization-controller makes the people of each Organization
+(`spec.owners`) members of its Gitea organization, in one team per kind of role,
+and creates the repository `work` for their code, issues and pull requests. Who
+leaves the Organization is a member of nothing. The repository of the desired
+state, `catalyst-tenant`, stays closed to people. Issues and pull requests are
+not copied to a second region, only the repositories are. Rights, conditions and
+steps: [`docs/RUNBOOKS.md`](../../docs/RUNBOOKS.md) §3.4c.
+
 ---
 
 ## Backup

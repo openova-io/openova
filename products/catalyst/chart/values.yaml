@@ -694,6 +694,11 @@ controllers:
       enabled: true
     # Optional Gitea base URL override. Empty = in-cluster default.
     giteaURL: ""
+    # The id of the single sign-on source at the Git server. A fresh server
+    # gives its first and only source the id 1. Change it only when the source
+    # was deleted and made again: the page Site Administration, Authentication
+    # Sources names the id.
+    giteaSignInSourceId: 1
     # Namespace where per-Org UserAccess Claim CRs are written. Crossplane
     # Claims are namespace-scoped on the live API server even when the
     # backing XR is cluster-scoped — the controller's Get/Create calls

@@ -128,9 +128,10 @@ gitea:
         REGISTER_EMAIL_CONFIRM: false
         # Update profile avatar from the IdP on each login.
         UPDATE_AVATAR: true
-        # Account-link-required-form: redirect users with an existing
-        # local Gitea account to confirm linkage on first OIDC login.
-        ACCOUNT_LINKING: auto
+        # An existing local account is linked to a sign-in only after its own
+        # password. A person of an Organization needs no link: the
+        # organization-controller makes the account bound to the sign-in.
+        ACCOUNT_LINKING: login
     # Gitea built-in metrics + ServiceMonitor — DEFAULT OFF.
     #
     # Per docs/INVIOLABLE-PRINCIPLES.md #4 and

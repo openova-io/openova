@@ -59,6 +59,10 @@ type AdminUser struct {
 	Username string `json:"username,omitempty"`
 	Email    string `json:"email,omitempty"`
 	FullName string `json:"full_name,omitempty"`
+	// SourceID and LoginName are the identity a person signs in with; both
+	// are empty for a local account. Gitea shows them to an administrator.
+	SourceID  int64  `json:"source_id,omitempty"`
+	LoginName string `json:"login_name,omitempty"`
 }
 
 // adminUserCreate is the payload for POST /admin/users.

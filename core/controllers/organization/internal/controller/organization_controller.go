@@ -162,6 +162,10 @@ type Reconciler struct {
 	// GiteaClient is the Gitea Admin client.
 	GiteaClient *gitea.Client
 
+	// GitSignInSource is the id of the single sign-on source at the Git
+	// server (git_members.go); 0 is DefaultGitSignInSource.
+	GitSignInSource int64
+
 	// GitWriter is the commit library every Git write of the reconciler
 	// goes through (production: gitwrite.Client with the shared token).
 	GitWriter gitwrite.Writer
@@ -1048,6 +1052,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// deny.
 	grantsCond := r.ownerGrantsCondition(ctx, &org)
 
+	// 4a. The people of the Organization at the Git server and their work
+	// repository (git_members.go). A fault here is one person's or the Git
+	// server's: it is reported and tried again after the status is written,
+	// and the other steps go on.
+	gitMembersCond, gitMembersWaiting, gitMembersErr := r.gitMembersCondition(ctx, &org, kcID, gOrg.Username)
+
 	// 5. Federation IdP wire-up (slice F2). When
 	// `spec.identity.federationProvider` is set, reconcile the per-Org
 	// Keycloak IdP + claim mappers into the Sovereign realm. When empty,
@@ -1192,6 +1202,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		tlsCond,
 		planKnownCondition(committed, org.Spec.Kind, org.Spec.PlanSlug),
 		grantsCond,
+		gitMembersCond,
 	}
 	// CTL-208 — an own-domain funnel Organization says whether its domain
 	// points at this Sovereign (the check the signup ran, ValidateBYOCNAME).
@@ -1208,7 +1219,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		PerOrgRealm: realmStatus,
 		GiteaOrg: orgapi.GiteaOrgStatus{
 			Name:  gOrg.Username,
-			Repos: []string{repoName},
+			Repos: []string{repoName, workRepoName},
 		},
 		IacBootstrap:       iacStatus,
 		Conditions:         withSuspendedCondition(withRealmProfileCondition(conds, profileCond, profileAsked), &org),
@@ -1243,7 +1254,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// the Org converges to Ready=True once the artifacts are genuinely there.
 	// A pending owner grant sets no timer: the create of the grant Flux
 	// applies enqueues the Organization (organization_watches.go).
-	if !vcReady || consoleServingDegraded ||
+	// A person who cannot be a member at the Git server yet (the address is
+	// not verified, another account holds it) and a follower region that does
+	// not answer are announced by nothing either (ACC-639); a call that failed
+	// goes to the work queue, which waits longer each time.
+	if gitMembersErr != nil {
+		return ctrl.Result{}, fmt.Errorf("people at the Git server: %w", gitMembersErr)
+	}
+	if !vcReady || consoleServingDegraded || gitMembersWaiting ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
 	}
