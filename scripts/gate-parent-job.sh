@@ -7,9 +7,11 @@
 # ServiceAccount gate (jobs and pods: create, get, list, watch, delete; pods/log: get; secrets:
 # create, delete, never read; networkpolicies: create, get, delete), Pod Security restricted, a quota
 # of 4 pods. The namespace's standing NetworkPolicy denies everything but DNS; each run creates its own
-# NetworkPolicy, named as its Job, that lets the Job's Pods reach TCP 6443 and 443, and port 53 over UDP
-# and TCP (the name servers, check NET-G19), of the addresses of the install under
-# test only (/32 each, given with --targets), and deletes it with the Job. The manifest of the access is
+# NetworkPolicy, named as its Job, that lets the Job's Pods reach TCP 6443 and 443, port 53 over UDP
+# and TCP (the name servers, check NET-G19), and TCP 80, 8080 and 8443 (the ports checks NET-G13 and
+# NET-G15 prove closed: without them the probe would time out on this policy and read as closed), of the
+# addresses of the install under test only (/32 each, given with --targets), and deletes it with the Job.
+# The suite's test TestGatePolicyAdmitsEveryProbedPort holds these ports equal to the ones its checks probe. The manifest of the access is
 # scripts/gate-parent-access.yaml. The node's container runtime pulls the images, outside the Pod's
 # network, so every image is named by its digest.
 #
@@ -24,6 +26,9 @@
 #   gate-parent-job.sh region-addresses <region>.json...
 #        Prints a line {"region": <name>, "addresses": [...]} for each file: the outside addresses of the
 #        region's control plane, as gate-outside-dial.py addresses takes them (region_addresses; no cluster).
+#   gate-parent-job.sh outside-addresses <region>.json...
+#        Prints list=<addresses, joined by commas> and way=<how they were found>: the addresses the program
+#        sovereign-acceptance on the PATH finds, or region-addresses when that program is older (outside_addresses).
 #   gate-parent-job.sh policy <name> <addresses>   prints the NetworkPolicy a run creates (no cluster)
 #   gate-parent-job.sh image --candidate <dir> --commit <sha> --output <file>
 #        Builds or reuses, and pushes with docker buildx: the suite image of the commit under test,
@@ -250,7 +255,7 @@ policy_json() { # $1 the run's name, $2 its addresses (as norm_targets prints th
   printf '{"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",\n'
   printf ' "metadata": {"name": "%s", "namespace": "%s", "labels": {"app.kubernetes.io/managed-by": "gate-parent-job", "openova.io/gate-run": "%s"}},\n' "$1" "$NS" "${run:-none}"
   printf ' "spec": {"podSelector": {"matchLabels": {"batch.kubernetes.io/job-name": "%s"}}, "policyTypes": ["Egress"],\n' "$1"
-  printf '  "egress": [{"to": [%s], "ports": [{"protocol": "TCP", "port": 6443}, {"protocol": "TCP", "port": 443}, {"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]}}\n' "$to"
+  printf '  "egress": [{"to": [%s], "ports": [{"protocol": "TCP", "port": 6443}, {"protocol": "TCP", "port": 443}, {"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}, {"protocol": "TCP", "port": 80}, {"protocol": "TCP", "port": 8080}, {"protocol": "TCP", "port": 8443}]}]}}\n' "$to"
 }
 
 cmd_policy() {
@@ -741,7 +746,7 @@ cmd_run() {
   policy_json "$name" "$targets" > "$RUN_OUT/policy.json"
   pk create -f "$RUN_OUT/policy.json" > /dev/null \
     || die "the NetworkPolicy of the run could not be created: the Role of the gate needs create, get and delete on networkpolicies (scripts/gate-parent-access.yaml)"
-  echo "gate-parent-job: created the NetworkPolicy $name: the Pods of the Job may reach TCP 6443 and 443 and UDP and TCP 53 of $targets and nothing else but DNS" >&2
+  echo "gate-parent-job: created the NetworkPolicy $name: the Pods of the Job may reach TCP 6443, 443, 80, 8080 and 8443 and UDP and TCP 53 of $targets and nothing else but DNS" >&2
   pk create -f "$RUN_OUT/secret.json" > /dev/null || die "the Secret of the run could not be created"
   rm -f "$RUN_OUT/secret.json"
   if [ -s "$RUN_OUT/pull.json" ]; then
@@ -921,11 +926,31 @@ region_addresses() {
   printf '%s' "$lines"
 }
 
-# The nodes of each region, and the two ConfigMaps from which region_addresses takes the address of a region
-# whose nodes state none: which entry of the installation's network registry is the region's own, and the registry.
-# A ConfigMap that is absent or refused is left out: the tool names the region when that leaves it without an address.
+# outside_addresses DIAL FILE...: the outside addresses of the control planes, as list=<joined by commas> and
+# way=<how they were found>. FILE as region_addresses takes it, with catalyst-infra/infrastructure-facts too. The
+# program of the commit under test reads them (sovereign-acceptance outside-addresses, the function NET-G01 and
+# NET-G02 use). Only when that program is older than its subcommand (exit 2, and a usage line that does not name it)
+# region_addresses and DIAL, the tool gate-outside-dial.py, do, and way= says so; any other error is passed on, exit 2.
+outside_addresses() {
+  local dial="$1" e list rc=0 way="the program of the commit under test (sovereign-acceptance outside-addresses)"
+  shift; [ "$#" -gt 0 ] || usage
+  e="$(dirname "$1")/outside-addresses.err"
+  list="$(sovereign-acceptance outside-addresses "$@" 2> "$e")" || rc=$?
+  if [ "$rc" = 2 ] && grep -q '^usage: sovereign-acceptance ' "$e" && ! grep '^usage: sovereign-acceptance ' "$e" | grep -q outside-addresses; then
+    list="$(region_addresses "$@" | python3 "$dial" addresses)" || return 2
+    way="the ExternalIP of the control-plane nodes or else the network registry: the program of the commit under test is older than its subcommand outside-addresses"
+  elif [ "$rc" != 0 ]; then
+    cat "$e" >&2; echo "gate-parent-job: sovereign-acceptance outside-addresses ended with exit code $rc" >&2; return 2
+  fi
+  printf 'list=%s\nway=%s\n' "$list" "$way"
+}
+
+# The nodes of each region, and the three ConfigMaps from which outside_addresses takes the address of a region whose
+# nodes state none: the facts of the infrastructure, which entry of the installation's network registry is the
+# region's own, and the registry. A ConfigMap that is absent or refused is left out: the region is named when that
+# leaves it without an address.
 inner_addresses() {
-  local r o list rc=0
+  local r o found rc=0
   for r in a b; do
     rk_until "$r" "the nodes" get nodes -o json
     case "$?" in
@@ -933,7 +958,7 @@ inner_addresses() {
       3) rc=1; break ;;
       *) echo "GATE-ERROR the nodes of region $r ($(region_addr "$r")) could not be read: $RK_ERR"; rc=1; continue ;;
     esac
-    for o in kube-system/cilium-config flux-system/sovereign-network-registry; do
+    for o in catalyst-infra/infrastructure-facts kube-system/cilium-config flux-system/sovereign-network-registry; do
       rk_until "$r" "the ConfigMap $o" -n "${o%/*}" get configmap "${o#*/}" --ignore-not-found -o json
       case "$?" in
         0) printf '%s\n' "$RK_OUT" >> "$SCRATCH/$r.json" ;;
@@ -943,8 +968,9 @@ inner_addresses() {
     done
   done
   if [ "$rc" = 0 ]; then
-    list="$(region_addresses "$SCRATCH/a.json" "$SCRATCH/b.json" | python3 "$SECRET_DIR/gate-outside-dial.py" addresses)" || rc=1
-    out "list=$list"
+    found="$(outside_addresses "$SECRET_DIR/gate-outside-dial.py" "$SCRATCH/a.json" "$SCRATCH/b.json")" || rc=1
+    out "list=$(sed -n 's/^list=//p' <<< "$found")"
+    out "way=$(sed -n 's/^way=//p' <<< "$found")"
   fi
   out "rc=$rc"
 }
@@ -1576,7 +1602,7 @@ case "$a" in
       *) printf '%s' "${STUB_CHAIN:-true||}" ;;
     esac ;;
   *" get nodes "*) r="$(basename "$k" .yaml)"; f="$S/nodes${r#k}.json"; if [ -f "$f" ]; then cat "$f"; else echo '{"items": []}'; fi ;;
-  *" get configmap cilium-config "* | *" get configmap sovereign-network-registry "*)
+  *" get configmap infrastructure-facts "* | *" get configmap cilium-config "* | *" get configmap sovereign-network-registry "*)
     if [ -n "${STUB_NO_RECORD:-}" ]; then echo 'Error from server (Forbidden): configmaps is forbidden' >&2; exit 1; fi
     r="$(basename "$k" .yaml)"; f="${a#* get configmap }"; f="$S/${f%% *}${r#k}.json"; [ ! -f "$f" ] || cat "$f" ;;
   *" create -f "*) f="${a#* create -f }"; f="${f%% *}"; cp "$f" "$S/created-$(basename "$f")"; echo created ;;
@@ -1635,6 +1661,7 @@ STUB
 
   # the addresses of the install: the API servers of the kubeconfigs and the gateway hosts in the DNS, nothing dialed
   mkdir -p "$T/sec" "$T/scr" "$T/sh"
+  cp "$TOOLS/scripts/gate-outside-dial.py" "$T/sec/"
   printf 'apiVersion: v1\nclusters:\n- cluster:\n    server: https://203.0.113.1:6443\n  name: a\n' > "$T/sec/ka"
   printf 'apiVersion: v1\nclusters:\n- cluster:\n    server: https://203.0.113.24:6443\n  name: b\n' > "$T/sec/kb"
   sed 's#https://203.0.113.24:6443#https://api-b.example.org:6443#' "$T/sec/kb" > "$T/kb-name"
@@ -1648,13 +1675,13 @@ STUB
   [ $? = 1 ] && grep -q 'console.hw400.omani.works has no IPv4 address' "$T/t3.out"
   ok $? "targets: a console the DNS does not resolve stops before any Job"
 
-  # the run's NetworkPolicy: the addresses in, one exact /32 each out, TCP 6443 and 443 and UDP and TCP 53 only, the Pods of the run's Job only
+  # the run's NetworkPolicy: the addresses in, one exact /32 each out, TCP 6443, 443, 80, 8080 and 8443 and UDP and TCP 53 only, the Pods of the run's Job only
   cmd_policy gate-9-1-live-abcdef ' 203.0.113.35, 203.0.113.1,203.0.113.1' > "$T/pol.json"
   jq -e '.kind == "NetworkPolicy" and .metadata.namespace == "acceptance-gate" and .metadata.name == "gate-9-1-live-abcdef"
     and .spec.podSelector == {"matchLabels": {"batch.kubernetes.io/job-name": "gate-9-1-live-abcdef"}} and .spec.policyTypes == ["Egress"]
     and .spec.egress == [{"to": [{"ipBlock": {"cidr": "203.0.113.1/32"}}, {"ipBlock": {"cidr": "203.0.113.35/32"}}],
-                          "ports": [{"protocol": "TCP", "port": 6443}, {"protocol": "TCP", "port": 443}, {"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]' "$T/pol.json" > /dev/null
-  ok $? "policy: each address once as an exact /32, TCP 6443 and 443 and UDP and TCP 53 only, for the Pods of the run's Job only"
+                          "ports": [{"protocol": "TCP", "port": 6443}, {"protocol": "TCP", "port": 443}, {"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}, {"protocol": "TCP", "port": 80}, {"protocol": "TCP", "port": 8080}, {"protocol": "TCP", "port": 8443}]}]' "$T/pol.json" > /dev/null
+  ok $? "policy: each address once as an exact /32, TCP 6443, 443, 80, 8080 and 8443 and UDP and TCP 53 only, for the Pods of the run's Job only"
   local bad_t rc_t=0
   for bad_t in '' ' , ' '203.0.113.0/24' '0.0.0.0' '203.0.113.256' '127.0.0.1' '224.0.0.1' 'console.hw399.omani.works' '203.0.113.1,*'; do
     ( cmd_policy gate-9-1-live-abcdef "$bad_t" ) > /dev/null 2>&1; [ $? = 2 ] || { echo "not refused: '$bad_t'"; rc_t=1; }
@@ -1693,8 +1720,24 @@ STUB
   # applies it. For each: whether the suite ran (with exactly its inputs of today), the state, the commit
   # decision and the result word. The status is the engine's (cutoverreconcile.Decide):
   # cutoverComplete|failedStep|currentStep|autoRetryHalted|autoRetryStep|autoRetryCount|autoRetryLimit|autoRetryNextAt
+  # Its outside-addresses answers from the documents the job wrote: every region file must hold the nodes and the three
+  # ConfigMaps. How an address is chosen is the suite's own, and tested there (outside_address_test.go).
   cat > "$T/bin/sovereign-acceptance" <<'STUB'
 #!/usr/bin/env bash
+if [ "${1:-}" = outside-addresses ]; then
+  # the program of a release older than the subcommand
+  [ -z "${STUB_OLD_PROGRAM:-}" ] || { echo "usage: sovereign-acceptance run|discover|mint-session|waf-proof [flags]  (see README.md)" >&2; exit 2; }
+  # an error of the program: its exit code and its message
+  [ -z "${STUB_OUTSIDE_RC:-}" ] || { echo "$STUB_OUTSIDE_ERR" >&2; exit "$STUB_OUTSIDE_RC"; }
+  shift; [ "$#" = 2 ] || exit 2; list=""
+  for f in "$@"; do
+    r="$(basename "$f" .json)"
+    [ "$(jq -s -c '[.[] | .metadata.name // "nodes"]' "$f")" = '["nodes","infrastructure-facts","cilium-config","sovereign-network-registry"]' ] \
+      || { echo "outside-addresses: no control-plane node of region $r has an ExternalIP address" >&2; exit 2; }
+    list="$list,$(jq -r -s --arg r "$r" '.[1].data["facts.auto.tfvars.json"] | fromjson | .control_plane_public_ips_json | fromjson | .[$r]' "$f")"
+  done
+  echo "${list#,}"; exit 0
+fi
 d=""; p=""; for x in "$@"; do [ "$p" = --record-dir ] && d="$x"; p="$x"; done
 echo "$(env | sed -n 's/^\(ACCEPT_[A-Z0-9_]*\)=.*/\1/p' | sort | paste -sd' ') capabilities=${ACCEPT_CAPABILITIES:-}" > "$STUB_DIR/suite.env"
 echo "ACCEPTANCE run env=$ENV_LABEL result=PASS"
@@ -1871,7 +1914,7 @@ STUB
     && grep -qx 'GATE-OUTPUT rc=1' "$T/w7.out" && ! grep -q 'sec/kb' "$T/calls"
   ok $? "wait: the addresses end at once when a region cannot be read, naming it, without reading the other"
   # Two regions on two providers: the node of region a states its outside address, the node of region b does not,
-  # and the installation's network registry holds it. The tool is this repository's own, as it is in the Job.
+  # and the installation's facts and its network registry hold it. The tool is this repository's own, as it is in the Job.
   reset_stub
   cp "$TOOLS/scripts/gate-outside-dial.py" "$T/sec/"
   # fx FILE ENTRIES PROGRAM ARGS...: the object PROGRAM makes; entries is the registry's list, own the entry of each region
@@ -1887,6 +1930,8 @@ STUB
   fx "$T/nodesb.json" "$reg" '{items: [node("control-plane"; [["InternalIP", "10.1.0.5"]]), node("worker"; [["ExternalIP", "198.51.100.8"]])]}'
   fx "$T/cilium-configa.json" "$reg" 'own("mesh-a"; "1")'; fx "$T/cilium-configb.json" "$reg" 'own("mesh-b"; "2")'
   fx "$T/sovereign-network-registrya.json" "$reg" registry; cp "$T/sovereign-network-registrya.json" "$T/sovereign-network-registryb.json"
+  facts='cm("infrastructure-facts"; {"facts.auto.tfvars.json": ({region_code: $r, control_plane_public_ips_json: ({a: "203.0.113.1", b: "192.0.2.44"} | tojson)} | tojson)})'
+  fx "$T/infrastructure-factsa.json" "$reg" "$facts" --arg r a; fx "$T/infrastructure-factsb.json" "$reg" "$facts" --arg r b
   # What region_addresses reads out of one region's file: ra NAME WANTED-ADDRESSES FILE...
   mkdir -p "$T/ra"
   ra() { local name="$1" want="$2"; shift 2; cat "$@" > "$T/ra/b.json"
@@ -1912,19 +1957,44 @@ STUB
   echo '{' > "$T/ra/b.json"; o="$(region_addresses "$T/ra/a.json" "$T/ra/b.json" 2> /dev/null)"; [ "$?" = 2 ] && [ -z "$o" ]
   ok $? "region-addresses: a file that cannot be read is refused, and no region is printed"
   ( SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5; inner_setup; inner_addresses ) > "$T/w8.out" 2>&1
-  grep -qx 'GATE-OUTPUT list=192.0.2.44,203.0.113.1' "$T/w8.out" && grep -qx 'GATE-OUTPUT rc=0' "$T/w8.out"
-  ok $? "addresses: both regions of two providers, from the node or else from the network registry"
+  grep -qx 'GATE-OUTPUT list=203.0.113.1,192.0.2.44' "$T/w8.out" && grep -qx 'GATE-OUTPUT rc=0' "$T/w8.out" \
+    && grep -q '^GATE-OUTPUT way=the program of the commit under test' "$T/w8.out"
+  ok $? "addresses: both regions of two providers, as the program of the commit under test finds them"
   ( export STUB_NO_RECORD=1; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
     inner_setup; inner_addresses ) > "$T/w9.out" 2>&1
   grep -q '^gate: the ConfigMap flux-system/sovereign-network-registry of region b (203.0.113.24) could not be read: Error from server (Forbidden)' "$T/w9.out" \
-    && grep -q '^gate-outside-dial: region b: no control-plane node has an ExternalIP address' "$T/w9.out" && grep -qx 'GATE-OUTPUT rc=1' "$T/w9.out"
+    && grep -q '^outside-addresses: no control-plane node of region a has an ExternalIP address' "$T/w9.out" && grep -qx 'GATE-OUTPUT rc=1' "$T/w9.out"
   ok $? "addresses: a region without an outside address is an error that names it"
-  body="$(awk '/^ +for r in a b; do$/ {f = 1; b = ""} f {sub(/^            /, ""); b = b $0 "\n"} f && /gate-outside-dial.py addresses/ {printf "%s", b; exit}' "$wf")"
-  ( cd "$TOOLS" && d="$T/w10" && mkdir -p "$d" && cp "$T/sec/ka" "$d/a.yaml" && cp "$T/sec/kb" "$d/b.yaml" && export d \
-    && bash --noprofile --norc -euo pipefail -c "$body"$'\n''echo "list=$list"' ) > "$T/w10.out" 2>&1
-  [ -n "$body" ] && grep -qx 'list=192.0.2.44,203.0.113.1' "$T/w10.out"
+  # An installation created from an older release: its program answers with its usage line and exit 2.
+  ( export STUB_OLD_PROGRAM=1 STUB_NO_RECORD=1; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
+    inner_setup; inner_addresses ) > "$T/w11.out" 2>&1
+  grep -q '^gate-outside-dial: region b: no control-plane node has an ExternalIP address' "$T/w11.out" && grep -qx 'GATE-OUTPUT rc=1' "$T/w11.out"
+  ok $? "addresses: an older program and a region without an outside address is an error that names it"
+  ( export STUB_OLD_PROGRAM=1; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
+    inner_setup; inner_addresses ) > "$T/w12.out" 2>&1
+  grep -qx 'GATE-OUTPUT list=192.0.2.44,203.0.113.1' "$T/w12.out" && grep -qx 'GATE-OUTPUT rc=0' "$T/w12.out" \
+    && grep -q '^GATE-OUTPUT way=the ExternalIP of the control-plane nodes or else the network registry: ' "$T/w12.out"
+  ok $? "addresses: an older program without the subcommand: from the nodes or else the registry, and the output says so"
+  # Every other error is passed on and never covered by the older way: oa NAME EXIT-CODE MESSAGE
+  cp "$T/nodesa.json" "$T/ra/a.json"; cat "$nb" "$cb" "$rb" > "$T/ra/b.json"
+  oa() { o="$(STUB_OUTSIDE_RC="$2" STUB_OUTSIDE_ERR="$3" outside_addresses "$T/sec/gate-outside-dial.py" "$T/ra/a.json" "$T/ra/b.json" 2> "$T/ra/err")"
+    [ "$?" = 2 ] && [ -z "$o" ] && [ "$(cat "$T/ra/err")" = "$3"$'\n'"gate-parent-job: sovereign-acceptance outside-addresses ended with exit code $2" ]
+    ok $? "outside-addresses: $1 is passed on, the older way is not taken"; }
+  oa "an error of the program's own" 2 'outside-addresses: no control-plane node of region b'
+  oa "a usage line that names the subcommand" 2 'usage: sovereign-acceptance run|discover|mint-session|waf-proof|outside-addresses [flags]  (see README.md)'
+  oa "another exit code beside an old usage line" 1 'usage: sovereign-acceptance run|discover|mint-session|waf-proof [flags]  (see README.md)'
+  o="$(PATH=/usr/bin:/bin; outside_addresses "$T/sec/gate-outside-dial.py" "$T/ra/a.json" "$T/ra/b.json" 2> "$T/ra/err")"
+  [ "$?" = 2 ] && [ -z "$o" ] && grep -qx 'gate-parent-job: sovereign-acceptance outside-addresses ended with exit code 127' "$T/ra/err"
+  ok $? "outside-addresses: a program that is not there is an error, the older way is not taken"
+  body="$(awk '/^ +for r in a b; do$/ {f = 1; b = ""} f {sub(/^            /, ""); b = b $0 "\n"} f && /gate-parent-job.sh outside-addresses/ {printf "%s", b; exit}' "$wf")"
+  # wb OUT [NAME=VALUE]: that text, as GitHub runs it, with the outputs it wrote
+  wb() { ( cd "$TOOLS" && d="$T/$1" && mkdir -p "$d" && cp "$T/sec/ka" "$d/a.yaml" && cp "$T/sec/kb" "$d/b.yaml" && export d "${@:2}" \
+    && bash --noprofile --norc -euo pipefail -c "$body"$'\n''cat "$o/outputs"' ) > "$T/$1.out" 2>&1; }
+  wb w10; [ -n "$body" ] && grep -qx 'list=203.0.113.1,192.0.2.44' "$T/w10.out" && grep -q '^way=the program of the commit under test' "$T/w10.out"
   ok $? "workflow: a run on its own machine reads the same addresses"
-  rm -f "$T"/nodes*.json "$T"/cilium-config*.json "$T"/sovereign-network-registry*.json "$T/sec/gate-outside-dial.py"
+  wb w13 STUB_OLD_PROGRAM=1; [ -n "$body" ] && grep -qx 'list=192.0.2.44,203.0.113.1' "$T/w13.out" && grep -q '^way=the ExternalIP of the control-plane nodes or else' "$T/w13.out"
+  ok $? "workflow: a run on its own machine takes the older way for an older program too"
+  rm -f "$T"/nodes*.json "$T"/cilium-config*.json "$T"/sovereign-network-registry*.json "$T"/infrastructure-facts*.json "$T/sec/gate-outside-dial.py"
 
   # the manifests
   mkdir -p "$T/tools/scripts" "$T/m"
@@ -2415,6 +2485,7 @@ case "${1:-}" in
   preflight) shift; cmd_preflight "$@" ;;
   targets) shift; cmd_targets "$@" ;;
   region-addresses) shift; region_addresses "$@" ;;
+  outside-addresses) shift; outside_addresses "$TOOLS/scripts/gate-outside-dial.py" "$@" ;;
   policy) shift; cmd_policy "$@" ;;
   image) shift; cmd_image "$@" ;;
   run) shift; cmd_run "$@" ;;
