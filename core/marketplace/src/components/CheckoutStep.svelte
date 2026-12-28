@@ -413,7 +413,21 @@
   // A repeat that is refused for its content says nothing about the first
   // sending, which may still be on its way. So the question about the key follows
   // at once, and its answer counts.
+  // Before a repeat the page asks, as before every order: a billing that does not
+  // know the question does not know the key either and would take the money again.
+  // "Ordered", for this Organization, is the answer already. Any other refusal of
+  // the question leaves only the question about the key, which never pays. Without
+  // an answer nothing is sent, and the order stays kept.
   async function sendAgain(attempt: CheckoutAttempt) {
+    if (!attempt.asksOnly) {
+      const { tenant_id, promo_code, ...content } = attempt.purchase;
+      try {
+        await askWhetherOrdered(content);
+      } catch (e: any) {
+        if (!refusesRepeat(e) || alreadyOrdered(e)?.tenantId === attempt.tenant.id) throw e;
+        return await createCheckout(questionAbout(attempt).purchase, attempt.key);
+      }
+    }
     try {
       return await createCheckout(attempt.purchase, attempt.key);
     } catch (e: any) {

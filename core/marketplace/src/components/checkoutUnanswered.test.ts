@@ -45,6 +45,7 @@ let sessionOver = false;
 let plansOffered = ['s', 'm', 'l', 'xl'];
 let refuseRepeats: number | null = null; // every order is refused with this, before billing looks at its key
 let refuseLookup: number | null = null; // the question before a new order is refused with this
+let unseen = false; // the question comes before billing booked the order, so the order is sent again
 let refuseQuestions: number | null = null; // ... and every question (0: no answer at all)
 let hideAnswer: number | null = null; // the next checkout does its work, but the browser gets this status
 let oldBilling = false; // billing is still the release that knows neither the key nor the question
@@ -135,6 +136,8 @@ function server(path: string, method: string, body: any, key: string | null): { 
   if (path === '/api/billing/checkout' && oldBilling) {
     if (!body.plan_id || !body.tenant_id) return { status: 400, body: { error: 'plan_id and tenant_id are required' } };
     sent.push({ key, body });
+    // It prices the order before it books it, and reads only the fields it knows.
+    if (body.spend_limit_month && body.overage_mode !== 'grow') return { status: 400, body: { error: 'spend_limit_month applies only in grow mode' } };
     if (balance < TOTAL) return { status: 402, body: { error: 'insufficient-credit', missing_micro: (TOTAL - balance) * 1000 } };
     balance -= TOTAL;
     orders.push({ id: `order-${orders.length + 1}`, key: null, tenant: body.tenant_id, body: JSON.stringify(body), at: serverNow });
@@ -143,7 +146,7 @@ function server(path: string, method: string, body: any, key: string | null): { 
   if (path === '/api/billing/checkout' && body.asks_only && !body.tenant_id) {
     questions.push(body);
     if (refuseLookup) return { status: refuseLookup, body: { error: 'x' } };
-    return earlier(body) ?? ok({ already_ordered: false });
+    return (unseen ? null : earlier(body)) ?? ok({ already_ordered: false });
   }
   if (path === '/api/billing/checkout') {
     sent.push({ key, body });
@@ -226,7 +229,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   orgs = []; created = 0; orders = []; balance = 0; vouchers = {}; redeemed = new Set();
   loseCheckoutAnswer = false; networkDown = false; orgsFailOnce = false; refuseNext = null; sent = [];
-  questions = []; refuseLookup = null;
+  questions = []; refuseLookup = null; unseen = false;
   plansOffered = ['s', 'm', 'l', 'xl']; refuseRepeats = null; refuseQuestions = null;
   answers = new Map(); ended = []; endedUnanswered = [];
   hideAnswer = null; otherTab = null; starts = []; oldBilling = false;
@@ -243,6 +246,9 @@ beforeEach(() => {
     if (networkDown) throw failed();
     if (path === '/api/billing/checkout' && !JSON.parse(String(init?.body)).tenant_id) {
       const a = server(path, 'POST', JSON.parse(String(init?.body)), key);
+      // "Already ordered", for the Organization of the kept order, is its answer too.
+      const kept = unansweredCheckout('user-1');
+      if (kept && (a.body as any)?.tenant_id === kept.tenant.id) answers.set(kept.key, [...(answers.get(kept.key) ?? []), a]);
       return new Response(JSON.stringify(a.body), { status: a.status });
     }
     if (path === '/api/billing/checkout' && raw200 !== null) {
@@ -371,6 +377,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     localStorage.setItem('org-cart', JSON.stringify({ ...CART, orgName: 'Other Co', subdomain: 'other-co', apps: ['1', '2'] }));
     await load();
     expect(panel()?.textContent).toContain('demo-co');
+    unseen = true;
     await press();
     expect(sent).toHaveLength(2);
     expect(sent[1]).toEqual(sent[0]);
@@ -399,6 +406,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     await press();
     loseCheckoutAnswer = false;
     refuseNext = status;
+    unseen = true;
     await press();
     expect(panel()).not.toBeNull();
     expect(error()).not.toBe('');
@@ -442,6 +450,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
   it.each([400, 402, 403, 404, 409, 410, 413, 422])('a repeat refused with %i, the first one paid: the question finds it and its console opens', async (status) => {
     await lost();
     refuseRepeats = status;
+    unseen = true;
     await press();
     expect(sent.at(-1)).toMatchObject({ key: sent[0].key, body: { asks_only: true } });
     expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
@@ -749,6 +758,96 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       expect(orgs).toHaveLength(1);
     });
 
+    it('BSS-621: paid, the answer lost, asked for while a billing answers that cannot recognise a repeat: one order, one debit', async () => {
+      await lost();
+      oldBilling = true;
+      await press();
+      paidOnce();
+      await press();
+      await load();
+      await press();
+      paidOnce();
+      expect(error()).toBe(ATTEMPT_STRINGS.stillNoAnswer);
+      expect(panel()).not.toBeNull();
+      // The order stayed kept, so the billing that knows it answers for it.
+      oldBilling = false;
+      await press();
+      expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+      expect(unansweredCheckout('user-1')).toBeNull();
+      paidOnce();
+    });
+
+    it('BSS-621: the question says that the kept order was paid: it opens, and nothing is sent again', async () => {
+      await lost();
+      const push = questions.push.bind(questions);
+      // Whatever comes after the question reaches a billing that cannot recognise a repeat.
+      questions.push = (q) => { const n = push(q); queueMicrotask(() => { oldBilling = true; }); return n; };
+      await press();
+      paidOnce();
+      expect(sent).toHaveLength(1);
+      expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+      expect(unansweredCheckout('user-1')).toBeNull();
+    });
+
+    it.each([400, 403, 404])('the question before a repeat is refused with %i: only the question about the key follows, and it finds the order', async (status) => {
+      await lost();
+      refuseLookup = status;
+      await press();
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toMatchObject({ key: sent[0].key, body: { asks_only: true } });
+      expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+      paidOnce();
+    });
+
+    it('a kept order that was not placed, and the same purchase paid for another Organization: it is not sent again', async () => {
+      balance = 20_000;
+      refuseNext = 503;
+      await load();
+      await press();
+      const [{ key }] = sent;
+      const org = server('/api/tenant/orgs', 'POST', { slug: 'another-name' }, null).body as { id: string };
+      server('/api/billing/checkout', 'POST', { ...sent[0].body, tenant_id: org.id }, 'the-key-of-another-device');
+      await press();
+      expect(sent.at(-1)).toMatchObject({ key, body: { asks_only: true } });
+      expect(sent).toHaveLength(3);
+      expect(error()).toBe(ATTEMPT_STRINGS.neverPlaced);
+      paidOnce();
+    });
+
+    it('the question before a repeat gets no answer: the order is not sent again and stays kept', async () => {
+      await lost();
+      refuseLookup = 503;
+      await press();
+      expect(error()).toBe(ATTEMPT_STRINGS.stillNoAnswer);
+      expect(sent).toHaveLength(1);
+      expect(unansweredCheckout('user-1')).not.toBeNull();
+      refuseLookup = null;
+      await press();
+      expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+      paidOnce();
+    });
+
+    it('a voucher order that was signed out of, asked for while a billing answers that cannot recognise a repeat: nothing is paid', async () => {
+      vouchers.GIFT = { omr: 20, left: 5 };
+      await load();
+      await type('GIFT');
+      loseCheckoutAnswer = true;
+      await press();
+      loseCheckoutAnswer = false;
+      await logout();
+      localStorage.setItem('org-token', 'tok-1');
+      localStorage.setItem('org-cart', JSON.stringify(CART));
+      await load();
+      oldBilling = true;
+      await press();
+      paidOnce();
+      expect(unansweredCheckout('user-1')).not.toBeNull();
+      oldBilling = false;
+      await press();
+      expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+      paidOnce();
+    });
+
     it('the question gets no answer and the browser knows the Organization: nothing is sent', async () => {
       balance = 20_000;
       knownOrganization();
@@ -842,6 +941,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
   it.each(['{}', 'null', '{"paid_by_credit":false}', '<html>sign in</html>'])('a repeat answered 200 with %s is no answer: the order stays kept', async (text) => {
     await lost();
     raw200 = text;
+    unseen = true;
     await press();
     expect(error()).toBe(ATTEMPT_STRINGS.stillNoAnswer);
     await load();
@@ -864,6 +964,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       await lost(); // paid; its Organization still waits for the start
       clock.mockReturnValue(real + clockAsked);
       serverNow = hours;
+      unseen = true;
       await load();
       await press();
       expect(sent[1]).toEqual(sent[0]);
@@ -1062,6 +1163,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       orgs = [];
       notOwner = true;
       refuseQuestions = 0;
+      unseen = true;
       await press();
       expect(panel()).not.toBeNull();
       expect(error()).toBe(ATTEMPT_STRINGS.stillNoAnswer);
