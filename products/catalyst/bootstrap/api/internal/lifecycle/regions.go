@@ -276,6 +276,11 @@ var variableClasses = map[string]varClass{
 	// No writer: removed at _shared/cloudinit-control-plane.tftpl:599-600 in
 	// favour of SOVEREIGN_LB_IP (found file of SOV-970).
 	"SOVEREIGN_CONTROL_PLANE_IP": classLeftOut,
+	// Written live by the first boot, both together: the region's own pod range
+	// and the switch of its route controller (aws/main.tf,
+	// provider_substitutes_yaml). The switch is left out with the range, so no
+	// document turns the controller on without a range; the kit's default is off.
+	"REGION_POD_CIDR": classLeftOut, "REGION_CLOUD_ROUTES": classLeftOut,
 }
 
 // localConsume are the values that make a region consume its own registry

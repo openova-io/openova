@@ -68381,3 +68381,475 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "An ARM machine can join a Sovereign as a node. Before, 1 of 156 workflow files built for linux/arm64, so the platform's own Pods could not start on such a machine. Now every first-party image is published under one digest for both architectures: first the images that a DaemonSet runs on every node, because a node without them is not Ready, then the rest. The programs that check and copy a release read both architectures, so that a missing one is found at the cut and not on the node. An image of another project that a DaemonSet of the kit runs and that has no linux/arm64 is named in a list with its reason. The builds stay on the platform's own check machines, and the time that a build takes before and after stands in the change. When the change is larger than one task may be, the DaemonSets' images are this row and the rest becomes a row of its own. Proof: a guard reads which first-party images the DaemonSets of the kit run and fails for one that is not built for both; it is red before. The release builder refuses a first-party image that lacks one of the two. On an installation an ARM machine joins, becomes Ready and runs every DaemonSet of the kit that is not on the list. The last part needs an installation with such a machine."
+- id: SOV-681
+  title: "The node disk driver takes a changed cloud key with no act by hand"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - core/cmd/sovereign-ops/internal/storageroll/**
+  - core/cmd/sovereign-ops/main.go
+  - core/cmd/sovereign-ops/main_test.go
+  - docs/RUNBOOKS.md
+  - platform/self-sovereign-cutover/chart/templates/rbac.yaml
+  - platform/self-sovereign-cutover/chart/tests/cutover-contract.sh
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "When a Sovereign gets a new cloud key, the disk driver on every node works with it and nobody touches a node. It follows decision record 0060, which comes with SOV-674. Before, read in the code, the driver's Pod of a node takes a changed key only when it is replaced, and that waits until the node is emptied. Now the command `sovereign-ops roll-storage-nodes` goes through the nodes one at a time: it takes the same lock as a reboot of a node, empties the node, lets the driver's Pod be replaced, reads back that the new Pod runs on the new key, and opens the node again. A node is never left closed for new Pods, also when the command is stopped in the middle and run again. A node that cannot be emptied is named, and the ones after it wait. SOV-675 calls the command. Proof: tests stop the command at each stage and find no node left closed, two runs at once never on two nodes, and a Pod that still has the old key never counted as done; they are red before. On an installation every node's driver runs on the new key and no volume was taken from a running Pod. The last part needs an installation. A second reader reads the change before it merges."
+- id: SOV-682
+  title: "The key of the etcd snapshot uploads follows a changed cloud key on every node"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - clusters/_template/bootstrap-kit/04a-bp-system-upgrade-controller.yaml
+  - clusters/_template/providers/**
+  - core/cmd/sovereign-ops/internal/etcdsnapshotkey/**
+  - core/cmd/sovereign-ops/internal/releasebuild/**
+  - core/cmd/sovereign-ops/main.go
+  - docs/RUNBOOKS.md
+  - platform/machine-operations/**
+  - platform/openbao/chart/**
+  - platform/system-upgrade-controller/**
+  - products/catalyst/bootstrap/api/cmd/machine-controller/**
+  - products/catalyst/bootstrap/api/internal/machines/**
+  - tests/e2e/bootstrap-kit/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The snapshots of the cluster's own state keep reaching the object store when the cloud key changes. It follows decision record 0060, which comes with SOV-674. Before, read in the code, the key of these uploads is written at a node's first boot and no program changes it later. Now each control-plane node takes the changed key by itself, one node after the other, without a restart of K3s, and proves the key with the object store before it counts as moved. Point B3 of decision record 0036 stays: the key is a file that only root reads, and no Secret object holds it. SOV-675 calls it and reads which node has moved. Proof: tests give a node a changed key and find the file replaced as a whole, with its owner and rights kept, K3s not restarted, and a node whose new key is refused still on the old one and named; they are red before. On an installation a snapshot is uploaded with the new key from every control-plane node. The last part needs an installation. A second reader reads the change before it merges."
+- id: SOV-683
+  title: "What each cloud does with a key is measured before a Sovereign ends one"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-675, FND-644]
+  touches:
+  - core/cmd/sovereign-ops/internal/rotation/**
+  - docs/RUNBOOKS.md
+  - infra/providers/*/profile.yaml
+  - infra/providers/_contract/**
+  - products/catalyst/bootstrap/api/internal/providers/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A Sovereign ends its first cloud key only where it is known how that cloud behaves. It follows decision record 0060, which comes with SOV-674. Three things are measured for each cloud pack: what the cloud answers to a key that is switched off, how late it reports the last use of a key, and whether the address of its identity service lets a caller make and end keys of its own. The measurement uses a key of the gate's own and never one that other installations share. The results stand in the pack's profile with the day they were measured, and the replacement takes its waiting times and its reading of an answer from there. Until a pack's measurement is recorded, the replacement does not pass its switch-off step on that pack, leaves the first key valid and says why in the status. Proof: a test gives the replacement a pack without a recorded measurement and finds it stopped before the switch-off with that reason, and another gives it a recorded one and finds it going on; the first is red before. The measurement needs an account at each cloud. A second reader reads the change before it merges."
+- id: SOV-684
+  title: "A separate object-storage key is replaced together with the cloud key"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-675]
+  touches:
+  - core/cmd/sovereign-ops/internal/rotation/**
+  - infra/providers/*/profile.yaml
+  - infra/providers/_contract/**
+  - products/catalyst/bootstrap/api/internal/providers/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "On a cloud where the object store has a key of its own, that key too is known to no one but the Sovereign after the cutover. It follows decision record 0060, which comes with SOV-674. SOV-675 replaces the cloud key. Now a pack that names a separate key for the object store has it replaced in the same run, by the same steps and with the same proofs: the new key is made and proven, every reader in every region moves to it, and only then the first one is ended and shown to be refused. A key that is marked as shared is left alone. A pack without a separate key goes the way it went before. Proof: a test with a pack that has two keys breaks the run off at each stage and finds the first object-storage key still valid and in use, and at the end both first keys refused; it is red before. On an installation the backups and the snapshots go on with the new key. The last part needs an installation. A second reader reads the change before it merges."
+- id: FND-645
+  title: "The gate judges the ended first key on an environment that has stood for eight days"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: GATE
+  depends_on: []
+  after: [SOV-675]
+  touches:
+  - .github/workflows/foundation-gate-standing.yaml
+  - docs/contracts/**
+  - docs/ledger/gates.yaml
+  - tests/acceptance/sovereign/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The proof that a Sovereign's first cloud key has ended is taken at a time when it can be true. Decision record 0060 gives the replacement minimum times, so the first key ends about a week after the cutover, and a fresh test installation is gone long before. Now the check is judged on a standing environment, at the earliest eight days after its replacement began: the cloud refuses the first key, and the installation works on its new one. On a younger installation the check says not due, with the day from which it is, and counts neither as passed nor as failed. The check never ends a key itself. Proof: tests against a recorded status find it not due on the seventh day, red on the eighth when the first key still works, and green when it is refused; they are red before. The last part needs a standing environment."
+- id: SOV-685
+  title: "The proof of a cutover step can be neither skipped nor misled"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-671]
+  touches:
+  - platform/self-sovereign-cutover/chart/**
+  - products/catalyst/bootstrap/api/internal/handler/cutover*.go
+  - products/catalyst/bootstrap/api/internal/registrypivot/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A Sovereign that reports its cutover as complete is independent on every node. SOV-671 lets a repeated step prove its nodes again; four things are left. A step that an older engine recorded as done without its proof is proven again before the end of the cutover is written. The end check asks every node for the final state, only the Sovereign's own registry, and not for an earlier one. The switch of the nodes' target after the copy takes place also when the engine is stopped between the end of the copy and the switch. And the proof counts the nodes that exist: one that never answered is named, and the answer of a node that is gone does not count. Proof: one test for each of the four, all red before. On an installation the engine is stopped at both places, and the cutover ends well and only with every node in the final state. The last part needs an installation. A second reader reads the change before it merges."
+- id: SOV-686
+  title: "A release cut of a given commit runs the same guards as any other cut"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SOV-672]
+  touches:
+  - scripts/ci-runner/**
+  - scripts/release-candidate.sh
+  - tools/guards/cmd/release-cut/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Every release that is cut has passed the same guards, whichever way the cut was started. Before, read in the code, a cut that makes its own commit runs the release guards on it, and a cut that is given a commit does not run them. Now both run the same list on the commit that is released, before anything is published, and a guard that refuses, or that could not run, stops both. Proof: a test gives the cut a commit that one guard refuses and finds nothing published and the guard named; it is red before. A second one finds the same list of guards in both ways."
+- id: SOV-687
+  title: "The switch to the Sovereign's own registry is remembered"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-677]
+  touches:
+  - core/controllers/application/internal/controller/**
+  - core/controllers/organization/internal/controller/**
+  - core/controllers/pkg/upstream/**
+  - core/controllers/pkg/upstreamwatch/**
+  - products/catalyst/bootstrap/api/internal/handler/sovvars/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After the cutover the releases of the Organizations stay on the Sovereign's own registry, whatever happens to one document for a moment. SOV-677 makes the variables document the one source of the registry. Now a writer that has once seen the switch knows it also after a restart: while the document is missing or cannot be read, nothing is rendered with the origin's registry and the releases stay as they are. And a restart of a controller does not turn every Organization to not ready and back, because the state is reported only once the document has been read. Proof: a test removes the document after the switch and restarts the writer, and finds no release with the origin's registry and no change of an Organization's state; it is red before. An installation that has not switched yet renders as before."
+- id: CTL-629
+  title: "A removed child Sovereign can no longer call its parent"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [CTL-841]
+  touches:
+  - products/catalyst/bootstrap/api/internal/handler/deployments_delete*.go
+  - products/catalyst/bootstrap/api/internal/handler/janitor*.go
+  - products/catalyst/bootstrap/api/internal/notifycallers/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "When a child Sovereign is removed from its parent, its right to call the parent ends with it, for certain. The removal of that right is kept until it has succeeded: it is taken up again after a restart of the program and after an outage of the service that holds the right. A removal that was interrupted is finished, by a repetition of the request or by the parent itself, and leaves neither a file nor a login of the child behind; until then the child's cluster is never shown as the parent's own. The first-boot log of a removed installation stays readable as before. Proof: tests stop a removal at each step, start the program again and find the right gone, nothing of the child left and every other child untouched; they are red before. A second reader reads the change before it merges."
+- id: CTL-630
+  title: "A parent's pages show a child only as a child"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [CTL-841]
+  touches:
+  - products/catalyst/bootstrap/api/internal/handler/jobs*.go
+  - products/catalyst/bootstrap/api/internal/handler/parent_domains*.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An administrator of a Sovereign that has children reads on each page what belongs to it. The jobs page of a child shows the child's own steps and never the cutover of the parent, whichever page is opened first after a start. The page of the parent domains takes the Sovereign's own record as the parent, by its identity and not by the order of names, and never a child that was handed over. Before, read in the code, both pages could take the other one's record. Proof: a test opens a child's jobs page first after a start and finds no step of the parent there, and a second one gives a handed-over child a name that sorts first and finds the parent's own domain; both are red before."
+- id: CTL-631
+  title: "The parent's hand-over route knows its caller first, and a wipe leaves no file of a destroyed cluster"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [CTL-841]
+  touches:
+  - products/catalyst/bootstrap/api/internal/handler/sovereign_secondary_kubeconfig*.go
+  - products/catalyst/bootstrap/api/internal/handler/wipe*.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The route on which a new region reports to its parent checks who calls before it reads what is sent, and it takes no more than such a report needs. A call that is not allowed is refused and stores nothing. And when an installation is wiped, every file that led to its clusters is gone from the parent, while its first-boot log and its record stay as the wipe keeps them today. Proof: a test for each caller that must be refused, one for a report that is too large, and one that lists the parent's files after a wipe; each is red before where the behaviour changes. A second reader reads the change before it merges."
+- id: SOV-688
+  title: "The guard for database archives also judges the databases of a pair"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SOV-648]
+  touches:
+  - platform/cnpg/README.md
+  - scripts/check-freshprov-image-registry.sh
+  - tools/guards/cmd/cnpg-backup/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A change that would leave a database of a two-region Sovereign without an archive is stopped before it merges. SOV-648 brings a guard that reads the rendered kit. The kit's default render does not hold the databases of a switched-on pair, so the guard does not see them. Now the kit is rendered a further time with the pair on, for both regions, and the guard judges every database there by the same rules. The guard fails when that render holds no database of a pair, so it cannot pass by seeing nothing. Proof: a test takes the archive setting from one database of the pair and finds the guard red with its name; it is red before."
+- id: SOV-689
+  title: "Every database a Sovereign runs has an archive and a backup"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: [SOV-648]
+  touches:
+  - platform/cnpg/**
+  - platform/notification/chart/**
+  - platform/postgres/**
+  - platform/temporal/chart/**
+  - platform/wordpress-tenant/chart/**
+  - tools/guards/cmd/cnpg-backup/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever stores data in a database on a Sovereign can get it back. SOV-648 gives the databases that have a bucket a working archive from their birth. Left are the databases that an Organization orders and the control-plane databases that have no bucket today, among them those of the workflow engine and of the notifications. Now each of them has a bucket, a continuous archive and a daily base backup, set by the same shared part of the charts, and the guard's list of databases without one is empty. An Organization reads only its own backups. The backup key of a database that a product brings itself is SEC-631 and is not repeated here. Proof: the guard is red for each of these databases before and green after with an empty list. On an installation every database reports a working archive and has a base backup, and one that an Organization ordered is restored into an empty one, where a known row is read. The last part needs an installation. A second reader reads the change before it merges."
+- id: SOV-690
+  title: "A database that never archived is upgraded without a hand"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: [SOV-648]
+  touches:
+  - docs/RUNBOOKS.md
+  - platform/cnpg/**
+  - platform/postgres/chart/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An installation that is older than SOV-648 gets its archives by an upgrade alone. SOV-648 gives a database its archive from its birth. Now a database that never archived takes the setting with the upgrade, begins to archive, makes its first base backup and lets go of the log files it had kept, on its primary and on its followers, and no person acts. The removal of old backups after their time is proven on the object store of every cloud, with an old backup that is gone and a younger one that is still restored. And the runbook names, for a database whose login for the object store came late, the smallest act that is enough, which is no restart. Proof: a render test of the upgrade is red before. On an installation a database without an archive is upgraded and archives, and on each cloud the removal is read at the object store. The last part needs an installation on each cloud."
+- id: INF-634
+  title: "A machine that the Sovereign did not create joins it as a worker"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: SUBSTRATE
+  depends_on: []
+  after: [INF-633]
+  touches:
+  - docs/RUNBOOKS.md
+  - docs/contracts/C9-mutating-routes.yaml
+  - platform/crossplane-claims/chart/**
+  - platform/machine-operations/**
+  - products/catalyst/bootstrap/api/cmd/api/routes_sovereign.go
+  - products/catalyst/bootstrap/api/cmd/machine-controller/**
+  - products/catalyst/bootstrap/api/internal/machines/**
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An owner who has a machine already uses it in his Sovereign. INF-460 enrols such a machine for its care, its facts and its login; it does not make it a node. Now the owner names an enrolled machine and orders it as a worker. The Sovereign reads its operating system, its architecture, its room and its way to the cluster, and refuses with a plain reason what does not fit, before it changes anything on it. A machine that fits gets the same K3s version and the same registry settings as every other node, joins with its architecture as a label and with a taint that keeps every workload off that does not ask for it, and is ready when the parts that run on every node run there. The owner removes it again: its workloads move away first, then the machine leaves the cluster and nothing of the cluster and no login stays on it. A bare-metal server of another processor architecture is the first case; it needs the images of INF-633. Proof: tests with a stand-in machine find a wrong system and an unknown architecture refused with nothing changed, a join that was broken off finished by a second run, and nothing left after a removal; they are red before. On an installation a server of another architecture joins, is ready, runs a workload that asks for it and no other, and leaves again. The last part needs an installation with such a machine. A second reader reads the change before it merges."
+- id: FND-646
+  title: "A chart test never ends red on a closed pipe"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - platform/*/chart/tests/*.sh
+  - products/*/chart/tests/*.sh
+  - tools/guards/cmd/pipe-cannot-break/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A check round is red only when something is wrong. Before, seen in a round of an unrelated change, a test of the sign-in chart ended with exit 141 after every case before it had passed: it sends the chart's render through a pipe to a program that stops reading at its first match, and by chance of timing the renderer was still writing. The guard pipe-cannot-break refuses this shape for grep, head, awk and sed, and does not know a program in another language that leaves its loop early. Now that test takes the whole render first and searches it then. Every chart test is searched for the same shape and repaired where it is found, and the guard names a new one, for a program written in the line as well. Proof: a test of the guard gives it such a reader and finds it refused with file and line, and one that reads to the end accepted; the first is red before, and so is the guard over the chart tests of today. The repaired test passes many times in a row with a renderer that writes slowly."
