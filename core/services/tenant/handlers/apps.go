@@ -139,7 +139,7 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	wait, endWait := personWait(r)
 	defer endWait()
 	if err := org.AtomicAppendApps(wait, tenantID, toDeploy, appStates); err != nil {
-		if wait.Err() != nil {
+		if waitedInVain(wait, err) {
 			stillChanging(w, tenantID, err)
 			return
 		}
@@ -292,7 +292,7 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	wait, endWait := personWait(r)
 	defer endWait()
 	if err := org.SetAppState(wait, tenantID, target.ID, "uninstalling"); err != nil {
-		if wait.Err() != nil {
+		if waitedInVain(wait, err) {
 			stillChanging(w, tenantID, err)
 			return
 		}

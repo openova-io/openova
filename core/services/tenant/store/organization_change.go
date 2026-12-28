@@ -42,6 +42,10 @@ const (
 	firstPause, longestPause = 2 * time.Millisecond, 50 * time.Millisecond
 )
 
+// ErrAnotherChange says that the caller's time ended while another change of the
+// same Organization had not. Nothing was written.
+var ErrAnotherChange = errors.New("store: another change of the organization has not ended")
+
 // claim is one row of tenant_changes: somebody writes version N of the tenant.
 type claim struct {
 	ID       string    `bson:"_id"` // <tenant id>|<N>: the unique index decides
@@ -128,7 +132,9 @@ func detached(ctx context.Context) (context.Context, context.CancelFunc) {
 // change runs write for the record that fulfils filter, as the only change of
 // that record. false: no record fulfils the filter and nothing was written.
 //
-// ctx is the caller's and bounds only the reading and the waiting. From the
+// ctx is the caller's and bounds only the reading and the waiting. A wait that
+// ends without its turn is an ErrAnotherChange, also when the end of the time
+// reaches the database first and comes back as an error of its own. From the
 // claim on the change has its own time limit: a caller who hangs up would
 // otherwise leave a write behind that nobody waits for and nobody announces.
 //
@@ -136,15 +142,24 @@ func detached(ctx context.Context) (context.Context, context.CancelFunc) {
 // stays, and holds the next change off until a late write can no longer come.
 func (o *LockedOrganization) change(ctx context.Context, filter bson.D,
 	write func(context.Context, fencedChange) (bool, error)) (bool, error) {
-	pause, began, told := firstPause, time.Now(), false
+	pause, began, told, waiting := firstPause, time.Now(), false, false
+	unread := func(err error) error {
+		if waiting {
+			return fmt.Errorf("%w: %w", ErrAnotherChange, err)
+		}
+		return err
+	}
 	for {
 		cur, err := o.read(ctx, filter)
-		if err != nil || cur == nil {
-			return false, err
+		if err != nil {
+			return false, unread(err)
+		}
+		if cur == nil {
+			return false, nil
 		}
 		next, busy, err := o.nextVersion(ctx, cur.Version)
 		if err != nil {
-			return false, err
+			return false, unread(err)
 		}
 		if !busy {
 			c := fencedChange{current: cur, filter: fence(filter, cur.Version), version: next}
@@ -153,6 +168,7 @@ func (o *LockedOrganization) change(ctx context.Context, filter bson.D,
 				return done, err
 			}
 		}
+		waiting = true
 		if waited := time.Since(began); waited > writeLimit && !told {
 			told = true
 			slog.Warn("store: another change of this organization has not ended in time; waiting for it",
@@ -160,7 +176,7 @@ func (o *LockedOrganization) change(ctx context.Context, filter bson.D,
 		}
 		select {
 		case <-ctx.Done():
-			return false, fmt.Errorf("store: waiting for another process's change of organization %s: %w", o.id, ctx.Err())
+			return false, fmt.Errorf("%w: organization %s: %w", ErrAnotherChange, o.id, ctx.Err())
 		case <-time.After(pause):
 			pause = min(2*pause, longestPause)
 		}

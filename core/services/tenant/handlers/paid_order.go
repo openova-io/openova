@@ -24,6 +24,12 @@ func personWait(r *http.Request) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(r.Context(), userWait)
 }
 
+// waitedInVain tells whether err is the end of the wait: the wait's own time is
+// over, or the store says that the other change had not ended.
+func waitedInVain(wait context.Context, err error) bool {
+	return wait.Err() != nil || errors.Is(err, store.ErrAnotherChange)
+}
+
 // stillChanging tells a person that his wait ended before the other change did.
 func stillChanging(w http.ResponseWriter, id string, err error) {
 	slog.Warn("the request ended while it waited for another change of the Organization", "tenant_id", id, "error", err)

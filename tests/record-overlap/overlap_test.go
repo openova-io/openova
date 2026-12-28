@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/FerretDB/FerretDB/ferretdb"
+	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
@@ -32,6 +33,16 @@ var (
 	client *mongo.Client // nil without the variable
 	dbSeq  atomic.Int64
 )
+
+// onUpdate is the key of a func() in a caller's context: it is called when an
+// update of that caller starts on its way to the database.
+type onUpdate struct{}
+
+func tellTheCaller(ctx context.Context, e *event.CommandStartedEvent) {
+	if f, ok := ctx.Value(onUpdate{}).(func()); ok && e.CommandName == "update" {
+		f()
+	}
+}
 
 func TestMain(m *testing.M) {
 	dsn := os.Getenv(dsnVariable)
@@ -53,7 +64,8 @@ func TestMain(m *testing.M) {
 		defer close(ended)
 		_ = f.Run(ctx)
 	}()
-	if client, err = mongo.Connect(options.Client().ApplyURI(f.MongoDBURI())); err != nil {
+	if client, err = mongo.Connect(options.Client().ApplyURI(f.MongoDBURI()).
+		SetMonitor(&event.CommandMonitor{Started: tellTheCaller})); err != nil {
 		fmt.Println("no connection to the document database:", err)
 		os.Exit(1)
 	}
