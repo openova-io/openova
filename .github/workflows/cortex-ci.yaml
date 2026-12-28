@@ -20,11 +20,15 @@ on:
   pull_request:
     paths:
       - 'products/cortex/**'
+      # read by a test of products/cortex/internal/auth
+      - 'platform/keycloak/chart/templates/configmap-per-org-realms.yaml'
       - '.github/workflows/cortex-ci.yaml'
   push:
     branches: [main]
     paths:
       - 'products/cortex/**'
+      # read by a test of products/cortex/internal/auth
+      - 'platform/keycloak/chart/templates/configmap-per-org-realms.yaml'
       - '.github/workflows/cortex-ci.yaml'
 
 permissions:

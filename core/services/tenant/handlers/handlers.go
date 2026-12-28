@@ -52,7 +52,7 @@ var reservedSlugs = func() map[string]bool {
 		reloader seaweedfs shared-data sigstore-system sso-bridge
 		tempo trivy-system valkey velero vllm vpa
 		admin catalyst-admin catalyst-developer catalyst-operator catalyst-owner catalyst-viewer
-		developer openova-users operator org-admin owner sovereign-admin sovereign-admins sovereign-ops
+		developer openova-users operator org-admin org-admins org-ops org-viewers owner sovereign-admin sovereign-admins sovereign-ops
 		sovereign-viewers viewer
 	`) {
 		m[s] = true

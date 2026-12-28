@@ -6,14 +6,18 @@
 //	    --embed-dimensions <64..4096> [--rerank-alias <alias>] [--model-gateway-url <address>]
 //	    --originals-dir <folder> --definitions-file <file> [--max-upload-mb 50] [--model-key-file <file>]
 //	    --agent-issuer <https address> --agent-keys-url <address> [--organization <slug>]
-//	    [--listen :8080] [--health-listen :9090]
+//	    [--member-groups <name,name>] [--listen :8080] [--health-listen :9090]
 //
 // The query process applies the store's migrations, connects with the role cortex_query and
 // serves on --listen POST /v1/search, GET /v1/sources, POST /v1/sources/{id}/documents, GET
 // /v1/documents/{id}, GET /v1/documents/{id}/content, DELETE /v1/documents/{id}, GET /v1/events,
 // GET /v1/models and POST /v1/chat/completions, every call behind the check of a token
 // of the Organization's realm, whose issuer is --issuer (the chart value identity.issuerURL);
-// the realm's key set is found through the issuer's OpenID configuration. It serves POST /mcp,
+// the realm's key set is found through the issuer's OpenID configuration. --member-groups names
+// the groups of that realm whose people read what is shared with the Organization's members: by
+// default the three of a realm of its own (auth.MemberGroups), in the realm the Sovereign's own
+// Organizations share the Organization's group there; empty: nobody, and one line in the log at
+// start. It serves POST /mcp,
 // the tools of package mcp, to agents only, counted as every other route: behind the check of an
 // agent token of catalyst-api whose issuer is --agent-issuer and whose Organization is
 // --organization, signed by a key of the key set at --agent-keys-url (never found through
@@ -51,6 +55,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"strings"
 	"syscall"
 	"time"
 
@@ -123,6 +128,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	healthListen := fs.String("health-listen", ":9090", "address of /healthz, /readyz and /metrics")
 	dbDir := fs.String("database-dir", "", "folder of the database binding (contract postgres v1)")
 	issuer := fs.String("issuer", "", "issuer of the Organization's realm, an https address")
+	memberGroups := fs.String("member-groups", strings.Join(auth.MemberGroups, ","), "groups of the realm whose people are the Organization's members, separated by commas; empty: nobody")
 	embedAlias := fs.String("embed-alias", "", "gateway alias for embeddings")
 	dims := fs.Int("embed-dimensions", 0, "vector length of the embedding alias, 64 to 4096")
 	rerankAlias := fs.String("rerank-alias", "", "gateway alias for rerank; empty: no rerank")
@@ -159,9 +165,16 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 		if client == nil {
 			client = &http.Client{Timeout: 30 * time.Second}
 		}
-		checker, err := auth.New(auth.Config{Issuer: *issuer, Keys: auth.DiscoveryKeySource(client, *issuer)})
+		members := []string{}
+		if *memberGroups != "" {
+			members = strings.Split(*memberGroups, ",")
+		}
+		checker, err := auth.New(auth.Config{Issuer: *issuer, Keys: auth.DiscoveryKeySource(client, *issuer), MemberGroups: members})
 		if err != nil {
 			return nil, nil, nil, err
+		}
+		if len(members) == 0 {
+			log.Warn("nobody reads what is shared with the Organization's members", "reason", "--member-groups is empty: the platform named no group of the Organization in this realm")
 		}
 		// Without an Organization no agent token can be admitted: /mcp answers every call 503.
 		var agentCheck func(context.Context, string) (auth.Caller, error)
