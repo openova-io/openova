@@ -31,7 +31,7 @@
 
 set -euo pipefail
 
-CHART_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)" # absolute: the check round passes a relative path, and the cd below moves away from it
 # Absolute path to THIS script's own directory (chart/tests), captured BEFORE
 # the `cd "$CHART_DIR"` below. Sibling test scripts (image-registry-coverage.sh)
 # are resolved via ${SCRIPT_DIR} so the lookup is robust when the CI harness
