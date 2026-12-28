@@ -5,6 +5,11 @@
 # Rule G7 of scripts/check-service-model.py counts the entries of the shared file; an entry leaves when its
 # Blueprint is published to the catalogue or its folder is deleted.
 exclusions:
+  - blueprint: bp-capability-images
+    reason: >-
+      Bootstrap-kit-owned — installs from slot 06d (06d-capability-images.yaml). The order between
+      the images of a capability and its workload on every region; it has no surface of its own and
+      is not a catalog item.
   - blueprint: bp-catalyst-edge-routes
     reason: >-
       Bootstrap-kit-owned — installs from slot 13e (13e-bp-catalyst-secondary-edge-routes.yaml).

@@ -230,6 +230,9 @@ resources:
   # 06c — release-sync (SOV-520): a CronJob in every region that copies a
   # new release into the local registry before it moves the local tag.
   - 06c-release-sync.yaml
+  # 06d — capability-images (SOV-627): the images of a capability that is
+  # switched on after the cutover come before its workload.
+  - 06d-capability-images.yaml
   # bp-opentelemetry-operator (slot 19c) — Wave 5.41 chart-split (#2227).
   # Installs Operator + Instrumentation CRD BEFORE bp-opentelemetry (slot
   # 20) creates the Catalyst default Instrumentation CR. Eliminates the

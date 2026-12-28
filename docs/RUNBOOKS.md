@@ -606,7 +606,11 @@ release repository holds no tag of the version before the promotion.
 The cutover's step 3 copies the release the environment runs
 (`RELEASE_RUNNING_VERSION`) from the same place, and writes it into the local
 registry at the release's own paths and version tag; after the cutover every
-reader finds it there. A candidate that is gone from the origin stops the step
+reader finds it there. The images of a capability that is switched off
+(`capabilities` in the release's image list) stay out of the copy; when the
+capability is switched on after the cutover, the release `capability-images`
+(slot 06d) copies them and checks their signatures before the capability's own
+release starts. A candidate that is gone from the origin stops the step
 before it copies anything: move the environment to a promoted release first.
 When a Workspace reports that it cannot find the tag, read
 the log of the last Job of that CronJob.
@@ -1229,6 +1233,8 @@ A Sovereign that reaches no origin registry takes a release from a file. `sovere
 Both run the copy of `closure-copy` against a registry the process serves on a loopback address from the file, so a release in a file is checked as a release on a registry is: every digest present, every listed tag at its digest, `catalyst-bom` and `catalyst-kit` signed by the release key of `RELEASE_PUBLIC_KEY_B64`, never by a key the file carries. `bundle-load` verifies the whole file before it writes a byte to the region's registry. Each needs a writable `TMPDIR` with room for twice the closure, besides the room of the bundle file.
 
 `bundle-load` moves no channel tag. The CronJob `flux-system/release-sync` (`clusters/_template/release-sync/cronjob.yaml`) does: with `ORIGIN_REGISTRY_HOST` empty and `SOVEREIGN_CONSUME` local, it reads the releases loaded into `LOCAL_REGISTRY_HOST`, verifies the highest and copies nothing. With `RELEASE_AUTO` true it moves the channel tag to that release; otherwise it logs the release and leaves the tag. A loaded release that cannot be read or fails the check ends the run with an error (exit code 1); a verified release this Sovereign may not take (lower than the running version, or outside its upgrade path) is refused and logged as `release-sync: refused: ...; nothing is copied`.
+
+A bundle holds the whole release, also the images of every capability that is switched off. Where the region's registry lacks the images of a capability that is switched on after the cutover, the release `flux-system/capability-images` stays not Ready, its Job's log names the capability and asks for the bundle, and the capability waits. Load the bundle of the running release again with `bundle-load`; the release retries by itself and the capability starts.
 
 Gate check SOV-G14 (`tests/acceptance/sovereign/internal/suite/check_offline_bundle.go`) proves the path in each region without changing it: it creates the Pod `flux-system/sov-g14-offline-bundle` from the job template of `release-sync`, whose init containers run `bundle-make` of the release the region runs (`RELEASE_RUNNING_VERSION` of the ConfigMap `sovereign-release`) from the region's registry and `bundle-load` of that file back into it, and whose container runs `release-sync` with `ORIGIN_REGISTRY_HOST` empty and `RELEASE_AUTO` false. It passes only when the log says `nothing to do: the release <v> of the channel <c>, which an offline bundle loaded, is the release this Sovereign runs` for the release `<v>` it bundled, fails on a refusal, an idle run, a line of the origin or another release, and deletes the Pod.
 

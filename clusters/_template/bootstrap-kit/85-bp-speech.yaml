@@ -30,7 +30,9 @@
 # dependsOn: bp-bge (slot 42), whose release creates and owns the Namespace
 # model-serving in every region (this chart renders no Namespace), and
 # storage-ready (slot 15b), the last step of the region's foundation; the
-# release itself binds no volume. Nothing waits for this release.
+# release itself binds no volume; and capability-images (slot 06d), which
+# fetches the images of the capability when it is switched on after the
+# cutover. Nothing waits for this release.
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -49,6 +51,9 @@ spec:
     - name: bp-bge
       namespace: flux-system
     - name: storage-ready
+      namespace: flux-system
+    # The images of the capability come first (slot 06d, SOV-627).
+    - name: capability-images
       namespace: flux-system
   chart:
     spec:

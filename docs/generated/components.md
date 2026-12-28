@@ -21,6 +21,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/aws-ebs-csi | bp-aws-ebs-csi | bp-aws-ebs-csi | unlisted | 55d |
 | platform/bge | bp-bge | bp-bge | listed | 42 |
 | platform/bp-vcluster-helmrepo | bp-vcluster-helmrepo | bp-vcluster-helmrepo | unlisted | 60 |
+| platform/capability-images | bp-capability-images | bp-capability-images | unlisted | 06d |
 | platform/capability-probe | bp-capability-probe | bp-capability-probe | unlisted | - |
 | platform/catalyst-edge-routes | bp-catalyst-edge-routes | bp-catalyst-edge-routes | unlisted | 13e |
 | platform/cert-manager | bp-cert-manager | bp-cert-manager | unlisted | 02 |

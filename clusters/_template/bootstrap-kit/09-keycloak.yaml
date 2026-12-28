@@ -57,6 +57,10 @@ spec:
   dependsOn:
     - name: bp-cert-manager
       namespace: flux-system
+    # KEYCLOAK_OPEN_BANKING: the images of a capability that is switched on
+    # after the cutover come first (slot 06d, SOV-627).
+    - name: capability-images
+      namespace: flux-system
     # bp-gateway-api (issue #503): chart ships an HTTPRoute template;
     # gateway.networking.k8s.io/v1 CRDs must be registered first.
     - name: bp-gateway-api
