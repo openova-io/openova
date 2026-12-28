@@ -1112,7 +1112,7 @@ run "first_boot_sends_over_a_checked_connection" {
   }
 
   assert {
-    condition     = alltrue([for t in values(local.cp_cloud_init_by_region) : length(regexall("curl [^\n]*Authorization: Bearer", t)) == 0 && length(regexall("-H @/var/lib/catalyst/push\\.header", t)) >= 3])
+    condition     = alltrue([for t in values(local.cp_cloud_init_by_region) : length(regexall("curl [^\n]*Authorization: Bearer", t)) == 0 && length(regexall("-H @/var/lib/catalyst/push\\.header", t)) >= 2 && length(regexall("sh /var/lib/catalyst/push[')]", t)) == 2])
     error_message = "INF-625: the token must reach curl through /var/lib/catalyst/push.header, never as an argument."
   }
 
