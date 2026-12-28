@@ -205,8 +205,7 @@ const (
 	// #5437: the SNAPSHOT step (its success is a point-in-time capture of a
 	// moving upstream — see cutover_snapshot_steps.go) and the PIVOT BOUNDARY
 	// step (from which the mirrored repo becomes the live GitOps source and
-	// later steps commit sovereign-local changes onto it). Only earlier charts,
-	// which an installed Sovereign may hold, ship them: SOV-240 deleted both.
+	// later steps commit sovereign-local changes onto it). In earlier charts only (SOV-240).
 	cutoverStepGiteaMirror      = "gitea-mirror"
 	cutoverStepFluxGitRepoPatch = "flux-gitrepository-patch"
 	// #5014: the step whose Job applies the 10-min deny-egress hold. The
