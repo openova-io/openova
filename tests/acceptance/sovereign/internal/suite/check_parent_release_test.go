@@ -103,7 +103,7 @@ func TestParentHoldsNothingCheck(t *testing.T) {
 		}, []string{"the parent still holds bootstrapKey=true, dnsZone=<nil>, kubeconfigs=2"}},
 		{"the parent keeps the deployment record", func(w *releaseWorld) { w.custody.AllHolds["deploymentRecord"] = "live" },
 			[]string{"the parent still holds deploymentRecord=live"}},
-		{"the release did not revoke the bootstrap key", func(w *releaseWorld) {
+		{"the release did not pass credential-revoke", func(w *releaseWorld) {
 			w.status = strings.Replace(releaseDone, `"release.credential-revoke":"done",`, "", 1)
 		}, []string{"the parent release did not pass credential-revoke"}},
 		{"no cutover status", func(w *releaseWorld) { w.status = `{"items":[]}` }, []string{

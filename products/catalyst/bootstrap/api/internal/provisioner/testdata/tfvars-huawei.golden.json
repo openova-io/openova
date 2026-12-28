@@ -99,9 +99,11 @@
   "sovereign_subdomain": "hw",
   "ssh_public_key": "ssh-ed25519 AAAAgoldentestkeyhw owner@example.com",
   "variables": {
+    "CLOUD_CREDENTIAL_FINGERPRINT": "",
     "CLOUD_CREDENTIAL_MODE": "supplied",
     "CLOUD_CREDENTIAL_ROTATION_NONCE": "",
     "CLOUD_CREDENTIAL_ROTATION_SCHEDULE": "0 2 1 * *",
+    "CLOUD_CREDENTIAL_SHARED": "true",
     "DNS_MODE": "delegated",
     "DNS_UPSTREAM_API_URL": "",
     "GITOPS_REPO_URL": "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack",

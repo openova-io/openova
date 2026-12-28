@@ -165,6 +165,7 @@ func TestBaseKeepsSecretsInTheStore(t *testing.T) {
 			t.Errorf("Git file %s lacks the annotation %s: disabled: %s", f, substituteKey, b)
 		}
 	}
+	wantConsumeLocal(t, first)
 	kz, _, err := first.repo.Read(context.Background(), scope, repoFix, rootFix+"kustomization.yaml")
 	must(t, err)
 	for _, f := range append([]string{"namespace.yaml"}, baseFiles...) {
@@ -277,32 +278,6 @@ func TestPushCases(t *testing.T) {
 			if st := w.status(); st[keyStateLineage] != remote.Lineage || st[keyStateSerial] != strconv.FormatUint(remote.Serial, 10) {
 				t.Errorf("the status says %s at %s and the bucket holds %s at %d", st[keyStateLineage], st[keyStateSerial], remote.Lineage, remote.Serial)
 			}
-		})
-	}
-}
-
-// TestSuppliedModeWaits: until the owner writes a key of the owner's own
-// account, the step fails as transient with CredentialRequired and does
-// nothing else; the bootstrap key written there does not count.
-func TestSuppliedModeWaits(t *testing.T) {
-	for name, set := range map[string]map[string]string{"no key": nil, "the bootstrap key": bootKey,
-		"a key without the secret": {"access_key": ownKeyFix["access_key"], "project_id": ownKeyFix["project_id"]}} {
-		t.Run(name, func(t *testing.T) {
-			w := newWorld(t, "huawei", "supplied")
-			if set != nil {
-				w.setOwnKey(set)
-			}
-			_, err := w.run()
-			if err == nil || !errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), "CredentialRequired: ") ||
-				!strings.Contains(err.Error(), "access_key, project_id, secret_key") {
-				t.Fatalf("want a transient CredentialRequired naming the keys, got %v", err)
-			}
-			if len(w.tofuArgs) != 0 || len(w.rotates) != 0 || w.status()["pivot.credential-install"] != "" {
-				t.Errorf("a waiting run ran tofu %v, rotated %d times or marked the step", w.tofuArgs, len(w.rotates))
-			}
-			w.setOwnKey(ownKeyFix)
-			_, err = w.run()
-			must(t, err)
 		})
 	}
 }

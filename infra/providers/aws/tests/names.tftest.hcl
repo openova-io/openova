@@ -750,3 +750,19 @@ run "the_workers_have_the_registry_map_of_the_control_plane" {
     error_message = "The control plane's registry map is not the workers'."
   }
 }
+
+# SOV-677: a worker replaced after the switch reads the file the inputs give
+# then: the pivot has set SOVEREIGN_CONSUME to local, so every address in it is
+# the Sovereign's own registry, and the origin's login is gone from it.
+run "a_worker_replaced_after_the_switch_asks_its_own_registry" {
+  command = plan
+  variables {
+    harbor_robot_token = "robot-openova-secret"
+    variables          = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, { SOVEREIGN_CONSUME = "local" })
+  }
+
+  assert {
+    condition     = jsonencode(distinct(flatten([for n, m in jsondecode(aws_s3_object.worker_registries.content).mirrors : m.endpoint]))) == jsonencode(["https://${var.variables["LOCAL_REGISTRY_HOST"]}"]) && jsonencode(jsondecode(aws_s3_object.worker_registries.content).configs) == "{}"
+    error_message = "The workers' registry file names another registry than the Sovereign's own, or holds the origin's login."
+  }
+}

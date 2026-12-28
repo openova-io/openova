@@ -132,6 +132,11 @@ exists.
   the region whose cluster holds the ConfigMap), `sovereign_fqdn` and
   `deployment_id` (CLD-173; the keys and their rules are section 2.2 of
   `infra/providers/PROVIDER-INTERFACE.md`).
+- One variable of a node pool is a value of the region and no field of the
+  composite resource: `sovereign_consume`, the Flux substitute
+  `SOVEREIGN_CONSUME`. This value and the base inputs change at different
+  moments of the switch, so `local` in one of them is enough: a node made
+  after the switch asks the Sovereign's own registry alone.
 - The join token of a node pool is not a fact: it is Secret
   `catalyst-infra/k3s-join`, key `token`, which first boot writes in every
   region from that region's agent token.

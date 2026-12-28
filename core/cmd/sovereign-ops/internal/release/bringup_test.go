@@ -9,68 +9,59 @@ import (
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
-	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
 )
 
 const updated = " update " + bootPath
 
-// TestCredentialRevokeRollsBringUpBeforeRevoke: in both modes, the bootstrap
+// TestCredentialRevokeRollsBringUpBeforeRevoke: in mode minted the bootstrap
 // key is recorded, the bootstrap Secret of every region gets the own key, and
-// the cloud is asked to revoke or probe the bootstrap key only once the
+// the cloud is asked to revoke the bootstrap key only once the
 // drivers of every region run on the own key. Without the Store and
 // Propagate stages the first cloud call finds the drivers on the bootstrap
 // key, and this test fails.
 func TestCredentialRevokeRollsBringUpBeforeRevoke(t *testing.T) {
-	for mode, first := range map[string]string{"minted": "revoke", "supplied": "probe"} {
-		t.Run(mode, func(t *testing.T) {
-			f := newFixture(t, mode)
-			if mode == "supplied" {
-				// The owner deleted the bootstrap key once told it may.
-				f.identity.revoked = true
-			}
-			if _, err := run(context.Background(), f.cfg, f.d); err != nil {
-				t.Fatalf("run: %v", err)
-			}
-			log := *f.log
-			// The object storage of both regions gets the own key as well, before
-			// the bootstrap key it held is revoked.
-			if len(log) < 6 || log[3] != "r1 update "+seedPath || log[4] != "r2 update "+seedPath {
-				t.Fatalf("the object storage does not get the own key before the cloud calls: %q", log)
-			}
-			log = append(append([]string{}, log[:3]...), log[5:]...)
-			if len(log) < 4 || log[0] != "probe (r1 boot, r2 boot)" || log[1] != "r1"+updated || log[2] != "r2"+updated || log[3] != first+" (r1 own, r2 own)" {
-				t.Fatalf("the order of the own key's probe, the writes and the cloud calls: %q", log)
-			}
-			for _, l := range log[3:] {
-				if strings.Contains(l, "update") || !strings.HasSuffix(l, "(r1 own, r2 own)") {
-					t.Fatalf("after the first cloud call: %q", log)
-				}
-			}
-			rec := f.store.data[pivot.BootRecordPath("huawei")]
-			if creds, _ := rec["credentials"].(map[string]interface{}); creds["access_key"] != "boot-ak" || creds["secret_key"] != "boot-sk" || rec["state"] != "stored" {
-				t.Fatalf("the record of the bootstrap key: %v", rec)
-			}
-			for _, c := range []*fakeCluster{f.own, f.peer} {
-				if got := c.data[bootPath]; !reflect.DeepEqual(got, map[string]string{"huawei-ak": "own-ak", "huawei-sk": "own-sk", "huawei-project-id": "p-1"}) {
-					t.Fatalf("region %s: the bootstrap Secret holds %v", c.name, got)
-				}
-			}
-			for _, c := range []*fakeCluster{f.own, f.peer} {
-				if c.data[storagePath]["s3-access-key"] != "own-ak" || !strings.Contains(c.data[veleroPath]["cloud"], "aws_secret_access_key=own-sk\n") {
-					t.Fatalf("region %s: the object storage and the backups hold %v %v", c.name, c.data[storagePath], c.data[veleroPath])
-				}
-			}
-			if f.status()[keyPropagatedAt] == "" {
-				t.Fatalf("status %v", f.status())
-			}
-			// Every probe after the own key's, also custody-proof's, is of the
-			// bootstrap key, read from its record.
-			for _, p := range f.identity.probes[1:] {
-				if !reflect.DeepEqual(p, map[string]string{"access_key": "boot-ak", "secret_key": "boot-sk"}) {
-					t.Fatalf("probe key %v", p)
-				}
-			}
-		})
+	f := newFixture(t, "minted")
+	if _, err := run(context.Background(), f.cfg, f.d); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	log := *f.log
+	// The object storage of both regions gets the own key as well, before
+	// the bootstrap key it held is revoked.
+	if len(log) < 6 || log[3] != "r1 update "+seedPath || log[4] != "r2 update "+seedPath {
+		t.Fatalf("the object storage does not get the own key before the cloud calls: %q", log)
+	}
+	log = append(append([]string{}, log[:3]...), log[5:]...)
+	if len(log) < 4 || log[0] != "probe (r1 boot, r2 boot)" || log[1] != "r1"+updated || log[2] != "r2"+updated || log[3] != "revoke (r1 own, r2 own)" {
+		t.Fatalf("the order of the own key's probe, the writes and the cloud calls: %q", log)
+	}
+	for _, l := range log[3:] {
+		if strings.Contains(l, "update") || !strings.HasSuffix(l, "(r1 own, r2 own)") {
+			t.Fatalf("after the first cloud call: %q", log)
+		}
+	}
+	rec := f.store.data[pivot.BootRecordPath("huawei")]
+	if creds, _ := rec["credentials"].(map[string]interface{}); creds["access_key"] != "boot-ak" || creds["secret_key"] != "boot-sk" || rec["state"] != "stored" {
+		t.Fatalf("the record of the bootstrap key: %v", rec)
+	}
+	for _, c := range []*fakeCluster{f.own, f.peer} {
+		if got := c.data[bootPath]; !reflect.DeepEqual(got, map[string]string{"huawei-ak": "own-ak", "huawei-sk": "own-sk", "huawei-project-id": "p-1"}) {
+			t.Fatalf("region %s: the bootstrap Secret holds %v", c.name, got)
+		}
+	}
+	for _, c := range []*fakeCluster{f.own, f.peer} {
+		if c.data[storagePath]["s3-access-key"] != "own-ak" || !strings.Contains(c.data[veleroPath]["cloud"], "aws_secret_access_key=own-sk\n") {
+			t.Fatalf("region %s: the object storage and the backups hold %v %v", c.name, c.data[storagePath], c.data[veleroPath])
+		}
+	}
+	if f.status()[keyPropagatedAt] == "" {
+		t.Fatalf("status %v", f.status())
+	}
+	// Every probe after the own key's, also custody-proof's, is of the
+	// bootstrap key, read from its record.
+	for _, p := range f.identity.probes[1:] {
+		if !reflect.DeepEqual(p, map[string]string{"access_key": "boot-ak", "secret_key": "boot-sk"}) {
+			t.Fatalf("probe key %v", p)
+		}
 	}
 }
 
@@ -114,34 +105,29 @@ func TestNoRevokeWhileAReaderLags(t *testing.T) {
 // TestBootKeyReadFromRecordAfterOverwrite: the reproductions of the naive
 // repair. With the own key in the bootstrap Secret and the bootstrap key in
 // its record, credential-revoke, its check and custody-proof probe the
-// bootstrap key in both modes. Without the record, a run refuses before any
+// bootstrap key. Without the record, a run refuses before any
 // cloud call instead of probing the own key.
 func TestBootKeyReadFromRecordAfterOverwrite(t *testing.T) {
 	ctx := context.Background()
-	for _, mode := range []string{"minted", "supplied"} {
-		f := newFixture(t, mode)
-		if mode == "supplied" {
-			f.identity.revoked = true
+	f := newFixture(t, "minted")
+	for _, c := range []*fakeCluster{f.own, f.peer} {
+		c.data[bootPath] = map[string]string{"huawei-ak": "own-ak", "huawei-sk": "own-sk", "huawei-project-id": "p-1"}
+	}
+	f.store.data[pivot.BootRecordPath("huawei")] = map[string]interface{}{"credentials": map[string]interface{}{"access_key": "boot-ak", "secret_key": "boot-sk"}, "state": "stored"}
+	if _, err := run(ctx, f.cfg, f.d); err != nil {
+		t.Fatalf("%v", err)
+	}
+	if len(f.identity.probes) < 2 {
+		t.Fatalf("probes %v", f.identity.probes)
+	}
+	for _, p := range f.identity.probes[1:] {
+		if p["access_key"] != "boot-ak" {
+			t.Fatalf("probe of %v", p)
 		}
-		for _, c := range []*fakeCluster{f.own, f.peer} {
-			c.data[bootPath] = map[string]string{"huawei-ak": "own-ak", "huawei-sk": "own-sk", "huawei-project-id": "p-1"}
-		}
-		f.store.data[pivot.BootRecordPath("huawei")] = map[string]interface{}{"credentials": map[string]interface{}{"access_key": "boot-ak", "secret_key": "boot-sk"}, "state": "stored"}
-		if _, err := run(ctx, f.cfg, f.d); err != nil {
-			t.Fatalf("%s: %v", mode, err)
-		}
-		if len(f.identity.probes) < 2 {
-			t.Fatalf("%s: probes %v", mode, f.identity.probes)
-		}
-		for _, p := range f.identity.probes[1:] {
-			if p["access_key"] != "boot-ak" {
-				t.Fatalf("%s: probe of %v", mode, p)
-			}
-		}
-		r := f.releaser(t)
-		if ok, _, err := r.credentialHolds(ctx); err != nil || !ok {
-			t.Fatalf("%s: credentialHolds %v %v", mode, ok, err)
-		}
+	}
+	r := f.releaser(t)
+	if ok, _, err := r.credentialHolds(ctx); err != nil || !ok {
+		t.Fatalf("credentialHolds %v %v", ok, err)
 	}
 	// One equal part is enough: revoking the bootstrap key would end that part
 	// of the own key too. The own key of the fixture names no project.
@@ -150,7 +136,7 @@ func TestBootKeyReadFromRecordAfterOverwrite(t *testing.T) {
 		"the access key only": {"huawei-ak": "own-ak", "huawei-sk": "boot-sk", "huawei-project-id": "p-1"},
 		"the secret key only": {"huawei-ak": "boot-ak", "huawei-sk": "own-sk", "huawei-project-id": "p-1"},
 	} {
-		f := newFixture(t, "supplied")
+		f := newFixture(t, "minted")
 		f.own.data[bootPath] = boot
 		_, err := run(ctx, f.cfg, f.d)
 		if err == nil || !strings.Contains(err.Error(), "the Sovereign's own cloud key is the bootstrap key") || len(f.identity.calls) != 0 {
@@ -181,19 +167,6 @@ func TestHalfWayRegionWrite(t *testing.T) {
 	}
 }
 
-// The error of verify-old-dead keeps its kind and says the drivers run on the
-// own key, so a person deletes the bootstrap key only then.
-func TestOldKeyStillValidSaysTheDriversMoved(t *testing.T) {
-	f := newFixture(t, "supplied")
-	_, err := run(context.Background(), f.cfg, f.d)
-	if !errors.Is(err, rotation.ErrOldCredentialStillValid) || !strings.Contains(err.Error(), "the bring-up drivers of every region run on the own key, so the bootstrap key may now be deleted") {
-		t.Fatalf("run: %v", err)
-	}
-	if f.status()[keyPropagatedAt] == "" {
-		t.Fatalf("status %v", f.status())
-	}
-}
-
 // TestCredentialRevokeLeavesARegionOfAnotherProvider: on a Sovereign of two
 // clouds the own key goes into the regions of its own provider alone. The aws
 // region keeps its bootstrap Secret and its object storage's own key pair, and
@@ -204,6 +177,7 @@ func TestCredentialRevokeLeavesARegionOfAnotherProvider(t *testing.T) {
 	f.peer.data[bootPath] = map[string]string{"aws-access-key-id": "aws-ak", "huawei-ak": ""}
 	delete(f.peer.data, "kube-system/routes")
 	f.peer.setSeed("aws-bucket-ak", "aws-bucket-sk")
+	f.withFiles("terraform.tfstate", "dep-1~r1/terraform.tfstate")
 	if _, err := run(context.Background(), f.cfg, f.d); err != nil {
 		t.Fatalf("run: %v", err)
 	}

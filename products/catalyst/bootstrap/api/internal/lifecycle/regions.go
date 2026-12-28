@@ -169,6 +169,7 @@ var variableClasses = map[string]varClass{
 	"K3S_VERSION": classCopied, "K3S_UPGRADE_CONCURRENCY": classCopied,
 	"CLOUD_CREDENTIAL_MODE": classCopied, "CLOUD_CREDENTIAL_ROTATION_SCHEDULE": classCopied,
 	"CLOUD_CREDENTIAL_ROTATION_NONCE": classCopied, "GITOPS_REPO_URL": classCopied,
+	"CLOUD_CREDENTIAL_SHARED": classCopied, "CLOUD_CREDENTIAL_FINGERPRINT": classCopied,
 	"SOVEREIGN_TIME_ZONE": classCopied, "KURED_START_TIME": classCopied, "KURED_END_TIME": classCopied,
 	"KURED_TIME_ZONE": classCopied, "RINGS_DISABLED_JSON": classCopied,
 	// The region consumes its own registry with no origin: localConsume and
