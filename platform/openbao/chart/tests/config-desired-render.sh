@@ -11,7 +11,8 @@
 #   C1  MIGRATION COMPLETE: every policy and role the 1.2.71 auth-bootstrap
 #       wrote (LEGACY below, per render flag) is in the desired state, with
 #       the same bound ServiceAccount / namespace / policies and the same
-#       policy paths + capabilities;
+#       policy paths + capabilities; policy external-secrets-read is compared
+#       as its exact text in shell, yq and jq, before C8;
 #   C2  the self-initialisation writes NO policy and NO role except
 #       openbao-config-admin;
 #   C3  config-admin SCOPE: configuration surfaces only — no secret data (kv
@@ -206,14 +207,6 @@ init = seal["data"].get("initialize.hcl", "") if seal else ""
 # ── LEGACY: exactly what bp-openbao 1.2.71 auth-bootstrap wrote ───────────
 RW, R = ["create", "read", "update"], ["list", "read"]
 LEGACY_POLICIES = {
-    "external-secrets-read": (set(), {"secret/data/sso/*": ["read"], "secret/metadata/sso/*": R,
-                                   "secret/data/catalyst/*": ["read"], "secret/metadata/catalyst/*": R,
-                                   "secret/data/openova/apps/*": ["read"], "secret/metadata/openova/apps/*": R,
-                                   "secret/data/catalyst/tofu-phase0-archive": ["deny"],
-                                   "secret/metadata/catalyst/tofu-phase0-archive": ["deny"],
-                                   # SOV-655: the parts of the archive, below its index.
-                                   "secret/data/catalyst/tofu-phase0-archive/*": ["deny"],
-                                   "secret/metadata/catalyst/tofu-phase0-archive/*": ["deny"]}),
     "external-secrets-push": (set(), {"secret/data/catalyst/newapi/admin-token": RW, "secret/metadata/catalyst/newapi/admin-token": RW,
                                    "secret/data/openova/apps/*": RW, "secret/metadata/openova/apps/*": RW}),
     "sso-bridge-write": (set(), {"secret/data/sso/*": ["create", "delete", "list", "read", "update"], "secret/metadata/sso/*": ["delete", "list", "read"]}),
@@ -358,6 +351,22 @@ refused() {  # $1 the message the render must fail with, rest: helm flags
   local msg=$1; shift
   ! "${R[@]}" "$@" > /dev/null 2> "$TMP/err" && grep -q -F -- "$msg" "$TMP/err"
 }
+# C1, the one legacy policy LEGACY_POLICIES leaves out: external-secrets-read,
+# compared here as its exact text (shell, yq and jq). It reads three prefixes
+# and is denied the hand-over archive (SEC-080): its index, and the parts below
+# it (SOV-655).
+{
+  for p in 'sso' 'catalyst' 'openova/apps'; do
+    printf 'path "secret/data/%s/*" {\n  capabilities = ["read"]\n}\npath "secret/metadata/%s/*" {\n  capabilities = ["read", "list"]\n}\n' "$p" "$p"
+  done
+  for p in 'tofu-phase0-archive' 'tofu-phase0-archive/*'; do
+    printf 'path "secret/data/catalyst/%s" {\n  capabilities = ["deny"]\n}\npath "secret/metadata/catalyst/%s" {\n  capabilities = ["deny"]\n}\n' "$p" "$p"
+  done
+} > "$TMP/want-es-read.hcl"
+for f in default nocapi; do
+  check "C1 policy external-secrets-read ($f): reads sso/, catalyst/ and the apps prefix, denied the hand-over archive, its index and the parts below it" \
+    same_policy "$TMP/$f.yaml" external-secrets-read "$TMP/want-es-read.hcl"
+done
 producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' 'axon/sa/axon/model-credential/*' \
   'machine-ops/sa/+/enrol-*' 'vm-migration-system/sa/vm-migration-worker/source-*' '+/shared/user-*' '+/shared/model-key-*' > "$TMP/want-capi.hcl"
 producer_text '+/shared/binding-*' 'pack-x/sa/probe/binding-x/e1' > "$TMP/want-binding.hcl"

@@ -1,7 +1,7 @@
 // handover_export_retry.go — shared retry policy for the mother→child
 // handover exports (#3747).
 //
-// ROOT CAUSE (hw158, ab2135d4cf2d01e4, walked live 2026-06-17):
+// ROOT CAUSE (walked live on an installation, 2026-06-17):
 // Each handover export (tofu-archive, deployment-record, jobs,
 // secondary-kubeconfig) was a one-shot fire-and-forget goroutine with a
 // FIXED 5-minute total retry budget. fireHandover (phase1_watch.go) spawns
@@ -23,7 +23,7 @@
 // fireCutoverEngine, handover.go). So a lost export race => cutover never
 // arms => NS5 / Pillar-5 can never be walked zero-touch on a fresh prov.
 //
-// On hw158 the symptom was exactly this: handoverFiredAt=03:38:08 but
+// There the symptom was exactly this: handoverFiredAt=03:38:08 but
 // cutoverStartedAt empty + cutoverComplete=false hours later; a manual
 // POST /mint-handover-token (which re-fires the exports) sealed the archive
 // on attempt 1 and fired the cutover the moment the backend was reachable.
