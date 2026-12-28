@@ -143,6 +143,10 @@ type OrganizationSpec struct {
 	OverageStoppedUntil string `json:"overageStoppedUntil,omitempty"`
 	OverageStopReason   string `json:"overageStopReason,omitempty"`
 
+	// AgentPodModelProvider (SEC-627) lets the Organization's agent Pods reach
+	// four names of the model provider on 443. Absent = off.
+	AgentPodModelProvider bool `json:"agentPodModelProvider,omitempty"`
+
 	// Owners is the initial owner roster.
 	Owners []OrganizationOwner `json:"owners"`
 

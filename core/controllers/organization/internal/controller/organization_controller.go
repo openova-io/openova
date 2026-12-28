@@ -864,6 +864,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		VClusterImageRegistry:     r.VClusterImageRegistry,
 		OrgFenceAllowNamespaces:   r.OrgFenceAllowNamespaces,
 		AuthzListener:             authzListener,
+		AgentPodModelProvider:     org.Spec.AgentPodModelProvider,
 		OpenBaoAddr:               r.OpenBaoAddr,
 		OpenBaoListenerStage:      r.OpenBaoListenerStage,
 	})
@@ -888,7 +889,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// The manifests are committed in one commit per scope: the intent
 	// placeholder with org-intent, every other file with org-rendered.
 	var renderedFiles, intentFiles []gitwrite.FileChange
-	retired := gitops.RetiredHostAppsDocs(manifests) // NET-171: deleted in both trees and unindexed in this commit
+	retired := gitops.RetiredHostAppsDocs(manifests) // NET-171, SEC-627: deleted in both trees and unindexed in this commit
 	var listedRetired []string                       // the retired docs the shared index still lists: only these are deleted
 	paths := make([]string, 0, len(manifests))
 	for path := range manifests {

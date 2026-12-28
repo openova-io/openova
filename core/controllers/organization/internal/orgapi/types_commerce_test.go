@@ -190,3 +190,20 @@ func TestOrganizationSpec_OverageStopJSONKeys(t *testing.T) {
 		t.Errorf("absent stop leaked onto the wire: %s", bare)
 	}
 }
+
+// The switch for the model provider's names is read by the controller under
+// this key; off stays absent on the wire.
+func TestOrganizationSpec_AgentPodModelProviderJSONKey(t *testing.T) {
+	for on, want := range map[bool]bool{true: true, false: false} {
+		wire, err := json.Marshal(OrganizationSpec{Slug: "acme", AgentPodModelProvider: on})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(wire), `"agentPodModelProvider":true`); got != want {
+			t.Errorf("switch %v: the key on the wire is %v, want %v: %s", on, got, want, wire)
+		}
+		if !on && strings.Contains(string(wire), "agentPodModelProvider") {
+			t.Errorf("the switch that is off leaked onto the wire: %s", wire)
+		}
+	}
+}

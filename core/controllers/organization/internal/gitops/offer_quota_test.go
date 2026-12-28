@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -290,6 +291,27 @@ func withoutAgentPodExclusion(t *testing.T, out map[string][]byte) map[string][]
 	return cp
 }
 
+// withoutAgentPodNetwork returns a copy of out without the two documents of the
+// agent Pod's network (SEC-627) and their lines in the index of the host-side
+// tree. It fails unless the shared tree and the other regions' copy carry each
+// exactly once.
+func withoutAgentPodNetwork(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := maps.Clone(out)
+	for _, dir := range []string{SharedHostAppsDir, RegionBaselineHostAppsDir} {
+		index := dir + "/kustomization.yaml"
+		for _, doc := range []string{agentPodFenceDoc, agentPodWorkspaceDoc} {
+			line := "  - " + doc + "\n"
+			if _, ok := cp[dir+"/"+doc]; !ok || strings.Count(string(cp[index]), line) != 1 {
+				t.Fatalf("%s: %s is not rendered and indexed exactly once", dir, doc)
+			}
+			delete(cp, dir+"/"+doc)
+			cp[index] = []byte(strings.Replace(string(cp[index]), line, "", 1))
+		}
+	}
+	return cp
+}
+
 // wrapperHead is what the wrapper chart added to the virtual cluster's values:
 // the one key every value lies below.
 const wrapperHead = `    # The Blueprint chart wraps the upstream chart as its subchart
@@ -346,9 +368,10 @@ func withoutWrapperChart(t *testing.T, out map[string][]byte) map[string][]byte 
 // withoutListenerTLS requires each of its edits. It is taken without the
 // DNS pods the egress rule for port 53 is bound to, which came later as well;
 // withoutClusterDNSPeers requires them. It is taken without the wrapper chart
-// of the virtual cluster; withoutWrapperChart requires it. Last, it is taken
+// of the virtual cluster; withoutWrapperChart requires it. It is taken
 // without the exclusion of the agent Pods from the platform scope;
-// withoutAgentPodExclusion requires it.
+// withoutAgentPodExclusion requires it. Last, it is taken without the two
+// documents of the agent Pod's network; withoutAgentPodNetwork requires them.
 func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 	t.Parallel()
 	committed, err := offer.Parse(offer.Default().Raw)
@@ -386,7 +409,7 @@ func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 		if len(a) == 0 || !reflect.DeepEqual(a, b) {
 			t.Errorf("plan %q mode %q ceiling %q: the render with the default document differs from the one without an offer", c.plan, c.mode, c.cpu)
 		}
-		if got := renderDigest(withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, a)))))); got != c.digest {
+		if got := renderDigest(withoutAgentPodNetwork(t, withoutAgentPodExclusion(t, withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, a))))))); got != c.digest {
 			t.Errorf("plan %q mode %q ceiling %q: render digest %s, want %s (the bytes before BSS-103)", c.plan, c.mode, c.cpu, got, c.digest)
 		}
 	}
