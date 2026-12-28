@@ -531,6 +531,9 @@ func TestSyncLoadsTheObjectives(t *testing.T) {
 		if o.Metadata.Name == "database-archive" {
 			want = []string{"DatabaseArchiveFailing", "DatabaseArchiveWaiting"}
 		}
+		if o.Metadata.Name == "region-loss" {
+			want = []string{"RegionLossNotCovered"}
+		}
 		if !slices.Equal(alerts, want) {
 			t.Fatalf("%s: the ruler evaluates the alerts %v, want %v", o.Metadata.Name, alerts, want)
 		}

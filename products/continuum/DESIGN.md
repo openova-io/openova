@@ -132,7 +132,14 @@ entry.
 
 *What a person sees.* `RegionLossUnprotected`, `StandbyWaiting` and
 `PromotedWhileBehind` are conditions of the Continuum resource, and one event is
-written when one of them appears.
+written when one of them appears. `RegionLossCovered` is always there for a member
+with a database and two regions: `True` while a write waits for the peer, `False`
+with the reason in its message, `Unknown` where that cannot be read, which is
+never shown as covered. The time of its last change says since when. The Continuum
+page of the console shows it per database and for the installation. In the region
+of the writer the controller also reports `continuum_region_loss_uncovered`; the
+alert `RegionLossNotCovered` is sent when it stands at 1 for 15 minutes, and ends
+with it.
 
 *The local instance* is chosen by the database operator, not by Continuum: it
 names a Ready one and another when that one is no longer Ready. A drained or

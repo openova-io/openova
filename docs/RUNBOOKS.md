@@ -1410,6 +1410,20 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
 
 **To restore from an earlier life**, take the name of its archive from the record: `kubectl -n <namespace> get configmap <cluster>-archives -o yaml` (one key per archive, its value is the `destinationPath`; the record stays when the Cluster and its release are gone). Without the namespace, the names are the folders below `database/<region>/<namespace>/` in the bucket. The name goes into `externalClusters[].barmanObjectStore.serverName` of the restored Cluster. The retention of 30 days works only on the archive of the life that runs: the archives of earlier lives stay until a person removes them.
 
+### 2.31 The loss of a region is not covered
+
+Alert `RegionLossNotCovered`: for 15 minutes the database named in the alert has confirmed its writes without a copy in the peer region. It still answers. If the region of its writer were lost now, the writes since then could be lost.
+
+1. Read since when and why, in the region of the writer. The console shows the same on the Continuum page:
+   ```
+   kubectl get continuums.dr.openova.io -A -o json | jq -r '.items[] | . as $c | .status.conditions[]? | select(.type=="RegionLossCovered" and .status!="True") | [$c.metadata.namespace, $c.metadata.name, .status, .lastTransitionTime, .message] | @tsv'
+   ```
+2. In the peer region, read the copy: `kubectl -n <namespace> get cluster` and the log of its instance. An instance that does not start or does not stream is the usual cause: repair its volume, its node or the network path between the regions.
+3. The condition `StandbyWaiting` of the same resource says that the peer region has no copy ready to be waited for.
+4. `Unknown` raises no alert: the controller cannot read the state. Look at the controller's log and at the connection to the peer region.
+5. Do not start a planned move of the database while this stands.
+6. The proof: `RegionLossCovered` is `True`, and the alert ends. Nothing is switched back by hand: the writer waits for the copy again as soon as it has caught up.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

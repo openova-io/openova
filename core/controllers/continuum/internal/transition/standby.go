@@ -337,21 +337,31 @@ func standbyReleased(g Group, v View, p Policy) string {
 	var out []string
 	for _, m := range g.Members {
 		for _, r := range m.Regions {
-			f := v.Files[m.Key()][r].Fields
-			unpinned := stream(m, r, v).notApplying(f.PeerStandby)
-			if sr := standbyRegion(m, r); m.Stateful && sr != "" && f.Primary == r && (!f.PeerStandby || unpinned) && declared(m, r, v) {
-				why := waitsFor(m, r, sr, v, p)
-				switch {
-				case unpinned:
-					why = "the writer's file asks for the standby in " + sr + " and the writer's Cluster does not name it yet"
-				case why == "":
-					why = "the standby in " + sr + " has caught up"
-				}
-				out = append(out, fmt.Sprintf("%s: not yet protected against the loss of region %s, a write confirmed there may not be in %s: %s", m.App, r, sr, why))
+			if why := unprotected(m, r, v, p); why != "" {
+				out = append(out, m.App+": "+why)
 			}
 		}
 	}
 	return strings.Join(out, "; ")
+}
+
+// unprotected says why the member's writer in r does not wait for its peer (""
+// = it does, or nothing can be said of it).
+func unprotected(m Member, r string, v View, p Policy) string {
+	f := v.Files[m.Key()][r].Fields
+	unpinned := stream(m, r, v).notApplying(f.PeerStandby)
+	sr := standbyRegion(m, r)
+	if !m.Stateful || sr == "" || f.Primary != r || f.PeerStandby && !unpinned || !declared(m, r, v) {
+		return ""
+	}
+	why := waitsFor(m, r, sr, v, p)
+	switch {
+	case unpinned:
+		why = "the writer's file asks for the standby in " + sr + " and the writer's Cluster does not name it yet"
+	case why == "":
+		why = "the standby in " + sr + " has caught up"
+	}
+	return fmt.Sprintf("not yet protected against the loss of region %s, a write confirmed there may not be in %s: %s", r, sr, why)
 }
 
 // standbyWaiting names every writer whose writes may have waited for longer

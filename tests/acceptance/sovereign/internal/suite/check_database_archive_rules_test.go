@@ -11,8 +11,9 @@ import (
 	"testing"
 )
 
-// databaseArchiveRules is the one file of the observability folder that is no
-// objective: the alerts on the WAL archive of every database cluster.
+// databaseArchiveRules is, with regionLossRules, a file of the observability
+// folder that is no objective: the alerts on the WAL archive of every database
+// cluster.
 const databaseArchiveRules = "database-archive.yaml"
 
 // databaseArchiveAlert is what this test declares for one alert.

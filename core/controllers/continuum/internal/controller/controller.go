@@ -120,6 +120,8 @@ type Controller struct {
 
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
+	// cover holds the Continuums that have a series of coverMetric.
+	cover map[types.NamespacedName]bool
 	// standbys: member key → writer region → clock of its standby readings.
 	standbys map[string]map[string]transition.StandbyClock
 	// gaps: group → the open gaps with the latest position seen.
@@ -250,6 +252,7 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 	c.beginTick(ctx, now)
 	byKey := map[string]member{}
 	var governed []transition.Member
+	c.forgetCover(list.Items)
 	for i := range list.Items {
 		pm := parseMember(&list.Items[i], c.Regions)
 		if !pm.gitOK {
@@ -379,6 +382,9 @@ type groupStatus struct {
 	// standbyWaiting names the writers whose writes may be waiting for a
 	// standby (the StandbyWaiting condition; "" = none).
 	standbyWaiting string
+	// regionLoss: member key → whether the loss of its writer's region is
+	// covered (the RegionLossCovered condition).
+	regionLoss map[string]transition.RegionLoss
 }
 
 // reconcileSingly evaluates each member of a group that cannot be ordered by
@@ -511,7 +517,8 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		res = transition.PlanBlocked(g, lease.Transition, view, policy, blocked)
 	}
 	st := groupStatus{group: g.ID, outcome: res.Outcome, message: res.Message, committed: res.Committed, desired: res.Desired, lease: lease, record: lease.Transition,
-		known: blocked == "", judged: true, interruption: res.Interruption, standbyReleased: res.StandbyReleased, standbyWaiting: res.StandbyWaiting}
+		known: blocked == "", judged: true, interruption: res.Interruption, standbyReleased: res.StandbyReleased, standbyWaiting: res.StandbyWaiting,
+		regionLoss: res.RegionLoss}
 
 	changed := res.Record != nil && !reflect.DeepEqual(normalize(res.Record), normalize(lease.Transition))
 	gaps, promotions, gapped := c.nextGaps(g, lease, res, view)
@@ -863,6 +870,13 @@ func (c *Controller) writeStatus(ctx context.Context, pm member, st groupStatus)
 			conditions = append(conditions, old)
 		}
 	}
+	// RegionLossCovered — always there on a member with a database in two
+	// regions, and about that database alone.
+	if covered := coveredCondition(pm, st, before[conditionCovered]); covered != nil {
+		covered["lastTransitionTime"] = since(conditionCovered, fmt.Sprint(covered["status"]), fmt.Sprint(covered["reason"]))
+		conditions = append(conditions, covered)
+	}
+	c.noteCover(pm, st, conditionsByType(conditions)[conditionCovered], cur["primaryRegion"])
 	// RebootAgentHeld — present while a transition of this region is in
 	// progress and this region's Continuum holds the reboot agent for it:
 	// True while it holds it, False once it released it at its bound or
