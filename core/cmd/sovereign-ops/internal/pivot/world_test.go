@@ -104,6 +104,7 @@ type world struct {
 	rotates  [][]byte
 	probes   [][]byte
 	refuse   map[string]bool // access keys the cloud refuses
+	silent   string          // the provider whose cloud does not answer a probe
 	envs     [][]string
 	failAt   string
 	pushed   bool
@@ -632,15 +633,25 @@ type identityFake struct{ w *world }
 
 func (f identityFake) probe(stdin []byte, args []string) ([]byte, []byte, int, error) {
 	w := f.w
-	if strings.Join(args, " ") != "probe --provider "+w.cms["flux-system/sovereign-variables"]["PROVIDER"] {
+	first, field := "probe --provider "+w.cms["flux-system/sovereign-variables"]["PROVIDER"], "access_key"
+	call := strings.Join(args, " ")
+	if call == "probe --provider aws" {
+		field = "aws_access_key"
+	}
+	if call != first && (call != "probe --provider aws" || w.packs["aws"] == nil) {
 		w.t.Errorf("provider-identity %v: the arguments are the verb and --provider <pack>, nothing else", args)
 	}
 	w.probes = append(w.probes, stdin)
 	var in struct{ Credentials map[string]string }
 	must(w.t, json.Unmarshal(stdin, &in))
+	if in.Credentials[field] == "" {
+		w.t.Errorf("provider-identity %v: the key is not one of that cloud", args)
+	}
 	switch {
-	case w.refuse[in.Credentials["access_key"]]:
+	case w.refuse[in.Credentials[field]]:
 		return []byte(`{"accepted":false}`), []byte("status 401: the key does not exist"), 3, nil
+	case w.silent == args[2]:
+		return nil, []byte("no answer"), 1, nil
 	case w.hit("probe-refused"):
 		return []byte(`{"accepted":false}`), nil, 3, nil
 	case w.hit("probe-unsupported"):

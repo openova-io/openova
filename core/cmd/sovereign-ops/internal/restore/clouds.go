@@ -129,9 +129,9 @@ func (f farCloud) jobs() []job {
 	var jobs []job
 	for _, u := range f.units {
 		n := f.name() + "-" + u
-		jobs = append(jobs, job{name: n, dir: filepath.Join(provider, "day2", u), files: []string{n + "-inputs.json"}})
+		jobs = append(jobs, job{name: n, dir: filepath.Join(provider, "day2", u), files: []string{n + "-inputs.json"}, further: true})
 	}
-	return append(jobs, job{name: f.name(), dir: provider, files: []string{f.name() + "-inputs.json"}})
+	return append(jobs, job{name: f.name(), dir: provider, files: []string{f.name() + "-inputs.json"}, further: true})
 }
 
 // plan orders the destroy of this cloud, its units reversed and its base last,

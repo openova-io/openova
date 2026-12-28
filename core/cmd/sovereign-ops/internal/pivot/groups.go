@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
 	"github.com/openova-io/openova/core/controllers/pkg/cloudkey"
 )
 
@@ -308,6 +311,37 @@ func (p *pivot) storedKey(ctx context.Context, provider string) (creds map[strin
 	return creds, true, nil
 }
 
+// workingKey is the key of boot and own (groupKey) that the group's cloud
+// accepts: the one at the Sovereign's own path, and when the cloud refuses that
+// one the key it was created with, which then takes its place (held is false,
+// dead the cloud's words). When the cloud refuses both the step fails and the
+// request names this provider, so that the route takes another key for it. No
+// step asks anyone to write into the store.
+func (p *pivot) workingKey(ctx context.Context, g CloudGroup, boot, own map[string]string, held bool) (key map[string]string, kept bool, dead string, err error) {
+	name := "the key the cloud was created with"
+	if held {
+		name = "the key at " + kvMount + "/" + OwnKeyPath(g.Provider)
+	}
+	_, err = p.probeOf(ctx, g.Provider, own, name)
+	if err == nil {
+		return own, held, "", nil
+	}
+	if dead = refusal(err); dead == "" {
+		return nil, false, "", err
+	}
+	if held && !maps.Equal(own, boot) {
+		if _, err = p.probeOf(ctx, g.Provider, boot, "the key the cloud was created with"); err == nil {
+			return boot, false, dead, nil
+		}
+		words := refusal(err)
+		if words == "" {
+			return nil, false, "", err
+		}
+		dead += "; and " + words
+	}
+	return nil, false, "", &ownerwait.KeyRefused{Provider: g.Provider, Fields: sortedKeys(boot), Err: errors.New(dead)}
+}
+
 // planGroup is the plan gate of one further cloud: the bootstrap module of its
 // pack at the running revision, with the variables and on the state of its own
 // run and with its own key. After a plan that passes, the Sovereign keeps what
@@ -326,6 +360,10 @@ func (p *pivot) planGroup(ctx context.Context, g CloudGroup, facts map[string]st
 	}
 	p.red.add(secretLeaves(raw)...)
 	boot, own, held, err := p.groupKey(ctx, g, pack, raw)
+	if err != nil {
+		return "", err
+	}
+	own, held, dead, err := p.workingKey(ctx, g, boot, own, held)
 	if err != nil {
 		return "", err
 	}
@@ -353,6 +391,11 @@ func (p *pivot) planGroup(ctx context.Context, g CloudGroup, facts map[string]st
 	if err != nil {
 		return "", err
 	}
+	if dead != "" {
+		if err := p.setAsideOf(ctx, g.Provider, sortedKeys(boot), dead); err != nil {
+			return "", err
+		}
+	}
 	if !held {
 		rec := map[string]interface{}{"credentials": own, "mode": "supplied", fieldOrigin: originCreation, "storedAt": p.d.now().UTC().Format(storedLayout)}
 		if err := p.kv.put(ctx, OwnKeyPath(g.Provider), rec); err != nil {
@@ -367,7 +410,11 @@ func (p *pivot) planGroup(ctx context.Context, g CloudGroup, facts map[string]st
 	facts[g.keyPlanSerial()] = serial
 	facts[g.keyPlanSummary()] = summary
 	facts[g.keyPlanKey()] = cloudkey.Fingerprint(g.Provider, own)
-	return g.String() + " passed: " + summary, nil
+	ev := g.String() + " passed: " + summary
+	if dead != "" {
+		ev += "; " + dead + "; the key the cloud was created with took its place"
+	}
+	return ev, nil
 }
 
 // keepInputs stores the variables of the bootstrap run name; a record that
@@ -389,7 +436,8 @@ func (p *pivot) keepInputs(ctx context.Context, name string, vars []byte) error 
 
 // groupPlansHold tells whether the plan of every further cloud still stands: on
 // the pushed serial, with the key at the Sovereign's own path, and with the
-// variables of each run kept.
+// variables of each run kept. While a request for a key stands the cloud is
+// asked again whether it accepts that key.
 func (p *pivot) groupPlansHold(ctx context.Context) (bool, string, error) {
 	want, err := p.groups()
 	if err != nil {
@@ -411,6 +459,14 @@ func (p *pivot) groupPlansHold(ctx context.Context) (bool, string, error) {
 		}
 		if !held || cloudkey.Fingerprint(g.Provider, creds) != p.status[g.keyPlanKey()] {
 			return false, "the plan of " + g.String() + " was not made with the key at " + kvMount + "/" + OwnKeyPath(g.Provider), nil
+		}
+		if p.status[ownerwait.KeyRequest] != "" {
+			if _, err := p.probeOf(ctx, g.Provider, creds, "the key at "+kvMount+"/"+OwnKeyPath(g.Provider)); err != nil {
+				if words := refusal(err); words != "" {
+					return false, words, nil
+				}
+				return false, "", err
+			}
 		}
 		names := []string{g.BaseName()}
 		for _, u := range g.Units {

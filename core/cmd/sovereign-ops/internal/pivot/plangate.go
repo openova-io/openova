@@ -88,7 +88,7 @@ func (p *pivot) planHolds(ctx context.Context) (bool, string, error) {
 	if s := p.status[keyPlanSerial]; s != p.status[keyStateSerial] {
 		return false, fmt.Sprintf("it was made on serial %q of the state and the pushed serial is %q", s, p.status[keyStateSerial]), nil
 	}
-	if p.status[keyPlanKey] != cloudkey.Fingerprint(p.kit.provider, p.own) {
+	if p.status[KeyPlanKey] != cloudkey.Fingerprint(p.kit.provider, p.own) {
 		return false, "it was not made with the key the Sovereign has now", nil
 	}
 	ok, ev, err := p.groupPlansHold(ctx)
@@ -131,7 +131,7 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 		return "", nil, err
 	}
 	facts := map[string]string{keyPlanSummary: summary,
-		keyPlanRevision: p.kit.revision, keyPlanSerial: p.status[keyStateSerial], keyPlanKey: cloudkey.Fingerprint(p.kit.provider, p.own)}
+		keyPlanRevision: p.kit.revision, keyPlanSerial: p.status[keyStateSerial], KeyPlanKey: cloudkey.Fingerprint(p.kit.provider, p.own)}
 	ev := "passed: " + summary
 	groups, err := recordedGroups(p.status)
 	if err != nil {

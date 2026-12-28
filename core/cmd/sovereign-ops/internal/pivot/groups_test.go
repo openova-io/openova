@@ -2,12 +2,16 @@ package pivot
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
 )
 
 // The bootstrap run of the fixture's second cloud: its folder in the custody
@@ -178,6 +182,14 @@ func TestTheOwnersKeyOfTheSecondCloudIsKept(t *testing.T) {
 	if !reflect.DeepEqual(w.kv[OwnKeyPath("aws")], mine) {
 		t.Errorf("the run wrote over the owner's key")
 	}
+	for _, name := range []string{"sovereign-base-r1", "sovereign-base-r1-edge"} {
+		kept, _ := w.kv[GroupInputsPath(name)]["variables"].(string)
+		for f, v := range awsOwnFix {
+			if got, _ := asJSON(t, kept).(map[string]interface{}); got[f] != v {
+				t.Errorf("the variables of %s hold another %s than the owner's", name, f)
+			}
+		}
+	}
 	vars := string(w.plans[awsKeyName].vars)
 	if !strings.Contains(vars, awsOwnFix["aws_access_key"]) || strings.Contains(vars, awsKeyFix["aws_access_key"]) {
 		t.Errorf("the plan did not run with the owner's key")
@@ -194,6 +206,183 @@ func TestTheOwnersKeyOfTheSecondCloudIsKept(t *testing.T) {
 	}
 }
 
+// setAwsKey writes creds to the own path of the second cloud, as the route does.
+func setAwsKey(w *world, creds map[string]string) {
+	w.kv[OwnKeyPath("aws")] = map[string]interface{}{"credentials": jsonMap(creds), "mode": "supplied"}
+}
+
+func awsKeyIs(t *testing.T, w *world, want map[string]string) {
+	t.Helper()
+	held, _ := w.kv[OwnKeyPath("aws")]["credentials"].(map[string]interface{})
+	if held["aws_access_key"] != want["aws_access_key"] || held["aws_secret_key"] != want["aws_secret_key"] {
+		t.Error("the second cloud has another key at its path")
+	}
+}
+
+// A key the second cloud refuses does not stop the pivot while the key it was
+// created with works: that one takes its place, and the refused one is kept.
+func TestADeadKeyOfTheSecondCloudGivesWayToTheFirstOne(t *testing.T) {
+	w := twoClouds(t)
+	setAwsKey(w, awsOwnFix)
+	w.refuse = map[string]bool{awsOwnFix["aws_access_key"]: true}
+	ev, err := w.run()
+	must(t, err)
+	awsKeyIs(t, w, awsKeyFix)
+	rec := w.kv[OwnKeyPath("aws")]
+	if rec[fieldOrigin] != originCreation || !Shared(rec, "aws", awsKeyFix) {
+		t.Errorf("the key's record: origin %v", rec[fieldOrigin])
+	}
+	aside, _ := w.kv[setAsidePath("aws")]["value"].(map[string]interface{})
+	if creds, _ := aside["credentials"].(map[string]interface{}); creds["aws_secret_key"] != awsOwnFix["aws_secret_key"] || w.kv[setAsidePath("huawei")] != nil {
+		t.Error("the refused key is not kept")
+	}
+	if vars := string(w.plans[awsKeyName].vars); !strings.Contains(vars, awsKeyFix["aws_access_key"]) || strings.Contains(vars, awsOwnFix["aws_access_key"]) {
+		t.Error("the plan did not run with the key the cloud accepts")
+	}
+	var notice struct{ Reason, Provider, Detail string }
+	must(t, json.Unmarshal([]byte(w.status()[KeyCloudKeyNotice]), &notice))
+	if notice.Reason != CloudKeyRefused || notice.Provider != "aws" || !strings.Contains(notice.Detail, "the cloud aws refuses") {
+		t.Errorf("notice %+v", notice)
+	}
+	if w.status()[ownerwait.KeyRequest] != "" || !strings.Contains(strings.Join(ev, "\n"), "took its place") {
+		t.Errorf("request %q, evidence %q", w.status()[ownerwait.KeyRequest], ev)
+	}
+	st, _ := json.Marshal(w.status())
+	w.noSecret(string(st)+strings.Join(ev, "\n"), "the status or the evidence")
+}
+
+// Only when the second cloud refuses every key does the step fail. The request
+// it leaves names that cloud and its fields, nothing is written, and the key the
+// route then stores is the one the next run takes.
+func TestARefusedSecondCloudAsksForItsOwnKey(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		w := twoClouds(t)
+		w.refuse = map[string]bool{awsKeyFix["aws_access_key"]: true, awsOwnFix["aws_access_key"]: true}
+		if held {
+			setAwsKey(w, awsOwnFix)
+		}
+		_, err := w.run()
+		if err == nil || !strings.HasPrefix(err.Error(), stepPlan+": cloud group r1 (aws): ") || !strings.Contains(err.Error(), "the cloud aws refuses the key the cloud was created with") {
+			t.Fatalf("run: %v", err)
+		}
+		w.noSecret(err.Error(), "the error")
+		if got := w.status()[ownerwait.KeyRequest]; got != `{"fields":["aws_access_key","aws_secret_key"],"provider":"aws"}` {
+			t.Errorf("the request for a key: %q", got)
+		}
+		if held {
+			awsKeyIs(t, w, awsOwnFix)
+		} else if w.kv[OwnKeyPath("aws")] != nil {
+			t.Error("a refused key was stored")
+		}
+		if w.kv[setAsidePath("aws")] != nil || w.plans[awsKeyName].n != 0 || w.kv[GroupInputsPath("sovereign-base-r1")] != nil {
+			t.Error("a run without a key planned or wrote")
+		}
+		third := map[string]string{"aws_access_key": "AWSTHIRD0007FIXTURE", "aws_secret_key": "aws-third-sk"}
+		setAwsKey(w, third)
+		_, err = w.run()
+		must(t, err)
+		awsKeyIs(t, w, third)
+		if w.status()[ownerwait.KeyRequest] != "" || w.plans[awsKeyName].n != 1 {
+			t.Errorf("request %q after a key that works, %d plans", w.status()[ownerwait.KeyRequest], w.plans[awsKeyName].n)
+		}
+	}
+}
+
+// A cloud that does not answer has refused nothing: no request, no fallback.
+func TestASecondCloudThatDoesNotAnswerIsAskedAgain(t *testing.T) {
+	w := twoClouds(t)
+	setAwsKey(w, awsOwnFix)
+	w.silent = "aws"
+	_, err := w.run()
+	if !errors.Is(err, ops.ErrTransient) || w.status()[ownerwait.KeyRequest] != "" || w.kv[setAsidePath("aws")] != nil {
+		t.Errorf("run: %v, request %q", err, w.status()[ownerwait.KeyRequest])
+	}
+}
+
+// The plan passed, and the key of the second cloud died since: with a request
+// open the cloud is asked again, and the step runs again with one that works.
+func TestAKeyOfTheSecondCloudThatDiesAfterThePlanIsReplaced(t *testing.T) {
+	w := twoClouds(t)
+	setAwsKey(w, awsOwnFix)
+	_, err := w.run()
+	must(t, err)
+	w.refuse = map[string]bool{awsOwnFix["aws_access_key"]: true}
+	probes := len(w.probes)
+	_, err = w.run()
+	must(t, err)
+	if len(w.probes) != probes {
+		t.Errorf("%d probes after a plan without a request", len(w.probes)-probes)
+	}
+	w.status()[ownerwait.KeyRequest] = `{"provider":"aws","fields":["aws_access_key"]}`
+	_, err = w.run()
+	must(t, err)
+	awsKeyIs(t, w, awsKeyFix)
+	if w.plans[awsKeyName].n != 2 || w.status()[ownerwait.KeyRequest] != "" {
+		t.Errorf("%d plans, request %q", w.plans[awsKeyName].n, w.status()[ownerwait.KeyRequest])
+	}
+}
+
+// A state of the bootstrap run's lineage and serial with other resources is not
+// that state: the step stops, whether the bucket held it before the first push
+// or it came there since. One OpenTofu wrote at a higher serial is the newer one.
+func TestAnEmptiedStateAtTheSameSerialIsNoticed(t *testing.T) {
+	emptied := stateDoc(awsLineage+"-edge", 2, 0)
+	w := twoClouds(t)
+	w.buckets, w.unitPush = map[string][]byte{awsUnitKey: emptied}, map[string]int{}
+	_, err := w.run()
+	if err == nil || !strings.HasPrefix(err.Error(), stepPush+": ") || !strings.Contains(err.Error(), awsUnitKey+" holds lineage "+awsLineage+"-edge at serial 2 with 0 resources") {
+		t.Errorf("before the first push: %v", err)
+	}
+	if string(w.buckets[awsUnitKey]) != string(emptied) || w.status()[subKey(stepPush)] == "done" {
+		t.Error("the state was pushed over, or the step is done")
+	}
+
+	w = twoClouds(t)
+	_, err = w.run()
+	must(t, err)
+	w.buckets[awsUnitKey] = emptied
+	if _, err = w.run(); err == nil || !strings.Contains(err.Error(), awsUnitKey) {
+		t.Errorf("after the push: %v", err)
+	}
+	// A state that lost its content after the Sovereign itself had moved it on.
+	w = twoClouds(t)
+	w.buckets, w.unitPush = map[string][]byte{awsUnitKey: stateDoc(awsLineage+"-edge", 4, 1)}, map[string]int{}
+	_, err = w.run()
+	must(t, err)
+	w.buckets[awsUnitKey] = stateDoc(awsLineage+"-edge", 4, 0)
+	if _, err = w.run(); err == nil || !strings.Contains(err.Error(), awsUnitKey) {
+		t.Errorf("at the recorded higher serial: %v", err)
+	}
+	w.buckets[awsUnitKey] = stateDoc(awsLineage+"-edge", 5, 0)
+	_, err = w.run()
+	must(t, err)
+}
+
+// The sum speaks of the resources and their attributes, not of how the document
+// is written.
+func TestTheSumOfAState(t *testing.T) {
+	sum := func(resources string) string {
+		s, err := parseState([]byte(`{"version":4,"serial":1,"lineage":"l","resources":[` + resources + `]}`))
+		must(t, err)
+		out, err := s.sum()
+		must(t, err)
+		return out
+	}
+	const a, b = `{"mode":"managed","type":"t","name":"a","instances":[{"attributes":{"id":"1","n":12345678901234567890}}]}`, `{"mode":"managed","type":"t","name":"b","instances":[]}`
+	same := `{"instances":[{"schema_version":1,"sensitive_attributes":[],"attributes":{"n":12345678901234567890, "id":"1"}}],"type":"t","name":"a","mode":"managed"}`
+	if sum(a+","+b) != sum(b+","+same) {
+		t.Error("the order or a field beside the attributes changes the sum")
+	}
+	for name, other := range map[string]string{
+		"nothing": "", "one less": a, "an attribute": strings.Replace(a, `"1"`, `"2"`, 1) + "," + b, "a large number": strings.Replace(a, "7890}", "7891}", 1) + "," + b,
+		"an instance": strings.Replace(a, `[{"attributes":{"id":"1","n":12345678901234567890}}]`, "[]", 1) + "," + b, "a module": `{"module":"module.m",` + a[1:] + "," + b,
+	} {
+		if sum(other) == sum(a+","+b) {
+			t.Errorf("%s: the same sum", name)
+		}
+	}
+}
+
 // A pivot an older release finished took over the first cloud alone: its steps
 // do not hold and run again.
 func TestAnOlderPivotTakesOverTheSecondCloudNow(t *testing.T) {
@@ -206,8 +395,12 @@ func TestAnOlderPivotTakesOverTheSecondCloudNow(t *testing.T) {
 		}
 	}
 	w.buckets, w.unitPush = nil, nil
+	w.status()[ownerwait.KeyPivotOwed] = "true"
 	ev, err := w.run()
 	must(t, err)
+	if w.status()[ownerwait.KeyPivotOwed] != "" {
+		t.Error("the pivot is still owed after it ran")
+	}
 	if w.buckets[awsKeyName] == nil || w.plans[awsKeyName].n != 2 || !strings.Contains(strings.Join(ev, "\n"), "has not taken over the state of cloud group r1 (aws); it runs again") {
 		t.Errorf("the second cloud was not taken over: %q", ev)
 	}

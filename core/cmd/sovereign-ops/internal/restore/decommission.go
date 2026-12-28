@@ -437,10 +437,12 @@ func index(key json.RawMessage) string {
 }
 
 // job is one destroy: the name of its state, its folder in the copy of the
-// providers folder, and its var-files in the inputs folder.
+// providers folder, its var-files in the inputs folder, and whether it is of a
+// further cloud, which has no part in the bucket of the states.
 type job struct {
 	name, dir string
 	files     []string
+	further   bool
 }
 
 // destroyPlan is the order of the destroy, the further clouds first and in each
@@ -550,8 +552,10 @@ func (r decomRun) backend(dir, key string) error {
 }
 
 // destroy runs the job j, whose state is s: a unit in its folder day2/<unit>, a
-// base in the module of its provider. Before, it leaves out of the state every resource on the bucket
-// of the states, which the later destroys still need and which stays.
+// base in the module of its provider. Before, it leaves out of the state of the
+// first cloud every resource on the bucket of the states, which the later
+// destroys still need and which stays. A bucket of that name on a further cloud
+// is another one.
 func (r decomRun) destroy(ctx context.Context, j job, s state) ([]string, error) {
 	name, dir := j.name, filepath.Join(r.work, "tree", j.dir)
 	key := statePrefix + "/" + name + "/terraform.tfstate"
@@ -564,7 +568,7 @@ func (r decomRun) destroy(ctx context.Context, j job, s state) ([]string, error)
 	}
 	var evidence, kept []string
 	for _, i := range s.instances {
-		if i.bucket == r.c.bucket {
+		if !j.further && i.bucket == r.c.bucket {
 			kept = append(kept, i.address)
 		}
 	}

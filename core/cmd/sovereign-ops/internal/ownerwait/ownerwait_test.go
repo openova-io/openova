@@ -27,6 +27,9 @@ func TestAnOldWaitIsRemoved(t *testing.T) {
 		"the time of a dead key": {map[string]string{KeyBootstrapDeadAt: "2026-01-02T03:04:05Z"}, nil, nil},
 		"every key is refused":   {map[string]string{KeyWait: "{}"}, refused, map[string]string{KeyWait: "", KeyRequest: request}},
 		"refused once more":      {map[string]string{KeyRequest: request}, refused, nil},
+		"a cloud not taken over": {map[string]string{KeyRequest: request}, fmt.Errorf("release-call: %w", &PivotOwed{Err: errors.New("r1")}), map[string]string{KeyPivotOwed: "true"}},
+		"the pivot has run":      {map[string]string{KeyPivotOwed: "true"}, nil, map[string]string{KeyPivotOwed: ""}},
+		"the pivot has failed":   {map[string]string{KeyPivotOwed: "true"}, errors.New("no answer"), nil},
 		"another error":          {map[string]string{KeyRequest: request, KeyStep: "s"}, errors.New("no answer"), map[string]string{KeyStep: ""}},
 	} {
 		if got := Patch(c.status, c.err); !reflect.DeepEqual(got, c.want) {

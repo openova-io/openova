@@ -94,8 +94,10 @@ const (
 	keyPlanGateAt     = "pivot.planGateAt"
 	keyPlanSummary    = "pivot.planSummary"
 	keyPlanRevision   = "pivot.planRevision"
-	keyPlanKey        = "pivot.planKey" // the fingerprint of the key the plan ran with
 	keyPlanSerial     = "pivot.planSerial"
+	// KeyPlanKey is the fingerprint of the key the plan ran with. The step
+	// parent-release lets go of nothing while the Sovereign holds another one.
+	KeyPlanKey = "pivot.planKey"
 )
 
 // KeyBootstrapSecretKeys is the status key under which a run records, as JSON,

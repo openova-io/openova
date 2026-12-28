@@ -72,6 +72,30 @@ func TestDecommissionDestroysEveryCloud(t *testing.T) {
 	}
 }
 
+// A bucket of the second cloud that has the name of the bucket of the states is
+// another one: names are the cloud's own. It is destroyed with that cloud, and
+// only the first cloud's stays.
+func TestABucketOfTheSecondCloudDoesNotStay(t *testing.T) {
+	e := newEstate(t)
+	takenOver(t, e)
+	for _, n := range []string{"sovereign-base-r1", "sovereign-base-r1-access"} {
+		e.s.pulls[n] = strings.Replace(farDoc, `[{}]`, `[{"attributes":{"bucket":"sovereign-state"}}]`, 1)
+	}
+	ev, err := e.run()
+	if err != nil {
+		t.Fatalf("decommission: %v (evidence %q)", err, ev)
+	}
+	var removed []string
+	for _, c := range e.s.calls {
+		if strings.Contains(c, "state rm") {
+			removed = append(removed, c)
+		}
+	}
+	if len(removed) != 1 || !strings.HasPrefix(removed[0], "huawei: ") {
+		t.Errorf("left out of a state: %q", removed)
+	}
+}
+
 // What cannot be destroyed of the second cloud stops the command before it
 // destroys anything of either.
 func TestDecommissionRefusesACloudItCannotDestroy(t *testing.T) {

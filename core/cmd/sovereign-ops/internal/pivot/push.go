@@ -3,13 +3,16 @@ package pivot
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -80,6 +83,59 @@ func parseState(b []byte) (*tfstate, error) {
 	return &s, nil
 }
 
+// sum is the sha256 of what s holds: the name of each resource and the
+// attributes of each of its instances, in an order of its own. Two states of one
+// lineage and one serial are the same only when their sums are. What OpenTofu
+// writes beside these may differ between two of its versions.
+func (s *tfstate) sum() (string, error) {
+	lines := make([]string, 0, len(s.Resources))
+	for _, raw := range s.Resources {
+		var r struct {
+			Module    string `json:"module"`
+			Mode      string `json:"mode"`
+			Type      string `json:"type"`
+			Name      string `json:"name"`
+			Instances []struct {
+				IndexKey   interface{} `json:"index_key"`
+				Deposed    string      `json:"deposed"`
+				Attributes interface{} `json:"attributes"`
+			} `json:"instances"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&r); err != nil {
+			return "", fmt.Errorf("a resource of the state: %w", err)
+		}
+		at := r.Module + " " + r.Mode + " " + r.Type + "." + r.Name
+		lines = append(lines, at)
+		for _, in := range r.Instances {
+			b, err := json.Marshal(in)
+			if err != nil {
+				return "", err
+			}
+			lines = append(lines, at+" "+string(b))
+		}
+	}
+	slices.Sort(lines)
+	h := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	return hex.EncodeToString(h[:]), nil
+}
+
+// changed tells whether s, the state in the bucket, holds other resources than
+// an earlier run recorded for t at the same serial. A pivot of an older release
+// recorded no sum.
+func (p *pivot) changed(t target, s *tfstate) (bool, error) {
+	want := p.status[t.status+"Sum"]
+	if want == "" || p.status[t.status+"Lineage"] != s.Lineage || p.status[t.status+"Serial"] != strconv.FormatUint(s.Serial, 10) {
+		return false, nil
+	}
+	got, err := s.sum()
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", t.key, err)
+	}
+	return got != want, nil
+}
+
 // target is one state state-push moves from the custody bundle to the
 // bucket: the base state, or the state of a bootstrap unit of the pack.
 type target struct {
@@ -130,7 +186,7 @@ func (p *pivot) pull(ctx context.Context, t target) (*tfstate, error) {
 
 // pushHolds holds when the bucket holds, for the base state, for each unit
 // state-push recorded and for each state of each further cloud, the lineage it
-// pushed at its serial or higher.
+// pushed at its serial or higher, and at the same serial the same resources.
 func (p *pivot) pushHolds(ctx context.Context) (bool, string, error) {
 	units, err := BootstrapUnits(p.status)
 	if err != nil {
@@ -181,6 +237,11 @@ func (p *pivot) targetHolds(ctx context.Context, t target) (bool, string, error)
 	}
 	if remote.Serial < serial {
 		return false, fmt.Sprintf("%s holds serial %d, lower than the pushed %d", t.key, remote.Serial, serial), nil
+	}
+	if other, err := p.changed(t, remote); err != nil {
+		return false, "", err
+	} else if other {
+		return false, fmt.Sprintf("%s holds other resources than the pushed ones at the same serial %d", t.key, serial), nil
 	}
 	return true, fmt.Sprintf("%s holds lineage %s at serial %d", t.key, remote.Lineage, remote.Serial), nil
 }
@@ -241,7 +302,8 @@ func (p *pivot) pushState(ctx context.Context) (string, map[string]string, error
 
 // pushTarget moves raw, whole, to t's key over no state, a lower serial of
 // its lineage, or another lineage without a resource; another lineage with
-// resources stops the step. It adds what the bucket then holds to facts.
+// resources stops the step, and so do other resources at the bootstrap state's
+// own serial. It adds what the bucket then holds to facts.
 func (p *pivot) pushTarget(ctx context.Context, t target, raw []byte, facts map[string]string) (string, error) {
 	local, err := parseState(raw)
 	if err == nil && local == nil {
@@ -295,6 +357,26 @@ func (p *pivot) pushTarget(ctx context.Context, t target, raw []byte, facts map[
 	if remote == nil || remote.Lineage != local.Lineage || remote.Serial < local.Serial {
 		return "", fmt.Errorf("after the push %s does not hold lineage %s at serial %d or higher", t.key, local.Lineage, local.Serial)
 	}
+	other, err := p.changed(t, remote)
+	if err != nil {
+		return "", err
+	}
+	sum, err := remote.sum()
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", t.key, err)
+	}
+	if remote.Serial == local.Serial {
+		want, err := local.sum()
+		if err != nil {
+			return "", fmt.Errorf("the %s of the custody bundle: %w", t.custody, err)
+		}
+		other = other || sum != want
+	}
+	if other {
+		return "", fmt.Errorf("%s holds lineage %s at serial %d with %d resources, which are not the ones the Sovereign was handed at that serial: nothing is pushed over it",
+			t.key, remote.Lineage, remote.Serial, len(remote.Resources))
+	}
+	facts[t.status+"Sum"] = sum
 	facts[t.status+"Serial"] = strconv.FormatUint(remote.Serial, 10)
 	facts[t.status+"Lineage"] = remote.Lineage
 	facts[t.status+"Resources"] = strconv.Itoa(len(remote.Resources))
