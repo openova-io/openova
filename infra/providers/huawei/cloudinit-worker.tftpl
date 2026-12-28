@@ -257,7 +257,7 @@ runcmd:
         CRICTL="$(command -v crictl || ls /var/lib/rancher/k3s/data/*/bin/crictl 2>/dev/null | head -1 || echo "")"
         sleep 5
       done
-      IMG="harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.15-202608310817-system-bullseye"
+      IMG="harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a"
       echo "[prepull-cnpg] $(date -u +%FT%TZ) pulling $IMG via $CRICTL" >> "$log" 2>&1
       if [ -n "$CRICTL" ] && [ -x "$CRICTL" ]; then
         "$CRICTL" pull "$IMG" >> "$log" 2>&1 || echo "[prepull-cnpg] pull failed (non-fatal; kubelet will pull on demand)" >> "$log" 2>&1

@@ -50,7 +50,7 @@ spec:
   {{- if eq (int (.Values.postgres.cluster.instances | default 1)) 1 }}
   enablePDB: false
   {{- end }}
-  imageName: {{ .Values.postgres.cluster.imageName | default "harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql" }}:{{ .Values.postgres.cluster.pgVersion | default "16.15-202608310817-system-bullseye" }}
+  imageName: {{ .Values.postgres.cluster.imageName | default "harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql" }}:{{ .Values.postgres.cluster.pgVersion | default "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a" }}
 
   {{- /* Two or more instances are spread by NODE: the nodes of one regional
   cluster all carry the same region value, so a spread by region separates

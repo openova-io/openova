@@ -39,7 +39,7 @@ by `dependency-graph-audit`).
 |---|---|---|
 | `instance.name` | `postgres` | Cluster name = data-instance identity + `dependsOn` target. An order through the platform that gives none gets the name of its Application; the default holds only for a release installed without the platform and for a server ordered before this rule. Never change it on a server that runs: the new name is a new, empty server. |
 | `instance.storageSize` | `5Gi` | Per-instance PVC size. |
-| `instance.pgVersion` | `16.15-202608310817-system-bullseye` | PostgreSQL version (CNPG image tag): one version, never a major number alone. |
+| `instance.pgVersion` | `16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a` | PostgreSQL version (CNPG image tag with its digest): one version, never a major number alone. |
 | `topology.mode` | `singleton` | `singleton` or `active-hot-standby`. |
 | `topology.instances` | `1` | Instance count (≥2 for cross-region spread). |
 | `topology.replication.mode` | `sync` | `sync` (Pillar-3) / `async` (forensic). |

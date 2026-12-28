@@ -17,9 +17,10 @@ import (
 // The render mode judges what a fresh install applies: every CloudNativePG
 // Cluster in the render of the kit has a backup section, both checksum
 // variables, a pinned image, and waits for the login Secret of its store. An
-// instance now does not start without that Secret, so the Secret must come into
-// the namespace: the release renders it, or the kit's copy source names the
-// namespace.
+// instance now does not start without that Secret, nor without the key it mounts,
+// so both must come into the namespace: the release renders the Secret, or the
+// kit's copy source names the namespace, and the Secret holds every key that the
+// volume mounts or the archiver's login names.
 //
 // The test pair of the QA fixtures (exempt and fixedName name its template) is
 // judged on its image and its variables only: its replica half has no backup, and
@@ -32,6 +33,8 @@ const loginSource = "clusters/_template/bootstrap-secrets/object-storage.yaml"
 var (
 	copiesTo    = regexp.MustCompile(`(?m)^\s*reflector\.v1\.k8s\.emberstack\.com/reflection-auto-namespaces:\s*"([^"]*)"\s*$`)
 	sourceName  = regexp.MustCompile(`(?m)^metadata:\n  name:\s*([a-z0-9-]+)\s*$`)
+	dataBlock   = regexp.MustCompile(`(?m)^(?:data|stringData):[ \t]*\n((?:[ \t]+.*\n?|[ \t]*\n)*)`)
+	dataKey     = regexp.MustCompile(`(?m)^  ["']?([A-Za-z0-9._-]+)["']?:`)
 	pinnedImage = regexp.MustCompile(`(:[0-9]+\.[0-9][A-Za-z0-9._-]*|@sha256:[0-9a-f]{64})$`)
 )
 
@@ -48,7 +51,9 @@ type rendered struct {
 		Namespace string            `json:"namespace"`
 		Labels    map[string]string `json:"labels"`
 	} `json:"metadata"`
-	Spec json.RawMessage `json:"spec"`
+	Spec       json.RawMessage            `json:"spec"`
+	Data       map[string]json.RawMessage `json:"data"`
+	StringData map[string]json.RawMessage `json:"stringData"`
 }
 
 type clusterSpec struct {
@@ -60,9 +65,9 @@ type clusterSpec struct {
 	Projected struct {
 		Sources []struct {
 			Secret *struct {
-				Name     string            `json:"name"`
-				Items    []json.RawMessage `json:"items"`
-				Optional bool              `json:"optional"`
+				Name     string      `json:"name"`
+				Items    []secretKey `json:"items"`
+				Optional bool        `json:"optional"`
 			} `json:"secret"`
 		} `json:"sources"`
 	} `json:"projectedVolumeTemplate"`
@@ -94,9 +99,35 @@ func (s clusterSpec) waitsFor(name string) bool {
 	return false
 }
 
-// judgeCluster returns what one rendered Cluster misses. comes says that a
-// Secret reaches the Cluster's namespace, test that it is of the test pair.
-func judgeCluster(s clusterSpec, test bool, comes func(string) bool) (out []string) {
+// keysOf returns the keys the Cluster needs in the Secret name: those a volume
+// mounts and those the archiver's login names.
+func (s clusterSpec) keysOf(name string) (keys []string) {
+	add := func(k string) {
+		if k != "" && !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	for _, src := range s.Projected.Sources {
+		if src.Secret != nil && src.Secret.Name == name && !src.Secret.Optional {
+			for _, item := range src.Secret.Items {
+				add(item.Key)
+			}
+		}
+	}
+	for _, raw := range s.Backup.Store.Credentials {
+		var k secretKey
+		if json.Unmarshal(raw, &k) == nil && k.Name == name {
+			add(k.Key)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// judgeCluster returns what one rendered Cluster misses. comes returns the keys
+// of a Secret that reaches the Cluster's namespace, and false for one that never
+// does; test says that the Cluster is of the test pair.
+func judgeCluster(s clusterSpec, test bool, comes func(string) (map[string]bool, bool)) (out []string) {
 	if !pinnedImage.MatchString(s.ImageName) {
 		out = append(out, fmt.Sprintf("the image %q is not pinned: name a minor version or a digest", s.ImageName))
 	}
@@ -126,8 +157,15 @@ func judgeCluster(s clusterSpec, test bool, comes func(string) bool) (out []stri
 		if !s.waitsFor(name) {
 			out = append(out, "does not wait for its login Secret "+name+": "+waitHint)
 		}
-		if !comes(name) {
+		has, ok := comes(name)
+		if !ok {
 			out = append(out, "its login Secret "+name+" never comes into its namespace: the release does not render it and "+loginSource+" does not copy it there, so no instance starts")
+			continue
+		}
+		for _, key := range s.keysOf(name) {
+			if !has[key] {
+				out = append(out, "its login Secret "+name+" comes without the key "+key+": an instance that mounts it does not start, and without it no archive works")
+			}
 		}
 	}
 	return out
@@ -162,35 +200,52 @@ func readRender(file string) (objects []rendered, err error) {
 	return objects, sc.Err()
 }
 
-func checkRender(root, dir string) (clusters int, findings []string, err error) {
+// checkRender returns the number of Clusters it judged, how many of them are of
+// the test pair, and the findings.
+func checkRender(root, dir string) (clusters, pair int, findings []string, err error) {
 	raw, err := os.ReadFile(filepath.Join(root, loginSource)) // #nosec G304 -- a file of the tree
 	if err != nil {
-		return 0, nil, err
+		return 0, 0, nil, err
 	}
 	text := lineNote.ReplaceAllString(string(raw), "")
 	name, to := sourceName.FindStringSubmatch(text), copiesTo.FindStringSubmatch(text)
 	if name == nil || to == nil {
-		return 0, nil, fmt.Errorf("%s: no name or no annotation reflection-auto-namespaces", loginSource)
+		return 0, 0, nil, fmt.Errorf("%s: no name or no annotation reflection-auto-namespaces", loginSource)
 	}
-	copies := strings.Split(to[1], ",")
+	copies, copied := strings.Split(to[1], ","), map[string]bool{}
+	if block := dataBlock.FindStringSubmatch(text); block != nil {
+		for _, m := range dataKey.FindAllStringSubmatch(block[1], -1) {
+			copied[m[1]] = true
+		}
+	}
+	if len(copied) == 0 {
+		return 0, 0, nil, fmt.Errorf("%s: no key under data", loginSource)
+	}
 	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
 	if err != nil {
-		return 0, nil, err
+		return 0, 0, nil, err
 	}
 	if len(files) == 0 {
-		return 0, nil, fmt.Errorf("%s holds no release render (*.jsonl)", dir)
+		return 0, 0, nil, fmt.Errorf("%s holds no release render (*.jsonl)", dir)
 	}
 	sort.Strings(files)
 	for _, file := range files {
 		objects, err := readRender(file)
 		if err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
 		}
-		own := map[string]bool{}
+		own := map[string]map[string]bool{}
 		for _, o := range objects {
-			if o.Kind == "Secret" {
-				own[o.Metadata.Namespace+"/"+o.Metadata.Name] = true
+			if o.Kind != "Secret" {
+				continue
 			}
+			keys := map[string]bool{}
+			for _, data := range []map[string]json.RawMessage{o.Data, o.StringData} {
+				for k := range data {
+					keys[k] = true
+				}
+			}
+			own[o.Metadata.Namespace+"/"+o.Metadata.Name] = keys
 		}
 		for _, o := range objects {
 			if o.Kind != "Cluster" || !strings.HasPrefix(o.APIVersion, "postgresql.cnpg.io/") {
@@ -199,11 +254,18 @@ func checkRender(root, dir string) (clusters int, findings []string, err error) 
 			at := o.Metadata.Namespace + "/" + o.Metadata.Name
 			var s clusterSpec
 			if err := json.Unmarshal(o.Spec, &s); err != nil {
-				return 0, nil, fmt.Errorf("%s: Cluster %s: %v", file, at, err)
+				return 0, 0, nil, fmt.Errorf("%s: Cluster %s: %v", file, at, err)
 			}
 			clusters++
-			for _, f := range judgeCluster(s, o.Metadata.Labels["openova.io/managed-by"] == testPair, func(secret string) bool {
-				return own[o.Metadata.Namespace+"/"+secret] || (secret == name[1] && slices.Contains(copies, o.Metadata.Namespace))
+			test := o.Metadata.Labels["openova.io/managed-by"] == testPair
+			if test {
+				pair++
+			}
+			for _, f := range judgeCluster(s, test, func(secret string) (map[string]bool, bool) {
+				if keys, ok := own[o.Metadata.Namespace+"/"+secret]; ok {
+					return keys, true
+				}
+				return copied, secret == name[1] && slices.Contains(copies, o.Metadata.Namespace)
 			}) {
 				if f = "Cluster " + at + ": " + f; !slices.Contains(findings, f) {
 					findings = append(findings, f)
@@ -212,13 +274,13 @@ func checkRender(root, dir string) (clusters int, findings []string, err error) 
 		}
 	}
 	if clusters == 0 {
-		return 0, nil, errors.New("the render holds no CloudNativePG Cluster")
+		return 0, 0, nil, errors.New("the render holds no CloudNativePG Cluster")
 	}
-	return clusters, findings, nil
+	return clusters, pair, findings, nil
 }
 
 func runRender(root, dir string, out, errw io.Writer) int {
-	clusters, findings, err := checkRender(root, dir)
+	clusters, pair, findings, err := checkRender(root, dir)
 	if err != nil {
 		_, _ = fmt.Fprintln(errw, "cnpg-backup: nothing was judged:", err)
 		return 2
@@ -230,6 +292,6 @@ func runRender(root, dir string, out, errw io.Writer) int {
 		_, _ = fmt.Fprintf(out, "cnpg-backup: %d findings (%d rendered Clusters)\n", len(findings), clusters)
 		return 1
 	}
-	_, _ = fmt.Fprintf(out, "cnpg-backup: each of the %d rendered Clusters of the kit archives with the checksum settings, waits for a login that reaches it and has a pinned image\n", clusters)
+	_, _ = fmt.Fprintf(out, "cnpg-backup: each of the %d rendered Clusters of the kit has a pinned image; %d archive with the checksum settings and wait for a login that reaches them with its keys, %d of the test pair are judged on image and settings only\n", clusters, clusters-pair, pair)
 	return 0
 }

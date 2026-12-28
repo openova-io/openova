@@ -165,6 +165,26 @@ backup in the Sovereign's object store, below
   database that does not archive: `docs/RUNBOOKS.md`, "A database does not archive".
 - The databases that an Organization orders are not covered yet.
 
+### Change the database image
+
+Name the version and its digest (`<version>@sha256:<digest>`), never a floating
+tag. For a Cluster with one instance the operator deletes the Pod first and does
+not pull the new image before. After the cutover the nodes take images from the
+Sovereign's own registry, and that registry can stand on the database that just
+stopped: then the image cannot come.
+
+A node that holds the digest under any tag of the same repository starts it
+without a pull. So before an upgrade that changes the digest, on a Sovereign that
+runs, read which nodes hold it:
+
+```
+kubectl get nodes -o json | jq -r '.items[] | .metadata.name + " " + ([.status.images[].names[] | select(contains("<digest>"))] | first // "missing")'
+```
+
+(The kubelet lists its 50 largest images, so `missing` can be wrong, never the
+other way.) On each node that misses it, run a Pod with the new image while the
+registry still answers, then upgrade.
+
 | Type | Schedule | Retention |
 |------|----------|-----------|
 | WAL Archive | Continuous | 7 days |

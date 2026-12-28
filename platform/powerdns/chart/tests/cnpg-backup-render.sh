@@ -58,7 +58,8 @@ while read -r name ns; do
   want="$(q "$one.barmanObjectStore.s3Credentials.region | [.name, .key, false] | join(\" \")" "$TMP/on.yaml")"
   if [ "$got" = "$want" ]; then pass "$name does not start before the store's login is there"; else fail "$name: waits for '$got', want '$want'"; fi
   got="$(q "$CLUSTERS | select(.metadata.name == \"$name\") | .spec.imageName" "$TMP/on.yaml")"
-  if [[ "$got" =~ (:[0-9]+\.[0-9][^:/@]*|@sha256:[0-9a-f]{64})$ ]]; then pass "$name names one image version"; else fail "$name: '$got' is a floating image tag"; fi
+  # By digest too: a node that holds the build under another tag starts it without a pull.
+  if [[ "$got" =~ :[0-9]+\.[0-9][^:/@]*@sha256:[0-9a-f]{64}$ ]]; then pass "$name names one image version and its digest"; else fail "$name: '$got' is not a version with its digest"; fi
 done < "$TMP/names"
 
 render > "$TMP/off.yaml"
