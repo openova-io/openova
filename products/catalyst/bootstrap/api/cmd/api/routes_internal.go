@@ -153,6 +153,8 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	r.Delete("/api/v1/internal/organizations/{id}/applications/{product}", d.orgIntake.HandleApplications)
 	// CTL-207: the deletion of an Organization when its tenant is deleted.
 	r.Delete("/api/v1/internal/organizations/{id}", d.orgIntake.HandleDelete)
+	// BSS-620: a settled order changed the purchase of an Organization that exists.
+	r.Put("/api/v1/internal/organizations/{id}/order", d.orgIntake.HandleOrder)
 	// Billing enforcement from the chargeback application (products/
 	// chargeback DESIGN.md §9.6, EPIC #6867) arrives as events only
 	// (CTL-195, BSS-112): suspend, resume, overage-stop and overage-resume

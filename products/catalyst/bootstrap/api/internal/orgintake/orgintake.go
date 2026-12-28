@@ -61,8 +61,8 @@ const (
 	// MaxCommerce is the largest commerce block accepted, in bytes.
 	MaxCommerce = 8 << 10
 
-	tenantIDLabel = "openova.io/tenant-id"
-	eventIDLabel  = "openova.io/event-id"
+	tenantIDLabel = intent.TenantIDLabel
+	eventIDLabel  = intent.EventIDLabel
 	sourceLabel   = "openova.io/source"
 	sourceValue   = "tenant-created-event"
 )
@@ -362,31 +362,18 @@ func organization(req request, commerce map[string]any) *unstructured.Unstructur
 	}}
 }
 
-// orderOf is the order an Organization was accepted for: "order <orderID>"
-// of its commerce block, "event <id>" of its label openova.io/event-id for a
-// block without an orderID, or "tenant <id>" of its label when it has no block.
-func orderOf(obj *unstructured.Unstructured) string {
-	if id, ok, _ := unstructured.NestedString(obj.Object, "spec", "commerce", "orderID"); ok {
-		return "order " + id
-	}
-	if _, ok, _ := unstructured.NestedMap(obj.Object, "spec", "commerce"); ok {
-		return "event " + obj.GetLabels()[eventIDLabel]
-	}
-	return "tenant " + obj.GetLabels()[tenantIDLabel]
-}
-
 // accept commits the file of obj once per order. It returns the file as Git
 // holds it and the answer's Organization part; a refusal is written here.
 func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Deps, obj *unstructured.Unstructured) (*unstructured.Unstructured, Answer, bool) {
 	d.FQDN = strings.TrimSpace(d.FQDN)
 	_ = unstructured.SetNestedField(obj.Object, d.FQDN, "spec", "sovereignRef")
-	slug, order := obj.GetName(), orderOf(obj)
+	slug, order := obj.GetName(), intent.AcceptedOrder(obj)
 	ans := Answer{Organization: slug, Order: order, Path: intent.OrganizationPath(d.FQDN, slug)}
 	for try := 0; try < 2; try++ {
 		file, _, err := intent.ReadOrganization(ctx, d, slug)
 		switch {
-		case err == nil && orderOf(file) != order:
-			refuse(w, http.StatusConflict, "organization-taken", fmt.Sprintf("Organization %s exists, accepted for %s; %s is not accepted and nothing was committed", slug, orderOf(file), order))
+		case err == nil && intent.AcceptedOrder(file) != order:
+			refuse(w, http.StatusConflict, "organization-taken", fmt.Sprintf("Organization %s exists, accepted for %s; %s is not accepted and nothing was committed", slug, intent.AcceptedOrder(file), order))
 			return nil, ans, false
 		case err == nil && file.GetLabels()[tenantIDLabel] != obj.GetLabels()[tenantIDLabel]:
 			refuse(w, http.StatusConflict, "not-the-organization", fmt.Sprintf("Organization %s belongs to another id than the one this call names; %s is not accepted and nothing was committed", slug, order))

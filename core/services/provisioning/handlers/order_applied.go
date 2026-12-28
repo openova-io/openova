@@ -1,0 +1,81 @@
+// order_applied.go: a settled order changed the purchase of an Organization
+// that already runs (tenant.order_applied). The Organization's file is
+// catalyst-api's: this consumer hands it the plan and the commerce block of the
+// whole purchase with one call, and the quota follows the file.
+
+package handlers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/openova-io/openova/core/services/shared/events"
+)
+
+// orderRequest is the body of PUT /api/v1/internal/organizations/<slug>/order:
+// the purchase as it stands after the order, never a difference.
+type orderRequest struct {
+	PlanSlug  string         `json:"planSlug"`
+	Commerce  map[string]any `json:"commerce"`
+	OrderedAt time.Time      `json:"orderedAt"`
+}
+
+// applyOrder writes the purchase of the Organization slug, whose id is id,
+// through catalyst-api. nil: committed, or nothing to commit (the order was
+// already there, or a later one is). Any other answer, or none, is a
+// *changeError classified like a day-2 change (transientChange).
+func (a *OrganizationAPI) applyOrder(ctx context.Context, slug, id string, body orderRequest) error {
+	path, err := organizationPath(slug, id, "/order")
+	if err != nil {
+		return err
+	}
+	status, answer, err := a.call(ctx, http.MethodPut, path, body)
+	return changeAnswer("write the order of the Organization "+slug, status, answer, err)
+}
+
+// handleOrderApplied is the consumer of tenant.order_applied. A transient
+// answer naks the event until Day2GiveUpAfter has passed since the order was
+// applied; a refusal is an error in the log and never comes again by itself.
+func (h *Handler) handleOrderApplied(ctx context.Context, event *events.Event) error {
+	var data events.TenantOrderAppliedPayload
+	if err := json.Unmarshal(event.Data, &data); err != nil {
+		slog.Error("tenant.order_applied consumer: malformed payload", "tenant_id", event.TenantID, "event_id", event.ID, "error", err)
+		return nil // Acked; redelivery won't help a bad payload.
+	}
+	slug := strings.TrimSpace(data.Slug)
+	commerce, ok := organizationCommerceBlock(data.TenantCreatedPayload)
+	if !validTenantSlug(slug) || !ok || data.OrderedAt.IsZero() {
+		slog.Error("tenant.order_applied consumer: refused, it names no slug, no purchase or no time of the order",
+			"tenant_id", data.ID, "slug", slug, "event_id", event.ID)
+		return nil
+	}
+	if h.OrganizationAPI == nil {
+		return errors.New("tenant.order_applied: the catalyst-api client is not configured")
+	}
+	err := h.OrganizationAPI.applyOrder(ctx, slug, strings.TrimSpace(data.ID), orderRequest{
+		PlanSlug: strings.ToLower(strings.TrimSpace(data.PlanID)), Commerce: commerce, OrderedAt: data.OrderedAt,
+	})
+	if err == nil {
+		slog.Info("tenant.order_applied consumer: the Organization's file carries the order", "slug", slug, "tenant_id", data.ID, "order_id", data.OrderID, "plan", data.PlanID)
+		return nil
+	}
+	if transientChange(err) && time.Since(event.Timestamp) < Day2GiveUpAfter {
+		slog.Warn("tenant.order_applied consumer: not written yet; the event comes again", "slug", slug, "order_id", data.OrderID, "error", err)
+		return err
+	}
+	slog.Error("tenant.order_applied consumer: a paid order is not in the Organization's file", "slug", slug, "tenant_id", data.ID, "order_id", data.OrderID, "plan", data.PlanID, "error", err)
+	return nil
+}
+
+// changesOrganization reports whether an order.placed is for an Organization
+// that already runs (orderPlacedData.Change).
+func changesOrganization(change json.RawMessage) bool {
+	c := bytes.TrimSpace(change)
+	return len(c) > 0 && !bytes.Equal(c, []byte("null"))
+}

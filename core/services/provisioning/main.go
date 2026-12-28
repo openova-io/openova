@@ -131,6 +131,7 @@ func main() {
 	// Start event consumer in a background goroutine. The subscriber
 	// reads from NATS. Event types map to canonical NATS subjects
 	// `catalyst.tenant.created`, `catalyst.tenant.deleted`,
+	// `catalyst.tenant.order_applied`,
 	// `catalyst.tenant.app_install_requested`,
 	// `catalyst.tenant.app_uninstall_requested`, and
 	// `catalyst.billing.order.placed` per ADR-0001 §6.
@@ -140,6 +141,7 @@ func main() {
 		EventTypes: []string{
 			"tenant.created",
 			"tenant.deleted",
+			"tenant.order_applied",
 			"tenant.app_install_requested",
 			"tenant.app_uninstall_requested",
 			"order.placed",
@@ -165,6 +167,7 @@ func main() {
 		"nats_subjects", []string{
 			"catalyst.tenant.created",
 			"catalyst.tenant.deleted",
+			"catalyst.tenant.order_applied",
 			"catalyst.tenant.app_install_requested",
 			"catalyst.tenant.app_uninstall_requested",
 			"catalyst.billing.order.placed",
