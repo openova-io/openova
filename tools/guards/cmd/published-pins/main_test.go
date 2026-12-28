@@ -146,10 +146,10 @@ func TestDockerPushOfAKitImageRef(t *testing.T) {
 	push := "      - name: Push\n        env:\n          SHA: abc\n        run: |\n          REF=\"${IMAGE}:${SHA}\"\n          docker push \"$REF\"\n"
 	kit := map[string]string{"clusters/_template/bootstrap-kit/10-x.yaml": "    runner:\n      image: ghcr.io/openova-io/openova/x:abc1234@" + digest + "\n"}
 	r := mustCheck(t, tree(workflowYAML(jobYAML("build", "", push)), kit))
-	if rules(r) != "R1" || !strings.Contains(r.Findings[0].Text, "clusters/_template/bootstrap-kit/10-x.yaml:2") {
-		t.Fatalf("want R1 on the kit line, got %v", r.Findings)
+	if rules(r) != "R3,R1" || !strings.Contains(r.Findings[1].Text, "clusters/_template/bootstrap-kit/10-x.yaml:2") {
+		t.Fatalf("want R1 on the kit line and R3 for the missing copy, got %v", r.Findings)
 	}
-	r = mustCheck(t, tree(workflowYAML(jobYAML("build", "", push, holdStep("clusters/_template/bootstrap-kit/*.yaml"))), kit))
+	r = mustCheck(t, tree(workflowYAML(jobYAML("build", "", push, holdStep("clusters/_template/bootstrap-kit/*.yaml")), copyCall("copy", "build", "build")), kit))
 	if len(r.Findings) != 0 || len(r.Held) != 1 {
 		t.Fatalf("a glob in paths: covers the kit file: %v %v", r.Findings, r.Held)
 	}

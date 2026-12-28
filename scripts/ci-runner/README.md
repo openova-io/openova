@@ -237,8 +237,10 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   from ghcr.io into the parent cluster's Harbor (project `openova-io`), from which the nodes of a
   fresh Sovereign pull. It runs by `-dispatch warmup-bastion-harbor.yaml ref=<ref>` (the cut's
   commit carries `[skip ci]`, so the cut needs it between its two dispatches) and as the job
-  `warmup-bastion-harbor` of `catalyst-build.yaml` and `blueprint-release.yaml`, so every image
-  built on `main` reaches that Harbor without a hand step. Until 21 December the runner left it
+  `warmup-bastion-harbor` of `catalyst-build.yaml` and `blueprint-release.yaml`. Every build of an
+  image of the bootstrap kit runs it as its last job, `copy-to-parent-registry`, for the images it
+  has just published (`with: images:`): their pin is held on `release/pending`, so no list of `main`
+  names them yet. So every image built on `main` reaches that Harbor without a hand step. Until 21 December the runner left it
   out, and from 2 December, when GitHub's machines stopped, no new image reached that Harbor.
   Every other selected workflow is listed with its reason; a workflow that writes nothing (a
   check) is not run in push mode.
@@ -266,10 +268,10 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   (`/etc/ownci/bastion-harbor-robot.token`) is the robot of the parent cluster's Harbor:
   `cut-release-candidate.yaml` copies the images its commit pins to that Harbor and then reads
   it, both with it in its check 5,
-  `warmup-bastion-harbor.yaml` pushes with it, and `catalyst-build.yaml` and
-  `blueprint-release.yaml` receive it to pass to their warm-up job (a called workflow receives
+  `warmup-bastion-harbor.yaml` pushes with it, and `catalyst-build.yaml`,
+  `blueprint-release.yaml` and each image build of the kit receive it to pass to their warm-up job (a called workflow receives
   only what its caller passes); each refuses to start while the file is missing or empty. The
-  warm-up reads ghcr.io with `OWNCI_REGISTRY_TOKEN`, which both callers pass as well. A name the
+  warm-up reads ghcr.io with `OWNCI_REGISTRY_TOKEN`, which every caller passes as well. A name the
   file writes in small letters (`secrets.bastion_harbor_robot_token`) is the line of that name in
   capitals, as act and GitHub read it. `release-gate.yaml`, `release-flight.yaml` and
   `release-train.yaml` read that Harbor with it in the candidate's check 5. The other workflows

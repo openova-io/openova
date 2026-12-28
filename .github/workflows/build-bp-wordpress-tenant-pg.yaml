@@ -63,6 +63,8 @@ jobs:
       packages: write
       actions: write
       id-token: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -211,3 +213,18 @@ jobs:
             echo "- Chart bumped to: \`${CHART_NEW_VERSION:-unchanged}\`"
             echo "- #4152 (pg4wp pdo_pgsql/pgsql), Refs #3858 #4139"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The last step of publishing (SOV-646): the copy in the parent registry, which the nodes of an
+  # installation pull from, so no pin of this image is held or merged without its copy there.
+  copy-to-parent-registry:
+    needs: build-and-publish
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/warmup-bastion-harbor.yaml
+    with:
+      images: ghcr.io/openova-io/openova/wordpress-tenant-pg:${{ needs.build-and-publish.outputs.tag }}
+    secrets:
+      bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}
