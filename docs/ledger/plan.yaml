@@ -69393,9 +69393,13 @@ packages:
   depends_on: []
   after: []
   touches:
+  - clusters/_template/providers/**
   - core/cmd/sovereign-ops/internal/firstboot/**
+  - core/cmd/sovereign-ops/main.go
+  - core/cmd/sovereign-ops/main_test.go
   - docs/RUNBOOKS.md
   - docs/contracts/**
+  - docs/generated/providers.md
   - infra/providers/**
   - products/catalyst/bootstrap/api/internal/providers/**
   resources: []
@@ -69499,7 +69503,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A Sovereign whose only server is an ARM machine has its own registry, and with it can become independent. The registry at the pinned version, 2.14.6, has no arm64 image; its authors publish them from 2.16.0 on. Now the Blueprint installs a release that has both. An installation with an older one is upgraded with its projects, robots, rules and images, one version after the other where its authors ask for that, and the way back is a restore from the backup taken before. If a part still lacks arm64 in that release, it is built by us from the same source and offered to its authors. Proof: a check reads every image of the chart and fails for one that lacks one of the two; it is red before. A test upgrades a filled registry and finds each project, robot and rule and pulls an image from before. On an installation nodes pull during the upgrade, and on an ARM machine a push and a pull succeed. The last part needs both. A second reader reads the change before it merges."
+  delivers: "A Sovereign whose only server is an ARM machine has its own registry, and with it can become independent. The registry at the pinned version, 2.14.6, has no arm64 image; its authors publish them from 2.16.0 on. Now the Blueprint installs a release that has both. An installation with an older one is upgraded with its projects, robots, rules and images, one version after the other where its authors ask for that, and the way back is a restore from the backup taken before. If a part still lacks arm64 in that release, it is built by us from the same source and offered to its authors. Proof: a check reads every image of the chart and fails for one that lacks one of the two; it is red before. A test upgrades a filled registry and finds each project, robot and rule and pulls an image from before. On an installation a pull is refused while the one store of the registry is replaced, the node tries again by itself, and pulls succeed as soon as the upgrade has ended; on an ARM machine a push and a pull succeed. The last part needs both. A second reader reads the change before it merges."
 - id: INF-639
   title: "A bare-metal machine starts from an image of our own where a cloud offers none"
   area: INF
