@@ -87,6 +87,7 @@ on:
       - 'platform/speech/chart/**'
       - 'platform/temporal/chart/**'
       - 'products/catalyst/bootstrap/api/cmd/api/notify_wire.go'
+      - 'products/catalyst/bootstrap/api/internal/notifydomain/status.go'
       - 'products/catalyst/bootstrap/api/internal/provisioner/provisioner.go'
       - 'products/catalyst/chart/**'
       - 'products/chargeback/chart/**'

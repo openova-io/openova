@@ -37,6 +37,7 @@ on:
       # mount against the file catalyst-api reads.
       - 'tests/fixtures/variables/two-region-primary.env'
       - 'products/catalyst/bootstrap/api/cmd/api/notify_wire.go'
+      - 'products/catalyst/bootstrap/api/internal/notifydomain/status.go'
       - 'products/catalyst/bootstrap/api/internal/lifecycle/network_registry.go'
       - 'scripts/audit-placement-conformance.py'
       - '.github/workflows/test-bootstrap-kit.yaml'
@@ -71,6 +72,7 @@ on:
       # mount against the file catalyst-api reads.
       - 'tests/fixtures/variables/two-region-primary.env'
       - 'products/catalyst/bootstrap/api/cmd/api/notify_wire.go'
+      - 'products/catalyst/bootstrap/api/internal/notifydomain/status.go'
       - 'products/catalyst/bootstrap/api/internal/lifecycle/network_registry.go'
       - 'scripts/audit-placement-conformance.py'
       - '.github/workflows/test-bootstrap-kit.yaml'
