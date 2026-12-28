@@ -177,7 +177,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 CLOUDINIT="${CLOUDINIT:-${LIST_ROOT}/infra/providers/_shared/cloudinit-control-plane.tftpl}"
-VALUE_SETS="${KIT_VALUE_SETS:-tests/fixtures/variables/today.env tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env}"
+VALUE_SETS="${KIT_VALUE_SETS:-tests/fixtures/variables/today.env tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env tests/fixtures/variables/today.env+tests/fixtures/variables/model-plane.env}"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -508,7 +508,7 @@ if [ "$MODE" = "self-test" ]; then
   F="${WORK}/fixture"
   mkdir -p "$F/clusters/_template/bootstrap-kit" "$F/clusters/_template/fixture-raw" "$F/platform/fixture/chart/templates" \
     "$F/products" "$F/${MODULE_REL}" "$F/infra/providers/_shared/k3s-images" "$F/tests/fixtures/variables"
-  printf 'resources:\n  - 01-fixture.yaml\n  - 02-fixture-base.yaml\n  - 03-fixture-defaults.yaml\n  - 12b-raw.yaml\n' > "$F/clusters/_template/bootstrap-kit/kustomization.yaml"
+  printf 'resources:\n  - 01-fixture.yaml\n  - 02-fixture-base.yaml\n  - 03-fixture-defaults.yaml\n  - 04-fixture-model.yaml\n  - 12b-raw.yaml\n' > "$F/clusters/_template/bootstrap-kit/kustomization.yaml"
   cat > "$F/clusters/_template/bootstrap-kit/01-fixture.yaml" <<'YAML'
 # ${A comment the substitution never sees}
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -546,6 +546,26 @@ spec:
   values:
     enabled: true
     image: ghcr.io/openova-io/openova/fixture-base:kit1
+    package: xpkg.upbound.io/crossplane-contrib/fixture-base-provider:kit1
+YAML
+  # A release only the key of a model capability switches on, as slots 42 and 85
+  # are: neither today.env nor the two-region overlay holds the key.
+  cat > "$F/clusters/_template/bootstrap-kit/04-fixture-model.yaml" <<'YAML'
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-fixture-model
+  namespace: flux-system
+spec:
+  releaseName: fixture-model
+  targetNamespace: fixture
+  chart:
+    spec:
+      chart: bp-fixture
+      version: 1.0.0
+  values:
+    enabled: ${FIXTURE_MODEL_ENABLED:-false}
+    image: ghcr.io/openova-io/openova/fixture-model:kit1
     package: xpkg.upbound.io/crossplane-contrib/fixture-base-provider:kit1
 YAML
   # A release only a values document of the kit switches on (valuesFrom without a
@@ -644,6 +664,7 @@ YAML
   # (false in today.env): the default value sets must lay the overlay on.
   printf '# the single-region primary: the fixture component is off here\nFIXTURE_ENABLED=false\n' > "$F/tests/fixtures/variables/today.env"
   printf '# a region of a two-region install: only this overlay switches the fixture component on\nFIXTURE_ENABLED=true\n' > "$F/tests/fixtures/variables/two-region-secondary.env"
+  printf '# the model capabilities of a creation: only this overlay switches the fixture model on\nFIXTURE_MODEL_ENABLED=true\n' > "$F/tests/fixtures/variables/model-plane.env"
   ls1() { env -u KIT_VALUE_SETS bash "$0" --list-only --root "$F" "$@" 2>&1; }
   out="$(ls1)"; rc=$?
   for img in ghcr.io/openova-io/openova/fixture-app:kit1 ghcr.io/openova-io/openova/fixture-ops:raw1 docker.io/rancher/mirrored-pause:3.6 quay.io/cilium/cilium:v9.9.9 \
@@ -651,6 +672,7 @@ YAML
     expect "the list holds $img" 0 "$rc" "^${img}$" "$out"
   done
   expect "the list holds the image of a release only a values document of the kit switches on" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-store:kit1$" "$out"
+  expect "the list holds the image of a release only a model capability's key switches on" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-model:kit1$" "$out"
   lacks "  and spec.values wins over that document" "fixture-store:document" "$out"
   lacks "  but not the package of a kind that is not a Crossplane package" "fixture-not-an-image" "$out"
   expect "a Plan's name-only image is listed at the Plan's version, as the node pulls it" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-plan:v1.0.0-fx1$" "$out"
@@ -667,8 +689,10 @@ YAML
   expect "with today.env alone the list still builds" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-base:kit1$" "$out"
   lacks "  but loses the component only the overlay switches on" "fixture-app:kit1" "$out"
   lacks "  and its Crossplane package" "fixture-provider:kit1" "$out"
+  lacks "  and the release only a model capability's key switches on" "fixture-model:kit1" "$out"
   out="$(cd "$F" && env -u KIT_VALUE_SETS ROOT="$F" IMAGE_PATH_BIN="$TOOL" bash "${SCRIPT_DIR}/check-freshprov-image-registry.sh" --list-images 2>&1)"; rc=$?
   expect "the renderer's own default value sets lay the overlay on too" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-app:kit1$" "$out"
+  expect "  and the one of the model capabilities" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-model:kit1$" "$out"
   store="$F/clusters/_template/bootstrap-kit/03-fixture-defaults.yaml"; cp "$store" "${WORK}/store.keep"
   sed -i 's/^  name: fixture-defaults$/  name: fixture-elsewhere/' "$store"
   out="$(ls1)"; rc=$?

@@ -1415,18 +1415,16 @@ egressTest:
       # storageClassName but a bound PV on this driver is still caught).
       csiDrivers:
         - "evs.csi.huaweicloud.com"
-  # #5026 — PRE-HOLD ref-host lint (treadmill-breaker). The completeness gate
-  # above proves image CONTENT is in local Harbor; this lint proves every
-  # rolled workload's pod-spec image REF HOST is the local registry
-  # (registry.<fqdn>). A ref still pointing at a tether host (harbor.openova.io
-  # mothership, ghcr.io, quay.io, …) that step-07's sweep failed to pivot is a
-  # latent deny-egress ImagePullBackOff — and, worse, discovered ONE HOST PER
-  # PROV (the serialized-discovery treadmill #5010/#5017/#5020-25 walked, 3
-  # provs tonight). This lint fails LOUD listing EVERY offender at once so the
-  # NEXT prov surfaces the whole un-pivoted set in one shot. Implicit-docker.io
-  # refs (bare name / ns/name with no dotted first segment) and the
-  # offlineMirror excluded hosts/substrings are NOT offenders (the sweep skips
-  # them by design). Default ON — the class-breaker for #5026.
+  # #5026, SOV-680 — before the hold, the image hosts of EVERY region
+  # (sovereign-ops image-hosts). The completeness gate above proves that the
+  # images are in the Sovereign's registry; this proves that every workload and
+  # every Pod asks for them there, also a Pod on the host network, which no
+  # network policy selects. A host of offlineMirror.hostProjects passes, because
+  # each node answers it from the Sovereign's registry; that every node of the
+  # region has acknowledged this (registry-pivot) is read as well. Refs without a
+  # host and the hosts and substrings offlineMirror excludes are no offenders.
+  # One run names every offender of every region, and one that cannot be read
+  # fails. The status ConfigMap records each region's Pods on the host network.
   podspecRefHostLint:
     enabled: true
   # #5650 — Flux SOURCE host lint. The companion to podspecRefHostLint, and the
@@ -1580,6 +1578,14 @@ egressTest:
       - "harbor.openova.io"
     # Reviewed exceptions, by `<namespace>/<helmrelease>`. Empty by default.
     allowReleases: []
+    # How long the step waits for the controllers to write these releases again
+    # after the registry switch, for all regions together, from the first red
+    # measurement; a green one does not wait. The switch wakes both controllers
+    # at once, each works its queue one by one, and what did not settle is read
+    # again after 30 s; the Flux objects around a release have an interval of
+    # 60 s. A release still red after it fails the step, named with the Ready
+    # reason of its Application or Organization.
+    waitSeconds: 600
   # #3678 — TRUE deny-egress shape. defaultDenyEgress flips the Step-08
   # CCNP from a SUBTRACTIVE 4-CIDR block (default-allow, deny only the
   # listed hosts — which left console.openova.io + every un-enumerated
@@ -1594,6 +1600,8 @@ egressTest:
   # enableDefaultDeny.egress:false. blockedDomains is retained only for the
   # active call-home assertion (the hosts we PROVE are unreachable from a
   # pod under the policy); the policy itself no longer enumerates them.
+  # With `false` only the addresses of blockedDomains are denied: the step then
+  # says that this is no sovereignty proof and writes no proof result.
   defaultDenyEgress: true
   # Intra-cluster CIDRs that stay reachable under the default-deny hold.
   # These are the standard k3s ranges; a Sovereign on non-default CIDRs
@@ -1814,7 +1822,7 @@ stepTimeouts:
   # work besides the wait below.
   parentReleaseSeconds: 900
   # Step 07's wait for the bring-up drivers of every region to run on the own
-  # key before the bootstrap key is revoked (credential-revoke, stage
+  # key before the bootstrap key is revoked (mode minted, credential-revoke, stage
   # propagate): a 15-minute interval of the bring-up releases, should the watch
   # label not render them at once, a roll and a margin. The template passes it
   # as --propagate-deadline and sets the Job's deadline to it plus

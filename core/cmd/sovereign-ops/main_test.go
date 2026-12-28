@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -57,6 +60,7 @@ func TestDispatch(t *testing.T) {
 		{[]string{"no-such"}, 1, `{"command":"no-such","result":"failed","evidence":[],"error":"unknown subcommand \"no-such\"; subcommands: [` + list + `]"}`},
 		{[]string{"restore-drill", "--bucket", "s"}, 1, `{"command":"restore-drill","result":"failed","evidence":[],"error":"--key-backup is required; usage: restore-drill --key-backup <file> --bucket <name> --endpoint <url> --bucket-credentials <dir> --expect-resources <n> [--region <name>] [--state-key <key>] [--tofu-cli-config <file>] [--bao <bin>] [--tofu <bin>]"}`},
 		{[]string{"decommission", "--bucket", "s"}, 1, `{"command":"decommission","result":"failed","evidence":[],"error":"--key-backup is required; usage: decommission --key-backup <file> --bucket <name> --endpoint <url> --bucket-credentials <dir> --module <dir> --inputs <dir> --confirm-fqdn <fqdn> [--region <name>] [--tofu-cli-config <file>] [--bao <bin>] [--tofu <bin>]"}`},
+		{[]string{"decommission-check", "--bucket", "s"}, 1, `{"command":"decommission-check","result":"failed","evidence":[],"error":"--key-backup is required; usage: decommission-check --key-backup <file> --bucket <name> --endpoint <url> --bucket-credentials <dir> --module <dir> --inputs <dir> --confirm-fqdn <fqdn> [--region <name>] [--tofu-cli-config <file>] [--bao <bin>] [--tofu <bin>]"}`},
 		{[]string{"independence-proof", "--phase", "nope"}, 1, `{"command":"independence-proof","result":"failed","evidence":[],"error":"usage: independence-proof [--phase call-home|hold|probes|region-verdict] [--hosts <urls>] [--call-home-timeout <s>] [--regions <names>] [--duration <s>] [--new-failures <n>] [--fqdn <fqdn>] [--run <id>] [--status-namespace <ns>] [--status-configmap <name>] [--variables-namespace <ns>] [--variables-name <configmap>] [--secondary-kubeconfigs <dir>] [--pull-secret-namespace <ns>] [--cert-namespace <ns>] [--cert-timeout <d>] [--mail-timeout <d>] [--api-url <url>] [--token-file <file>] [--plan-slug <plan>] [--org-timeout <d>] [--interval <d>] [--cleanup-timeout <d>] [--failed-regions <file>] [--own-region-failures <file>]"}`},
 		{[]string{"independence-begin"}, 1, `{"command":"independence-begin","result":"failed","evidence":[],"error":"usage: independence-begin --run <id> [--status-namespace <ns>] [--status-configmap <name>]"}`},
 		{[]string{"origin-login-drop", "--run", "r1"}, 1, `{"command":"origin-login-drop","result":"failed","evidence":[],"error":"usage: origin-login-drop --run <id> --variables-name <configmap> [--variables-namespace <ns>] [--pull-secret-namespace <ns>] [--secondary-kubeconfigs <dir>] [--status-namespace <ns>] [--status-configmap <name>]"}`},
@@ -124,6 +128,33 @@ func checkList(t *testing.T, args []string) {
 	for _, n := range longStanding {
 		if !slices.Contains(printed, n) {
 			t.Errorf("%q: the long-standing subcommand %q is missing from %v", args, n, printed)
+		}
+	}
+}
+
+// TestTheCutoverCallsKnownSubcommands: every subcommand a template of the
+// cutover's chart calls is a key of the table.
+func TestTheCutoverCallsKnownSubcommands(t *testing.T) {
+	files, err := filepath.Glob("../../../platform/self-sovereign-cutover/chart/templates/*.yaml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no template: %v", err)
+	}
+	called := map[string]bool{}
+	for _, f := range files {
+		raw, err := os.ReadFile(f) //nolint:gosec // G304: a template of this repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(`/ops/sovereign-ops ([a-z][a-z-]+)`).FindAllStringSubmatch(string(raw), -1) {
+			called[m[1]] = true
+			if _, ok := subcommands[m[1]]; !ok {
+				t.Errorf("%s calls %q, which is no subcommand", filepath.Base(f), m[1])
+			}
+		}
+	}
+	for _, n := range []string{"cloud-opening", "egress-ways", "image-hosts", "release-owners"} {
+		if !called[n] {
+			t.Errorf("no template calls %s", n)
 		}
 	}
 }

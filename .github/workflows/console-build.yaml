@@ -75,8 +75,8 @@ jobs:
         # and this workflow reported success on every run while the pin sat at
         # 3c2f7e4 (2026-04-28) for three and a half months. GHCR proves the
         # build leg was fine the whole time — console:ea10f7d (the #5452 fix)
-        # was pushed 2026-07-27 and never pinned. Live on hw293
-        # (dep a0077ba47e3720e5): org-services/console ran April's binary with
+        # was pushed 2026-07-27 and never pinned. Live on a
+        # Sovereign: org-services/console ran April's binary with
         # nine merged per-Organization console fixes undeployed.
         #
         # The shared script is fail-closed on a missing/reshaped field AND
@@ -99,3 +99,17 @@ jobs:
           paths: products/catalyst/chart/values.yaml
           commit-message: "deploy: update Catalyst console image to ${{ needs.build.outputs.sha_short }}"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
+
+  # The last step of publishing (SOV-646): the copy in the parent registry, which the nodes of an
+  # installation pull from, so no pin of this image is held or merged without its copy there.
+  copy-to-parent-registry:
+    needs: build
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/warmup-bastion-harbor.yaml
+    with:
+      images: ghcr.io/openova-io/openova/console:${{ needs.build.outputs.sha_short }}
+    secrets:
+      bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}

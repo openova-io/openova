@@ -389,6 +389,34 @@ var ftbSovereign = map[string]string{
 	"MODEL_PLANE_TRANSCRIPTION":        "true",
 }
 
+// TestFunctionTestBound_ModelServersHaveTimeForTheirFirstStart: the first
+// start of a model server pulls an image of 0.8 to 1.4 GB and fetches its
+// models before it can answer. B1 alone would accept 5 minutes on both sides,
+// which such a start does not meet: the release would be uninstalled and start
+// again while the hand-over waits for it.
+func TestFunctionTestBound_ModelServersHaveTimeForTheirFirstStart(t *testing.T) {
+	const need = 30 * time.Minute
+	rels, _ := ftbKit(t)
+	seen := map[string]bool{}
+	for _, r := range rels {
+		if r.Name != "bp-bge" && r.Name != "bp-speech" {
+			continue
+		}
+		seen[r.Name] = true
+		if r.Install < need {
+			t.Errorf("%s (%s): the install timeout is %s, and the first start of a model server needs %s", r.Name, r.File, r.Install, need)
+		}
+		if r.Bound < need {
+			t.Errorf("%s (%s): the function test waits %s for the server, and its first start needs %s", r.Name, r.File, r.Bound, need)
+		}
+	}
+	for _, name := range []string{"bp-bge", "bp-speech"} {
+		if !seen[name] {
+			t.Errorf("the kit has no tested release %s", name)
+		}
+	}
+}
+
 // ftbSubstitute applies Flux's post-build substitution with the variables of
 // ftbSovereign set and no other: ${NAME:=default}, ${NAME:-default},
 // ${NAME=default} and ${NAME-default} give the default, ${NAME} gives the empty

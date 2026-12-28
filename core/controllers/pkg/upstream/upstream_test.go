@@ -65,6 +65,8 @@ func example() map[string]string {
 		"CLOUD_CREDENTIAL_MODE":              "minted",
 		"CLOUD_CREDENTIAL_ROTATION_SCHEDULE": "0 2 1 * *",
 		"CLOUD_CREDENTIAL_ROTATION_NONCE":    "",
+		"CLOUD_CREDENTIAL_SHARED":            "true",
+		"CLOUD_CREDENTIAL_FINGERPRINT":       "",
 		"GITOPS_REPO_URL":                    "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack",
 		"SOVEREIGN_TIME_ZONE":                "Asia/Muscat",
 		"KURED_START_TIME":                   "01:00",
@@ -124,6 +126,11 @@ func TestRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(again, v) {
 		t.Errorf("FromMap(ToMap(v)) != v:\n got %+v\nwant %+v", again, v)
 	}
+	alone := example()
+	alone["CLOUD_CREDENTIAL_SHARED"], alone["CLOUD_CREDENTIAL_FINGERPRINT"] = "false", strings.Repeat("0a", 32)
+	if got := mustFromMap(t, alone).ToMap(); !reflect.DeepEqual(got, alone) {
+		t.Errorf("the mark of a key that serves one Sovereign alone is lost: %v", got)
+	}
 	// A key that has a default may be left out; ToMap renders it.
 	short := example()
 	delete(short, "ORIGIN_PROXY_ENDPOINTS_JSON")
@@ -136,8 +143,8 @@ func TestRoundTrip(t *testing.T) {
 	if got["ORIGIN_PROXY_ENDPOINTS_JSON"] != "{}" || got["MAIL_RELAY_PORT"] != "587" {
 		t.Errorf("defaults not rendered: %q %q", got["ORIGIN_PROXY_ENDPOINTS_JSON"], got["MAIL_RELAY_PORT"])
 	}
-	if len(got) != 48 {
-		t.Errorf("ToMap renders %d keys, want the 48 contract keys", len(got))
+	if len(got) != 50 {
+		t.Errorf("ToMap renders %d keys, want the 50 contract keys", len(got))
 	}
 }
 
@@ -156,8 +163,8 @@ func TestSparseDocumentEqualsTheFullOne(t *testing.T) {
 		t.Fatalf("the drop map of /var/lib/catalyst/variables.env is not in the template")
 	}
 	pairs := regexp.MustCompile(`([A-Z0-9_]+) = "([^"]*)"`).FindAllStringSubmatch(string(tpl[start:end]), -1)
-	if len(pairs) != 22 {
-		t.Fatalf("the drop map holds %d keys, want 22", len(pairs))
+	if len(pairs) != 24 {
+		t.Fatalf("the drop map holds %d keys, want 24", len(pairs))
 	}
 	raw, err := os.ReadFile(filepath.Clean("contract/c5-upstream-variables.schema.json"))
 	if err != nil {

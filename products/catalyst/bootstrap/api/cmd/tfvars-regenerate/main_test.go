@@ -84,6 +84,7 @@ func request(provider string) provisioner.Request {
 	addedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	off := false
 	r := provisioner.Request{
+		CloudCredentialShared: &off, CloudCredentialFingerprint: map[string]string{provider: strings.Repeat("0a", 32)},
 		OrgName: "Regenerate Org", OrgEmail: "owner@example.com",
 		SovereignFQDN: "rg.example.com", SovereignDomainMode: "pool",
 		SovereignPoolDomain: "example.com", SovereignSubdomain: "rg",

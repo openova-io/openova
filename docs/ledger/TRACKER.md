@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T19:00:04Z` |
+| Last refreshed | `2026-12-28T22:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,7 +307,13 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-28T22:00 | [#11748](https://github.com/openova-io/openova/pull/11748) | #7087 | docs(plan): the tasks merged in the early hours of 29 Decemb |
+| 2026-12-28T21:02 | [#11747](https://github.com/openova-io/openova/pull/11747) | #7087 | docs(plan): rows for a second cloud, the cutover's proof, th |
+| 2026-12-28T20:23 | [#11746](https://github.com/openova-io/openova/pull/11746) | #7087 | docs(plan): the tasks merged in the night of 28 December car |
+| 2026-12-28T21:07 | [#11744](https://github.com/openova-io/openova/pull/11744) | #7087 | fix(cutover): the cutover of a Sovereign on two clouds hands |
+| 2026-12-28T19:00 | [#11743](https://github.com/openova-io/openova/pull/11743) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
 | 2026-12-28T18:27 | [#11741](https://github.com/openova-io/openova/pull/11741) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
+| 2026-12-28T19:47 | [#11740](https://github.com/openova-io/openova/pull/11740) | #7087 | fix(cutover): the cutover ends without an act of the owner a |
 | 2026-12-28T15:37 | [#11739](https://github.com/openova-io/openova/pull/11739) | #7087 | docs(plan): rows for the replacement of the cloud key, the c |
 | 2026-12-28T17:08 | [#11738](https://github.com/openova-io/openova/pull/11738) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
 | 2026-12-28T17:51 | [#11737](https://github.com/openova-io/openova/pull/11737) | #7087 | fix(crossregion): the wiring between two regions converges b |
@@ -329,14 +335,8 @@ flowchart LR
 | 2026-12-28T09:48 | [#11713](https://github.com/openova-io/openova/pull/11713) | #7087 | docs(plan): the tasks merged on 28 December carry their merg |
 | 2026-12-28T10:52 | [#11712](https://github.com/openova-io/openova/pull/11712) | #7087 | fix(reflector): a new namespace never waits long for its cop |
 | 2026-12-28T15:07 | [#11710](https://github.com/openova-io/openova/pull/11710) | #7087 | fix(handover): store the custody bundle in parts with an ind |
+| 2026-12-28T21:02 | [#11708](https://github.com/openova-io/openova/pull/11708) | #7087 | fix(ci): the build of a kit image ends with its copy in the  |
 | 2026-12-28T11:17 | [#11703](https://github.com/openova-io/openova/pull/11703) | #7087 | fix(powerdns): the zone Jobs keep their account through an u |
-| 2026-12-28T13:38 | [#11701](https://github.com/openova-io/openova/pull/11701) | #7087 | fix(notifycallers): a cluster stored twice is registered onc |
-| 2026-12-28T12:39 | [#11700](https://github.com/openova-io/openova/pull/11700) | #7087 | fix(api): a registration for notices is completed when a reg |
-| 2026-12-28T10:51 | [#11699](https://github.com/openova-io/openova/pull/11699) | #7087 | fix(notify): the right to send notices through the parent en |
-| 2026-12-28T10:16 | [#11680](https://github.com/openova-io/openova/pull/11680) | #7087 | fix(postgres): a follower region runs no shared database bef |
-| 2026-12-28T10:17 | [#11677](https://github.com/openova-io/openova/pull/11677) | #7087 | fix(catalyst-api): retry the owner's own access until Git is |
-| 2026-12-28T11:06 | [#11654](https://github.com/openova-io/openova/pull/11654) | #7087 | fix(secrets-lib): switching a second region on keeps every d |
-| 2026-12-28T12:39 | [#11653](https://github.com/openova-io/openova/pull/11653) | #7087 | fix(node-access): a late or changed SSH authority key runs o |
 
 ---
 

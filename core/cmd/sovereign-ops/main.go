@@ -19,9 +19,11 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/capools"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudopening"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/egressways"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/firstboot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/imagehosts"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/listenerca"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/nodehosts"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/noderegistries"
@@ -32,6 +34,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/release"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasebuild"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releaselogin"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releaseowners"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasesync"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/restore"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/seedrepo"
@@ -42,9 +45,9 @@ import (
 // one package under internal/; release-refs is the kit reader of
 // release-build alone and release-chart is release-build over one chart of
 // the tree, so both live in that package, and bundle-make and
-// bundle-load are the two ends of one offline bundle. decommission shares
-// the scratch OpenBao of restore-drill and runs on the owner's machine,
-// never in a Pod.
+// bundle-load are the two ends of one offline bundle. decommission, and
+// decommission-check, which destroys nothing, share the scratch OpenBao of
+// restore-drill and run on the owner's machine, never in a Pod.
 var subcommands = map[string]func(ctx context.Context, args []string, stderr io.Writer) ([]string, error){
 	"api-admission-gate": admissiongate.Main,
 	"bundle-load":        bundle.LoadMain,
@@ -55,8 +58,11 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"closure-copy":       closure.Main,
 	"cloud-opening":      cloudopening.Main,
 	"decommission":       restore.DecommissionMain,
+	"decommission-check": restore.CheckMain,
+	"egress-ways":        egressways.Main,
 	"file-place":         fileplace.Main,
 	"firstboot":          firstboot.Main,
+	"image-hosts":        imagehosts.Main,
 	"independence-begin": proof.BeginMain,
 	"independence-proof": proof.Main,
 	"listener-ca":        listenerca.Main,
@@ -70,6 +76,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"release-build":      releasebuild.Main,
 	"release-chart":      releasebuild.ChartCheck,
 	"release-login":      releaselogin.Main,
+	"release-owners":     releaseowners.Main,
 	"release-refs":       releasebuild.KitRefs,
 	"release-sync":       releasesync.Main,
 	"restore-drill":      restore.Main,

@@ -311,7 +311,7 @@ type fakeStore struct {
 }
 
 func policyAllows(path string, write bool) bool {
-	if path == custodyPath {
+	if path == custodyPath || strings.HasPrefix(path, custodyPath+"/") {
 		return !write
 	}
 	return strings.HasPrefix(path, "catalyst/tofu/") || strings.HasPrefix(path, "catalyst/cloud/")
@@ -330,6 +330,27 @@ func (s *fakeStore) put(_ context.Context, path string, data map[string]interfac
 	}
 	s.data[path] = data
 	return nil
+}
+
+func (s *fakeStore) update(ctx context.Context, path string, change func(map[string]interface{}) (map[string]interface{}, error)) error {
+	held, err := s.get(ctx, path)
+	if err != nil {
+		return err
+	}
+	next, err := change(held)
+	if err != nil || next == nil {
+		return err
+	}
+	// As OpenBao gives it back: a list of any values.
+	b, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	var kept map[string]interface{}
+	if err := json.Unmarshal(b, &kept); err != nil {
+		return err
+	}
+	return s.put(ctx, path, kept)
 }
 
 // fakeIdentity answers provider-identity: the probe accepts the key until it
@@ -364,6 +385,15 @@ func (f *fakeIdentity) run(_ context.Context, _ string, _ []string, stdin []byte
 		var in struct{ Credentials map[string]string }
 		if err := json.Unmarshal(stdin, &in); err != nil {
 			return nil, []byte("bad input"), 1, nil
+		}
+		// The pack whose cloud has an address of its own gets it with the region
+		// and the TLS setting beside the key, another pack gets the key alone.
+		for name, want := range callFix {
+			got, given := in.Credentials[name]
+			if (args[2] == "huawei" && got != want) || (args[2] != "huawei" && given) {
+				return nil, []byte("the setting " + name + " is wrong for " + args[2]), 1, nil
+			}
+			delete(in.Credentials, name)
 		}
 		f.probes = append(f.probes, in.Credentials)
 		// The cloud rejects a key it never had (refuse) and, once revoked or
@@ -484,6 +514,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 		"catalyst/cloud/hetzner/sovereign": {"credentials": map[string]interface{}{"hcloud_token": "own-tok"}},
 		custodyPath:                        {"deploymentId": "dep-1", "releaseToken": "rel-tok"},
 	}}
+	f.withFiles("terraform.tfstate")
 	f.cfg = config{statusNS: "catalyst", statusName: "self-sovereign-cutover-status", workdir: t.TempDir(),
 		bootSecret: bootPath, keyIDField: "access_key", repo: regionsRepo, propagateDeadline: 10 * time.Minute, propagateInterval: 30 * time.Second}
 	f.d = deps{
@@ -508,6 +539,44 @@ func newFixture(t *testing.T, mode string) *fixture {
 		},
 	}
 	return f
+}
+
+// callFix are the settings of a call to the fixture's huawei cloud.
+var callFix = map[string]string{"region": "cloud-region-1", "cloud_api_domain": "cloud.example.test", "cloud_api_insecure_tls": "true"}
+
+// firstCloudVars are the variables of the first cloud's bootstrap run, with an
+// API address when its pack declares one.
+func (f *fixture) firstCloudVars() string {
+	vars := map[string]interface{}{"region": "r-1", "regions": []map[string]string{{"code": "r1", "cloud_region": callFix["region"]}}}
+	if f.own.cms["flux-system/sovereign-variables"]["PROVIDER"] == "huawei" {
+		vars["cloud_api_domain"], vars["cloud_api_insecure_tls"] = callFix["cloud_api_domain"], callFix["cloud_api_insecure_tls"]
+	}
+	b, _ := json.Marshal(vars)
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+// withFiles makes the custody bundle hold these files, each a small state, and
+// the variables of the first cloud's run.
+func (f *fixture) withFiles(names ...string) {
+	files := map[string]string{varsName: f.firstCloudVars()}
+	for _, n := range names {
+		files[n] = base64.StdEncoding.EncodeToString([]byte(`{"version":4,"serial":3,"lineage":"lin-1"}`))
+	}
+	b, _ := json.Marshal(files)
+	f.store.data[custodyPath]["files"] = string(b)
+}
+
+// tookOver records what the ownership pivot records of a second cloud (aws, whose
+// first region is the second one) with the bootstrap units units, for the states
+// withFiles stores.
+func (f *fixture) tookOver(units ...string) {
+	rec, _ := json.Marshal([]pivot.CloudGroup{{Name: "r1", Provider: "aws", Units: units}})
+	st := f.status()
+	st[pivot.KeyCloudGroups], st["pivot.state-push"] = string(rec), "done"
+	st["pivot.cloud.r1.stateSerial"], st["pivot.cloud.r1.stateLineage"], st["pivot.cloud.r1.planSerial"] = "3", "lin-1", "3"
+	for _, u := range units {
+		st["pivot.cloud.r1.unit."+u+".stateSerial"], st["pivot.cloud.r1.unit."+u+".stateLineage"] = "3", "lin-1"
+	}
 }
 
 func (f *fixture) status() map[string]string { return f.own.cms[statusKey] }
@@ -772,7 +841,7 @@ func TestProofFailsOnStrayParentSecret(t *testing.T) {
 // step. The proof keeps it, and only once every condition holds records its
 // deletion as owed for the end of the chain.
 func TestBundleDeletedOnlyAfterProof(t *testing.T) {
-	f := newFixture(t, "supplied")
+	f := newFixture(t, "minted")
 	f.identity.revoked = true
 	r := f.releaser(t)
 	f.store.data[peerTokenPath+"r2"] = map[string]interface{}{"token": "t"}
@@ -881,6 +950,8 @@ func TestBootKeyReadThroughThePivotsMapping(t *testing.T) {
 	// A hetzner Sovereign with a supplied key: the probes carry the token.
 	f := newFixture(t, "supplied")
 	f.own.cms["flux-system/sovereign-variables"]["PROVIDER"] = "hetzner"
+	f.withFiles("terraform.tfstate")
+	f.own.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = strings.ReplaceAll(regionsFix("hetzner"), "huawei", "hetzner")
 	f.status()[pivot.KeyBootstrapSecretKeys] = `{"hcloud_token":"hcloud-token"}`
 	f.status()[pivot.KeyBringUpReaders] = "[]"
 	f.own.data[bootPath] = map[string]string{"hcloud-token": "boot-tok"}
@@ -889,17 +960,12 @@ func TestBootKeyReadThroughThePivotsMapping(t *testing.T) {
 	if _, err := run(ctx, f.cfg, f.d); err != nil {
 		t.Fatalf("hetzner: %v", err)
 	}
-	// Mode supplied revokes nothing itself: the owner did, the probe proves it.
-	if got := strings.Join(f.identity.calls, ","); got != "probe,probe,probe" || len(f.identity.probes) != 3 {
+	// Mode supplied asks only whether the cloud accepts the own key.
+	if got := strings.Join(f.identity.calls, ","); got != "probe" || len(f.identity.probes) != 1 {
 		t.Fatalf("hetzner provider-identity calls %q, probes %v", got, f.identity.probes)
 	}
 	if !reflect.DeepEqual(f.identity.probes[0], map[string]string{"hcloud_token": "own-tok"}) {
 		t.Fatalf("hetzner: the first probe is of %v, not the own key", f.identity.probes[0])
-	}
-	for _, p := range f.identity.probes[1:] {
-		if !reflect.DeepEqual(p, map[string]string{"hcloud_token": "boot-tok"}) {
-			t.Fatalf("hetzner probe key %v", p)
-		}
 	}
 
 	for name, c := range map[string]struct {
@@ -1021,7 +1087,7 @@ func TestReleaseTellsTheMailService(t *testing.T) {
 				vars[key] = v
 			}
 		}
-		if _, err := run(context.Background(), f.cfg, f.d); err != nil || f.calls != 1 || f.query != "mailService="+tc.want {
+		if _, err := run(context.Background(), f.cfg, f.d); err != nil || f.calls != 1 || f.query != "mailService="+tc.want+"&credential=adopted" {
 			t.Errorf("address %q, mode %q, offer %q: query %q, want %q (calls %d, err %v)", tc.addr, tc.mode, tc.offer, f.query, tc.want, f.calls, err)
 		}
 	}

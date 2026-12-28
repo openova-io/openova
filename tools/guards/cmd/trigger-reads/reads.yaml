@@ -61,6 +61,21 @@ reads:
     by: products/catalyst/bootstrap/api/internal/lifecycle/regions_test.go (TestRegionVariableClasses, pull request 10986)
     reason: the test refuses a variables key its table does not class; a key
       added to the contract must start it
+  - workflow: .github/workflows/build-sovereign-ops.yaml
+    path: platform/keycloak/chart
+    by: core/cmd/sovereign-ops/internal/releasebuild/layers_test.go (TestTheReleaseListsTheCapabilitiesOfACreation, path built with filepath.Join)
+    reason: the test renders the chart with open banking on and looks for the
+      image of the consent provider; a chart change that loses it must start it
+  - workflow: .github/workflows/build-sovereign-ops.yaml
+    path: platform/secrets-lib/chart
+    by: core/cmd/sovereign-ops/internal/releasebuild/layers_test.go (TestTheReleaseListsTheCapabilitiesOfACreation, a file:// dependency of the Keycloak chart)
+    reason: the Keycloak chart does not render without it, so a change of it
+      must start the same test
+  - workflow: .github/workflows/build-sovereign-ops.yaml
+    path: platform/site-tunnel/chart
+    by: core/cmd/sovereign-ops/internal/releasebuild/layers_test.go (TestTheReleaseListsTheCapabilitiesOfACreation, path built with filepath.Join)
+    reason: the test renders the chart with the tunnel on and looks for its
+      image; a chart change that loses it must start it
 
 # Gaps kept: adding the path would start a heavy check (more than ten
 # minutes) on most pull requests. The reason names the cheaper check that

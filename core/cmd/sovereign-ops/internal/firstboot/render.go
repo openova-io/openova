@@ -201,7 +201,7 @@ var variableDefaults = map[string]string{
 	"MAIL_RELAY_HOST": "", "MAIL_RELAY_PORT": "587", "MAIL_FROM": "", "MAIL_RELAY_SECRET": "",
 	"K3S_UPGRADE_CONCURRENCY": "1", "CLOUD_CREDENTIAL_ROTATION_SCHEDULE": "0 2 1 * *",
 	"CLOUD_CREDENTIAL_ROTATION_NONCE": "", "KURED_START_TIME": "01:00", "KURED_END_TIME": "05:00",
-	"KURED_TIME_ZONE": "",
+	"KURED_TIME_ZONE": "", "CLOUD_CREDENTIAL_SHARED": "true", "CLOUD_CREDENTIAL_FINGERPRINT": "",
 }
 
 func renderVariables(v Values) (string, error) {

@@ -19,6 +19,12 @@
 //   - OBJECT_STORAGE_ENDPOINT: the region's object storage, opened by the same
 //     rule. One inside the cluster needs no opening.
 //
+// Beside its cloud a region keeps what the probes of the hold use by design and
+// a Sovereign needs after its cutover (needs): the server of the certificate
+// authority its wildcard issuer names, the mail server its settings name, and,
+// for the region the step runs in, the API server of every other region. The
+// evidence names every host and range that stays open.
+//
 // A region that names neither ranges nor endpoints, or no object storage, is an
 // error with the region's name, found before the hold begins: without them its
 // disks and its archives stop for as long as the hold lasts.
@@ -26,6 +32,7 @@ package cloudopening
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +40,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -52,7 +60,13 @@ const (
 	keyRanges    = "PROVIDER_API_CIDRS_YAML"
 	keyEndpoints = "PROVIDER_API_ENDPOINTS_YAML"
 	keyStorage   = "OBJECT_STORAGE_ENDPOINT"
+	keyBucket    = "OBJECT_STORAGE_BUCKET"
 	keyRegion    = "SOVEREIGN_REGION_KEY"
+	keyFQDN      = "SOVEREIGN_FQDN"
+	keyIssuer    = "WILDCARD_CERT_ISSUER"
+	keyMail      = "MAIL_MODE"
+	keyRelayHost = "MAIL_RELAY_HOST"
+	keyRelayPort = "MAIL_RELAY_PORT"
 )
 
 // widest is the shortest prefix a range may have: a wider one is no cloud's
@@ -103,25 +117,34 @@ var lookups = rule{
 // YAML, that leave open the cloud API and the object storage which the
 // variables vars of one region name. "" is a region without a cloud API.
 func Opening(vars map[string]string) (string, error) {
-	ranges, _, err := list(vars, keyRanges)
+	rules, err := cloud(vars)
 	if err != nil {
 		return "", err
+	}
+	return render(rules)
+}
+
+// cloud returns the rules of Opening.
+func cloud(vars map[string]string) ([]rule, error) {
+	ranges, _, err := list(vars, keyRanges)
+	if err != nil {
+		return nil, err
 	}
 	endpoints, stated, err := list(vars, keyEndpoints)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(ranges) == 0 && !stated {
-		return "", fmt.Errorf("its variables name no cloud API: %s holds no range and %s is absent or empty (its provider pack writes the second)", keyRanges, keyEndpoints)
+		return nil, fmt.Errorf("its variables name no cloud API: %s holds no range and %s is absent or empty (its provider pack writes the second)", keyRanges, keyEndpoints)
 	}
 	var rules []rule
 	for _, r := range ranges {
 		p, err := netip.ParsePrefix(r)
 		if err != nil {
-			return "", fmt.Errorf("%s: %q is no address range", keyRanges, r)
+			return nil, fmt.Errorf("%s: %q is no address range", keyRanges, r)
 		}
 		if p.Bits() < widest {
-			return "", fmt.Errorf("%s: the range %s is wider than /%d", keyRanges, r, widest)
+			return nil, fmt.Errorf("%s: the range %s is wider than /%d", keyRanges, r, widest)
 		}
 	}
 	if len(ranges) > 0 {
@@ -130,15 +153,38 @@ func Opening(vars map[string]string) (string, error) {
 	for _, e := range endpoints {
 		r, err := endpoint(e)
 		if err != nil {
-			return "", fmt.Errorf("%s: %w", keyEndpoints, err)
+			return nil, fmt.Errorf("%s: %w", keyEndpoints, err)
 		}
 		rules = append(rules, r...)
 	}
 	r, err := endpoint(strings.TrimSpace(vars[keyStorage]))
 	if err != nil {
-		return "", fmt.Errorf("its object storage, %s: %w", keyStorage, err)
+		return nil, fmt.Errorf("its object storage, %s: %w", keyStorage, err)
 	}
 	rules = append(rules, r...)
+	if b := strings.TrimSpace(vars[keyBucket]); b != "" {
+		// The bucket's own name: a closing can except a name, never a pattern.
+		for i := range rules {
+			if names := rules[i].ToFQDNs; len(names) == 2 && names[0].MatchName == storageHost(vars) {
+				rules[i].ToFQDNs = append(names, fqdn{MatchName: b + "." + names[0].MatchName})
+			}
+		}
+	}
+	return rules, nil
+}
+
+// storageHost is the host of the region's object storage.
+func storageHost(vars map[string]string) string {
+	u, err := url.Parse(strings.TrimSpace(vars[keyStorage]))
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+// render writes rules as items of spec.egress, the lookups first when a rule
+// names a host.
+func render(rules []rule) (string, error) {
 	if slices.ContainsFunc(rules, func(r rule) bool { return len(r.ToFQDNs) > 0 }) {
 		rules = append([]rule{lookups}, rules...)
 	}
@@ -200,6 +246,131 @@ func endpoint(raw string) ([]rule, error) {
 	return []rule{{ToFQDNs: []fqdn{{MatchName: host}, {MatchPattern: "*." + host}}, ToPorts: on}}, nil
 }
 
+// server opens one server by its own name or address, on its port, and nothing
+// for one inside the cluster.
+func server(raw string) ([]rule, error) {
+	rules, err := endpoint(raw)
+	for i := range rules {
+		rules[i].ToFQDNs = slices.DeleteFunc(rules[i].ToFQDNs, func(f fqdn) bool { return f.MatchName == "" })
+		if len(rules[i].ToCIDR)+len(rules[i].ToFQDNs) == 0 {
+			return nil, fmt.Errorf("%q names no host", raw)
+		}
+	}
+	return rules, err
+}
+
+// needs returns what region r keeps open beside its cloud. In MAIL_MODE parent
+// it has no mail server, and the parent stays closed.
+func needs(ctx context.Context, c config, r proof.Region, vars map[string]string, kubectl proof.Kubectl) ([]rule, error) {
+	var rules []rule
+	add := func(what, raw string) error {
+		x, err := server(raw)
+		if err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		rules = append(rules, x...)
+		return nil
+	}
+	if issuer := strings.TrimSpace(vars[keyIssuer]); issuer != "" {
+		acme, err := acmeServer(ctx, r, issuer, kubectl)
+		if err == nil && acme != "" {
+			err = add("its server", acme)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("its certificate issuer %s: %w", issuer, err)
+		}
+	}
+	host, at := "", "587"
+	switch strings.TrimSpace(vars[keyMail]) {
+	case "", "local":
+		if own := strings.TrimSpace(vars[keyFQDN]); own != "" {
+			host = "mail." + own
+		}
+	case "relay":
+		host, at = strings.TrimSuffix(strings.TrimSpace(vars[keyRelayHost]), "."), cmp.Or(strings.TrimSpace(vars[keyRelayPort]), at)
+	}
+	if host != "" {
+		if err := add("its mail server", "https://"+net.JoinHostPort(host, at)); err != nil {
+			return nil, err
+		}
+	}
+	if r.Kubeconfig != "" {
+		return rules, nil
+	}
+	for _, other := range proof.Regions(c.secondaries)[1:] {
+		api, err := apiServer(other.Kubeconfig)
+		if err == nil {
+			err = add("its address", api)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the API server of region %s: %w", other.Name, err)
+		}
+	}
+	return rules, nil
+}
+
+// acmeServer reads the address of the certificate authority a ClusterIssuer of
+// the region names, "" for one that is absent or no ACME issuer.
+func acmeServer(ctx context.Context, r proof.Region, issuer string, kubectl proof.Kubectl) (string, error) {
+	out, err := kubectl(ctx, r.Kubeconfig, nil, "get", "clusterissuers.cert-manager.io", issuer, "--ignore-not-found", "-o", "json")
+	if err != nil || len(bytes.TrimSpace(out)) == 0 {
+		return "", err
+	}
+	var ci struct {
+		Spec struct {
+			ACME struct {
+				Server string `json:"server"`
+			} `json:"acme"`
+		} `json:"spec"`
+	}
+	err = json.Unmarshal(out, &ci)
+	return ci.Spec.ACME.Server, err
+}
+
+// apiServer reads the address of the API server a kubeconfig names. Nothing
+// else of the file is read into a value or an error.
+func apiServer(file string) (string, error) {
+	raw, err := os.ReadFile(file) //nolint:gosec // G304: the mounted kubeconfig of a region
+	if err != nil {
+		return "", err
+	}
+	var kc struct {
+		Clusters []struct {
+			Cluster struct {
+				Server string `json:"server"`
+			} `json:"cluster"`
+		} `json:"clusters"`
+	}
+	if yaml.Unmarshal(raw, &kc) != nil || len(kc.Clusters) != 1 {
+		return "", errors.New("its kubeconfig does not name one cluster")
+	}
+	return kc.Clusters[0].Cluster.Server, nil
+}
+
+// open names what rules leave open: each host or range with its ports.
+func open(rules []rule) []string {
+	var out []string
+	for _, r := range rules {
+		var on []string
+		for _, p := range r.ToPorts {
+			for _, x := range p.Ports {
+				on = append(on, x.Port)
+			}
+		}
+		at := ""
+		if len(on) > 0 {
+			at = ":" + strings.Join(on, ",")
+		}
+		for _, c := range r.ToCIDR {
+			out = append(out, c+at)
+		}
+		for _, f := range r.ToFQDNs {
+			out = append(out, f.MatchName+f.MatchPattern+at)
+		}
+	}
+	return out
+}
+
 const usage = "usage: cloud-opening --out <dir> [--variables-namespace <ns>] [--variables-name <configmap>] [--provider-variables-name <configmap>] [--secondary-kubeconfigs <dir>]"
 
 // config is what cloud-opening is run with.
@@ -240,14 +411,22 @@ func run(ctx context.Context, c config, kubectl proof.Kubectl) ([]string, error)
 		if k := vars[keyRegion]; k != "" {
 			name += " (" + k + ")"
 		}
+		var rules, more []rule
 		if err == nil {
-			openings[r.Name], err = Opening(vars)
+			rules, err = cloud(vars)
+		}
+		if err == nil {
+			more, err = needs(ctx, c, r, vars, kubectl)
+		}
+		rules = append(rules, more...)
+		if err == nil {
+			openings[r.Name], err = render(rules)
 		}
 		if err != nil {
 			bad = append(bad, fmt.Errorf("region %s: %w", name, err))
 			continue
 		}
-		evidence = append(evidence, fmt.Sprintf("region %s: %d rules open its own cloud", name, strings.Count(openings[r.Name], "\n")))
+		evidence = append(evidence, fmt.Sprintf("region %s: stays open for its own cloud, certificates, mail and regions: %s", name, cmp.Or(strings.Join(open(rules), " "), "nothing")))
 	}
 	if len(bad) > 0 {
 		return nil, errors.Join(bad...)

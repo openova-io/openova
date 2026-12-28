@@ -2,13 +2,21 @@
 // the move of a Sovereign's cloud ownership from its parent into the
 // Sovereign. Its five sub-steps, in this order:
 //
-//	credential-install  a cloud key the parent has never seen, at
-//	                    secret/catalyst/cloud/<provider>/sovereign
+//	credential-install  the Sovereign's own cloud key, at
+//	                    secret/catalyst/cloud/<provider>/sovereign: in mode
+//	                    supplied the key it was created with, unless the owner
+//	                    wrote another one there; in mode minted a new key of the
+//	                    Sovereign's identity
 //	state-push          the bootstrap state of the custody bundle, unsplit and
-//	                    encrypted, to tofu-state/sovereign-base/terraform.tfstate
+//	                    encrypted, to tofu-state/sovereign-base/terraform.tfstate,
+//	                    and the states of each further cloud beside it, at
+//	                    tofu-state/sovereign-base-r<n>/terraform.tfstate
 //	plan-gate           tofu plan of the bootstrap module at the running revision
-//	                    with the new key; a plan that destroys, replaces or
-//	                    creates, or is not known, is refused; nothing is applied
+//	                    with the own key; a plan that destroys, replaces or
+//	                    creates, or is not known, is refused; nothing is applied;
+//	                    then the same for each further cloud, on its own state and
+//	                    with its own key, which the Sovereign then keeps with the
+//	                    variables of that cloud
 //	base-inputs         the secret inputs of the base Workspace, once, at
 //	                    openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1,
 //	                    then each value of the pack's workspaces/cloud-values.yaml
@@ -87,6 +95,9 @@ const (
 	keyPlanSummary    = "pivot.planSummary"
 	keyPlanRevision   = "pivot.planRevision"
 	keyPlanSerial     = "pivot.planSerial"
+	// KeyPlanKey is the fingerprint of the key the plan ran with. The step
+	// parent-release lets go of nothing while the Sovereign holds another one.
+	KeyPlanKey = "pivot.planKey"
 )
 
 // KeyBootstrapSecretKeys is the status key under which a run records, as JSON,
@@ -496,6 +507,7 @@ func flags(cfg *config, stderr io.Writer) (*flag.FlagSet, *string, *string) {
 // kit holds the kit keys a run reads.
 type kit struct {
 	provider, deploymentID, fqdn, mode string
+	sharedMark, sharedFor              string // whether something else uses the key of creation, and the fingerprint of the key that is said of
 	bucket, endpoint, region           string
 	repoURL, revision                  string
 	self                               string            // the own region; empty when the kit has none
@@ -520,7 +532,7 @@ var (
 
 func readKit(ctx context.Context, c cluster) (kit, error) {
 	vals := map[string]string{}
-	var self, regionsJSON string
+	var self, regionsJSON, sharedMark, sharedFor string
 	for _, name := range []string{"sovereign-variables", "sovereign-release"} {
 		m, err := c.configMap(ctx, "flux-system", name)
 		if err != nil {
@@ -531,6 +543,8 @@ func readKit(ctx context.Context, c cluster) (kit, error) {
 		}
 		if name == "sovereign-variables" {
 			self, regionsJSON = m["SOVEREIGN_REGION_CANONICAL_LABEL"], m["SOVEREIGN_REGIONS_JSON"]
+			// A kit of an older release has neither: the key counts as shared.
+			sharedMark, sharedFor = m["CLOUD_CREDENTIAL_SHARED"], m["CLOUD_CREDENTIAL_FINGERPRINT"]
 		}
 		if m["GITOPS_REPO_URL"] == "" {
 			m["GITOPS_REPO_URL"] = defaultRepoURL
@@ -545,6 +559,7 @@ func readKit(ctx context.Context, c cluster) (kit, error) {
 		}
 	}
 	k := kit{provider: vals["PROVIDER"], deploymentID: vals["SOVEREIGN_DEPLOYMENT_ID"], fqdn: vals["SOVEREIGN_FQDN"], mode: vals["CLOUD_CREDENTIAL_MODE"],
+		sharedMark: sharedMark, sharedFor: sharedFor,
 		bucket: vals["OBJECT_STORAGE_BUCKET"], endpoint: vals["OBJECT_STORAGE_ENDPOINT"], region: vals["OBJECT_STORAGE_REGION"],
 		repoURL: vals["GITOPS_REPO_URL"], revision: vals["GITOPS_REVISION"]}
 	if !packName.MatchString(k.provider) {
@@ -606,9 +621,6 @@ func (p *pivot) env() []string {
 	return env
 }
 
-// chainStep is the cutover step that runs this command.
-const chainStep = "ownership-pivot"
-
 // step is one sub-step: holds tells whether a sub-step marked done still
 // stands, do runs it and returns its evidence and status facts.
 type step struct {
@@ -634,7 +646,7 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 	// It runs before the values are cut out of the error, which drops the
 	// error's kind.
 	defer func() {
-		evidence, err = ownerwait.Record(ctx, evidence, err, ownerwait.Patch(err, chainStep, d.now(), red.clean, status), red.clean,
+		evidence, err = ownerwait.Record(ctx, evidence, err, ownerwait.Patch(status, err), red.clean,
 			func(patch map[string]string) error {
 				return d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, patch)
 			})

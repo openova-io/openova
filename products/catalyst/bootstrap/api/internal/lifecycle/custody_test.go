@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -56,6 +57,23 @@ type custStore struct {
 	forgot       int
 	released     int
 	kubeAtForget int // the child's kubeconfig files on disk when Forget ran
+	compareErr   error
+	compared     int // the comparisons made: one is saved, a later call keeps it
+}
+
+// CompareKeys finds what it compares in the child's variables file, as the
+// parent does: after a purge there is nothing left and both answers are true.
+func (s *custStore) CompareKeys(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.compareErr != nil || s.rec.Custody.OperatorCredentialSame != nil {
+		return s.compareErr
+	}
+	s.compared++
+	_, err := os.Stat(filepath.Join(s.places.Tofu, id, "tofu.auto.tfvars.json"))
+	s.rec.Custody.OperatorCredentialSame = map[string]bool{"hetzner": err != nil}
+	s.rec.Custody.CredentialKnownElsewhere = map[string]bool{"hetzner": err != nil}
+	return nil
 }
 
 func (s *custStore) Child(id string) (Child, bool) {
@@ -720,6 +738,80 @@ func TestFinalisePurgesAndReports(t *testing.T) {
 	}
 }
 
+// TestFinalisePurgesTheWorkingDirectoryOfEveryCloud: a child on two clouds has
+// a second working directory, with the state and the key of its second cloud.
+// The report finds it also when the first one is gone, the release removes it,
+// and another deployment's stays.
+func TestFinalisePurgesTheWorkingDirectoryOfEveryCloud(t *testing.T) {
+	f := custNew(t)
+	second, other := filepath.Join(f.p.Tofu, custID+"~r1"), filepath.Join(f.p.Tofu, custOther+"~r1")
+	for _, dir := range []string{second, other} {
+		f.write(filepath.Join(dir, "terraform.tfstate"), `{"version":4,"serial":1,"lineage":"x"}`)
+		f.write(filepath.Join(dir, "tofu.auto.tfvars.json"), `{"aws_secret_key":"v"}`)
+	}
+	finalise := func() (int, Report, string) {
+		return f.do(http.MethodPost, "/api/v1/handover/finalise/"+custID+"?heldState=r1:1:x", f.bearer(), "", custGood)
+	}
+	first, aside := filepath.Join(f.p.Tofu, custID), filepath.Join(f.root, "aside")
+	if err := os.Rename(first, aside); err != nil {
+		t.Fatal(err)
+	}
+	if _, rep, raw := f.report(); !slices.Contains(rep.Found, "tofuWorkdir") || !slices.Contains(rep.Found, "stateFile") || !slices.Contains(rep.Found, "variablesFile") {
+		t.Fatalf("the second cloud's directory is not found: %s", raw)
+	}
+	if err := os.Rename(aside, first); err != nil {
+		t.Fatal(err)
+	}
+	f.c.remove = func(path string) error {
+		if path == second {
+			return errors.New("input/output error")
+		}
+		return os.RemoveAll(path)
+	}
+	if code, rep, raw := finalise(); code != http.StatusInternalServerError || !slices.Equal(rep.Failed, []string{"tofuWorkdir"}) || rep.NothingHeld {
+		t.Fatalf("the second cloud's directory stays: %d %s", code, raw)
+	}
+	f.c.remove = nil
+	if code, rep, raw := finalise(); code != http.StatusOK || !rep.NothingHeld {
+		t.Fatalf("the repeat: %d %s", code, raw)
+	}
+	if _, err := os.Stat(second); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the second cloud's working directory is left: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(other, "terraform.tfstate")); err != nil {
+		t.Errorf("another deployment's working directory is gone: %v", err)
+	}
+	f.kept()
+}
+
+// TestTheKeyIsComparedBeforeThePurge: the comparison needs the key the purge
+// removes. It is saved first, a save that fails purges nothing, and a release
+// that is repeated after a half purge gives the first result.
+func TestTheKeyIsComparedBeforeThePurge(t *testing.T) {
+	f := custNew(t)
+	all := len(f.left(custID))
+	f.st.compareErr = errors.New("no space left on device")
+	if code, rep, raw := f.finalise(f.bearer(), custGood); code != http.StatusInternalServerError || rep.Error != "not-compared" || len(f.left(custID)) != all {
+		t.Fatalf("the comparison was not saved: %d %s, %d of %d files left", code, raw, len(f.left(custID)), all)
+	}
+	f.st.compareErr, f.st.releaseErr = nil, errors.New("no space left on device")
+	if code, _, raw := f.finalise(f.bearer(), custGood); code != http.StatusInternalServerError || len(f.left(custID)) == all {
+		t.Fatalf("the interrupted release: %d %s", code, raw)
+	}
+	f.st.releaseErr = nil
+	code, rep, raw := f.do(http.MethodPost, "/api/v1/handover/finalise/"+custID+"?mailService=own&credential=adopted", f.bearer(), "", custGood)
+	want := map[string]bool{"hetzner": false}
+	if code != http.StatusOK || f.st.compared != 1 || !maps.Equal(rep.OperatorCredentialSame, want) || !maps.Equal(rep.CredentialKnownElsewhere, want) {
+		t.Fatalf("the repeat: %d, %d comparisons, %s", code, f.st.compared, raw)
+	}
+	if c := f.st.rec.Custody; !c.CredentialAdopted || !maps.Equal(c.OperatorCredentialSame, want) || !maps.Equal(c.CredentialKnownElsewhere, want) {
+		t.Errorf("the tombstone: %+v", c)
+	}
+	if _, rep, raw := f.report(); !maps.Equal(rep.OperatorCredentialSame, want) || !maps.Equal(rep.CredentialKnownElsewhere, want) {
+		t.Errorf("the report after the release: %s", raw)
+	}
+}
+
 // TestFinaliseIsSingleUse: the token of a completed release is refused, and
 // of two releases at once one completes.
 func TestFinaliseIsSingleUse(t *testing.T) {
@@ -988,6 +1080,8 @@ func TestTombstoneKeepsOnlyTheTombstone(t *testing.T) {
 	full.Request.OrgEmail = custOwner
 	full.Request.Credentials = map[string]string{"hcloud_token": "planted-credential"}
 	full.Request.ObjectStorageSecretKey = "planted-key"
+	alone := false
+	full.Request.CloudCredentialShared, full.Request.CloudCredentialFingerprint = &alone, map[string]string{"hetzner": "f1"}
 	full.Request.ParentDomains = []provisioner.ParentDomain{
 		{Name: "omani.works", Role: provisioner.ParentDomainRolePrimary},
 		{Name: "omani.homes", Role: provisioner.ParentDomainRoleOrgPool},
@@ -1008,6 +1102,7 @@ func TestTombstoneKeepsOnlyTheTombstone(t *testing.T) {
 	if tomb.Status != StatusReleased || tomb.ID != custID || tomb.OwnerEmail != custOwner || tomb.Request.SovereignFQDN != custFQDN ||
 		tomb.Request.OrgName != "Acme" || tomb.Request.OrgEmail != custOwner || len(tomb.Request.ParentDomains) != 1 ||
 		tomb.Result == nil || !tomb.Result.HandoverCompletedAt.Equal(custDone) || len(tomb.Result.NameServers) != 1 ||
+		tomb.Request.CloudCredentialShared == nil || *tomb.Request.CloudCredentialShared || tomb.Request.CloudCredentialFingerprint["hetzner"] != "f1" ||
 		tomb.AdoptedAt == nil || !tomb.AdoptedAt.Equal(custNow) || *tomb.Custody.StateSerial != 9 ||
 		tomb.Custody.StateLineage != custLineage || tomb.Custody.CloudAccount != AccountOwnerHeld || !tomb.Custody.ReleasedAt.Equal(custNow) {
 		t.Errorf("the tombstone: %s", raw)
@@ -1048,6 +1143,8 @@ func TestCredentialHeld(t *testing.T) {
 		{"a blank value", provisioner.Request{Provider: "hetzner", Credentials: map[string]string{"hcloud_token": " "}}, false},
 		{"a key the profile marks not secret", provisioner.Request{Provider: "hetzner", Credentials: map[string]string{"hcloud_project_id": "p"}}, false},
 		{"a key of a provider with no profile", provisioner.Request{Provider: "no-such", Credentials: map[string]string{"hcloud_project_id": "p"}}, true},
+		{"a secret credential of a further cloud", provisioner.Request{Provider: "hetzner", CredentialsByProvider: map[string]map[string]string{"aws": {"aws_secret_key": "v"}}}, true},
+		{"a further cloud's credential redacted", provisioner.Request{Provider: "hetzner", CredentialsByProvider: map[string]map[string]string{"aws": {"aws_secret_key": provisioner.RedactedMarker}}}, false},
 		{"an Object Storage access key", provisioner.Request{ObjectStorageAccessKey: "a"}, true},
 		{"an Object Storage secret key", provisioner.Request{ObjectStorageSecretKey: "s"}, true},
 		{"an Object Storage key redacted", provisioner.Request{ObjectStorageSecretKey: provisioner.RedactedMarker}, false},

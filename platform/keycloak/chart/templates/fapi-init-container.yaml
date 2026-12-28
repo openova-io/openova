@@ -18,6 +18,12 @@ the archive and cp, no script. keycloak.fapi.enabled false renders the
 subchart's container list unchanged. With
 defaultInitContainers.prepareWriteDirs.enabled false the subchart includes
 neither container.
+
+The second define, "keycloak.imagePullSecrets", replaces the subchart's
+(templates/_helpers.tpl) in the same way: with keycloak.fapi.enabled true the
+pull secrets of the fapi image join those of the subchart's two images. With
+false the list is the subchart's, so the Pod template does not change and no
+Keycloak restarts.
 */ -}}
 {{- define "keycloak.defaultInitContainers.prepareWriteDirs" -}}
 - name: prepare-write-dirs
@@ -69,4 +75,10 @@ neither container.
     - name: empty-dir
       mountPath: /emptydir
 {{- end }}
+{{- end -}}
+
+{{- define "keycloak.imagePullSecrets" -}}
+{{- $images := list .Values.image .Values.keycloakConfigCli.image -}}
+{{- if (.Values.fapi).enabled -}}{{- $images = append $images .Values.fapi.image -}}{{- end -}}
+{{- include "common.images.renderPullSecrets" (dict "images" $images "context" .) -}}
 {{- end -}}

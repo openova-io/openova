@@ -55,6 +55,6 @@ spec:
     loadBalancer: {mode: controller}
   seal: {kind: static-node-file}
   bootstrap: {userDataLimitBytes: 32768}
-  identity: {mode: supplied}
+  identity: {mode: supplied, ownKey: {keyIdField: "", keySecretField: hcloud_token}}
   capabilities: {multiRegion: false, multiCloudRegion: true}
   day2: {contracts: []}
