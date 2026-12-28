@@ -92,7 +92,8 @@ func (f *fakeDocStore) serve(conn net.Conn) {
 			return
 		}
 		out := make([]byte, 21, 21+len(raw))
-		binary.LittleEndian.PutUint32(out, uint32(21+len(raw)))
+		// A document begins with its own length.
+		binary.LittleEndian.PutUint32(out, 21+binary.LittleEndian.Uint32(raw))
 		copy(out[8:12], head[4:8])
 		binary.LittleEndian.PutUint32(out[12:], opMsg)
 		if _, err := conn.Write(append(out, raw...)); err != nil {
