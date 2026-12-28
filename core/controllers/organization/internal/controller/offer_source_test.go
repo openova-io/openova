@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -454,6 +455,7 @@ func TestWatchCommittedOffer_EventsEnqueueEveryOrganization(t *testing.T) {
 		certificateGVK:     &controllertest.FakeInformer{},
 		sourcehandover.GVK: &controllertest.FakeInformer{},
 		userAccessGVK:      &controllertest.FakeInformer{},
+		rbacv1.SchemeGroupVersion.WithKind("RoleBinding"): &controllertest.FakeInformer{},
 	}}
 	skip := true
 	mgr, err := manager.New(&rest.Config{Host: srv.URL}, manager.Options{
@@ -547,6 +549,7 @@ func offerTestManager(t *testing.T) manager.Manager {
 		certificateGVK:     &controllertest.FakeInformer{},
 		sourcehandover.GVK: &controllertest.FakeInformer{},
 		userAccessGVK:      &controllertest.FakeInformer{},
+		rbacv1.SchemeGroupVersion.WithKind("RoleBinding"): &controllertest.FakeInformer{},
 	}}
 	skip := true
 	mgr, err := manager.New(&rest.Config{Host: "http://127.0.0.1:1"}, manager.Options{

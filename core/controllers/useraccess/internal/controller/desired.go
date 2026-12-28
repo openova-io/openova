@@ -29,6 +29,8 @@
 package controller
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"hash/fnv"
 	"strconv"
 	"strings"
@@ -134,7 +136,7 @@ func makeSubjects(in []Subject) []rbacv1.Subject {
 func makeBindingLabels(uaName, app, role, sovereign string) map[string]string {
 	out := map[string]string{
 		LabelManagedBy:      LabelManagedByValue,
-		LabelUserAccessName: uaName,
+		LabelUserAccessName: userAccessLabelValue(uaName),
 		LabelUserAccessApp:  app,
 		LabelUserAccessRole: role,
 	}
@@ -142,6 +144,22 @@ func makeBindingLabels(uaName, app, role, sovereign string) map[string]string {
 		out[LabelSovereignKey] = sovereign
 	}
 	return out
+}
+
+// userAccessLabelValue is the value of LabelUserAccessName for the UserAccess
+// uaName. The name of an object may have 253 characters, a label value 63. A
+// name that fits is the value itself; a longer one is cut and carries a digest
+// of the whole name, so two long names that begin alike keep two values and
+// the reconciler never takes the bindings of one for those of the other.
+// Every reader of the label asks this function: the writers of the bindings
+// and the two list calls of the reconciler.
+func userAccessLabelValue(uaName string) string {
+	const limit, digest = 63, 20
+	if len(uaName) <= limit {
+		return uaName
+	}
+	sum := sha256.Sum256([]byte(uaName))
+	return strings.TrimRight(uaName[:limit-digest-1], "-.") + "-" + hex.EncodeToString(sum[:digest/2])
 }
 
 // bindingName composes the deterministic name for a binding. If the

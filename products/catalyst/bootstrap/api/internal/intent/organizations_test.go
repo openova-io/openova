@@ -265,7 +265,7 @@ func TestDeleteOrganizationKeepsTheGrantsOfOthers(t *testing.T) {
 	if last := commits[len(commits)-1]; !reflect.DeepEqual(last.Paths, []string{orgDir + "/acme.yaml", acmeOwnerGrant}) {
 		t.Fatalf("the delete changes %v; want acme and its owner's grant alone", last.Paths)
 	}
-	for _, kept := range []string{"acme-labs-owner-at-acme-labs-test", "acme-reader"} {
+	for _, kept := range []string{OwnerGrants(organization("acme-labs"))[0].GetName(), "acme-reader"} {
 		if scheduleFileAt(t, f, AccessPath(d.FQDN, kept)) == nil {
 			t.Errorf("the file of %s is gone; want it kept", kept)
 		}
