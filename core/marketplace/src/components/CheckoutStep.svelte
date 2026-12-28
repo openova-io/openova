@@ -5,7 +5,7 @@
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
-  import { alreadyOrdered, ATTEMPT_STRINGS, ColleaguesOrganization, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt, type EarlierOrder } from '../lib/checkoutAttempt';
+  import { alreadyOrdered, ATTEMPT_STRINGS, claimUnplaced, ColleaguesOrganization, endCheckoutAttempt, isOlderBilling, keepCheckoutAttempt, orderPayments, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt, type EarlierOrder } from '../lib/checkoutAttempt';
   import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
   import PinInput6 from './PinInput6.svelte';
@@ -223,14 +223,17 @@
   let balanceBaisa = $state<number | null>(null);
   let balanceError = $state<string | null>(null);
   let balanceReads = $state(0); // raised to read the balance again
+  // The order payments in that same answer, for the order kept next (not shown).
+  let paidBefore: string[] | undefined;
   $effect(() => {
     void balanceReads;
     if (!user) return;
     balanceBaisa = null;
+    paidBefore = undefined;
     balanceError = null;
     let stale = false;
     getCreditBalance()
-      .then(b => { if (!stale) balanceBaisa = b.credit_baisa; })
+      .then(b => { if (!stale) { balanceBaisa = b.credit_baisa; paidBefore = orderPayments(b.entries); } })
       .catch(e => { if (!stale) balanceError = e instanceof Error ? e.message : String(e); });
     return () => { stale = true; };
   });
@@ -422,12 +425,15 @@
   // Throws billing's refusal when this customer already ordered this purchase.
   // Asked before every order, and before an Organization is created, so that
   // none is left over. Without an answer nothing is created or ordered: it could
-  // be the second one, and a billing that does not know the question does not
-  // recognise a repeat either.
-  async function refuseWhenOrdered(content: PurchaseContent) {
+  // be the second one. True = billing is an older one that does not know the
+  // question: the order then goes the older way, and handleCheckout looks for a
+  // repeat among the Organizations.
+  async function refuseWhenOrdered(content: PurchaseContent): Promise<boolean> {
     try {
       await askWhetherOrdered(content);
+      return false;
     } catch (e: any) {
+      if (isOlderBilling(e)) return true;
       const status = e?.status ?? 0;
       throw e instanceof RateLimitError || (status >= 400 && status < 500) ? e : new Error(ATTEMPT_STRINGS.ordersUnread);
     }
@@ -445,10 +451,67 @@
     }
   }
 
+  // Asked before every repeat, because billing may have been rolled out or taken
+  // back since the first sending. Only a clear answer counts, without one
+  // nothing is sent.
+  async function billingIsOlder({ purchase, asksOnly }: CheckoutAttempt): Promise<boolean> {
+    const { tenant_id: _t, promo_code: _p, asks_only: _a, ...content } = purchase;
+    try {
+      // The stand-in limit of a question about a key is no part of a purchase.
+      await askWhetherOrdered(asksOnly ? { ...content, spend_limit_month: undefined } : content);
+    } catch (e: any) {
+      if (isOlderBilling(e)) return true;
+      if (!provesNoOrder(e?.status ?? 0)) throw e;
+    }
+    return false;
+  }
+
+  // What a repeat reads first. A failed read leaves the order kept, shown as it
+  // is stored: a session that ended meanwhile took the code out.
+  async function readFirst<T>(userId: string, attempt: CheckoutAttempt, read: Promise<T>): Promise<T> {
+    try {
+      return await read;
+    } catch (e) {
+      unanswered = unansweredCheckout(userId) ?? attempt;
+      throw e;
+    }
+  }
+
+  // An older billing cannot say what became of the kept order and would pay a
+  // repeat as a second one. Its Organization says it when the order started it,
+  // otherwise the credit ledger does. While neither does, the order stays kept.
+  async function settleWithOlderBilling(userId: string, attempt: CheckoutAttempt) {
+    const { id } = attempt.tenant;
+    const own = (await readFirst(userId, attempt, readMyOrgs())).find((o) => o.id === id && o.status !== 'deleted');
+    if (!own || own.status !== 'pending_payment') {
+      endCheckoutAttempt(userId, attempt.key);
+      if (own) {
+        if (attempt.purchase.promo_code) localStorage.removeItem('org-pending-voucher');
+        openOrganization(attempt.tenant);
+        return;
+      }
+      unanswered = unansweredCheckout(userId);
+      throw new Error(ATTEMPT_STRINGS.organizationGone);
+    }
+    const { entries } = await readFirst(userId, attempt, getCreditBalance());
+    const unplaced = claimUnplaced(userId, attempt.key, entries);
+    if (!unplaced) throw new Error(ATTEMPT_STRINGS.stillNoAnswer);
+    if (unplaced.asksOnly) {
+      endCheckoutAttempt(userId, attempt.key);
+      unanswered = unansweredCheckout(userId);
+      throw new Error(ATTEMPT_STRINGS.neverPlaced);
+    }
+    await sendAttempt(userId, unplaced, false);
+  }
+
   // Send one kept order, the first time or again, and go to its Organization.
   // It stays kept until an answer says what became of it: "paid", "not placed",
   // or a refusal of the first sending that provesNoOrder.
   async function sendAttempt(userId: string, attempt: CheckoutAttempt, repeated: boolean) {
+    if (repeated && await readFirst(userId, attempt, billingIsOlder(attempt))) {
+      await settleWithOlderBilling(userId, attempt);
+      return;
+    }
     let billing: Awaited<ReturnType<typeof createCheckout>>;
     try {
       billing = repeated ? await sendAgain(attempt) : await createCheckout(attempt.purchase, attempt.key);
@@ -649,7 +712,7 @@
       // phantom tenant_id to billing and produces an orphan provision.
       const cartKey = tenantCacheKey(user.id, order.planId, derivedSlug());
       // One more order is for another Organization, never the one ordered before.
-      if (besides) localStorage.removeItem(cartKey);
+      if (besides || oneMoreThan) localStorage.removeItem(cartKey);
       const cachedTenantId = localStorage.getItem(cartKey);
       let tenant: { id: string; slug: string; console_host?: string } | null = null;
       if (cachedTenantId) {
@@ -663,7 +726,14 @@
         }
       }
       askedFor = tenant?.id;
-      await refuseWhenOrdered(content);
+      const older = await refuseWhenOrdered(content);
+      if (older && !besides && !oneMoreThan) {
+        // An older billing pays the same purchase twice. The Organization this
+        // order is for shows it: once ordered it no longer waits for a payment.
+        const paid = (await readMyOrgs()).find((o) =>
+          (tenant ? o.id === tenant.id : o.slug === derivedSlug()) && !['deleted', 'pending_payment'].includes(o.status ?? ''));
+        if (paid) throw new ColleaguesOrganization(paid, derivedSlug());
+      }
       if (!tenant) {
         const baseSlug = derivedSlug();
         tenant = await createTenantWithRetry(
@@ -689,7 +759,7 @@
         checkoutLoading = false;
         return;
       }
-      sent = keepCheckoutAttempt(user.id, purchase, tenant);
+      sent = keepCheckoutAttempt(user.id, purchase, tenant, totalCost > 0 ? paidBefore : undefined);
       await sendAttempt(user.id, sent, false);
     } catch (e: any) {
       if (e instanceof ColleaguesOrganization) {

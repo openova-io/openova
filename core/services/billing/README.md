@@ -60,8 +60,16 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   `{"already_ordered": false}`. It needs no key, writes nothing and does not count
   as a checkout attempt. The storefront asks it before every order, also for an
   Organization that exists, and orders nothing without an answer. A repeat from a
-  second device so leaves no unpaid Organization behind, and an older billing,
-  which refuses the question and does not recognise a repeat, gets no order.
+  second device so leaves no unpaid Organization behind.
+- **No roll-out order between billing and the storefront.** The storefront learns
+  from the answer to that question what billing can do, before every sending. A
+  billing that does not know the question refuses it with 400 `plan_id and
+  tenant_id are required`: these words are contract, held by a test on both
+  sides. The storefront then orders the older way, one checkout per order, and
+  repeats an order without an answer only when its Organization still waits for a
+  payment and the credit ledger (`GET /billing/balance`, reason `order-payment`)
+  shows no payment since. An older storefront sends no key and asks nothing; its
+  repeat for the same Organization gets the first answer or is refused as above.
 - A client keeps what it sent, with its key, and repeats exactly that until it
   has an answer; it never builds the order again. The storefront does so, also over a reload
   and a sign-out. At sign-out it drops the content of a voucher order, because a

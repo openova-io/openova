@@ -47,7 +47,8 @@ let refuseRepeats: number | null = null; // every order is refused with this, be
 let refuseLookup: number | null = null; // the question before a new order is refused with this
 let refuseQuestions: number | null = null; // ... and every question (0: no answer at all)
 let hideAnswer: number | null = null; // the next checkout does its work, but the browser gets this status
-let oldBilling = false; // billing is still the release that knows neither the key nor the question
+let oldBilling = false; // billing is the release that knows neither the key nor the question
+let launchDown = false; // ... and could not start the Organization it was paid for
 let otherTab: (() => void) | null = null; // what another tab does while this one creates its Organization
 let starts: any[] = []; // the direct starts of provisioning
 // What came back for each key, and each kept order that left the browser
@@ -67,17 +68,24 @@ function watchKeptOrders() {
     try { return JSON.parse(text).key as string; } catch { return null; }
   };
   const { removeItem, setItem } = Storage.prototype;
-  const leaves = (key: string | null, next: string | null) => {
+  // An older billing has no word about a key. There the order may leave when
+  // its Organization started or is gone, or when it was not and cannot be paid.
+  const settledWithout = (text: string | null) => {
+    const { id } = JSON.parse(text!).tenant;
+    return oldBilling && (orgs.find((o) => o.id === id)?.status !== 'pending_payment' || (!late && !orders.some((o) => o.tenant === id)));
+  };
+  const leaves = (text: string | null, name: string, next: string | null) => {
+    const key = keyIn(name, text);
     if (!key || key === next) return;
     ended.push(key);
-    if (!answered(key)) endedUnanswered.push(key);
+    if (!answered(key) && !settledWithout(text)) endedUnanswered.push(key);
   };
   vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (this: Storage, name: string) {
-    leaves(keyIn(name, this.getItem(name)), null);
+    leaves(this.getItem(name), name, null);
     removeItem.call(this, name);
   });
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name: string, text: string) {
-    leaves(keyIn(name, this.getItem(name)), keyIn(name, text));
+    leaves(this.getItem(name), name, keyIn(name, text));
     setItem.call(this, name, text);
   });
 }
@@ -114,7 +122,10 @@ function server(path: string, method: string, body: any, key: string | null): { 
       plan_amount_baisa: TOTAL, topology: 'single-region', topology_amount_baisa: 0, lines: [],
       amount_baisa: TOTAL, amount_omr: TOTAL / 1000 });
   }
-  if (path === '/api/billing/balance') return ok({ credit_baisa: balance, entries: [] });
+  if (path === '/api/billing/balance') {
+    return ok({ credit_baisa: balance, entries: orders.filter((o) => !o.by).map((o) => (
+      { id: `debit-${o.id}`, amount_baisa: -TOTAL, reason: 'order-payment', created_at: '2026-01-01T00:00:00Z' })) });
+  }
   if (path === '/api/billing/vouchers/redeem-preview') {
     const v = vouchers[body.code];
     if (!v) return { status: 404, body: { error: 'voucher not valid' } };
@@ -136,9 +147,14 @@ function server(path: string, method: string, body: any, key: string | null): { 
   if (path === '/api/billing/checkout' && oldBilling) {
     if (!body.plan_id || !body.tenant_id) return { status: 400, body: { error: 'plan_id and tenant_id are required' } };
     sent.push({ key, body });
-    if (balance < TOTAL) return { status: 402, body: { error: 'insufficient-credit', missing_micro: (TOTAL - balance) * 1000 } };
-    balance -= TOTAL;
-    orders.push({ id: `order-${orders.length + 1}`, key: null, tenant: body.tenant_id, body: JSON.stringify(body), at: serverNow });
+    if (body.spend_limit_month && body.overage_mode !== 'grow') return { status: 400, body: { error: 'spend_limit_month applies only in grow mode' } };
+    const b = balance + (body.promo_code ? vouchers[body.promo_code].omr * 1000 : 0);
+    if (b < TOTAL) return { status: 402, body: { error: 'insufficient-credit', missing_micro: (TOTAL - b) * 1000 } };
+    if (body.promo_code) { redeemed.add(body.promo_code); vouchers[body.promo_code].left -= 1; }
+    balance = b - TOTAL;
+    orders.push({ id: `order-${orders.length + 1}`, key: null, tenant: body.tenant_id, promo: body.promo_code, body: JSON.stringify(body), at: serverNow });
+    const org = orgs.find((o) => o.id === body.tenant_id);
+    if (org && !launchDown) org.status = 'active';
     return ok({ paid_by_credit: true, order_id: orders[orders.length - 1].id });
   }
   if (path === '/api/billing/checkout' && body.asks_only && !body.tenant_id) {
@@ -230,7 +246,7 @@ beforeEach(() => {
   questions = []; refuseLookup = null;
   plansOffered = ['s', 'm', 'l', 'xl']; refuseRepeats = null; refuseQuestions = null;
   answers = new Map(); ended = []; endedUnanswered = [];
-  hideAnswer = null; otherTab = null; starts = []; oldBilling = false;
+  hideAnswer = null; otherTab = null; starts = []; oldBilling = false; launchDown = false;
   watchKeptOrders();
   closed = new Set(); unheard = new Set(); stall = false; late = null; notOwner = false; sessionOver = false;
   serverNow = 0; raw200 = null; reused = false; loseCreateAnswer = false; holdCheckout = null;
@@ -728,26 +744,164 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       localStorage.setItem(tenantCacheKey('user-1', 'm', 'demo-co'), 'tenant-1');
     }
 
-    it.each([['no Organization yet', false], ['an Organization the browser knows', true]])('a billing that cannot recognise a repeat, %s: nothing is ordered, also when it is pressed again', async (_name, known) => {
-      oldBilling = true;
-      balance = 20_000;
-      if (known) knownOrganization();
-      loseCheckoutAnswer = true;
-      await load();
-      await press();
-      loseCheckoutAnswer = false;
-      await press();
-      expect(orders).toEqual([]);
-      expect(balance).toBe(20_000);
-      expect(sent).toEqual([]);
-      expect(orgs).toHaveLength(known ? 1 : 0);
-      expect(panel()).toBeNull();
-      expect(error()).not.toBe('');
-      // Billing is the new release now: the same press orders, once.
-      oldBilling = false;
-      await press();
-      paidOnce();
-      expect(orgs).toHaveLength(1);
+    // Billing is still, or again, the release that pays every checkout: it knows
+    // neither the key nor the question. The page finds that out by itself.
+    describe('BSS-627: with an older billing', () => {
+      const later = (minutes: number) => {
+        const now = Date.now();
+        vi.spyOn(Date, 'now').mockReturnValue(now + minutes * 60_000);
+      };
+      const opened = () => localStorage.getItem('org-active-org');
+      beforeEach(() => { oldBilling = true; balance = 20_000; });
+
+      it.each([
+        ['no Organization yet', false, false], ['an Organization the browser knows', true, false],
+        ['no Organization yet, answer lost, pressed again', false, true],
+        ['an Organization the browser knows, answer lost, pressed again', true, true],
+      ])('%s: one Organization, one order, one debit', async (_name, known, lose) => {
+        if (known) knownOrganization();
+        loseCheckoutAnswer = lose;
+        await load();
+        await press();
+        paidOnce();
+        if (lose) {
+          expect(panel()).not.toBeNull();
+          loseCheckoutAnswer = false;
+          await press();
+        }
+        paidOnce();
+        expect(orgs).toHaveLength(1);
+        expect(opened()).toBe('tenant-1');
+        expect(unansweredCheckout('user-1')).toBeNull();
+      });
+
+      it('paid, but the Organization has not started: the credit ledger holds the order back', async () => {
+        launchDown = true;
+        await lost();
+        await press();
+        expect(error()).toBe(ATTEMPT_STRINGS.stillNoAnswer);
+        later(60);
+        await press();
+        expect(error()).toBe(ATTEMPT_STRINGS.stillNoAnswer);
+        paidOnce();
+        orgs[0].status = 'active';
+        await press();
+        paidOnce();
+        expect(opened()).toBe('tenant-1');
+      });
+
+      it('still on its way: not sent again, and it opens when it arrived', async () => {
+        stall = true;
+        await load();
+        await press();
+        await press();
+        expect(error()).toBe(ATTEMPT_STRINGS.stillNoAnswer);
+        expect(sent).toEqual([]);
+        late!();
+        late = null;
+        await press();
+        paidOnce();
+        expect(opened()).toBe('tenant-1');
+      });
+
+      it('it never arrived: sent once more when nothing can be on its way', async () => {
+        stall = true;
+        await load();
+        await press();
+        late = null;
+        later(3);
+        await press();
+        paidOnce();
+        expect(sent).toHaveLength(1);
+        expect(orgs).toHaveLength(1);
+        expect(opened()).toBe('tenant-1');
+      });
+
+      it('an earlier order of the customer in the ledger is not taken for this one', async () => {
+        orders.push({ id: 'order-0', key: null, tenant: 'tenant-0', body: '{"apps":[],"addons":[]}', at: 0 });
+        stall = true;
+        await load();
+        await press();
+        late = null;
+        later(3);
+        await press();
+        expect(orders.map((o) => o.tenant)).toEqual(['tenant-0', 'tenant-1']);
+      });
+
+      it.each([[true, 'the new release'], [false, 'the older release']])('paid while billing was older: %s, asked again on %s', async (toNew) => {
+        oldBilling = toNew;
+        launchDown = toNew;
+        await lost();
+        oldBilling = !toNew;
+        await press();
+        paidOnce();
+        expect(orgs).toHaveLength(1);
+        expect(opened()).toBe('tenant-1');
+      });
+
+      it('nobody says which billing it is: the kept order is not sent again', async () => {
+        stall = true;
+        await load();
+        await press();
+        late = null;
+        later(3);
+        refuseLookup = 503;
+        oldBilling = false;
+        await press();
+        expect(sent).toEqual([]);
+        expect(unansweredCheckout('user-1')).not.toBeNull();
+        refuseLookup = null;
+        await press();
+        paidOnce();
+      });
+
+      it('the same purchase from a second device: the Organization is shown, and one more is his choice', async () => {
+        await load();
+        await press();
+        await anotherDevice();
+        await press();
+        paidOnce();
+        expect(orgs).toHaveLength(1);
+        expect(ordered()?.textContent).toContain('demo-co');
+        await click(ATTEMPT_STRINGS.orderOneMore);
+        expect(orders.map((o) => o.tenant)).toEqual(['tenant-1', 'tenant-2']);
+        expect(balance).toBe(20_000 - 2 * TOTAL);
+      });
+
+      it('the Organization of the kept order is deleted: nothing is sent', async () => {
+        stall = true;
+        await load();
+        await press();
+        late = null;
+        orgs[0].status = 'deleted';
+        later(3);
+        await press();
+        expect(error()).toBe(ATTEMPT_STRINGS.organizationGone);
+        expect(sent).toEqual([]);
+      });
+
+      it.each([[true, 'its Organization opens'], [false, 'it was not placed, and the voucher is still good']])('signed out with a voucher order (paid: %s): %s', async (arrived) => {
+        vouchers = { GIFT: { omr: 5, left: 1 } };
+        balance = 0;
+        loseCheckoutAnswer = arrived;
+        stall = !arrived;
+        await load();
+        await type('GIFT');
+        await press();
+        late = null;
+        loseCheckoutAnswer = false;
+        await logout();
+        localStorage.setItem('org-token', 'tok-1');
+        localStorage.setItem('org-cart', JSON.stringify(CART));
+        later(3);
+        await load();
+        await press();
+        expect(orders).toHaveLength(arrived ? 1 : 0);
+        expect(vouchers.GIFT.left).toBe(arrived ? 0 : 1);
+        if (arrived) expect(opened()).toBe('tenant-1');
+        else expect(error()).toBe(ATTEMPT_STRINGS.neverPlaced);
+        expect(unansweredCheckout('user-1')).toBeNull();
+      });
     });
 
     it('the question gets no answer and the browser knows the Organization: nothing is sent', async () => {

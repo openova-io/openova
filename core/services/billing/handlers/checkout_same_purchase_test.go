@@ -369,3 +369,42 @@ func TestSamePurchase_ListsTheOlderOrders(t *testing.T) {
 		t.Errorf("older = %+v, want the one order %s of org-a", body.Older, first)
 	}
 }
+
+// The storefront of an earlier release sends no key and asks nothing. It buys as
+// before, and an order it sends twice for one Organization is still paid once.
+func TestOlderStorefront_BuysOnce(t *testing.T) {
+	s := newKeyShop(t)
+	first := s.post("", xlFor("org-a"))
+	if first.Code != http.StatusOK {
+		t.Fatalf("status %d %s, want 200", first.Code, first.Body)
+	}
+	s.paid(1)
+	// Pressed again at once: the first answer. Later: refused as ordered.
+	if again := s.post("", xlFor("org-a")); again.Code != http.StatusOK || again.Body.String() != first.Body.String() {
+		t.Errorf("sent again: %d %s, want the first answer %s", again.Code, again.Body, first.Body)
+	}
+	s.exec(`DELETE FROM checkout_keys`)
+	s.saysOrdered(s.post("", xlFor("org-a")), "org-a")
+	s.paid(1)
+}
+
+// Contract with the storefront (isOlderBilling in core/marketplace): a billing
+// that does not know the question refuses it with these words, and the
+// storefront then orders the older way. So a billing that knows it never says
+// them to a question that names a plan, and no order goes that way by mistake.
+func TestOlderAndNewStorefront_AreToldApart(t *testing.T) {
+	const older = `{"error":"plan_id and tenant_id are required"}`
+	s := newKeyShop(t)
+	for _, plan := range []string{"xl", "m", "-", "no-such-plan"} {
+		q := asked("")
+		q.PlanID = plan
+		if rec := s.post("", q); strings.TrimSpace(rec.Body.String()) == older {
+			t.Errorf("a question about plan %q is answered as by an older billing", plan)
+		}
+	}
+	rec := s.post("", checkoutRequest{PlanID: "xl"})
+	if rec.Code != http.StatusBadRequest || strings.TrimSpace(rec.Body.String()) != older {
+		t.Errorf("an order without an Organization: %d %s, want 400 %s", rec.Code, rec.Body, older)
+	}
+	s.paid(0)
+}

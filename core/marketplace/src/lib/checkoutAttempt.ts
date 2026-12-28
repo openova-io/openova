@@ -12,8 +12,12 @@
 // gateway error, a reload, a sign-out and an expired session (after these two
 // without a voucher order's content, see forgetVoucherCodes); it is offered to
 // the customer who sent it and to nobody else.
+//
+// An older billing knows neither keys nor questions: it pays every checkout. The
+// page finds that out from billing's own answer (isOlderBilling) before each
+// sending, and there looks up by other means what became of the kept order.
 
-import type { CheckoutRequest, Tenant } from './api';
+import type { CheckoutRequest, CreditBalance, Tenant } from './api';
 
 const STORE_PREFIX = 'org-checkout-attempt:'; // + the customer's id
 
@@ -23,7 +27,31 @@ export type CheckoutAttempt = {
   tenant: { id: string; slug: string; console_host?: string };
   /** The purchase is only a question about the key (forgetVoucherCodes). */
   asksOnly?: boolean;
+  /** When it was sent last (ms). */
+  sentAt?: number;
+  /**
+   * The customer's order payments before it was sent, as ids of the credit
+   * ledger. Missing when they were not read or the order costs nothing: then the
+   * ledger cannot say whether it was placed.
+   */
+  paidBefore?: string[];
 };
+
+/**
+ * Is this refusal of a question without an Organization (askWhetherOrdered) the
+ * one of a billing that does not know questions? It asks for the Organization in
+ * these fixed words, before anything else. A billing that knows the question
+ * never says them to one that names a plan. Both are held by tests here and in
+ * core/services/billing. Any other failure says nothing about billing.
+ */
+export function isOlderBilling(e: Refusal): boolean {
+  return e?.status === 400 && bodyOf(e)?.error === 'plan_id and tenant_id are required';
+}
+
+/** The ids of the order payments in the customer's credit ledger. */
+export function orderPayments(entries: CreditBalance['entries']): string[] {
+  return (entries ?? []).filter((e) => e.reason === 'order-payment').map((e) => e.id);
+}
 
 function newKey(): string {
   // Not randomUUID: it exists only on https and localhost pages.
@@ -32,11 +60,32 @@ function newKey(): string {
 
 /** Keep the order that is about to be sent, under a new key. */
 export function keepCheckoutAttempt(
-  userId: string, purchase: CheckoutRequest, tenant: CheckoutAttempt['tenant'],
+  userId: string, purchase: CheckoutRequest, tenant: CheckoutAttempt['tenant'], paidBefore?: string[],
 ): CheckoutAttempt {
-  const attempt = { key: newKey(), purchase, tenant };
+  const attempt = { key: newKey(), purchase, tenant, sentAt: Date.now(), paidBefore };
   localStorage.setItem(STORE_PREFIX + userId, JSON.stringify(attempt));
   return attempt;
+}
+
+/** Longer than any request on its way is still answered or carried out. */
+const ON_ITS_WAY_MS = 2 * 60_000;
+
+/**
+ * An older billing would pay a repeat as a second order. So the kept order may
+ * only be sent to it again when the ledger proves that the last sending paid
+ * nothing: no order payment since, and none can still arrive. Then this returns
+ * the order, marked as sent now, so that no other tab sends it as well.
+ */
+export function claimUnplaced(
+  userId: string, key: string, entries: CreditBalance['entries'],
+): CheckoutAttempt | null {
+  const kept = unansweredCheckout(userId);
+  if (kept?.key !== key || !kept.paidBefore || !kept.sentAt) return null;
+  if (Date.now() - kept.sentAt < ON_ITS_WAY_MS) return null;
+  if (orderPayments(entries).some((id) => !kept.paidBefore?.includes(id))) return null;
+  const claimed = { ...kept, sentAt: Date.now() };
+  localStorage.setItem(STORE_PREFIX + userId, JSON.stringify(claimed));
+  return claimed;
 }
 
 /** This customer's order that was sent and never answered, or null. */
@@ -63,10 +112,12 @@ export function endCheckoutAttempt(userId: string, key: string): void {
  * closes the key and says so (saysNotPlaced): also the order itself, should it
  * arrive later, is then refused.
  */
-export function questionAbout({ key, tenant }: CheckoutAttempt): CheckoutAttempt {
+export function questionAbout({ key, tenant, sentAt, paidBefore }: CheckoutAttempt): CheckoutAttempt {
   return {
     key,
     tenant,
+    sentAt,
+    paidBefore,
     asksOnly: true,
     purchase: {
       plan_id: '-', package_sku: '-', apps: [], addons: [], tenant_id: tenant.id, asks_only: true,
@@ -116,12 +167,16 @@ export function saysNotPlaced(e: Refusal): boolean {
 
 type Refusal = { status?: number; body?: string };
 
-function codeOf(e: Refusal): unknown {
+function bodyOf(e: Refusal): { code?: unknown; error?: unknown } | undefined {
   try {
-    return JSON.parse(e.body ?? '')?.code;
+    return JSON.parse(e.body ?? '');
   } catch {
     return undefined; // not billing's answer
   }
+}
+
+function codeOf(e: Refusal): unknown {
+  return bodyOf(e)?.code;
 }
 
 /**
@@ -163,7 +218,8 @@ export function alreadyOrdered(e: Refusal): EarlierOrder | null {
 }
 
 // The name that was typed is the address of an Organization the customer is a
-// member of and somebody else started.
+// member of and somebody else started; with an older billing, which does not
+// recognise a repeat, also one the customer ordered before.
 export class ColleaguesOrganization extends Error {
   readonly tenant: Tenant;
   readonly askedName: string;

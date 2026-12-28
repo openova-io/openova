@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { alreadyOrdered, endCheckoutAttempt, forgetVoucherCodes, keepCheckoutAttempt, provesNoOrder, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout } from './checkoutAttempt';
+import { alreadyOrdered, claimUnplaced, endCheckoutAttempt, forgetVoucherCodes, isOlderBilling, keepCheckoutAttempt, orderPayments, provesNoOrder, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout } from './checkoutAttempt';
 
 const purchase = { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: 'org-a', promo_code: 'WELCOME-5' };
 const tenant = { id: 'org-a', slug: 'demo-co' };
@@ -94,5 +94,48 @@ describe('the order that was sent and has no answer', () => {
     [422, '{"error":"x","code":"idempotency-key-reused"}'], [409, '{"error":"x","code":"order-not-placed"}'],
   ])('%i with %s is the answer about the key: nothing is left to ask', (status, body) => {
     expect(refusesRepeat({ status, body })).toBe(false);
+  });
+});
+
+describe('an older billing, which knows neither keys nor questions (BSS-627)', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => vi.restoreAllMocks());
+
+  // The words are contract: TestOlderAndNewStorefront_AreToldApart in
+  // core/services/billing holds the other side.
+  it.each([
+    [400, '{"error":"plan_id and tenant_id are required"}', true],
+    [400, '{"error":"the package is not on offer"}', false], [400, '<html>', false], [400, 'null', false],
+    [422, '{"error":"plan_id and tenant_id are required"}', false],
+    [404, '{"error":"not found"}', false], [409, '{"code":"already-ordered"}', false], [503, '', false],
+  ])('%i with %s says that billing is an older one: %s', (status, body, older) => {
+    expect(isOlderBilling({ status, body })).toBe(older);
+  });
+
+  const row = (id: string, reason = 'order-payment') => ({ id, reason, amount_baisa: -1, created_at: '' });
+  const after = (ms: number) => {
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + ms);
+  };
+
+  it('counts order payments only', () => {
+    expect(orderPayments([row('a'), row('b', 'promo-redemption')])).toEqual(['a']);
+  });
+
+  it('gives the kept order to one tab only, when nothing was paid and nothing is on its way', () => {
+    const { key } = keepCheckoutAttempt('u1', purchase, tenant, ['a']);
+    after(119_000);
+    expect(claimUnplaced('u1', key, [row('a')])).toBeNull();
+    after(2_000);
+    expect(claimUnplaced('u1', 'another key', [row('a')])).toBeNull();
+    expect(claimUnplaced('u1', key, [row('b'), row('a')])).toBeNull();
+    expect(claimUnplaced('u1', key, [row('b', 'promo-redemption'), row('a')])).toMatchObject({ key, purchase });
+    expect(claimUnplaced('u1', key, [row('a')])).toBeNull();
+  });
+
+  it('never gives out an order whose payments before it are not known', () => {
+    const { key } = keepCheckoutAttempt('u1', purchase, tenant);
+    after(3_600_000);
+    expect(claimUnplaced('u1', key, [])).toBeNull();
   });
 });
