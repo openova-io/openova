@@ -68036,7 +68036,7 @@ packages:
   dropped: false
   delivers: "An installation becomes independent without filling a cache that others share. SOV-660 brings every artifact of the release into the installation's own registry. Before this task the copy reads the artifacts of other projects through the shared caches of the parent and of the build side, so each copy of a whole release needs room there, and one layer that a cache does not hand out stops the copy. Now the release's list names for each such artifact its public origin and the further places that hold it, the copy reads at the public origin first, and it asks the next place when one does not hand a layer out or allows no more reads for the moment. Whatever place answers, a layer counts only when its digest is the one of the release. An artifact that no place hands out is named with the answer of each. Proof: a test copies a whole release and finds no request at a shared cache; it is red before. A second test has a first origin that refuses one layer and finds it taken from the next with the same digest, and a third a place that hands out wrong content and finds it refused. On an installation the copy ends with nothing failed while the shared caches do not grow. The last part needs an installation. A second reader reads the change before it merges."
 - id: SOV-674
-  title: "The cutover goes on with the cloud key the owner gave at the start"
+  title: "The cutover ends with no act of the owner"
   area: SOV
   epic: null
   type: fix
@@ -68081,9 +68081,89 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "An owner gives a cloud key once, when the Sovereign is created, and the Sovereign becomes independent without asking for another. Before, the profile of every cloud pack said identity mode supplied, and in that mode the cutover stopped twice for an act by hand: ownership-pivot waited until the owner had entered a second key in the console, and parent-release waited until the owner had deleted the first key at the cloud (docs/RUNBOOKS.md, The two acts of the owner). The first step of this row is a decision record: how contract C5 (CLOUD_CREDENTIAL_MODE) and the cloud profile name the way in which the first key stays, what the parent erases and how that is proven, what the proof cannot show while the key stays valid at the cloud, and what holds for a Sovereign that was created with a key of the parent's own account. Now the key the installation was built with is the Sovereign's own key from ownership-pivot on. At parent-release the parent erases its copy of that key, and the step proves that the parent holds none before it is done. Another key can still be entered in the console and takes the place of the first one; that is the owner's choice and never a condition. The runbook section says so. Proof: a test runs both steps with the first key alone and finds them done with no wait for the owner; it is red before. A second test leaves a copy of the key at the parent and finds parent-release not done and the place named. A third enters another key and finds the Sovereign on it. On an installation the cutover ends with all its steps done and no act of the owner. The last part needs an installation. A second reader reads the decision record and the change before they merge."
+  delivers: "An owner gives a cloud key once, when the Sovereign is created, and the Sovereign becomes independent without asking for anything more. Before, the profile of each cloud pack said identity mode supplied, and in that mode the cutover stopped twice for an act by hand: ownership-pivot waited until the owner had entered a second key, and parent-release waited until the owner had deleted the first key at the cloud (docs/RUNBOOKS.md, The two acts of the owner). The row starts with a decision record: how contract C5 (CLOUD_CREDENTIAL_MODE) and the cloud profile name the new way, what the parent erases and how that is proven. Now ownership-pivot takes the key the installation was created with as the Sovereign's own key and never waits. parent-release erases every copy of that key the parent holds, proves that the parent holds none, and never waits for the owner; a copy that is left fails the step with the name of the place. cutoverComplete is set without an act of the owner, and the runbook section says so. The first key itself stays valid until SOV-675 replaces it. Proof: a test runs both steps with the first key alone and finds them done with no wait for the owner; it is red before. A second test leaves a copy of the key at the parent and finds parent-release not done and the place named. On an installation the cutover ends with all its steps done and no act of the owner. The last part needs an installation. A second reader reads the change before it merges."
+- id: SOV-675
+  title: "After the cutover the Sovereign replaces its cloud key by itself"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-674]
+  touches:
+  - core/cmd/sovereign-ops/internal/bringup/**
+  - core/cmd/sovereign-ops/internal/firstboot/**
+  - core/cmd/sovereign-ops/internal/pivot/**
+  - core/cmd/sovereign-ops/internal/release/**
+  - core/cmd/sovereign-ops/internal/rotation/**
+  - core/controllers/pkg/upstream/**
+  - docs/RUNBOOKS.md
+  - docs/SECURITY.md
+  - docs/contracts/**
+  - infra/providers/*/profile.yaml
+  - infra/providers/*/variables.tf
+  - infra/providers/*/workspaces/bring-up-readers.yaml
+  - infra/providers/_contract/**
+  - platform/huawei-evs-csi/chart/**
+  - platform/self-sovereign-cutover/chart/**
+  - products/catalyst/bootstrap/api/cmd/provider-identity/**
+  - products/catalyst/bootstrap/api/internal/cutoverreconcile/**
+  - products/catalyst/bootstrap/api/internal/handler/cutover*.go
+  - products/catalyst/bootstrap/api/internal/handler/deployments*.go
+  - products/catalyst/bootstrap/api/internal/providers/**
+  - products/catalyst/bootstrap/api/internal/provisioner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The key a Sovereign was created with was once known to its parent. After the cutover the Sovereign replaces it by itself, so that no one else can hold a key that works, and the owner does nothing for it. Before, that key ended only when the owner deleted it at the cloud, and the disk driver's Pods and the etcd snapshots of a node could need a hand to move to another key. Now, once the cutover has completed, the Sovereign makes a new access key for its own identity through the cloud's API, proves it, moves every reader of the key to it in every region, the disk driver of each node and the etcd snapshots included, with no act by hand and no volume taken from a running Pod, ends the first key at the cloud and proves that the cloud refuses it. A failure at any point before the first key is ended leaves that key valid and in use, and the replacement can be run again without leaving a spare key behind. A create request can mark its key as shared with other installations: such a key is never replaced by itself, and the product never ends it. The status says when the key was replaced, or why it was not. Where a cloud does not allow the replacement, the status says that too, and CTL-628 leads the owner. Proof: tests against a stand-in of each cloud break the replacement off at each stage and find the first key still valid and in use and a second run that ends well; others find the first key never ended while one reader is still on it, and a shared key left alone. The first is red before. On an installation the first key is refused at the end and the disks keep working in every region. The last part needs an installation. A second reader reads the change before it merges."
+- id: CTL-628
+  title: "Where a cloud does not let the Sovereign replace its key, the console says so and leads the owner there"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONSOLE
+  depends_on: []
+  after: [SOV-675]
+  touches:
+  - docs/RUNBOOKS.md
+  - infra/providers/*/profile.yaml
+  - infra/providers/_contract/**
+  - products/catalyst/bootstrap/api/internal/handler/cutover*.go
+  - products/catalyst/bootstrap/api/internal/ownerkey/**
+  - products/catalyst/bootstrap/ui/e2e/**
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/NotificationsPage*.tsx
+  - products/catalyst/bootstrap/ui/src/shared/types/cutover*.ts
+  - products/catalyst/bootstrap/ui/src/widgets/sovereignty/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An owner whose cloud does not let the Sovereign replace its first key is told so and can do it in a few guided steps, at any time that suits. Before, the console asked for the new key and for the end of the old one in the middle of the cutover, and the cutover stood until both were done. Now nothing waits: the cutover is complete, the Sovereign works, and the sovereignty card and the notifications show a notice until the first key has ended. The notice carries a link to the access key page of the cloud, through single sign-on where the cloud pack declares a way, numbered steps in plain words, the form to enter the new key, and Check now, which asks the cloud whether the old key has ended. The steps ask for the end of the old key only after every reader has moved to the new one. The link and the steps come from the cloud's profile, so a new cloud needs no change of the console. An installation whose key is marked as shared shows no such notice. The notice meets WCAG 2.2 AA. Proof: a browser test shows the notice on a Sovereign whose cutover is complete, enters a key, checks before and after the old key has ended and finds the notice gone; it is red before. A second test finds no notice where the Sovereign replaced its key by itself, and an accessibility check of the card and of the notifications finds nothing. On an installation the link opens the cloud's page. The last part needs an installation."
 - id: FND-644
-  title: "The gate proves that the cutover of a test installation ends without an act of the owner"
+  title: "The gate proves that a cutover ends with no act of the owner"
   area: FND
   epic: null
   type: fix
@@ -68091,11 +68171,12 @@ packages:
   size: M
   lane: GATE
   depends_on: []
-  after: [SOV-660, SOV-674]
+  after: [SOV-674]
   touches:
   - .github/workflows/foundation-gate.yaml
   - .github/workflows/release-flight.yaml
   - .github/workflows/release-gate.yaml
+  - scripts/ci-runner/push-secrets.txt
   - scripts/sovereign-lifecycle.sh
   - tests/acceptance/sovereign/**
   resources: []
@@ -68111,7 +68192,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A release is judged on an installation that became independent by itself, so an owner who installs it is not asked to act in the middle of the cutover. SOV-674 lets the cutover go on with the cloud key given at the start. Before, no check of the gate looked at whether a step waits for the owner, so a cutover that stands and waits looked like one that is still running. Now a check of the gate follows the cutover of a test installation and reads its status at every step. It fails as soon as a step waits for the owner, names the step and the reason of the wait, and passes only when every step is done and none has waited. It performs no act in the owner's place, enters no key and makes none. Proof: tests against a recorded status find the check red for a wait at each step that can have one, with the step and the reason named, red for a cutover that does not end in its time, and green for one that ends with no wait; the first is red before. On a test installation the check follows the cutover to its end. The last part needs an installation."
+  delivers: "A release is judged on an installation that became independent by itself, so an owner who installs it is not asked to act in the middle of the cutover. Before, no check of the gate looked at whether a step waits for the owner, so a cutover that stands and waits looked like one that is still running. Now a check of the gate reads the cutover's status at every step of a test installation. It fails as soon as a step waits for the owner and names the step and the reason; it never acts in the owner's place. Where a cloud allows a second key, the test installation is created with a key of the gate's own, and the check proves what SOV-675 delivers: at the end the cloud refuses the first key and the installation runs on its new one. After the wipe no key of the run is left at the cloud, also when the run broke off. An installation whose create request marks its key as shared is found to keep it: the same key, still valid, in use. No key stands in a log or in the evidence. Proof: tests against a recorded status find the check red for a wait at each step that can have one, with the step and the reason named, and green for a cutover that ends with no wait; tests against a stand-in of a cloud find it red when the first key still works at the end, and red when a shared key was ended. The first is red before. On a test installation the check follows the cutover to its end. The last part needs an installation, and its proof of the replaced key needs SOV-675. A second reader reads the change before it merges."
 - id: INF-633
   title: "The platform's own images are built for linux/arm64 as well as linux/amd64"
   area: INF
