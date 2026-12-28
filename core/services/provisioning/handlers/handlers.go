@@ -50,6 +50,10 @@ type Handler struct {
 	// again.
 	OrganizationAPI *OrganizationAPI
 
+	// followCorrected follows an order that was sent again with a corrected
+	// owner's address (corrected_order.go). nil: followCorrectedOrder on Store.
+	followCorrected func(ctx context.Context, tenantID string) error
+
 	// Jobs keeps the day-2 Jobs (jobs.go). nil: Store.
 	Jobs jobStore
 

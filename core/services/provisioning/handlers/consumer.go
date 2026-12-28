@@ -1005,7 +1005,10 @@ func (h *Handler) failProvision(ctx context.Context, provisionID, tenantID strin
 		return
 	}
 
-	markProvisionFailed(p, stepIndex, message)
+	if !markProvisionFailed(p, stepIndex, message) {
+		slog.Info("provision has already ended, its workflow gives up quietly", "provision_id", provisionID, "status", p.Status, "error", message)
+		return
+	}
 	if err := h.Store.UpdateProvision(ctx, provisionID, p); err != nil {
 		slog.Error("failed to mark provision as failed", "error", err)
 	}
@@ -1108,7 +1111,14 @@ func buildProvisionSteps(depSlugs, apps []string, appNames map[string]string) []
 // invariant directly instead of standing up a fake Mongo and event bus.
 //
 // The invariant the funnel UI relies on: progress == 100 ⟺ status == completed.
-func markProvisionFailed(p *store.Provision, stepIndex int, message string) {
+//
+// false: the provision has already ended and stays as it is. A corrected order
+// (corrected_order.go) ends the record of its first attempt while that
+// attempt's workflow still runs.
+func markProvisionFailed(p *store.Provision, stepIndex int, message string) bool {
+	if p.Status == "failed" || p.Status == "completed" {
+		return false
+	}
 	if stepIndex < len(p.Steps) && p.Steps[stepIndex].Status != "failed" {
 		p.Steps[stepIndex].Status = "failed"
 		// #5646 — same customer-facing field as failStep. Several callers wrap a
@@ -1127,4 +1137,5 @@ func markProvisionFailed(p *store.Provision, stepIndex int, message string) {
 	// completed — the failed / still-pending steps are excluded, so on a failed
 	// run this is always < 100.
 	p.Progress = completedStepProgress(p.Steps)
+	return true
 }

@@ -268,10 +268,12 @@ func (s *Store) GetProvision(ctx context.Context, id string) (*Provision, error)
 	return &p, nil
 }
 
-// GetProvisionByTenant returns the provision record for a given tenant.
+// GetProvisionByTenant returns the newest provision record of a tenant. An
+// order that was sent again has more than one.
 func (s *Store) GetProvisionByTenant(ctx context.Context, tenantID string) (*Provision, error) {
 	var p Provision
-	err := s.provisions().FindOne(ctx, bson.D{{Key: "tenant_id", Value: tenantID}}).Decode(&p)
+	err := s.provisions().FindOne(ctx, bson.D{{Key: "tenant_id", Value: tenantID}},
+		options.FindOne().SetSort(bson.D{{Key: "created_at", Value: -1}})).Decode(&p)
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, nil

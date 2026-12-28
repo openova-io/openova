@@ -157,6 +157,17 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 		if err := h.recordRefusedApplications(ctx, data, answer); err != nil {
 			return err
 		}
+		if data.Corrected {
+			follow := h.followCorrected
+			if follow == nil {
+				follow = func(ctx context.Context, tenantID string) error {
+					return followCorrectedOrder(ctx, h.Store, h.startProvisioning, tenantID)
+				}
+			}
+			if err := follow(ctx, data.ID); err != nil {
+				return err
+			}
+		}
 		h.publishEvent(ctx, "provision.org_created", data.ID, map[string]string{
 			"slug":          slug,
 			"tier":          body.Tier,
