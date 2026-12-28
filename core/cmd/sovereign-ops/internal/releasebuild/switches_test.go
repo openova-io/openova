@@ -218,13 +218,6 @@ var knownMissing = map[string][]string{
 	// compressed, and an image of the list is copied into the registry of every
 	// installation: whether each one carries it is a decision of its own.
 	"SOVEREIGN_VLLM_ENABLED=true": {"/vllm/vllm-openai:"},
-	// A real gap of an installation without the shared database: the first boot
-	// sets it there. The key cannot join a set yet: the second patch of slot 09
-	// selects Keycloak only on the shared database, and the guard kit-policies,
-	// which renders the kit with the same sets, refuses a patch that selects
-	// nothing. Once the slot or the guard allows it, the key joins
-	// model-plane.env and this entry goes.
-	"SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER=true": {"/bitnamilegacy/postgresql:"},
 }
 
 // added is an image that a rendering with a turned switch gives.

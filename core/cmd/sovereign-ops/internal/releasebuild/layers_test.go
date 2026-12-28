@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -290,28 +291,31 @@ func TestTheReleaseListsTheMeshAPIServer(t *testing.T) {
 
 // TestTheReleaseListsTheCapabilitiesOfACreation: the slots of the capabilities
 // a creation may switch on (bp-bge by MODEL_PLANE_EMBEDDINGS, bp-speech by
-// MODEL_PLANE_TRANSCRIPTION, bp-keycloak by KEYCLOAK_OPEN_BANKING), and the
-// tunnel between the sites of a pair (bp-site-tunnel by SITE_TUNNEL_ENABLED),
-// with the charts of this tree, give the build the image they run. The Keycloak
-// chart renders no open-banking init container until its key is true, the others
-// render nothing at all, so a release built without a value set that holds the
-// keys leaves a Sovereign that switches them on without the images. The test
-// downloads nothing: the library chart gives no object and is an empty stand-in,
-// the dependencies of the Keycloak chart lie in this tree (own).
+// MODEL_PLANE_TRANSCRIPTION, bp-keycloak by KEYCLOAK_OPEN_BANKING), the tunnel
+// between the sites of a pair (bp-site-tunnel by SITE_TUNNEL_ENABLED), and
+// Keycloak's own database on an installation without the shared one
+// (bp-keycloak by SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER), with the charts of this
+// tree, give the build the images they run. The Keycloak chart renders neither
+// the open-banking init container nor its database until their keys are true,
+// the others render nothing at all, so a release built without a value set that
+// holds the keys leaves a Sovereign that switches them on without the images.
+// The test downloads nothing: the library chart gives no object and is an empty
+// stand-in, the dependencies of the Keycloak chart lie in this tree (own).
 func TestTheReleaseListsTheCapabilitiesOfACreation(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Fatal("helm is not on PATH: the build renders with it")
 	}
 	k := realKit(t)
 	for name, c := range map[string]struct {
-		folder, image string
-		own           bool
+		folder string
+		images []string
+		own    bool
 	}{
-		"bp-bge":      {"bge", "michaelf34/infinity:", false},
-		"bp-speech":   {"speech", "speaches-ai/speaches:", false},
-		"bp-keycloak": {"keycloak", "openova-io/openova/keycloak-fapi-consent:", true},
+		"bp-bge":      {"bge", []string{"michaelf34/infinity:"}, false},
+		"bp-speech":   {"speech", []string{"speaches-ai/speaches:"}, false},
+		"bp-keycloak": {"keycloak", []string{"openova-io/openova/keycloak-fapi-consent:", "/bitnamilegacy/postgresql:"}, true},
 		// Not at a creation: the tunnel turns on when the installation is linked to a second site.
-		"bp-site-tunnel": {"site-tunnel", "openova-io/openova/site-tunnel@", false},
+		"bp-site-tunnel": {"site-tunnel", []string{"openova-io/openova/site-tunnel@"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			standIn, skip := map[string]string{
@@ -349,13 +353,14 @@ func TestTheReleaseListsTheCapabilitiesOfACreation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, f := range images {
-				if strings.Contains(f.value, c.image) {
-					t.Logf("%s (%s)", f.value, f.where)
-					return
+			for _, want := range c.images {
+				i := slices.IndexFunc(images, func(f found) bool { return strings.Contains(f.value, want) })
+				if i < 0 {
+					t.Errorf("the renderings of %s list no image %s, which a Sovereign with this form of the slot pulls", j.where, want)
+					continue
 				}
+				t.Logf("%s (%s)", images[i].value, images[i].where)
 			}
-			t.Errorf("the renderings of %s list no image %s, which a Sovereign created with this capability pulls", j.where, c.image)
 		})
 	}
 }
