@@ -1,0 +1,40 @@
+# provider-compositions (SOV-643): applies the Compositions of the Sovereign's
+# provider pack, clusters/_template/providers/<pack>/compositions, in every
+# region, once Crossplane's kinds are there (dependsOn crossplane-kinds).
+#
+# They are not in the pack's overlay, which provider-pack applies: the overlay
+# holds the releases a region needs first (its storage driver), and Flux applies
+# nothing of a folder while one kind in it is unknown.
+#
+# path: the kit key PROVIDER_OVERLAY_PATH, as provider-pack takes it, with the
+# folder compositions/. It fails closed the same way: empty or unset, it names a
+# folder that does not exist.
+#
+# dependsOn bootstrap-secrets as provider-pack. Nothing depends on this one, so
+# wait holds nothing up.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: provider-compositions
+  namespace: flux-system
+spec:
+  interval: 5m
+  retryInterval: 1m
+  path: ${PROVIDER_OVERLAY_PATH:=./clusters/_template/providers/PROVIDER_OVERLAY_PATH-is-empty}/compositions
+  prune: true
+  sourceRef:
+    kind: OCIRepository
+    name: catalog
+  dependsOn:
+    - name: bootstrap-secrets
+    - name: crossplane-kinds
+  wait: true
+  timeout: 2m
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: sovereign-variables
+      # The version of the kit artifact, as provider-pack reads it (SOV-510).
+      - kind: ConfigMap
+        name: sovereign-release
+        optional: true
