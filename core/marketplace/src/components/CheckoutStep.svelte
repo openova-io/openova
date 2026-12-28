@@ -420,8 +420,10 @@
   }
 
   // Throws billing's refusal when this customer already ordered this purchase.
-  // Asked before an Organization is created, so that none is left over. Without
-  // an answer nothing is created: it could be the second one.
+  // Asked before every order, and before an Organization is created, so that
+  // none is left over. Without an answer nothing is created or ordered: it could
+  // be the second one, and a billing that does not know the question does not
+  // recognise a repeat either.
   async function refuseWhenOrdered(content: PurchaseContent) {
     try {
       await askWhetherOrdered(content);
@@ -624,6 +626,7 @@
     }
     checkoutLoading = true;
     let sent: CheckoutAttempt | null = null;
+    let askedFor: string | undefined; // the Organization this order is for
     try {
       const content: PurchaseContent = {
         plan_id: order.planId,
@@ -659,8 +662,9 @@
           localStorage.removeItem(cartKey);
         }
       }
+      askedFor = tenant?.id;
+      await refuseWhenOrdered(content);
       if (!tenant) {
-        await refuseWhenOrdered(content);
         const baseSlug = derivedSlug();
         tenant = await createTenantWithRetry(
           baseSlug,
@@ -671,7 +675,7 @@
         );
         localStorage.setItem(cartKey, tenant.id);
       }
-      tenantId = tenant.id;
+      tenantId = askedFor = tenant.id;
 
       // Step 2: Billing checkout — billing redeems the voucher into the credit
       // balance and settles the order from credit, or refuses the order and
@@ -702,7 +706,7 @@
       }
       const earlier = alreadyOrdered(e);
       if (earlier && earlier.orderId !== besides) {
-        await showOrdered(earlier, sent?.tenant.id);
+        await showOrdered(earlier, askedFor);
         return;
       }
       // The panel of the unanswered order says what happened and what to do.

@@ -8,6 +8,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { logout } from '../lib/api';
+import { tenantCacheKey } from '../lib/cart';
 import { ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, unansweredCheckout } from '../lib/checkoutAttempt';
 import CheckoutStep from './CheckoutStep.svelte';
 
@@ -46,6 +47,7 @@ let refuseRepeats: number | null = null; // every order is refused with this, be
 let refuseLookup: number | null = null; // the question before a new order is refused with this
 let refuseQuestions: number | null = null; // ... and every question (0: no answer at all)
 let hideAnswer: number | null = null; // the next checkout does its work, but the browser gets this status
+let oldBilling = false; // billing is still the release that knows neither the key nor the question
 let otherTab: (() => void) | null = null; // what another tab does while this one creates its Organization
 let starts: any[] = []; // the direct starts of provisioning
 // What came back for each key, and each kept order that left the browser
@@ -131,6 +133,14 @@ function server(path: string, method: string, body: any, key: string | null): { 
   }
   if (path === '/api/tenant/orgs' && orgsFailOnce) { orgsFailOnce = false; return { status: 503, body: { error: 'x' } }; }
   if (path === '/api/tenant/orgs') return ok(orgs.filter((o) => !o.stranger));
+  if (path === '/api/billing/checkout' && oldBilling) {
+    if (!body.plan_id || !body.tenant_id) return { status: 400, body: { error: 'plan_id and tenant_id are required' } };
+    sent.push({ key, body });
+    if (balance < TOTAL) return { status: 402, body: { error: 'insufficient-credit', missing_micro: (TOTAL - balance) * 1000 } };
+    balance -= TOTAL;
+    orders.push({ id: `order-${orders.length + 1}`, key: null, tenant: body.tenant_id, body: JSON.stringify(body), at: serverNow });
+    return ok({ paid_by_credit: true, order_id: orders[orders.length - 1].id });
+  }
   if (path === '/api/billing/checkout' && body.asks_only && !body.tenant_id) {
     questions.push(body);
     if (refuseLookup) return { status: refuseLookup, body: { error: 'x' } };
@@ -220,7 +230,7 @@ beforeEach(() => {
   questions = []; refuseLookup = null;
   plansOffered = ['s', 'm', 'l', 'xl']; refuseRepeats = null; refuseQuestions = null;
   answers = new Map(); ended = []; endedUnanswered = [];
-  hideAnswer = null; otherTab = null; starts = [];
+  hideAnswer = null; otherTab = null; starts = []; oldBilling = false;
   watchKeptOrders();
   closed = new Set(); unheard = new Set(); stall = false; late = null; notOwner = false; sessionOver = false;
   serverNow = 0; raw200 = null; reused = false; loseCreateAnswer = false; holdCheckout = null;
@@ -708,6 +718,49 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       expect(sent).toEqual([]);
       refuseLookup = null;
       await press();
+      paidOnce();
+    });
+
+    // The browser made this Organization earlier and nobody paid for it yet.
+    function knownOrganization() {
+      orgs.push({ id: 'tenant-1', slug: 'demo-co', status: 'pending_payment', owner_id: 'user-1' });
+      created = 1;
+      localStorage.setItem(tenantCacheKey('user-1', 'm', 'demo-co'), 'tenant-1');
+    }
+
+    it.each([['no Organization yet', false], ['an Organization the browser knows', true]])('a billing that cannot recognise a repeat, %s: nothing is ordered, also when it is pressed again', async (_name, known) => {
+      oldBilling = true;
+      balance = 20_000;
+      if (known) knownOrganization();
+      loseCheckoutAnswer = true;
+      await load();
+      await press();
+      loseCheckoutAnswer = false;
+      await press();
+      expect(orders).toEqual([]);
+      expect(balance).toBe(20_000);
+      expect(sent).toEqual([]);
+      expect(orgs).toHaveLength(known ? 1 : 0);
+      expect(panel()).toBeNull();
+      expect(error()).not.toBe('');
+      // Billing is the new release now: the same press orders, once.
+      oldBilling = false;
+      await press();
+      paidOnce();
+      expect(orgs).toHaveLength(1);
+    });
+
+    it('the question gets no answer and the browser knows the Organization: nothing is sent', async () => {
+      balance = 20_000;
+      knownOrganization();
+      refuseLookup = 503;
+      await load();
+      await press();
+      expect(error()).toBe(ATTEMPT_STRINGS.ordersUnread);
+      expect(sent).toEqual([]);
+      refuseLookup = null;
+      await press();
+      expect(orders.map((o) => o.tenant)).toEqual(['tenant-1']);
       paidOnce();
     });
 

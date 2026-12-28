@@ -58,8 +58,10 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
 - **Ask before creating:** `asks_only` without `tenant_id` asks whether the caller
   already ordered this purchase: 409 `already-ordered` as above, or 200
   `{"already_ordered": false}`. It needs no key, writes nothing and does not count
-  as a checkout attempt. The storefront asks it before it creates an
-  Organization, so a repeat from a second device leaves no unpaid one behind.
+  as a checkout attempt. The storefront asks it before every order, also for an
+  Organization that exists, and orders nothing without an answer. A repeat from a
+  second device so leaves no unpaid Organization behind, and an older billing,
+  which refuses the question and does not recognise a repeat, gets no order.
 - A client keeps what it sent, with its key, and repeats exactly that until it
   has an answer; it never builds the order again. The storefront does so, also over a reload
   and a sign-out. At sign-out it drops the content of a voucher order, because a
