@@ -112,15 +112,20 @@ spec:
       backendRefs:
         - name: {{ .Values.ingress.gateway.backendServiceApi | default "catalyst-api" }}
           port: 8080
-    # CTL-205 — /api/v1/internal/organizations (and the routes under it) is
-    # not for a browser: the provisioning service and the chargeback
-    # application call it inside the cluster on catalyst-api's Service. This
-    # rule, the longest prefix that matches, has no backendRefs, so the
-    # gateway forwards nothing under it.
+    # CTL-205, SVC-621 — the internal routes that only a workload of this
+    # cluster calls, on catalyst-api's Service: the Organization writes, the
+    # storefront's sign-in codes and the cutover trigger. Each rule, the
+    # longest prefix that matches, has no backendRefs, so the gateway forwards
+    # nothing under it. The list of every internal route, closed or called from
+    # outside, is internal-routes.txt beside the API's route table; a new
+    # internal route without its line there fails the API's test, and a closed
+    # one without its rule here fails tests/internal-org-route-not-public.sh.
+    {{- range list "organizations" "sign-in-codes" "cutover/trigger" }}
     - matches:
         - path:
             type: PathPrefix
-            value: "/api/v1/internal/organizations"
+            value: "/api/v1/internal/{{ . }}"
+    {{- end }}
     - matches:
         - path:
             type: PathPrefix
@@ -187,15 +192,20 @@ spec:
   hostnames:
     - {{ $apiHost | quote }}
   rules:
-    # CTL-205 — /api/v1/internal/organizations (and the routes under it) is
-    # not for a browser: the provisioning service and the chargeback
-    # application call it inside the cluster on catalyst-api's Service. This
-    # rule, the longest prefix that matches, has no backendRefs, so the
-    # gateway forwards nothing under it.
+    # CTL-205, SVC-621 — the internal routes that only a workload of this
+    # cluster calls, on catalyst-api's Service: the Organization writes, the
+    # storefront's sign-in codes and the cutover trigger. Each rule, the
+    # longest prefix that matches, has no backendRefs, so the gateway forwards
+    # nothing under it. The list of every internal route, closed or called from
+    # outside, is internal-routes.txt beside the API's route table; a new
+    # internal route without its line there fails the API's test, and a closed
+    # one without its rule here fails tests/internal-org-route-not-public.sh.
+    {{- range list "organizations" "sign-in-codes" "cutover/trigger" }}
     - matches:
         - path:
             type: PathPrefix
-            value: "/api/v1/internal/organizations"
+            value: "/api/v1/internal/{{ . }}"
+    {{- end }}
     - matches:
         - path:
             type: PathPrefix

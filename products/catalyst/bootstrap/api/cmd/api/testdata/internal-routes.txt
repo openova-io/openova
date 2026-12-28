@@ -1,0 +1,28 @@
+# Every route under /api/v1/internal/, one line each (SVC-621):
+#
+#   closed  <path prefix>  <who calls it>
+#   outside <path>         <who calls it, and over which public host>
+#
+# closed: only workloads of this cluster call it, on catalyst-api's Service.
+# Every public route that sends /api/ or / to catalyst-api holds a rule for the
+# prefix without a backend, so the gateway forwards nothing under it. The five
+# public routes: catalyst-ui and catalyst-api of products/catalyst/chart, their
+# mirrors in platform/catalyst-edge-routes/chart, and the console route of an
+# Organization (core/controllers/organization/internal/controller/tenant_route.go).
+#
+# outside: a caller in another cluster or behind a public host needs it, and the
+# handler checks a signed token of its own.
+#
+# Read by TestInternalRoutesAreClosedOrDeclared (a registered internal route
+# without a line here is red, and so is a line without a route), by
+# products/catalyst/chart/tests/internal-org-route-not-public.sh, by
+# platform/catalyst-edge-routes/chart/tests/internal-routes-closed.sh and by the
+# organization-controller's test of the console route.
+
+closed  /api/v1/internal/organizations                the storefront's provisioning service, the chargeback application, the storefront's gateway (stream)
+closed  /api/v1/internal/sign-in-codes                the storefront's auth service
+closed  /api/v1/internal/cutover/trigger              a program inside the API's own pod (scripts/drive-cutover.sh)
+outside /api/v1/internal/deployments/import           the parent, on the API host of the Sovereign it hands over
+outside /api/v1/internal/jobs/import                  the parent, on the API host of the Sovereign it hands over
+outside /api/v1/internal/deployments/import-released  the old parent, on the API host of the parent that replaces it
+outside /api/v1/internal/agent-tokens                 the tool identity of an agent workspace, on the console host

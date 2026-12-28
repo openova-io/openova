@@ -20,6 +20,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgstream"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinrelay"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sovself"
 )
 
@@ -52,6 +53,9 @@ type routeDeps struct {
 	// by the Organization gateway (internal/orgstream, CTL-710). buildRouter
 	// makes it.
 	orgStream *orgstream.Route
+	// signInRelay sends the codes of the storefront's sign-in service
+	// (internal/signinrelay, ADR-0056). buildRouter makes it.
+	signInRelay *signinrelay.Route
 }
 
 // buildRouter builds the router of catalyst-api: the middleware of every
@@ -71,6 +75,7 @@ func buildRouter(d routeDeps) chi.Router {
 	streamBus := orgstream.NewBus() // one bus subscription per process (CTL-710)
 	streamBus.Start(log, strings.TrimSpace(os.Getenv("CATALYST_NATS_URL")))
 	d.orgStream = orgstream.New(log, jobauth.InCluster, orgIntakeIntent.deps, streamBus, os.Getenv)
+	d.signInRelay = signinrelay.New(log, jobauth.InCluster)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)

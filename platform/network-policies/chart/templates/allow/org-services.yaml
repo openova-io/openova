@@ -46,7 +46,12 @@ templates/org-services/gateway.yaml, CTL-710). From the billing service only
 catalyst-system, the committed offer every quote and order is priced from,
 GET /api/v1/commerce/offer (COMMERCE_OFFER_URL of
 templates/org-services/billing.yaml, BSS-104); its receiving side is admitted
-by baseline-allow-billing-offer of bp-catalyst-platform.
+by baseline-allow-billing-offer of bp-catalyst-platform. From auth only
+(label app=org-auth, the list pods), on 8080: catalyst-api of namespace
+catalyst-system, which sends the storefront's sign-in code through the parent,
+POST /api/v1/internal/sign-in-codes (CATALYST_API_URL of
+templates/org-services/auth.yaml, ADR-0056); its receiving side is admitted by
+baseline-allow-gateway-org-stream of bp-catalyst-platform where it is used.
 In as well: the collector of namespace opentelemetry reads the metrics of each
 database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
 of a database that does not archive stand.
@@ -106,6 +111,10 @@ pods:
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       {{- end }}
   - matchLabels: {app: org-gateway}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - matchLabels: {app: org-auth}
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]

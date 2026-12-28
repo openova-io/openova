@@ -169,6 +169,10 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// the routes above (TokenReview + an allow-list naming its
 	// ServiceAccount), and passes them to the console and the storefront.
 	r.Get("/api/v1/internal/organizations/{id}/stream", d.orgStream.HandleStream)
+	// The storefront's sign-in codes (ADR-0056): its sign-in service hands a
+	// code over here, authenticated like the routes above, and the
+	// notification service that carries the console's codes carries it.
+	r.Post("/api/v1/internal/sign-in-codes", d.signInRelay.HandleCode)
 	// Agent tokens (docs/contracts/model-contract.md section 2.2). A
 	// workload named in CATALYST_AGENT_TOKEN_CALLERS presents its projected
 	// ServiceAccount token, judged by a TokenReview like the routes above,

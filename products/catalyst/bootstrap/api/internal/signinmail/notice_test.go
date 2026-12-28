@@ -1,6 +1,7 @@
 package signinmail
 
 import (
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -158,6 +159,26 @@ func TestSend_WayOfTheCode(t *testing.T) {
 			if err != nil && (strings.Contains(err.Error(), pin) || strings.Contains(err.Error(), c.to)) {
 				t.Errorf("the error names the code or the address: %v", err)
 			}
+			notice := func() { // SendNotice takes the same way and never the mail server
+				err := SendNotice(c.to, pin)
+				switch {
+				case c.dials > 0:
+					if !errors.Is(err, ErrNotCarried) {
+						t.Errorf("SendNotice = %v, want ErrNotCarried", err)
+					}
+				case c.err == "" && err != nil:
+					t.Errorf("SendNotice = %v, want no error", err)
+				case c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)):
+					t.Errorf("SendNotice = %v, want an error with %q", err, c.err)
+				}
+				if got := posts.Load(); got != 2*c.posts {
+					t.Errorf("%d requests at the service after SendNotice, want %d", got, 2*c.posts)
+				}
+				if got := dials.Load(); got != c.dials {
+					t.Errorf("SendNotice connected to the mail server")
+				}
+			}
+			defer notice()
 			if got := posts.Load(); got != c.posts {
 				t.Errorf("%d requests at the service, want %d", got, c.posts)
 			}
