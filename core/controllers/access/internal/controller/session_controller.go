@@ -99,6 +99,7 @@ type SessionReconciler struct {
 type sealTries struct {
 	lacking time.Time // the first list of this run of lists that lacked something
 	said    time.Time // the last write of the refusal
+	built   time.Time // when the manifest of the recorded digest was built, or this leader found that digest
 }
 
 // indexWait bounds one ask of the renderer to index a sealed recording; the
@@ -108,7 +109,8 @@ const indexWait = 30 * time.Second
 // recordingGrace is how long the store may refuse a session's chunks before
 // the session ends recording-failed; the agent gives up after the same time.
 // sealRetry is the first wait before a seal the store refused is tried again,
-// sealRetryMax the longest one (sealWait).
+// sealRetryMax the longest one (sealWait). A manifest is also built twice,
+// sealRetry apart, before it is written.
 const (
 	recordingGrace = 30 * time.Second
 	sealRetry      = 30 * time.Second
@@ -866,9 +868,13 @@ func (r *SessionReconciler) send(ctx context.Context, s *accessv1.AccessSession,
 // recorded sealed. The digest of the manifest built is recorded in the status
 // in a pass that writes nothing to the store, and the manifest is written only
 // in a later pass that read it back, so a manifest in the store whose digest
-// is not the recorded one was put there by someone else. A seal cut short is
-// done again to the same manifest. A store that refuses the seal is tried
-// again after sealWait, for as long as it refuses, and the session says so in
+// is not the recorded one was put there by someone else. That later pass comes
+// sealRetry or more after the first and builds the manifest from a list of its
+// own: a chunk acknowledged just before a restart may be in neither the status
+// nor the first list, and a manifest without it, once locked, would call a
+// genuine recording broken for good. Another digest starts that time anew, and
+// so does a restart. A seal cut short is done again to the same manifest. A
+// store that refuses the seal is tried again after sealWait, for as long as it refuses, and the session says so in
 // its condition RecordingHealthy, SealFailing, with the refusal (the log has
 // every one). A seal that succeeds only after the keeping
 // time has ended states that end everywhere and says that no lock is claimed.
@@ -919,12 +925,20 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 	m.RetainUntil = until.Format(time.RFC3339)
 	v, _ := r.sealing.LoadOrStore(s.UID, &sealTries{})
 	tries := v.(*sealTries)
+	if rec.ManifestSHA256 != "" {
+		if tries.built.IsZero() {
+			tries.built = now
+		}
+		if wait := sealRetry - now.Sub(tries.built); wait > 0 {
+			return false, wait, nil // the write of the digest wakes a pass at once
+		}
+	}
 	b, signature, err := recording.Seal(ctx, r.Store, r.Signer, rec.Prefix, rec.ManifestSHA256, stored, &m, lock)
 	if errors.Is(err, recording.ErrUnrecorded) {
 		rec.ManifestSHA256 = recording.Digest(b)
 		acknowledged(rec, statusStreams(m.Streams)) // what a list showed is stored, so no later list has less
-		tries.lacking = time.Time{}
-		return false, 0, nil // the write of the digest wakes the pass that writes the manifest
+		tries.lacking, tries.built = time.Time{}, now
+		return false, sealRetry, nil
 	}
 	c := metav1.Condition{Type: accessv1.ConditionRecordingHealthy, Status: metav1.ConditionFalse, LastTransitionTime: metav1.NewTime(now)}
 	var broken *recording.IntegrityError

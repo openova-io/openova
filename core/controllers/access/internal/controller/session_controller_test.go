@@ -675,6 +675,21 @@ func (g *sessRig) closing(t *testing.T) *accessv1.AccessSession {
 	return &last
 }
 
+// settle reconciles until the session is Closed, eight times at most, and
+// after a pass that asks for a later one lets that time pass.
+func (g *sessRig) settle(t *testing.T) {
+	t.Helper()
+	for range 8 {
+		if g.session(t).Status.Phase == accessv1.PhaseClosed {
+			return
+		}
+		res := g.reconcile(t)
+		if s := g.session(t).Status; s.Phase == accessv1.PhaseClosing && s.Recording != nil && s.Recording.ManifestSHA256 != "" {
+			g.now = g.now.Add(res.RequeueAfter)
+		}
+	}
+}
+
 // TestSessionClosed_EveryEnding: each cause of an end puts the session in
 // Closing; it is Closed (Failed) only once session_closed was acknowledged,
 // after recording_sealed for a session that started, its digest that of the
@@ -1367,7 +1382,13 @@ func TestSessionRecording_SealedOnClose(t *testing.T) {
 		t.Fatalf("a chunk let in by a cache behind the seal: %d", code)
 	}
 
+	// The write of the digest wakes a pass at once: it writes nothing and comes
+	// back when sealRetry has passed since the manifest was built.
 	rig.now = t0.Add(5*time.Minute + 2*time.Second)
+	if res := rig.reconcile(t); res.RequeueAfter != sealRetry-time.Second || len(rig.st.Versions(prefix+recording.ManifestKey)) != 0 || len(rig.ev.got) != 0 {
+		t.Fatalf("a pass a second after the digest: again in %s, manifests %d, sent %d", res.RequeueAfter, len(rig.st.Versions(prefix+recording.ManifestKey)), len(rig.ev.got))
+	}
+	rig.now = t0.Add(5*time.Minute + time.Second + sealRetry)
 	rig.reconcile(t)
 	s := rig.session(t)
 	mv, sv := rig.st.Versions(prefix+recording.ManifestKey), rig.st.Versions(prefix+recording.SignatureKey)
@@ -1509,13 +1530,7 @@ func TestSessionRecording_IndexAsked(t *testing.T) {
 		}
 		rig.now = t0.Add(5 * time.Minute)
 		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
-		for range 6 {
-			if rig.session(t).Status.Phase == accessv1.PhaseClosed {
-				break
-			}
-			rig.now = rig.now.Add(time.Second)
-			rig.reconcile(t)
-		}
+		rig.settle(t)
 		if c.hold {
 			if phase, n := rig.session(t).Status.Phase, x.answers(); phase != accessv1.PhaseClosed || n != 0 {
 				t.Errorf("%s: phase %q with %d asks answered: the pass waited for the renderer", c.name, phase, n)
@@ -1710,12 +1725,7 @@ func TestSessionRecording_StoreUnreachableAtClose(t *testing.T) {
 		t.Errorf("the waits between the tries: %v, want %v", waits, want)
 	}
 	rig.st.Fail = nil
-	for range 3 {
-		if rig.session(t).Status.Phase == accessv1.PhaseClosed {
-			break
-		}
-		rig.reconcile(t)
-	}
+	rig.settle(t)
 	st, c := rig.session(t).Status, rig.healthy(t)
 	if st.Phase != accessv1.PhaseClosed || st.Recording.State != accessv1.RecordingSealed || len(rig.st.Versions(prefix+recording.ManifestKey)) != 1 ||
 		st.Recording.ManifestSHA256 != rig.manifestDigest(prefix) || c.Status != metav1.ConditionTrue || c.Reason != "Sealed" {
@@ -1738,9 +1748,9 @@ func TestSessionRecording_SealedAfterKeepingTime(t *testing.T) {
 		reason, says string
 	}{
 		{"before the end", end.Add(-2 * time.Hour), end, "Sealed", "manifest signed"},
-		{"shortly before the end", end.Add(-time.Minute), end.Add(24*time.Hour - time.Minute), "Sealed", "manifest signed"},
-		{"at the end", end, end.Add(24 * time.Hour), "SealedAfterKeepingTime", "had already ended at 2026-12-20T14:05:00Z, before the seal, so no lock is claimed"},
-		{"ten days after the end", end.Add(240 * time.Hour), end.Add(264 * time.Hour), "SealedAfterKeepingTime", "had already ended at 2026-12-20T14:05:00Z"},
+		{"shortly before the end", end.Add(-time.Minute), end.Add(24*time.Hour - time.Minute + sealRetry), "Sealed", "manifest signed"},
+		{"at the end", end, end.Add(24*time.Hour + sealRetry), "SealedAfterKeepingTime", "had already ended at 2026-12-20T14:05:00Z, before the seal, so no lock is claimed"},
+		{"ten days after the end", end.Add(240 * time.Hour), end.Add(264*time.Hour + sealRetry), "SealedAfterKeepingTime", "had already ended at 2026-12-20T14:05:00Z"},
 	} {
 		rig := active(t, acmeNS())
 		rig.update(t, &accessv1.AccessSession{}, sessKey, func(o client.Object) { o.(*accessv1.AccessSession).Spec.RetentionDays = 30 })
@@ -1754,12 +1764,7 @@ func TestSessionRecording_SealedAfterKeepingTime(t *testing.T) {
 			rig.reconcile(t)
 		}
 		rig.now, rig.st.Fail = c.answers, nil
-		for range 5 {
-			if rig.session(t).Status.Phase == accessv1.PhaseClosed {
-				break
-			}
-			rig.reconcile(t)
-		}
+		rig.settle(t) // the manifest is written sealRetry after the store answers
 		st, h := rig.session(t).Status, rig.healthy(t)
 		if st.Phase != accessv1.PhaseClosed || st.Recording.State != accessv1.RecordingSealed || st.Recording.RetainUntil == nil || !st.Recording.RetainUntil.Time.Equal(end) ||
 			h.Status != metav1.ConditionTrue || h.Reason != c.reason || !strings.Contains(h.Message, c.says) {
@@ -1892,6 +1897,78 @@ func TestSessionRecording_NothingRecorded(t *testing.T) {
 		if strings.Contains(ce.Type, "recording_sealed") || !strings.Contains(string(ce.Data), `"manifestSHA256":""`) {
 			t.Errorf("sent %s %s", ce.Type, ce.Data)
 		}
+	}
+}
+
+// TestSessionRecording_ManifestBuiltTwice: a chunk is acknowledged, the
+// controller restarts before the status names it, and the store's lists lack it
+// for a while. A manifest built from such a list is recorded, never written:
+// it is written once two lists sealRetry or more apart give the same one, so
+// the session is sealed with every chunk and verifies.
+func TestSessionRecording_ManifestBuiltTwice(t *testing.T) {
+	prefix := "org/acme/2026/11/20/" + sessUID + "/"
+	short := func(objs []recording.Object) []recording.Object {
+		return slices.DeleteFunc(slices.Clone(objs), func(o recording.Object) bool { return strings.Contains(o.Key, "typescript-0/00000003") })
+	}
+	rig := active(t, acmeNS())
+	for i, b := range []string{"a", "b", "c"} {
+		if code := rig.put("typescript-0", i+1, b); code != 204 {
+			t.Fatalf("chunk %d: %d", i+1, code)
+		}
+	}
+	rig.restart()
+	rig.st.Listed = short
+	rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+	unwritten := func(when string) {
+		t.Helper()
+		if n, p := len(rig.st.Versions(prefix+recording.ManifestKey)), rig.session(t).Status.Phase; n != 0 || p != accessv1.PhaseClosing || len(rig.ev.got) != 0 {
+			t.Fatalf("%s: %d manifests, phase %q, sent %d", when, n, p, len(rig.ev.got))
+		}
+	}
+	digest := func() string {
+		if rec := rig.session(t).Status.Recording; rec != nil {
+			return rec.ManifestSHA256
+		}
+		return ""
+	}
+	for i := 0; digest() == ""; i++ {
+		if i == 6 {
+			t.Fatalf("no digest: %+v", rig.session(t).Status)
+		}
+		rig.reconcile(t)
+	}
+	first := digest()
+
+	rig.now = rig.now.Add(sealRetry - time.Second)
+	rig.reconcile(t)
+	unwritten("a second short list within sealRetry")
+
+	// The next leader does not know when the manifest was built.
+	rig.restart()
+	rig.now = rig.now.Add(2 * time.Second)
+	if res := rig.reconcile(t); res.RequeueAfter != sealRetry {
+		t.Errorf("after a restart the next pass comes in %s, want %s", res.RequeueAfter, sealRetry)
+	}
+	unwritten("the first pass after a restart")
+
+	rig.st.Listed = nil
+	rig.now = rig.now.Add(sealRetry)
+	rig.reconcile(t)
+	unwritten("the first whole list")
+	if d := digest(); d == first {
+		t.Errorf("the digest of the short list stands: %s", d)
+	}
+	rig.now = rig.now.Add(sealRetry - time.Second)
+	rig.reconcile(t)
+	unwritten("a second whole list within sealRetry")
+	rig.now = rig.now.Add(time.Second)
+	rig.reconcile(t)
+	s := rig.session(t)
+	if s.Status.Phase != accessv1.PhaseClosed || rig.healthy(t).Reason != "Sealed" {
+		t.Fatalf("phase %q, condition %+v", s.Status.Phase, rig.healthy(t))
+	}
+	if m, err := recording.Verify(context.Background(), rig.st, rig.signer, prefix); err != nil || len(m.Streams) != 1 || m.Streams[0].Chunks != 3 {
+		t.Errorf("the sealed recording: %v, %+v", err, m.Streams)
 	}
 }
 
