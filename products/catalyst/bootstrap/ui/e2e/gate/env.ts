@@ -7,7 +7,7 @@
  *   GATE_SCHEME          https (the self-test: http)
  *   GATE_PORT            empty (the self-test: the port of its local server)
  *   GATE_SESSION_RUN     a file holding the console session of the run's user
- *   GATE_SESSION_SECOND  ... of the second identity (sovereign-admins, tier admin)
+ *   GATE_SESSION_SECOND  ... of the second identity (the same two groups, tier admin)
  *   GATE_SESSION_VIEWER  ... of the viewer identity (sovereign-viewers only)
  *   GATE_KUBECONFIG_A    the kubeconfig the gate workflow holds for region a
  *   GATE_KUBECONFIG_B    ... for region b

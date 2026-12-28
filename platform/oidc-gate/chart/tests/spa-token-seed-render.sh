@@ -8,9 +8,9 @@
 # localStorage['chepherd-token'] is empty (it never probes the daemon auth
 # mode). The SPA DOES ingest a `?token=` URL param on mount, and any value is
 # accepted because the daemon is unauthenticated. The per-instance
-# `spaTokenSeed` makes the gate 302 ONLY the bare root (Exact `/`), AFTER the
-# gate's SSO, to `<dashboardPath>?token=<value>` so the SPA seeds localStorage
-# and lands authenticated with NO paste.
+# `spaTokenSeed` makes the gateway 302 ONLY the bare root (Exact `/`) to
+# `<dashboardPath>?token=<value>`; the gate signs the visitor in on that page and
+# the SPA seeds localStorage and lands authenticated with NO paste.
 #
 # This test asserts:
 #   1. an instance WITH spaTokenSeed renders an Exact `/` RequestRedirect to
@@ -21,7 +21,9 @@
 #   3. spaTokenSeed.port overrides the redirect port, and dashboardPath/value
 #      defaults are /app/ and sso;
 #   4. spaTokenSeed takes precedence over rootRedirectPath (mutual exclusivity:
-#      the seed wins, no double Exact-/ rule).
+#      the seed wins, no double Exact-/ rule);
+#   5. no redirect states a scheme: Cilium 1.20 serves such a redirect only to
+#      requests that did not arrive with it, so over HTTPS it is dead (AIP-619).
 
 set -euo pipefail
 
@@ -129,6 +131,17 @@ fi
 # exactly ONE Exact-/ match in this route (no double redirect rule)
 n_exact="$(echo "$ap" | grep -cE 'type:\s*Exact' || true)"
 [ "$n_exact" -eq 1 ] || { echo "FAIL: expected exactly 1 Exact-/ rule, got $n_exact" >&2; echo "$ap" >&2; exit 1; }
+echo "  PASS"
+
+# ── Case 6: no redirect of any instance states a scheme (AIP-619) ───────────
+echo "[spa-token-seed] Case 6: the seed redirects are served on the HTTPS listener (no scheme)"
+for inst in agenity-org1 agenity-defaults agenity-custom agenity-precedence; do
+  doc="$(route_doc "$inst")"
+  grep -qE 'type:\s*RequestRedirect' <<<"$doc" || { echo "FAIL: $inst renders no redirect to judge" >&2; exit 1; }
+  if grep -qE '^\s*scheme:' <<<"$doc"; then
+    echo "FAIL: the redirect of $inst states a scheme: the gateway never serves it over HTTPS" >&2; echo "$doc" >&2; exit 1
+  fi
+done
 echo "  PASS"
 
 echo "[bp-oidc-gate #4556 spaTokenSeed] All cases PASS"

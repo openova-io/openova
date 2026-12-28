@@ -13,7 +13,9 @@
 //     changes nothing but lines that start `version:` or `appVersion:` (what
 //     scripts/bump-chart-version.sh writes: a bump cannot change a render, and
 //     the deploy-bots bump the umbrella on almost every pull request), and
-//     unless <chart>/chart/tests is not a folder (no suite to run);
+//     unless the head has no <chart>/chart/Chart.yaml (the chart is removed). A
+//     chart without <chart>/chart/tests is selected too: the job also runs the
+//     builder of the release over the chart;
 //  2. or a <chart>/chart/tests/*.sh names a changed file that lies outside
 //     every chart folder and has two path segments at least: a chart test can
 //     read a file outside its chart, a Go constant the chart must agree with
@@ -175,7 +177,7 @@ func bumped(root, base, head string, files []string) (map[string]bool, error) {
 }
 
 // changedCharts is rule 1: the charts of the changed chart files, in the
-// order of the diff, without a version bump and without a tests folder.
+// order of the diff, without a version bump and without a removed chart.
 func changedCharts(root string, files []string, bumps map[string]bool) []string {
 	var charts []string
 	own := map[string][]string{}
@@ -191,7 +193,7 @@ func changedCharts(root string, files []string, bumps map[string]bool) []string 
 		if len(own[c]) == 1 && bumps[own[c][0]] {
 			continue
 		}
-		if fi, err := os.Stat(filepath.Join(root, c, "chart", "tests")); err != nil || !fi.IsDir() {
+		if fi, err := os.Stat(filepath.Join(root, c, "chart", "Chart.yaml")); err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
 		keep = append(keep, c)

@@ -143,6 +143,43 @@ type Record struct {
 	// Custody is what the parent keeps about its custody of the child and
 	// its release (SOV-430, lifecycle/custody.go).
 	Custody Custody `json:"custody,omitzero"`
+
+	// Installation says whether every region holds the installation document
+	// of its cloud, as the parent last saw it. nil: none is on record;
+	// the hand-over notes one before the first look.
+	// The parent looks again until nothing is owed (Settled), after a restart
+	// too (lifecycle.InstallationLoop). A Sovereign does not hold it.
+	Installation *InstallationDelivery `json:"installationDelivery,omitempty"`
+}
+
+// InstallationDelivery is one look at the installation document in every
+// region of a deployment. It is not changed after it was written.
+type InstallationDelivery struct {
+	Complete  bool                 `json:"complete"`          // every region holds the parent's documents, or the clouds require none
+	Differs   bool                 `json:"differs,omitempty"` // every region holds documents that can be read, and at least one keeps its own version
+	Documents []string             `json:"documents,omitempty"`
+	Regions   []InstallationRegion `json:"regions,omitempty"`
+	// Delivered names, per cluster id, the documents that the parent read back
+	// there once. After the hand-over such a document is the installation's
+	// own: the parent never overwrites it.
+	Delivered map[string][]string `json:"delivered,omitempty"`
+	Error     string              `json:"error,omitempty"` // why no region was looked at
+	Attempts  int                 `json:"attempts"`        // the looks so far
+	CheckedAt time.Time           `json:"checkedAt"`
+}
+
+// Settled: the parent owes no region anything. A region that keeps its own
+// version is not owed the parent's.
+func (d *InstallationDelivery) Settled() bool {
+	return d != nil && (d.Complete || d.Differs)
+}
+
+// InstallationRegion is one region of an InstallationDelivery. Detail says why
+// the region does not hold the document, or that it keeps its own version.
+type InstallationRegion struct {
+	Cluster string `json:"cluster"`
+	Held    bool   `json:"held"`
+	Detail  string `json:"detail,omitempty"`
 }
 
 // StatusReleased is the status of a child that released its parent. Its
