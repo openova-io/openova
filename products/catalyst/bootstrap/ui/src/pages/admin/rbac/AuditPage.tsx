@@ -21,6 +21,7 @@ import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import {
   auditActionVerb,
   listRBACAudit,
+  RBAC_AUDIT_TYPES,
   rbacAuditStreamURL,
   type AuditEvent,
   type AuditListResponse,
@@ -28,6 +29,7 @@ import {
 import {
   actionPalette,
   formatAuditTimestamp,
+  matchesAuditFilters,
   mergeAuditEvents,
   resultPalette,
 } from './auditHelpers'
@@ -85,13 +87,16 @@ export function AuditPage({
   // SSE live tail — prepends new events into the streamed buffer. The
   // buffer is bounded so a long-lived tab can't grow unbounded; older
   // events drop off. Heartbeat pings (`: ping ...`) are ignored.
+  // The API names every frame after its audit type (`event: <auditType>`),
+  // and a browser hands a named frame only to a listener of that name,
+  // never to `onmessage`: so the page listens for each name.
   const esRef = useRef<EventSource | null>(null)
   useEffect(() => {
     if (disableStream || !deploymentId || refused) return
     if (typeof window === 'undefined' || typeof EventSource === 'undefined') return
     const es = new EventSource(rbacAuditStreamURL(deploymentId), { withCredentials: true })
     esRef.current = es
-    es.onmessage = (msg) => {
+    const onEvent = (msg: MessageEvent) => {
       try {
         const parsed = JSON.parse(msg.data) as AuditEvent
         setStreamed((prev) => {
@@ -99,10 +104,10 @@ export function AuditPage({
           return next.slice(0, 200)
         })
       } catch {
-        // Ignore malformed frame; SSE heartbeat lines never reach
-        // onmessage (they don't carry a `data:` prefix).
+        // Ignore a malformed frame.
       }
     }
+    for (const name of RBAC_AUDIT_TYPES) es.addEventListener(name, onEvent)
     es.onerror = () => {
       setStreamErr('Audit stream disconnected — refresh the page to reconnect.')
     }
@@ -121,8 +126,12 @@ export function AuditPage({
 
   // Merge streamed events on top of the REST page. De-dup by
   // (auditType, ts, userAccessRef) so an event that arrives via both
-  // paths shows once.
-  const allRows = useMemo(() => mergeAuditEvents(streamed, audit.items), [streamed, audit.items])
+  // paths shows once. The API filters the REST page; the stream carries
+  // every event, so the page applies the same filters to it here.
+  const allRows = useMemo(
+    () => mergeAuditEvents(streamed.filter((ev) => matchesAuditFilters(ev, actorQ, since)), audit.items),
+    [streamed, audit.items, actorQ, since],
+  )
 
   return (
     <PortalShell deploymentId={deploymentId} pageTitle="RBAC audit">
