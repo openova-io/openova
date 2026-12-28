@@ -542,6 +542,19 @@ func (f *fixture) withFiles(names ...string) {
 	f.store.data[custodyPath]["files"] = string(b)
 }
 
+// tookOver records what the ownership pivot records of a second cloud (aws, whose
+// first region is the second one) with the bootstrap units units, for the states
+// withFiles stores.
+func (f *fixture) tookOver(units ...string) {
+	rec, _ := json.Marshal([]pivot.CloudGroup{{Name: "r1", Provider: "aws", Units: units}})
+	st := f.status()
+	st[pivot.KeyCloudGroups], st["pivot.state-push"] = string(rec), "done"
+	st["pivot.cloud.r1.stateSerial"], st["pivot.cloud.r1.stateLineage"], st["pivot.cloud.r1.planSerial"] = "3", "lin-1", "3"
+	for _, u := range units {
+		st["pivot.cloud.r1.unit."+u+".stateSerial"], st["pivot.cloud.r1.unit."+u+".stateLineage"] = "3", "lin-1"
+	}
+}
+
 func (f *fixture) status() map[string]string { return f.own.cms[statusKey] }
 
 // releaser is the step as run builds it, for a test of one sub-step.

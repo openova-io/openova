@@ -6,7 +6,9 @@ package restore
 // outside any cluster, with the offline backup of the state key: it restores
 // the backup into a scratch OpenBao, as restore-drill does, lists the states
 // under tofu-state/ of the Sovereign's bucket, destroys every bootstrap unit
-// of the provider's pack, then the base, and prints OpenTofu's destroy log.
+// of the provider's pack, then the base, and prints OpenTofu's destroy log. The
+// further clouds of a Sovereign on more than one go first, each with its own
+// states, var-files and provider module.
 // The bucket of the state stays: it holds the state of the destroy itself.
 // decommission-check runs every check of it and destroys nothing; it is the
 // gate before the owner deletes the Sovereign's OpenBao.
@@ -127,12 +129,12 @@ func decommissionMain(ctx context.Context, c decom, args []string, stderr io.Wri
 
 // decommission refuses before anything starts unless it runs outside any
 // cluster, the inputs name the Sovereign of --confirm-fqdn, the module's
-// pack reads, every further cloud of the Sovereign is proven destroyed and the
+// pack reads, the provider of every further cloud is in the release and the
 // folder _shared is beside the module; it refuses before
 // the first destroy unless the base pulls as a state that names the
-// Sovereign of --confirm-fqdn and every state with resources is the base, a
-// unit of the pack with its var-file, or the canary's with terraform_data
-// only.
+// Sovereign of --confirm-fqdn, every state with resources is a base, a
+// unit of a pack with its var-file, or the canary's with terraform_data
+// only, and every further cloud can be destroyed here or is proven destroyed.
 func decommission(ctx context.Context, c decom, d deps, log io.Writer) (evidence []string, err error) {
 	if os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
 		return nil, errors.New("decommission runs on the owner's machine outside any cluster, and this process runs in a Pod (KUBERNETES_SERVICE_HOST is set); nothing is destroyed")
@@ -141,7 +143,7 @@ func decommission(ctx context.Context, c decom, d deps, log io.Writer) (evidence
 	if err != nil {
 		return nil, err
 	}
-	others, err := provenDestroyed(c, base)
+	others, err := farClouds(c, base)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +180,7 @@ func decommission(ctx context.Context, c decom, d deps, log io.Writer) (evidence
 			evidence = append(evidence, fmt.Sprintf("the scratch OpenBao (pid %d) is stopped", ch.pid))
 		}()
 	}
-	evidence = append(append(evidence, others...), opened...)
+	evidence = append(evidence, opened...)
 	if err != nil {
 		return evidence, err
 	}
@@ -192,7 +194,7 @@ func decommission(ctx context.Context, c decom, d deps, log io.Writer) (evidence
 	if err != nil {
 		return evidence, err
 	}
-	plan, err := r.plan(units, states)
+	plan, err := r.plan(units, others, states)
 	if err != nil {
 		return evidence, err
 	}
@@ -202,13 +204,13 @@ func decommission(ctx context.Context, c decom, d deps, log io.Writer) (evidence
 		return append(evidence, "no state holds a resource to destroy: nothing is left to destroy"), nil
 	}
 	if c.check {
-		return append(evidence, "checked only, nothing is destroyed: decommission would destroy "+strings.Join(plan.order, ", ")), nil
+		return append(evidence, "checked only, nothing is destroyed: decommission would destroy "+strings.Join(plan.names(), ", ")), nil
 	}
 	if err := copyTree(filepath.Dir(c.module), filepath.Join(work, "tree")); err != nil {
 		return evidence, fmt.Errorf("copy the module: %w", err)
 	}
-	for _, name := range plan.order {
-		done, err := r.destroy(ctx, name, states[name])
+	for _, j := range plan.order {
+		done, err := r.destroy(ctx, j, states[j.name])
 		evidence = append(evidence, done...)
 		if err != nil {
 			return evidence, err
@@ -434,22 +436,40 @@ func index(key json.RawMessage) string {
 	return "[" + k + "]"
 }
 
-// destroyPlan is the order of the destroy, the units in the reverse order of
-// the pack and the base last, the states the bucket lists, and a line for
-// each state with resources that stays without a destroy.
+// job is one destroy: the name of its state, its folder in the copy of the
+// providers folder, and its var-files in the inputs folder.
+type job struct {
+	name, dir string
+	files     []string
+}
+
+// destroyPlan is the order of the destroy, the further clouds first and in each
+// cloud the units in the reverse order of the pack and the base last, the
+// states the bucket lists, and a line for each state that stays without a
+// destroy.
 type destroyPlan struct {
-	order, listed, kept []string
+	order        []job
+	listed, kept []string
+}
+
+func (p destroyPlan) names() []string {
+	var names []string
+	for _, j := range p.order {
+		names = append(names, j.name)
+	}
+	return names
 }
 
 // plan orders the destroy and refuses, before the first destroy, a bucket
 // without the base, a base that pulled as nothing, a base that names another
 // Sovereign than --confirm-fqdn, a state with resources that is neither the
-// base nor a unit of the pack nor the canary's, a canary state that holds a
+// base nor a unit of the pack nor of a further cloud nor the canary's, a
+// further cloud farCloud.plan refuses, a canary state that holds a
 // resource other than terraform_data, a unit with resources and no var-file,
 // and a destroy while the base names no Sovereign. The canary's state is
 // left out of the destroy: what it holds makes nothing in a cloud, and it
 // stays in the bucket, which stays.
-func (r decomRun) plan(units []string, states map[string]state) (destroyPlan, error) {
+func (r decomRun) plan(units []string, others []farCloud, states map[string]state) (destroyPlan, error) {
 	p := destroyPlan{}
 	base, ok := states[baseState]
 	if !ok {
@@ -464,6 +484,11 @@ func (r decomRun) plan(units []string, states map[string]state) (destroyPlan, er
 	known := map[string]bool{baseState: true}
 	for _, u := range units {
 		known[unitPrefix+u] = true
+	}
+	for _, o := range others {
+		for _, j := range o.jobs() {
+			known[j.name] = true
+		}
 	}
 	for name, s := range states {
 		if len(s.instances) == 0 || known[name] {
@@ -481,6 +506,14 @@ func (r decomRun) plan(units []string, states map[string]state) (destroyPlan, er
 		}
 		p.kept = append(p.kept, fmt.Sprintf("the canary's state %s stays: %s makes nothing in a cloud", name, strings.Join(held, ", ")))
 	}
+	for _, o := range others {
+		order, proven, err := o.plan(r.c, states)
+		if err != nil {
+			return destroyPlan{}, err
+		}
+		p.order, p.kept = append(p.order, order...), append(p.kept, proven...)
+	}
+	module := filepath.Base(r.c.module)
 	for i := len(units) - 1; i >= 0; i-- {
 		name := unitPrefix + units[i]
 		if len(states[name].instances) == 0 {
@@ -489,10 +522,10 @@ func (r decomRun) plan(units []string, states map[string]state) (destroyPlan, er
 		if _, err := varFile(filepath.Join(r.c.inputs, units[i]+"-inputs.json"), "the inputs of the unit "+units[i]); err != nil {
 			return p, err
 		}
-		p.order = append(p.order, name)
+		p.order = append(p.order, job{name: name, dir: filepath.Join(module, "day2", units[i]), files: []string{units[i] + "-inputs.json", secretInputs}})
 	}
 	if len(base.instances) > 0 {
-		p.order = append(p.order, baseState)
+		p.order = append(p.order, job{name: baseState, dir: module, files: []string{baseInputs, secretInputs}})
 	}
 	// Whatever is destroyed, the base must show the bucket is the Sovereign's:
 	// a base with resources and no output sovereign_fqdn is refused, and so is
@@ -516,17 +549,11 @@ func (r decomRun) backend(dir, key string) error {
 	return os.WriteFile(filepath.Join(dir, tfFile), []byte(body), 0o600)
 }
 
-// destroy destroys the state name: a unit in its folder day2/<unit> with its
-// var-file and the base secret inputs, the base in the module with both base
-// var-files. Before, it leaves out of the state every resource on the bucket
+// destroy runs the job j, whose state is s: a unit in its folder day2/<unit>, a
+// base in the module of its provider. Before, it leaves out of the state every resource on the bucket
 // of the states, which the later destroys still need and which stays.
-func (r decomRun) destroy(ctx context.Context, name string, s state) ([]string, error) {
-	module := filepath.Join(r.work, "tree", filepath.Base(r.c.module))
-	dir, files := module, []string{baseInputs, secretInputs}
-	if name != baseState {
-		u := strings.TrimPrefix(name, unitPrefix)
-		dir, files = filepath.Join(module, "day2", u), []string{u + "-inputs.json", secretInputs}
-	}
+func (r decomRun) destroy(ctx context.Context, j job, s state) ([]string, error) {
+	name, dir := j.name, filepath.Join(r.work, "tree", j.dir)
 	key := statePrefix + "/" + name + "/terraform.tfstate"
 	where := "s3://" + r.c.bucket + "/" + key
 	if err := r.backend(dir, key); err != nil {
@@ -548,7 +575,7 @@ func (r decomRun) destroy(ctx context.Context, name string, s state) ([]string, 
 		evidence = append(evidence, fmt.Sprintf("the bucket %s of the state stays: %s left out of the state %s", r.c.bucket, strings.Join(kept, ", "), name))
 	}
 	args := []string{"destroy", "-auto-approve", "-input=false", "-no-color"}
-	for _, f := range files {
+	for _, f := range j.files {
 		args = append(args, "-var-file="+filepath.Join(r.c.inputs, f))
 	}
 	out, errOut, code, err := r.d.tofu.run(ctx, dir, args...)

@@ -107,11 +107,13 @@ type world struct {
 	envs     [][]string
 	failAt   string
 	pushed   bool
-	planExit int    // what tofu plan exits
-	planShow string // what tofu show -json prints
-	identity string // what provider-identity rotate answers
-	planVars []byte // the variables of the last tofu plan
-	planDir  string // the folder of the last tofu plan
+	planExit int                // what tofu plan exits
+	planShow string             // what tofu show -json prints
+	identity string             // what provider-identity rotate answers
+	planVars []byte             // the variables of the last tofu plan
+	planDir  string             // the folder of the last tofu plan
+	plans    map[string]planned // the last tofu plan on each state, by its key
+	shows    map[string]string  // what tofu plan finds on a state other than the base's, by its key
 	logins   int
 	repo     *fake.Writer
 	peer     memStore
@@ -127,6 +129,13 @@ type world struct {
 	upLog    []string                     // their writes and the cloud calls, in order
 	upFrozen string                       // the region whose releases do not render
 	packs    map[string]map[string]string // other providers' pack folders of the fetched tree: provider, then file, then body
+}
+
+// planned is one tofu plan: its folder, its variables and how often it ran.
+type planned struct {
+	dir  string
+	vars []byte
+	n    int
 }
 
 // The state of the bootstrap unit provisioner-access the parent ran, and the
@@ -336,7 +345,7 @@ func (w *world) noSecret(text, what string) {
 
 func fixtureSecrets() []string {
 	out := []string{baoTokenFix, dynadotFix, seedFix, giteaFix, peerFix}
-	for _, m := range []map[string]string{bootKey, ownKeyFix, bucketKey} {
+	for _, m := range []map[string]string{bootKey, ownKeyFix, bucketKey, awsKeyFix, awsOwnFix} {
 		for k, v := range m {
 			if k != "project_id" {
 				out = append(out, v)
@@ -510,6 +519,20 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 	case args[0] == "plan":
 		w.planDir = dir
 		w.planVars, _ = os.ReadFile(filepath.Join(dir, "ownership-pivot.auto.tfvars.json")) // #nosec G304 -- the variables the run wrote
+		if w.plans == nil {
+			w.plans = map[string]planned{}
+		}
+		key := w.keyOf(dir)
+		w.plans[key] = planned{dir, w.planVars, w.plans[key].n + 1}
+		if key != stateKey {
+			if w.hit("plan:" + key) {
+				return nil, append(planLeak, " "+awsKeyFix["aws_secret_key"]...), 1, nil
+			}
+			if w.shows[key] != "" {
+				return nil, nil, 2, nil
+			}
+			return nil, nil, 0, nil
+		}
 		if w.hit("plan") {
 			return nil, planLeak, 1, nil
 		}
@@ -517,6 +540,9 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 	case args[0] == "show":
 		if w.hit("show") {
 			return nil, planLeak, 1, nil
+		}
+		if s := w.shows[w.keyOf(dir)]; s != "" {
+			return []byte(s), nil, 0, nil
 		}
 		return []byte(w.planShow), nil, 0, nil
 	}

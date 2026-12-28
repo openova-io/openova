@@ -128,15 +128,24 @@ func (p *pivot) pull(ctx context.Context, t target) (*tfstate, error) {
 	return s, nil
 }
 
-// pushHolds holds when the bucket holds, for the base state and for each
-// unit state-push recorded, the lineage it pushed at its serial or higher.
+// pushHolds holds when the bucket holds, for the base state, for each unit
+// state-push recorded and for each state of each further cloud, the lineage it
+// pushed at its serial or higher.
 func (p *pivot) pushHolds(ctx context.Context) (bool, string, error) {
 	units, err := BootstrapUnits(p.status)
 	if err != nil {
 		return false, err.Error(), nil
 	}
+	want, err := p.groups()
+	if err != nil {
+		return false, err.Error(), nil
+	}
+	groups, err := groupsPushed(p.status, want)
+	if err != nil {
+		return false, err.Error(), nil
+	}
 	var proofs []string
-	for _, t := range targets(units) {
+	for _, t := range p.allTargets(units, groups) {
 		ok, ev, err := p.targetHolds(ctx, t)
 		if err != nil || !ok {
 			return false, ev, err
@@ -144,6 +153,15 @@ func (p *pivot) pushHolds(ctx context.Context) (bool, string, error) {
 		proofs = append(proofs, ev)
 	}
 	return true, strings.Join(proofs, "; "), nil
+}
+
+// allTargets are targets of units and then the targets of each group.
+func (p *pivot) allTargets(units []string, groups []CloudGroup) []target {
+	ts := targets(units)
+	for _, g := range groups {
+		ts = append(ts, g.targets(p.kit.deploymentID)...)
+	}
+	return ts
 }
 
 func (p *pivot) targetHolds(ctx context.Context, t target) (bool, string, error) {
@@ -169,9 +187,10 @@ func (p *pivot) targetHolds(ctx context.Context, t target) (bool, string, error)
 
 // pushState moves the bootstrap state of the custody bundle, and the state
 // of each bootstrap unit the pack at the running revision lists, to the
-// bucket, each to its own key. The units are recorded under
-// KeyBootstrapUnits; a unit whose state the custody bundle does not hold
-// stops the step before anything is pushed.
+// bucket, each to its own key, and with them the states of each further cloud.
+// The units are recorded under KeyBootstrapUnits and the further clouds under
+// KeyCloudGroups; a unit or a cloud whose state the custody bundle does not
+// hold stops the step before anything is pushed.
 func (p *pivot) pushState(ctx context.Context) (string, map[string]string, error) {
 	raws := map[string][]byte{}
 	base := baseTarget()
@@ -190,13 +209,27 @@ func (p *pivot) pushState(ctx context.Context) (string, map[string]string, error
 			return "", nil, fmt.Errorf("the pack lists the bootstrap unit %s: %w; the parent stores the state of each unit it ran", u, err)
 		}
 	}
+	groups, err := p.groupsWithUnits(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, g := range groups {
+		for _, t := range g.targets(p.kit.deploymentID) {
+			if raws[t.key], err = p.custodyFile(ctx, t.custody); err != nil {
+				return "", nil, fmt.Errorf("%s: %w; the parent stores the state of each cloud it ran", g, err)
+			}
+		}
+	}
 	rec, err := json.Marshal(units)
 	if err != nil {
 		return "", nil, fmt.Errorf("record the bootstrap units: %w", err)
 	}
 	facts := map[string]string{KeyBootstrapUnits: string(rec)}
+	if facts[KeyCloudGroups], err = groupsRecord(groups); err != nil {
+		return "", nil, err
+	}
 	var proofs []string
-	for _, t := range targets(units) {
+	for _, t := range p.allTargets(units, groups) {
 		ev, err := p.pushTarget(ctx, t, raws[t.key], facts)
 		if err != nil {
 			return "", nil, err
@@ -268,15 +301,20 @@ func (p *pivot) pushTarget(ctx context.Context, t target, raw []byte, facts map[
 	return fmt.Sprintf("%s; %s holds lineage %s at serial %d with %d resources", ev, t.key, remote.Lineage, remote.Serial, len(remote.Resources)), nil
 }
 
-// bootUnits reads the bootstrap units of the pack at the running revision,
-// as the parent reads them before it runs them: spec.bootstrapUnits of the
-// pack.yaml of the bootstrap module, each the name of a folder day2/<unit>.
-// A pack without a pack.yaml has no unit.
+// bootUnits are the bootstrap units of the own provider's pack.
 func (p *pivot) bootUnits(ctx context.Context) ([]string, error) {
 	dir, err := p.fetchTree(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return packUnits(dir)
+}
+
+// packUnits reads the bootstrap units of the pack dir at the running revision,
+// as the parent reads them before it runs them: spec.bootstrapUnits of the
+// pack.yaml of the bootstrap module, each the name of a folder day2/<unit>.
+// A pack without a pack.yaml has no unit.
+func packUnits(dir string) ([]string, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "pack.yaml")) // #nosec G304 -- the pack's file in the run's folder
 	if errors.Is(err, fs.ErrNotExist) {
 		return []string{}, nil

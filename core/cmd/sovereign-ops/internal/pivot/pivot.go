@@ -8,10 +8,15 @@
 //	                    wrote another one there; in mode minted a new key of the
 //	                    Sovereign's identity
 //	state-push          the bootstrap state of the custody bundle, unsplit and
-//	                    encrypted, to tofu-state/sovereign-base/terraform.tfstate
+//	                    encrypted, to tofu-state/sovereign-base/terraform.tfstate,
+//	                    and the states of each further cloud beside it, at
+//	                    tofu-state/sovereign-base-r<n>/terraform.tfstate
 //	plan-gate           tofu plan of the bootstrap module at the running revision
 //	                    with the own key; a plan that destroys, replaces or
-//	                    creates, or is not known, is refused; nothing is applied
+//	                    creates, or is not known, is refused; nothing is applied;
+//	                    then the same for each further cloud, on its own state and
+//	                    with its own key, which the Sovereign then keeps with the
+//	                    variables of that cloud
 //	base-inputs         the secret inputs of the base Workspace, once, at
 //	                    openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1,
 //	                    then each value of the pack's workspaces/cloud-values.yaml

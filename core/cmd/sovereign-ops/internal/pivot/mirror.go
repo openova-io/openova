@@ -67,18 +67,24 @@ func (p *pivot) ownMirror(ctx context.Context) (string, error) {
 // the file is in the run's in-memory folder and dir, which may be on a disk,
 // holds a link to it.
 func (p *pivot) initPack(ctx context.Context, dir string, vars []byte) error {
+	return p.initModule(ctx, dir, stateKey, "variables.json", vars)
+}
+
+// initModule is initPack with the back end of the state at key and the
+// variables in the file name of the run's folder.
+func (p *pivot) initModule(ctx context.Context, dir, key, name string, vars []byte) error {
 	host, err := p.ownMirror(ctx)
 	if err != nil {
 		return err
 	}
-	file := filepath.Join(p.work, "variables.json")
+	file := filepath.Join(p.work, name)
 	if err := writeSecretFile(file, vars); err != nil {
 		return err
 	}
 	if err := os.Symlink(file, filepath.Join(dir, "ownership-pivot.auto.tfvars.json")); err != nil {
 		return fmt.Errorf("link the variables: %w", err)
 	}
-	if err := p.configure(ctx, dir, stateKey); err != nil {
+	if err := p.configure(ctx, dir, key); err != nil {
 		if host != "" {
 			return fmt.Errorf("init the bootstrap module, whose providers come only from the Sovereign's mirror %s and never from the public registry (a provider the mirror lacks is one harbor-prewarm did not copy): %w", host, err)
 		}

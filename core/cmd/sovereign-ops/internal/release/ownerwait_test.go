@@ -84,6 +84,7 @@ func TestSuppliedChecksWhatEveryRegionHolds(t *testing.T) {
 	f.own.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = regionsFix("aws")
 	f.peer.data[bootPath] = map[string]string{"aws-access-key-id": "aws-ak"}
 	f.withFiles("terraform.tfstate", "dep-1~r1/terraform.tfstate")
+	f.tookOver()
 	if _, err := run(context.Background(), f.cfg, f.d); err != nil {
 		t.Errorf("a region of another cloud: %v", err)
 	}
@@ -121,6 +122,7 @@ func TestTheReleaseNamesEveryFurtherState(t *testing.T) {
 	f.own.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = regionsFix("aws")
 	f.peer.data[bootPath] = map[string]string{"aws-access-key-id": "aws-ak"}
 	f.withFiles("terraform.tfstate", "tofu-state/u/terraform.tfstate", "dep-1~r1/terraform.tfstate", "dep-1~r1/tofu-state/u/terraform.tfstate")
+	f.tookOver("u")
 	if _, err := run(context.Background(), f.cfg, f.d); err != nil {
 		t.Fatal(err)
 	}
