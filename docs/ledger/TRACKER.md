@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T17:30:04Z` |
+| Last refreshed | `2026-12-28T17:45:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -310,6 +310,7 @@ flowchart LR
 | 2026-12-28T15:37 | [#11739](https://github.com/openova-io/openova/pull/11739) | #7087 | docs(plan): rows for the replacement of the cloud key, the c |
 | 2026-12-28T17:08 | [#11738](https://github.com/openova-io/openova/pull/11738) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
 | 2026-12-28T16:18 | [#11736](https://github.com/openova-io/openova/pull/11736) | #7087 | fix(catalyst-api): a Sovereign that is a parent takes a chil |
+| 2026-12-28T17:38 | [#11734](https://github.com/openova-io/openova/pull/11734) | #7087 | fix(cutover): each region's egress hold opens that region's  |
 | 2026-12-28T15:57 | [#11733](https://github.com/openova-io/openova/pull/11733) | #7087 | fix(cutover): the plan gate has room for its providers and t |
 | 2026-12-28T14:54 | [#11731](https://github.com/openova-io/openova/pull/11731) | #7087 | fix(cutover): a repeated step proves its nodes again (SOV-67 |
 | 2026-12-28T15:37 | [#11730](https://github.com/openova-io/openova/pull/11730) | #7087 | fix(contract): the variables contract lists the two route ke |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-28T06:00 | [#11649](https://github.com/openova-io/openova/pull/11649) | wrong(CTL-650) |  |
 | 2026-12-28T06:44 | [#11648](https://github.com/openova-io/openova/pull/11648) | #7087 | docs(plan): faults of a pair's install, reader rows and CTL- |
 | 2026-12-28T06:46 | [#11633](https://github.com/openova-io/openova/pull/11633) | #7087 | docs(plan): the tasks merged on 28 December carry their merg |
-| 2026-12-28T04:29 | [#11620](https://github.com/openova-io/openova/pull/11620) | #7087 | docs(plan): rows from the install of a pair and from the sec |
 
 ---
 
