@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bp-catalyst-platform: the storefront's sign-in code leaves through this
-# Sovereign's catalyst-api, on every installation (ADR-0049). Whatever the mail
+# Sovereign's catalyst-api, on every installation (ADR-0056). Whatever the mail
 # mode is, auth has the address of catalyst-api, a token file and a token where
 # it reads it, the network policy admits its pods, on TCP 8080 only, and auth
 # holds no login of a mail account.

@@ -1,4 +1,4 @@
-# ADR-0049 — The storefront's sign-in codes leave the way the console's do
+# ADR-0056 — The storefront's sign-in codes leave the way the console's do
 
 Status: Accepted
 Date: 2026-12-27

@@ -7,7 +7,7 @@
 # the notification Pod reads SMTP_HOST/PORT/FROM/USER/PASS from
 # org-services-secrets via secretKeyRef, which the kubelet resolves ONCE at Pod
 # start. (The sign-in service, which had the same fault, sends no mail any more
-# and holds no mail login: tests/auth-sign-in-code.sh, ADR-0049.) The
+# and holds no mail login: tests/auth-sign-in-code.sh, ADR-0056.) The
 # sovereign-smtp-credentials seed (sovereign_smtp_seed.go → mail.openova.io:587)
 # lands ASYNC from the mothership, so on a fresh prov these Pods can start before
 # it. org-services-secrets.yaml's #934 source-wins lookup then bakes the correct

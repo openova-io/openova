@@ -22,7 +22,7 @@ Why this exists (root cause of the hw233 funnel row-84 ❌):
   Stamping this hash on the consumer Pod templates makes the roll DETERMINISTIC:
   when the seed appears the hash changes → Flux rolls notification → the new Pod
   resolves the now-populated env → the mail sends. (auth sent the PIN itself
-  until ADR-0049; it hands the code to catalyst-api now and holds no login.)
+  until ADR-0056; it hands the code to catalyst-api now and holds no login.)
 
 Mirrors the source key read in org-services-secrets.yaml (#934): canonical
 smtp-host/-port/-from/-user/-pass with legacy host/port/from/user/password

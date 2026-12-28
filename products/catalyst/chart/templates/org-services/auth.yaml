@@ -137,7 +137,7 @@ spec:
                   name: org-services-secrets
                   key: ADMIN_PASSWORD
             # The storefront's sign-in code goes to catalyst-api, the one
-            # sender of sign-in codes; this Pod holds no mail login (ADR-0049).
+            # sender of sign-in codes; this Pod holds no mail login (ADR-0056).
             - name: CATALYST_API_URL
               value: "http://catalyst-api.catalyst-system.svc.cluster.local:8080"
             - name: CATALYST_API_TOKEN_FILE

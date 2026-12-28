@@ -1,7 +1,7 @@
 // Package codecarrier hands the storefront's sign-in code to this Sovereign's
 // catalyst-api, the one sender of sign-in codes: it sends through the
 // notification service where one carries the codes, and through the
-// Sovereign's own mail server elsewhere (ADR-0044, ADR-0045, ADR-0049).
+// Sovereign's own mail server elsewhere (ADR-0044, ADR-0045, ADR-0056).
 //
 // There is no second attempt and no second way: a code that may be on its way
 // is not sent again.

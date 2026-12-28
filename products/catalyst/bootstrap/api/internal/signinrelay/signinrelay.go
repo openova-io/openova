@@ -2,7 +2,7 @@
 // org-services, Deployment auth) send its codes on the way the codes of the
 // console take: through the notification service this API is a registered
 // caller of, and where none carries the code by the Sovereign's own mail server
-// (ADR-0044, ADR-0045, ADR-0049).
+// (ADR-0044, ADR-0045, ADR-0056).
 //
 // A parent knows one identity of a Sovereign, the account of its catalyst-api,
 // and the network lets only the pods of catalyst-api reach the parent. So the
@@ -13,7 +13,7 @@
 //
 // with a projected ServiceAccount token of the audience TokenAudience. The
 // answer {"outcome": "sent"} is said only of a code that left; an unknown
-// outcome is an error (ADR-0049).
+// outcome is an error (ADR-0056).
 //
 // No log line and no answer holds the code or the address.
 package signinrelay
