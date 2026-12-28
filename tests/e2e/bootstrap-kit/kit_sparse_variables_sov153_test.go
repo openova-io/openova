@@ -50,7 +50,7 @@ var ksvPair = regexp.MustCompile(`([A-Z0-9_]+) = "([^"]*)"`)
 var ksvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*`)
 
 // ksvTableRows is the number of keys first boot leaves out at their default.
-const ksvTableRows = 22
+const ksvTableRows = 26
 
 // ksvTable reads the table of defaults from the first-boot template.
 func ksvTable(t *testing.T, root string) map[string]string {
