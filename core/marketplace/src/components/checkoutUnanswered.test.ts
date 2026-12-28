@@ -49,6 +49,8 @@ let refuseQuestions: number | null = null; // ... and every question (0: no answ
 let hideAnswer: number | null = null; // the next checkout does its work, but the browser gets this status
 let oldBilling = false; // billing is the release that knows neither the key nor the question
 let launchDown = false; // ... and could not start the Organization it was paid for
+let ledgerDown = false; // billing cannot read the ledger, and says so with an empty one
+let hadCredit = false; // the ledger has an entry, also when no credit is left
 let otherTab: (() => void) | null = null; // what another tab does while this one creates its Organization
 let starts: any[] = []; // the direct starts of provisioning
 // What came back for each key, and each kept order that left the browser
@@ -123,8 +125,10 @@ function server(path: string, method: string, body: any, key: string | null): { 
       amount_baisa: TOTAL, amount_omr: TOTAL / 1000 });
   }
   if (path === '/api/billing/balance') {
-    return ok({ credit_baisa: balance, entries: orders.filter((o) => !o.by).map((o) => (
-      { id: `debit-${o.id}`, amount_baisa: -TOTAL, reason: 'order-payment', created_at: '2026-01-01T00:00:00Z' })) });
+    const entry = (id: string, amount_baisa: number, reason: string) => ({ id, amount_baisa, reason, created_at: '2026-01-01T00:00:00Z' });
+    const paid = orders.filter((o) => !o.by).map((o) => entry(`debit-${o.id}`, -TOTAL, 'order-payment'));
+    const credit = hadCredit || balance > 0 || paid.length ? [entry('credit-1', 20_000, 'promo-redemption')] : [];
+    return ok({ credit_baisa: balance, entries: ledgerDown ? [] : [...paid, ...credit] });
   }
   if (path === '/api/billing/vouchers/redeem-preview') {
     const v = vouchers[body.code];
@@ -247,6 +251,7 @@ beforeEach(() => {
   plansOffered = ['s', 'm', 'l', 'xl']; refuseRepeats = null; refuseQuestions = null;
   answers = new Map(); ended = []; endedUnanswered = [];
   hideAnswer = null; otherTab = null; starts = []; oldBilling = false; launchDown = false;
+  ledgerDown = false; hadCredit = false;
   watchKeptOrders();
   closed = new Set(); unheard = new Set(); stall = false; late = null; notOwner = false; sessionOver = false;
   serverNow = 0; raw200 = null; reused = false; loseCreateAnswer = false; holdCheckout = null;
@@ -790,6 +795,101 @@ describe('checkout — an order whose answer was lost is paid once', () => {
         expect(opened()).toBe('tenant-1');
       });
 
+      it('paid, not started, and the ledger cannot be read: an empty ledger is no proof', async () => {
+        launchDown = true;
+        await lost();
+        later(3);
+        ledgerDown = true;
+        await press();
+        expect(error()).toBe(ATTEMPT_STRINGS.stillNoAnswer);
+        expect(unansweredCheckout('user-1')).not.toBeNull();
+        paidOnce();
+      });
+
+      // The first look finds nothing, then the other tab or device pays.
+      const paysAt = (when: 'before the creation' | 'after the first look') => {
+        const real = globalThis.fetch;
+        let done = false;
+        vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+          const now = !done && String(input).endsWith('/tenant/orgs') && (init?.method === 'POST') === (when === 'before the creation');
+          done ||= now;
+          if (now && when === 'before the creation') orderElsewhere('demo-co');
+          const answer = await real(input, init);
+          if (now && when === 'after the first look') orderElsewhere('demo-co');
+          return answer;
+        });
+      };
+
+      it('another tab pays before the Organization is created: it is shown, and no second one is ordered', async () => {
+        await load();
+        paysAt('before the creation');
+        await press();
+        paidOnce();
+        expect(orgs.map((o) => o.slug)).toEqual(['demo-co']);
+        expect(ordered()?.textContent).toContain('demo-co');
+        await click(ATTEMPT_STRINGS.orderOneMore);
+        expect(orders.map((o) => o.tenant)).toEqual(['tenant-1', 'tenant-2']);
+      });
+
+      it.each([['just created', false], ['the browser knows', true]])('another tab pays for the same Organization (%s) in between: it is ordered once', async (_name, known) => {
+        if (known) knownOrganization();
+        await load();
+        if (known) paysAt('after the first look');
+        else otherTab = () => { orderElsewhere('demo-co'); };
+        await press();
+        paidOnce();
+        expect(orgs).toHaveLength(1);
+        expect(ordered()?.textContent).toContain('demo-co');
+      });
+
+      it('the Organizations cannot be read right before the order is sent: nothing is sent', async () => {
+        await load();
+        otherTab = () => { orgsFailOnce = true; };
+        await press();
+        expect(error()).toBe(ATTEMPT_STRINGS.orgsUnread);
+        expect(orders).toHaveLength(0);
+        await press();
+        paidOnce();
+        expect(orgs).toHaveLength(1);
+      });
+
+      it('a stranger has the name: the same purchase from a second device is found under the next one', async () => {
+        orgs.push({ id: 'tenant-s', slug: 'demo-co', status: 'active', owner_id: 'user-3', stranger: true });
+        await load();
+        await press();
+        await anotherDevice();
+        await press();
+        paidOnce();
+        expect(orgs.map((o) => o.slug)).toEqual(['demo-co', 'demo-co-2']);
+        expect(ordered()?.textContent).toContain('demo-co-2');
+      });
+
+      it.each([['at once', false], ['after a list that could not be read', true]])('a voucher order it paid, signed out, asked about on the new release: its Organization opens %s', async (_name, unread) => {
+        vouchers = { GIFT: { omr: 5, left: 1 } };
+        balance = 0;
+        loseCheckoutAnswer = true;
+        await load();
+        await type('GIFT');
+        await press();
+        loseCheckoutAnswer = false;
+        await logout();
+        localStorage.setItem('org-token', 'tok-1');
+        localStorage.setItem('org-cart', JSON.stringify(CART));
+        oldBilling = false;
+        await load();
+        if (unread) {
+          orgsFailOnce = true;
+          await press();
+          expect(error()).toBe(ATTEMPT_STRINGS.stillNoAnswer);
+          expect(unansweredCheckout('user-1')).not.toBeNull();
+        }
+        await press();
+        expect(orders).toHaveLength(1);
+        expect(error()).toBe('');
+        expect(opened()).toBe('tenant-1');
+        expect(unansweredCheckout('user-1')).toBeNull();
+      });
+
       it('still on its way: not sent again, and it opens when it arrived', async () => {
         stall = true;
         await load();
@@ -880,9 +980,13 @@ describe('checkout — an order whose answer was lost is paid once', () => {
         expect(sent).toEqual([]);
       });
 
-      it.each([[true, 'its Organization opens'], [false, 'it was not placed, and the voucher is still good']])('signed out with a voucher order (paid: %s): %s', async (arrived) => {
+      it.each([
+        [true, false, 'its Organization opens'], [false, true, 'it was not placed, and the voucher is still good'],
+        [false, false, 'an empty ledger proves nothing, so it stays kept'],
+      ])('signed out with a voucher order (paid: %s, earlier credit: %s): %s', async (arrived, credit) => {
         vouchers = { GIFT: { omr: 5, left: 1 } };
         balance = 0;
+        hadCredit = credit;
         loseCheckoutAnswer = arrived;
         stall = !arrived;
         await load();
@@ -899,8 +1003,8 @@ describe('checkout — an order whose answer was lost is paid once', () => {
         expect(orders).toHaveLength(arrived ? 1 : 0);
         expect(vouchers.GIFT.left).toBe(arrived ? 0 : 1);
         if (arrived) expect(opened()).toBe('tenant-1');
-        else expect(error()).toBe(ATTEMPT_STRINGS.neverPlaced);
-        expect(unansweredCheckout('user-1')).toBeNull();
+        else expect(error()).toBe(credit ? ATTEMPT_STRINGS.neverPlaced : ATTEMPT_STRINGS.stillNoAnswer);
+        expect(unansweredCheckout('user-1') === null).toBe(arrived || credit);
       });
     });
 

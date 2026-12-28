@@ -73,8 +73,9 @@ const ON_ITS_WAY_MS = 2 * 60_000;
 /**
  * An older billing would pay a repeat as a second order. So the kept order may
  * only be sent to it again when the ledger proves that the last sending paid
- * nothing: no order payment since, and none can still arrive. Then this returns
- * the order, marked as sent now, so that no other tab sends it as well.
+ * nothing: no order payment since, and none can still arrive. An empty ledger
+ * proves nothing: billing also answers with one when it could not read it. Then
+ * this returns the order, marked as sent now, so that no other tab sends it too.
  */
 export function claimUnplaced(
   userId: string, key: string, entries: CreditBalance['entries'],
@@ -82,6 +83,7 @@ export function claimUnplaced(
   const kept = unansweredCheckout(userId);
   if (kept?.key !== key || !kept.paidBefore || !kept.sentAt) return null;
   if (Date.now() - kept.sentAt < ON_ITS_WAY_MS) return null;
+  if (!entries?.length) return null;
   if (orderPayments(entries).some((id) => !kept.paidBefore?.includes(id))) return null;
   const claimed = { ...kept, sentAt: Date.now() };
   localStorage.setItem(STORE_PREFIX + userId, JSON.stringify(claimed));

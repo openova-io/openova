@@ -68,7 +68,8 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   sides. The storefront then orders the older way, one checkout per order, and
   repeats an order without an answer only when its Organization still waits for a
   payment and the credit ledger (`GET /billing/balance`, reason `order-payment`)
-  shows no payment since. An older storefront sends no key and asks nothing; its
+  shows no payment since. An empty ledger proves nothing: billing also answers
+  with one when it could not read it. An older storefront sends no key and asks nothing; its
   repeat for the same Organization gets the first answer or is refused as above.
 - A client keeps what it sent, with its key, and repeats exactly that until it
   has an answer; it never builds the order again. The storefront does so, also over a reload

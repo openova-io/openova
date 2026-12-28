@@ -351,19 +351,26 @@
     authLoading = false;
   }
 
-  // Billing is not asked about it: for a member who may pay there the question
-  // would be an order. His own list already says whose it is.
-  async function refuseColleaguesName(slug: string, askedName: string) {
-    const theirs = (await readMyOrgs()).find((o) =>
-      o.slug === slug && o.status !== 'deleted' && o.owner_id && o.owner_id !== user?.id);
-    if (theirs) throw new ColleaguesOrganization(theirs, askedName);
+  // Once ordered, an Organization no longer waits for a payment. An older
+  // billing pays the same purchase twice, so there this shows the first order.
+  const isOrdered = (o: Tenant) => !['deleted', 'pending_payment'].includes(o.status ?? '');
+
+  // Is the taken name a colleague's Organization or, where billing is an older
+  // one, the customer's own that is already ordered? Billing is not asked about
+  // it: for a member who may pay there the question would be an order. His own
+  // list already says whose it is.
+  async function refuseKnownName(slug: string, askedName: string, older: boolean) {
+    const known = (await readMyOrgs()).find((o) =>
+      o.slug === slug && o.status !== 'deleted' && ((o.owner_id && o.owner_id !== user?.id) || (older && isOrdered(o))));
+    if (known) throw new ColleaguesOrganization(known, askedName);
   }
 
-  // "oneMoreThan" is the name for which the customer already saw a colleague's
+  // "oneMoreThan" is the name for which the customer already saw an ordered
   // Organization and asked for another one.
   async function createTenantWithRetry(baseSlug: string, name: string, order: { packageSku: string; planId: string }, content: PurchaseContent, oneMoreThan?: string): Promise<{ id: string; slug: string; console_host?: string }> {
     // Try the requested slug first, then -2, -3, ... up to -6 on 409.
     let lastErr: any;
+    let older = false;
     for (let i = 0; i < 6; i++) {
       const s = i === 0 ? baseSlug : `${baseSlug}-${i + 1}`;
       try {
@@ -413,10 +420,10 @@
         if (!(msg.startsWith('409') && msg.includes('slug is already taken'))) throw e;
         // The name may be taken by this very purchase, paid in another tab
         // since it was asked for.
-        if (i === 0) await refuseWhenOrdered(content);
-        // Or by a colleague: then the next name would be a second Organization
-        // that nobody asked for.
-        if (oneMoreThan !== baseSlug) await refuseColleaguesName(s, baseSlug);
+        if (i === 0) older = await refuseWhenOrdered(content);
+        // Or by a colleague, or by that purchase where billing cannot say so:
+        // then the next name would be a second Organization that nobody asked for.
+        if (oneMoreThan !== baseSlug) await refuseKnownName(s, baseSlug, older && !content.besides_order);
       }
     }
     throw lastErr || new Error('Organization name is taken — please choose a different subdomain');
@@ -523,12 +530,28 @@
         unanswered = unansweredCheckout(userId) ?? attempt;
         throw e;
       }
+      // Billing also answers for an Organization that was deleted meanwhile, and
+      // "not placed" for an order that an older billing paid: that one kept no
+      // key. Its Organization shows it, as it no longer waits for a payment.
+      let own: Tenant | undefined;
+      let gone = false;
+      if (repeated) {
+        try {
+          own = (await getMyOrgs()).find((o) => o.id === attempt.tenant.id && o.status !== 'deleted');
+          gone = !own;
+        } catch {
+          // An unreadable list proves nothing. "Paid" stands without it, "not
+          // placed" does not: the order stays kept and is asked about again.
+          if (!paid) {
+            unanswered = unansweredCheckout(userId) ?? attempt;
+            throw e;
+          }
+        }
+      }
       endCheckoutAttempt(userId, attempt.key);
       // Only his own payment spent the code, not the order of a colleague.
       if (saysAlreadyPaid(e) && attempt.purchase.promo_code) localStorage.removeItem('org-pending-voucher');
-      // Billing also answers for an Organization that was deleted meanwhile.
-      const gone = repeated && await organizationGone(attempt.tenant.id);
-      if (paid && !gone) {
+      if (!gone && (paid || (own && isOrdered(own)))) {
         // Billing started its Organization with that order.
         openOrganization(attempt.tenant);
         return;
@@ -582,15 +605,6 @@
     if (tenant.console_host) setActiveOrgConsoleHost(tenant.console_host);
     clearCart();
     redirectToConsole(tenant.slug);
-  }
-
-  // An unreadable list proves nothing.
-  async function organizationGone(id: string): Promise<boolean> {
-    try {
-      return !(await getMyOrgs()).some((o) => o.id === id && o.status !== 'deleted');
-    } catch {
-      return false;
-    }
   }
 
   // Billing found the same purchase: show the newest one the customer still has.
@@ -727,11 +741,9 @@
       }
       askedFor = tenant?.id;
       const older = await refuseWhenOrdered(content);
-      if (older && !besides && !oneMoreThan) {
-        // An older billing pays the same purchase twice. The Organization this
-        // order is for shows it: once ordered it no longer waits for a payment.
-        const paid = (await readMyOrgs()).find((o) =>
-          (tenant ? o.id === tenant.id : o.slug === derivedSlug()) && !['deleted', 'pending_payment'].includes(o.status ?? ''));
+      if (older && !tenant && !besides && !oneMoreThan) {
+        // Before an Organization is created, so that none is left over.
+        const paid = (await readMyOrgs()).find((o) => o.slug === derivedSlug() && isOrdered(o));
         if (paid) throw new ColleaguesOrganization(paid, derivedSlug());
       }
       if (!tenant) {
@@ -754,6 +766,13 @@
       // preview told us.
       const trimmedPromo = voucher?.kind === 'usable' ? voucher.code : promoCode.trim();
       const purchase: CheckoutRequest = { ...content, tenant_id: tenant.id, promo_code: trimmedPromo || undefined };
+      if (older) {
+        // Another tab or device may have paid for this Organization while this
+        // one read and created. Looked up last, right before the order is sent.
+        const id = tenant.id;
+        const paid = (await readMyOrgs()).find((o) => o.id === id && isOrdered(o));
+        if (paid) throw new ColleaguesOrganization(paid, derivedSlug());
+      }
       // Another tab may have ordered while this one read and created.
       if (changedElsewhere(user.id)) {
         checkoutLoading = false;

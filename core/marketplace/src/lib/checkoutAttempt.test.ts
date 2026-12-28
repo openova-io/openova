@@ -136,6 +136,14 @@ describe('an older billing, which knows neither keys nor questions (BSS-627)', (
   it('never gives out an order whose payments before it are not known', () => {
     const { key } = keepCheckoutAttempt('u1', purchase, tenant);
     after(3_600_000);
+    expect(claimUnplaced('u1', key, [row('b', 'promo-redemption')])).toBeNull();
+  });
+
+  // GET /billing/balance answers 200 with no entries also when it could not read them.
+  it.each([[[]], [['a']]])('never gives out an order on an empty ledger (paid before: %j)', (before) => {
+    const { key } = keepCheckoutAttempt('u1', purchase, tenant, before);
+    after(3_600_000);
     expect(claimUnplaced('u1', key, [])).toBeNull();
+    expect(claimUnplaced('u1', key, [row('b', 'promo-redemption')])).toMatchObject({ key });
   });
 });
