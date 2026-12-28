@@ -9,9 +9,10 @@
 #   2. The image runs as its user 1000 and not as root, and no "npm ci", which runs
 #      the install scripts of packages, runs as root while it is built. What the image
 #      takes from another stage is root's: a copy without --chown keeps the owner, and
-#      user 1000 of the stage that builds the page is the user of the agents.
+#      user 1000 of the stage that builds the page is the user of the agents. The same
+#      holds for an archive: root's tar keeps the owner number that the archive names.
 #   3. The gate of the image build looks at that user, runs as it without any right,
-#      looks for a program or a page that it could change, and starts OpenCode. Its
+#      looks for a program, a runtime or a page that it could change, and starts OpenCode. Its
 #      step is taken out of the workflow and runs here with a stand-in for docker: it
 #      passes with the chosen program and the right user.
 #
@@ -58,6 +59,7 @@ judge() {
         if [[ "$rest" =~ $command(curl|wget)\  ]]; then
           [[ "$line" == *'NODE_SHA256}  /tmp/node.tar.gz" | sha256sum -c - && '* ]] || { echo "a download without a checksum: ${line:0:60}"; return 1; }
         fi
+        [[ ! "$rest" =~ $command'tar '-?[A-Za-z-]*x || "$rest" == *' --no-same-owner '* ]] || { echo "an archive keeps its owner: ${line:0:60}"; return 1; }
         # A stage starts as root until its own USER line.
         [[ ! "$rest" =~ $command'npm ci ' || ! "$user" =~ ^(root|0)(:|$) ]] || { echo "install scripts run as root: ${line:0:60}"; return 1; }
         rest="$(sed -E 's/npm (ci|run) //g' <<<"$rest")"
@@ -116,6 +118,7 @@ broken root-at-the-end Containerfile '$a USER 0' "the image runs as 0"
 broken page-of-the-agents-user Containerfile '/^COPY .*web-builder .*\/app\/web/s/--chown=0:0 //' "not root's: COPY --from=web-builder"
 broken programs-of-another-user Containerfile '/^COPY .*=agent-tools /s/--chown=0:0 //' "not root's: COPY --from=agent-tools"
 broken page-given-to-the-agents Containerfile '/^COPY .*web-builder .*\/app\/web/s/0:0/1000:1000/' "not root's: COPY --chown=1000:1000"
+broken runtime-of-the-archives-owner Containerfile 's/ --no-same-owner / /' "an archive keeps its owner"
 broken copy-from-elsewhere Containerfile '$a COPY --chown=0:0 --from=example.org/x /x /x' "an image that is no stage"
 broken pip-by-version Containerfile 's/ --require-hashes//' "pip without checksums"
 broken lock-without-checksum agent-tools/package-lock.json '0,/"integrity"/s/"integrity"/"other"/' "no checksum in the lock file"
@@ -134,8 +137,10 @@ cat >"$tmp/bin/docker" <<'STUB'
 [[ "$*" == "run --rm --cap-drop ALL --security-opt no-new-privileges --entrypoint "* ]] || { echo "a probe with more rights than the chart gives: $*" >&2; exit 125; }
 case "$*" in
   *"id -u"*) echo "$IMAGE_USER" ;;
-  *"--entrypoint find "*" /opt/agent-tools /app /usr/local/bin ( ! -user 0 -o ! -type l -writable ) "*) echo "$LOOSE" ;;
-  *"--entrypoint find "*) echo "the gate does not look at all of it: $*" >&2; exit 1 ;;
+  # As find does, it names the loose file only when the gate looks at the folder it is in.
+  *"--entrypoint find "*" ( ! -user 0 -o ! -type l -writable ) "*)
+    for folder in "$@"; do [[ "$folder" != /* || "$LOOSE" != "$folder"/* ]] || { echo "$LOOSE"; break; }; done ;;
+  *"--entrypoint find "*) echo "the gate does not look for every owner: $*" >&2; exit 1 ;;
   *"readlink -f"*opencode*) echo "/opt/agent-tools/node_modules/@opencode/$OPENCODE_PACKAGE/bin/opencode" ;;
   *"opencode --version"*) [ -n "$OPENCODE_SAYS" ] || { echo "sh: opencode: not found" >&2; exit 127; }; echo "$OPENCODE_SAYS" ;;
 esac
@@ -156,4 +161,7 @@ red another-version "opencode v0.0.1" cli-linux-x64-baseline "chosen is $want"
 red the-program-of-the-build-machine "opencode v$want" cli-linux-x64 "not the program for every processor"
 red the-image-as-root "opencode v$want" cli-linux-x64-baseline "the image runs as 0:0" 0:0
 red a-page-that-agents-can-change "opencode v$want" cli-linux-x64-baseline "an agent could change /app/web/dist" "" /app/web/dist
+red a-program-that-agents-can-change "opencode v$want" cli-linux-x64-baseline "an agent could change /opt/agent-tools/package.json" "" /opt/agent-tools/package.json
+red a-runtime-of-another-user "opencode v$want" cli-linux-x64-baseline "an agent could change /opt/node/bin/node" "" /opt/node/bin/node
+red a-daemon-that-agents-can-change "opencode v$want" cli-linux-x64-baseline "an agent could change /usr/local/bin/chepherd" "" /usr/local/bin/chepherd
 echo "[image-parts-are-pinned] PASS"
