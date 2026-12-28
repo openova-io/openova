@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T03:30:06Z` |
+| Last refreshed | `2026-12-28T03:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-28T03:32 | [#11607](https://github.com/openova-io/openova/pull/11607) | #7087 | docs(plan): rows from the second readers of the last repairs |
 | 2026-12-28T02:59 | [#11578](https://github.com/openova-io/openova/pull/11578) | #7087 | docs(plan): two finished repairs carry their merge commits |
 | 2026-12-28T03:22 | [#11577](https://github.com/openova-io/openova/pull/11577) | #7087 | docs(adr): an Organization's agents may run as Pods of their |
 | 2026-12-28T02:43 | [#11575](https://github.com/openova-io/openova/pull/11575) | #7087 | docs(plan): rows for a wipe that ends clean, events that alw |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-27T12:52 | [#11462](https://github.com/openova-io/openova/pull/11462) | #7087 | fix(harbor): each region of a multi-region Sovereign keeps i |
 | 2026-12-27T09:02 | [#11461](https://github.com/openova-io/openova/pull/11461) | #7087 | docs(plan): seven repairs named by the readers of today's ch |
 | 2026-12-27T11:10 | [#11460](https://github.com/openova-io/openova/pull/11460) | #7087 | fix(order): an order on two regions is not refused and resen |
-| 2026-12-27T12:24 | [#11459](https://github.com/openova-io/openova/pull/11459) | #7087 | fix(bootstrap-kit): a function test that ran before its comp |
 
 ---
 
