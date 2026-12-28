@@ -491,7 +491,7 @@ func TestRun_ProbeGatesMesh(t *testing.T) {
 		b    *corev1.ConfigMap
 		want string
 	}{
-		"stale handshake":       {status(pubB, stale), "last handshake"},
+		"stale handshake":       {status(pubB, stale), `last handshake with "mesh-a" at 2026-12-21T09:50:00Z`},
 		"peer not reachable":    {status(pubB, unreachable), "not reachable through the tunnel"},
 		"one direction only":    {status(pubB), "no handshake"},
 		"no valid public key":   {status("not-a-key", fresh("mesh-a")), "no valid public key"},

@@ -593,7 +593,9 @@ func (w Wiring) probe(regions []*region) bool {
 			case !ok || err != nil:
 				r.problems = append(r.problems, fmt.Sprintf("no handshake with %q", p.entry.ClusterName))
 			case now.Sub(at) > HandshakeMaxAge:
-				r.problems = append(r.problems, fmt.Sprintf("last handshake with %q %s ago", p.entry.ClusterName, now.Sub(at).Round(time.Second)))
+				// The time and not the age: the record leaves out a line that
+				// stays the same, and an age is another one at each pass.
+				r.problems = append(r.problems, fmt.Sprintf("last handshake with %q at %s", p.entry.ClusterName, at.UTC().Format(time.RFC3339)))
 			case !st.PeerReachable:
 				r.problems = append(r.problems, fmt.Sprintf("gateway of %q (%s) not reachable through the tunnel", p.entry.ClusterName, p.entry.SiteTunnel.GatewayAddress))
 			}
