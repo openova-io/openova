@@ -1,0 +1,88 @@
+[
+  {
+    "name": "one provider, one region",
+    "groups": [{"says": "none", "regions": [["cloud-a-1", "a"]]}],
+    "want": "none"
+  },
+  {
+    "name": "one provider, two cloud regions",
+    "groups": [{"says": "site", "regions": [["cloud-a-1", "a"], ["cloud-a-2", "a"]]}],
+    "want": "site"
+  },
+  {
+    "name": "one provider, two zones of one cloud region",
+    "groups": [{"says": "zone", "regions": [["cloud-a-1", "a"], ["cloud-a-1", "b"]]}],
+    "want": "zone"
+  },
+  {
+    "name": "one provider, two regions in one zone",
+    "groups": [{"says": "none", "regions": [["cloud-a-1", "a"], ["cloud-a-1", "a"]]}],
+    "want": "none"
+  },
+  {
+    "name": "two providers, one region each",
+    "groups": [
+      {"says": "none", "regions": [["cloud-a-1", "a"]]},
+      {"says": "none", "regions": [["cloud-b-1", "a"]]}
+    ],
+    "want": "site"
+  },
+  {
+    "name": "two providers, the first with two cloud regions",
+    "groups": [
+      {"says": "site", "regions": [["cloud-a-1", "a"], ["cloud-a-2", "a"]]},
+      {"says": "none", "regions": [["cloud-b-1", "a"]]}
+    ],
+    "want": "site"
+  },
+  {
+    "name": "two providers, the first with two zones of one cloud region",
+    "groups": [
+      {"says": "zone", "regions": [["cloud-a-1", "a"], ["cloud-a-1", "b"]]},
+      {"says": "none", "regions": [["cloud-b-1", "a"]]}
+    ],
+    "want": "zone"
+  },
+  {
+    "name": "two providers, the second with two zones of one cloud region",
+    "groups": [
+      {"says": "none", "regions": [["cloud-a-1", "a"]]},
+      {"says": "zone", "regions": [["cloud-b-1", "a"], ["cloud-b-1", "b"]]}
+    ],
+    "want": "zone"
+  },
+  {
+    "name": "two providers, the first with two cloud regions, the second with two regions in one zone",
+    "groups": [
+      {"says": "site", "regions": [["cloud-a-1", "a"], ["cloud-a-2", "a"]]},
+      {"says": "none", "regions": [["cloud-b-1", "a"], ["cloud-b-1", "a"]]}
+    ],
+    "want": "none"
+  },
+  {
+    "name": "two providers whose regions have one name and one zone name",
+    "groups": [
+      {"says": "none", "regions": [["cloud-1", "a"]]},
+      {"says": "none", "regions": [["cloud-1", "a"]]}
+    ],
+    "want": "none"
+  },
+  {
+    "name": "three providers, one region each",
+    "groups": [
+      {"says": "none", "regions": [["cloud-a-1", "a"]]},
+      {"says": "none", "regions": [["cloud-b-1", "a"]]},
+      {"says": "none", "regions": [["cloud-c-1", "a"]]}
+    ],
+    "want": "site"
+  },
+  {
+    "name": "three providers, the last with two zones of one cloud region",
+    "groups": [
+      {"says": "none", "regions": [["cloud-a-1", "a"]]},
+      {"says": "none", "regions": [["cloud-b-1", "a"]]},
+      {"says": "zone", "regions": [["cloud-c-1", "a"], ["cloud-c-1", "b"]]}
+    ],
+    "want": "zone"
+  }
+]

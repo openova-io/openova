@@ -126,6 +126,17 @@ func (p *Promoter) PromotedFrom() string {
 	return p.value.PromotedFrom
 }
 
+// Leads reports whether this region is the writer it confirmed: it holds the
+// lease and the value names it.
+func (p *Promoter) Leads() bool {
+	if !p.Holder.Holds() {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.value.Region == p.Self
+}
+
 // Run steps every Interval until ctx ends. It never releases the lease on the
 // way out: a restarted Continuum takes its own slot back.
 func (p *Promoter) Run(ctx context.Context) error {

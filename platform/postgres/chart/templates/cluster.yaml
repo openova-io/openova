@@ -465,9 +465,10 @@ spec:
     {{- end }}
   {{- end }}
   # inheritedMetadata: CNPG writes these annotations onto the credential
-  # Secrets it generates (<instance>-app, <instance>-superuser). Those Secrets
-  # never leave this namespace: no workload elsewhere reads them. A consumer
-  # gets its own role's connection Secret, limited to its own namespace
+  # Secrets it generates (<instance>-app, and <instance>-superuser where
+  # instance.enableSuperuserAccess is switched on). Those Secrets never leave
+  # this namespace: no workload elsewhere reads them. A consumer gets its own
+  # role's connection Secret, limited to its own namespace
   # (templates/role-secrets.yaml), or a mounted file from OpenBao.
   #
   # The "false" is written out on purpose; do not delete the block. Earlier
