@@ -356,14 +356,14 @@ type Job struct {
 	//
 	// On a multi-region Sovereign the secondary regions' install jobs
 	// carry the region in a "<region>:<chart>" prefix (e.g.
-	// "me-east-215-b-1:cilium") so the AppID stays globally-unique
+	// "<region>-b-1:cilium") so the AppID stays globally-unique
 	// across clusters. The first-class Region field below is the
 	// unambiguous source of truth for which region the job ran in;
 	// AppID's prefix is kept for URL-routing compatibility.
 	AppID string `json:"appId,omitempty"`
 
 	// Region — the Hetzner/cloud region key the job's HelmRelease was
-	// observed in (e.g. "me-east-215-b-1"). Empty for primary-region
+	// observed in (e.g. "<region>-b-1"). Empty for primary-region
 	// rows and group jobs, so a single-region Sovereign never surfaces
 	// a Region column (the UI's region filter hides itself when fewer
 	// than two distinct regions appear). Populated by the multi-region
@@ -414,7 +414,7 @@ type Job struct {
 	// ordered set and this node has no predecessor" — i.e. THIS IS THE
 	// ROOT. Inheriting there is wrong, and it is what left
 	// the first cutover step (bp.openova.io/cutover-order=1) pointing
-	// at its pre-#6099 alphabetical predecessor on hw293, closing a
+	// at its pre-#6099 alphabetical predecessor on a live Sovereign, closing a
 	// five-node cycle and leaving the execution tree with no root.
 	//
 	// A writer sets this to true ONLY when it has just been handed the
@@ -561,7 +561,7 @@ func JobID(deploymentID, jobName string) string {
 
 // RegionFromComponent extracts the region key from a multi-region
 // component id. Secondary regions' components arrive as
-// "<region>:<chart>" (e.g. "me-east-215-b-1:cilium" — the region key
+// "<region>:<chart>" (e.g. "<region>-b-1:cilium" — the region key
 // itself may contain hyphens but never a colon, while chart names are
 // bare bp-* slugs without a colon). The region is everything before the
 // FIRST colon; a component with no colon is a primary-region row and

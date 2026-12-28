@@ -1,8 +1,8 @@
 // secondary_kubeconfig_secret_materializer.go — give the secondary-region
 // credential Secret a producer that does not require a cutover.
 //
-// THE DEFECT (measured on hw293, dep a0077ba47e3720e5, both regions)
-// ------------------------------------------------------------------
+// THE DEFECT (measured on a live pair, both regions)
+// --------------------------------------------------
 // The per-Org console surface answered roughly half of all fresh TCP
 // connections. `console.<slug>.<parent>` resolves to one shared EIP whose
 // ELB round-robins every region's envoy, so a host only region A can serve
@@ -16,7 +16,7 @@
 //	Secret catalyst/cutover-secondary-kubeconfigs
 //	  data: "<regionKey>.yaml" -> kubeconfig bytes
 //
-// On hw293 that Secret was NotFound in both regions. The controls prove the
+// On that pair the Secret was NotFound in both regions. The controls prove the
 // query was live: `catalyst` held 11 other Secrets, `kube-system` held the
 // whole `clustermesh-apiserver-*-cert` family. It was that one object, absent.
 //

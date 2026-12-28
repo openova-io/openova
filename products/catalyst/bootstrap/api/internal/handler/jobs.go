@@ -66,7 +66,7 @@ func (h *Handler) chrootEnsureDeployment(depID string) *Deployment {
 	// pre-flight (resolveCutoverDeployment, nondeterministic sync.Map
 	// order) sometimes resolved a record that could not name its own
 	// on-disk kubeconfig paths and aborted a healthy multi-region run
-	// (hw291 dep 2c2d746b578c636b). A caller with no id gets nil — the
+	// (seen on a live installation). A caller with no id gets nil — the
 	// honest 404 — instead of a poisoned self-record.
 	depID = strings.TrimSpace(depID)
 	if depID == "" {
@@ -176,9 +176,9 @@ func (h *Handler) chrootEnsureDeployment(depID string) *Deployment {
 // bp-catalyst-platform from the sovereign-fqdn ConfigMap). On a
 // 2-region hot-standby Sovereign the per-Sovereign overlay reliably
 // populates primaryRegion + replicaRegion + enableHotStandby even when
-// the richer regionsJson list was never wired (caught live on hw101
-// e19b083c6db41bb0 2026-06-08: regionsJson=[] but primaryRegion=
-// hw-me-east-215-a-rtz-prod, replicaRegion=hw-me-east-215-b-rtz-prod,
+// the richer regionsJson list was never wired (caught live
+// 2026-06-08: regionsJson=[] but primaryRegion=<prov>-<region-a>-rtz-prod,
+// replicaRegion=<prov>-<region-b>-rtz-prod,
 // enableHotStandby=true). Without this fallback buildTopology drops
 // into the single-cluster live-Nodes path and `/cloud?view=graph`
 // renders "Region 1/1" — only the in-cluster primary — despite the
@@ -502,7 +502,7 @@ func (h *Handler) chrootSeedCutoverActivity(ctx context.Context, dep *Deployment
 	// the order-bearing branch was unreachable. What shipped instead was
 	// listStepNamesFromStatus's sort.Strings output — a ConfigMap's data
 	// is an unordered map, so that source cannot carry a sequence — which
-	// made every projected dependsOn edge alphabetical. On hw293 that put
+	// made every projected dependsOn edge alphabetical. On a live installation that put
 	// the step-08 deny-egress sovereignty proof third in the tree.
 	//
 	// mergeCutoverStepOrder takes the sequence from the ConfigMap order
