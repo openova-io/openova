@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T12:30:03Z` |
+| Last refreshed | `2026-12-28T12:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -312,10 +312,12 @@ flowchart LR
 | 2026-12-28T09:48 | [#11713](https://github.com/openova-io/openova/pull/11713) | #7087 | docs(plan): the tasks merged on 28 December carry their merg |
 | 2026-12-28T10:52 | [#11712](https://github.com/openova-io/openova/pull/11712) | #7087 | fix(reflector): a new namespace never waits long for its cop |
 | 2026-12-28T11:17 | [#11703](https://github.com/openova-io/openova/pull/11703) | #7087 | fix(powerdns): the zone Jobs keep their account through an u |
+| 2026-12-28T12:39 | [#11700](https://github.com/openova-io/openova/pull/11700) | #7087 | fix(api): a registration for notices is completed when a reg |
 | 2026-12-28T10:51 | [#11699](https://github.com/openova-io/openova/pull/11699) | #7087 | fix(notify): the right to send notices through the parent en |
 | 2026-12-28T10:16 | [#11680](https://github.com/openova-io/openova/pull/11680) | #7087 | fix(postgres): a follower region runs no shared database bef |
 | 2026-12-28T10:17 | [#11677](https://github.com/openova-io/openova/pull/11677) | #7087 | fix(catalyst-api): retry the owner's own access until Git is |
 | 2026-12-28T11:06 | [#11654](https://github.com/openova-io/openova/pull/11654) | #7087 | fix(secrets-lib): switching a second region on keeps every d |
+| 2026-12-28T12:39 | [#11653](https://github.com/openova-io/openova/pull/11653) | #7087 | fix(node-access): a late or changed SSH authority key runs o |
 | 2026-12-28T09:55 | [#11652](https://github.com/openova-io/openova/pull/11652) | #7087 | fix(system-upgrade-controller): a Plan's Job runs beside the |
 | 2026-12-28T06:00 | [#11649](https://github.com/openova-io/openova/pull/11649) | wrong(CTL-650) |  |
 | 2026-12-28T06:44 | [#11648](https://github.com/openova-io/openova/pull/11648) | #7087 | docs(plan): faults of a pair's install, reader rows and CTL- |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-28T09:17 | [#11566](https://github.com/openova-io/openova/pull/11566) | #7087 | fix(gitea): a push mirror never overwrites a follower region |
 | 2026-12-28T08:49 | [#11558](https://github.com/openova-io/openova/pull/11558) | #7087 | fix(gate): read the identity administrator's password from t |
 | 2026-12-28T03:22 | [#11557](https://github.com/openova-io/openova/pull/11557) | #7087 | fix(ci-runner): a check round does not land on a busy or ful |
-| 2026-12-28T02:59 | [#11536](https://github.com/openova-io/openova/pull/11536) | #7087 | docs(access): each region runs its own access controller (AC |
-| 2026-12-27T23:41 | [#11532](https://github.com/openova-io/openova/pull/11532) | #7087 | docs(plan): rows for the move of the Organization records, a |
 
 ---
 
