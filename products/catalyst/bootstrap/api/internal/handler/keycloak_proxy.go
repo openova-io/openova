@@ -1163,20 +1163,6 @@ func (h *Handler) HandleKeycloakAdminIdPCreate(w http.ResponseWriter, r *http.Re
 	writeKCRaw(w, body, http.StatusCreated)
 }
 
-// mapsIdentity reports whether a mapper writes one of the attributes a person is
-// recognised by, and which.
-func mapsIdentity(config map[string]string) (string, bool) {
-	for _, key := range []string{"user.attribute", "attribute"} {
-		target := strings.TrimSpace(config[key])
-		for _, own := range []string{"email", "emailVerified", "username"} {
-			if strings.EqualFold(target, own) {
-				return own, true
-			}
-		}
-	}
-	return "", false
-}
-
 // HandleKeycloakAdminIdPMapperCreate — TC-161.
 // POST /api/v1/sovereigns/{id}/keycloak/admin/realms/{realm}/identity-provider/instances/{alias}/mappers
 //
@@ -1201,7 +1187,7 @@ func (h *Handler) HandleKeycloakAdminIdPMapperCreate(w http.ResponseWriter, r *h
 		writeBadRequest(w, "missing-name", "mapper name is required")
 		return
 	}
-	if target, writes := mapsIdentity(mapper.Config); writes {
+	if target, writes := mapper.WritesIdentity(); writes {
 		writeBadRequest(w, "identity-attribute", "a mapper must not write "+target+
 			": what a sign-in service says about it is not proven; map the claim to an attribute of its own")
 		return

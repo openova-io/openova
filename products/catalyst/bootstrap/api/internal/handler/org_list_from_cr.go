@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgstatus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -72,7 +73,7 @@ func (h *Handler) orgResponsesFromCRs(ctx context.Context) ([]orgTenantResponse,
 type observedIsolationIndex map[string]string
 
 func (idx observedIsolationIndex) record(obj *unstructured.Unstructured, resp orgTenantResponse) {
-	observed := observedIsolationFromCR(obj)
+	observed := orgstatus.Isolation(obj)
 	if observed == "" {
 		return
 	}
@@ -161,7 +162,7 @@ func (h *Handler) observedIsolationForSlug(ctx context.Context, slug string) str
 	if err != nil || obj == nil {
 		return ""
 	}
-	return observedIsolationFromCR(obj)
+	return orgstatus.Isolation(obj)
 }
 
 // orgCRToResponse maps an Organization CR (orgs.openova.io/v1) onto the
@@ -222,7 +223,7 @@ func orgCRToResponse(obj *unstructured.Unstructured, otechFQDN string) orgTenant
 	// every-plan boundary can still be OBSERVED as `namespace`; that is
 	// reported as measured, never rewritten to the constant.
 	isolation := orgIsolation
-	if observed := observedIsolationFromCR(obj); observed != "" {
+	if observed := orgstatus.Isolation(obj); observed != "" {
 		isolation = observed
 	}
 
@@ -306,80 +307,8 @@ func orgCRToResponse(obj *unstructured.Unstructured, otechFQDN string) orgTenant
 	resp := orgTenantRecordToResponse(rec)
 	// Set on the answer, not on the record: the record's error is read for the
 	// step it stopped at, which this sentence does not name.
-	resp.LastError = notReadyMessage(obj)
+	resp.LastError = orgstatus.NotReady(obj)
 	return resp
-}
-
-// notReadyMessage is what the organization-controller says while it cannot
-// bring the Organization to Ready: the message of the Ready condition, empty
-// when it is not False. It is the sovereign-admin's reading: what has to be
-// done by a person stands there.
-func notReadyMessage(obj *unstructured.Unstructured) string {
-	conds, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
-	for _, c := range conds {
-		cm, ok := c.(map[string]any)
-		if !ok || cm["type"] != "Ready" || cm["status"] != "False" {
-			continue
-		}
-		message, _ := cm["message"].(string)
-		return strings.TrimSpace(message)
-	}
-	return ""
-}
-
-// observedIsolationFromCR reports the boundary primitive the org-controller
-// was OBSERVED to have authored for this Organization — "vcluster",
-// "namespace", or "" when the controller has not reconciled the object yet.
-//
-// #6145 (UAT row 101). `isolation` renders on the Organization identity card
-// as a statement about infrastructure, so it has to be MEASURED. Until this
-// function existed every producer of the field answered from intent: the BSS
-// door persisted the request's declaration (organization_provisioning.go
-// resolveOrgShape) and the CR read path mirrored the then-current plan-keyed
-// tier gate. On hw293 that produced `Isolation: Vcluster` for `g7freea`, an
-// Organization whose bp-keycloak/bp-agenity StatefulSets ran in the host
-// namespace with no vCluster anywhere on the cluster.
-//
-// The org-controller is the only component that authors the boundary, and it
-// records what it authored: `vclusterStatusFor`
-// (core/controllers/organization/internal/controller/organization_controller.go)
-// stamps `status.vcluster{name,hostCluster,phase}` for a vCluster-backed Org
-// and the ZERO VALUE for a host-namespace one (#5489). So:
-//
-//   - a non-empty name OR phase is POSITIVE evidence a vCluster was authored;
-//   - their absence is evidence of a host namespace ONLY once the controller
-//     has actually processed the object, which `status.observedGeneration`
-//     reports. An untouched CR is byte-identical to a namespace-backed one,
-//     and answering "namespace" for it would report every freshly created
-//     Organization as host-namespace-backed. That case returns "" and the
-//     caller falls back to orgIsolation.
-//
-// Every Organization is vCluster-backed now (orgIsolation), so the "namespace"
-// branch is reachable only for a CR last reconciled by a controller that
-// predates that — an Organization that really was authored onto the host
-// namespace. It stays an OBSERVATION of that CR, never a plan rule: this
-// function reads what the controller stamped and never rewrites a measured
-// absence into the constant.
-//
-// The read is on the VALUE, never the key. The walked g7freea CR carries
-// `status.vcluster: {}` — an EMPTY block — so `NestedMap(...)` finding the key
-// says nothing at all, and a presence test would report "vcluster" for exactly
-// the Organization this row is about.
-func observedIsolationFromCR(obj *unstructured.Unstructured) string {
-	if obj == nil {
-		return ""
-	}
-	if vc, found, _ := unstructured.NestedMap(obj.Object, "status", "vcluster"); found {
-		name, _ := vc["name"].(string)
-		phase, _ := vc["phase"].(string)
-		if strings.TrimSpace(name) != "" || strings.TrimSpace(phase) != "" {
-			return "vcluster"
-		}
-	}
-	if gen, found, _ := unstructured.NestedInt64(obj.Object, "status", "observedGeneration"); found && gen > 0 {
-		return "namespace"
-	}
-	return ""
 }
 
 // orgStateFromCR maps the Organization CR status to a provision state for the
@@ -427,7 +356,7 @@ func orgStateFromCR(obj *unstructured.Unstructured) store.OrganizationProvisionS
 // #6145 (UAT row 101) — "local wins" is right for the provisioning TIMELINE
 // and wrong for the boundary. The store record's `isolation` is whatever the
 // create door persisted at t=0; the CR's status is what the org-controller
-// authored. On hw293 the g7freea record said `isolation:"vcluster"` beside
+// authored. One such record said `isolation:"vcluster"` beside
 // `plan_slug:"s"` and won the collision, so the console reported a vCluster
 // for an Organization backed by the host namespace. A local row that collides
 // with an OBSERVED CR therefore adopts that observation before it wins.

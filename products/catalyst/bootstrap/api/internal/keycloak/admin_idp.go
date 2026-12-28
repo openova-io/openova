@@ -52,6 +52,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // ErrIdentityProviderNotFound is returned by GetIdentityProvider /
@@ -167,6 +168,20 @@ type IdentityProviderMapper struct {
 	// `user.attribute` (destination) + `syncMode`
 	// ("INHERIT"|"IMPORT"|"FORCE"|"LEGACY").
 	Config map[string]string `json:"config"`
+}
+
+// WritesIdentity reports whether the mapper writes one of the attributes a
+// person is recognised by, and which.
+func (m IdentityProviderMapper) WritesIdentity() (string, bool) {
+	for _, key := range []string{"user.attribute", "attribute"} {
+		target := strings.TrimSpace(m.Config[key])
+		for _, own := range []string{"email", "emailVerified", "username"} {
+			if strings.EqualFold(target, own) {
+				return own, true
+			}
+		}
+	}
+	return "", false
 }
 
 // ListIdentityProviders returns every IdP configured on the realm. Used
