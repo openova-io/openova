@@ -78,12 +78,15 @@ spec:
 {{- end }}
 {{- /* SVC-320: the database of each capability Context, owned by its login
      role (cluster.yaml); both are named by bp-postgres.capabilityContexts. */ -}}
+{{- $seenDb := dict }}
 {{- range (include "bp-postgres.capabilityContexts" $ctx | fromJsonArray) }}
+{{- if not (hasKey $seenDb .role) }}
+{{- $_ := set $seenDb .role true }}
 ---
 apiVersion: postgresql.cnpg.io/v1
 kind: Database
 metadata:
-  name: {{ .resource }}
+  name: {{ .database | default .resource }}
   namespace: {{ .namespace }}
   labels:
     {{- include "bp-postgres.labels" $ctx | nindent 4 }}
@@ -95,5 +98,6 @@ spec:
   name: {{ .role | quote }}
   owner: {{ .role | quote }}
   databaseReclaimPolicy: retain
+{{- end }}
 {{- end }}
 {{- end }}

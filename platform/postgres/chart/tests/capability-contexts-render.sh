@@ -320,4 +320,54 @@ helm template shared-pg "$TMP/chart" --namespace shared-data "${API[@]}" "${TAG[
 [ "$(unlimited "$TMP/nolimit.yaml" | grep -c '^Job/.* binding cpu$')" = 2 ] \
   || fail "without the CPU limit the case does not name the binding Job and the removal Job: $(unlimited "$TMP/nolimit.yaml")"
 
+echo "[capability-contexts] Case 14: a binding for one service account has its own path and login; role and database stay (SEC-622)"
+render() { # <chart> <out> <helm arguments...>
+  local c="$1" o="$2"; shift 2
+  helm template shared-pg "$c" --namespace shared-data "${API[@]}" "${TAG[@]}" "$@" > "$o"
+}
+SHARED=mounted/data/shared-data/shared/binding-database/e1
+OWN=mounted/data/shared-data/sa/shop-api/binding-database/e2
+LOGIN="shop_$(digest "$KEY|shop-api")"
+LRES="shared-pg-shop-$(digest "$KEY|shop-api")"
+yq e ".databases[0].consumer.serviceAccount = \"shop-api\" | .databases[0].binding.path = \"$OWN\"" "$TMP/ctx.values.yaml" > "$TMP/own.values.yaml"
+yq e ".databases[0].binding.previous = \"$SHARED\"" "$TMP/own.values.yaml" > "$TMP/move.values.yaml"
+jobs_of() { yq ea "$2 | .spec.template.spec.containers[0].args | [.[] | select(test(\"^--(binding-path|database|role|owner)=\"))] | join(\" \")" "$1" | grep '^--[a-z]' | sort; }
+roles_of() { yq ea "[$ROLES | select(.name != \"harbor\") | .name + \":\" + (.login | tostring) + \":\" + ((.inRoles // []) | join(\"+\")) + \":\" + (has(\"passwordSecret\") | tostring)] | sort | join(\" \")" "$1"; }
+dbs_of() { yq ea '[select(.kind == "Database" and .spec.name != "registry") | .metadata.name + ":" + .spec.name + ":" + .spec.owner] | join(" ")' "$1"; }
+OWNJOB="--binding-path=$OWN --database=$ROLE --role=$LOGIN --owner=$ROLE"
+SHAREDJOB="--binding-path=$SHARED --database=$ROLE --role=$ROLE"
+ROLESBOTH="$(printf '%s\n' "$ROLE:true::false" "$LOGIN:true:$ROLE:false" | sort | paste -sd' ' -)"
+render . "$TMP/own.yaml" -f "$TMP/own.values.yaml"
+[ "$(jobs_of "$TMP/own.yaml" "$JOB")" = "$OWNJOB" ] || fail "one account: binding Jobs $(jobs_of "$TMP/own.yaml" "$JOB")"
+[ "$(roles_of "$TMP/own.yaml")" = "$ROLESBOTH" ] || fail "one account: managed roles $(roles_of "$TMP/own.yaml")"
+[ "$(dbs_of "$TMP/own.yaml")" = "$RES:$ROLE:$ROLE" ] || fail "one account: Databases $(dbs_of "$TMP/own.yaml")"
+[ "$(yq ea "$CM | .data | keys | join(\",\")" "$TMP/own.yaml")" = "$LRES" ] || fail "one account: the list"
+
+echo "[capability-contexts] Case 15: a move has both logins until binding.previous goes, then removes the old login alone"
+render . "$TMP/move.yaml" -f "$TMP/move.values.yaml"
+[ "$(jobs_of "$TMP/move.yaml" "$JOB")" = "$(printf '%s\n' "$OWNJOB" "$SHAREDJOB" | sort)" ] || fail "move: binding Jobs $(jobs_of "$TMP/move.yaml" "$JOB")"
+[ "$(roles_of "$TMP/move.yaml")" = "$ROLESBOTH" ] || fail "move: managed roles $(roles_of "$TMP/move.yaml")"
+[ "$(dbs_of "$TMP/move.yaml")" = "$RES:$ROLE:$ROLE" ] || fail "move: Databases $(dbs_of "$TMP/move.yaml")"
+yq ea "$JOB | .metadata.name" "$TMP/move.yaml" | grep -q -x -F -- "$N1" || fail "move: the Job of the running login got a new name, so its binding is written again"
+list_as_previous() { { echo previousContexts:; yq ea "$CM | .data" "$1" | sed 's/^/  /'; } > "$2"; }
+list_as_previous "$TMP/ctx.yaml" "$TMP/prev-shared.yaml"
+list_as_previous "$TMP/move.yaml" "$TMP/prev-move.yaml"
+list_as_previous "$TMP/own.yaml" "$TMP/prev-own.yaml"
+render "$TMP/chart" "$TMP/start.yaml" -f "$TMP/move.values.yaml" -f "$TMP/prev-shared.yaml"
+[ "$(count "$TMP/start.yaml" "$RM")" = 0 ] || fail "the start of a move removes a login"
+render "$TMP/chart" "$TMP/finish.yaml" -f "$TMP/own.values.yaml" -f "$TMP/prev-move.yaml"
+[ "$(jobs_of "$TMP/finish.yaml" "$RM")" = "$SHAREDJOB" ] || fail "the end of a move removes $(jobs_of "$TMP/finish.yaml" "$RM")"
+[ "$(dbs_of "$TMP/finish.yaml")" = "$RES:$ROLE:$ROLE" ] || fail "the end of a move changes the Database"
+render "$TMP/chart" "$TMP/back.yaml" -f "$TMP/ctx.values.yaml" -f "$TMP/prev-own.yaml"
+[ "$(jobs_of "$TMP/back.yaml" "$RM")" = "$OWNJOB" ] || fail "a removed account login: $(jobs_of "$TMP/back.yaml" "$RM")"
+# Two parts of one Application may each hold a binding of one alias name; two consumers never one account's path.
+yq e ".databases += [.databases[0] | .name = \"blog\"]" "$TMP/own.values.yaml" > "$TMP/sameown.values.yaml"
+expect_fail "one account path twice" "is bound to mounted/data/shared-data/sa/shop-api/binding-database, the binding of the Context $KEY" "${TAG[@]}" -f "$TMP/sameown.values.yaml"
+expect_fail "account without its path" 'is not mounted/data/shared-data/sa/shop-api/binding-database/e<N>' "${TAG[@]}" "${V[@]}" --set 'databases[0].consumer.serviceAccount=shop-api'
+expect_fail "another account's path" 'is not mounted/data/shared-data/sa/other/binding-database/e<N>' "${TAG[@]}" -f "$TMP/own.values.yaml" --set 'databases[0].consumer.serviceAccount=other'
+expect_fail "account path without an account" 'is not mounted/data/shared-data/shared/binding-database/e<N>' "${TAG[@]}" "${V[@]}" --set "databases[0].binding.path=$OWN"
+expect_fail "account name" 'consumer.serviceAccount "a/b" is not a service account name' "${TAG[@]}" "${V[@]}" --set 'databases[0].consumer.serviceAccount=a/b'
+expect_fail "previous of another namespace" 'is not a binding path of alias database in shared-data' "${TAG[@]}" -f "$TMP/own.values.yaml" --set 'databases[0].binding.previous=mounted/data/shop/shared/binding-database/e1'
+expect_fail "previous is path" 'is the binding of binding.path' "${TAG[@]}" -f "$TMP/own.values.yaml" --set 'databases[0].binding.previous=mounted/data/shared-data/sa/shop-api/binding-database/e1'
+
 echo "[capability-contexts] PASS"

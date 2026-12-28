@@ -357,7 +357,8 @@ spec:
   {{- $retired := include "bp-postgres.rolesRetired" . }}
   {{- /* SVC-320: the login role of each capability Context (bp-postgres.capabilityContexts):
        no passwordSecret, the binding Job (capability-contexts.yaml) sets the
-       password and writes it to the Context's binding path. */ -}}
+       password and writes it to the Context's binding path. A binding of one
+       service account has a login of its own, a member of the role (SEC-622). */ -}}
   {{- $legacy := (include "bp-postgres.legacyDatabases" . | fromJsonArray) }}
   {{- $capCtx := include "bp-postgres.capabilityContexts" . | fromJsonArray }}
   {{- $mgdRoles := and (or $legacy $dbStatic $capCtx) (not $demoted) $writer }}
@@ -388,10 +389,20 @@ spec:
         inRoles: [{{ . | quote }}]
         {{- end }}
       {{- end }}
+      {{- $seenCtx := dict }}
       {{- range $capCtx }}
+      {{- if not (hasKey $seenCtx .role) }}
+      {{- $_ := set $seenCtx .role true }}
       - name: {{ .role | quote }}
         ensure: present
         login: true
+      {{- end }}
+      {{- if .login }}
+      - name: {{ .login | quote }}
+        ensure: present
+        login: true
+        inRoles: [{{ .role | quote }}]
+      {{- end }}
       {{- end }}
     {{- end }}
     {{- if $meshSvc }}

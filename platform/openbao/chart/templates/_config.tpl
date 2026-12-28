@@ -264,12 +264,21 @@ path "{{ .kv }}/data/{{ .apps }}/{{ .ns }}/db.regions/*" {
 postgres v1): each writes the contract keys of a Context to the binding of a
 consumer in its own namespace, and reads and deletes that binding's metadata
 (the version it writes against, the removal of a Context). Never reads a
-value back; no other namespace's binding. */ -}}
+value back; no other namespace's binding. SEC-622: a binding for one service
+account lies in that account's own subtree (sa/<service account>/binding-*),
+which policy workload lets only that account read. The Job writes the names
+binding-* there and nothing else of the subtree. */ -}}
 {{- define "openbao.policy.postgres-binding" -}}
 path "mounted/data/{{ .ns }}/shared/binding-*" {
   capabilities = ["create", "update"]
 }
 path "mounted/metadata/{{ .ns }}/shared/binding-*" {
+  capabilities = ["read", "delete"]
+}
+path "mounted/data/{{ .ns }}/sa/+/binding-*" {
+  capabilities = ["create", "update"]
+}
+path "mounted/metadata/{{ .ns }}/sa/+/binding-*" {
   capabilities = ["read", "delete"]
 }
 {{ end -}}

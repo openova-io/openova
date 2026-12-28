@@ -332,6 +332,13 @@ continuum:
 #       mode: shared
 #     binding:
 #       path: mounted/data/<namespace>/shared/binding-database/e1
+# A binding for one service account (SEC-622) names it in
+# consumer.serviceAccount and lies at
+# mounted/data/<namespace>/sa/<service account>/binding-database/e1: only that
+# account reads it, and it signs in with a login of its own, a member of the
+# owner role. While an installed Application moves to it, or from it,
+# binding.previous names the path its running pods still read: both logins
+# work, and the one of binding.previous is removed when the key goes.
 # It gets its own login role and database (both named after the entry and a
 # digest of <namespace>/<name>/<alias>), and the Job of
 # templates/capability-contexts.yaml writes the contract keys to the binding
