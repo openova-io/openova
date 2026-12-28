@@ -85,11 +85,6 @@ func Forward(status, patch map[string]string) map[string]string {
 		patch[RequestKey] = ""
 		patch[AtKey] = ""
 	}
-	// The failed attempt may have given the nodes their own registry files; the
-	// engine asks for the local ones only when the prewarm runs, which stays done.
-	if Failed(status) && status["step.harbor-prewarm.result"] == "success" && status[registriesKey] == ackV1 {
-		patch[registriesKey] = "v2"
-	}
 	return patch
 }
 
@@ -201,11 +196,17 @@ func (r Run) back(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	if err := r.reopen(ctx); err != nil {
+	if err := r.reopen(ctx, "registry-pivot", flipStep, "ownership-pivot"); err != nil {
 		return err
 	}
 	if err := r.Git(ctx); err != nil {
 		return fmt.Errorf("take the flip back in Git: %w", err)
+	}
+	// Only harbor-prewarm asks the nodes of every region for the local registry
+	// files and waits until they confirm, so it runs again once a node was asked
+	// for its own. Until here its long copy stays done.
+	if err := r.reopen(ctx, "harbor-prewarm"); err != nil {
+		return err
 	}
 	if err := registrypivot.Await(ctx, r.Timeout, r.Regions, revert); err != nil {
 		return fmt.Errorf("give the nodes their own registry files again: %w", err)
@@ -222,17 +223,17 @@ func (r Run) back(ctx context.Context) error {
 	return r.Record(ctx, emptied(status, r.Now()))
 }
 
-// reopen takes the results of the steps that the way back undoes out of the
-// record before it changes anything. An attempt that ends in the middle then
-// leaves a chain that, started forward, runs those steps again. The Jobs go
-// first: a step without a row would adopt its old Job as its result.
-func (r Run) reopen(ctx context.Context) error {
+// reopen takes the results of steps that the way back undoes out of the record
+// before it undoes them. An attempt that ends in the middle then leaves a chain
+// that, started forward, runs those steps again. The Jobs go first: a step
+// without a row would adopt its old Job as its result.
+func (r Run) reopen(ctx context.Context, steps ...string) error {
 	status, err := r.Status(ctx)
 	if err != nil {
 		return err
 	}
 	patch := map[string]string{}
-	for _, step := range []string{"registry-pivot", flipStep, "ownership-pivot"} {
+	for _, step := range steps {
 		if err := r.Drop(ctx, step); err != nil {
 			return fmt.Errorf("remove the Jobs of step %s: %w", step, err)
 		}

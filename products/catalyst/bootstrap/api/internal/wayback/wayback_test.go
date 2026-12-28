@@ -167,13 +167,13 @@ func (s *stand) registry(t *testing.T, c *fake.Clientset) *corev1.ConfigMap {
 	return cm
 }
 
-// Git comes first, then the nodes of both regions, then the Jobs, then the record.
+// Git comes first, then the result of the prewarm, the nodes of both regions, then the Jobs, then the record.
 func TestDoTakesBothRegionsBack(t *testing.T) {
 	s := newStand(t, "")
 	if !s.run.Do(context.Background()) {
 		t.Fatal("the run of the engine must end after a way back")
 	}
-	if want := []string{"record", "git:v2", "clear:v1:v1", "record"}; !slices.Equal(s.order, want) {
+	if want := []string{"record", "git:v2", "record", "clear:v1:v1", "record"}; !slices.Equal(s.order, want) {
 		t.Fatalf("order %v, want %v", s.order, want)
 	}
 	if !Held(s.status) || s.status[AtKey] != "2026-12-28T06:00:00Z" {
@@ -209,10 +209,10 @@ func TestDoFailureKeepsTheRequest(t *testing.T) {
 		{"Git", "", func(s *stand) {
 			s.run.Git = func(context.Context) error { return errors.New("no record of the values before") }
 		}, "take the flip back in Git: no record of the values before", []string{"record", "record"}},
-		{"nodes that do not confirm", "region-b", func(*stand) {}, "region region-b: 0 of 2 nodes confirmed", []string{"record", "git:v2", "record"}},
+		{"nodes that do not confirm", "region-b", func(*stand) {}, "region region-b: 0 of 2 nodes confirmed", []string{"record", "git:v2", "record", "record"}},
 		{"Jobs", "", func(s *stand) {
 			s.run.Clear = func(context.Context) error { return errors.New("denied") }
-		}, "remove the Jobs of the chain: denied", []string{"record", "git:v2", "record"}},
+		}, "remove the Jobs of the chain: denied", []string{"record", "git:v2", "record", "record"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newStand(t, tc.stuck)
@@ -288,10 +288,9 @@ func TestForwardAfterAFailedWayBack(t *testing.T) {
 	if s.status["step.upstream-flip.result"] != "" || !FlipBegan(s.status) || s.status["step.harbor-prewarm.result"] != "success" {
 		t.Errorf("status %v: want the flip to run again, known as begun, and the prewarm kept", s.status)
 	}
-	s.status[registriesKey] = "v1"
 	patch := Forward(s.status, map[string]string{})
-	if !cleared(patch, RequestKey) || !cleared(patch, AtKey) || patch[registriesKey] != "v2" {
-		t.Errorf("patch %v: want the request withdrawn and the local registry asked for again", patch)
+	if !cleared(patch, RequestKey) || !cleared(patch, AtKey) {
+		t.Errorf("patch %v: want the request withdrawn", patch)
 	}
 	maps.Copy(s.status, patch)
 	if s.run.Do(context.Background()) {
@@ -394,5 +393,56 @@ func TestBeganMarksTheTwoStepsThatCannotBeUnseen(t *testing.T) {
 	// A restart of the engine empties the row, not the mark.
 	if Refusal(map[string]string{"cutoverStartedAt": "x", "step.parent-release.beganAt": "x"}) == "" {
 		t.Error("a begun release does not refuse the way back")
+	}
+}
+
+// Once a node was asked for its own registry files, only the prewarm can ask the
+// nodes of every region for the local ones and prove it: it is no longer done,
+// and going forward claims nothing in its place.
+func TestLateFailureOpensThePrewarm(t *testing.T) {
+	all := []string{"registry-pivot", "upstream-flip", "ownership-pivot", "harbor-prewarm", GitStep}
+	for _, tc := range []struct {
+		name  string
+		stuck string
+		harm  func(*stand)
+		done  bool
+		asked string
+	}{
+		{"nodes that do not confirm", "region-b", func(*stand) {}, false, "v1"},
+		{"Jobs", "", func(s *stand) {
+			s.run.Clear = func(context.Context) error { return errors.New("denied") }
+		}, false, "v1"},
+		{"the Job of the prewarm stays", "", func(s *stand) {
+			drop := s.run.Drop
+			s.run.Drop = func(ctx context.Context, step string) error {
+				_ = drop(ctx, step)
+				if step == "harbor-prewarm" {
+					return errors.New("denied")
+				}
+				return nil
+			}
+		}, true, "v2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStand(t, tc.stuck)
+			tc.harm(s)
+			if !s.run.Do(context.Background()) || !Failed(s.status) {
+				t.Fatalf("status %v", s.status)
+			}
+			if !slices.Equal(s.dropped, all) {
+				t.Errorf("Jobs removed: %v, want %v", s.dropped, all)
+			}
+			if done := s.status["step.harbor-prewarm.result"] == "success"; done != tc.done {
+				t.Errorf("prewarm done = %v, want %v", done, tc.done)
+			}
+			for name, c := range map[string]*fake.Clientset{"primary": s.a, "region-b": s.b} {
+				if got := s.registry(t, c).Data[registriesKey]; got != tc.asked {
+					t.Errorf("%s asks %q, want %q", name, got, tc.asked)
+				}
+			}
+			if patch := Forward(s.status, map[string]string{}); patch[registriesKey] != "" {
+				t.Errorf("going forward writes %q without a proof of the nodes", patch[registriesKey])
+			}
+		})
 	}
 }

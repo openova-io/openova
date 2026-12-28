@@ -1453,14 +1453,12 @@ func waitForDaemonSetReady(ctx context.Context, deps *cutoverDeps, dsName string
 	})
 }
 
-// waitForRegistryPivotNodeAcks blocks until every node the DaemonSet schedules
-// acked one of accepted in the status ConfigMap (#3671): a Ready DaemonSet
-// alone would pass even if a node still held the v1 (mothership) file.
-func waitForRegistryPivotNodeAcks(ctx context.Context, deps *cutoverDeps, dsName string, accepted []string) error {
-	primary := registrypivot.Region{Name: "primary", Client: deps.core, NS: deps.ns, DS: dsName, Status: cutoverStatusConfigMapName()}
-	return registrypivot.AwaitAcks(ctx, cutoverDaemonSetTimeout(), func(context.Context) ([]registrypivot.Region, []string) {
-		return []registrypivot.Region{primary}, nil
-	}, accepted, cutoverAckTolerance())
+// waitForRegistryPivotNodeAcks is the wait of registry-pivot (#3671): in EVERY
+// region every node acked v2 or local-only. A Ready DaemonSet alone would pass
+// with a node on the v1 (mothership) file, and the flip that follows commits
+// for every region at once.
+func waitForRegistryPivotNodeAcks(ctx context.Context, regions registrypivot.RegionsFunc) error {
+	return registrypivot.AwaitAcks(ctx, cutoverDaemonSetTimeout(), regions, registrypivot.Pivoted(), cutoverAckTolerance())
 }
 
 // envCutoverAckTolerance is the number of registry-pivot nodes allowed to miss
@@ -1917,9 +1915,8 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 				Step:    step.stepName,
 				Message: fmt.Sprintf("step %s already succeeded on a prior run; skipping", step.stepName),
 			})
-			// Already projected as succeeded by projectCutoverResumeSeed
-			// above (the durable status carried result=success); nothing
-			// more to do for the activity view.
+			// The activity view has it from projectCutoverResumeSeed above.
+			h.askForLocalRegistryFiles(ctx, deps, bus, step.stepName, true)
 			continue
 		}
 
@@ -1982,24 +1979,7 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 			return
 		}
 
-		// #3671: the registry-pivot DaemonSet writes the registry file that
-		// registriesYamlActive names; it goes to v2 once the local Harbor serves.
-		if step.stepName == cutoverStepHarborPrewarm {
-			if err := patchCutoverStatus(ctx, deps, map[string]string{
-				"registriesYamlActive": "v2",
-			}); err != nil {
-				h.log.Warn("cutover: failed to flip registriesYamlActive=v2 after harbor-prewarm",
-					"err", err)
-			} else {
-				h.publishCutoverEvent(bus, cutoverEvent{
-					Time:    time.Now().UTC().Format(time.RFC3339),
-					Phase:   cutoverPhaseStepFinished,
-					Level:   "info",
-					Step:    step.stepName,
-					Message: "registriesYamlActive flipped to v2 — registry-pivot DaemonSet will write node containerd to local Harbor",
-				})
-			}
-		}
+		h.askForLocalRegistryFiles(ctx, deps, bus, step.stepName, false)
 	}
 
 	finishedAt := time.Now().UTC()
@@ -2452,8 +2432,8 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 		// (local-Harbor) swap; fail the step if any node is still on v1. A
 		// re-run after upstream-flip finds the nodes at local-only (SOV-250).
 		if step.stepName == cutoverStepRegistryPivot {
-			if err := waitForRegistryPivotNodeAcks(ctx, deps, jobOrDS, registrypivot.Pivoted()); err != nil {
-				return fmt.Errorf("registry-pivot DaemonSet %s/%s ready but not all nodes acked v2 or local-only in %s: %w",
+			if err := waitForRegistryPivotNodeAcks(ctx, pivotRegions(deps, h.resolveCutoverDeployment, h.coreFactory)); err != nil {
+				return fmt.Errorf("registry-pivot DaemonSet %s/%s ready but not all nodes of every region acked v2 or local-only in %s: %w",
 					deps.ns, jobOrDS, cutoverDaemonSetTimeout(), err)
 			}
 		}

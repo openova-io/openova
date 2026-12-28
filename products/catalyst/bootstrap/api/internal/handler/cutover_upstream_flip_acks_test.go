@@ -180,11 +180,8 @@ func TestNodeAckWait_WaitsOnAbsenceAndFailsNamingTheRegion(t *testing.T) {
 			if got := sleeps(); got != ackWaitSleeps {
 				t.Errorf("upstream-flip wait: %d sleeps, want %d: the missing evidence must be waited for until the deadline", got, ackWaitSleeps)
 			}
-			if tc.regions != "" {
-				return // the wait of step 04 reads the primary only
-			}
 			sleeps = ackClock(t, nil)
-			err = waitForRegistryPivotNodeAcks(context.Background(), deps, registrypivot.DaemonSetName, registrypivot.Pivoted())
+			err = waitForRegistryPivotNodeAcks(context.Background(), pivotRegions(deps, h.resolveCutoverDeployment, h.coreFactory))
 			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "not known after 1m0s") {
 				t.Fatalf("registry-pivot wait: want a failure naming %q after the deadline, got %v", tc.want, err)
 			}
@@ -206,7 +203,7 @@ func TestNodeAckWait_NamesTheNodeThatIsStillV2(t *testing.T) {
 		t.Fatalf("worker-2 still at v2: want %q, got %v", want, err)
 	}
 	// Step 04 accepts v2: the same acks pass its wait.
-	if err := waitForRegistryPivotNodeAcks(context.Background(), &cutoverDeps{core: client, ns: cutoverTestNS}, registrypivot.DaemonSetName, registrypivot.Pivoted()); err != nil {
+	if err := waitForRegistryPivotNodeAcks(context.Background(), pivotRegions(&cutoverDeps{core: client, ns: cutoverTestNS}, h.resolveCutoverDeployment, h.coreFactory)); err != nil {
 		t.Fatalf("registry-pivot wait with v2 and local-only acks: want nil, got %v", err)
 	}
 }
@@ -263,7 +260,7 @@ func TestNodeAckWait_FailsAtOnceOnAKnownWrongState(t *testing.T) {
 	if err := flipWait(context.Background(), h, deps); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("upstream-flip wait: want %q, got %v", want, err)
 	}
-	if err := waitForRegistryPivotNodeAcks(context.Background(), deps, registrypivot.DaemonSetName, registrypivot.Pivoted()); err == nil || !strings.Contains(err.Error(), want) {
+	if err := waitForRegistryPivotNodeAcks(context.Background(), pivotRegions(deps, h.resolveCutoverDeployment, h.coreFactory)); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("registry-pivot wait: want %q, got %v", want, err)
 	}
 	if got := sleeps(); got != 0 {
@@ -431,8 +428,9 @@ func TestRunCutover_EndGateReadsEveryRegion(t *testing.T) {
 // given, make region B (recordWaitKey) a follower that holds them: its
 // kubeconfig is on disk and the two-region record is stored, so the cutover's
 // pre-step materializes the kubeconfig Secret at once, and the follower's
-// client is a fake built only from that delivered kubeconfig.
-func runPivotChain(t *testing.T, flip bool, acks map[string]string, followerObjs ...k8sruntime.Object) map[string]string {
+// client is a fake built only from that delivered kubeconfig. pivotDone: an
+// earlier run recorded registry-pivot as done, so this one skips it.
+func runPivotChain(t *testing.T, flip, pivotDone bool, acks map[string]string, followerObjs ...k8sruntime.Object) map[string]string {
 	t.Helper()
 	// A usable document pointing at a local port nothing listens on, so no
 	// code path of the run can reach a real address.
@@ -454,6 +452,9 @@ func runPivotChain(t *testing.T, flip bool, acks map[string]string, followerObjs
 	ackClock(t, nil)
 	status := localOnlyStatusCM(acks)
 	delete(status.Data, "registriesYamlActive")
+	if pivotDone {
+		status.Data["step.registry-pivot.result"] = "success"
+	}
 	objs := []k8sruntime.Object{
 		makeCutoverStepCM("cutover-step-03-harbor-prewarm", cutoverStepHarborPrewarm, 1, cutoverModeJob, minimalPodSpecYAML, ""),
 		makeCutoverStepCM("cutover-step-04-registry-pivot", cutoverStepRegistryPivot, 2, cutoverModeDaemonSetWait, "", registrypivot.DaemonSetName),
@@ -497,7 +498,7 @@ func runPivotChain(t *testing.T, flip bool, acks map[string]string, followerObjs
 }
 
 func TestCutover_UpstreamFlipCompletesWhenEveryNodeIsLocalOnly(t *testing.T) {
-	got := runPivotChain(t, true, allLocalOnly)
+	got := runPivotChain(t, true, false, allLocalOnly)
 	if got["step.registry-pivot.result"] != "success" {
 		t.Errorf("step.registry-pivot.result = %q, want success (step 04 accepts local-only)", got["step.registry-pivot.result"])
 	}
@@ -510,7 +511,7 @@ func TestCutover_UpstreamFlipCompletesWhenEveryNodeIsLocalOnly(t *testing.T) {
 }
 
 func TestCutover_UpstreamFlipFailsWhileANodeListsOutsideRegistries(t *testing.T) {
-	got := runPivotChain(t, true, map[string]string{"cp-1": "local-only", "worker-1": "v2", "worker-2": "local-only"})
+	got := runPivotChain(t, true, false, map[string]string{"cp-1": "local-only", "worker-1": "v2", "worker-2": "local-only"})
 	if got["step.registry-pivot.result"] != "success" {
 		t.Errorf("step.registry-pivot.result = %q, want success (v2 is enough for step 04)", got["step.registry-pivot.result"])
 	}
@@ -525,14 +526,15 @@ func TestCutover_UpstreamFlipFailsWhileANodeListsOutsideRegistries(t *testing.T)
 	}
 }
 
-// The engine itself reads the follower region: in the wait of upstream-flip
-// and in the end gate, a follower that is not proven fails the cutover naming
+// The engine itself reads the follower region: in the waits of registry-pivot
+// and upstream-flip and in the end gate, a follower that is not proven fails the cutover naming
 // region B; a follower proven local-only completes it.
 func TestCutover_PivotChainReadsTheFollowerRegion(t *testing.T) {
 	ns, fst, rb := cutoverTestNS, registrypivot.FollowerStatusName, "region "+recordWaitKey+": "
 	cases := []struct {
 		name     string
 		flip     bool
+		done     bool
 		follower []k8sruntime.Object
 		failed   string
 		want     string
@@ -540,13 +542,15 @@ func TestCutover_PivotChainReadsTheFollowerRegion(t *testing.T) {
 		{name: "follower node still v2 at upstream-flip", flip: true,
 			follower: []k8sruntime.Object{pivotDS(3), statusCM(fst, map[string]string{"cp-1": "local-only", "worker-1": "v2", "worker-2": "local-only"})},
 			failed:   cutoverStepUpstreamFlip, want: rb + "2 of 3 nodes acked local-only in " + ns + "/" + fst + " (nodes with another ack: worker-1)"},
-		{name: "follower status missing at the end gate", follower: []k8sruntime.Object{pivotDS(3)},
+		{name: "follower status missing at registry-pivot", flip: true, follower: []k8sruntime.Object{pivotDS(3)},
+			failed: cutoverStepRegistryPivot, want: "not all nodes of every region acked v2 or local-only in 1m0s: not known after 1m0s: " + rb + "the status ConfigMap " + ns + "/" + fst + " does not exist"},
+		{name: "follower status missing at the end gate", done: true, follower: []k8sruntime.Object{pivotDS(3)},
 			failed: cutoverStepRegistryPivot, want: "not proven in every region: not known after 1m0s: " + rb + "the status ConfigMap " + ns + "/" + fst + " does not exist"},
 		{name: "every node of both regions local-only", flip: true, follower: []k8sruntime.Object{pivotDS(3), statusCM(fst, allLocalOnly)}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := runPivotChain(t, tc.flip, allLocalOnly, tc.follower...)
+			got := runPivotChain(t, tc.flip, tc.done, allLocalOnly, tc.follower...)
 			if tc.want == "" {
 				if got["cutoverComplete"] != "true" {
 					t.Fatalf("cutoverComplete = %q, want true; lastError=%q", got["cutoverComplete"], got["lastError"])

@@ -37,7 +37,10 @@ and of the release (`step.<name>.beganAt`), because a restart empties the row of
 a running step, and it waits for a live Job of the chain before it changes
 anything. A way back that failed does not hold the cutover: the owner asks again,
 or starts the cutover, which withdraws the request and runs registry-pivot,
-upstream-flip and ownership-pivot again.
+upstream-flip and ownership-pivot again. Once the way back asked a node for its
+own registry files, harbor-prewarm runs again too: it alone asks the nodes of the
+other regions for the local files and waits for them. Before the flip,
+registry-pivot waits for the nodes of every region.
 
 ## templates/04-registry-pivot-daemonset.yaml
 
@@ -46,7 +49,7 @@ This step is a DaemonSet, not a Job. The consumer (catalyst-api,
 issue #792) handles this via mode=daemonset-wait: when the cutover
 hits this step, it waits for the DaemonSet's
 `status.numberReady == status.desiredNumberScheduled` AND the per-node
-`node.<NODE>.registriesYaml` acks (#3671) on the cutover-status ConfigMap
+`node.<NODE>.registriesYaml` acks (#3671) on the status ConfigMap of every region
 (v2 or local-only after registry-pivot, local-only after upstream-flip, v1 on
 the way back), then treats that as step success. A node acks only what it
 checked: every operation returned success and its file is the one the ack
