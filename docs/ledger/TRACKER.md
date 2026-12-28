@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T22:00:03Z` |
+| Last refreshed | `2026-12-28T22:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-28T22:00 | [#11748](https://github.com/openova-io/openova/pull/11748) | #7087 | docs(plan): the tasks merged in the early hours of 29 Decemb |
 | 2026-12-28T21:02 | [#11747](https://github.com/openova-io/openova/pull/11747) | #7087 | docs(plan): rows for a second cloud, the cutover's proof, th |
 | 2026-12-28T20:23 | [#11746](https://github.com/openova-io/openova/pull/11746) | #7087 | docs(plan): the tasks merged in the night of 28 December car |
 | 2026-12-28T21:07 | [#11744](https://github.com/openova-io/openova/pull/11744) | #7087 | fix(cutover): the cutover of a Sovereign on two clouds hands |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-28T15:07 | [#11710](https://github.com/openova-io/openova/pull/11710) | #7087 | fix(handover): store the custody bundle in parts with an ind |
 | 2026-12-28T21:02 | [#11708](https://github.com/openova-io/openova/pull/11708) | #7087 | fix(ci): the build of a kit image ends with its copy in the  |
 | 2026-12-28T11:17 | [#11703](https://github.com/openova-io/openova/pull/11703) | #7087 | fix(powerdns): the zone Jobs keep their account through an u |
-| 2026-12-28T13:38 | [#11701](https://github.com/openova-io/openova/pull/11701) | #7087 | fix(notifycallers): a cluster stored twice is registered onc |
 
 ---
 
