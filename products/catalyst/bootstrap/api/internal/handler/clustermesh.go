@@ -1264,32 +1264,18 @@ func (h *Handler) patchSecondaryCrossRegionHosts(ctx context.Context, dep *Deplo
 		// ── Harbor cross-region session/queue/cache store (#5406) ──────────
 		// UNGATED by shared-pg: harbor owns its redis in BOTH the own-cluster
 		// and the shared-pg topology, and the split-session defect is the same
-		// either way. Only keys that are missing or still carry the region-local
-		// value are patched, so this is a true no-op once healed.
-		if strings.TrimSpace(substitute[clusterMeshHarborRedisTypeSubstituteKey]) != clusterMeshHarborRedisExternalType {
-			sub[clusterMeshHarborRedisTypeSubstituteKey] = clusterMeshHarborRedisExternalType
-		}
-		if strings.TrimSpace(substitute[clusterMeshHarborRedisAddrSubstituteKey]) != clusterMeshHarborRedisMeshAddr {
-			sub[clusterMeshHarborRedisAddrSubstituteKey] = clusterMeshHarborRedisMeshAddr
-		}
+		// either way. The writer gets every wanted value, also one in force: it
+		// compares the cluster and Git and writes only what differs (SOV-628).
+		sub[clusterMeshHarborRedisTypeSubstituteKey] = clusterMeshHarborRedisExternalType
+		sub[clusterMeshHarborRedisAddrSubstituteKey] = clusterMeshHarborRedisMeshAddr
 
 		// Scope guard: the PG-host keys apply to shared-pg Sovereigns ONLY. An
 		// own-cluster install dials per-app hosts (gitea-pg-rw.gitea, …) that
 		// resolve locally — never touch those. The harbor-redis keys above are
 		// deliberately outside this guard.
 		if strings.EqualFold(strings.TrimSpace(substitute[clusterMeshSharedPGSubstituteKey]), "true") {
-			// Build the merge patch ONLY for keys that are missing or still carry a
-			// region-local (non-`-mesh-rw`) host — so the patch is a true no-op once
-			// the map already carries the mesh host (fresh prov / already-healed).
-			hostKeys := []string{
-				clusterMeshKeycloakPGHostSubstituteKey,
-				clusterMeshGiteaPGHostSubstituteKey,
-				clusterMeshHarborPGHostSubstituteKey,
-			}
-			for _, k := range hostKeys {
-				if strings.TrimSpace(substitute[k]) != clusterMeshSharedPGMeshRWHost {
-					sub[k] = clusterMeshSharedPGMeshRWHost
-				}
+			for _, k := range []string{clusterMeshKeycloakPGHostSubstituteKey, clusterMeshGiteaPGHostSubstituteKey, clusterMeshHarborPGHostSubstituteKey} {
+				sub[k] = clusterMeshSharedPGMeshRWHost
 			}
 		} else {
 			h.log.Info("clustermesh: secondary cross-region patch: shared-pg not enabled on this region — PG hosts left alone (own-cluster hosts resolve locally); harbor-redis keys still evaluated",
@@ -1299,14 +1285,17 @@ func (h *Handler) patchSecondaryCrossRegionHosts(ctx context.Context, dep *Deplo
 		// ADR-0048: a region with a registry of its own keeps its Harbor stores.
 		crossregion.KeepOwnRegistry(substitute, sub)
 		if len(sub) == 0 {
-			h.log.Info("clustermesh: secondary cross-region patch: substitute map already carries every cross-region value — no-op",
-				"id", dep.ID, "region", regionLabel)
 			continue
 		}
-		_, patchErr := wiringOf(h, dep).Write(ctx, s.clientset, dyn, []string{bootstrapKitKustomizationName}, sub)
+		changed, patchErr := wiringOf(h, dep).Write(ctx, s.clientset, dyn, []string{bootstrapKitKustomizationName}, sub)
 		if patchErr != nil {
 			h.log.Warn("clustermesh: secondary PG-host patch: Patch bootstrap-kit Kustomization failed — skipping (best-effort, re-run converges)",
 				"id", dep.ID, "region", regionLabel, "err", patchErr)
+			continue
+		}
+		if !changed {
+			h.log.Info("clustermesh: secondary cross-region patch: every cross-region value is in place, or held by Git — no-op",
+				"id", dep.ID, "region", regionLabel)
 			continue
 		}
 		keys := make([]string, 0, len(sub))
