@@ -42,13 +42,29 @@ function applicationRequest(next: string | undefined): string | null {
   return url.pathname === '/oidc/auth' ? (url.searchParams.get('state') ?? '') : null
 }
 
+interface Application {
+  name: string
+  /** The application's own page, the target of the way back. */
+  address: string
+}
+
+/** The address when it is a plain https page, else empty: it becomes a link. */
+function pageAddress(address: unknown): string {
+  if (typeof address !== 'string' || !address.startsWith('https://')) return ''
+  try {
+    return address === `${new URL(address).origin}/` ? address : ''
+  } catch {
+    return ''
+  }
+}
+
 /**
- * The registered name of the application behind a request, as the server
- * knows it. Empty until it answers, when it knows none, and when it cannot be
- * reached: the page is complete without the name.
+ * The application behind a request, as it is registered at the server. Name
+ * and address are empty until it answers, when it knows none, and when it
+ * cannot be reached: the page is complete without them.
  */
-function useApplicationName(request: string | null): string {
-  const [name, setName] = useState('')
+function useApplication(request: string | null): Application {
+  const [application, setApplication] = useState<Application>({ name: '', address: '' })
   useEffect(() => {
     if (!request) return
     const aborter = new AbortController()
@@ -56,13 +72,17 @@ function useApplicationName(request: string | null): string {
       signal: aborter.signal,
     })
       .then((res) => (res.ok ? res.json() : null))
-      .then((body: { name?: unknown } | null) => {
-        if (!aborter.signal.aborted && typeof body?.name === 'string') setName(body.name)
+      .then((body: { name?: unknown; address?: unknown } | null) => {
+        if (aborter.signal.aborted) return
+        setApplication({
+          name: typeof body?.name === 'string' ? body.name : '',
+          address: pageAddress(body?.address),
+        })
       })
       .catch(() => {})
     return () => aborter.abort()
   }, [request])
-  return name
+  return application
 }
 
 export function LoginPage() {
@@ -71,7 +91,7 @@ export function LoginPage() {
   const next = search['next']
   const initialError = search['error']
   const request = applicationRequest(next)
-  const application = useApplicationName(request)
+  const application = useApplication(request)
 
   const [email, setEmail] = useState('')
   const [state, setState] = useState<State>('idle')
@@ -163,7 +183,7 @@ export function LoginPage() {
               data-testid="login-from-application"
               className="text-[15px] text-[var(--color-text-dim)]"
             >
-              After you sign in, you continue to {application || 'the application you opened'}.
+              After you sign in, you continue to {application.name || 'the application you opened'}.
             </p>
           )}
           {/*
@@ -192,8 +212,8 @@ export function LoginPage() {
             The return address (`next`) is never shown, in no part: anyone
             can write a link to this page, so text taken from it would be
             text a stranger chose. It decides whether the sentence above
-            appears, and the name in it is the one the application was
-            registered with, from the server.
+            appears. The name in it and the target of the way back below are
+            the ones the application is registered with, from the server.
           */}
         </div>
 
@@ -242,6 +262,16 @@ export function LoginPage() {
             <ArrowRight className="h-4 w-4" />
           </Button>
         </form>
+
+        {request !== null && application.address && (
+          <a
+            href={application.address}
+            data-testid="login-back"
+            className="inline-flex min-h-6 items-center self-center text-[15px] text-[var(--color-text-dim)] underline underline-offset-4 hover:text-[var(--color-text-strong)]"
+          >
+            Back to {application.name || 'the application'}
+          </a>
+        )}
       </motion.div>
     </AuthShell>
   )

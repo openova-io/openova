@@ -1,5 +1,6 @@
 // Package signinapp names the application a person goes on to after the sign-in
-// page, by the name of its registered sign-in client.
+// page, by the name of its registered sign-in client, and gives the address of
+// that application's own page for the way back.
 //
 // An application sends the person to the realm, and the realm sends them on to
 // this server's own sign-in page. What reaches the page of the application they
@@ -7,9 +8,9 @@
 // which the third is the id the realm gave the client of the application when it
 // was registered (the 16 bytes of a UUID in base64url without padding).
 //
-// The name is never taken from the address: whoever writes a link writes the
-// address. The id is looked up in the realm, and what the realm does not know
-// has no name.
+// Neither is ever taken from the address of the sign-in page: whoever writes a
+// link writes that address. The id is looked up in the realm, and what the realm
+// does not know has no name and no way back.
 package signinapp
 
 import (
@@ -35,7 +36,7 @@ const (
 	// lookupTimeout is short: the page is complete without the name.
 	lookupTimeout = 3 * time.Second
 	// maxLookups bounds what this route, which needs no session, can ask of the
-	// realm at one time. A request beyond it gets no name.
+	// realm at one time. A request beyond it gets an empty answer.
 	maxLookups = 8
 	// maxName is the longest name shown, in characters.
 	maxName = 48
@@ -45,11 +46,12 @@ const (
 type lookup func(ctx context.Context, id string) (keycloak.OIDCClient, error)
 
 // Handler answers GET /api/v1/auth/application?state=<state> with
-// {"name": "<name>"}. The person has no session yet, so the route needs none. Its
-// answer is always 200, and the name is empty for a state it cannot read, an
-// unknown or disabled client, a client without a plain name and a realm that does not
-// answer: a reader cannot tell these apart, and learns a name only with the
-// random id of its client.
+// {"name": "<name>", "address": "<address>"}. The person has no session yet, so
+// the route needs none. Its answer is always 200, and both are empty for a state
+// it cannot read, an unknown or disabled client and a realm that does not answer:
+// a reader cannot tell these apart, and learns something only with the random id
+// of a client. The name alone is empty for a client without a plain name, the
+// address alone for one without exactly one registered page.
 type Handler struct {
 	find  lookup
 	slots chan struct{}
@@ -62,24 +64,30 @@ func newHandler(find lookup) *Handler {
 	return &Handler{find: find, slots: make(chan struct{}, maxLookups)}
 }
 
+// application is the answer of the route.
+type application struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
 // HandleName serves the route.
 func (h *Handler) HandleName(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	// A failed write means the page is gone: there is nobody left to tell.
-	_ = json.NewEncoder(w).Encode(map[string]string{"name": h.name(r.Context(), r.URL.Query().Get("state"))})
+	_ = json.NewEncoder(w).Encode(h.application(r.Context(), r.URL.Query().Get("state")))
 }
 
-func (h *Handler) name(ctx context.Context, state string) string {
+func (h *Handler) application(ctx context.Context, state string) application {
 	id, ok := clientID(state)
 	if !ok {
-		return ""
+		return application{}
 	}
 	select {
 	case h.slots <- struct{}{}:
 		defer func() { <-h.slots }()
 	default:
-		return ""
+		return application{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
@@ -88,13 +96,16 @@ func (h *Handler) name(ctx context.Context, state string) string {
 		if !errors.Is(err, keycloak.ErrClientNotFound) && !errors.Is(err, context.Canceled) {
 			slog.Warn("sign-in page: the application is not named", "err", err)
 		}
-		return ""
+		return application{}
+	}
+	if !client.Enabled {
+		return application{}
 	}
 	name := strings.TrimSpace(client.Name)
-	if !client.Enabled || !plain(name) {
-		return ""
+	if !plain(name) {
+		name = ""
 	}
-	return name
+	return application{Name: name, Address: address(client.RedirectURIs)}
 }
 
 // plain says whether a registered name may stand on the sign-in page. An

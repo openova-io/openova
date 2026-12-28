@@ -25,16 +25,22 @@ const (
 // ask sends the request and returns the name of the answer.
 func ask(t *testing.T, h *Handler, state string) string {
 	t.Helper()
+	return answer(t, h, state)["name"]
+}
+
+// answer sends the request and returns the whole answer.
+func answer(t *testing.T, h *Handler, state string) map[string]string {
+	t.Helper()
 	w := httptest.NewRecorder()
 	h.HandleName(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/application?state="+url.QueryEscape(state), nil))
 	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "application/json" {
 		t.Fatalf("answer = %d %v", w.Code, w.Header())
 	}
 	var got map[string]string
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got) != 1 {
-		t.Fatalf("body %q (%v), want the name alone", w.Body, err)
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got) != 2 {
+		t.Fatalf("body %q (%v), want name and address alone", w.Body, err)
 	}
-	return got["name"]
+	return got
 }
 
 func registered(c keycloak.OIDCClient, err error) *Handler {
@@ -133,7 +139,7 @@ func TestAsksTheRealm(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"access_token":"made-up"}`))
 		case "/admin/realms/sovereign/clients/" + id:
-			_, _ = w.Write([]byte(`{"id":"` + id + `","clientId":"grafana","name":"Grafana","enabled":true}`))
+			_, _ = w.Write([]byte(`{"id":"` + id + `","clientId":"grafana","name":"Grafana","enabled":true,"redirectUris":["https://grafana.example.com/*"]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -152,7 +158,7 @@ func TestAsksTheRealm(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(secretfile.ServerDir, secretfile.ClientSecretKey), []byte("made-up"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := ask(t, New(), "random.tab."+part); got != "Grafana" {
-		t.Errorf("name %q, want Grafana", got)
+	if got := answer(t, New(), "random.tab."+part); got["name"] != "Grafana" || got["address"] != "https://grafana.example.com/" {
+		t.Errorf("answer %q, want Grafana and its page", got)
 	}
 }

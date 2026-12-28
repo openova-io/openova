@@ -77,6 +77,41 @@ for (const width of [1280, 390]) {
       )
     })
 
+    test('leads back to the page of the application, also by keyboard', async ({ page }) => {
+      await page.route('**/api/v1/auth/application?*', (route) =>
+        route.fulfill({ json: { name: 'Agenity', address: 'https://app.example.test/' } }),
+      )
+      const next = `/oidc/auth?state=made-up-state&redirect_uri=${encodeURIComponent('https://foreign.example.test/')}`
+      const outside = await openSignIn(page, `?next=${encodeURIComponent(next)}`)
+      const back = page.getByRole('link', { name: 'Back to Agenity', exact: true })
+      await expect(back).toBeVisible()
+      await expect(page.getByRole('link')).toHaveCount(1)
+      expect((await back.boundingBox())!.height).toBeGreaterThanOrEqual(24)
+      expect(outside).toEqual([])
+
+      await page.route('https://app.example.test/', (route) =>
+        route.fulfill({ contentType: 'text/html', body: '<h1>The application</h1>' }),
+      )
+      // The button is off without an address, so the link is the next stop.
+      await page.getByTestId('login-email').focus()
+      await page.keyboard.press('Tab')
+      await expect(back).toBeFocused()
+      expect(await back.evaluate((link) => getComputedStyle(link).outlineStyle)).not.toBe('none')
+      await page.keyboard.press('Enter')
+      await expect(page.getByRole('heading', { name: 'The application' })).toBeVisible()
+      expect(page.url()).toBe('https://app.example.test/')
+    })
+
+    test('has no way back without a registered address', async ({ page }) => {
+      await page.route('**/api/v1/auth/application?*', (route) =>
+        route.fulfill({ json: { name: 'Agenity', address: '' } }),
+      )
+      const next = `/oidc/auth?state=made-up-state&redirect_uri=${encodeURIComponent('https://foreign.example.test/')}`
+      await openSignIn(page, `?next=${encodeURIComponent(next)}`)
+      await expect(page.getByTestId('login-from-application')).toContainText('Agenity')
+      await expect(page.getByRole('link')).toHaveCount(0)
+    })
+
     test('says that the code is on its way, and then that its mail failed', async ({ page }) => {
       await openSignIn(page)
       let failed = false
