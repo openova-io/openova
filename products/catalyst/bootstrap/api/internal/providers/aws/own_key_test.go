@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 // answers holds, by action, the status and the body; hits counts the calls.
 type cloudFake struct {
 	arn     string
+	mu      sync.Mutex // of calls and forms
 	answers map[string][2]string
 	calls   []string
 	forms   map[string]string
@@ -24,6 +26,20 @@ type cloudFake struct {
 
 func fault(code string) string {
 	return `<ErrorResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><Error><Type>Sender</Type><Code>` + code + `</Code><Message>recorded</Message></Error></ErrorResponse>`
+}
+
+func (f *cloudFake) record(action, form string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, action)
+	f.forms[action] = form
+}
+
+// sent is every call that arrived; a handler that cut its answer may still run.
+func (f *cloudFake) sent() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
 }
 
 func (f *cloudFake) serve(t *testing.T) *Provider {
@@ -34,7 +50,7 @@ func (f *cloudFake) serve(t *testing.T) *Provider {
 			t.Errorf("an unsigned call %s %s", r.Method, r.URL)
 		}
 		if r.Method == http.MethodGet {
-			f.calls = append(f.calls, "GetCallerIdentity")
+			f.record("GetCallerIdentity", "")
 			_, _ = fmt.Fprintf(w, `<GetCallerIdentityResponse xmlns="x"><GetCallerIdentityResult><Arn>%s</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>`, f.arn)
 			return
 		}
@@ -45,8 +61,7 @@ func (f *cloudFake) serve(t *testing.T) *Provider {
 			t.Errorf("the call %v names a user, uses the address or signs for another service", r.PostForm)
 		}
 		action := r.PostForm.Get("Action")
-		f.calls = append(f.calls, action)
-		f.forms[action] = r.PostForm.Get("AccessKeyId") + " " + r.PostForm.Get("Status")
+		f.record(action, r.PostForm.Get("AccessKeyId")+" "+r.PostForm.Get("Status"))
 		a, ok := f.answers[action]
 		if !ok {
 			t.Errorf("an unexpected call %s", action)
@@ -112,8 +127,8 @@ func TestInspectOwnKeys(t *testing.T) {
 		f := &cloudFake{arn: arn}
 		_, err := f.serve(t).InspectOwnKeys(context.Background(), fixtureCreds())
 		var said *providers.OwnKeyError
-		if !errors.As(err, &said) || said.Kind != providers.OwnKeyUnsuitable || len(f.calls) != 1 {
-			t.Errorf("%s: %v after %v", name, err, f.calls)
+		if !errors.As(err, &said) || said.Kind != providers.OwnKeyUnsuitable || len(f.sent()) != 1 {
+			t.Errorf("%s: %v after %v", name, err, f.sent())
 		}
 	}
 
@@ -169,8 +184,8 @@ func TestMakeOwnKey(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), "made-secret") {
 			t.Errorf("%s: the error holds the answer: %v", name, err)
 		}
-		if len(f.calls) != 1 {
-			t.Errorf("%s: sent %v; a call that makes a key goes out once", name, f.calls)
+		if len(f.sent()) != 1 {
+			t.Errorf("%s: sent %v; a call that makes a key goes out once", name, f.sent())
 		}
 	}
 }
@@ -195,8 +210,8 @@ func TestOwnKeyStateAndDelete(t *testing.T) {
 	p = f.serve(t)
 	signer := fixtureCreds().Get(credAccessKey)
 	for _, id := range []string{signer, " " + signer + " ", ""} {
-		if p.DisableOwnKey(ctx, fixtureCreds(), id) == nil || p.DeleteOwnKey(ctx, fixtureCreds(), id) == nil || len(f.calls) != 0 {
-			t.Errorf("%q: sent %v", id, f.calls)
+		if p.DisableOwnKey(ctx, fixtureCreds(), id) == nil || p.DeleteOwnKey(ctx, fixtureCreds(), id) == nil || len(f.sent()) != 0 {
+			t.Errorf("%q: sent %v", id, f.sent())
 		}
 	}
 

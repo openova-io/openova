@@ -661,7 +661,7 @@ jq -n '{peerTrust: {selfRegion: "hw-a", regions: ([{cloudRegion: "hw-a"}, {cloud
 "${R[@]}" -f "$TMP/hr3.json" > "$TMP/hr-peers.yaml"
 "${R[@]}" --set-json 'handoverReaders=[]' > "$TMP/hr-empty.yaml"
 "${R[@]}" -f "$TMP/hr3.json" --set-json 'handoverReaders=[]' > "$TMP/hr-peers-empty.yaml"
-{ head -n 9 "$TMP/want-sovops.hcl"; cat "$TMP/want-hr.hcl"; printf 'path "identity/oidc/token/openbao-peer-sovereign-ops" {\n  capabilities = ["read"]\n}\n'; tail -n +10 "$TMP/want-sovops.hcl"; } > "$TMP/want-sovops-hr-peers.hcl"
+{ head -n 21 "$TMP/want-sovops.hcl"; cat "$TMP/want-hr.hcl"; printf 'path "identity/oidc/token/openbao-peer-sovereign-ops" {\n  capabilities = ["read"]\n}\n'; tail -n +22 "$TMP/want-sovops.hcl"; } > "$TMP/want-sovops-hr-peers.hcl"
 A=secret/data/openova/apps
 # One check per cell: each default reader path, in policy sovereign-ops (no
 # peers) and in policy sovereign-ops-peer (two peers).
