@@ -190,12 +190,16 @@ func (s *Store) GetTenantBySlug(ctx context.Context, slug string) (*Tenant, erro
 	return &t, nil
 }
 
-// UpdateTenantStatus updates only the status field for a tenant.
-// Used by the provision event consumer to reflect lifecycle state.
+// UpdateTenantStatus updates only the status field for a tenant: an
+// administrator's decision. It records the time of the decision, so an event
+// from before it no longer changes the status or removes the record. Events
+// themselves go through ApplyProvisionStatus.
 func (s *Store) UpdateTenantStatus(ctx context.Context, id, status string) error {
+	now := time.Now().UTC()
 	update := bson.D{{Key: "$set", Value: bson.D{
 		{Key: "status", Value: status},
-		{Key: "updated_at", Value: time.Now().UTC()},
+		{Key: statusEventTimeField, Value: eventTime(now)},
+		{Key: "updated_at", Value: now},
 	}}}
 	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/openova-io/openova/core/services/shared/events"
 )
@@ -15,6 +16,10 @@ type fakeMembersDeleter struct {
 	calls []string
 	n     int64
 	err   error
+}
+
+func (f *fakeMembersDeleter) StatusIsNewerThan(context.Context, string, time.Time) (bool, error) {
+	return false, nil
 }
 
 func (f *fakeMembersDeleter) DeleteMembersByTenant(_ context.Context, tenantID string) (int64, error) {

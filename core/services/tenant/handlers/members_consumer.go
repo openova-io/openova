@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"time"
 
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -21,6 +22,7 @@ type tenantDeletedPayload struct {
 // membersDeleter is the narrow slice of the store this consumer needs. An
 // interface keeps unit tests free of FerretDB.
 type membersDeleter interface {
+	StatusIsNewerThan(ctx context.Context, tenantID string, at time.Time) (bool, error)
 	DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, error)
 }
 
@@ -83,6 +85,19 @@ func (c *MembersCleanupConsumer) handleTenantDeleted(ctx context.Context, event 
 	if tenantID == "" {
 		slog.Warn("tenant-members-cleanup: missing tenant id — skipping",
 			"event_id", event.ID)
+		return nil
+	}
+
+	// An Organization whose status was set after this event (an administrator
+	// restored it) keeps its members.
+	newer, err := c.membersDeleter().StatusIsNewerThan(ctx, tenantID, event.Timestamp)
+	if err != nil {
+		slog.Error("tenant-members-cleanup: compare with the record failed",
+			"tenant_id", tenantID, "error", err)
+		return err
+	}
+	if newer {
+		logWithoutEffect(event, tenantID, "")
 		return nil
 	}
 

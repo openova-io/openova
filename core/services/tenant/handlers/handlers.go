@@ -1309,11 +1309,12 @@ func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tenant.Status = body.Status
-	if err := h.Store.UpdateTenant(r.Context(), id, tenant); err != nil {
+	if err := h.Store.UpdateTenantStatus(r.Context(), id, body.Status); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to update tenant status")
 		return
 	}
+	tenant.Status = body.Status
+	tenant.UpdatedAt = time.Now().UTC()
 	respond.OK(w, tenant)
 }
 
