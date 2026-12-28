@@ -61,7 +61,7 @@ func TestTheReleaseListsTheImagesAControllerStarts(t *testing.T) {
 				},
 				render: helmTemplate("helm"),
 			}
-			images, err := chartImages(context.Background(), d, j, t.TempDir())
+			images, err := chartImages(context.Background(), d, j, t.TempDir(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}

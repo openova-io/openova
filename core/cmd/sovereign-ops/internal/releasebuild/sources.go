@@ -31,8 +31,9 @@ type slot struct {
 	layered                               []layered
 }
 
-// found is one reference and where it was read.
-type found struct{ value, where string }
+// found is one reference and where it was read. only names the variables that
+// switch on the capabilities it was read for; empty: it is of the base.
+type found struct{ value, where, only string }
 
 // kitSources is what the kit names: its slots, the images of its plain
 // manifests and image overrides, its Crossplane packages, the slots whose
@@ -274,12 +275,12 @@ func (k *kitSources) read(name string, doc []byte) error {
 		}
 		for _, im := range append(o.Images, o.Spec.Images...) {
 			k.overridden[im.Name] = true
-			k.images = append(k.images, found{im.ref(), where})
+			k.images = append(k.images, found{value: im.ref(), where: where})
 		}
 	case group == "pkg.crossplane.io" && (h.Kind == "Provider" || h.Kind == "Function" || h.Kind == "Configuration"):
 		var o struct{ Spec struct{ Package string } }
 		err := yaml.Unmarshal(doc, &o)
-		k.xpkgs = append(k.xpkgs, found{o.Spec.Package, where})
+		k.xpkgs = append(k.xpkgs, found{value: o.Spec.Package, where: where})
 		return err
 	default:
 		// The text values of a ConfigMap: the documents a slot's valuesFrom may read.
@@ -304,7 +305,7 @@ func (k *kitSources) read(name string, doc []byte) error {
 		}
 		ims, err := imagesIn(doc)
 		for _, im := range ims {
-			k.plain = append(k.plain, found{im, where})
+			k.plain = append(k.plain, found{value: im, where: where})
 		}
 		return err
 	}
@@ -365,7 +366,7 @@ func blueprintCharts(tree, host, chartsPath string) ([]found, error) {
 		if chart == "" || bp.Spec.Version == "" {
 			return nil, fmt.Errorf("%s names no chart or no spec.version", name)
 		}
-		out = append(out, found{host + "/" + chartsPath + "/" + chart + ":" + bp.Spec.Version, name})
+		out = append(out, found{value: host + "/" + chartsPath + "/" + chart + ":" + bp.Spec.Version, where: name})
 	}
 	return out, nil
 }

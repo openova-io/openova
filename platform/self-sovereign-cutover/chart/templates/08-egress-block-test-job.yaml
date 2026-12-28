@@ -362,7 +362,7 @@ data:
           - name: FRESH_PULL_MIN_REPS_PER_REGION
             value: {{ .Values.egressTest.freshPullProof.minRepresentativesPerRegion | default 12 | quote }}
           - name: FRESH_PULL_REPRESENTATIVE_NAMESPACES
-            value: {{ .Values.egressTest.freshPullProof.representativeNamespaces | default (list "flux-system" "gitea" "harbor" "keycloak" "grafana") | join " " | quote }}
+            value: {{ .Values.egressTest.freshPullProof.representativeNamespaces | default (list "flux-system" "gitea" "harbor" "keycloak" "grafana" "model-serving") | join " " | quote }}
           {{- /*
            #5091 — MINIMAL-mode rule c: NEVER force-roll a stateful RWO-EVS
            singleton (gitea, keycloak-postgresql, harbor-database/redis, cnpg,
@@ -482,17 +482,12 @@ data:
               || step_fail "SOV-270: the records of earlier attempts could not be cleared from ${STATUS_CONFIGMAP}"
 
             {{- /*
-             PRE-HOLD CLOSURE CHECK. `sovereign-ops closure-copy --verify-only`
-             reads the signed release on the Sovereign's own registry and checks
-             that every artifact of its closure is there and readable; it writes
-             nothing. Step 1 (harbor-prewarm) copied that same release, so an
-             artifact missing here is a tether the hold would only surface later
-             as an ImagePullBackOff: it fails the proof now, before the hold, and
-             closure-copy names the artifacts. The release is the delivery's
-             candidate (CANDIDATE), else closureCopy.version; the key is
-             closureCopy.publicKeyB64, else the installed one
-             (flux-system/release-signing-key). The login is the Harbor admin
-             login, in files under /work, umask 077, never printed.
+             PRE-HOLD CLOSURE CHECK, read-only: `closure-copy --verify-only` checks that the
+             signed release (CANDIDATE, else closureCopy.version) is on the Sovereign's own
+             registry, without the images of a capability that is off (SOV-627). An artifact
+             missing here fails the proof now and by name, not in the hold as an
+             ImagePullBackOff. Key: closureCopy.publicKeyB64, else the installed one. Login:
+             the Harbor admin login, in files under /work, umask 077, never printed.
             */}}
             # closure-check BEGIN
             closure_verify() {
@@ -510,8 +505,9 @@ data:
               export RELEASE_PUBLIC_KEY_B64
               _cv_version="${CANDIDATE:-${RELEASE_VERSION:-}}"
               if [ -z "${_cv_version}" ]; then echo "[egress-block-test] no release version (closureCopy.version is empty): the closure to check is unknown"; return 1; fi
+              _cv_on="$(kubectl -n flux-system get configmap sovereign-variables -o go-template='{{ `{{range $k, $v := .data}}{{if and $v (ne $v "false")}}{{$k}},{{end}}{{end}}` }}')" || { echo "[egress-block-test] flux-system/sovereign-variables cannot be read: the capabilities that are switched on, whose images must be here, are unknown"; return 1; }
               set -- --verify-only --to "${LOCAL_REGISTRY_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
-                --release-path "${REGISTRY_PATH_RELEASE}" --to-login-dir /work/login --version "${_cv_version}"
+                --release-path "${REGISTRY_PATH_RELEASE}" --to-login-dir /work/login --version "${_cv_version}" ${_cv_on:+--switched-on "${_cv_on}"}
               if [ -n "${LOCAL_REGISTRY_CA_B64:-}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /work/to-ca.pem; set -- "$@" --to-ca /work/to-ca.pem; fi
               echo "[egress-block-test] PRE-HOLD closure check: release ${_cv_version} on ${LOCAL_REGISTRY_HOST}"
               /ops/sovereign-ops closure-copy "$@"

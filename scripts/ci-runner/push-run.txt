@@ -15,6 +15,11 @@ blueprint-release.yaml
 # OWNCI_PUSH_RETRIES judgments it counts as refused). Loud either way; the chain goes on and ends
 # with exit 1.
 check-release-owned-lines.yaml
+# Not built from a Dockerfile: the model images of the model plane, each pushed only when it is
+# absent and never moved. Before every workflow that runs the warm-up as a job: the warm-up
+# copies every first-party image the kit names, and one that is not published stops the chain
+# there. They are part of the release too, so an unpublished one stops the release build.
+mirror-model-images.yaml
 catalyst-build.yaml
 services-build.yaml
 # The sovereign-ops image and its pin in the kit (slots 06c and 12b, the cutover chart): without

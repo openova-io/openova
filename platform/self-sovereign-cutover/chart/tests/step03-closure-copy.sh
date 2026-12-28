@@ -12,7 +12,7 @@
 #       environment value for value (each set to a value of its own here);
 #   (c) the secondary-region script runs the same command, its Job runs the same init container
 #       and carries the same values, and its ConfigMap has no skopeo copy either;
-#   (d) both scripts first check that the sovereign-ops image has closure-copy --candidate-kit: run
+#   (d) both scripts first check that the sovereign-ops image has closure-copy --switched-on: run
 #       with a stub lacking it they exit 1 with one sentence naming the image, before any kubectl,
 #       curl or copy; with a stub that has it they go on;
 #   (e) the release Jobs list a candidate's charts by the same command and values;
@@ -21,7 +21,9 @@
 #       https, with the origin's CA); a delivery's own version; never a channel; and bootstrap-kit
 #       slot 06a sets the three values from the Sovereign's own settings;
 #   (g) step 03 stops before any change when the version to copy is empty or is not the release the
-#       Sovereign runs, and the secondary script stops when it is handed no version.
+#       Sovereign runs, and the secondary script stops when it is handed no version;
+#   (h) both scripts hand closure-copy the names of the variables that are switched on, and step
+#       03 stops when it cannot read them.
 # Before the change step 03 ran the skopeo copy of the enumerated images: (a) fails there.
 #
 # Usage: bash tests/step03-closure-copy.sh [CHART_DIR]
@@ -115,14 +117,14 @@ for ((i = 0; i < ${#VALS[@]}; i += 2)); do
 done
 # The release version step 03 resolved and the key it verified with reach the secondary region
 # through the ConfigMap step 03 writes, which the secondary script reads from /work.
-for f in release-public-key-b64 release-version release-candidate release-candidate-kit; do
+for f in release-public-key-b64 release-version release-candidate release-candidate-kit release-switched-on; do
   n=$(grep -c -- "--from-literal=${f}=" "${TMP}/run.sh")
   m=$(grep -c -- "\$(cat /work/${f} " "${TMP}/sec.sh")
   [ "${n}" = 1 ] && [ "${m}" = 1 ] && pass "step 03 hands ${f} to the secondary region, which reads it" \
     || fail "${f}: step 03 writes it ${n} times, the secondary script reads it ${m} times, want 1 and 1"
 done
 
-echo "[step03-closure-copy] (d) an image without closure-copy --candidate-kit stops the copy at its start"
+echo "[step03-closure-copy] (d) an image without closure-copy --switched-on stops the copy at its start"
 mkdir -p "${TMP}/ops"
 stub() { # stub <help line ...>: a sovereign-ops whose closure-copy --help prints these flags
   { echo '#!/bin/sh'; for l in "$@"; do echo "echo '${l}' >&2"; done; echo 'exit 2'; } >"${TMP}/ops/sovereign-ops"
@@ -138,18 +140,18 @@ for s in run.sh sec.sh; do
   fw=$(grep -nE 'kubectl |curl |closure-copy "\$@"' "${TMP}/${s}" | sed -n 1p | cut -d: -f1)
   [ -n "${hc}" ] && [ -n "${fw}" ] && [ "${hc}" -lt "${fw}" ] && pass "${s}: the image check (line ${hc}) runs before any kubectl, curl or copy (line ${fw})" \
     || fail "${s}: the image check is at line '${hc}', the first kubectl, curl or copy at '${fw}'"
-  stub '  -release-path string' '  -list-charts string'
+  stub '  -release-path string' '  -candidate-kit string'
   gate "${TMP}/${s}"; rc=$?
   if [ "${rc}" = 1 ] && [ "$(grep -c . "${TMP}/gate.out")" = 1 ] \
-    && grep -q "FATAL: the image ${OPS_IMAGE} lacks the command sovereign-ops closure-copy --candidate-kit, so .* stops before it copies or deletes anything.\$" "${TMP}/gate.out"; then
-    pass "${s}: an image lacking --candidate-kit exits 1 with one sentence naming ${OPS_IMAGE}"
+    && grep -q "FATAL: the image ${OPS_IMAGE} lacks the command sovereign-ops closure-copy --switched-on, so .* stops before it copies or deletes anything.\$" "${TMP}/gate.out"; then
+    pass "${s}: an image lacking --switched-on exits 1 with one sentence naming ${OPS_IMAGE}"
   else
-    fail "${s}: an image lacking --candidate-kit gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
+    fail "${s}: an image lacking --switched-on gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
   fi
-  stub '  -candidate-kit string' '  -release-path string'
+  stub '  -switched-on string' '  -release-path string'
   gate "${TMP}/${s}"; rc=$?
-  [ "${rc}" = 0 ] && grep -qx REACHED-COPY "${TMP}/gate.out" && pass "${s}: an image with --candidate-kit goes on" \
-    || fail "${s}: an image with --candidate-kit gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
+  [ "${rc}" = 0 ] && grep -qx REACHED-COPY "${TMP}/gate.out" && pass "${s}: an image with --switched-on goes on" \
+    || fail "${s}: an image with --switched-on gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
 done
 
 echo "[step03-closure-copy] (e) the release Jobs list a candidate's charts by the same command and values"
@@ -180,10 +182,19 @@ done
   && pass "rel-job.yaml: RELEASE_FROM is the placeholder release-run.sh replaces" || fail "rel-job.yaml: no RELEASE_FROM placeholder"
 
 echo "[step03-closure-copy] (f) the release the scripts copy is the one the Sovereign runs"
+mkdir -p "${TMP}/askbin"
+# The stub answers the one read of the variables' names with ${ON}; ON=unreadable fails it.
+cat >"${TMP}/askbin/kubectl" <<'EOF'
+#!/bin/sh
+case "$*" in "-n flux-system get configmap sovereign-variables -o go-template="*) ;; *) exit 1 ;; esac
+[ "${ON:-}" != unreadable ] || exit 1
+printf '%s' "${ON:-}"
+EOF
+chmod +x "${TMP}/askbin/kubectl"
 asked() { # asked <script> <env assignment ...>: the release arguments the script gives closure-copy
   local s="$1"; shift
   { echo 'set -eu'; awk '/^_cc_version=/{p=1} /^set -- --from /{p=1} /ORIGIN_REGISTRY_CA_B64/{p=0} p' "${TMP}/${s}"; echo 'echo "$*"'; } >"${TMP}/asked.sh"
-  env -i PATH="${PATH}" ORIGIN_REGISTRY_HOST=o ORIGIN_REGISTRY_SCHEME=https HARBOR_HOST=h LOCAL_REGISTRY_SCHEME=https \
+  env -i PATH="${TMP}/askbin:${PATH}" RELEASE_SWITCHED_ON= ORIGIN_REGISTRY_HOST=o ORIGIN_REGISTRY_SCHEME=https HARBOR_HOST=h LOCAL_REGISTRY_SCHEME=https \
     REGISTRY_PATH_RELEASE=r "$@" sh "${TMP}/asked.sh" 2>&1 | sed 's#^.*--to-login-dir /tmp/login ##'
 }
 want() { # want <script> <case> <arguments> <env assignment ...>
@@ -227,7 +238,7 @@ echo "$*" >>"${CALLS}"
 printf '%s' "${RUNS}"
 EOF
 chmod +x "${TMP}/bin/kubectl"
-stub '  -candidate-kit string'
+stub '  -switched-on string'
 # The head of step 03: from its first line to the status re-seed, its first change on the cluster.
 awk '/cutover-status|re-seed|STATUS/{exit} {print}' "${TMP}/run.sh" | sed "s#/ops/sovereign-ops#${TMP}/ops/sovereign-ops#g" >"${TMP}/head.sh"
 echo 'echo REACHED-CHANGE' >>"${TMP}/head.sh"
@@ -269,6 +280,18 @@ for v in "" 1.2.3; do
       || fail "sec.sh: version ${v}: exit ${rc}, $(paste -sd'|' - <"${TMP}/sec.out")"
   fi
 done
+
+echo "[step03-closure-copy] (h) the copy is told which capabilities are switched on"
+want run.sh "two variables are on" "--version 1.2.3 --switched-on A_ON,B_ON," \
+  ON=A_ON,B_ON, RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE= RELEASE_CANDIDATE_KIT=
+want sec.sh "two variables are on" "--version 1.2.3 --switched-on A_ON,B_ON," \
+  RELEASE_SWITCHED_ON=A_ON,B_ON, RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE= RELEASE_CANDIDATE_KIT=
+got=$(asked run.sh ON=unreadable RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE= RELEASE_CANDIDATE_KIT=)
+case "${got}" in
+  *--version*) fail "run.sh: the variables cannot be read, and the copy goes on: ${got}" ;;
+  *"FATAL: flux-system/sovereign-variables cannot be read"*) pass "run.sh: the variables cannot be read: stops before it copies" ;;
+  *) fail "run.sh: the variables cannot be read: ${got}" ;;
+esac
 
 echo
 if [ "${FAILURES}" -gt 0 ]; then echo "[step03-closure-copy] ${FAILURES} failure(s)"; exit 1; fi

@@ -27,7 +27,8 @@ package bootstrapkit
 // wherever it serves the alias. Where bp-speech serves, it renders one
 // Deployment whose every container runs the chart's image by the same digest
 // through the Harbor proxy, with the plan's requests and limits, and the
-// weights claim of 10Gi of the default class mounted as its models.
+// model copied out of its image, by digest, into a volume of 10Gi that lives
+// and ends with the Pod.
 
 import (
 	"encoding/json"
@@ -59,16 +60,18 @@ var mptResources = map[string]map[string]string{
 	"limits":   {"cpu": "4", "memory": "5Gi"},
 }
 
+// mptModelImage is a model image of the release, by digest.
+var mptModelImage = regexp.MustCompile(`^ghcr\.io/openova-io/openova/model-[a-z0-9.-]+@sha256:[0-9a-f]{64}$`)
+
 // mptServer is what the render of bp-speech serves: its Service addresses, the
-// model names of its alias file, its Deployments, the claim its models volume
-// mounts with the storage that claim requests, and the problems of its
-// exposure, policy, namespace, images and resources.
+// model names of its alias file, its Deployments, the size limit of its models
+// volume (empty where that is no emptyDir) and the problems of its exposure,
+// policy, namespace, images, storage and resources.
 type mptServer struct {
 	addresses   map[string]bool
 	served      []string
 	deployments int
-	modelsClaim string
-	claims      map[string]string
+	modelsSize  string
 	problems    []string
 }
 
@@ -144,9 +147,11 @@ func mptDeadline(docs []map[string]any, backend string) (timeout string, ok bool
 	return "", false
 }
 
-func mptServes(t *testing.T, docs []map[string]any, image string) mptServer {
+// mptServes reads the render of bp-speech: every container runs image but the
+// one that copies the model, which runs modelImage.
+func mptServes(t *testing.T, docs []map[string]any, image, modelImage string) mptServer {
 	t.Helper()
-	s := mptServer{addresses: map[string]bool{}, claims: map[string]string{}}
+	s := mptServer{addresses: map[string]bool{}}
 	for _, d := range docs {
 		switch d["kind"] {
 		case "Service":
@@ -180,21 +185,27 @@ func mptServes(t *testing.T, docs []map[string]any, image string) mptServer {
 		case "Namespace":
 			s.problems = append(s.problems, fmt.Sprintf("bp-speech renders %s, which the release of slot 42 owns: two writers of the namespace", mpeName(d)))
 		case "PersistentVolumeClaim":
-			s.claims[fmt.Sprint(mpeGet(d, "metadata", "name"))] = fmt.Sprint(mpeGet(d, "spec", "resources", "requests", "storage"))
-			if sc := mpeGet(d, "spec", "storageClassName"); sc != nil {
-				s.problems = append(s.problems, fmt.Sprintf("%s names the class %v, want the Sovereign's default class", mpeName(d), sc))
-			}
+			s.problems = append(s.problems, fmt.Sprintf("bp-speech renders %s: the cutover's last step starts no Deployment again that holds a volume of one node", mpeName(d)))
 		case "Deployment":
 			s.deployments++
 			pod := []any{"spec", "template", "spec"}
 			s.problems = append(s.problems, mpeImageProblems(d, pod...)...)
+			copies := 0
 			for _, kind := range []string{"initContainers", "containers"} {
 				list, _ := mpeGet(d, append(append([]any{}, pod...), kind)...).([]any)
 				for i := range list {
-					if img := fmt.Sprint(mpeGet(list[i], "image")); img != image {
-						s.problems = append(s.problems, fmt.Sprintf("%s: %s %v runs %s, want the chart's image through the Harbor proxy, %s", mpeName(d), kind, mpeGet(list[i], "name"), img, image))
+					want := image
+					if kind == "initContainers" && mpeGet(list[i], "name") == "model" {
+						want = modelImage
+						copies++
+					}
+					if img := fmt.Sprint(mpeGet(list[i], "image")); img != want {
+						s.problems = append(s.problems, fmt.Sprintf("%s: %s %v runs %s, want %s", mpeName(d), kind, mpeGet(list[i], "name"), img, want))
 					}
 				}
+			}
+			if copies != 1 {
+				s.problems = append(s.problems, fmt.Sprintf("%s: %d init containers copy the model, want 1", mpeName(d), copies))
 			}
 			for k, want := range mptResources {
 				for r, w := range want {
@@ -206,8 +217,8 @@ func mptServes(t *testing.T, docs []map[string]any, image string) mptServer {
 			vols, _ := mpeGet(d, append(append([]any{}, pod...), "volumes")...).([]any)
 			for i := range vols {
 				if mpeGet(vols[i], "name") == "models" {
-					if c := mpeGet(vols[i], "persistentVolumeClaim", "claimName"); c != nil {
-						s.modelsClaim = fmt.Sprint(c)
+					if c := mpeGet(vols[i], "emptyDir", "sizeLimit"); c != nil {
+						s.modelsSize = fmt.Sprint(c)
 					}
 				}
 			}
@@ -256,7 +267,7 @@ func TestModelPlaneTranscription_Slots85And81(t *testing.T) {
 		meterURL      = "http://meter-transcription.model-gateway.svc.cluster.local:8080/v1"
 		weights       = "10Gi"
 	)
-	dependsOn := []string{"flux-system/bp-bge", "flux-system/storage-ready"}
+	dependsOn := []string{"flux-system/bp-bge", "flux-system/storage-ready", "flux-system/capability-images"}
 	regions := []struct {
 		name string
 		vars map[string]string
@@ -320,7 +331,11 @@ func TestModelPlaneTranscription_Slots85And81(t *testing.T) {
 				if rs.namespace != "model-serving" {
 					t.Errorf("slot 85 installs into %q, want model-serving", rs.namespace)
 				}
-				s := mptServes(t, sdocs, image)
+				modelImage := fmt.Sprint(mpeGet(rs.values, "model", "source"))
+				if !mptModelImage.MatchString(modelImage) {
+					t.Errorf("slot 85 takes its model from %q, want a model image of the release by digest", modelImage)
+				}
+				s := mptServes(t, sdocs, image, modelImage)
 				var names []string
 				for _, d := range sdocs {
 					names = append(names, mpeName(d))
@@ -330,8 +345,8 @@ func TestModelPlaneTranscription_Slots85And81(t *testing.T) {
 				if serves != want.serves || (!serves && len(names) != 0) {
 					t.Errorf("bp-speech renders %v; want its server %v, else nothing", names, want.serves)
 				}
-				if want.serves && (s.deployments != 1 || s.modelsClaim == "" || s.claims[s.modelsClaim] != weights) {
-					t.Errorf("bp-speech renders %d Deployments, its models volume on the claim %q, the claims %v; want one Deployment with the weights claim of %s", s.deployments, s.modelsClaim, s.claims, weights)
+				if want.serves && (s.deployments != 1 || s.modelsSize != weights) {
+					t.Errorf("bp-speech renders %d Deployments, its models volume an emptyDir of %q; want one Deployment with one of %s", s.deployments, s.modelsSize, weights)
 				}
 				base, field, model, alias := mptModel(gdocs, mptAlias)
 				_, backends := mpeAliases(t, gdocs)

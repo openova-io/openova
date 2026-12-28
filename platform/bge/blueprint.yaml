@@ -12,8 +12,8 @@ spec:
     license: MIT
     tags: [embeddings, reranker, rag, ai]
     docs: https://github.com/michaelfeil/infinity
-  visibility: listed
-  class: ai-service
+  visibility: unlisted
+  class: platform-component
   lifecycle: experimental
   owner:
     team: ai-platform
@@ -36,7 +36,7 @@ spec:
         properties:
           source:
             type: string
-            pattern: '^(oci://[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$'
+            pattern: '^((oci://)?[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$'
             description: "A model image of the Sovereign's registry by digest, or a model of the hub."
           revision:
             type: string
@@ -57,7 +57,7 @@ spec:
         properties:
           source:
             type: string
-            pattern: '^(oci://[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$'
+            pattern: '^((oci://)?[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$'
           revision:
             type: string
             pattern: '^[a-f0-9]{40}$'

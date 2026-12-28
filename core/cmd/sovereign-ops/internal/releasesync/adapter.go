@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
@@ -32,6 +33,10 @@ const ChainFile = "/var/run/release-sync/registry-chain/ca.crt"
 // source of a copy, which moves a channel tag of a release a bundle loaded.
 type flagSet struct {
 	origin, local, self []string
+	// on names the variables that are switched on (--switched-on), so a copy
+	// takes the images of their capabilities and leaves the others out; empty,
+	// the whole release is copied.
+	on []string
 }
 
 // registryClosure is the Closure of a run: the reader, the copier and the tag
@@ -121,9 +126,9 @@ func (r registryClosure) Local(ctx context.Context, channel string) (string, boo
 // only verifies it.
 func (r registryClosure) Copy(ctx context.Context, version string) error {
 	if r.offline() {
-		return r.run(ctx, r.args([]string{"--verify-only", "--version", version}, r.flags.local))
+		return r.verify(ctx, version)
 	}
-	return r.run(ctx, r.args([]string{"--version", version}, r.flags.origin, r.flags.local))
+	return r.run(ctx, r.args([]string{"--version", version}, r.flags.origin, r.flags.local, r.flags.on))
 }
 
 // MoveChannel verifies the release on the region's registry once more and
@@ -134,7 +139,7 @@ func (r registryClosure) MoveChannel(ctx context.Context, version, channel strin
 	if r.offline() {
 		from = r.flags.self
 	}
-	return r.run(ctx, r.args([]string{"--version", version, "--set-channel", channel}, from, r.flags.local))
+	return r.run(ctx, r.args([]string{"--version", version, "--set-channel", channel}, from, r.flags.local, r.flags.on))
 }
 
 func (r registryClosure) run(ctx context.Context, args []string) error {
@@ -143,6 +148,28 @@ func (r registryClosure) run(ctx context.Context, args []string) error {
 		_, _ = fmt.Fprintln(r.log, "release-sync: closure-copy: "+e)
 	}
 	return err
+}
+
+// switchedOn is the flag --switched-on with the names of the variables of
+// environ that are switched on (release.SwitchedOn), sorted; never a value.
+func switchedOn(environ []string) []string {
+	var names []string
+	for _, kv := range environ {
+		if name, value, ok := strings.Cut(kv, "="); ok && release.SwitchedOn(value) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+	return []string{"--switched-on", strings.Join(names, ",")}
+}
+
+// verify reads the release in the region's registry alone and fails unless
+// every image it needs is there with its signature.
+func (r registryClosure) verify(ctx context.Context, version string) error {
+	return r.run(ctx, r.args([]string{"--verify-only", "--version", version}, r.flags.local, r.flags.on))
 }
 
 // registryFlags are the flags of closure-copy: the origin, unless

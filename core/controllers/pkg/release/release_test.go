@@ -151,3 +151,46 @@ func TestMarshalOneByteForm(t *testing.T) {
 		t.Errorf("a twice listed artifact: %v", err)
 	}
 }
+
+// TestCapabilities: an artifact without capabilities is always needed, one with
+// some when any of them is on; the names are written sorted and once, and only
+// an image may have them, by the name of a variable.
+func TestCapabilities(t *testing.T) {
+	for _, c := range []struct {
+		names []string
+		on    map[string]bool
+		want  bool
+	}{
+		{nil, nil, true}, {nil, map[string]bool{"A": true}, true}, {[]string{"A"}, nil, false},
+		{[]string{"A"}, map[string]bool{"B": true}, false}, {[]string{"A", "B"}, map[string]bool{"B": true}, true},
+	} {
+		if got := (Artifact{Capabilities: c.names}).Needed(c.on); got != c.want {
+			t.Errorf("Needed of %v with %v on: %v", c.names, c.on, got)
+		}
+	}
+	for v, want := range map[string]bool{"": false, "false": false, "False": false, "true": true, "yes": true} {
+		if SwitchedOn(v) != want {
+			t.Errorf("SwitchedOn(%q) is %v", v, !want)
+		}
+	}
+	r := Release{SchemaVersion: SchemaVersion, Version: "1.0.0", Channel: "stable", Kubernetes: Kubernetes{"v1.31.0", "v1.31.99"},
+		Kit: Kit{"openova-io/release/catalyst-kit", d1}, Artifacts: []Artifact{
+			{Path: "proxy-quay/b", Digest: d2, Kind: KindImage, Capabilities: []string{"B_2", "A", "B_2"}}}}
+	b, err := Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := Parse(b)
+	if err != nil || strings.Join(back.Artifacts[0].Capabilities, " ") != "A B_2" {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	for name, a := range map[string]Artifact{
+		"no variable's name": {Path: "proxy-quay/b", Digest: d2, Kind: KindImage, Capabilities: []string{"a-b"}},
+		"a chart":            {Path: "openova-io/a", Digest: d2, Kind: KindChart, Capabilities: []string{"A"}},
+	} {
+		r.Artifacts = []Artifact{a}
+		if _, err := Marshal(r); err == nil || !strings.Contains(err.Error(), "artifacts[0].capabilities[0]") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

@@ -30,11 +30,15 @@ const offlineBundleJob = `{"spec":{"jobTemplate":{"spec":{"template":{
 
 const offlineBundleRelease = `{"data":{"RELEASE_RUNNING_VERSION":"1.2.3"}}`
 
+// offlineBundleVars has one capability on, one off, one never set.
+const offlineBundleVars = `{"data":{"SOVEREIGN_FQDN":"sovereign.example","MODEL_PLANE_EMBEDDINGS":"true","MODEL_PLANE_TRANSCRIPTION":"False","KEYCLOAK_OPEN_BANKING":""}}`
+
 // offlineBundleFake answers the kubectl calls of the check.
 type offlineBundleFake struct {
 	t       *testing.T
 	job     string // the CronJob; "" fails the read
 	cm      string // the ConfigMap sovereign-release
+	vars    string // the ConfigMap sovereign-variables; "" fails the read
 	ca      string // the chain Secret's ca.crt
 	create  error  // what creating the Pod returns
 	status  string // the Pod's status
@@ -56,6 +60,11 @@ func (f *offlineBundleFake) kubectl(_ kube.Region, _ context.Context, stdin io.R
 		return []byte(f.job), nil
 	case "-n flux-system get configmap sovereign-release -o json":
 		return []byte(f.cm), nil
+	case "-n flux-system get configmap sovereign-variables -o json":
+		if f.vars == "" {
+			return nil, errors.New("not found")
+		}
+		return []byte(f.vars), nil
 	case `-n flux-system get secret cutover-harbor-ca --ignore-not-found -o jsonpath={.data.ca\.crt}`:
 		return []byte(f.ca), nil
 	case "-n flux-system delete pod sov-g14-offline-bundle --ignore-not-found --timeout=1m0s":
@@ -93,7 +102,7 @@ func offlineBundleRun(t *testing.T, f *offlineBundleFake) *runner {
 }
 
 func newOfflineBundleFake() *offlineBundleFake {
-	return &offlineBundleFake{job: offlineBundleJob, cm: offlineBundleRelease, status: offlineBundleDone,
+	return &offlineBundleFake{job: offlineBundleJob, cm: offlineBundleRelease, vars: offlineBundleVars, status: offlineBundleDone,
 		logs: offlineBundleTook}
 }
 
@@ -160,7 +169,8 @@ func TestOfflineBundlePod(t *testing.T) {
 			mkCA = []string{"--from-ca", "/var/run/release-sync/registry-chain/ca.crt"}
 			loadCA = []string{"--to-ca", "/var/run/release-sync/registry-chain/ca.crt"}
 		}
-		common := []string{"--auth-file", "/var/run/release-sync/registry/config.json", "--version", "1.2.3", "--release-path", "$(REGISTRY_PATH_RELEASE)"}
+		common := []string{"--auth-file", "/var/run/release-sync/registry/config.json", "--version", "1.2.3", "--release-path", "$(REGISTRY_PATH_RELEASE)",
+			"--switched-on", "MODEL_PLANE_EMBEDDINGS,SOVEREIGN_FQDN"}
 		want := map[string][]string{
 			"bundle-make": append(append(append([]string{"bundle-make", "--from", "$(LOCAL_REGISTRY_HOST)"}, mkCA...), common...), "--output", "/var/run/offline-bundle/release.tar"),
 			"bundle-load": append(append([]string{"bundle-load", "--input", "/var/run/offline-bundle/release.tar", "--to", "$(LOCAL_REGISTRY_HOST)"}, loadCA...), common...),
@@ -227,6 +237,7 @@ func TestOfflineBundleFails(t *testing.T) {
 				f.job = strings.Replace(offlineBundleJob, `"name":"release-sync","image"`, `"name":"sync","image"`, 1)
 			}, false},
 		{"the running release is not known", "the release the region runs is not known", func(f *offlineBundleFake) { f.cm = `{"data":{}}` }, false},
+		{"the variables cannot be read", "configmap flux-system/sovereign-variables cannot be read", func(f *offlineBundleFake) { f.vars = "" }, false},
 		{"the Pod cannot be created", "cannot be created", func(f *offlineBundleFake) { f.create = errors.New("denied") }, false},
 		{"bundle-load stops", "bundle-load ended with exit code 1; release-sync waits: PodInitializing; the log of bundle-load ends: bundle-load: the bundle does not hold the release",
 			func(f *offlineBundleFake) {

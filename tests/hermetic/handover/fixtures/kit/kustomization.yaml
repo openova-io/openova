@@ -28,6 +28,7 @@ resources:
   - ../../../../../clusters/_template/bootstrap-kit/16d-bp-postgres-shared-c.yaml
   - ../../../../../clusters/_template/bootstrap-kit/19-harbor.yaml
   - ../../../../../clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml
+  - ../../../../../clusters/_template/bootstrap-kit/06d-capability-images.yaml
   - ../../../../../clusters/_template/bootstrap-kit/27-kyverno.yaml
   - ../../../../../clusters/_template/bootstrap-kit/27a-kyverno-policies.yaml
   - ../../../../../clusters/_template/bootstrap-kit/60-bp-vcluster-helmrepo.yaml

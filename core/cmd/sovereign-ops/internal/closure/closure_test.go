@@ -856,3 +856,85 @@ func TestVerifiesAfterCopy(t *testing.T) {
 		}
 	}
 }
+
+// TestCopiesTheCapabilitiesThatAreSwitchedOn: the copy leaves out an image of a
+// capability that is off and names it, copies everything of the platform and of
+// a capability that is on, and a check of the same choice is green. A capability
+// that is switched on later is refused until a second copy has fetched exactly
+// its image, whose signatures are then checked.
+func TestCopiesTheCapabilitiesThatAreSwitchedOn(t *testing.T) {
+	const capRepo, both = "proxy-ghcr/example/embeddings", "proxy-ghcr/example/shared"
+	setup := func(t *testing.T) (*fixture, string, string) {
+		x := newFixture(t)
+		upstream, _ := newKey(t)
+		one, two := x.origin.image(capRepo, "embeddings layer"), x.origin.image(both, "shared layer")
+		x.origin.sign(capRepo, one, one, upstream)
+		x.publish(t, version, append(append([]release.Artifact{}, x.arts...),
+			release.Artifact{Path: capRepo, Digest: one, Kind: release.KindImage, Tags: []string{"1.0"}, Capabilities: []string{"EMBEDDINGS"}},
+			release.Artifact{Path: both, Digest: two, Kind: release.KindImage, Capabilities: []string{"EMBEDDINGS", "TRANSCRIPTION"}}))
+		return x, one, two
+	}
+	run := func(t *testing.T, x *fixture, verify bool, on ...string) (string, error) {
+		o := x.opts(t)
+		o.SwitchedOn = map[string]bool{}
+		for _, k := range append(on, "SOVEREIGN_FQDN") { // every Sovereign has variables that are no capability
+			o.SwitchedOn[k] = true
+		}
+		if verify {
+			o.VerifyOnly, o.From = true, nil
+		}
+		ev, err := Run(context.Background(), o)
+		return strings.Join(ev, "\n"), err
+	}
+	holds := func(x *fixture, repo, d string) (ok bool) {
+		x.dest.locked(func() { _, ok = x.dest.manifests[repo][d] })
+		return ok
+	}
+
+	t.Run("switched on before the copy", func(t *testing.T) {
+		x, one, two := setup(t)
+		ev, err := run(t, x, false, "EMBEDDINGS")
+		if err != nil || strings.Contains(ev, "left out") || !holds(x, capRepo, one) || !holds(x, both, two) {
+			t.Fatalf("%v, embeddings %v, shared %v\n%s", err, holds(x, capRepo, one), holds(x, both, two), ev)
+		}
+		if ev, err := run(t, x, true, "EMBEDDINGS"); err != nil {
+			t.Fatalf("the check after the copy: %v\n%s", err, ev)
+		}
+	})
+	t.Run("switched on after the copy", func(t *testing.T) {
+		x, one, two := setup(t)
+		ev, err := run(t, x, false)
+		if err != nil || holds(x, capRepo, one) || holds(x, both, two) {
+			t.Fatalf("%v, embeddings %v, shared %v", err, holds(x, capRepo, one), holds(x, both, two))
+		}
+		for _, a := range x.arts {
+			if !holds(x, a.Path, a.Digest) {
+				t.Errorf("%s@%s of the platform is not copied", a.Path, a.Digest)
+			}
+		}
+		for _, want := range []string{"left out, EMBEDDINGS is not switched on: " + capRepo + "@" + one,
+			"left out, EMBEDDINGS or TRANSCRIPTION is not switched on: " + both + "@" + two} {
+			if !strings.Contains(ev, want) {
+				t.Errorf("the evidence does not say %q:\n%s", want, ev)
+			}
+		}
+		if ev, err := run(t, x, true); err != nil {
+			t.Fatalf("the check of the same choice: %v\n%s", err, ev)
+		}
+		if _, err := run(t, x, true, "TRANSCRIPTION"); err == nil || !strings.Contains(err.Error(), both+"@"+two+" is absent") {
+			t.Fatalf("a check with a capability whose image is not here: %v", err)
+		}
+		if _, err := run(t, x, false, "TRANSCRIPTION"); err != nil || !holds(x, both, two) || holds(x, capRepo, one) {
+			t.Fatalf("the second copy: %v, shared %v, embeddings %v", err, holds(x, both, two), holds(x, capRepo, one))
+		}
+		if _, err := run(t, x, true, "TRANSCRIPTION"); err != nil {
+			t.Fatalf("the check after the second copy: %v", err)
+		}
+	})
+	t.Run("no choice is the whole release", func(t *testing.T) {
+		x, one, two := setup(t)
+		if ev, err := Run(context.Background(), x.opts(t)); err != nil || !holds(x, capRepo, one) || !holds(x, both, two) {
+			t.Fatalf("%v\n%s", err, ev)
+		}
+	})
+}

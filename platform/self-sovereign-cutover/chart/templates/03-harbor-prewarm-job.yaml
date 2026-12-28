@@ -36,8 +36,8 @@ data:
     set -eu
     : "${HARBOR_USERNAME:=admin}"
     {{- /* An older sovereign-ops pin lacks the closure copy this step runs: it stops here, before anything is copied or deleted (tests/step03-closure-copy.sh). */}}
-    if ! /ops/sovereign-ops closure-copy --help 2>&1 | grep -q -- '-candidate-kit'; then
-      echo "[harbor-prewarm] FATAL: the image {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }} lacks the command sovereign-ops closure-copy --candidate-kit, so step 3 stops before it copies or deletes anything."
+    if ! /ops/sovereign-ops closure-copy --help 2>&1 | grep -q -- '-switched-on'; then
+      echo "[harbor-prewarm] FATAL: the image {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }} lacks the command sovereign-ops closure-copy --switched-on, so step 3 stops before it copies or deletes anything."
       exit 1
     fi
     {{- /* Unless a delivery names its release, step 3 copies the running one alone: any other, or none known, would leave the nodes and Flux on registries without it. */}}
@@ -764,10 +764,12 @@ data:
     export RELEASE_PUBLIC_KEY_B64
     _cc_version="${CANDIDATE:-${RELEASE_VERSION}}"
     if [ -n "${CANDIDATE:-}" ]; then RELEASE_CANDIDATE=""; RELEASE_CANDIDATE_KIT=""; fi
+    {{- /* The names of the Sovereign's variables that are on, never a value: the images of a capability that is off are left out (SOV-627). An unreadable list copies nothing: the step is retried. */}}
+    RELEASE_SWITCHED_ON="$(kubectl -n flux-system get configmap sovereign-variables -o go-template='{{ `{{range $k, $v := .data}}{{if and $v (ne $v "false")}}{{$k}},{{end}}{{end}}` }}')" || { echo "[harbor-prewarm] FATAL: flux-system/sovereign-variables cannot be read, so the capabilities that are switched on are unknown: nothing is copied"; exit 1; }
     set -- --from "${ORIGIN_REGISTRY_HOST}" --from-scheme "${ORIGIN_REGISTRY_SCHEME}" \
       --to "${HARBOR_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
       --release-path "${REGISTRY_PATH_RELEASE}" \
-      --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "${_cc_version}"
+      --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "${_cc_version}" ${RELEASE_SWITCHED_ON:+--switched-on "${RELEASE_SWITCHED_ON}"}
     if [ -n "${RELEASE_CANDIDATE}" ]; then set -- "$@" --candidate "${RELEASE_CANDIDATE}" --candidate-kit "${RELEASE_CANDIDATE_KIT}"; fi
     if [ -n "${ORIGIN_REGISTRY_CA_B64}" ]; then printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d > /tmp/origin-ca.pem; set -- "$@" --from-ca /tmp/origin-ca.pem; fi
     if [ -n "${LOCAL_REGISTRY_CA_B64}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /tmp/to-ca.pem; set -- "$@" --to-ca /tmp/to-ca.pem; fi
@@ -855,6 +857,7 @@ data:
         --from-literal=release-version="${_cc_version}" \
         --from-literal=release-candidate="${RELEASE_CANDIDATE}" \
         --from-literal=release-candidate-kit="${RELEASE_CANDIDATE_KIT}" \
+        --from-literal=release-switched-on="${RELEASE_SWITCHED_ON}" \
         --dry-run=client -o yaml | kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" apply --server-side --force-conflicts --field-manager=self-sovereign-cutover -f -
       kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" delete job "${jobname}" --ignore-not-found=true >/dev/null 2>&1 || true
       sed "s/__REGION__/${region}/g; s/__REGISTRY_PIN_IP__/${_pin_ips:-}/g" /secondary-harbor-prewarm/secondary-harbor-prewarm-job.yaml >/tmp/sec-harbor-job.yaml

@@ -1,0 +1,8 @@
+# The values that switch the chart on, for the NodePort check only
+# (scripts/check-no-nodeports.sh): at its defaults it renders nothing.
+consume: local
+runningVersion: 0.0.0
+capabilities:
+  EXAMPLE: "true"
+image:
+  tag: "0000000"

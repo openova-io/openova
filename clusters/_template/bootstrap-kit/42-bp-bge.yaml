@@ -22,21 +22,23 @@
 # model-serving only (the network policies of slot 26 select it), and its
 # gateway reaches the primary's gateway over the mesh.
 #
-# The weights: the server fetches each hf:// model at its pinned revision from
-# the model hub at its first start, into the weights claim of cache (10Gi of
-# the Sovereign's default class), which keeps them across restarts. oci://
-# model images of the Sovereign's registry would need no fetch; none is
-# published yet.
+# The weights: each model is an image of the release, listed with its digest in
+# tools/guards/cmd/model-images. The kubelet pulls it like every other image,
+# after the cutover from the Sovereign's own registry, and an init container
+# copies the files into the Pod. No Pod reaches the model hub, so a restart
+# needs no site outside (ADR-0002). There is no weights claim: the image is the
+# copy that lasts, and a Pod without a volume moves to any node.
 #
 # The namespace's one policy is the allow file of slot 26 (PRD-212,
 # platform/network-policies/chart/templates/allow/model-serving.yaml): the
-# meter of model-gateway in on 7997, the kubelet's probes, DNS and the model
-# hub out. So the chart's own NetworkPolicy is off here (networkPolicy.enabled
-# false), as slot 39 does for vllm: one writer of the namespace's rules.
+# meter of model-gateway in on 7997, the kubelet's probes, and DNS out. So the
+# chart's own NetworkPolicy is off here (networkPolicy.enabled false), as slot
+# 39 does for vllm: one writer of the namespace's rules.
 #
-# dependsOn: storage-ready (slot 15b): the weights claim binds a volume of the
-# default class. Nothing waits for this release: slot 81 does not, because the
-# release serves only where the key is true.
+# dependsOn: storage-ready (slot 15b), the last step of the region's foundation;
+# the release itself binds no volume. The speech slot 85 waits for this release, which owns the
+# namespace both serve in; slot 81 does not, because the release serves only
+# where the key is true.
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -54,6 +56,9 @@ spec:
   dependsOn:
     - name: storage-ready
       namespace: flux-system
+    # The images of the capability come first (slot 06d, SOV-627).
+    - name: capability-images
+      namespace: flux-system
   chart:
     spec:
       chart: bp-bge
@@ -63,15 +68,21 @@ spec:
         name: bp-flux
         namespace: flux-system
   # The function test (one embedding of the declared length) runs after each
-  # install and upgrade; its bound T is the chart default of 300 seconds, so the
-  # install, upgrade and test timeouts are 5m (docs/RUNBOOKS.md section 4.5).
-  # Where the release serves nothing the chart renders no test.
+  # install and upgrade. Its bound T, values.functionTest.timeoutSeconds, is
+  # 1800 seconds and the install and upgrade timeouts are the same 30m
+  # (docs/RUNBOOKS.md section 4.5), because the first start pulls the server's
+  # image, 779 MB, and both model images, 586 MB, before the server can answer:
+  # at 2.3 MB/s, the rate one creation measured, the image alone takes 5.6
+  # minutes. A release that runs out of time is uninstalled and starts again,
+  # and slot 85 and the hand-over wait for it. The test itself runs against a
+  # started server: 5m. Where the release serves nothing the chart renders no
+  # test and no Pod to wait for.
   install:
-    timeout: 5m
+    timeout: 30m
     remediation:
       retries: 5
   upgrade:
-    timeout: 5m
+    timeout: 30m
     remediation:
       retries: 3
   test:
@@ -85,19 +96,19 @@ spec:
     # aliases of slot 81 name the two servedName values; check PRD-G04 reads
     # embedding.dimensions from this HelmRelease.
     embedding:
-      source: hf://ibm-granite/granite-embedding-107m-multilingual
-      revision: d6cffd338414d6a1c1f5decfad5fec62eebc90d5
+      source: ghcr.io/openova-io/openova/model-granite-embedding-107m-multilingual@sha256:9d982fb5eece2c973b6607d8efc68733a160d49437c45611e9902cdfac33cdfc
+      revision: ""
       servedName: granite-embedding-107m-multilingual
       dimensions: 384
     reranker:
-      source: hf://cross-encoder/mmarco-mMiniLMv2-L12-H384-v1
-      revision: 1427fd652930e4ba29e8149678df786c240d8825
+      source: ghcr.io/openova-io/openova/model-mmarco-mminilmv2-l12-h384-v1@sha256:64a5555afac2fda5c070b709558181cb80dc14a4097deb401675dcdc692486c8
+      revision: ""
       servedName: mmarco-mminilmv2-l12-h384-v1
     # The chart's server image, by the same digest, pulled through the Harbor
     # proxy: the policy harbor-proxy-pull of the kit refuses any other source
     # after the hand-over window.
     image: harbor.openova.io/proxy-dockerhub/michaelf34/infinity:0.0.78-cpu@sha256:5401a057f16f82a7a1202369f674dc15695fe37d8517f3c0263fdfb88b2e2717
-    cache:
-      sizeGi: 10
+    functionTest:
+      timeoutSeconds: 1800
     networkPolicy:
       enabled: false

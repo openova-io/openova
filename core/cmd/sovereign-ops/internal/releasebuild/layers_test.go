@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 // realTree is the source tree of this checkout.
@@ -30,6 +32,7 @@ func realKit(t *testing.T) *kitSources {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sets, _ = capabilitySets(sets) // as the build does
 	k, err := readKit(dir, sets)
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +275,7 @@ func TestTheReleaseListsTheMeshAPIServer(t *testing.T) {
 		},
 		render: helmTemplate("helm"),
 	}
-	images, err := chartImages(context.Background(), d, j, t.TempDir())
+	images, err := chartImages(context.Background(), d, j, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,4 +289,118 @@ func TestTheReleaseListsTheMeshAPIServer(t *testing.T) {
 		t.Fatalf("the renderings of %s list no image quay.io/cilium/clustermesh-apiserver, which the mesh API server of a two-region Sovereign pulls", j.where)
 	}
 	t.Logf("the mesh API server's image: %s", strings.Join(mesh, "; "))
+}
+
+// TestTheReleaseListsTheCapabilitiesOfACreation: the slots of the capabilities
+// a creation may switch on (bp-bge by MODEL_PLANE_EMBEDDINGS, bp-speech by
+// MODEL_PLANE_TRANSCRIPTION, bp-keycloak by KEYCLOAK_OPEN_BANKING), with the
+// charts of this tree, give the build the image the capability runs. The first
+// two charts render nothing until their key is true, the third no open-banking
+// init container, so a release built without a value set that holds the keys
+// leaves a Sovereign created with them without the images. Each such image is
+// listed with its key and no other, and every image a rendering with all of them
+// off holds is listed with none, so the copy leaves out no image of the platform
+// and none of a capability that is on. The test downloads nothing: the library chart of the first two gives no object and is an empty
+// stand-in, the dependencies of the third lie in this tree (own).
+func TestTheReleaseListsTheCapabilitiesOfACreation(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Fatal("helm is not on PATH: the build renders with it")
+	}
+	k := realKit(t)
+	sets, err := readValueSets(realTree, defaultValueSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, only := capabilitySets(sets)
+	// An Organization installs a listed Blueprint of another class without the
+	// kit's key, and its image would not be in the region's registry.
+	for name, c := range map[string]struct {
+		folder, image, key string
+		own                bool
+	}{
+		"bp-bge":      {"bge", "michaelf34/infinity:", "MODEL_PLANE_EMBEDDINGS", false},
+		"bp-speech":   {"speech", "speaches-ai/speaches:", "MODEL_PLANE_TRANSCRIPTION", false},
+		"bp-keycloak": {"keycloak", "openova-io/openova/keycloak-fapi-consent:", "KEYCLOAK_OPEN_BANKING", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var bp struct {
+				Spec struct{ Class, Visibility string }
+			}
+			b, err := os.ReadFile(filepath.Join(realTree, "platform", c.folder, "blueprint.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := yaml.Unmarshal(b, &bp); err != nil {
+				t.Fatal(err)
+			}
+			if bp.Spec.Class != "platform-component" || bp.Spec.Visibility != "unlisted" {
+				t.Errorf("%s is %s and %s: the image of a capability is copied by the kit's key alone, so only the kit may install its Blueprint",
+					name, bp.Spec.Visibility, bp.Spec.Class)
+			}
+			standIn, skip := map[string]string{
+				"charts/common/Chart.yaml": "apiVersion: v2\nname: common\nversion: 0.1.3\ntype: library\n",
+			}, "charts"
+			if c.own {
+				standIn, skip = map[string]string{"charts/.keep": ""}, "charts/secrets-lib"
+			}
+			chart := writeTree(t, standIn)
+			if err := copyTree(filepath.Join(realTree, "platform", c.folder, "chart"), chart, skip); err != nil {
+				t.Fatal(err)
+			}
+			if c.own {
+				if err := copyTree(filepath.Join(realTree, "platform", "secrets-lib", "chart"), filepath.Join(chart, "charts", "secrets-lib"), "tests"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var j *chartJob
+			for _, s := range k.slots {
+				if strings.Contains(s.where, "(HelmRelease "+name+")") {
+					j = &chartJob{r: s.chart, where: s.where, slots: []*slot{s}}
+				}
+			}
+			if j == nil {
+				t.Fatalf("the kit has no slot of %s", name)
+			}
+			d := deps{
+				fetch: func(_ context.Context, _ ref, dst string) (string, error) {
+					out := filepath.Join(dst, name)
+					return out, copyTree(chart, out, "")
+				},
+				render: helmTemplate("helm"),
+			}
+			images, err := chartImages(context.Background(), d, j, t.TempDir(), only)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed := map[string]string{} // an image, and the keys the release lists it with
+			for _, f := range capabilityImages(images) {
+				if was, ok := listed[f.value]; ok && was != f.only {
+					t.Errorf("%s is listed with %q and with %q", f.value, was, f.only)
+				}
+				listed[f.value] = f.only
+			}
+			for _, f := range images {
+				if f.only == "" && listed[f.value] != "" {
+					t.Errorf("%s runs with every capability off and is listed with %s", f.value, listed[f.value])
+				}
+			}
+			ran := false
+			for image, keys := range listed {
+				if keys != "" {
+					t.Logf("%s: %s", keys, image)
+				}
+				if strings.Contains(image, c.image) {
+					ran = true
+					if keys != c.key {
+						t.Errorf("%s is listed with %q, want %q", image, keys, c.key)
+					}
+				} else if keys != "" && keys != c.key {
+					t.Errorf("%s of %s is listed with %q", image, name, keys)
+				}
+			}
+			if !ran {
+				t.Errorf("the renderings of %s list no image %s, which a Sovereign created with this capability pulls", j.where, c.image)
+			}
+		})
+	}
 }

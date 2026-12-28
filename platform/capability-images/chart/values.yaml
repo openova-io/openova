@@ -1,0 +1,18 @@
+# Where the Sovereign takes its images from. `origin`: the registry of its
+# parent, which holds the whole release, so there is nothing to fetch and the
+# chart renders nothing. Any other value: its own registry.
+consume: origin
+
+# The release that runs; `sovereign-ops capability-images` refuses to run
+# without one. Here it only makes a new release a new Job.
+runningVersion: ""
+
+# Every switch of a capability whose images the release lists apart from the
+# platform, with its value. A switch is on when its value is neither empty nor
+# "false", the same reading as release.SwitchedOn in core/controllers.
+capabilities: {}
+
+image:
+  repository: ghcr.io/openova-io/openova/sovereign-ops
+  # The slot sets the tag; the build of sovereign-ops writes it there.
+  tag: ""

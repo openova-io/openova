@@ -238,11 +238,12 @@ func outsideKubernetes(ctx context.Context, k Cluster, rel *release.Release) (st
 	return "", nil
 }
 
-// wiring is what Main hands a run: the environment, the region's cluster,
-// the reader, the copier and the tag lister of closure-copy and the mounted
+// wiring is what Main and CapabilityImagesMain hand a run: the environment, the region's
+// cluster, the reader, the copier and the tag lister of closure-copy and the mounted
 // files.
 type wiring struct {
 	getenv          func(string) string
+	environ         func() []string
 	cluster         func() (Cluster, error)
 	read            func(context.Context, []string, io.Writer) (*release.Release, error)
 	copy            func(context.Context, []string, io.Writer) ([]string, error)
@@ -251,7 +252,7 @@ type wiring struct {
 }
 
 // production is the wiring of the CronJob.
-var production = wiring{getenv: os.Getenv, cluster: regionCluster, read: closure.ReadRelease, copy: closure.Main,
+var production = wiring{getenv: os.Getenv, environ: os.Environ, cluster: regionCluster, read: closure.ReadRelease, copy: closure.Main,
 	tags: closure.ReleaseTags, auth: AuthFile, chainFile: ChainFile}
 
 // regionCluster is the API server of the Pod's own cluster.
@@ -276,19 +277,31 @@ func (w wiring) main(ctx context.Context, args []string, stderr io.Writer) ([]st
 	if evidence, done, err := c.idle(); done {
 		return evidence, err
 	}
-	dir, err := os.MkdirTemp("", "release-sync-")
+	cl, done, err := w.closure(stderr)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	flags, err := registryFlags(w.getenv, w.auth, w.chainFile, dir)
-	if err != nil {
-		return nil, err
-	}
+	defer done()
 	k, err := w.cluster()
 	if err != nil {
 		return nil, err
 	}
-	cl := registryClosure{flags: flags, log: stderr, read: w.read, copy: w.copy, tags: w.tags}
 	return Run(ctx, c, cl, k, stderr)
+}
+
+// closure is the closure of this Sovereign's variables; done removes what it
+// keeps on disk.
+func (w wiring) closure(log io.Writer) (cl registryClosure, done func(), err error) {
+	dir, err := os.MkdirTemp("", "release-sync-")
+	if err != nil {
+		return cl, nil, err
+	}
+	done = func() { _ = os.RemoveAll(dir) }
+	flags, err := registryFlags(w.getenv, w.auth, w.chainFile, dir)
+	if err != nil {
+		done()
+		return cl, nil, err
+	}
+	flags.on = switchedOn(w.environ())
+	return registryClosure{flags: flags, log: log, read: w.read, copy: w.copy, tags: w.tags}, done, nil
 }

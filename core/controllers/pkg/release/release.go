@@ -73,6 +73,29 @@ type Artifact struct {
 	Digest string   `json:"digest"`
 	Kind   string   `json:"kind"`
 	Tags   []string `json:"tags,omitempty"`
+	// Capabilities are the variables of the kit that switch on the
+	// capabilities this image belongs to, for an image nothing else of the
+	// release uses. Empty: the image is of the base and always needed. Only
+	// an image carries it (SOV-627).
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// Needed says whether an installation needs a, when on holds the variables it
+// has switched on: a is of the base, or of one capability that is on.
+func (a Artifact) Needed(on map[string]bool) bool {
+	for _, c := range a.Capabilities {
+		if on[c] {
+			return true
+		}
+	}
+	return len(a.Capabilities) == 0
+}
+
+// SwitchedOn says whether the value of a variable of the kit switches a
+// capability on: any value but the empty one and false. A value nobody
+// expected counts as on, so an image is copied for it and never left out.
+func SwitchedOn(value string) bool {
+	return value != "" && !strings.EqualFold(value, "false")
 }
 
 var (
@@ -82,6 +105,7 @@ var (
 	rangeRe   = regexp.MustCompile(`^(>=|<=|>|<|=)?` + semver + `( (>=|<=|>|<|=)?` + semver + `)*$`)
 	digestRe  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	pathRe    = regexp.MustCompile(`^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$`)
+	varRe     = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 	tagRe     = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
 )
 
@@ -173,6 +197,11 @@ func (r *Release) Validate() error {
 				return bad(fmt.Sprintf("%s.tags[%d]", f, j), t, "an OCI tag")
 			}
 		}
+		for j, c := range a.Capabilities {
+			if !varRe.MatchString(c) || a.Kind != KindImage {
+				return bad(fmt.Sprintf("%s.capabilities[%d]", f, j), c, "a variable of the kit, on an image")
+			}
+		}
 	}
 	return nil
 }
@@ -182,6 +211,7 @@ func Marshal(r Release) ([]byte, error) {
 	r.Artifacts = append([]Artifact(nil), r.Artifacts...)
 	for i := range r.Artifacts {
 		r.Artifacts[i].Tags = sortedSet(r.Artifacts[i].Tags)
+		r.Artifacts[i].Capabilities = sortedSet(r.Artifacts[i].Capabilities)
 	}
 	sort.Slice(r.Artifacts, func(i, j int) bool {
 		a, b := r.Artifacts[i], r.Artifacts[j]
