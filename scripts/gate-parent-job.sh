@@ -79,8 +79,12 @@
 #        and plan prints commit=false, result=NOT-MEASURED (FAIL for unreachable) and the line
 #        discovery=true in every state, a complete chain's too. Any value of GATE_DISCOVERY but empty
 #        or false is a discovery run.
-#   gate-parent-job.sh redact [json]         stdin to stdout without the session and credential values that the browser
-#                                            harness may print (redact); json: a result file, which stays valid JSON
+#   gate-parent-job.sh redact [json|stream]  stdin to stdout without the session and credential values that the browser
+#                                            harness may print (redact); json: a result file, which stays valid JSON;
+#                                            stream: a log that is still being written, line by line
+#   gate-parent-job.sh stale-users browser|sso <fqdn>
+#        Reads the realm's users as JSON on stdin and prints the ids that the run GATE_RUN may delete: its own and those
+#        older than 4 hours (stale_users).
 #   gate-parent-job.sh recipe job <base>|probe|browser <job image>   prints a generated Containerfile
 #   gate-parent-job.sh inner addresses|live|regions|update|browser   in the Job, container gate
 #   gate-parent-job.sh probe                 in the Job, container probe (live only)
@@ -738,8 +742,9 @@ cleanup_names() { # $1 the folder of the run
   local f="$1/name" name s rc=0 view policy="deleted its NetworkPolicy"
   [ -s "$f" ] || return 0
   name="$(cat "$f")"
-  # A Pod whose container gate still works needs its network to delete its users. The NetworkPolicy belongs to that Pod
-  # (cmd_run), so Kubernetes removes it once the Pod is gone.
+  # A container gate that works, or may still start, needs its network to delete its users, whatever the other container
+  # does. The NetworkPolicy belongs to that Pod (cmd_run), so Kubernetes removes it once the Pod is gone. Only without a
+  # Pod, or once the container gate has ended, is it deleted here.
   view="$(pod_view "$name" 2> /dev/null)" || view=unread
   pk delete job "$name" --ignore-not-found --wait=false --cascade=background > /dev/null || rc=1
   if [ -s "$1/secrets" ]; then
@@ -748,11 +753,10 @@ cleanup_names() { # $1 the folder of the run
       pk delete secret "$s" --ignore-not-found --wait=false > /dev/null || rc=1
     done < "$1/secrets"
   fi
-  if [ "$view" = started ] || [ "$view" = unread ]; then
-    policy="its NetworkPolicy goes with its Pod"
-  elif [ -e "$1/policy.json" ]; then
-    pk delete networkpolicy "$name" --ignore-not-found --wait=false > /dev/null || rc=1
-  fi
+  case "$view" in
+    none | ended*) [ ! -e "$1/policy.json" ] || pk delete networkpolicy "$name" --ignore-not-found --wait=false > /dev/null || rc=1 ;;
+    *) policy="its NetworkPolicy goes with its Pod" ;;
+  esac
   [ "$rc" = 0 ] && echo "gate-parent-job: deleted the Job $name and its Secrets; $policy" >&2
   return $rc
 }
@@ -1390,6 +1394,7 @@ browser_users() { # the gate's users of this Sovereign, id,username a line
 browser_cleanup() { # deletes the users and the sessions of this run; runs once, also when the Job is stopped
   local list role id
   [ "$BROWSER_OPEN" = 1 ] || return 0
+  trap '' TERM INT # a stop during the deletion does not cut it
   BROWSER_OPEN=0
   touch "$SHARED/browser.skip"
   rm -rf "$SHARED/sessions"
@@ -2091,6 +2096,20 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
   ( cmd_cleanup --out "$T/c1" ) > "$T/c1.out" 2>&1
   ! grep -q 'delete networkpolicy' "$T/calls" && grep -q 'delete job gate-45-1-live-x' "$T/calls" && grep -q 'delete secret gate-45-1-live-x' "$T/calls"
   ok $? "cleanup: while the container gate still runs its NetworkPolicy is left to its Pod, the Job and the Secret are deleted"
+  POLICY_LEFT() { # the variables of the stub: whether a cleanup leaves the NetworkPolicy to the Pod
+    reset_stub
+    ( export "$@"; cmd_cleanup --out "$T/c1" ) > /dev/null 2>&1
+    grep -q 'delete job gate-45-1-live-x' "$T/calls" && ! grep -q 'delete networkpolicy' "$T/calls"
+  }
+  local why_c rc_c=0
+  for why_c in ImagePullBackOff ErrImagePull ContainerCreating CreateContainerConfigError InvalidImageName; do
+    POLICY_LEFT "STUB_PROBE={\"waiting\": {\"reason\": \"$why_c\"}}" || { echo "deleted while the other container is in $why_c"; rc_c=1; }
+  done
+  ok "$rc_c" "cleanup: while the container gate still runs its NetworkPolicy is left to its Pod, whatever keeps the other container from starting"
+  POLICY_LEFT STUB_GATE=waiting
+  ok $? "cleanup: a container gate that may still start keeps its NetworkPolicy, which goes with its Pod"
+  ! POLICY_LEFT STUB_GATE=terminated && ! POLICY_LEFT STUB_NO_POD=9 && ! POLICY_LEFT STUB_GATE=terminated 'STUB_PROBE={"running": {}}'
+  ok $? "cleanup: without a Pod, or once the container gate has ended, the NetworkPolicy is deleted"
   local bad_r rc_r=0
   for bad_r in '' '203.0.113.0/24' 'console.hw307.omani.works'; do
     reset_stub
@@ -2338,9 +2357,20 @@ STUB
   local WF="$TOOLS/.github/workflows/foundation-gate.yaml"
   [ "$(grep -c 'gate-parent-job.sh"\? stale-users ' "$WF")" = 2 ] && [ "$(grep -c -- '--fields id,username,createdTimestamp' "$WF")" = 2 ]
   ok $? "workflow: the steps on the hosted machine choose the users to delete by the same rule"
-  grep -A1 '^          path: candidate' "$WF" | grep -q 'fetch-depth: 0' && grep -q -- '--record | bash scripts/gate-parent-job.sh redact stream | tee' "$WF" \
-    && grep -q 'gate-parent-job.sh prune-images "$COMMIT"' "$WF"
-  ok $? "workflow: the images get the history, the log of the suite is filtered, old images are removed"
+  grep -q 'gate-parent-job.sh prune-images "$COMMIT"' "$WF"; ok $? "workflow: old images are removed"
+  # The step runs in the tree of the commit under test, whose own copy of this script may be older and without the filter.
+  grep -q -- '--record 2>&1 | bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" redact stream | tee' "$WF" && ! grep -q 'bash scripts/gate-parent-job.sh redact' "$WF"
+  ok $? "workflow: all that the suite prints on the hosted machine is filtered, by the workflow's own copy of this script"
+  local wf_i n_i=0 rc_i=0
+  for wf_i in "$TOOLS"/.github/workflows/*.yaml; do
+    grep -q 'gate-parent-job.sh"\? image ' "$wf_i" || continue
+    n_i=$((n_i + 1))
+    [ "$(grep -c '^          path: candidate$' "$wf_i")" -gt 0 ] \
+      && [ "$(grep -c '^          path: candidate$' "$wf_i")" = "$(grep -A1 '^          path: candidate$' "$wf_i" | grep -c '^          fetch-depth: 0\( \|$\)')" ] \
+      || { echo "a checkout of the candidate without its history: $(basename "$wf_i")"; rc_i=1; }
+  done
+  [ "$rc_i" = 0 ] && [ "$n_i" = 2 ]
+  ok $? "workflow: every workflow that builds the images checks the candidate out with its history"
 
   # mode browser: the Job
   local BI="ghcr.io/openova-io/openova/x@sha256:$(printf 'b%.0s' {1..64})" CHECKS="ACC-G04 INF-G12"
@@ -2489,6 +2519,11 @@ STUB
   grep -qx 'GATE-OUTPUT not_run=no session could be made for the user gate-74-second' "$T/b5/out" && [ ! -e "$T/b5/shared/browser.go" ] \
     && [ -e "$T/b5/shared/browser.skip" ] && [ "$(browser_left b5)" = "$KEPT" ]
   ok $? "browser: when a session cannot be made the harness is not started, and the users made so far are deleted"
+  # shellcheck disable=SC2016  # browser_case expands it
+  browser_case b7 'echo 1 > "$SHARED/browser.rc"; touch "$SHARED/browser.done"
+    eval "realm_$(declare -f kc)"; kc() { case "$*" in "delete users/2"*) kill -TERM "$BASHPID" ;; esac; realm_kc "$@"; }'
+  [ "$(browser_left b7)" = "$KEPT" ]
+  ok $? "browser: a Job that is stopped while it deletes its users still deletes all of them"
 
   # What Playwright writes when a request with the session is refused, in every file of the harness.
   # shellcheck disable=SC2016  # browser_case expands it
