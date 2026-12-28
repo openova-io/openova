@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -287,6 +288,51 @@ func TestPatchSecondaryCrossRegionHosts_ReadsVariablesConfigMap(t *testing.T) {
 	// The primary is never patched.
 	if data := wiredValues(t, fx, fx.primaryKubeconfigPath); data != nil {
 		t.Errorf("the primary got the wiring %v; the function must leave the primary alone", data)
+	}
+}
+
+// recordingGit is a crossregion.GitWiring that remembers what it was given.
+type recordingGit struct{ got []map[string]string }
+
+func (g *recordingGit) SetWiring(_ context.Context, _ kubernetes.Interface, values map[string]string) (bool, error) {
+	g.got = append(g.got, values)
+	return false, nil
+}
+
+// TestPatchSecondaryCrossRegionHosts_GivesGitTheValuesInForce: Git holds the
+// follower's wiring and every value is in force in the cluster already. Git
+// still gets every value, so one that is missing there is committed (SOV-628).
+func TestPatchSecondaryCrossRegionHosts_GivesGitTheValuesInForce(t *testing.T) {
+	want := map[string]string{
+		clusterMeshKeycloakPGHostSubstituteKey:  clusterMeshSharedPGMeshRWHost,
+		clusterMeshGiteaPGHostSubstituteKey:     clusterMeshSharedPGMeshRWHost,
+		clusterMeshHarborPGHostSubstituteKey:    clusterMeshSharedPGMeshRWHost,
+		clusterMeshHarborRedisTypeSubstituteKey: clusterMeshHarborRedisExternalType,
+		clusterMeshHarborRedisAddrSubstituteKey: clusterMeshHarborRedisMeshAddr,
+	}
+	fx := newTestFixture(t, []bool{true, true})
+	useVariablesConfigMapInFixture(t, fx, map[string]string{clusterMeshSharedPGSubstituteKey: "true"})
+	follower := fx.clients[fx.secondaryKubeconfigPath]
+	if _, err := follower.CoreV1().ConfigMaps(fluxSystemNamespace).Create(context.Background(), &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: crossregion.WiringConfigMap, Namespace: fluxSystemNamespace,
+			Labels: map[string]string{"kustomize.toolkit.fluxcd.io/name": "sovereign-region"}},
+		Data: want,
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
+	defer restoreDyn()
+	git := &recordingGit{}
+	fx.handler.WiringGit = git
+	t.Setenv("SOVEREIGN_FQDN", fx.dep.Request.SovereignFQDN)
+
+	fx.handler.patchSecondaryCrossRegionHosts(context.Background(), fx.dep, []regionSlot{
+		{key: "", kubeconfigPath: fx.primaryKubeconfigPath, clientset: fx.clients[fx.primaryKubeconfigPath]},
+		{key: "hel1-1", kubeconfigPath: fx.secondaryKubeconfigPath, clientset: follower},
+	})
+
+	if len(git.got) != 1 || !maps.Equal(git.got[0], want) {
+		t.Errorf("Git got %v, want one call with %v", git.got, want)
 	}
 }
 
