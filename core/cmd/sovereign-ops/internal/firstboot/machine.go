@@ -40,6 +40,8 @@ const machineUsage = "usage: firstboot (machine-check | machine-prepare) --plan 
 const (
 	// machineRecord is what the program changed on the machine.
 	machineRecord = stateDir + "/machine.json"
+	// machineBootLog is the log of the first boot on such a machine.
+	machineBootLog = stateDir + "/boot.log"
 	// The last line of the evidence begins with one of these words.
 	machineFits    = "fits"
 	machineReady   = "ready"

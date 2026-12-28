@@ -333,7 +333,7 @@ func TestTheMachinesOwnFirstLogStays(t *testing.T) {
 	s := newStandIn(t)
 	s.put(nodeLog, "of the owner\n")
 	s.ready(testPlan(diskA))
-	if out, err := s.m.remove(context.Background(), true); err != nil || !strings.Contains(strings.Join(out, "\n"), nodeLog) {
+	if out, err := s.m.remove(context.Background(), true); err != nil || strings.Contains(strings.Join(out, "\n"), nodeLog) {
 		t.Fatalf("%v, %v", out, err)
 	}
 	if s.read(nodeLog) != "of the owner\n" {

@@ -62,6 +62,9 @@ type boot struct {
 	sealOpened bool
 
 	nodeIP, nodeExternalIP string
+
+	// docBody reads the document from a file or the standard input.
+	docBody func() ([]byte, error)
 }
 
 type step struct {
@@ -488,7 +491,15 @@ func (b *boot) cilium(ctx context.Context) error {
 		return func() error { _, err := b.r.Run(ctx, c); return err }
 	}
 	try := func(f func() error) error { return b.retry(ctx, 5, every(10*time.Second), f) }
-	err := try(func() error {
+	install := []string{"upgrade", "--install", "cilium", "cilium/cilium", "--version", "1.20.4", "-n", "kube-system", "-f", b.path(catalystDir + "/cilium-values.yaml")}
+	plain, err := b.withoutEncryption(ctx)
+	if err != nil {
+		return b.fail(ctx, "cilium-bootstrap-FAILED", err)
+	}
+	if plain {
+		install = append(install, "--set", "encryption.enabled=false")
+	}
+	err = try(func() error {
 		script, err := b.r.Run(ctx, Cmd{Name: "curl", Args: []string{"-sSL", "https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3"}, Capture: true})
 		if err != nil {
 			return err
@@ -498,7 +509,7 @@ func (b *boot) cilium(ctx context.Context) error {
 	})
 	for _, c := range []Cmd{
 		{Name: "helm", Args: []string{"repo", "add", "cilium", "https://helm.cilium.io/"}, Env: env},
-		{Name: "helm", Args: []string{"upgrade", "--install", "cilium", "cilium/cilium", "--version", "1.20.4", "-n", "kube-system", "-f", b.path(catalystDir + "/cilium-values.yaml")}, Env: env},
+		{Name: "helm", Args: install, Env: env},
 		{Name: "kubectl", Args: []string{"--kubeconfig=" + b.path(k3sKubeconfig), "-n", "kube-system", "rollout", "status", "ds/cilium", "--timeout=240s"}},
 	} {
 		if err == nil {
@@ -509,6 +520,41 @@ func (b *boot) cilium(ctx context.Context) error {
 		return b.fail(ctx, "cilium-bootstrap-FAILED", err)
 	}
 	return nil
+}
+
+// ciliumMachineValues is the ConfigMap the kit's release bp-cilium reads its
+// optional values from. The pack of a given machine leaves it out of Git,
+// because its one value is a fact of the machine's kernel, as the entries of
+// sovereign-variables are facts of the installation.
+const ciliumMachineValues = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cilium-mesh-values
+  namespace: flux-system
+  labels:
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  values.yaml: |
+    cilium:
+      encryption:
+        enabled: false
+`
+
+// withoutEncryption tells whether the network agent must run without the
+// encryption between nodes: only on a machine its owner gave whose kernel has
+// no module for it. That machine is the whole cluster, so no traffic between
+// nodes exists. On every other node the agent keeps it, and a kernel without
+// the module fails there as before.
+func (b *boot) withoutEncryption(ctx context.Context) (bool, error) {
+	given, err := b.givenMachine()
+	if err != nil || !given {
+		return false, err
+	}
+	if _, err := b.r.Run(ctx, Cmd{Name: "modprobe", Args: []string{"-n", "-q", "wireguard"}}); err == nil {
+		return false, nil
+	}
+	b.logf("[cilium] this kernel has no wireguard module: one machine, no traffic between nodes, encryption off")
+	return true, nil
 }
 
 // providerID runs the pack's provider-ID items; like today they are best effort.
@@ -610,6 +656,15 @@ func (b *boot) variables(ctx context.Context) error {
 	}
 	if err == nil {
 		err = b.apply(ctx, "-n", "flux-system", "create", "secret", "generic", "release-signing-key", "--from-file=cosign.pub="+keyFile)
+	}
+	// Before Flux knows its source, so that the first installation of the kit's
+	// network release already finds it.
+	plain := false
+	if err == nil {
+		plain, err = b.withoutEncryption(ctx)
+	}
+	if err == nil && plain {
+		_, err = b.kubectl(ctx, []byte(ciliumMachineValues), false, "apply", "-f", "-")
 	}
 	if err == nil {
 		_, err = b.kubectl(ctx, nil, false, "apply", "-f", filepath.Join(dir, "flux-bootstrap.yaml"))

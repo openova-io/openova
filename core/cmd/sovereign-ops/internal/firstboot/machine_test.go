@@ -408,7 +408,7 @@ func (s *standIn) install() {
 	for _, p := range []string{"/usr/local/bin/k3s", "/usr/local/bin/kubectl", "/usr/local/bin/helm", "/usr/local/bin/k3s-killall.sh", "/usr/local/bin/k3s-uninstall.sh",
 		"/etc/systemd/system/k3s.service", "/etc/rancher/k3s/k3s.yaml", "/etc/node-content/version", "/opt/cni/bin/cilium-cni", "/etc/cni/net.d/05-cilium.conflist",
 		rancherDir + "/k3s/server/db/state", kubeletDir + "/pods/one/file", volumesDir + "/pvc-one/data", catalystDir + "/variables.env", doneDir + "/complete",
-		"/var/log/pods/one/0.log", nodeLog, "/etc/sysctl.d/99-zzz-override_cilium.conf", "/etc/systemd/resolved.conf.d/90-no-stub.conf"} {
+		"/var/log/pods/one/0.log", machineBootLog, "/etc/sysctl.d/99-zzz-override_cilium.conf", "/etc/systemd/resolved.conf.d/90-no-stub.conf"} {
 		s.put(p, "of the cluster")
 	}
 	s.put("/etc/resolv.conf", "nameserver 192.0.2.53\n")

@@ -147,14 +147,6 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 			return err
 		}
 	}
-	// The first boot writes on in the log of the machine's own cloud-init.
-	if !slices.Contains(rec.Before, nodeLog) {
-		if err := m.clear(nodeLog); err != nil {
-			return err
-		}
-	} else {
-		f.add("log", findingStated, nodeLog, "the machine had this log before; the lines of the first boot stay in it", "")
-	}
 	restart, err := m.undo(ctx, rec)
 	if err != nil {
 		return err
