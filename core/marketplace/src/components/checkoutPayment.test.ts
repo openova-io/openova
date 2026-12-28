@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { tenantCacheKey } from '../lib/cart';
 import CheckoutStep from './CheckoutStep.svelte';
 
 // The sentence a shortfall reads as, written out here so the copy the customer
@@ -52,6 +53,8 @@ const ok = (body: unknown): Answer => ({ status: 200, body });
 let balance: Answer;
 let preview: Answer;
 let checkout: Answer;
+let orgs: object[]; // the stored orders of the customer
+let corrected: Answer; // to a corrected address
 let calls: string[];
 let bodies: Record<string, any>; // the last JSON body sent to each path
 
@@ -82,7 +85,8 @@ function answerFor(path: string, init?: RequestInit): Answer {
   if (path === '/api/tenant/orgs' && method === 'POST') {
     return { status: 201, body: { id: 'tenant-1', slug: 'demo-co', name: 'Demo Co', status: 'active' } };
   }
-  if (path === '/api/tenant/orgs') return ok([]);
+  if (path === '/api/tenant/orgs') return ok(orgs);
+  if (path === '/api/tenant/orgs/tenant-1' && method === 'PUT') return corrected;
   if (path === '/api/billing/checkout') return checkout;
   return { status: 404, body: { error: 'not found' } };
 }
@@ -136,6 +140,8 @@ beforeEach(() => {
   balance = ok({ credit_baisa: 0, entries: [] });
   preview = { status: 404, body: { error: 'voucher not valid' } };
   checkout = { status: 500, body: { error: 'unexpected checkout' } };
+  orgs = [];
+  corrected = { status: 500, body: { error: 'unexpected correction' } };
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = new URL(input, 'https://x').pathname;
     calls.push(path);
@@ -156,6 +162,59 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   document.body.innerHTML = '';
+});
+
+describe('checkout — a stored order whose address the sign-in does not take', () => {
+  const PROBLEM = 'Your order cannot be finished with the address a@b.example. Please enter another address of yours.';
+  const stored = (status: string, more: object = {}) => ({ id: 'tenant-1', slug: 'demo-co', name: 'Demo Co', status, ...more });
+  const form = () => document.querySelector('[data-testid="correct-address"]') as HTMLFormElement | null;
+  async function correct(address: string) {
+    const field = form()!.querySelector('input')!;
+    field.value = address;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    form()!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+  }
+  beforeEach(async () => {
+    balance = ok({ credit_baisa: 5_000, entries: [] });
+    localStorage.setItem(tenantCacheKey('user-1', 'm', 'demo-co'), 'tenant-1');
+  });
+
+  it('is told before the payment, and goes on to it after the correction', async () => {
+    orgs = [stored('pending_payment', { owner_email_problem: PROBLEM })];
+    await render();
+    purchaseButton()!.click();
+    await settle();
+    expect(document.querySelector('[data-testid="correct-address-problem"]')?.textContent).toBe(PROBLEM);
+    expect(calls).not.toContain('/api/billing/checkout');
+    expect(purchaseButton() === undefined).toBe(true);
+
+    corrected = { status: 400, body: { error: 'This is not a mail address the platform can use.' } };
+    await correct('still wrong');
+    expect(form()?.querySelector('[role="alert"]')?.textContent).toBe('This is not a mail address the platform can use.');
+
+    corrected = ok(stored('pending_payment'));
+    orgs = [stored('pending_payment')];
+    await correct(' new@example.com ');
+    expect(bodies['/api/tenant/orgs/tenant-1']).toEqual({ owner_email: 'new@example.com' });
+    expect(form() === null).toBe(true);
+    expect(calls).not.toContain('/api/billing/checkout');
+    purchaseButton()!.click();
+    await settle();
+    expect(calls.filter((p) => p === '/api/billing/checkout')).toHaveLength(1);
+  });
+
+  it('that was paid before is followed after the correction and never paid again', async () => {
+    orgs = [stored('failed', { owner_email_problem: PROBLEM })];
+    corrected = ok(stored('provisioning'));
+    await render();
+    purchaseButton()!.click();
+    await settle();
+    await correct('new@example.com');
+    expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+    expect(localStorage.getItem('org-cart')).toBeNull();
+    expect(calls).not.toContain('/api/billing/checkout');
+  });
 });
 
 describe('checkout — the payment offered is the payment billing takes', () => {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, createCheckout, getQuote, startProvisioning, checkSlug, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, VoucherRefusedError, sendCodeProblem, type User, type QuoteResponse } from '../lib/api';
+  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, createCheckout, getQuote, startProvisioning, checkSlug, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, VoucherRefusedError, sendCodeProblem, type Tenant, type User, type QuoteResponse } from '../lib/api';
   import { readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
   import { formatOMR } from '../lib/currency';
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
@@ -7,6 +7,7 @@
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
   import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
+  import CorrectAddress from './CorrectAddress.svelte';
   import PinInput6 from './PinInput6.svelte';
 
   let cart = $state(readCart());
@@ -79,6 +80,8 @@
   let codeExpiresInSec = $state<number | null>(null);
   let checkoutLoading = $state(false);
   let provisionError = $state('');
+  // The stored order that waits for another address of its owner.
+  let refusedOrder = $state<{ id: string; problem: string } | null>(null);
   let tenantId = $state('');
   let orgName = $state(cart.orgName || '');
   // Subdomain is validated in AddonsStep and persisted to cart there. Trust
@@ -380,9 +383,31 @@
     throw lastErr || new Error('Organization name is taken — please choose a different subdomain');
   }
 
+  function openOrg(org: { id: string; slug: string; console_host?: string }) {
+    setActiveOrg(org.id);
+    // TBD-V10 #2001: persist the slug so `deriveConsoleURL` can compose
+    // `console.<slug>.<sov-fqdn>` instead of bouncing to the operator
+    // console at `console.<sov-fqdn>`.
+    setActiveOrgSlug(org.slug);
+    // #4176 — persist the SERVER-AUTHORITATIVE console host (console.<slug>.<chosen
+    // pool domain>) so the redirect goes to the Org's selected domain, NOT
+    // console.<slug>.<marketplace-host-domain> (= the Sovereign domain → unreachable).
+    if (org.console_host) setActiveOrgConsoleHost(org.console_host);
+    clearCart();
+    redirectToConsole(org.slug);
+  }
+
+  // An order that was paid before goes on by itself: it is followed, never
+  // paid a second time. One that was not is paid with the Purchase button.
+  function addressCorrected(org: Tenant) {
+    refusedOrder = null;
+    if (org.status !== 'pending_payment') openOrg(org);
+  }
+
   async function handleCheckout() {
     if (!user) return;
     provisionError = '';
+    refusedOrder = null;
     // The cart is read again at the moment of ordering (another tab, the back
     // button or a cart stored before the storefront read the offer may have
     // changed it) and is never sent without an offer package.
@@ -414,6 +439,7 @@
           const orgs = await getMyOrgs();
           const match = orgs.find(o => o.id === cachedTenantId && o.status !== 'deleted');
           if (match) {
+            if (match.owner_email_problem) refusedOrder = { id: match.id, problem: match.owner_email_problem };
             tenant = { id: match.id, slug: match.slug || derivedSlug(), console_host: match.console_host };
           } else {
             localStorage.removeItem(cartKey);
@@ -433,6 +459,11 @@
         localStorage.setItem(cartKey, tenant.id);
       }
       tenantId = tenant.id;
+      // Said before the payment: the order could not be finished after it.
+      if (refusedOrder) {
+        checkoutLoading = false;
+        return;
+      }
 
       // Step 2: Billing checkout — billing redeems the voucher into the credit
       // balance and settles the order from credit, or refuses the order and
@@ -478,17 +509,7 @@
       });
 
       // Step 3: Redirect to console — user watches progress there on the Jobs page.
-      setActiveOrg(tenant.id);
-      // TBD-V10 #2001: persist the slug so `deriveConsoleURL` can compose
-      // `console.<slug>.<sov-fqdn>` instead of bouncing to the operator
-      // console at `console.<sov-fqdn>`.
-      setActiveOrgSlug(tenant.slug);
-      // #4176 — persist the SERVER-AUTHORITATIVE console host (console.<slug>.<chosen
-      // pool domain>) so the redirect goes to the Org's selected domain, NOT
-      // console.<slug>.<marketplace-host-domain> (= the Sovereign domain → unreachable).
-      if (tenant.console_host) setActiveOrgConsoleHost(tenant.console_host);
-      clearCart();
-      redirectToConsole(tenant.slug);
+      openOrg(tenant);
     } catch (e: any) {
       provisionError = e.message || 'Failed to create Organization';
       if (e instanceof InsufficientCreditError) {
@@ -797,6 +818,11 @@
           <p class="mb-4 text-center text-sm text-[var(--color-danger)]" data-testid="checkout-error">{provisionError}</p>
         {/if}
 
+        {#if refusedOrder}
+          <div class="mb-4">
+            <CorrectAddress orgId={refusedOrder.id} problem={refusedOrder.problem} onCorrected={addressCorrected} />
+          </div>
+        {:else}
         <button
           onclick={handleCheckout}
           disabled={checkoutLoading || !cart.packageSku || cart.apps.length === 0 || !quote || creditReading || problem !== null}
@@ -824,6 +850,7 @@
         <p class="mt-3 text-center text-[11px] text-[var(--color-text-dimmer)]">
           Once your credit covers the order, your Organization is created automatically.
         </p>
+        {/if}
       </div>
     {/if}
   </div>

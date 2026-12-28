@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import AppsPage from '../../../console/src/components/AppsPage.svelte';
 import JobsPage from '../../../console/src/components/JobsPage.svelte';
+import { ownerEmailCorrected } from '../lib/api';
 import LaunchingStep from './LaunchingStep.svelte';
 
 class Source {
@@ -32,6 +33,7 @@ const POD = { cluster: 'c1', kind: 'pod', type: 'MODIFIED', object: { metadata: 
 const PROVISION = { cluster: 'c1', kind: 'provision', type: 'MODIFIED', object: null, at: '2026-12-07T10:00:02Z' };
 const MIN = 60_000;
 const PROV = '/api/provisioning/tenant/t-1';
+const ORG = '/api/tenant/orgs/t-1';
 const STATUSES = '/api/organizations/t-1/app-statuses';
 
 // answers: path → the body of a 200, or a function that gives it later;
@@ -87,6 +89,59 @@ describe('LaunchingStep', () => {
   beforeEach(() => {
     window.history.replaceState({}, '', '/launching/?host=https%3A%2F%2Fconsole.acme.omani.homes&token=tok-hand&tenant=t-1');
     answers = { '/api/provisioning/console-ready': { ready: false }, [PROV]: { status: 'provisioning', steps: [{ name: 'Creating Organization', status: 'running' }] } };
+  });
+
+  const PROBLEM = 'Your order cannot be finished with the address a@b.example. Please enter another address of yours.';
+  const form = () => document.querySelector('[data-testid="correct-address"]') as HTMLFormElement | null;
+
+  it('shows an order that waits for another address, and follows it again after the correction', async () => {
+    answers[ORG] = { id: 't-1', status: 'provisioning', owner_email_problem: PROBLEM };
+    const page = mount(LaunchingStep, { target: document.body });
+    await settle();
+    expect(document.querySelector('[data-testid="correct-address-problem"]')?.textContent).toBe(PROBLEM);
+    const probes = count('/api/provisioning/console-ready');
+    await wait(MIN);
+    expect(count('/api/provisioning/console-ready')).toBe(probes);
+
+    answers[ORG] = { id: 't-1', status: 'provisioning' };
+    const field = form()!.querySelector('input')!;
+    field.value = 'new@example.com';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    form()!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(form() === null).toBe(true);
+    expect(text()).toContain('Setting up your console');
+    expect(count('/api/provisioning/console-ready')).toBe(probes + 1);
+    // the session still names the old address: the console asks for a sign-in
+    expect(ownerEmailCorrected('t-1')).toBe(true);
+    unmount(page);
+  });
+
+  it('asks once more when the order failed and the first answer was not read', async () => {
+    const page = mount(LaunchingStep, { target: document.body });
+    await settle();
+    answers[ORG] = { id: 't-1', status: 'failed', owner_email_problem: PROBLEM };
+    answers[PROV] = { status: 'failed', steps: [] };
+    Source.all[0].send(READY);
+    await settle();
+    expect(form() === null).toBe(false);
+    unmount(page);
+  });
+
+  it.each([
+    [false, 'https://console.acme.omani.homes/auth/org-handover?token=tok-hand'],
+    [true, 'https://console.acme.omani.homes'],
+  ])('opens the console, corrected before: %s', async (corrected, url) => {
+    if (corrected) localStorage.setItem('org-owner-corrected:t-1', '1');
+    answers['/api/provisioning/console-ready'] = { ready: true };
+    const replace = vi.fn();
+    vi.stubGlobal('window', new Proxy(window, {
+      get: (w, key) => (key === 'location' ? { search: w.location.search, replace } : Reflect.get(w, key, w)),
+    }));
+    const page = mount(LaunchingStep, { target: document.body });
+    await settle();
+    expect(replace.mock.calls).toEqual([[url]]);
+    unmount(page);
   });
 
   it('reads on the ready frame, once per change frame, and never while connected without one', async () => {

@@ -428,6 +428,40 @@ export const createTenant = async (data: CreateTenantRequest): Promise<Tenant> =
 
 export const getMyOrgs = () => request<Tenant[]>('/tenant/orgs');
 
+export const getOrg = (id: string) => request<Tenant>(`/tenant/orgs/${encodeURIComponent(id)}`);
+
+const correctedKey = (id: string) => `org-owner-corrected:${id}`;
+
+/**
+ * Replaces the address of an order that the sign-in does not take. The order
+ * goes on by itself, and nothing is paid again. A refusal is thrown with the
+ * server's own sentence.
+ */
+export async function correctOwnerEmail(id: string, address: string): Promise<Tenant> {
+  let org: Tenant;
+  try {
+    org = await request<Tenant>(`/tenant/orgs/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ owner_email: address }),
+    });
+  } catch (e) {
+    if (!(e instanceof RequestError)) throw e;
+    let sentence: unknown;
+    try { sentence = JSON.parse(e.body)?.error; } catch { /* not JSON: the sentence below */ }
+    throw new Error(typeof sentence === 'string' && sentence ? sentence : 'The address could not be changed just now. Please try again.');
+  }
+  try { localStorage.setItem(correctedKey(id), '1'); } catch { /* storage blocked: the console asks for a sign-in either way */ }
+  return org;
+}
+
+/**
+ * True when the order's address was corrected here: this browser's session
+ * still names the old one, so the console is opened with its own sign-in.
+ */
+export function ownerEmailCorrected(id: string): boolean {
+  try { return localStorage.getItem(correctedKey(id)) !== null; } catch { return false; }
+}
+
 export const checkSlug = (slug: string) =>
   request<{ available: boolean }>(`/tenant/check-slug/${encodeURIComponent(slug)}`);
 
@@ -724,6 +758,8 @@ export interface Tenant {
   // marketplace runs on the Sovereign domain yields the wrong, unreachable host).
   console_host?: string;
   parent_domain?: string;
+  /** The sentence of an order that waits for another address of its owner (correctOwnerEmail). */
+  owner_email_problem?: string;
 }
 
 export interface CheckoutRequest {
