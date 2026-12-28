@@ -29,27 +29,27 @@ nothing "every capability off" --set consume=local \
 
 render --set consume=local --set runningVersion=1.2.3 \
   --set capabilities.SPEECH=true --set-string capabilities.EMBED=true --set capabilities.OFF=false
-python3 - "$OUT" <<'PY' || fail "the hook of a capability that is on"
-import sys, yaml
-docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
-assert [d["kind"] for d in docs] == ["Job"], docs
-job = docs[0]
-notes = job["metadata"]["annotations"]
-assert notes["helm.sh/hook"] == "post-install,post-upgrade", notes
-assert "hook-failed" not in notes["helm.sh/hook-delete-policy"], "a failed Job must stay readable"
-assert notes["catalyst.openova.io/capabilities"] == "EMBED,SPEECH", notes
-assert notes["catalyst.openova.io/release"] == "1.2.3", notes
-assert job["metadata"]["labels"]["app.kubernetes.io/managed-by"] == "flux"
-pod = job["spec"]["template"]["spec"]
-box = pod["containers"][0]
-assert box["args"] == ["capability-images"], box["args"]
-assert box["image"].endswith("/sovereign-ops:abcdef0"), box["image"]
-assert pod["serviceAccountName"] == "release-sync"
-names = [e["configMapRef"]["name"] for e in box["envFrom"]]
-assert names == ["sovereign-variables", "sovereign-release"], names
-rule = job["spec"]["podFailurePolicy"]["rules"][0]["onExitCodes"]
-assert rule["containerName"] == box["name"], rule
-PY
+# is <expression> <value>: the rendered document says exactly this.
+is() {
+  local got
+  got="$(yq eval "$1" "$OUT")" || fail "yq cannot read $1"
+  [ "$got" = "$2" ] || fail "$1 is '$got', not '$2'"
+}
+[ "$(grep -c '^kind:' "$OUT")" = 1 ] || fail "not exactly one object is rendered"
+is '.kind' Job
+is '.metadata.annotations."helm.sh/hook"' post-install,post-upgrade
+is '.metadata.annotations."catalyst.openova.io/capabilities"' EMBED,SPEECH
+is '.metadata.annotations."catalyst.openova.io/release"' 1.2.3
+is '.metadata.labels."app.kubernetes.io/managed-by"' flux
+# A failed Job must stay readable.
+is '.metadata.annotations."helm.sh/hook-delete-policy" | test("hook-failed")' false
+is '.spec.template.spec.serviceAccountName' release-sync
+is '.spec.template.spec.containers | length' 1
+is '.spec.template.spec.containers[0].args | join(" ")' capability-images
+is '.spec.template.spec.containers[0].image | test("/sovereign-ops:abcdef0$")' true
+is '[.spec.template.spec.containers[0].envFrom[].configMapRef.name] | join(" ")' \
+  "sovereign-variables sovereign-release"
+is '.spec.podFailurePolicy.rules[0].onExitCodes.containerName == .spec.template.spec.containers[0].name' true
 echo "[capability-images-render] PASS: a capability that is on renders the hook"
 
 if helm template capability-images "$CHART_DIR" --set consume=local --set capabilities.A=true > "$OUT" 2>&1; then
