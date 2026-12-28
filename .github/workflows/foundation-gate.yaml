@@ -70,12 +70,15 @@ name: foundation-gate
 #              whose implementation is a folder of products/catalyst/bootstrap/ui/e2e/gate/ or
 #              core/marketplace/e2e/gate/, expected-fail or required, listed by the harness's own
 #              selector e2e/gate/checks.ts). On the hosted machine it creates three users in the realm
-#              sovereign of region A, gate-<run id>-run@ (sovereign-admins and sovereign-viewers),
-#              gate-<run id>-second@ (sovereign-admins) and gate-<run id>-viewer@ (sovereign-viewers),
+#              sovereign of region A, gate-<run id>-run@ and gate-<run id>-second@ (sovereign-admins
+#              and sovereign-viewers) and gate-<run id>-viewer@ (sovereign-viewers),
 #              mints a session for each with the Sovereign's own signer, runs the harness of the
 #              candidate (e2e/gate/run.sh, one project and one result file per check), deletes the
-#              users in a step that always runs, and adds each result with merge-check; a check
-#              without a result file (parent execution, or a harness that did not run) is a FAIL.
+#              users in a step that always runs, and adds each result with merge-check. In parent
+#              execution a second Job on the parent does the same (scripts/gate-parent-job.sh run
+#              --mode browser, container browser beside container gate), after the suite's record exists.
+#              A check without a result file (the browser Job or the harness died or never started) is
+#              recorded as not run: status SKIP with the reason, never a PASS; a required one fails the run.
 #              A run whose discovery could not reach the Sovereign from the runner after its
 #              retries ends NOT MEASURED (suite exit code 4, tests/acceptance/sovereign/internal/
 #              suite/reach.go): the suite writes no record, the sign-in check is not run, nothing
@@ -217,6 +220,8 @@ on:
       - 'scripts/gate-parent-job.sh'
       - '.github/workflows/foundation-gate.yaml'
       - 'products/catalyst/bootstrap/ui/e2e/gate/**'
+      # gate-parent-job.sh --self-test compares the Playwright release of the browser image with this lock file.
+      - 'products/catalyst/bootstrap/ui/package-lock.json'
       - 'core/marketplace/e2e/gate/**'
       - 'docs/ledger/uat-row-map.csv'
       - 'tools/guards/cmd/check-uat-row-map/**'
@@ -442,6 +447,7 @@ jobs:
       list: ${{ steps.read.outputs.list }}
       job_image: ${{ steps.images.outputs.job }}
       probe_image: ${{ steps.images.outputs.probe }}
+      browser_image: ${{ steps.images.outputs.browser }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -936,7 +942,7 @@ jobs:
           python3 scripts/acceptance-gate.py merge-check "candidate/$files" "$d/result.json" --check CLD-G12
       - name: "Console regression: Node for the browser harness"
         if: steps.run.outputs.not_measured != 'true'
-        continue-on-error: true # without Node no browser check has a result: each is recorded as FAIL, or the listing fails the run
+        continue-on-error: true # without Node no browser check has a result: each is recorded as not run, or the listing fails the run
         uses: actions/setup-node@v7
         with:
           node-version: '22'
@@ -982,7 +988,7 @@ jobs:
           set +e
           set -uo pipefail
           # This step never fails the job. When a part cannot be done it writes why into the summary and
-          # leaves no result file; the step "add the results" then records each browser check as FAIL.
+          # leaves no result file; the step "add the results" then records each browser check as not run, with that reason.
           d="$RUNNER_TEMP/console"
           mkdir -p "$d/sessions" "$d/results"
           fqdn="$ENV_LABEL.omani.works"
@@ -997,6 +1003,7 @@ jobs:
           stop() {
             echo "::error::Console regression: $1"
             echo "Console regression: not run, $1" >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' "$1" > "$d/not-run"
             exit 0
           }
           # 1. Delete every identity an earlier run left: gate-<run id>-<run|second|viewer>@<fqdn>.
@@ -1053,7 +1060,14 @@ jobs:
             GATE_KUBECONFIG_A="$KA" GATE_KUBECONFIG_B="$KB" \
             bash e2e/gate/run.sh "${checks[@]}" > "$d/harness.log" 2>&1
           rc=$?
-          { echo "### Console regression (${checks[*]}), harness exit code $rc"; echo; echo '```'; tail -n 300 "$d/harness.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # On a refused request Playwright prints the session cookie of the request, so what leaves this machine is
+          # filtered (gate-parent-job.sh redact): the end of the output here, the result files for the record and the upload.
+          redact() { bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" redact "$@"; }
+          { echo "### Console regression (${checks[*]}), harness exit code $rc"; echo; echo '```'; tail -n 300 "$d/harness.log" | redact; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          for f in "$d/results/"*.json; do
+            [ -f "$f" ] || continue
+            { redact json < "$f" > "$d/redacted" && cp "$d/redacted" "$f"; } || rm -f "$f"
+          done
       - name: "Console regression: delete the identities of this run"
         if: always() && steps.console.outcome != 'skipped'
         env:
@@ -1086,12 +1100,55 @@ jobs:
             done
           done
           echo "Console regression: the users of run $GATE_RUN are deleted." >> "$GITHUB_STEP_SUMMARY"
+      # In parent execution the console of the Sovereign answers only from the parent's address, so the harness
+      # runs there: a Job of its own, after the suite's record exists, so that a browser that dies costs no
+      # other check. It makes the three users, runs the harness of the candidate and deletes the users. This
+      # step never fails the run by itself: the reason why a check did not run goes into the record.
+      - name: "Console regression: the browser Job on the parent"
+        id: console_parent
+        if: steps.mode.outputs.execution == 'parent' && steps.run.outputs.not_measured != 'true' && steps.console_checks.outputs.count != '0'
+        env:
+          ENV_LABEL: ${{ env.GATE_ENV }}
+          JOB_IMAGE: ${{ needs.addresses.outputs.job_image }}
+          BROWSER_IMAGE: ${{ needs.addresses.outputs.browser_image }}
+          CONTROL_PLANE: ${{ needs.addresses.outputs.list }}
+          GH_TOKEN: ${{ github.token }}
+          GATE_RUN: ${{ github.run_id }}
+          GATE_RESOURCES: ${{ vars.GATE_PARENT_RESOURCES }}
+        run: |
+          set +e
+          set -uo pipefail
+          d="$RUNNER_TEMP/console"; o="$RUNNER_TEMP/parent-browser"
+          mkdir -p "$d/results" "$d/test-results"
+          stop() {
+            echo "::error::Console regression: $1"
+            echo "Console regression: not run, $1" >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' "$1" > "$d/not-run"
+            exit 0
+          }
+          [ -n "$BROWSER_IMAGE" ] || stop "no browser image could be built for the parent's Job"
+          targets="$(GATE_KUBECONFIG_A="$RUNNER_TEMP/kube/a.yaml" GATE_KUBECONFIG_B="$RUNNER_TEMP/kube/b.yaml" \
+            bash scripts/gate-parent-job.sh targets --env "$ENV_LABEL")" || stop "the addresses of the Sovereign could not be read"
+          rc=0
+          GATE_PARENT_KUBECONFIG="$RUNNER_TEMP/parent/parent.yaml" \
+            GATE_KUBECONFIG_A="$RUNNER_TEMP/kube/a.yaml" GATE_KUBECONFIG_B="$RUNNER_TEMP/kube/b.yaml" \
+            GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$GH_TOKEN" CANDIDATE_COMMIT="$GITHUB_SHA" \
+            GATE_BROWSER_CHECKS="$(paste -sd ' ' "$d/checks")" \
+            bash scripts/gate-parent-job.sh run --mode browser --out "$o" --targets "$targets,$CONTROL_PLANE" \
+              --job-image "$JOB_IMAGE" --browser-image "$BROWSER_IMAGE" || rc=$?
+          [ ! -d "$o/files/test-results" ] || cp -R "$o/files/test-results/." "$d/test-results/"
+          why="$(sed -n 's/^not_run=//p' "$o/outputs" 2> /dev/null)"
+          [ -z "$why" ] || stop "$why"
+          # A result file is taken only with its SHA-256 right (parse_log), also when another one did not arrive.
+          [ ! -d "$o/files/results" ] || cp "$o/files/results/"*.json "$d/results/"
+          [ "$rc" = 0 ] || stop "the browser Job on the parent ended before it had given back every result (exit code $rc)"
+          exit 0
       - name: "Console regression: add the results to the record"
         if: steps.run.outputs.not_measured != 'true'
         run: |
           set +e
           set -uo pipefail
-          # merge-check: a missing result file is never a pass.
+          # A check without a result is recorded as not run with the reason (gate-parent-job.sh not-run), any other by merge-check.
           d="$RUNNER_TEMP/console"
           [ -s "$d/checks" ] || exit 0
           files="$(git -C candidate ls-files --others --exclude-standard -- docs/ledger/acceptance/)"
@@ -1101,21 +1158,28 @@ jobs:
             exit 0
           fi
           rc=0
+          why="$(tr '\n' ' ' < "$d/not-run" 2> /dev/null)"
+          why="${why%"${why##*[![:space:]]}"}"
+          [ -n "$why" ] || why="the browser harness left no result for this check"
           while IFS= read -r id; do
             [ -n "$id" ] || continue
+            added=0
+            bash scripts/gate-parent-job.sh not-run --record "candidate/$files" --result "$d/results/$id.json" --check "$id" --reason "${why:0:300}" || added=$?
+            [ "$added" != 0 ] || continue
+            # 3: there is a result, or merge-check has the answer. Anything else: the step fails, and merge-check records the FAIL.
+            [ "$added" = 3 ] || rc=1
             python3 scripts/acceptance-gate.py merge-check "candidate/$files" "$d/results/$id.json" --check "$id" || rc=1
           done < "$d/checks"
           exit "$rc"
       - name: "Console regression: the screenshots of the failed tests"
-        if: always() && steps.console.outcome != 'skipped'
+        if: always() && (steps.console.outcome != 'skipped' || steps.console_parent.outcome != 'skipped')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          # The traces stay on the machine: a trace holds the requests of the test with its session cookie.
+          # The traces and every error-context.md stay on the machine: they hold the requests of the test with its session cookie.
           name: console-regression-${{ env.GATE_ENV }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/console/results/*.json
             ${{ runner.temp }}/console/test-results/**/*.png
-            ${{ runner.temp }}/console/test-results/**/error-context.md
           if-no-files-found: ignore
       - name: "Parent execution: delete the Job and its Secrets"
         if: always() && steps.mode.outputs.execution == 'parent'
@@ -1125,6 +1189,8 @@ jobs:
           if [ -r "$p" ]; then
             GATE_PARENT_KUBECONFIG="$p" bash scripts/gate-parent-job.sh cleanup --out "$RUNNER_TEMP/parent-live" \
               || echo "::warning::The Job of this run or its Secrets could not be deleted; the Job deletes itself an hour after it ended."
+            GATE_PARENT_KUBECONFIG="$p" bash scripts/gate-parent-job.sh cleanup --out "$RUNNER_TEMP/parent-browser" \
+              || echo "::warning::The browser Job of this run or its Secrets could not be deleted; the Job deletes itself an hour after it ended."
           fi
           rm -f "$p" "$RUNNER_TEMP/parent/session"
       - name: "NOT MEASURED: the discovery could not reach the Sovereign"
