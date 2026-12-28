@@ -294,13 +294,48 @@ func TestTokenPrincipals(t *testing.T) {
 	c, _ := checker(t)
 	got, err := c.Check(context.Background(), mint(t, "RS256", "r", good(map[string]any{
 		"email": "ann@acme.example", "email_verified": true, "groups": []string{"hr-admins", "board", "hr-admins"}})))
-	want := []string{"user:u-1", "user:ann@acme.example", "group:hr-admins", "group:board", "org:members"}
+	want := []string{"user:u-1", "user:ann@acme.example", "group:hr-admins", "group:board"}
 	if err != nil || !reflect.DeepEqual(got.Principals, want) || got.Subject != "u-1" {
 		t.Fatalf("got %+v, %v; want %v", got, err, want)
 	}
 	got, err = c.Check(context.Background(), mint(t, "RS256", "r", good(map[string]any{"email": "ann@acme.example", "email_verified": false, "groups": "board"})))
-	if err != nil || !reflect.DeepEqual(got.Principals, []string{"user:u-1", "org:members"}) {
+	if err != nil || !reflect.DeepEqual(got.Principals, []string{"user:u-1"}) {
 		t.Fatalf("an unverified e-mail and a groups claim of the wrong type gave %+v, %v", got, err)
+	}
+}
+
+// TestTokenMembership: each member group alone makes a caller a member; no other group, no part or
+// other spelling of a member group's name and no groups claim at all does.
+func TestTokenMembership(t *testing.T) {
+	c, _ := checker(t)
+	for _, tc := range []struct {
+		groups any
+		member bool
+	}{
+		{[]string{"org-admins"}, true},
+		{[]string{"org-ops"}, true},
+		{[]string{"org-viewers"}, true},
+		{[]string{"board", "org-ops", "org-viewers"}, true},
+		{nil, false},
+		{[]string{}, false},
+		{[]string{"board"}, false},
+		{[]string{"sovereign-admins", "acme"}, false},
+		{[]string{"org-admins-former", "org", "ORG-ADMINS", "org:members", "/other/org-admins"}, false},
+		{"org-admins", false},
+	} {
+		got, err := c.Check(context.Background(), mint(t, "RS256", "r", good(map[string]any{"groups": tc.groups})))
+		if err != nil {
+			t.Fatalf("groups %v: %v", tc.groups, err)
+		}
+		n := 0
+		for _, p := range got.Principals {
+			if p == "org:members" {
+				n++
+			}
+		}
+		if (n == 1) != tc.member || n > 1 {
+			t.Errorf("groups %v gave %v, want a member: %t", tc.groups, got.Principals, tc.member)
+		}
 	}
 }
 

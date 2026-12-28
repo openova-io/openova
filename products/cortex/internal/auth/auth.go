@@ -14,7 +14,8 @@
 //
 // The first check that fails ends the call with an *Error; there is no other way to identify a
 // caller. The principals of an accepted token are user:<sub>, user:<email> when email_verified
-// is true, one group:<value> per entry of the groups claim, and org:members.
+// is true, one group:<value> per entry of the groups claim, and org:members when the groups claim
+// names one of MemberGroups.
 package auth
 
 import (
@@ -50,6 +51,11 @@ const FetchTimeout = 30 * time.Second
 
 // Algorithms are the signature algorithms a token may use.
 var Algorithms = []string{"RS256", "PS256", "ES256"}
+
+// MemberGroups are the groups whose people are the members of the Organization: the three that
+// its realm is created with (platform/keycloak/chart/templates/configmap-per-org-realms.yaml),
+// as the groups claim names them. An account of the realm in none of them is no member.
+var MemberGroups = []string{"org-admins", "org-ops", "org-viewers"}
 
 // Error is a token that failed one check. Check is format, algorithm, signature, issuer,
 // audience or expiry, and for an agent token also type, not-before, organization, agent or
@@ -269,7 +275,9 @@ func principals(raw map[string]json.RawMessage) Caller {
 			cl.Principals = append(cl.Principals, "group:"+g)
 		}
 	}
-	cl.Principals = append(cl.Principals, "org:members")
+	if slices.ContainsFunc(groups, func(g string) bool { return slices.Contains(MemberGroups, g) }) {
+		cl.Principals = append(cl.Principals, "org:members")
+	}
 	return cl
 }
 
