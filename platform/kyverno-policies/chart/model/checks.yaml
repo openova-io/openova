@@ -206,7 +206,7 @@ checks:
       maintenance window of at most 8 hours with POST
       /api/v1/sovereign/infrastructure/base/window.
   - id: agent-workers-only
-    title: Only the platform's workers start in the namespace of an Organization's agent workers
+    title: Only the platform's workers start in an Organization's agent worker namespace
     source: kyverno
     axis: hardening
     severity: high

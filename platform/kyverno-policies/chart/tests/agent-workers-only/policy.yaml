@@ -8,7 +8,7 @@ metadata:
     catalyst.openova.io/policy-tier: compliance
     catalyst.openova.io/policy-domain: security
   annotations:
-    policies.kyverno.io/title: Only the platform's workers start in the namespace of an Organization's agent workers
+    policies.kyverno.io/title: Only the platform's workers start in an Organization's agent worker namespace
     policies.kyverno.io/category: catalyst-security-invariant
     policies.kyverno.io/severity: high
     policies.kyverno.io/subject: Pod
