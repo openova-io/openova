@@ -214,7 +214,7 @@ func hrdJudge(t *testing.T, schema map[string]any, known map[string]string) {
 	}
 	for slot, r := range known {
 		if !met[slot] {
-			t.Errorf("%s is no longer refused with %q: take it off the list and out of docs/RUNBOOKS.md section 2.7.1", slot, r)
+			t.Errorf("%s is no longer refused with %q: take it off the list and out of section 2.7.1 of the runbooks", slot, r)
 		}
 	}
 }
