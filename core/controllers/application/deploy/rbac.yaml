@@ -163,3 +163,36 @@ subjects:
   - kind: ServiceAccount
     name: application-controller
     namespace: catalyst-system
+---
+# Watch the variables document, by name: it says which registry the region
+# reads, and every Application is rendered again when that changes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: application-controller-sovereign-variables
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/name: application-controller
+    app.kubernetes.io/component: controller
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["sovereign-variables"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: application-controller-sovereign-variables
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/name: application-controller
+    app.kubernetes.io/component: controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: application-controller-sovereign-variables
+subjects:
+  - kind: ServiceAccount
+    name: application-controller
+    namespace: catalyst-system
