@@ -4,7 +4,7 @@ Embeddings and reranking on CPU: one Infinity server (github.com/michaelfeil/inf
 
 ## Role in Catalyst
 
-An AI-service Blueprint (`class: ai-service`) of the platform's model plane, not an Application a User installs. The platform's model gateway is its one caller: the Service is `ClusterIP`, and the chart renders no `HTTPRoute`, `Ingress`, `Gateway` or `GRPCRoute`. The kit's target namespace is `model-serving`. See [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) for where model services sit.
+A platform component (`class: platform-component`, `visibility: unlisted`) of the platform's model plane, not an Application a User installs: the kit installs it, and the release copies its images to a region only while its kit key is on. The platform's model gateway is its one caller: the Service is `ClusterIP`, and the chart renders no `HTTPRoute`, `Ingress`, `Gateway` or `GRPCRoute`. The kit's target namespace is `model-serving`. See [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) for where model services sit.
 
 Routes: `POST /v1/embeddings` (`{model, input}`), `POST /v1/rerank` (`{model, query, documents, top_n}` to `{results: [{index, relevance_score}]}`), and `GET /health` for the probes. `usage.prompt_tokens` counts tokens (`--lengths-via-tokenize`), which the gateway's meter reads.
 

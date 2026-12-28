@@ -4,7 +4,7 @@ Transcription on CPU: one speaches server (github.com/speaches-ai/speaches, MIT,
 
 ## Role in Catalyst
 
-An AI-service Blueprint (`class: ai-service`) of the platform's model plane, not an Application a User installs. The platform's model gateway is its one caller: the Service is `ClusterIP`, and the chart renders no `HTTPRoute`, `Ingress`, `Gateway` or `GRPCRoute`. The kit's target namespace is `model-serving`, which `bp-bge`'s release creates and owns; this chart renders no Namespace, because Helm refuses an object another release owns. See [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) for where model services sit.
+A platform component (`class: platform-component`, `visibility: unlisted`) of the platform's model plane, not an Application a User installs: the kit installs it, and the release copies its images to a region only while its kit key is on. The platform's model gateway is its one caller: the Service is `ClusterIP`, and the chart renders no `HTTPRoute`, `Ingress`, `Gateway` or `GRPCRoute`. The kit's target namespace is `model-serving`, which `bp-bge`'s release creates and owns; this chart renders no Namespace, because Helm refuses an object another release owns. See [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) for where model services sit.
 
 Route: `POST /v1/audio/transcriptions` (multipart: `file`, `model`, `language`, `response_format`), and `GET /health` for the probes. The caller sends audio in segments of at most 30 seconds: on one long file the measured defaults drop words or repeat themselves (`docs/ledger/plan/spikes/PRD-080.md`). The chart has no language routing; a language-specific model is a second release behind a second alias.
 

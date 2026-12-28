@@ -19,8 +19,8 @@ import (
 // the capability; closure-copy verifies the signature of the release's bill
 // and of every image, and copies nothing the registry already holds.
 //
-// Offline, without an origin, it copies nothing: the medium of the release
-// holds every image, and the run fails until the medium is loaded when the
+// Offline, without an origin, it copies nothing: the medium of the release,
+// a bundle made from the origin, holds every image, and the run fails until the medium is loaded when the
 // registry lacks one. On a Sovereign that still reads the origin there is
 // nothing to do. It takes no arguments and the environment of release-sync.
 func CapabilityImagesMain(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {

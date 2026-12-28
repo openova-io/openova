@@ -19,7 +19,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/_schemas | - | - | - | - |
 | platform/aws-cloud-controller | bp-aws-cloud-controller | bp-aws-cloud-controller | unlisted | 55e |
 | platform/aws-ebs-csi | bp-aws-ebs-csi | bp-aws-ebs-csi | unlisted | 55d |
-| platform/bge | bp-bge | bp-bge | listed | 42 |
+| platform/bge | bp-bge | bp-bge | unlisted | 42 |
 | platform/bp-vcluster-helmrepo | bp-vcluster-helmrepo | bp-vcluster-helmrepo | unlisted | 60 |
 | platform/capability-images | bp-capability-images | bp-capability-images | unlisted | 06d |
 | platform/capability-probe | bp-capability-probe | bp-capability-probe | unlisted | - |
@@ -95,7 +95,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/self-sovereign-cutover | bp-self-sovereign-cutover | bp-self-sovereign-cutover | unlisted | 06a |
 | platform/site-tunnel | bp-site-tunnel | bp-site-tunnel | unlisted | 26c |
 | platform/sovereign-tls-vars | bp-sovereign-tls-vars | bp-sovereign-tls-vars | unlisted | 12a |
-| platform/speech | bp-speech | bp-speech | listed | 85 |
+| platform/speech | bp-speech | bp-speech | unlisted | 85 |
 | platform/sso-bridge | bp-sso-bridge | bp-sso-bridge | unlisted | 13b |
 | platform/stalwart-sovereign | bp-stalwart-sovereign | bp-stalwart-sovereign | unlisted | 95 |
 | platform/stalwart-tenant | bp-stalwart-tenant | bp-stalwart-tenant | listed | - |

@@ -206,8 +206,8 @@ spec:
     license: MIT
     tags: [embeddings, reranker, rag, ai]
     docs: https://github.com/michaelfeil/infinity
-  visibility: listed
-  class: ai-service
+  visibility: unlisted
+  class: platform-component
   lifecycle: experimental
   configSchema:
     type: object
@@ -4130,8 +4130,8 @@ spec:
     license: MIT
     tags: [transcription, speech, whisper, ai]
     docs: https://github.com/speaches-ai/speaches
-  visibility: listed
-  class: ai-service
+  visibility: unlisted
+  class: platform-component
   lifecycle: experimental
   configSchema:
     type: object

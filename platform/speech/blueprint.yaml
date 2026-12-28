@@ -12,8 +12,8 @@ spec:
     license: MIT
     tags: [transcription, speech, whisper, ai]
     docs: https://github.com/speaches-ai/speaches
-  visibility: listed
-  class: ai-service
+  visibility: unlisted
+  class: platform-component
   lifecycle: experimental
   owner:
     team: ai-platform

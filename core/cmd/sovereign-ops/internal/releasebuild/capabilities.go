@@ -58,7 +58,13 @@ func switchedOnIn(base, set map[string]string) []string {
 // to. One that any rendering of the base holds is of the base. One that a
 // rendering with a single capability holds belongs to each such capability. One
 // that shows only when several are on together belongs to all of these, so
-// whichever is on brings it: an image is copied once too often, never left out.
+// whichever is on brings it. An image one capability needs alone, and two others
+// need only together, carries the first alone: the single renderings decide.
+//
+// The variables are the kit's, so the label is right only for a chart the kit
+// alone installs: the Blueprint of such a chart is an unlisted
+// platform-component. A model server an Organization installs for itself
+// (ADR-0034 P6, offered later) needs its image copied without that variable.
 func capabilityImages(images []found) []found {
 	base, alone, together := map[string]bool{}, map[string][]string{}, map[string][]string{}
 	for _, f := range images {

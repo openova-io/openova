@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
@@ -139,6 +140,70 @@ func TestLoadVerifiesBeforeWriting(t *testing.T) {
 	}
 	if !empty(t, s) {
 		t.Fatal("a release the bundle does not hold whole was partly written to the region's registry")
+	}
+}
+
+// A region's registry holds no image of a capability that is off, so a bundle
+// of it is made and loaded with the variables that are on. Without them the
+// whole release is asked for on both sides, so a gap nobody named is refused.
+func TestMakeAndLoadFromARegionWithoutACapability(t *testing.T) {
+	const capRepo = "openova-io/embeddings"
+	o := newOrigin(t)
+	img := o.manifest(capRepo, "application/vnd.oci.image.config.v1+json", "{}", layerType, "embeddings layer").Digest
+	upstream, _ := newKey(t)
+	o.sign(capRepo, img, upstream)
+	o.publishListing("1.2.4", []release.Artifact{{Path: capRepo, Digest: img, Kind: release.KindImage,
+		Tags: []string{"1.0.0"}, Capabilities: []string{"EMBEDDINGS"}}})
+	_, region := newTarget(t)
+	if _, err := closure.Main(context.Background(), []string{"--version", "1.2.4", "--release-path", relPath, "--switched-on", "FQDN",
+		"--from", o.addr, "--from-scheme", "http", "--to", region, "--to-scheme", "http"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "release.tar")
+	makeOf := func(from string, extra ...string) ([]string, error) {
+		return MakeMain(context.Background(), append([]string{"--version", "1.2.4", "--from", from, "--from-scheme", "http",
+			"--release-path", relPath, "--output", out}, extra...), io.Discard)
+	}
+	for name, extra := range map[string][]string{"no flag": nil, "the capability on": {"--switched-on", "EMBEDDINGS,FQDN"}} {
+		if _, err := makeOf(region, extra...); err == nil || !strings.Contains(err.Error(), capRepo) {
+			t.Fatalf("%s: a bundle of a region that lacks the image: %v", name, err)
+		}
+	}
+	ev, err := makeOf(region, "--switched-on", "FQDN")
+	if err != nil {
+		t.Fatalf("a bundle of a region without the capability: %v", err)
+	}
+	if left := strings.Join(ev, "\n"); !strings.Contains(left, "left out, EMBEDDINGS is not switched on: "+capRepo+"@"+img) {
+		t.Fatalf("the evidence does not name the image left out: %s", left)
+	}
+
+	for name, extra := range map[string][]string{"no flag": nil, "the capability on": {"--switched-on", "EMBEDDINGS,FQDN"}} {
+		s, addr := newTarget(t)
+		if _, err := load(out, addr, extra...); err == nil || !strings.Contains(err.Error(), "nothing was written to "+addr) || !strings.Contains(err.Error(), capRepo) {
+			t.Fatalf("%s: a bundle without the image was loaded: %v", name, err)
+		}
+		if !empty(t, s) {
+			t.Fatalf("%s: a refused bundle wrote to the region's registry", name)
+		}
+	}
+	s, addr := newTarget(t)
+	if _, err := load(out, addr, "--switched-on", "FQDN"); err != nil {
+		t.Fatal(err)
+	}
+	if tagOf(s, bomRepo, "1.2.4") == "" || tagOf(s, capRepo, "1.0.0") != "" {
+		t.Fatal("the load did not write exactly the release without the capability")
+	}
+
+	// The medium of the origin is whole: it brings the image to a region that
+	// switched the capability on after the cutover.
+	if _, err := makeOf(o.addr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := load(out, addr); err != nil {
+		t.Fatal(err)
+	}
+	if got := tagOf(s, capRepo, "1.0.0"); got != img {
+		t.Fatalf("the whole bundle left the image at %q, want %s", got, img)
 	}
 }
 

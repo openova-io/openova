@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 // realTree is the source tree of this checkout.
@@ -310,6 +312,8 @@ func TestTheReleaseListsTheCapabilitiesOfACreation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, only := capabilitySets(sets)
+	// An Organization installs a listed Blueprint of another class without the
+	// kit's key, and its image would not be in the region's registry.
 	for name, c := range map[string]struct {
 		folder, image, key string
 		own                bool
@@ -319,6 +323,20 @@ func TestTheReleaseListsTheCapabilitiesOfACreation(t *testing.T) {
 		"bp-keycloak": {"keycloak", "openova-io/openova/keycloak-fapi-consent:", "KEYCLOAK_OPEN_BANKING", true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			var bp struct {
+				Spec struct{ Class, Visibility string }
+			}
+			b, err := os.ReadFile(filepath.Join(realTree, "platform", c.folder, "blueprint.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := yaml.Unmarshal(b, &bp); err != nil {
+				t.Fatal(err)
+			}
+			if bp.Spec.Class != "platform-component" || bp.Spec.Visibility != "unlisted" {
+				t.Errorf("%s is %s and %s: the image of a capability is copied by the kit's key alone, so only the kit may install its Blueprint",
+					name, bp.Spec.Visibility, bp.Spec.Class)
+			}
 			standIn, skip := map[string]string{
 				"charts/common/Chart.yaml": "apiVersion: v2\nname: common\nversion: 0.1.3\ntype: library\n",
 			}, "charts"

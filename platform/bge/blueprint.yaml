@@ -12,8 +12,8 @@ spec:
     license: MIT
     tags: [embeddings, reranker, rag, ai]
     docs: https://github.com/michaelfeil/infinity
-  visibility: listed
-  class: ai-service
+  visibility: unlisted
+  class: platform-component
   lifecycle: experimental
   owner:
     team: ai-platform

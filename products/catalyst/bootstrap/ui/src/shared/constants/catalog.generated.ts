@@ -334,8 +334,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       "rag",
       "ai"
     ],
-    "visibility": "listed",
-    "class": "ai-service",
+    "visibility": "unlisted",
+    "class": "platform-component",
     "lifecycle": "experimental",
     "version": "1.0.3",
     "depends": [],
@@ -3707,8 +3707,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       "whisper",
       "ai"
     ],
-    "visibility": "listed",
-    "class": "ai-service",
+    "visibility": "unlisted",
+    "class": "platform-component",
     "lifecycle": "experimental",
     "version": "1.0.2",
     "depends": [],

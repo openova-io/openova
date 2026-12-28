@@ -22,10 +22,12 @@ import (
 //
 //   - bundle-make writes the release the region runs (RELEASE_RUNNING_VERSION
 //     of the ConfigMap sovereign-release) from the region's registry into a
-//     bundle file;
-//   - bundle-load verifies that bundle whole and signed by the release key and
-//     loads it into the region's registry, which already holds every artifact,
-//     so no artifact changes and no channel tag moves;
+//     bundle file, without the images of the capabilities that are off: the
+//     region holds none of them, so --switched-on names the variables of the
+//     ConfigMap sovereign-variables that are on, as release-sync does;
+//   - bundle-load verifies with the same names that the bundle holds all of
+//     that, signed by the release key, and loads it into the region's registry,
+//     which already holds it, so no artifact changes and no channel tag moves;
 //   - release-sync runs with ORIGIN_REGISTRY_HOST empty, so it reads only the
 //     releases bundles loaded, and with RELEASE_AUTO false, so it moves no
 //     channel tag.
@@ -42,6 +44,7 @@ const offlineBundleID = "SOV-G14"
 const (
 	offlineBundleNamespace = "flux-system"
 	offlineBundlePodName   = "sov-g14-offline-bundle"
+	offlineBundleVariables = "sovereign-variables"
 	// The login and the chain of the region's registry, as release-sync
 	// mounts them (core/cmd/sovereign-ops/internal/releasesync/adapter.go).
 	offlineBundleAuthFile  = "/var/run/release-sync/registry/config.json"
@@ -110,13 +113,19 @@ func (c offlineBundleCheck) region(ctx context.Context, region kube.Region, crea
 		return fmt.Errorf("the ConfigMap %s/%s has no %s: the release the region runs is not known", offlineBundleNamespace, platformUpgradeConfigMap, platformUpgradeVersion)
 	}
 	ev["version"] = version
+	vars, err := c.object(ctx, region, "configmap", offlineBundleVariables)
+	if err != nil {
+		return err
+	}
+	on := offlineBundleSwitchedOn(vars)
+	ev["switched_on"] = on
 	ca, err := c.kubectl(region, ctx, nil, "-n", offlineBundleNamespace, "get", "secret", offlineBundleChain, "--ignore-not-found", "-o", `jsonpath={.data.ca\.crt}`)
 	if err != nil {
 		return fmt.Errorf("the chain %s of the region's registry cannot be read: %w", offlineBundleChain, err)
 	}
 	chain := strings.TrimSpace(string(ca)) != ""
 	ev["chain"] = chain
-	pod, err := offlineBundlePod(job, version, chain)
+	pod, err := offlineBundlePod(job, version, on, chain)
 	if err != nil {
 		return err
 	}
@@ -168,8 +177,8 @@ func (c offlineBundleCheck) deletePod(ctx context.Context, region kube.Region) e
 // offlineBundlePod is the Pod of the check: the pod template of the CronJob
 // job, its container release-sync run three times. $(LOCAL_REGISTRY_HOST) and
 // $(REGISTRY_PATH_RELEASE) are expanded by the kubelet from the environment
-// release-sync has.
-func offlineBundlePod(job kube.Object, version string, chain bool) (map[string]any, error) {
+// release-sync has. on are the variables that are switched on, by name.
+func offlineBundlePod(job kube.Object, version, on string, chain bool) (map[string]any, error) {
 	raw, err := json.Marshal(job.Get("spec", "jobTemplate", "spec", "template"))
 	if err != nil {
 		return nil, err
@@ -194,7 +203,7 @@ func offlineBundlePod(job kube.Object, version string, chain bool) (map[string]a
 		}
 		return nil
 	}
-	common := []any{"--auth-file", offlineBundleAuthFile, "--version", version, "--release-path", "$(REGISTRY_PATH_RELEASE)"}
+	common := []any{"--auth-file", offlineBundleAuthFile, "--version", version, "--release-path", "$(REGISTRY_PATH_RELEASE)", "--switched-on", on}
 	mk := offlineBundleContainer(main, "bundle-make", append(append(append([]any{"bundle-make", "--from", "$(LOCAL_REGISTRY_HOST)"}, ca("--from-ca")...),
 		common...), "--output", offlineBundleFile))
 	load := offlineBundleContainer(main, "bundle-load", append(append([]any{"bundle-load", "--input", offlineBundleFile, "--to", "$(LOCAL_REGISTRY_HOST)"},
@@ -217,6 +226,21 @@ func offlineBundlePod(job kube.Object, version string, chain bool) (map[string]a
 	}
 	meta["name"], meta["namespace"] = offlineBundlePodName, offlineBundleNamespace
 	return map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": meta, "spec": spec}, nil
+}
+
+// offlineBundleSwitchedOn are the names of the variables of the ConfigMap vars
+// that are neither empty nor false, sorted and joined by commas: the rule of
+// release.SwitchedOn, by which release-sync names them. No value is returned.
+func offlineBundleSwitchedOn(vars kube.Object) string {
+	data, _ := vars.Get("data").(map[string]any)
+	var on []string
+	for name := range data {
+		if v := vars.Str("data", name); v != "" && !strings.EqualFold(v, "false") {
+			on = append(on, name)
+		}
+	}
+	slices.Sort(on)
+	return strings.Join(on, ",")
 }
 
 // offlineBundleContainer is a copy of the container release-sync under name,

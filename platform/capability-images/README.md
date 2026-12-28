@@ -45,7 +45,8 @@ The service account, the registry login and the environment are those of
   running pods are not touched; nothing else in the kit waits for this release.
   The last line of the Job's log names the image or the signature. The upgrade is
   tried again without a limit, so it recovers by itself once the cause is gone.
-- **An installation without internet:** the medium carries every image of the
-  release, also those of capabilities that are off. The log then says to load
+- **An installation without internet:** the medium, a bundle made from the origin
+  without `--switched-on`, carries every image of the release, also those of
+  capabilities that are off. The log then says to load
   the offline bundle of this release again; the next try finds the images.
 - **To step back:** switch the capability off. The chart then renders nothing.

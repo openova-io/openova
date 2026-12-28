@@ -60,10 +60,10 @@ for part in (
          "openova-flow-emitter openova-flow-server openova-mcp opentelemetry opentelemetry-operator plane-isolation "
          "powerdns powerdns-admin reflector reloader sealed-secrets seaweedfs self-sovereign-cutover sigstore "
          "sovereign-tls-vars sso-bridge tempo trivy vcluster-helmrepo velero vpa "
-         "guacamole chargeback ops-records kured machine-operations storage-ready"),
+         "guacamole chargeback ops-records kured machine-operations storage-ready bge"),
     rows("data-service", "postgres valkey"),
     rows("network-security-service", "coraza netbird stunner"),
-    rows("ai-service", "agenity anthropic-adapter bge langfuse librechat llm-gateway nemo-guardrails newapi openclaw "
+    rows("ai-service", "agenity anthropic-adapter langfuse librechat llm-gateway nemo-guardrails newapi openclaw "
          "vllm model-gateway axon kagent agents-service-management"),
     rows("application", "livekit matrix openmeter qa-app stalwart-tenant temporal wordpress-tenant"),
     # Folders the foundation area deletes: deprecated and unlisted while they exist; the data rows stay experimental.
