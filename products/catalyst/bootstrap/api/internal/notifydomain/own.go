@@ -235,7 +235,8 @@ func OwnRecords(data map[string]string, registry, domain string) ([]powerdns.RRS
 
 // ownSPF gives the SPF value of the document. Where the chart names no address
 // it leaves a text in angle brackets, and the egress addresses of every region
-// in the network registry take its place.
+// in the network registry take its place, as far as they are routed on the
+// internet: a receiver never sees any other address as the sender of a mail.
 func ownSPF(value, registry string) (string, error) {
 	if !txtValue.MatchString(value) || !strings.HasPrefix(value, "v=spf1 ") {
 		return "", fmt.Errorf("notifydomain: %s: spf is not a v=spf1 record", KeyOwn)
@@ -251,7 +252,7 @@ func ownSPF(value, registry string) (string, error) {
 	if err := json.Unmarshal([]byte(registry), &reg); err != nil {
 		return "", fmt.Errorf("notifydomain: network registry: %w", err)
 	}
-	var from []string
+	var from, unseen []string
 	for _, r := range reg.Regions {
 		for _, a := range r.EgressAddresses {
 			addr, err := netip.ParseAddr(strings.TrimSpace(a))
@@ -259,12 +260,18 @@ func ownSPF(value, registry string) (string, error) {
 				return "", fmt.Errorf("notifydomain: network registry: egress address %q is no IP address", a)
 			}
 			addr = addr.Unmap()
-			if addr.Is4() {
+			switch {
+			case !routed(addr):
+				unseen = append(unseen, addr.String())
+			case addr.Is4():
 				from = append(from, "ip4:"+addr.String())
-			} else {
+			default:
 				from = append(from, "ip6:"+addr.String())
 			}
 		}
+	}
+	if len(from) == 0 && len(unseen) > 0 {
+		return "", fmt.Errorf("notifydomain: no egress address in the network registry is routed on the internet: %s", strings.Join(unseen, ", "))
 	}
 	if len(from) == 0 {
 		return "", errors.New("notifydomain: the network registry names no egress address")
@@ -272,4 +279,28 @@ func ownSPF(value, registry string) (string, error) {
 	slices.Sort(from)
 	policy := value[strings.LastIndex(value, " ")+1:]
 	return "v=spf1 " + strings.Join(slices.Compact(from), " ") + " " + policy, nil
+}
+
+// ipv6Global is the only part of IPv6 that is given out for the internet.
+var ipv6Global = netip.MustParsePrefix("2000::/3")
+
+// ipv4Unrouted lists the IPv4 ranges that no network on the internet routes and
+// that netip has no question for (RFC 6890).
+var ipv4Unrouted = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"), // shared by the customers of a provider
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+// routed says whether addr can be the source of a connection on the internet.
+// The documentation ranges count as routed: no machine has such an address, and
+// the examples and tests use them in the place of a public one.
+func routed(addr netip.Addr) bool {
+	if addr.Is6() {
+		return ipv6Global.Contains(addr)
+	}
+	return addr.IsGlobalUnicast() && !addr.IsPrivate() &&
+		!slices.ContainsFunc(ipv4Unrouted, func(p netip.Prefix) bool { return p.Contains(addr) })
 }
