@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/catalog"
@@ -127,6 +130,7 @@ type dbLogin struct {
 type backup struct {
 	Schedule        string       `json:"schedule,omitempty"`
 	RetentionPolicy string       `json:"retentionPolicy,omitempty"`
+	Region          string       `json:"region,omitempty"`
 	ObjectStore     *objectStore `json:"objectStore,omitempty"`
 }
 
@@ -141,7 +145,12 @@ var (
 	// a role, a database, a Kubernetes name.
 	plainRE   = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?$`)
 	versionRE = regexp.MustCompile(`^[0-9]{1,2}(\.[0-9]{1,2})?$`)
-	pathRE    = regexp.MustCompile(`^mounted/data/([^/]+)/(?:shared/binding-)?([^/]+)((?:/[A-Za-z0-9_-]+)*)$`)
+	aliasRE   = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+	epochRE   = regexp.MustCompile(`^e[1-9][0-9]{0,8}$`)
+	// identRE is a database or a role that OpenBao keeps the password of.
+	identRE = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+	ttlRE   = regexp.MustCompile(`^[1-9][0-9]{0,5}[smh]$`)
+	pathRE  = regexp.MustCompile(`^mounted/data/([^/]+)/(?:shared/binding-)?([^/]+)((?:/[A-Za-z0-9_-]+)*)$`)
 )
 
 // parseItem reads an order: one object of known fields and nothing after it.
@@ -195,8 +204,169 @@ func (it itemRequest) check(p Product) error {
 			}
 		}
 	}
-	if b := v.Backup; b != nil && b.ObjectStore != nil && !p.owns(b.ObjectStore.SecretName) {
-		return fmt.Errorf("backup.objectStore.secretName %q is not a name of %s", b.ObjectStore.SecretName, p.Name)
+	if v.Backup != nil {
+		if err := v.Backup.check(p); err != nil {
+			return fmt.Errorf("backup: %w", err)
+		}
+	}
+	return v.checkChart()
+}
+
+// checkChart refuses what the chart of the item refuses. The product has no
+// right to change or remove an item, so an order that is taken and never
+// renders would stand for good. render_test.go holds each rule against the
+// chart.
+func (v values) checkChart() error {
+	if g := v.Global; g != nil {
+		switch g.OpenBaoListenerStage {
+		case "", "tls", "both-clients-plain", "both-clients-tls":
+		default:
+			return fmt.Errorf("global.openbaoListenerStage %q is no stage", g.OpenBaoListenerStage)
+		}
+	}
+	if r := v.RolePasswords; r != nil && r.Epoch < 0 {
+		return fmt.Errorf("rolePasswords.epoch %d is below 1", r.Epoch)
+	}
+	// Two Contexts of one alias would share a binding path. A login and a copy
+	// of it, or two copies, would share a Secret; one login may serve more than
+	// one database. A login without a name of its own is <item>-<owner>, which
+	// is no name a copy may have.
+	aliases, logins, copies := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for i, db := range v.Databases {
+		if db.Capability == "" {
+			if db.Owner == "" {
+				return fmt.Errorf("databases[%d]: owner is missing", i)
+			}
+			logins[db.PasswordSecret] = true
+			continue
+		}
+		if err := db.checkContext(v.Instance.Namespace); err != nil {
+			return fmt.Errorf("databases[%d]: %w", i, err)
+		}
+		if aliases[db.Alias] {
+			return fmt.Errorf("databases[%d]: alias %q is listed twice", i, db.Alias)
+		}
+		aliases[db.Alias] = true
+	}
+	for i, db := range v.Databases {
+		if db.Capability != "" || db.Reflect == nil {
+			continue
+		}
+		name := db.Reflect.SecretName
+		if logins[name] || copies[name] {
+			return fmt.Errorf("databases[%d]: reflect.secretName %q is the name of another Secret of the item", i, name)
+		}
+		copies[name] = true
+	}
+	return v.checkLogins()
+}
+
+// functionTestRole is the role of the function test's own static login.
+const functionTestRole = "function_test"
+
+// checkLogins holds databaseCredentials to the rules of the chart's binder
+// (openova.dbBinder): the shape of each entry, no login twice, and no role that
+// PostgreSQL, the operator, the function test or another entry has.
+func (v values) checkLogins() error {
+	c := v.DatabaseCredentials
+	if c == nil {
+		return nil
+	}
+	seen, roles := map[string]bool{}, map[string]bool{}
+	for i, l := range c.Dynamic {
+		at := fmt.Sprintf("databaseCredentials.dynamic[%d]", i)
+		if !databaseIdent(l.Database) {
+			return fmt.Errorf("%s: database %q is no name OpenBao can serve", at, l.Database)
+		}
+		if l.Mode != "ro" && l.Mode != "rw" {
+			return fmt.Errorf("%s: mode %q is neither ro nor rw", at, l.Mode)
+		}
+		if l.TTL != "" {
+			if d, err := time.ParseDuration(l.TTL); err != nil || !ttlRE.MatchString(l.TTL) || d > 24*time.Hour {
+				return fmt.Errorf("%s: ttl %q is no time of at most 24h", at, l.TTL)
+			}
+		}
+		key := l.ServiceAccount + "/" + l.Database + "/" + l.Mode
+		if seen[key] {
+			return fmt.Errorf("%s: %s is listed twice", at, key)
+		}
+		seen[key] = true
+		roles[l.Database+"_ro"], roles[l.Database+"_rw"] = true, true
+	}
+	if c.FunctionTest != nil && *c.FunctionTest {
+		if i := slices.IndexFunc(v.Databases, func(db database) bool { return db.Capability == "" }); i >= 0 {
+			if roles[functionTestRole] || !databaseIdent(v.Databases[i].Name) {
+				return fmt.Errorf("databaseCredentials.functionTest: no login is possible on database %q", v.Databases[i].Name)
+			}
+			roles[functionTestRole] = true
+		}
+	}
+	for i, l := range c.Static {
+		at := fmt.Sprintf("databaseCredentials.static[%d]", i)
+		if !databaseIdent(l.Database) {
+			return fmt.Errorf("%s: database %q is no name OpenBao can serve", at, l.Database)
+		}
+		if !roleIdent(l.Role) || l.SetRole != "" && !roleIdent(l.SetRole) {
+			return fmt.Errorf("%s: role %q with setRole %q is no role an entry may name", at, l.Role, l.SetRole)
+		}
+		key := l.ServiceAccount + "/" + l.Database
+		if roles[l.Role] || seen[key] {
+			return fmt.Errorf("%s: %s or its role %q is taken by another entry", at, key, l.Role)
+		}
+		roles[l.Role], seen[key] = true, true
+	}
+	return nil
+}
+
+// databaseIdent leaves room for the ending of a group role in a name.
+func databaseIdent(s string) bool { return len(s) <= 50 && identRE.MatchString(s) }
+
+func roleIdent(s string) bool {
+	switch s {
+	case "postgres", "streaming_replica", "openbao_dbadmin", "cnpg_pooler_pgbouncer":
+		return false
+	}
+	return identRE.MatchString(s) && !strings.HasPrefix(s, "pg_")
+}
+
+// checkContext holds an entry with a capability to the rules of a capability
+// Context (bp-postgres.capabilityContexts). namespace is the instance's.
+func (db database) checkContext(namespace string) error {
+	if !labelRE.MatchString(db.Name) {
+		return fmt.Errorf("name %q is no name of an Application", db.Name)
+	}
+	if db.Capability != "postgres" || db.Contract != "v1" {
+		return fmt.Errorf("capability %q with contract %q: want postgres with v1", db.Capability, db.Contract)
+	}
+	if !aliasRE.MatchString(db.Alias) {
+		return fmt.Errorf("alias %q is no alias", db.Alias)
+	}
+	if db.Consumer == nil || db.Consumer.Namespace != namespace {
+		return fmt.Errorf("consumer.namespace is not %s, the namespace of the instance", namespace)
+	}
+	base := "mounted/data/" + namespace + "/shared/binding-" + db.Alias + "/"
+	if db.Binding == nil || !strings.HasPrefix(db.Binding.Path, base) || !epochRE.MatchString(db.Binding.Path[len(base):]) {
+		return fmt.Errorf("binding.path is not %se<N>", base)
+	}
+	return nil
+}
+
+// check refuses a backup that is not the product's, that the chart cannot
+// render, or that the chart would leave out without a word.
+func (b backup) check(p Product) error {
+	o := b.ObjectStore
+	if o == nil {
+		return nil
+	}
+	if !p.owns(o.SecretName) {
+		return fmt.Errorf("objectStore.secretName %q is not a name of %s", o.SecretName, p.Name)
+	}
+	if o.Bucket == "" || o.Endpoint == "" {
+		return errors.New("objectStore needs a bucket and an endpoint")
+	}
+	// The region is one part of the path the copies are written to.
+	if !labelRE.MatchString(b.Region) {
+		return fmt.Errorf("region %q is no DNS label", b.Region)
 	}
 	return nil
 }

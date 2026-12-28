@@ -311,17 +311,21 @@ func TestTheRecordTellsHowTheUseEnded(t *testing.T) {
 	}
 }
 
-func TestOrderBody(t *testing.T) {
-	shop := products(t)[0]
-	full := `{"blueprint":"bp-postgres","name":"shop-db","values":{
+// fullOrder sets every part of an order that a product uses.
+const fullOrder = `{"blueprint":"bp-postgres","name":"shop-db","values":{
 	  "global":{"openbaoListenerStage":"tls"},
 	  "instance":{"name":"shop-db","namespace":"acme","pgVersion":"16.4","storageSize":"10Gi","resources":{"requests":{"cpu":"100m"}},"parameters":{"max_connections":"100"}},
 	  "databases":[{"name":"shop","owner":"shop","passwordSecret":"shop-login","alias":"shop",
 	    "consumer":{"blueprint":"bp-shop","application":"shop","namespace":"acme"},
 	    "binding":{"path":"mounted/data/acme/shop/database"},
-	    "reflect":{"secretName":"shop-login","namespaces":["acme"]}}],
-	  "databaseCredentials":{"static":[{"serviceAccount":"shop","namespace":"acme","database":"shop"}]},
-	  "backup":{"objectStore":{"bucket":"b","endpoint":"https://s3.example","secretName":"shop-backup"}}}}`
+	    "reflect":{"secretName":"shop-copy","namespaces":["acme"]}}],
+	  "databaseCredentials":{"static":[{"serviceAccount":"shop","namespace":"acme","database":"shop","role":"shop_app"}],
+	    "dynamic":[{"serviceAccount":"shop","database":"shop","mode":"ro","ttl":"24h"}],"functionTest":true},
+	  "backup":{"region":"region-a","objectStore":{"bucket":"b","endpoint":"https://s3.example","secretName":"shop-backup"}}}}`
+
+func TestOrderBody(t *testing.T) {
+	shop := products(t)[0]
+	full := fullOrder
 	f := newFixture(rightsFile)
 	want(t, f.order(tokenFor("shop"), shop, full), http.StatusCreated, "")
 
@@ -356,12 +360,16 @@ func TestOrderBody(t *testing.T) {
 		"another binding":            {swap(`acme/shop/database`, `acme/maps/database`), 403},
 		"a binding that climbs":      {swap(`acme/shop/database`, `acme/shop/../maps`), 403},
 		"a binding elsewhere":        {swap(`acme/shop/database`, `globex/shop/database`), 403},
-		"another copy":               {swap(`"secretName":"shop-login"`, `"secretName":"maps-login"`), 403},
+		"another copy":               {swap(`"secretName":"shop-copy"`, `"secretName":"maps-login"`), 403},
 		"a copy elsewhere":           {swap(`"namespaces":["acme"]`, `"namespaces":["globex"]`), 403},
 		"a copy everywhere":          {swap(`"namespaces":["acme"]`, `"namespaces":[]`), 403},
 		"another login":              {swap(`"serviceAccount":"shop"`, `"serviceAccount":"maps"`), 403},
 		"a login elsewhere":          {swap(`"namespace":"acme","database"`, `"namespace":"globex","database"`), 403},
 		"another backup":             {swap(`"shop-backup"`, `"maps-backup"`), 403},
+		"a region that climbs":       {swap(`"region-a"`, `"../other"`), 403},
+		"a region in capitals":       {swap(`"region-a"`, `"Region-A"`), 403},
+		"a region of 64":             {swap(`"region-a"`, `"`+strings.Repeat("a", 64)+`"`), 403},
+		"a backup without bucket":    {swap(`"bucket":"b"`, `"bucket":""`), 403},
 		"too large":                  {`{"blueprint":"` + strings.Repeat("x", maxItemBody) + `"}`, 413},
 	} {
 		t.Run(name, func(t *testing.T) {
