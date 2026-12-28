@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T00:00:04Z` |
+| Last refreshed | `2026-12-28T03:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-28T02:59 | [#11578](https://github.com/openova-io/openova/pull/11578) | #7087 | docs(plan): two finished repairs carry their merge commits |
+| 2026-12-28T02:43 | [#11575](https://github.com/openova-io/openova/pull/11575) | #7087 | docs(plan): rows for a wipe that ends clean, events that alw |
+| 2026-12-28T02:59 | [#11536](https://github.com/openova-io/openova/pull/11536) | #7087 | docs(access): each region runs its own access controller (AC |
 | 2026-12-27T23:41 | [#11532](https://github.com/openova-io/openova/pull/11532) | #7087 | docs(plan): rows for the move of the Organization records, a |
 | 2026-12-27T23:18 | [#11511](https://github.com/openova-io/openova/pull/11511) | #7087 | docs(plan): rows for the 21 tasks of the gate, access, datab |
 | 2026-12-27T21:37 | [#11501](https://github.com/openova-io/openova/pull/11501) | #7087 | docs(plan): the repair of the gate's checks carries its merg |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-27T10:16 | [#11457](https://github.com/openova-io/openova/pull/11457) | #7087 | fix(org-services): the storefront's sign-in mail carries the |
 | 2026-12-27T09:42 | [#11456](https://github.com/openova-io/openova/pull/11456) | #7087 | fix(console): an Organization's owner reaches his workspace  |
 | 2026-12-27T11:06 | [#11455](https://github.com/openova-io/openova/pull/11455) | #7087 | fix(stalwart-sovereign): mail of the installation's own doma |
-| 2026-12-27T11:33 | [#11454](https://github.com/openova-io/openova/pull/11454) | #7087 | fix(provisioning): a region of a pinned node image starts wi |
-| 2026-12-27T09:30 | [#11453](https://github.com/openova-io/openova/pull/11453) | #7087 | fix(wordpress-tenant,powerdns-admin): no visitor becomes the |
-| 2026-12-27T08:33 | [#11452](https://github.com/openova-io/openova/pull/11452) | #7087 | fix(bootstrap): after the seed only the Git root writes the  |
 
 ---
 
