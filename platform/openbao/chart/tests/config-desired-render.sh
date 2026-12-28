@@ -60,7 +60,8 @@
 #       secret-inputs/, reaching no neighbouring name, metadata or namespace
 #       of that path, (SEC-229, C13) at each reader path of handoverReaders,
 #       read of the hand-over archive and read + delete of its
-#       metadata; role sovereign-ops binds service account sovereign-ops in
+#       metadata, delete of the metadata of the four entries of an ended cloud
+#       key (ADR-0060) and of no other name beside them; role sovereign-ops binds service account sovereign-ops in
 #       the namespace of the FIRST stateKey.jobIdentities entry, audience
 #       openbao, policies sovereign-ops and tofu-state, 15m / 1h, written after
 #       its policy; no job identity renders the policy and no role; a first
@@ -438,6 +439,18 @@ path "secret/data/catalyst/tofu/*" {
 path "secret/data/catalyst/cloud/*" {
   capabilities = ["create", "update", "read"]
 }
+path "secret/metadata/catalyst/cloud/+/sovereign-previous" {
+  capabilities = ["delete"]
+}
+path "secret/metadata/catalyst/cloud/+/sovereign-minted" {
+  capabilities = ["delete"]
+}
+path "secret/metadata/catalyst/cloud/+/sovereign-next" {
+  capabilities = ["delete"]
+}
+path "secret/metadata/catalyst/cloud/+/bootstrap" {
+  capabilities = ["delete"]
+}
 path "secret/data/openova/apps/catalyst-infra/sovereign-base-secret-inputs/*" {
   capabilities = ["create", "update", "read"]
 }
@@ -452,9 +465,10 @@ EOF
 # after the hand-over inputs (C13); want-sovops.hcl is the policy without them.
 printf 'path "secret/data/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read"]\n}\n' \
   cluster-autoscaler/cloud-credential machine-ops/cloud-credential > "$TMP/want-hr.hcl"
-{ head -n 9 "$TMP/want-sovops.hcl"; cat "$TMP/want-hr.hcl"; tail -n +10 "$TMP/want-sovops.hcl"; } > "$TMP/want-sovops-hr.hcl"
+{ head -n 21 "$TMP/want-sovops.hcl"; cat "$TMP/want-hr.hcl"; tail -n +22 "$TMP/want-sovops.hcl"; } > "$TMP/want-sovops-hr.hcl"
 # reaches <render> <path>: a path pattern of policy sovereign-ops covers the
-# path (a trailing * matches any rest, as OpenBao's glob; the policy has no +).
+# path (a trailing * matches any rest, as OpenBao's glob; a + of the policy stands
+# in the four entries of the cloud key alone, which same_policy compares).
 reaches() {
   local p
   while IFS= read -r p; do

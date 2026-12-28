@@ -566,7 +566,10 @@ path "auth/token/create/tofu-state" {
 account sovereign-ops, role sovereign-ops): writes and reads the hand-over
 inputs below catalyst/tofu/ and the cloud credentials below catalyst/cloud/ of
 the legacy prefix, reads the hand-over archive and deletes it (its metadata,
-so every version). No list, no other value. Not the human group sovereign-ops
+so every version). It deletes the metadata, so every version, of the four
+entries below catalyst/cloud/ that hold an ended cloud key or a copy of the one
+in use (ADR-0060, step 11): an entry that is only written over stays readable as
+an older version. No list, no other value. Not the human group sovereign-ops
 of sso-configure, which maps to policy sovereign-admin. SEC-197: the hand-over
 inputs that External Secrets reads into Secret
 catalyst-infra/sovereign-base-secret-inputs, below that one name of the
@@ -581,6 +584,11 @@ path "{{ .kv }}/data/catalyst/tofu/*" {
 path "{{ .kv }}/data/catalyst/cloud/*" {
   capabilities = ["create", "update", "read"]
 }
+{{ range list "sovereign-previous" "sovereign-minted" "sovereign-next" "bootstrap" -}}
+path "{{ $.kv }}/metadata/catalyst/cloud/+/{{ . }}" {
+  capabilities = ["delete"]
+}
+{{ end -}}
 path "{{ .kv }}/data/{{ .apps }}/catalyst-infra/sovereign-base-secret-inputs/*" {
   capabilities = ["create", "update", "read"]
 }
