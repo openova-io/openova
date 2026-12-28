@@ -529,6 +529,7 @@ func ratePeriodLines(ctx context.Context, st *store.Store, c store.Customer, fro
 	// and the SKUs a package caps (the excess is reported, never billed) or
 	// leaves unlimited (no allowance, nothing billed).
 	included := map[string]store.Decimal{}
+	var credits []CheckoutCreditInput
 	capped, unlimited := map[string]bool{}, map[string]bool{}
 	for _, src := range sources {
 		rows := perSource[src.ID]
@@ -627,6 +628,7 @@ func ratePeriodLines(ctx context.Context, st *store.Store, c store.Customer, fro
 		// the included quantities as allowances for the terms below.
 		if src.Layer == store.LayerPlatform {
 			committedSlug := ""
+			var credit *CheckoutCreditInput
 			if sellsPlans {
 				in, err := commitmentInputOf(ctx, st, c, src, pb, items, from, to)
 				if err != nil {
@@ -643,12 +645,19 @@ func ratePeriodLines(ctx context.Context, st *store.Store, c store.Customer, fro
 				if in.Prepaid != nil {
 					committedSlug = in.Prepaid.PlanSlug
 				}
+				if credit, err = checkoutCreditOf(ctx, st, in); err != nil {
+					return periodLines{}, fmt.Errorf("source %s: checkout credit: %w", src.Label(), err)
+				}
 			}
 			pkg, err := packageOf(ctx, st, src, pb, rows, limitRows, items, committedSlug)
 			if err != nil {
 				return periodLines{}, fmt.Errorf("source %s: package: %w", src.Label(), err)
 			}
 			lines = append(lines, pkg.Lines...)
+			if credit != nil {
+				credit.AddonSKUs = pkg.AddonSKUs
+				credits = append(credits, *credit)
+			}
 			for sku, q := range pkg.Included {
 				sum, err := Sum(included[sku], q)
 				if err != nil {
@@ -698,6 +707,15 @@ func ratePeriodLines(ctx context.Context, st *store.Store, c store.Customer, fro
 		return periodLines{}, err
 	}
 	detail.terms = appliedTerms
+	// Last, on the amounts the terms left: what the checkouts collected for
+	// the package and the add-ons (DESIGN.md §22.11).
+	for _, in := range credits {
+		credit, err := CheckoutCredits(in, lines)
+		if err != nil {
+			return periodLines{}, fmt.Errorf("source %s: checkout credit: %w", in.SourceID, err)
+		}
+		lines = append(lines, credit...)
+	}
 	return periodLines{lines: lines, sources: sources, books: books, bookOf: bookOf, currency: currency, terms: terms}, nil
 }
 
@@ -827,8 +845,27 @@ func commitmentInputOf(ctx context.Context, st *store.Store, c store.Customer, s
 		return in, err
 	}
 	in.FirstPeriod = !before
-	if in.Payments, err = st.SourcePayments(ctx, src.ID, from, to); err != nil {
-		return in, err
-	}
 	return in, nil
+}
+
+// checkoutCreditOf loads what the credits of one platform Source are computed
+// from: every payment up to the end of the period, and what the statements of
+// earlier periods credited.
+func checkoutCreditOf(ctx context.Context, st *store.Store, in CommitmentInput) (*CheckoutCreditInput, error) {
+	later, err := st.SourcePayments(ctx, in.Source.ID, in.To)
+	if err != nil {
+		return nil, err
+	}
+	credited, onFirst, err := st.CheckoutCredited(ctx, in.Source.ID, CheckoutCreditSKU, in.From)
+	if err != nil {
+		return nil, err
+	}
+	sum, err := parseRat(string(credited))
+	if err != nil {
+		return nil, err
+	}
+	return &CheckoutCreditInput{
+		SourceID: in.Source.ID, Currency: in.Currency, Credited: sum,
+		Payments: checkoutPayments(in, onFirst, later),
+	}, nil
 }

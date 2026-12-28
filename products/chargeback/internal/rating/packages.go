@@ -109,6 +109,9 @@ type PackageOptions struct {
 type PackageResult struct {
 	// Lines are the included 0.000 lines and the priced add-on lines.
 	Lines []store.RatedLine
+	// AddonSKUs names the priced add-on lines: a checkout collected them, so
+	// CheckoutCredits covers them.
+	AddonSKUs map[string]bool
 	// Included is the allowance per SKU the package carries into the period,
 	// for Terms.Included.
 	Included map[string]store.Decimal
@@ -134,7 +137,7 @@ func ApplyPackage(src store.CostSource, segments []PlanSegment, ents map[string]
 // cells of each plan (ents, keyed by plan slug) and the book's items. It is
 // pure: the caller loads the cells.
 func ApplyPackageWith(opts PackageOptions, src store.CostSource, segments []PlanSegment, ents map[string][]store.Entitlement, items map[string]store.PriceItem) (PackageResult, error) {
-	res := PackageResult{Included: map[string]store.Decimal{}, Capped: map[string]bool{}, Unlimited: map[string]bool{}}
+	res := PackageResult{Included: map[string]store.Decimal{}, Capped: map[string]bool{}, Unlimited: map[string]bool{}, AddonSKUs: map[string]bool{}}
 	if len(segments) == 0 {
 		return res, nil
 	}
@@ -277,6 +280,7 @@ func ApplyPackageWith(opts PackageOptions, src store.CostSource, segments []Plan
 		if lvl := addonLevel[sku]; f.Kind == store.FeatureKindLevel && lvl >= 0 && lvl < len(f.Levels) {
 			desc = fmt.Sprintf("%s — %s, add-on to %s plan", f.Name, f.Levels[lvl], store.PlanName(addonPlan[sku]))
 		}
+		res.AddonSKUs[sku] = true
 		res.Lines = append(res.Lines, store.RatedLine{
 			SourceID:    &sid,
 			SKU:         sku,

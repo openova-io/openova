@@ -9,10 +9,10 @@ import (
 )
 
 // What later orders of an Organization collected (DESIGN.md §22.11). The
-// first order's amount stands on the Source (cost_sources.prepaid_amount) and
-// is credited on its first statement; the payment of an order that changed the
-// package of an Organization that exists is a row here, credited on the
-// statement of the period it was recorded in, the period its package starts in.
+// first order's amount stands on the Source (cost_sources.prepaid_amount); the
+// payment of an order that changed an Organization that exists is a row here.
+// Both are credited from the statement of their period on, until they are used
+// up (rating.CheckoutCredits).
 
 // MigrationSourcePayments is the schema version that adds the payments of
 // later orders. Located by content, like the others.
@@ -62,22 +62,44 @@ func (s *Store) RecordSourcePayment(ctx context.Context, sourceID, orderID strin
 	return n > 0, nil
 }
 
-// SourcePayments returns the amounts recorded on the Source in [from, to), in
-// time order.
-func (s *Store) SourcePayments(ctx context.Context, sourceID string, from, to time.Time) ([]Decimal, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT amount::text FROM source_payments
-		WHERE source_id = $1 AND recorded_at >= $2 AND recorded_at < $3 ORDER BY recorded_at, order_id`, sourceID, from.UTC(), to.UTC())
+// SourcePayment is what the checkout of one later order collected.
+type SourcePayment struct {
+	Amount     Decimal
+	RecordedAt time.Time
+}
+
+// SourcePayments returns the payments recorded on the Source before t, in time
+// order.
+func (s *Store) SourcePayments(ctx context.Context, sourceID string, t time.Time) ([]SourcePayment, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT amount::text, recorded_at FROM source_payments
+		WHERE source_id = $1 AND recorded_at < $2 ORDER BY recorded_at, order_id`, sourceID, t.UTC())
 	if err != nil {
 		return nil, mapErr(err)
 	}
 	defer func() { _ = rows.Close() }()
-	var out []Decimal
+	var out []SourcePayment
 	for rows.Next() {
-		var d Decimal
-		if err := rows.Scan(&d); err != nil {
+		var p SourcePayment
+		if err := rows.Scan(&p.Amount, &p.RecordedAt); err != nil {
 			return nil, mapErr(err)
 		}
-		out = append(out, d)
+		out = append(out, p)
 	}
 	return out, mapErr(rows.Err())
+}
+
+// CheckoutCredited returns the sum the statements of periods before from
+// credited on the Source under sku, as a positive amount, and whether the
+// Source's first statement is one of them. A cancelled statement credited
+// nothing. A partner's customer sees the credit at the retail price, so the
+// list amount is read where there is one.
+func (s *Store) CheckoutCredited(ctx context.Context, sourceID, sku string, from time.Time) (sum Decimal, onFirst bool, err error) {
+	err = s.db.QueryRowContext(ctx, `WITH l AS (
+			SELECT st.period_start, l.sku, COALESCE(l.list_amount, l.amount) AS amount
+			FROM rated_lines l JOIN statements st ON st.id = l.statement_id
+			WHERE l.source_id = $1 AND st.period_start < $3::date AND st.status <> $4)
+		SELECT COALESCE(-SUM(amount) FILTER (WHERE sku = $2), 0)::text,
+			COALESCE(MIN(period_start) FILTER (WHERE sku = $2) = MIN(period_start), FALSE) FROM l`,
+		sourceID, sku, from.UTC().Format("2006-01-02"), StatusCancelled).Scan(&sum, &onFirst)
+	return sum, onFirst, mapErr(err)
 }
