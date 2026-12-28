@@ -1689,12 +1689,12 @@ run "worst_case_user_data_fits_the_api_limit" {
 
   # SOV-132: this document has no origin per name and its origin host is not a
   # proxy name: every name takes the origin registry, the origin host gets an
-  # entry of its own (local first), and only it gets the robot login.
+  # entry of its own (origin first), and only it gets the robot login.
   assert {
     condition = (
       length(yamldecode(local.registry_mirror_yaml_huawei).mirrors) == 11
-      && jsonencode(yamldecode(local.registry_mirror_yaml_huawei).mirrors[var.variables["ORIGIN_REGISTRY_HOST"]]) == jsonencode({ endpoint = ["https://${var.variables["LOCAL_REGISTRY_HOST"]}", "https://${var.variables["ORIGIN_REGISTRY_HOST"]}"] })
-      && alltrue([for n, m in yamldecode(local.registry_mirror_yaml_huawei).mirrors : m.endpoint[1] == "https://${var.variables["ORIGIN_REGISTRY_HOST"]}" if length(m.endpoint) == 2])
+      && jsonencode(yamldecode(local.registry_mirror_yaml_huawei).mirrors[var.variables["ORIGIN_REGISTRY_HOST"]]) == jsonencode({ endpoint = ["https://${var.variables["ORIGIN_REGISTRY_HOST"]}", "https://${var.variables["LOCAL_REGISTRY_HOST"]}"] })
+      && alltrue([for n, m in yamldecode(local.registry_mirror_yaml_huawei).mirrors : m.endpoint[0] == "https://${var.variables["ORIGIN_REGISTRY_HOST"]}" if length(m.endpoint) == 2])
       && jsonencode(keys(yamldecode(local.registry_mirror_yaml_huawei).configs)) == jsonencode([var.variables["ORIGIN_REGISTRY_HOST"]])
       && strcontains(local.worker_cloud_init_by_region["me-east-215-b"], "    content: |\n      ${local.registry_mirror_yaml_huawei}\n")
     )
@@ -1740,15 +1740,15 @@ run "node_registry_file_follows_the_variables_document" {
       configs = { "registry.parent.example.test:5000" = { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } } }
       mirrors = {
         "*"                         = { endpoint = ["https://registry.sov.example.test"] }
-        "docker.io"                 = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "gcr.io"                    = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-gcr/$1" } }
-        "ghcr.io"                   = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "^openova-io/openova/(.*)" = "openova-io/openova/$1", "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0" } }
-        "harbor.openova.io"         = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"] }
-        "quay.io"                   = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-quay/$1" } }
-        "registry-1.docker.io"      = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "registry.k8s.io"           = { endpoint = ["https://registry.sov.example.test", "http://registry.parent.example.test:5000"], rewrite = { "(.*)" = "proxy-k8s/$1" } }
+        "docker.io"                 = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "gcr.io"                    = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-gcr/$1" } }
+        "ghcr.io"                   = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "^openova-io/openova/(.*)" = "openova-io/openova/$1", "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0" } }
+        "harbor.openova.io"         = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"] }
+        "quay.io"                   = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-quay/$1" } }
+        "registry-1.docker.io"      = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "registry.k8s.io"           = { endpoint = ["http://registry.parent.example.test:5000", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-k8s/$1" } }
         "registry.sov.example.test" = { endpoint = ["https://registry.sov.example.test"] }
-        "xpkg.upbound.io"           = { endpoint = ["https://registry.sov.example.test", "https://xpkg.example.test"] }
+        "xpkg.upbound.io"           = { endpoint = ["https://xpkg.example.test", "https://registry.sov.example.test"] }
       }
     })
     error_message = "SOV-132: the registry file must follow the rule of contract C5 for the document of this test, with the rewrite of the hosted project for ghcr.io."

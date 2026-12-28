@@ -44,8 +44,11 @@ locals {
 
   # The node registry file /etc/rancher/k3s/registries.yaml: the rule below
   # is a copy of the bootstrap module's (../../main.tf, SOV-132), so a node of
-  # a pool pulls as a bootstrap worker does; the test
-  # node_registry_rule_is_the_bootstrap_modules fails when the two differ.
+  # a pool pulls as a bootstrap worker does. The mirrors come from
+  # node-registry-mirrors.tftpl beside this file, a copy of
+  # ../../../_shared/node-registry-mirrors.tftpl, so the module stands alone
+  # when a Workspace fetches it. The test
+  # node_registry_rule_is_the_bootstrap_modules fails when either copy differs.
   node_registry_local       = "https://${var.variables["LOCAL_REGISTRY_HOST"]}"
   node_registry_origin_on   = var.variables["SOVEREIGN_CONSUME"] == "origin"
   node_registry_projects    = jsondecode(var.variables["REGISTRY_PROXY_PROJECTS_JSON"])
@@ -67,15 +70,16 @@ locals {
     }
   }
   registry_mirror_yaml_huawei = jsonencode({
-    mirrors = merge(
-      { for n, p in local.node_registry_projects : n => merge(
-        { endpoint = concat([local.node_registry_local], local.node_registry_origin_on ? [local.node_registry_origin[n]] : []) },
-        { for k, r in { rewrite = lookup(local.node_registry_hosted_rewrites, n, { "(.*)" = "${p}/$1" }) } : k => r if p != "" || contains(keys(local.node_registry_hosted_rewrites), n) },
-      ) },
-      { (var.variables["LOCAL_REGISTRY_HOST"]) = { endpoint = [local.node_registry_local] } },
-      { for h in [var.variables["ORIGIN_REGISTRY_HOST"]] : h => { endpoint = [local.node_registry_local, local.node_registry_origin_host] } if local.node_registry_origin_on && !contains(keys(local.node_registry_projects), h) },
-      { "*" = { endpoint = [local.node_registry_local] } },
-    )
+    mirrors = jsondecode(templatefile("${path.module}/node-registry-mirrors.tftpl", {
+      projects             = local.node_registry_projects
+      own                  = local.node_registry_local
+      origin_on            = local.node_registry_origin_on
+      origin               = local.node_registry_origin
+      origin_host          = local.node_registry_origin_host
+      hosted_rewrites      = local.node_registry_hosted_rewrites
+      local_registry_host  = var.variables["LOCAL_REGISTRY_HOST"]
+      origin_registry_host = var.variables["ORIGIN_REGISTRY_HOST"]
+    }))
     configs = {
       for h in distinct([for n, p in local.node_registry_projects : regex("^[a-z]+://([^/]+)", local.node_registry_origin[n])[0] if local.node_registry_origin_on && p != ""]) :
       h => { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } }

@@ -700,8 +700,8 @@ run "each_control_plane_reads_only_its_own_document" {
   }
 
   assert {
-    condition     = alltrue([for n in ["docker.io", "ghcr.io"] : jsonencode(jsondecode(aws_s3_object.worker_registries.content).mirrors[n].endpoint) == jsonencode(["https://registry.catalyst.example", "https://registry.openova.example"])]) && jsondecode(aws_s3_object.worker_registries.content).mirrors["ghcr.io"].rewrite["^openova-io/openova/(.*)"] == "openova-io/openova/$1"
-    error_message = "The workers' registry file does not send docker.io and the first-party names of ghcr.io to this region's registry and then to the origin."
+    condition     = alltrue([for n in ["docker.io", "ghcr.io"] : jsonencode(jsondecode(aws_s3_object.worker_registries.content).mirrors[n].endpoint) == jsonencode(["https://registry.openova.example", "https://registry.catalyst.example"])]) && jsondecode(aws_s3_object.worker_registries.content).mirrors["ghcr.io"].rewrite["^openova-io/openova/(.*)"] == "openova-io/openova/$1"
+    error_message = "The workers' registry file does not send docker.io and the first-party names of ghcr.io to the origin and then to this region's registry."
   }
 
   assert {
