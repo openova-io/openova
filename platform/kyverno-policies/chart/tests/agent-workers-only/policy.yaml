@@ -68,10 +68,11 @@ spec:
         (sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee).
     - expression: >-
         !variables.judged ||
-        variables.pod.spec.?volumes.orValue([]).all(v, !has(v.hostPath) || v.hostPath.path == '/var/lib/ate')
+        variables.pod.spec.?volumes.orValue([]).all(v,
+        !has(v.image) && (!has(v.hostPath) || v.hostPath.path == '/var/lib/ate'))
       message: >-
-        An agent worker uses one path of the host, /var/lib/ate, and this Pod
-        asks for another one.
+        An agent worker uses one path of the host, /var/lib/ate, and no volume
+        of type image, and this Pod asks for another path or for such a volume.
     - expression: >-
         !variables.judged ||
         variables.pod.spec.?serviceAccountName.orValue('') == 'kagent-default'

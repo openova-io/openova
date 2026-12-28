@@ -17,7 +17,8 @@ What a worker is, as AIP-030 measured it: one Deployment per WorkerPool, made by
 the Substrate's controller, whose Pods carry the label ate.dev/worker-pool, run
 one image, mount the host path /var/lib/ate, are not privileged and add nine
 capabilities. The image is judged by its digest alone: the digest names the
-content, while the registry in front of it differs between installations.
+content, while the registry in front of it differs between installations. A worker
+has no volume of type image, so its image is the only one its Pod brings.
 workerImageDigest equals workerPool.image.digest of platform/kagent/chart;
 tests/agent-worker-digest.sh fails when the two differ.
 
@@ -114,10 +115,11 @@ spec:
         ({{ $digest }}).
     - expression: >-
         !variables.judged ||
-        variables.pod.spec.?volumes.orValue([]).all(v, !has(v.hostPath) || v.hostPath.path == '/var/lib/ate')
+        variables.pod.spec.?volumes.orValue([]).all(v,
+        !has(v.image) && (!has(v.hostPath) || v.hostPath.path == '/var/lib/ate'))
       message: >-
-        An agent worker uses one path of the host, /var/lib/ate, and this Pod
-        asks for another one.
+        An agent worker uses one path of the host, /var/lib/ate, and no volume
+        of type image, and this Pod asks for another path or for such a volume.
     - expression: >-
         !variables.judged ||
         variables.pod.spec.?serviceAccountName.orValue('') == 'kagent-default'

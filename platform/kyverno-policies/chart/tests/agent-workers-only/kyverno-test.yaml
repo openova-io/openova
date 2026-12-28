@@ -47,6 +47,7 @@ results:
       - organization-agent-worker-pool-acme/other-ephemeral-image
       - organization-agent-worker-pool-acme/other-host-path
       - organization-agent-worker-pool-acme/host-path-below
+      - organization-agent-worker-pool-acme/image-volume
       - organization-agent-worker-pool-acme/no-worker-label
       - organization-agent-worker-pool-acme/no-labels
       - organization-agent-worker-pool-acme/other-service-account
@@ -63,6 +64,7 @@ results:
     kind: Deployment
     resources:
       - organization-agent-worker-pool-acme/other-image
+      - organization-agent-worker-pool-acme/image-volume
     result: fail
   - policy: agent-workers-only
     isValidatingAdmissionPolicy: true
