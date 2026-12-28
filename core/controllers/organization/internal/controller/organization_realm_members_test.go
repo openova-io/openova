@@ -385,6 +385,34 @@ func TestALinkFollowsTheAddress(t *testing.T) {
 	}
 }
 
+// An owner's address changed at the Sovereign and on the roster. The account from
+// before is the only way in until the new one is made: a pass that is refused the
+// new one leaves it whole, and the pass that makes the new one removes it.
+func TestAnOwnersEarlierAccountStaysWhole(t *testing.T) {
+	const now = "owner@bank.example"
+	earlier := &simAccount{email: "before@bank.example", mark: "bank", groups: []string{"admins"}, links: []string{brokerAlias}, person: "p1", offline: []string{"one"}}
+	s := &simRealm{
+		accounts: map[string]*simAccount{"a": earlier, "c": {email: now}},
+		people:   map[string]string{now: "p1"},
+	}
+	owner := RealmMember{Email: now, Group: realmGroupAdmins}
+	for range 2 {
+		if err := s.pass(t, true, owner); !errors.Is(err, errAddressTaken) {
+			t.Errorf("a customer holds the address: %v, want %v", err, errAddressTaken)
+		}
+		if s.accounts["a"] != earlier || earlier.off || !slices.Equal(earlier.links, []string{brokerAlias}) || !slices.Equal(earlier.offline, []string{"one"}) {
+			t.Fatalf("the only owner has no way in: %+v", earlier)
+		}
+	}
+	delete(s.accounts, "c")
+	if err := s.pass(t, true, owner); err != nil {
+		t.Errorf("refused: %v", err)
+	}
+	if len(s.accounts) != 1 || s.accounts["a"] != nil {
+		t.Errorf("the realm holds %v, want the new account alone", slices.Collect(maps.Keys(s.accounts)))
+	}
+}
+
 // Without the link no later pass finds the account. So the link stays until the
 // sessions have ended, and what is refused is reported and done by a later pass.
 func TestALinkStaysUntilTheSessionsHaveEnded(t *testing.T) {

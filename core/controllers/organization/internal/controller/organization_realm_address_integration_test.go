@@ -735,3 +735,44 @@ func TestIntegrationAnOwnersAddressGoesToAnotherPerson(t *testing.T) {
 	}
 	e.settled(want)
 }
+
+// TestIntegrationTheOnlyOwnersNewAddressIsTaken: the one owner's address changes
+// at the Sovereign and on the roster, and a customer's account has the new one as
+// its user name, so the owner's new account cannot be made. The owner goes on
+// signing in to the account from before, at every pass.
+func TestIntegrationTheOnlyOwnersNewAddressIsTaken(t *testing.T) {
+	const moved = "moved@marks.example"
+	e := newOrgRealmIT(t)
+	const slug = "it-onlyowner"
+	e.drop(slug)
+	e.ensure(OrganizationRealm{Slug: slug, Members: []RealmMember{{Email: itOwner, Group: realmGroupAdmins}}})
+	e.blog(t, slug)
+	e.in(e.sovereign).raw(http.MethodPost, "users", e.personOf("first", itOwner, true))
+	own := e.account(t, slug, itOwner)
+	in := func(when string) {
+		t.Helper()
+		claims, _ := e.signIn(t, slug, "blog", "blog-test", "first", itPassword)
+		if claims["sub"] != own.ID || !sameGroups(claims["groups"], realmGroupAdmins) {
+			t.Errorf("%s: the only owner signed in as %v with %v, the account is %s", when, claims["sub"], claims["groups"], own.ID)
+		}
+	}
+	in("at first")
+	e.in(slug).raw(http.MethodPost, "users", e.personOf(moved, itCustomer, true))
+	customer := e.account(t, slug, itCustomer)
+	e.in(e.sovereign).edit("users/"+mustUser(t, e, itOwner).ID, func(u map[string]any) { u["email"] = moved })
+
+	want := OrganizationRealm{Slug: slug, Members: []RealmMember{{Email: moved, Group: realmGroupAdmins}}}
+	for range 2 {
+		if _, err := e.realms.EnsureRealm(e.ctx, want); !errors.Is(err, errNameTaken) {
+			t.Errorf("the pass: %v, want %v", err, errNameTaken)
+		}
+	}
+	// The sign-in writes the new address into the owner's account, which is then
+	// the one the roster names.
+	in("after two passes")
+	e.settled(want)
+	in("after the next pass")
+	if now := e.account(t, slug, itCustomer); now.ID != customer.ID || !now.Enabled {
+		t.Errorf("the customer's account: %+v, was %+v", now, customer)
+	}
+}

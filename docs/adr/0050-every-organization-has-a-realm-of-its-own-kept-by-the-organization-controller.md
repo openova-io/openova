@@ -47,7 +47,8 @@ Date: 2026-12-27
    pass: Keycloak would otherwise lead the owner's sign-in into it, and its holder would go on using it. The Organization
    settles whose account it is. After the first sign-in Keycloak goes by the link alone, whatever address either side has by
    then. So every pass also looks for the link of each owner's identity, not for the address only: it stands on the owner's
-   own account or nowhere, and the owner's account is linked to nobody else. A wrong one is removed and the sessions of that
+   own account or nowhere, and the owner's account is linked to nobody else. The owner's own account is also the one from
+   before a change of the address, until the new one stands. A wrong one is removed and the sessions of that
    account are ended; the account stays on, because it does not hold the owner's address, or is the owner's.
    The realm itself carries the same mark. In a
    realm without it nothing tells a member from a customer, a member group least of all, because the earlier path put every
@@ -125,8 +126,11 @@ workload. Consistency before availability: while Keycloak cannot be read, the la
   this address. What the owner sets there, a password for example, outlives the parting, so the Organization resets the
   account's credentials before it switches it on. The same is true while Keycloak refuses to switch the account off, because it breaks the realm's user
   profile; the condition says so.
-- A changed e-mail address in the `sovereign` realm makes the old account in the Organization's realm go and a new one come
-  once `spec.owners` names the new address.
+- A changed e-mail address of an owner is changed in the `sovereign` realm and in `spec.owners` together, in this order: a
+  listed address without an account gets one in the `sovereign` realm, and that realm holds one account per address. The
+  pass that sees both makes a new account and removes the old one; if it is refused the new one and no other owner has an account, the old
+  one stays with its link. While only the `sovereign` realm has the new address, the old account is parted from the person
+  at the next pass, and the owner has no access until `spec.owners` follows.
 - Without the lightweight token Keycloak would put the administration roles of every realm the client made into its token, about
   half a kilobyte per Organization. At 136 Organizations that token was 65,581 bytes and Keycloak refused every call of the
   controller with HTTP 431, for all Organizations at once. With it the token was 807 bytes at 140 realms.

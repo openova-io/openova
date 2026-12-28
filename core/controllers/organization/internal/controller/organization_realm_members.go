@@ -184,6 +184,10 @@ func (p *realmPass) members(ctx context.Context) error {
 //
 // An account parted here is left on: it does not hold the owner's address, or it
 // is the owner's. One that holds it and is a customer's is addMember's to judge.
+//
+// An owner whose address changed has an earlier account, made here and with an
+// address that is no longer on the roster. It keeps its link: members removes it
+// once an owner has a new one, and until then it can be the only way in.
 func (p *realmPass) links(ctx context.Context, want map[string]RealmMember, accounts map[string]kcUser) {
 	own := map[string]kcUser{}
 	for _, u := range accounts {
@@ -195,7 +199,7 @@ func (p *realmPass) links(ctx context.Context, want map[string]RealmMember, acco
 		if m := want[email]; m.Held || m.Unproven {
 			continue
 		}
-		if err := p.linksOf(ctx, email, own[email]); err != nil {
+		if err := p.linksOf(ctx, want, email, own[email]); err != nil {
 			p.refuse(email, fmt.Errorf("the links to the Sovereign's sign-in could not be compared with this owner's address, every pass tries again: %w", err))
 		}
 	}
@@ -203,7 +207,7 @@ func (p *realmPass) links(ctx context.Context, want map[string]RealmMember, acco
 
 // linksOf does it for one owner. own is the owner's account, empty when there is
 // none yet.
-func (p *realmPass) linksOf(ctx context.Context, email string, own kcUser) error {
+func (p *realmPass) linksOf(ctx context.Context, want map[string]RealmMember, email string, own kcUser) error {
 	person, err := p.sovereign.userIDByEmail(ctx, p.sovereignTok, url.PathEscape(p.sovereign.realm), email)
 	if errors.Is(err, errAddressNotProven) {
 		// Whose address it is nobody has shown, so there is nothing to compare
@@ -217,7 +221,10 @@ func (p *realmPass) linksOf(ctx context.Context, email string, own kcUser) error
 		if err := p.get(ctx, "/users?idpAlias="+brokerAlias+"&idpUserId="+url.QueryEscape(person), &look); err != nil {
 			return err
 		}
-		look = slices.DeleteFunc(look, func(u kcUser) bool { return u.address() == email })
+		look = slices.DeleteFunc(look, func(u kcUser) bool {
+			_, listed := want[u.address()]
+			return u.address() == email || p.made(u) && !listed
+		})
 	}
 	if own.ID != "" {
 		look = append(look, own)

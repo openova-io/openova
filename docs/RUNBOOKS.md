@@ -831,11 +831,15 @@ The applications of an Organization may keep their own customers in its realm. T
 
 All this holds in a realm that carries the same mark itself, as every realm does that the controller made. In a realm without it a member group proves nothing: the earlier path put every new account into `org-viewers`. There the controller marks only the accounts it makes, leaves all others as they are and says in the condition how many they are. The realm is not Ready until a sovereign-admin has settled it.
 
+#### An owner's e-mail address changes
+
+Change the address in the realm `sovereign` and in `spec.owners` **together**: the realm first, the list right after it. The other way round the controller finds nobody under the new address and makes a second account in the realm `sovereign`, and Keycloak then refuses the new address on the owner's. The pass that sees both makes a new account under the new address and removes the old one. If only the realm `sovereign` has the new address, the owner has no access from the next pass until `spec.owners` follows. If the new account cannot be made, the condition says what holds it back; settle that first. The old account stays until then if no other owner has one.
+
 #### An account that holds an owner's address
 
 **Before the first pass.** An owner who signs in before the controller's first pass that sees both, the owner and the account, lands in the customer's account and can do there what the customer can. A change of the list of owners starts a pass at once, but while the controller is down, or that owner's address is still refused, the pass does not come, and no time limit holds.
 
-**Reset the credentials before the account is switched on.** Whoever was in the account may have set a password or another credential on it, and the controller can neither see whose they are nor remove them. So reset the account's password and remove its other credentials before you switch it on, in each of the ways below and also after the address left the list.
+**Reset the credentials before the account is switched on.** Whoever was in the account may have set a password or another credential on it, and the controller does not remove them. So reset the account's password and remove its other credentials before you switch it on, in each of the ways below and also after the address left the list.
 
 **An account whose address has changed since the owner signed in to it** no longer holds the owner's address. The pass ends its sessions and removes its link to the Sovereign's sign-in, but leaves it on and does not report it: it is the customer's, and the customer goes on using it. If an owner says that a sign-in once ended in a customer's account, reset the credentials of that account too.
 
