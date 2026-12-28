@@ -1112,8 +1112,8 @@ variable "provider_api_cidrs" {
     tolerated the hold historically; operators MAY pin a range via
     tfvars if Hetzner ever publishes stable API CIDRs. Threads through
     cloudinit-control-plane.tftpl postBuild substitute
-    PROVIDER_API_CIDRS_YAML into the 06a bootstrap-kit slot
-    (egressTest.allowProviderCIDRs).
+    PROVIDER_API_CIDRS_YAML, which the hold reads in each region
+    (SOV-679).
   EOT
   type        = list(string)
   default     = []

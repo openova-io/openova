@@ -13,7 +13,7 @@ package bootstrapkit
 // test value (n164Render), and holds:
 //
 //  1. slot 26 passes providerAPICIDRs from PROVIDER_API_CIDRS_YAML, the key
-//     slot 06a gives the deny-egress hold, and parentDomains from
+//     the deny-egress hold reads in each region, and parentDomains from
 //     PARENT_DOMAINS_YAML, the key slot 11 reads; with the ring enforced each
 //     namespace has one allow object;
 //  2. every edge (n164Edges, and the edges step 6 reads from the values and
@@ -1218,7 +1218,7 @@ func n164Hold(t *testing.T, root, helmBin string, allowCIDRs []string) n164Polic
 		t.Fatal("08-egress-block-test-job.yaml holds no default-deny branch that writes /work/egress-deny.yaml: the hold is not judged")
 	}
 	cmd := exec.Command("sh", "-c", strings.Join(lines[start:end], "\n")) //nolint:gosec // G204: a block of a chart of this repository
-	cmd.Env = append(os.Environ(), "ALLOW_CIDRS="+strings.Join(allowCIDRs, " "), "PROVIDER_API_CIDRS="+n164Ranges, "FRONT_DOOR_HOSTS=", "SOVEREIGN_FQDN="+n164FQDN)
+	cmd.Env = append(os.Environ(), "ALLOW_CIDRS="+strings.Join(allowCIDRs, " "), "FRONT_DOOR_HOSTS=", "SOVEREIGN_FQDN="+n164FQDN)
 	doc, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("the default-deny branch of step egress-block-test does not run: %v", err)
@@ -1241,8 +1241,8 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	}
 
 	// 1. The slot's values and one allow object each.
-	if got, hold := n164HelmValue(t, root, "26-network-policies.yaml", "providerAPICIDRs"), n164HelmValue(t, root, "06a-bp-self-sovereign-cutover.yaml", "egressTest", "allowProviderCIDRs"); got != "${PROVIDER_API_CIDRS_YAML:=[]}" || got != hold {
-		t.Errorf("slot 26 sets providerAPICIDRs to %v and slot 06a the deny-egress hold's allowProviderCIDRs to %v; both must read the kit key ${PROVIDER_API_CIDRS_YAML:=[]}", got, hold)
+	if got := n164HelmValue(t, root, "26-network-policies.yaml", "providerAPICIDRs"); got != "${PROVIDER_API_CIDRS_YAML:=[]}" {
+		t.Errorf("slot 26 sets providerAPICIDRs to %v; it must read the kit key ${PROVIDER_API_CIDRS_YAML:=[]}", got)
 	}
 	if got, zones := n164HelmValue(t, root, "26-network-policies.yaml", "parentDomains"), n164HelmValue(t, root, "11-powerdns.yaml", "zones"); got != "${PARENT_DOMAINS_YAML:=[]}" || zones != "${PARENT_DOMAINS_YAML}" {
 		t.Errorf("slot 26 sets parentDomains to %v and slot 11 its zones to %v; both must read the kit key PARENT_DOMAINS_YAML", got, zones)

@@ -1410,7 +1410,9 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
    kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.currentPrimary}{"\n"}{.spec.backup.barmanObjectStore}{"\n"}'
    kubectl -n <namespace> logs <primary> -c postgres --since=15m | grep -i "archive" | tail -20
    ```
-2. Access refused, unknown host, missing Secret or missing key in it: repair the object store's Secret, its reflection into the namespace, or the network path. Archiving goes on by itself. Never change the archive name for this.
+2. Access refused, unknown host, missing Secret or missing key in it: repair the object store's Secret, its reflection into the namespace, or the network path. Never change the archive name for this.
+   - The log says `cache miss`: the instance started before its login was there and does not read it again. After the repair restart the database: `kubectl -n <namespace> annotate cluster <cluster> kubectl.kubernetes.io/restartedAt=$(date -u +%FT%TZ) --overwrite`.
+   - The database does not start at all, and `kubectl -n <namespace> describe pod <pod>` shows `FailedMount` with the name of the login Secret: the Secret or the key it names is missing. The instance waits for it on purpose and starts by itself when it comes.
 3. `Expected empty archive`: the Cluster was made again under the name of an earlier archive, without a render of its release (a rollback, or drift correction). Give this life its own archive, a name later than the present one, then force the release:
    ```
    A=<cluster>-$(date -u +%Y%m%dt%H%M%Sz)

@@ -199,7 +199,8 @@ var variableClasses = map[string]varClass{
 	"ORG_NAME": classCopied, "ORG_POOL_DOMAINS": classCopied, "PARENT_DOMAINS_FILTER": classCopied,
 	"PARENT_DOMAINS_YAML": classCopied, "POWERDNS_DNSDIST_EDGE_ONLY": classCopied, "POWERDNS_DNSDIST_HOSTPORT": classCopied,
 	"PROVIDER": classCopied, "PROVIDER_API_CIDRS_YAML": classCopied, "PROVIDER_OVERLAY_PATH": classCopied,
-	"QA_FIXTURES_ENABLED": classCopied, "SOVEREIGN_BCP_TOPOLOGY": classCopied,
+	"PROVIDER_API_ENDPOINTS_YAML": classCopied,
+	"QA_FIXTURES_ENABLED":         classCopied, "SOVEREIGN_BCP_TOPOLOGY": classCopied,
 	"SOVEREIGN_CNPG_STORAGE_CLASS": classCopied, "STORAGE_DRIVER_RELEASE": classCopied,
 	"SOVEREIGN_CONSOLE_GATEWAY": classCopied,
 	// One console load balancer for the Sovereign, in each cloud's main.tf.
