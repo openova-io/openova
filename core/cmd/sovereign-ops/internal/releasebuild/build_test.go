@@ -37,6 +37,9 @@ func readFile(p string) []byte {
 	return b
 }
 
+// randomPackage is the one OpenTofu provider package the fixture lists, at its origin.
+const randomPackage = "ghcr.io/openova-io/tofu-providers/hashicorp/random:3.9.1@sha256:20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e"
+
 // registry is the stand-in registry: every reference the fixture names, and
 // its digest.
 func registry() map[string]string {
@@ -48,6 +51,7 @@ func registry() map[string]string {
 		"ghcr.io/openova-io/openova/sovereign-ops:abc1234":       dg("5"),
 		"harbor.openova.io/proxy-dockerhub/library/busybox:1.36": dg("6"),
 		"xpkg.upbound.io/upbound/provider-opentofu:v1.0.0":       dg("7"),
+		randomPackage: strings.SplitN(randomPackage, "@", 2)[1],
 	}
 }
 
