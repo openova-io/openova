@@ -3,11 +3,13 @@
 //
 // A disk driver whose node DaemonSet updates only when a Pod is deleted
 // (OnDelete) keeps the old key until each node's Pod is replaced, and a
-// replaced Pod drops the mounts of its node. So a node is emptied first: the
-// run takes the lock kured takes before it drains a node, marks and cordons the
-// node, evicts its Pods through the eviction API, waits until no volume of the
-// driver is attached, lets the driver's own node roll replace the Pod, reads
-// back that the new Pod is Ready and started on the new key, and uncordons.
+// replaced Pod drops the mounts of its node. So a node is freed of the driver's
+// volumes first: the run takes the lock kured takes before it drains a node,
+// marks and cordons the node, evicts the Pods with such a volume through the
+// eviction API once it would allow every one of them, waits until no volume of
+// the driver is attached, lets the driver's own node roll replace the Pod,
+// reads back that the new Pod is Ready and started on the new key, and
+// uncordons.
 //
 // Which clouds need it is read, not named: the pack's list of bring-up readers
 // (package bringup) and the DaemonSets that read them. Where none of them
@@ -17,18 +19,17 @@
 // The state of a run is on the node: the annotation Mark, set in the same
 // write as the cordon and removed in the same write as the uncordon. Every run
 // first uncordons the nodes an ended run left marked. A node cordoned without
-// the mark is somebody else's and is never uncordoned.
+// the mark is somebody else's: it is never uncordoned, and no other node is
+// taken while it stands, nor while the Pod of a Kubernetes upgrade runs.
 //
-// The run deletes no Pod and forces no eviction.
+// The run deletes no Pod, forces no eviction and evicts no Pod twice.
 package storageroll
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -36,11 +37,16 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
+	"github.com/openova-io/openova/core/controllers/pkg/noderoll"
 )
 
 // Mark is the annotation of a node a run has cordoned. Its value is the id of
 // that run, which is also the holder of the lock while the run lives.
-const Mark = "catalyst.openova.io/storage-roll"
+const Mark = noderoll.Mark
+
+// upgradeLabel is on every Pod of the Kubernetes upgrade controller, which
+// drains a node without the lock.
+const upgradeLabel = "upgrade.cattle.io/plan"
 
 // The defaults of Options. A node is cordoned for at most EmptyLimit +
 // ReplaceLimit, which stays below the 15 minutes (drain timeout and lock
@@ -54,10 +60,11 @@ const (
 
 // undoTime bounds the uncordon of a run that was told to stop, unlockTime the
 // release of its lock; together they are below the 30 seconds a Pod has
-// between SIGTERM and SIGKILL.
+// between SIGTERM and SIGKILL. maxPause bounds the pause between two tries.
 const (
 	undoTime   = 20 * time.Second
 	unlockTime = 5 * time.Second
+	maxPause   = 15 * time.Second
 )
 
 // writeTries bounds the attempts of one write that another writer raced.
@@ -105,7 +112,7 @@ type Options struct {
 
 // RunID is the id of one run in the Pod pod. The slash keeps it from being the
 // name of a node, whose own lock kured would take for its own.
-func RunID(pod, unique string) string { return "storage-roll/" + pod + "/" + unique }
+func RunID(pod, unique string) string { return noderoll.HolderPrefix + pod + "/" + unique }
 
 func (o Options) check() error {
 	switch {
@@ -250,6 +257,9 @@ func (r *roller) region(ctx context.Context) (said []string, err error) {
 		if err := r.prepare(ctx); err != nil {
 			return nil, err
 		}
+		if _, err := r.quiet(ctx); err != nil {
+			return nil, err
+		}
 		if err := r.lock(ctx); err != nil {
 			return nil, err
 		}
@@ -274,7 +284,7 @@ func (r *roller) region(ctx context.Context) (said []string, err error) {
 			}
 			return append(said, fmt.Sprintf("region %s: every Pod of %s started on the key of %s/%s and is Ready", r.Name, v.names(), r.o.SecretNamespace, r.o.SecretName)), nil
 		}
-		nodes, err := r.nodes(ctx)
+		nodes, err := r.quiet(ctx)
 		if err != nil {
 			return said, err
 		}
@@ -289,8 +299,6 @@ func (r *roller) region(ctx context.Context) (said []string, err error) {
 				left = append(left, "node "+name+" is gone and its Pod is not yet")
 			case !nodes[i].ready():
 				left = append(left, "node "+name+" is not Ready")
-			case nodes[i].Spec.Unschedulable:
-				left = append(left, "node "+name+" is cordoned by somebody else and is left alone")
 			default:
 				next = name
 			}
@@ -312,10 +320,10 @@ func (r *roller) region(ctx context.Context) (said []string, err error) {
 			// The driver's node roll replaces a Pod only while all others are Ready.
 			return said, ops.Transient(errors.New(why))
 		}
-		if err := r.node(ctx, next, v); err != nil {
+		if err := r.node(ctx, next, nodes, v); err != nil {
 			return said, err
 		}
-		said = append(said, fmt.Sprintf("region %s node %s: emptied, its driver Pod replaced on the new key, uncordoned", r.Name, next))
+		said = append(said, fmt.Sprintf("region %s node %s: free of the driver's volumes, its driver Pod replaced on the new key, uncordoned", r.Name, next))
 	}
 }
 
@@ -345,14 +353,37 @@ func (r *roller) prepare(ctx context.Context) error {
 	return nil
 }
 
-// node rolls one node; whatever ends it, the node is uncordoned.
-func (r *roller) node(ctx context.Context, name string, v view) error {
-	// A Pod nothing would create again is not evicted: the node is held before
-	// it is touched.
-	if _, err := r.toEvict(ctx, name); err != nil {
-		return err
+// quiet reads the nodes and fails, to be run again, while somebody else may
+// have a node of the region out: two would then be out at once.
+func (r *roller) quiet(ctx context.Context) ([]node, error) {
+	nodes, err := r.nodes(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if err := r.keepLock(ctx); err != nil {
+	for _, n := range nodes {
+		if n.Spec.Unschedulable {
+			by := "somebody else"
+			if n.mark() != "" {
+				by = "the run " + n.mark()
+			}
+			return nil, ops.Transient(fmt.Errorf("node %s is cordoned by %s; no other node is taken while it is", n.Metadata.Name, by))
+		}
+	}
+	ups, err := r.pods(ctx, "", "labelSelector", upgradeLabel)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range ups {
+		if p.Status.Phase != "Succeeded" && p.Status.Phase != "Failed" {
+			return nil, ops.Transient(fmt.Errorf("a Kubernetes upgrade runs on node %s (Pod %s); no node is taken while it does", p.Spec.NodeName, p.id()))
+		}
+	}
+	return nodes, nil
+}
+
+// node rolls one node; whatever ends it, the node is uncordoned.
+func (r *roller) node(ctx context.Context, name string, nodes []node, v view) error {
+	if err := r.movable(ctx, name, nodes); err != nil {
 		return err
 	}
 	err := r.cordon(ctx, name)
@@ -363,14 +394,11 @@ func (r *roller) node(ctx context.Context, name string, v view) error {
 			err = r.replaced(ctx, name, v)
 		}
 	}
-	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoTime)
-	defer cancel()
-	if uerr := r.uncordon(uctx, name, r.o.Run); uerr != nil {
-		msg := fmt.Sprintf("node %s is still cordoned (%v); the next run uncordons it", name, uerr)
+	if uerr := r.uncordon(ctx, name, r.o.Run); uerr != nil {
 		if err != nil {
-			msg += "; before that: " + err.Error()
+			return ops.Transient(fmt.Errorf("%w; before that: %v", uerr, err))
 		}
-		return ops.Transient(errors.New(msg))
+		return uerr
 	}
 	return err
 }
@@ -408,137 +436,13 @@ func (r *roller) wait(ctx context.Context, name string, limit time.Duration, don
 	}
 }
 
-// empty evicts the Pods of the node until none is left and no volume of the
-// driver is attached to it.
-func (r *roller) empty(ctx context.Context, name string) error {
-	return r.wait(ctx, name, r.o.EmptyLimit, func() (string, error) {
-		pods, err := r.toEvict(ctx, name)
-		if err != nil {
-			return "", err
-		}
-		var why []string
-		for _, p := range pods {
-			id := p.Metadata.Namespace + "/" + p.Metadata.Name
-			if p.Metadata.DeletionTimestamp != nil {
-				why = append(why, "Pod "+id+" has not ended")
-				continue
-			}
-			refused, err := r.evict(ctx, p)
-			if err != nil {
-				return "", err
-			}
-			if refused != "" {
-				why = append(why, "the eviction of Pod "+id+" is refused: "+refused)
-			} else {
-				why = append(why, "Pod "+id+" has not ended")
-			}
-		}
-		if n := len(why); n > maxNamed {
-			why = append(why[:maxNamed], fmt.Sprintf("and %d more", n-maxNamed))
-		}
-		if len(why) > 0 {
-			return strings.Join(why, ", "), nil
-		}
-		return r.attached(ctx, name)
-	})
-}
-
-// toEvict are the Pods of the node a drain moves: not those of a DaemonSet, a
-// static Pod or one that has ended.
-func (r *roller) toEvict(ctx context.Context, name string) ([]pod, error) {
-	all, err := r.pods(ctx, "", "fieldSelector", "spec.nodeName="+name)
-	if err != nil {
-		return nil, err
-	}
-	var out []pod
-	for _, p := range all {
-		id := p.Metadata.Namespace + "/" + p.Metadata.Name
-		owner := p.controller()
-		_, static := p.Metadata.Annotations["kubernetes.io/config.mirror"]
-		switch {
-		case static || owner == "DaemonSet" || p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed":
-			continue
-		case r.PodName != "" && p.Metadata.Namespace == r.PodNamespace && p.Metadata.Name == r.PodName:
-			return nil, &held{r.Name, name, "it runs this run's own Pod " + id}
-		case owner == "" && p.Metadata.DeletionTimestamp == nil:
-			return nil, &held{r.Name, name, "Pod " + id + " has no controller that would create it again"}
-		}
-		out = append(out, p)
-	}
-	return out, nil
-}
-
-// evict asks the eviction API to end p. refused is the API's reason when a
-// PodDisruptionBudget does not allow it now.
-func (r *roller) evict(ctx context.Context, p pod) (refused string, err error) {
-	path := "/api/v1/namespaces/" + p.Metadata.Namespace + "/pods/" + p.Metadata.Name + "/eviction"
-	body, err := json.Marshal(map[string]any{
-		"apiVersion": "policy/v1", "kind": "Eviction",
-		"metadata": map[string]any{"name": p.Metadata.Name, "namespace": p.Metadata.Namespace},
-		// The Pod that was judged, never one of the same name on another node.
-		"deleteOptions": map[string]any{"preconditions": map[string]any{"uid": p.Metadata.UID}},
-	})
-	if err != nil {
-		return "", err
-	}
-	code, out, err := r.API.Post(ctx, path, body)
-	switch {
-	case err != nil:
-		return "", err
-	case code == http.StatusNotFound || code == http.StatusConflict:
-		return "", nil // gone, or another Pod by now: the next look tells
-	case code == http.StatusTooManyRequests || code == http.StatusInternalServerError:
-		// 500 is also the answer for a Pod that two budgets select.
-		return message(out), nil
-	}
-	return "", answer(http.MethodPost, path, code, out)
-}
-
-// attached names what still ties a volume of the driver to the node, by the
-// same three signs the driver's node roll reads.
-func (r *roller) attached(ctx context.Context, name string) (string, error) {
-	var vas struct {
-		Items []struct {
-			Metadata meta `json:"metadata"`
-			Spec     struct {
-				Attacher string `json:"attacher"`
-				NodeName string `json:"nodeName"`
-			} `json:"spec"`
-		} `json:"items"`
-	}
-	if err := r.get(ctx, "/apis/storage.k8s.io/v1/volumeattachments", &vas); err != nil {
-		return "", err
-	}
-	for _, a := range vas.Items {
-		if a.Spec.Attacher == r.driver && a.Spec.NodeName == name {
-			return "the volume of VolumeAttachment " + a.Metadata.Name + " is not detached", nil
-		}
-	}
-	n, err := r.readNode(ctx, name)
-	if err != nil {
-		return "", err
-	}
-	prefix := "kubernetes.io/csi/" + r.driver + "^"
-	for _, u := range n.Status.VolumesInUse {
-		if strings.HasPrefix(u, prefix) {
-			return "the volume " + u + " is still in use", nil
-		}
-	}
-	for _, a := range n.Status.VolumesAttached {
-		if strings.HasPrefix(a.Name, prefix) {
-			return "the volume " + a.Name + " is still attached", nil
-		}
-	}
-	return "", nil
-}
-
 // replaced waits until each driver Pod of the node is another one than in
-// before, Ready, and started after the Secret took the new key.
+// before, Ready, and started on the key of now.
 func (r *roller) replaced(ctx context.Context, name string, before view) error {
 	was := map[string]bool{}
 	for _, s := range before.sets {
 		for _, p := range s.pods {
-			if p.Spec.NodeName == name && p.Metadata.CreationTimestamp.Before(s.changed) {
+			if p.Spec.NodeName == name && p.old {
 				was[p.Metadata.UID] = true
 			}
 		}
@@ -554,7 +458,7 @@ func (r *roller) replaced(ctx context.Context, name string, before view) error {
 			switch {
 			case i < 0:
 				return id + " is not created again", nil
-			case was[s.pods[i].Metadata.UID] || s.pods[i].Metadata.CreationTimestamp.Before(s.changed):
+			case was[s.pods[i].Metadata.UID] || s.pods[i].old:
 				return id + " is not replaced by the driver's node roll", nil
 			case !s.pods[i].ready():
 				return id + " is replaced and not Ready", nil

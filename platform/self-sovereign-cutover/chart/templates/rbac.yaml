@@ -214,10 +214,9 @@ metadata:
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ $pivot }}-parent-release}
 subjects: [{kind: ServiceAccount, name: {{ $pivot }}, namespace: {{ .Release.Namespace }}}]
 {{- /*
-roll-storage-nodes (ADR-0060), same ServiceAccount: it marks, cordons and
-uncordons a node, empties it by the eviction API only (it cannot delete a Pod),
-waits until no volume is attached, and holds the reboot agent's lock (the Role
-storage-roll above). What it lists besides, parent-release grants.
+roll-storage-nodes (ADR-0060), same ServiceAccount: marks and cordons a node, evicts the
+Pods whose claim is a volume of the driver (it cannot delete one), and holds the reboot
+agent's lock (Role storage-roll above). What it lists besides, parent-release grants.
 */}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -228,6 +227,7 @@ metadata:
 rules:
   - {apiGroups: [""], resources: ["nodes"], verbs: ["get", "patch"]}
   - {apiGroups: [""], resources: ["pods/eviction"], verbs: ["create"]}
+  - {apiGroups: [""], resources: ["persistentvolumeclaims"], verbs: ["list"]}
   - {apiGroups: ["storage.k8s.io"], resources: ["volumeattachments"], verbs: ["list"]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

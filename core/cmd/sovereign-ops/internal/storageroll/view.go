@@ -2,7 +2,9 @@ package storageroll
 
 import (
 	"context"
+	"crypto/sha1" // #nosec G505 -- not for security: Reloader's own fingerprint of a Secret is compared
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,16 +24,30 @@ type meta struct {
 	UID               string            `json:"uid"`
 	ResourceVersion   string            `json:"resourceVersion"`
 	Generation        int64             `json:"generation"`
+	Labels            map[string]string `json:"labels"`
 	Annotations       map[string]string `json:"annotations"`
 	CreationTimestamp time.Time         `json:"creationTimestamp"`
 	DeletionTimestamp *time.Time        `json:"deletionTimestamp"`
 	OwnerReferences   []struct {
 		Kind       string `json:"kind"`
+		UID        string `json:"uid"`
 		Controller bool   `json:"controller"`
 	} `json:"ownerReferences"`
 	ManagedFields []struct {
 		Time time.Time `json:"time"`
 	} `json:"managedFields"`
+}
+
+// written is the latest write of the object that its managed fields record, or
+// its creation, as package bringup judges it. A write of a label counts too.
+func (m meta) written() time.Time {
+	at := m.CreationTimestamp
+	for _, f := range m.ManagedFields {
+		if f.Time.After(at) {
+			at = f.Time
+		}
+	}
+	return at
 }
 
 type condition struct {
@@ -46,34 +62,63 @@ func isReady(cs []condition) bool {
 type pod struct {
 	Metadata meta `json:"metadata"`
 	Spec     struct {
-		NodeName string `json:"nodeName"`
+		NodeName     string            `json:"nodeName"`
+		NodeSelector map[string]string `json:"nodeSelector"`
+		Affinity     affinity          `json:"affinity"`
+		Tolerations  []toleration      `json:"tolerations"`
+		Volumes      []claim           `json:"volumes"`
 	} `json:"spec"`
 	Status struct {
 		Phase      string      `json:"phase"`
 		Conditions []condition `json:"conditions"`
 	} `json:"status"`
+	old bool // a driver Pod that did not start on the key of now
 }
 
 func (p pod) ready() bool { return isReady(p.Status.Conditions) }
+func (p pod) id() string  { return p.Metadata.Namespace + "/" + p.Metadata.Name }
 
-// controller is the kind of the Pod's controller; "" when it has none.
-func (p pod) controller() string {
-	for _, o := range p.Metadata.OwnerReferences {
-		if o.Controller {
-			return o.Kind
+// virtualOwners is where a virtual cluster notes, on the Pod it runs in the
+// host cluster, the owners the Pod has inside; the Pod itself names no
+// controller, and one that is evicted is created again from the inside.
+const virtualOwners = "vcluster.loft.sh/owner-references"
+
+// controller is the kind and the UID of what would create the Pod again; ""
+// when nothing does.
+func (p pod) controller() (kind, uid string) {
+	owners := p.Metadata.OwnerReferences
+	if v := p.Metadata.Annotations[virtualOwners]; v != "" {
+		inside := owners[:0:0]
+		if json.Unmarshal([]byte(v), &inside) == nil {
+			owners = append(slices.Clone(owners), inside...)
 		}
 	}
-	return ""
+	for _, o := range owners {
+		if o.Controller {
+			return o.Kind, o.UID
+		}
+	}
+	return "", ""
+}
+
+type taint struct {
+	Key    string `json:"key"`
+	Value  string `json:"value"`
+	Effect string `json:"effect"`
+}
+
+// lasting is a taint that keeps a Pod without a toleration away for good: those
+// Kubernetes itself sets for a state that passes (node.kubernetes.io/...) and
+// a mere preference do not.
+func (t taint) lasting() bool {
+	return (t.Effect == "NoSchedule" || t.Effect == "NoExecute") && !strings.HasPrefix(t.Key, "node.kubernetes.io/")
 }
 
 type node struct {
 	Metadata meta `json:"metadata"`
 	Spec     struct {
-		Unschedulable bool `json:"unschedulable"`
-		Taints        []struct {
-			Key    string `json:"key"`
-			Effect string `json:"effect"`
-		} `json:"taints"`
+		Unschedulable bool    `json:"unschedulable"`
+		Taints        []taint `json:"taints"`
 	} `json:"spec"`
 	Status struct {
 		Conditions      []condition `json:"conditions"`
@@ -88,23 +133,14 @@ func (n node) mark() string { return n.Metadata.Annotations[Mark] }
 func (n node) ready() bool  { return isReady(n.Status.Conditions) }
 
 // takesPods tells whether a Pod without a toleration can be scheduled on n once
-// n is healthy: the taints Kubernetes itself sets for a state that passes
-// (node.kubernetes.io/...) do not count.
-func (n node) takesPods() bool {
-	for _, t := range n.Spec.Taints {
-		if (t.Effect == "NoSchedule" || t.Effect == "NoExecute") && !strings.HasPrefix(t.Key, "node.kubernetes.io/") {
-			return false
-		}
-	}
-	return true
-}
+// n is healthy.
+func (n node) takesPods() bool { return !slices.ContainsFunc(n.Spec.Taints, taint.lasting) }
 
 // set is one DaemonSet that updates OnDelete and reads the cloud key.
 type set struct {
 	ns, name string
 	desired  int
-	changed  time.Time // when the Secret it reads last changed
-	pods     []pod     // its Pods that are not terminating
+	pods     []pod // its Pods that are not terminating
 }
 
 func (s set) id() string { return s.ns + "/" + s.name }
@@ -120,12 +156,12 @@ func (v view) names() string {
 	return strings.Join(out, ", ")
 }
 
-// old are the nodes with a Pod that started before the key changed, sorted.
+// old are the nodes with a Pod that did not start on the key of now, sorted.
 func (v view) old() []string {
 	var out []string
 	for _, s := range v.sets {
 		for _, p := range s.pods {
-			if p.Metadata.CreationTimestamp.Before(s.changed) {
+			if p.old {
 				out = append(out, p.Spec.NodeName)
 			}
 		}
@@ -171,7 +207,8 @@ func (r *roller) view(ctx context.Context) (view, error) {
 						MatchExpressions []json.RawMessage `json:"matchExpressions"`
 					} `json:"selector"`
 					Template struct {
-						Spec any `json:"spec"`
+						Metadata meta `json:"metadata"`
+						Spec     any  `json:"spec"`
 					} `json:"template"`
 				} `json:"spec"`
 				Status struct {
@@ -198,16 +235,15 @@ func (r *roller) view(ctx context.Context) (view, error) {
 					return view{}, err
 				}
 			}
-			has, changed, err := r.rendered(ctx, rd)
+			has, err := r.rendered(ctx, rd)
 			if err != nil {
 				return view{}, err
 			}
 			for f := range rd.Fields {
-				if want[f] == "" || has[f] != want[f] {
+				if want[f] == "" || has.fields[f] != want[f] {
 					return view{}, ops.Transient(fmt.Errorf("the Secret %s/%s does not hold the field %s of %s/%s yet", rd.Namespace, rd.Secret, f, r.o.SecretNamespace, r.o.SecretName))
 				}
 			}
-			s.changed = changed
 			var sel []string
 			for k, val := range d.Spec.Selector.MatchLabels {
 				sel = append(sel, k+"="+val)
@@ -217,20 +253,25 @@ func (r *roller) view(ctx context.Context) (view, error) {
 			if err != nil {
 				return view{}, err
 			}
+			taken := has.takenBy(d.Spec.Template.Metadata, rd)
+			never, err := r.neverRolled(ctx, d.Metadata, d.Spec.Template.Metadata, has)
+			if err != nil {
+				return view{}, err
+			}
 			old := 0
 			for _, p := range pods {
 				if p.Metadata.DeletionTimestamp != nil {
 					continue
 				}
-				s.pods = append(s.pods, p)
-				if p.Metadata.CreationTimestamp.Before(changed) {
+				if p.old = !never && p.Metadata.CreationTimestamp.Before(has.written) && !has.takenBy(p.Metadata, rd); p.old {
 					old++
 				}
+				s.pods = append(s.pods, p)
 			}
-			// The node roll replaces only a Pod of an earlier template. A Pod
-			// that is both old and on the last template means the template has
-			// not taken the change of the Secret yet.
-			if old > 0 && (d.Status.ObservedGeneration < d.Metadata.Generation || d.Status.UpdatedNumberScheduled+old > len(s.pods)) {
+			// The node roll replaces only a Pod of an earlier template. Without
+			// Reloader's note on the template, a Pod that is both old and on the
+			// last template means that the template has not taken the change yet.
+			if old > 0 && (d.Status.ObservedGeneration < d.Metadata.Generation || !taken && d.Status.UpdatedNumberScheduled+old > len(s.pods)) {
 				return view{}, ops.Transient(fmt.Errorf("the template of DaemonSet %s has not taken the change of the Secret %s yet", s.id(), rd.Secret))
 			}
 			v.sets = append(v.sets, s)
@@ -259,10 +300,64 @@ func readsSecret(v any, name string) bool {
 	return false
 }
 
-// rendered reads the values of the reader's Secret and when it last changed,
-// as package bringup judges it: the latest time of its managed fields, or its
-// creation. It lists by name, a right the account has.
-func (r *roller) rendered(ctx context.Context, rd bringup.Reader) (map[string]string, time.Time, error) {
+// secret is what a reader's Secret holds.
+type secret struct {
+	fields  map[string]string // the credential fields of the reader
+	hash    string            // Reloader's fingerprint of the data
+	written time.Time         // the last write, of the data or of anything else
+}
+
+// reloadedFrom is the annotation in which Reloader notes, on the Pod template
+// of a workload and so on every Pod made from it, the Secret whose change it
+// took last and the fingerprint of the data it then had.
+const reloadedFrom = "reloader.stakater.com/last-reloaded-from"
+
+// takenBy tells whether m was made from the data s holds now. The time of a
+// write cannot tell that alone: a chart's upgrade writes a label of the Secret
+// and changes no key.
+func (s secret) takenBy(m meta, rd bringup.Reader) bool {
+	var from struct{ Name, Namespace, Hash string }
+	return json.Unmarshal([]byte(m.Annotations[reloadedFrom]), &from) == nil &&
+		from.Name == rd.Secret && from.Namespace == rd.Namespace && from.Hash == s.hash
+}
+
+// settle is the time after a write within which Reloader has taken a change.
+const settle = 5 * time.Minute
+
+// neverRolled tells whether the DaemonSet has only ever run on the key of now:
+// Reloader has noted no change on its template, and the bootstrap Secret was
+// last written before the DaemonSet was created. So it is on an installation
+// whose key was never replaced.
+func (r *roller) neverRolled(ctx context.Context, set, template meta, has secret) (bool, error) {
+	if _, noted := template.Annotations[reloadedFrom]; noted || r.o.Clock.Now().Sub(has.written) < settle {
+		return false, nil
+	}
+	var boot struct {
+		Metadata meta `json:"metadata"`
+	}
+	err := r.get(ctx, "/api/v1/namespaces/"+r.o.SecretNamespace+"/secrets/"+r.o.SecretName, &boot)
+	at := boot.Metadata.written()
+	return err == nil && !at.IsZero() && at.Before(set.CreationTimestamp), err
+}
+
+// fingerprint is Reloader's of a Secret: the SHA-1 of its sorted key=value
+// pairs, joined by semicolons.
+func fingerprint(data map[string]string) (string, error) {
+	var kv []string
+	for k, v := range data {
+		b, err := base64.StdEncoding.DecodeString(v)
+		if err != nil {
+			return "", fmt.Errorf("the key %s of the rendered Secret is not base64", k)
+		}
+		kv = append(kv, k+"="+string(b))
+	}
+	slices.Sort(kv)
+	sum := sha1.Sum([]byte(strings.Join(kv, ";"))) // #nosec G401 -- see the import
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// rendered reads the reader's Secret. It lists by name, a right the account has.
+func (r *roller) rendered(ctx context.Context, rd bringup.Reader) (secret, error) {
 	var list struct {
 		Items []struct {
 			Metadata meta              `json:"metadata"`
@@ -271,17 +366,15 @@ func (r *roller) rendered(ctx context.Context, rd bringup.Reader) (map[string]st
 	}
 	path := "/api/v1/namespaces/" + rd.Namespace + "/secrets?fieldSelector=" + url.QueryEscape("metadata.name="+rd.Secret)
 	if err := r.get(ctx, path, &list); err != nil {
-		return nil, time.Time{}, err
+		return secret{}, err
 	}
 	if len(list.Items) != 1 {
-		return nil, time.Time{}, ops.Transient(fmt.Errorf("the rendered Secret %s/%s does not exist", rd.Namespace, rd.Secret))
+		return secret{}, ops.Transient(fmt.Errorf("the rendered Secret %s/%s does not exist", rd.Namespace, rd.Secret))
 	}
 	it := list.Items[0]
-	changed := it.Metadata.CreationTimestamp
-	for _, m := range it.Metadata.ManagedFields {
-		if m.Time.After(changed) {
-			changed = m.Time
-		}
+	hash, err := fingerprint(it.Data)
+	if err != nil {
+		return secret{}, err
 	}
 	value := func(key string) string {
 		b, err := base64.StdEncoding.DecodeString(it.Data[key])
@@ -303,7 +396,7 @@ func (r *roller) rendered(ctx context.Context, rd bringup.Reader) (map[string]st
 	for f, k := range rd.Fields {
 		out[f] = value(k)
 	}
-	return out, changed, nil
+	return secret{fields: out, hash: hash, written: it.Metadata.written()}, nil
 }
 
 // readOnly is the region's API as bringup reads it; this package writes no

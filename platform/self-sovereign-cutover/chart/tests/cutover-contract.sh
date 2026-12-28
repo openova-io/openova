@@ -2781,7 +2781,7 @@ if [ "$c96_writes" != "$c96_writes_want" ]; then
 fi
 # roll-storage-nodes (ADR-0060): exactly these rights, bound to the same account.
 c96_roll="$(yq 'select((.kind == "Role" or .kind == "ClusterRole") and .metadata.name == "sovereign-ops-storage-roll") | (.kind + "|" + (.metadata.namespace // "")) as $o | .rules[] | $o + "|" + (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + ((.resourceNames // []) | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- | sort || true)"
-c96_roll_want="$(printf '%s\n' 'ClusterRole|||nodes||get,patch' 'ClusterRole|||pods/eviction||create' 'ClusterRole||storage.k8s.io|volumeattachments||list' 'Role|kube-system|apps|daemonsets|kured|get,patch' | sort)"
+c96_roll_want="$(printf '%s\n' 'ClusterRole|||nodes||get,patch' 'ClusterRole|||persistentvolumeclaims||list' 'ClusterRole|||pods/eviction||create' 'ClusterRole||storage.k8s.io|volumeattachments||list' 'Role|kube-system|apps|daemonsets|kured|get,patch' | sort)"
 if [ "$c96_roll" != "$c96_roll_want" ]; then
   echo "FAIL: roll-storage-nodes has the rights '$c96_roll', want exactly '$c96_roll_want'" >&2
   exit 1

@@ -257,10 +257,26 @@ func (r *roller) cordon(ctx context.Context, name string) error {
 
 // uncordon removes the mark run and the cordon in one write. A node without
 // that mark is not this run's to uncordon, so it is done.
+//
+// An API that does not answer or refuses is asked again, with a growing pause:
+// for half the lock's time limit, within which nobody else can take the lock,
+// or for undoTime once the run was told to stop. So a restart of the API server
+// leaves no node cordoned. A node that stays cordoned is said in the error.
 func (r *roller) uncordon(ctx context.Context, name, run string) error {
+	// The calls outlive the stop signal by undoTime.
+	uctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(undoTime, cancel) })()
+	end, stopped, pause := r.o.Clock.Now().Add(r.o.LockTTL/2), false, time.Second
 	var last error
-	for range writeTries {
-		code, body, err := r.API.Get(ctx, "/api/v1/nodes/"+name)
+	for {
+		if ctx.Err() != nil && !stopped {
+			stopped, pause = true, time.Second
+			if soon := r.o.Clock.Now().Add(undoTime); soon.Before(end) {
+				end = soon
+			}
+		}
+		code, body, err := r.API.Get(uctx, "/api/v1/nodes/"+name)
 		if err == nil && code == http.StatusNotFound {
 			return nil
 		}
@@ -275,17 +291,22 @@ func (r *roller) uncordon(ctx context.Context, name, run string) error {
 			if n.mark() != run {
 				return nil
 			}
-			err = r.patchNode(ctx, n, nil, nil)
+			err = r.patchNode(uctx, n, nil, nil)
 		}
 		if err == nil {
 			return nil
 		}
 		last = err
-		if serr := r.o.Clock.Sleep(ctx, time.Second); serr != nil {
-			break
+		if !r.o.Clock.Now().Add(pause).Before(end) || uctx.Err() != nil {
+			return ops.Transient(fmt.Errorf("node %s is LEFT CORDONED, the next run uncordons it: %w", name, last))
 		}
+		if stopped {
+			_ = r.o.Clock.Sleep(uctx, pause)
+		} else {
+			_ = r.o.Clock.Sleep(ctx, pause) // ends at once when the run is told to stop
+		}
+		pause = min(2*pause, maxPause)
 	}
-	return ops.Transient(last)
 }
 
 // stillOurs fails once somebody uncordoned the node or took the mark off it:

@@ -15,22 +15,25 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/storageroll"
+	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
 const usage = "usage: roll-storage-nodes [--status-configmap <name>] [--bootstrap-credentials-secret <namespace>/<name>] [--kubeconfig-dir <dir>] [--pod <name>] [--empty-limit <d>] [--replace-limit <d>] [--lock-ttl <d>] [--interval <d>]"
 
 var objectName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
 
-// Main moves the node Pods of the pack's disk driver, in every region, to the
-// cloud key the bootstrap Secret holds. Exit code 0: every node runs on it, or
-// the pack's driver takes a changed key by itself. 75: run it again, from a new
-// Pod. 1: a node cannot be emptied; the evidence names it.
+// Main moves the node Pods of the pack's disk driver, in every region the
+// Sovereign lists on the own region's cloud, to the key the bootstrap Secret
+// holds. In a peer region it acts with that region's kubeconfig. Exit code 0:
+// every node runs on it, or the pack's driver takes a changed key by itself.
+// 75: run it again, from a new Pod. 1: a node cannot be emptied, and the
+// evidence names it, or a listed region cannot be reached at all.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	fs := flag.NewFlagSet("roll-storage-nodes", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -55,12 +58,12 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	regions, err := peers(*dir)
+	sov, all, err := peers(ctx, own, *dir)
 	if err != nil {
-		return nil, err
+		return sov.said, err
 	}
 	// The own region last: the run ends at the node it is on.
-	regions = append(regions, storageroll.Region{Name: "own", API: own, PodNamespace: podNS, PodName: *pod})
+	all = append(all, storageroll.Region{Name: sov.self, API: own, PodNamespace: podNS, PodName: *pod})
 
 	cm, err := own.configMap(ctx, podNS, *status)
 	if err != nil {
@@ -79,26 +82,94 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		return nil, err
 	}
 	o.Run = storageroll.RunID(*pod, hex.EncodeToString(unique))
-	return storageroll.Roll(ctx, regions, o)
+	said, err := storageroll.Roll(ctx, all, o)
+	return append(sov.said, said...), err
 }
 
-// peers are the peer regions, one kubeconfig <region>.yaml each in dir; a
-// Sovereign of one region has none.
-func peers(dir string) ([]storageroll.Region, error) {
+// sovereign is the regions of the Sovereign as its kit variables name them.
+type sovereign struct {
+	self  string
+	all   []string // every region but the own one
+	peers []string // of the own region's provider: they run on the same key
+	said  []string // a region left out, with the reason
+}
+
+// readSovereign reads the regions from the data of the ConfigMap
+// flux-system/sovereign-variables. The mounted kubeconfigs are no such list:
+// their Secret is optional, and a region without one would be left out in
+// silence and keep the old key. A region of another provider keeps its own
+// provider's key, as the write of the key leaves it out too.
+func readSovereign(vars map[string]string) (sovereign, error) {
+	const where = "the ConfigMap flux-system/sovereign-variables"
+	s := sovereign{self: strings.TrimSpace(vars["SOVEREIGN_REGION_CANONICAL_LABEL"])}
+	if !objectName.MatchString(s.self) {
+		return s, errors.New(where + " names no SOVEREIGN_REGION_CANONICAL_LABEL: which region this is, is not known")
+	}
+	raw := vars["SOVEREIGN_REGIONS_JSON"]
+	reg, err := regions.Parse(raw)
+	if err != nil {
+		return s, fmt.Errorf("%s: SOVEREIGN_REGIONS_JSON: %w", where, err)
+	}
+	if reg.Len() == 0 {
+		return s, nil
+	}
+	if !reg.Contains(s.self) {
+		return s, fmt.Errorf("%s: the own region %s is not in SOVEREIGN_REGIONS_JSON", where, s.self)
+	}
+	providers, err := pivot.RegionProviders(raw)
+	if err != nil {
+		return s, fmt.Errorf("%s: SOVEREIGN_REGIONS_JSON: %w", where, err)
+	}
+	own := strings.TrimSpace(vars["PROVIDER"])
+	s.all = regions.Peers(s.self, reg.IDs())
+	for _, id := range s.all {
+		switch p := providers[id]; {
+		case !objectName.MatchString(id):
+			return s, fmt.Errorf("%s: the region %q is not the name of a region", where, id)
+		case p == "" || own == "":
+			return s, fmt.Errorf("%s names no provider of region %s or of the own one: whether it runs on this key is not known", where, id)
+		case p != own:
+			s.said = append(s.said, fmt.Sprintf("region %s: of the provider %s, whose key is another one; nothing to roll", id, p))
+		default:
+			s.peers = append(s.peers, id)
+		}
+	}
+	return s, nil
+}
+
+// peers reads the Sovereign's regions from own, the API of the region the run
+// is in, and opens those the run has to roll besides it.
+func peers(ctx context.Context, own *apiServer, dir string) (sovereign, []storageroll.Region, error) {
+	vars, err := own.configMap(ctx, "flux-system", "sovereign-variables")
+	if err != nil {
+		return sovereign{}, nil, err
+	}
+	s, err := readSovereign(vars)
+	if err != nil {
+		return s, nil, err
+	}
+	out, err := reach(dir, s)
+	return s, out, err
+}
+
+// reach opens each peer region with its kubeconfig, <region>.yaml in dir. One
+// without a kubeconfig is an error: its nodes would keep the old key. So is a
+// kubeconfig of a region the list does not name: the list is then not whole.
+func reach(dir string, s sovereign) ([]storageroll.Region, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(files)
-	var out []storageroll.Region
 	for _, f := range files {
-		id := strings.TrimSuffix(filepath.Base(f), ".yaml")
-		if !objectName.MatchString(id) {
-			return nil, fmt.Errorf("the kubeconfig file %s is not named by a region", f)
+		if id := strings.TrimSuffix(filepath.Base(f), ".yaml"); id != s.self && !slices.Contains(s.all, id) {
+			return nil, fmt.Errorf("%s holds a kubeconfig of region %s, which the Sovereign's list of regions does not name", dir, id)
 		}
-		b, err := os.ReadFile(f) // #nosec G304 -- a key of the mounted kubeconfig Secret
+	}
+	var out []storageroll.Region
+	for _, id := range s.peers {
+		b, err := os.ReadFile(filepath.Join(dir, id+".yaml")) // #nosec G304 -- a key of the mounted kubeconfig Secret, named by a checked region
 		if err != nil {
-			return nil, fmt.Errorf("the kubeconfig of region %s cannot be read: %w", id, err)
+			return nil, fmt.Errorf("the kubeconfig of region %s cannot be read, its nodes would keep the old key: %w", id, err)
 		}
 		a, err := fromKubeconfig(b)
 		if err != nil {

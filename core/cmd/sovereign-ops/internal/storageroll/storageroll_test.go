@@ -2,6 +2,7 @@ package storageroll
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -121,6 +122,8 @@ func TestStopSignalUncordons(t *testing.T) {
 func TestEvictionRefusedByABudget(t *testing.T) {
 	w := newWorld(t, "a", "b", "c")
 	w.pod("db-b").budget = true
+	free := w.add(&fakePod{ns: "app", name: "free", node: "b", owner: "StatefulSet", created: w.changed.Add(-time.Hour), volume: "vol-free"})
+	w.node("b").volumes = append(w.node("b").volumes, "vol-free")
 	start := w.now
 	_, said, err := w.run(bg, "a", 0)
 	fatal(t, err, "node b", "app/db-b", "disruption budget")
@@ -130,6 +133,9 @@ func TestEvictionRefusedByABudget(t *testing.T) {
 	w.clean("after the limit")
 	if w.onNew() != "" || w.pod("db-b").node != "b" || !w.pod("db-b").ends.IsZero() {
 		t.Errorf("something was touched: on the new key %q, db-b %+v", w.onNew(), w.pod("db-b"))
+	}
+	if !free.ends.IsZero() || w.pod("free") != free {
+		t.Error("a Pod was evicted from a node that cannot be finished")
 	}
 	if slices.Contains(w.writes, "node c cordon=true") {
 		t.Errorf("the run went on to another node: %v", w.writes)
@@ -183,13 +189,119 @@ func TestDriverPodNotReplacedOrNotReady(t *testing.T) {
 
 func TestPodWithoutAControllerHoldsTheNodeUntouched(t *testing.T) {
 	w := newWorld(t, "a", "b")
-	w.add(&fakePod{ns: "app", name: "bare", node: "b"})
+	bare := w.add(&fakePod{ns: "app", name: "bare", node: "b", volume: "vol-1"})
 	_, _, err := w.run(bg, "a", 0)
 	fatal(t, err, "node b", "app/bare")
 	if slices.Contains(w.writes, "node b cordon=true") {
 		t.Errorf("the node was cordoned: %v", w.writes)
 	}
 	w.clean("after the run")
+
+	// The Pod of a virtual cluster names its controller in an annotation.
+	bare.annotations = map[string]string{virtualOwners: `[{"apiVersion":"apps/v1","kind":"StatefulSet","name":"x","uid":"y","controller":true}]`}
+	_, _, err = w.run(bg, "a", 0)
+	again(t, err, "node a is the one this run is on")
+	if w.onNew() != "b" {
+		t.Errorf("nodes on the new key: %q, want b", w.onNew())
+	}
+}
+
+// Only a Pod with a volume of the driver leaves the node; world.post fails the
+// test when any other is evicted.
+func TestPodsWithoutAVolumeOfTheDriverStay(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	w.add(&fakePod{ns: "app", name: "bare", node: "b"})
+	w.add(&fakePod{ns: "app", name: "web", node: "b", owner: "ReplicaSet", budget: true})
+	_, _, err := w.run(bg, "a", 0)
+	again(t, err, "node a is the one this run is on")
+	if w.onNew() != "b" || w.pod("web").node != "b" || w.pod("bare").node != "b" || w.pod("db-b").node != "a" {
+		t.Errorf("on the new key %q, web on %s, bare on %s, db-b on %s", w.onNew(), w.pod("web").node, w.pod("bare").node, w.pod("db-b").node)
+	}
+}
+
+// A Pod that tolerates the cordon comes back: it is evicted once and named.
+func TestPodThatComesBackIsEvictedOnce(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	w.pod("db-b").tolerates = true
+	start := w.now
+	_, _, err := w.run(bg, "a", 0)
+	fatal(t, err, "node b", "app/db-b came back to the cordoned node")
+	n := 0
+	for _, s := range w.writes {
+		if s == "evict db-b" {
+			n++
+		}
+	}
+	if n != 1 || w.now.Sub(start) > time.Minute {
+		t.Errorf("db-b was evicted %d times in %s", n, w.now.Sub(start))
+	}
+	w.clean("after the run")
+}
+
+func TestPodThatCanRunNowhereElse(t *testing.T) {
+	role := map[string]string{"role": "control-plane"}
+	w := newWorld(t, "a", "b", "c")
+	w.node("b").labels, w.pod("db-b").selector, w.pod("db-b").tolerates = role, role, true
+	_, _, err := w.run(bg, "a", 0)
+	fatal(t, err, "node b", "app/db-b", "can run on no other node")
+	if slices.Contains(w.writes, "node b cordon=true") || slices.Contains(w.writes, "evict db-b") {
+		t.Errorf("the node was touched: %v", w.writes)
+	}
+	w.clean("after the run")
+
+	// A second such node takes the Pod, once it is Ready.
+	w.node("c").labels, w.node("c").ready = role, false
+	_, _, err = w.run(bg, "a", 0)
+	again(t, err, "no other node that Pod app/db-b can run on is Ready")
+	if slices.Contains(w.writes, "node b cordon=true") {
+		t.Errorf("the node was cordoned: %v", w.writes)
+	}
+}
+
+// A Pod that no eviction would move holds the node before it is cordoned.
+func TestPodBoundToItsNode(t *testing.T) {
+	for name, p := range map[string]*fakePod{
+		"static":    {owner: "Node", static: true},
+		"DaemonSet": {owner: "DaemonSet"},
+	} {
+		w := newWorld(t, "a", "b")
+		p.ns, p.name, p.node, p.volume = "app", "bound", "b", "vol-1"
+		w.add(p)
+		_, _, err := w.run(bg, "a", 0)
+		fatal(t, err, "node b", "app/bound holds a volume of the driver and is bound to the node")
+		if slices.Contains(w.writes, "node b cordon=true") {
+			t.Errorf("%s: the node was cordoned: %v", name, w.writes)
+		}
+	}
+}
+
+func TestFits(t *testing.T) {
+	n := node{Metadata: meta{Name: "n", Labels: map[string]string{"zone": "z1"}}}
+	n.Spec.Taints = []taint{{Key: "k", Value: "v", Effect: "NoSchedule"}, {Key: "node.kubernetes.io/not-ready", Effect: "NoExecute"}, {Key: "p", Effect: "PreferNoSchedule"}}
+	for name, c := range map[string]struct {
+		spec string
+		want bool
+	}{
+		"no toleration":         {`{}`, false},
+		"another value":         {`{"tolerations":[{"key":"k","value":"w"}]}`, false},
+		"another effect":        {`{"tolerations":[{"key":"k","operator":"Exists","effect":"NoExecute"}]}`, false},
+		"tolerated by value":    {`{"tolerations":[{"key":"k","value":"v","effect":"NoSchedule"}]}`, true},
+		"tolerates all":         {`{"tolerations":[{"operator":"Exists"}]}`, true},
+		"selector":              {`{"tolerations":[{"operator":"Exists"}],"nodeSelector":{"zone":"z2"}}`, false},
+		"affinity in":           {`{"tolerations":[{"operator":"Exists"}],"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"zone","operator":"In","values":["z1"]}]}]}}}}`, true},
+		"affinity not in":       {`{"tolerations":[{"operator":"Exists"}],"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"zone","operator":"NotIn","values":["z1"]}]}]}}}}`, false},
+		"affinity exists":       {`{"tolerations":[{"operator":"Exists"}],"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"x","operator":"Exists"}]}]}}}}`, false},
+		"affinity to a node":    {`{"tolerations":[{"operator":"Exists"}],"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchFields":[{"key":"metadata.name","operator":"In","values":["m"]}]}]}}}}`, false},
+		"the second term holds": {`{"tolerations":[{"operator":"Exists"}],"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"x","operator":"Exists"}]},{"matchExpressions":[{"key":"x","operator":"DoesNotExist"}]}]}}}}`, true},
+	} {
+		var p pod
+		if err := json.Unmarshal([]byte(`{"spec":`+c.spec+`}`), &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.fits(n) != c.want {
+			t.Errorf("%s: fits=%t, want %t", name, !c.want, c.want)
+		}
+	}
 }
 
 func TestEvictionForbiddenEndsTheRun(t *testing.T) {
@@ -204,13 +316,184 @@ func TestEvictionForbiddenEndsTheRun(t *testing.T) {
 	}
 }
 
-func TestForeignCordonStays(t *testing.T) {
-	w := newWorld(t, "a", "b", "c")
-	w.node("b").cordon = true
+// While somebody else has a node out, or a Kubernetes upgrade runs, nothing is
+// written: a second node would be out beside it.
+func TestNoNodeIsTakenBesideAnother(t *testing.T) {
+	for want, change := range map[string]func(*world){
+		"node b is cordoned by somebody else": func(w *world) { w.node("b").cordon = true },
+		"a Kubernetes upgrade runs on node b": func(w *world) { w.upgrade = "b" },
+	} {
+		w := newWorld(t, "a", "b", "c")
+		change(w)
+		_, _, err := w.run(bg, "a", 0)
+		again(t, err, want)
+		if len(w.writes) != 0 || w.onNew() != "" {
+			t.Errorf("%s: the run wrote %v", want, w.writes)
+		}
+
+		// The same between two nodes: b is done, c is not taken.
+		w = newWorld(t, "a", "b", "c", "d")
+		w.onTick = func() {
+			if w.onNew() == "b" && !w.node("d").cordon && w.upgrade == "" {
+				w.node("d").cordon = true
+			}
+		}
+		_, _, err = w.run(bg, "a", 0)
+		again(t, err, "node d is cordoned by somebody else")
+		if w.onNew() != "b" || !w.node("d").cordon {
+			t.Errorf("on the new key %q, node d cordoned=%t", w.onNew(), w.node("d").cordon)
+		}
+	}
+}
+
+// A write of the rendered Secret that changes no data asks for nothing.
+func TestLabelOfTheSecretChanges(t *testing.T) {
+	for name, set := range map[string]func(*world){
+		"after a roll": func(w *world) { w.reloader = true },
+		"on an installation whose key was never replaced": func(w *world) { w.neverKey = true },
+	} {
+		w := newWorld(t, "a", "b")
+		set(w)
+		if w.reloader {
+			for _, on := range []string{"a", "b"} {
+				_, _, _ = w.run(bg, on, 0)
+			}
+			if w.onNew() != "a b" {
+				t.Fatalf("%s: on the new key %q", name, w.onNew())
+			}
+		}
+		w.now = w.now.Add(24 * time.Hour)
+		w.relabeled = w.now.Add(-time.Hour)
+		before := len(w.writes)
+		if _, said, err := w.run(bg, "a", 0); err != nil || len(w.writes) != before {
+			t.Errorf("%s: ended with %v, wrote %v, said %q", name, err, w.writes[before:], said)
+		}
+	}
+	// Just after a write Reloader may not have taken it: nothing is taken for proven.
+	w := newWorld(t, "a", "b")
+	w.neverKey, w.templateTaken, w.relabeled = true, false, w.now.Add(-time.Second)
 	_, _, err := w.run(bg, "a", 0)
-	again(t, err, "node b is cordoned by somebody else")
-	if !w.node("b").cordon || w.onNew() != "c" {
-		t.Errorf("node b cordoned=%t, on the new key: %s", w.node("b").cordon, w.onNew())
+	again(t, err, "has not taken the change")
+	// Nor on a DaemonSet that is older than the key.
+	w = newWorld(t, "a", "b")
+	w.templateTaken = false
+	_, _, err = w.run(bg, "a", 0)
+	again(t, err, "has not taken the change")
+}
+
+// The budget of a database's primary allows the eviction only after the operator has moved the primary off the cordoned node.
+func TestBudgetFreedByTheCordon(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	w.pod("db-b").budget = true
+	w.onTick = func() {
+		if w.node("b").cordon {
+			w.pod("db-b").budget = false
+		}
+	}
+	_, _, err := w.run(bg, "a", 0)
+	again(t, err, "node a is the one this run is on")
+	if w.onNew() != "b" {
+		t.Errorf("nodes on the new key: %q, want b", w.onNew())
+	}
+}
+
+// The API server refuses every write of a node while it restarts.
+func TestUncordonOutlastsARestartOfTheAPI(t *testing.T) {
+	for name, c := range map[string]struct {
+		down time.Duration
+		left bool
+	}{"two minutes": {2 * time.Minute, false}, "for ever": {time.Hour, true}} {
+		w := newWorld(t, "a", "b", "c")
+		var since time.Time
+		w.refuseNode = func() bool {
+			if !w.node("b").cordon {
+				return false
+			}
+			if since.IsZero() {
+				since = w.now
+			}
+			return w.now.Sub(since) < c.down
+		}
+		_, _, err := w.run(bg, "a", 0)
+		if !c.left {
+			again(t, err, "node a is the one this run is on")
+			w.clean(name)
+			continue
+		}
+		again(t, err, "node b is LEFT CORDONED")
+		if d := w.now.Sub(since); d > DefaultLockTTL/2 {
+			t.Errorf("%s: tried for %s", name, d)
+		}
+		w.refuseNode = nil
+		_, _, _ = w.run(bg, "c", 0)
+		w.clean("after the next run")
+	}
+	// Told to stop, the run has less time.
+	w := newWorld(t, "a", "b")
+	ctx, cancel := context.WithCancel(bg)
+	w.onTick = cancel
+	w.refuseNode = func() bool { return w.node("b").cordon }
+	start := w.now
+	_, _, err := w.run(ctx, "a", 0)
+	again(t, err, "node b is LEFT CORDONED")
+	if d := w.now.Sub(start); d > DefaultInterval+undoTime {
+		t.Errorf("a stopped run went on for %s", d)
+	}
+}
+
+func TestMarkOfAnotherRunStays(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	w.onTick = func() {
+		if n := w.node("b"); n.cordon {
+			n.mark, n.rv = "storage-roll/other/1", n.rv+1
+		}
+	}
+	_, _, err := w.run(bg, "a", 0)
+	again(t, err, "node b was uncordoned by somebody else")
+	if n := w.node("b"); !n.cordon || n.mark != "storage-roll/other/1" {
+		t.Errorf("the other run's node was uncordoned: %+v", n)
+	}
+}
+
+func TestVolumeStillInUse(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	w.inUse = "b"
+	_, _, err := w.run(bg, "a", 0)
+	fatal(t, err, "node b", "is still in use")
+	w.clean("after the limit")
+}
+
+func TestEvictionAnsweredWith500IsARefusal(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	w.evictCode = 500
+	_, _, err := w.run(bg, "a", 0)
+	fatal(t, err, "node b", "the eviction of Pod app/db-b is refused: no")
+	w.clean("after the limit")
+}
+
+func TestNodeThatIsNotReadyIsLeft(t *testing.T) {
+	w := newWorld(t, "a", "b", "c")
+	w.node("b").ready = false
+	_, _, err := w.run(bg, "a", 0)
+	again(t, err, "node b is not Ready")
+	if w.onNew() != "c" || slices.Contains(w.writes, "node b cordon=true") {
+		t.Errorf("on the new key %q, wrote %v", w.onNew(), w.writes)
+	}
+}
+
+// With every Pod on the new key the answer is still not 0 while one is missing,
+// ending or not Ready.
+func TestEveryDriverPodIsThereAndReady(t *testing.T) {
+	for want, change := range map[string]func(*world, *fakePod){
+		"has 2 of 3 Pods":        func(w *world, _ *fakePod) { w.missing = 1 },
+		"has 1 of 2 Pods":        func(w *world, p *fakePod) { p.ends = w.now.Add(time.Hour) },
+		"on node b is not Ready": func(w *world, p *fakePod) { p.readyAt = w.now.Add(time.Hour) },
+	} {
+		w := newWorld(t, "a", "b")
+		w.pod("driver-a").created, w.pod("driver-b").created = w.now, w.now
+		change(w, w.pod("driver-b"))
+		_, _, err := w.run(bg, "a", 0)
+		again(t, err, want)
 	}
 }
 
@@ -266,7 +549,7 @@ func TestTwoRunsAtOnce(t *testing.T) {
 		_, err := Roll(bg, []Region{{Name: "own", API: p, PodNamespace: "catalyst", PodName: "second"}}, w.options(p, "second"))
 		w.onTick = nil
 		w.pods = slices.DeleteFunc(w.pods, func(p *fakePod) bool { return p.name == "second" })
-		again(t, err, "held by "+first)
+		again(t, err, "node b is cordoned by the run "+first)
 		if !n.cordon || n.mark != first {
 			t.Errorf("the second run touched the first one's node: %+v", n)
 		}
@@ -346,7 +629,7 @@ func TestMarkedNodeThatKuredDrainsStaysCordoned(t *testing.T) {
 	w.node("b").cordon, w.node("b").mark = true, "storage-roll/dead/1"
 	w.setLock(lockKey, "b", time.Hour)
 	_, _, err := w.run(bg, "a", 0)
-	again(t, err, "held by b")
+	again(t, err, "node b is cordoned by the run storage-roll/dead/1")
 	if !w.node("b").cordon {
 		t.Error("the node kured drains was uncordoned")
 	}

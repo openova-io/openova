@@ -2,6 +2,7 @@ package storageroll
 
 import (
 	"context"
+	"crypto/sha1" // #nosec G505 -- Reloader's fingerprint
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -32,8 +33,15 @@ type world struct {
 	rendered      string // the access key in the rendered Secret
 	templateTaken bool   // the DaemonSet's template has the new key's hash
 	stuckVolume   string // a node whose volumes never detach
-	rollStands    bool   // the driver's node roll replaces nothing
-	newNotReady   bool   // a replaced driver Pod does not get Ready
+	inUse         string // a node whose kubelet reports a volume of the driver in use
+	missing       int    // driver Pods the DaemonSet wants and does not have
+
+	reloader    bool      // Reloader notes the change on the template and its Pods
+	relabeled   time.Time // a later write of the rendered Secret that changed no data
+	neverKey    bool      // the key was never replaced: the DaemonSet is younger than it
+	upgrade     string    // a node on which the Pod of a Kubernetes upgrade runs
+	rollStands  bool      // the driver's node roll replaces nothing
+	newNotReady bool      // a replaced driver Pod does not get Ready
 
 	kured     map[string]string // annotations; nil is no DaemonSet kured
 	kuredArgs []string
@@ -42,6 +50,7 @@ type world struct {
 	onTick     func()
 	onPatch    func(path string) // before a patch is judged
 	evictCode  int               // answer of every eviction, when set
+	refuseNode func() bool       // the API refuses the write of a node
 	writes     []string
 	maxCordons int
 }
@@ -53,7 +62,8 @@ type fakeNode struct {
 	mark    string
 	ready   bool
 	taint   string
-	volumes []string // volume handles attached
+	labels  map[string]string
+	volumes []string // the volumes attached
 }
 
 type fakePod struct {
@@ -64,6 +74,9 @@ type fakePod struct {
 	volume                     string
 	budget                     bool // a PodDisruptionBudget refuses its eviction
 	static                     bool
+	tolerates                  bool // every taint: it comes back to its cordoned node
+	selector                   map[string]string
+	annotations                map[string]string
 }
 
 const (
@@ -153,8 +166,8 @@ func (w *world) tick(d time.Duration) {
 			from.volumes = slices.DeleteFunc(from.volumes, func(v string) bool { return v == p.volume })
 		}
 		for _, n := range w.nodes {
-			if !n.cordon && n.name != p.node {
-				w.add(&fakePod{ns: p.ns, name: p.name, node: n.name, owner: p.owner, created: w.now, volume: p.volume, budget: p.budget})
+			if p.tolerates && n.name == p.node || !p.tolerates && !n.cordon && n.name != p.node {
+				w.add(&fakePod{ns: p.ns, name: p.name, node: n.name, owner: p.owner, created: w.now, volume: p.volume, budget: p.budget, tolerates: p.tolerates})
 				if p.volume != "" {
 					n.volumes = append(n.volumes, p.volume)
 				}
@@ -175,7 +188,7 @@ func ready(ok bool) []obj {
 }
 
 func (w *world) nodeJSON(n *fakeNode) obj {
-	m := obj{"name": n.name, "resourceVersion": fmt.Sprint(n.rv)}
+	m := obj{"name": n.name, "resourceVersion": fmt.Sprint(n.rv), "labels": n.labels}
 	if n.mark != "" {
 		m["annotations"] = obj{Mark: n.mark}
 	}
@@ -183,21 +196,50 @@ func (w *world) nodeJSON(n *fakeNode) obj {
 	if n.taint != "" {
 		spec["taints"] = []obj{{"key": n.taint, "effect": "NoSchedule"}}
 	}
-	return obj{"metadata": m, "spec": spec, "status": obj{"conditions": ready(n.ready)}}
+	st := obj{"conditions": ready(n.ready)}
+	if w.inUse == n.name {
+		st["volumesInUse"] = []string{"kubernetes.io/csi/" + testDriver + "^x"}
+	}
+	return obj{"metadata": m, "spec": spec, "status": st}
 }
 
 func (w *world) podJSON(p *fakePod) obj {
 	m := obj{"name": p.name, "namespace": p.ns, "uid": p.uid, "creationTimestamp": p.created.Format(time.RFC3339)}
 	if p.owner != "" {
-		m["ownerReferences"] = []obj{{"kind": p.owner, "controller": true}}
+		m["ownerReferences"] = []obj{{"kind": p.owner, "uid": "owner-of-" + p.name, "controller": true}}
+	}
+	notes := map[string]string{}
+	for k, v := range p.annotations {
+		notes[k] = v
 	}
 	if p.static {
-		m["annotations"] = obj{"kubernetes.io/config.mirror": "x"}
+		notes["kubernetes.io/config.mirror"] = "x"
 	}
+	if isDriver(p) && w.reloader && !p.created.Before(w.changed) {
+		notes[reloadedFrom] = w.reloaded()
+	}
+	m["annotations"] = notes
 	if !p.ends.IsZero() {
 		m["deletionTimestamp"] = p.ends.Format(time.RFC3339)
 	}
-	return obj{"metadata": m, "spec": obj{"nodeName": p.node}, "status": obj{"phase": "Running", "conditions": ready(!p.readyAt.After(w.now))}}
+	spec := obj{"nodeName": p.node, "nodeSelector": p.selector}
+	if p.volume != "" {
+		spec["volumes"] = []obj{{"name": "data", "persistentVolumeClaim": obj{"claimName": "claim-" + p.volume}}, {"name": "tmp", "emptyDir": obj{}}}
+	}
+	if p.tolerates {
+		spec["tolerations"] = []obj{{"operator": "Exists"}}
+	}
+	return obj{"metadata": m, "spec": spec, "status": obj{"phase": "Running", "conditions": ready(!p.readyAt.After(w.now))}}
+}
+
+func (w *world) config() string {
+	return "[Global]\naccess-key = " + w.rendered + "\nsecret-key=new-secret\n"
+}
+
+// reloaded is what Reloader notes when it has taken the data of now.
+func (w *world) reloaded() string {
+	return fmt.Sprintf(`{"type":"SECRET","name":"cloud-config","namespace":"disk","hash":"%x","containerRefs":["driver"],"observedAt":1}`,
+		sha1.Sum([]byte("cloud.conf="+w.config()+";version=1"))) // #nosec G401 -- Reloader's fingerprint
 }
 
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
@@ -221,8 +263,23 @@ func (w *world) get(path string) (int, []byte, error) {
 			out = append(out, w.nodeJSON(n))
 		}
 		return list(out)
+	case "/api/v1/persistentvolumeclaims":
+		var out []obj
+		for _, p := range w.pods {
+			if p.volume != "" {
+				out = append(out, obj{"metadata": obj{"name": "claim-" + p.volume, "namespace": p.ns}, "spec": obj{"volumeName": "pv-" + p.volume}})
+			}
+		}
+		return list(out)
 	case "/api/v1/pods", "/api/v1/namespaces/disk/pods", "/api/v1/namespaces/catalyst/pods":
 		var out []obj
+		if label == upgradeLabel {
+			out = append(out, obj{"metadata": obj{"name": "ended", "namespace": "up"}, "status": obj{"phase": "Succeeded"}})
+			if w.upgrade != "" {
+				out = append(out, obj{"metadata": obj{"name": "server-plan", "namespace": "up"}, "spec": obj{"nodeName": w.upgrade}, "status": obj{"phase": "Pending"}})
+			}
+			return list(out)
+		}
 		for _, p := range w.pods {
 			ns := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/api/v1/namespaces/"), "/pods")
 			if u.Path != "/api/v1/pods" && p.ns != ns || field != "" && field != "spec.nodeName="+p.node && field != "metadata.name="+p.name {
@@ -237,16 +294,20 @@ func (w *world) get(path string) (int, []byte, error) {
 	case "/api/v1/namespaces/flux-system/configmaps/sovereign-variables":
 		return answerJSON(200, obj{"data": obj{"CLOUD_STORAGE_DRIVER": w.driver}})
 	case "/api/v1/namespaces/flux-system/secrets/cloud-credentials":
-		return answerJSON(200, obj{"metadata": obj{"name": "cloud-credentials"}, "data": obj{"ak": b64(newKey), "sk": b64("new-secret")}})
+		return answerJSON(200, obj{"metadata": obj{"name": "cloud-credentials", "creationTimestamp": w.changed.Add(-time.Minute).Format(time.RFC3339)}, "data": obj{"ak": b64(newKey), "sk": b64("new-secret")}})
 	case "/api/v1/namespaces/disk/secrets":
+		at := w.changed
+		if w.relabeled.After(at) {
+			at = w.relabeled
+		}
 		return list([]obj{{"metadata": obj{"name": "cloud-config", "creationTimestamp": w.changed.Add(-9 * time.Hour).Format(time.RFC3339),
-			"managedFields": []obj{{"time": w.changed.Format(time.RFC3339)}}},
-			"data": obj{"cloud.conf": b64("[Global]\naccess-key = " + w.rendered + "\nsecret-key=new-secret\n")}}})
+			"managedFields": []obj{{"time": at.Format(time.RFC3339)}}},
+			"data": obj{"version": b64("1"), "cloud.conf": b64(w.config())}}})
 	case "/apis/storage.k8s.io/v1/volumeattachments":
 		var out []obj
 		for _, n := range w.nodes {
 			for _, v := range n.volumes {
-				out = append(out, obj{"metadata": obj{"name": "csi-" + v}, "spec": obj{"attacher": testDriver, "nodeName": n.name}})
+				out = append(out, obj{"metadata": obj{"name": "csi-" + v}, "spec": obj{"attacher": testDriver, "nodeName": n.name, "source": obj{"persistentVolumeName": "pv-" + v}}})
 			}
 		}
 		return list(out)
@@ -260,10 +321,17 @@ func (w *world) get(path string) (int, []byte, error) {
 				}
 			}
 		}
-		return list([]obj{{"metadata": obj{"name": "driver", "generation": 2},
+		notes, born := obj{}, w.changed.Add(-9*time.Hour)
+		if w.reloader && w.templateTaken {
+			notes[reloadedFrom] = w.reloaded()
+		}
+		if w.neverKey {
+			born = w.changed
+		}
+		return list([]obj{{"metadata": obj{"name": "driver", "generation": 2, "creationTimestamp": born.Format(time.RFC3339)},
 			"spec": obj{"updateStrategy": obj{"type": w.strategy}, "selector": obj{"matchLabels": obj{"app": "driver"}},
-				"template": obj{"spec": obj{"volumes": []obj{{"name": "c", "secret": obj{"secretName": "cloud-config"}}}}}},
-			"status": obj{"observedGeneration": 2, "desiredNumberScheduled": total, "updatedNumberScheduled": updated}}})
+				"template": obj{"metadata": obj{"annotations": notes}, "spec": obj{"volumes": []obj{{"name": "c", "secret": obj{"secretName": "cloud-config"}}}}}},
+			"status": obj{"observedGeneration": 2, "desiredNumberScheduled": total + w.missing, "updatedNumberScheduled": updated}}})
 	case kuredPath:
 		if w.kured == nil {
 			return answerJSON(404, obj{"message": "not found"})
@@ -309,6 +377,9 @@ func (w *world) patch(path string, body []byte) (int, []byte, error) {
 		w.writes = append(w.writes, "lock")
 		return answerJSON(200, obj{})
 	}
+	if w.refuseNode != nil && w.refuseNode() {
+		return answerJSON(503, obj{"message": "starting"})
+	}
 	n := w.node(strings.TrimPrefix(path, "/api/v1/nodes/"))
 	if p.Metadata.ResourceVersion != fmt.Sprint(n.rv) {
 		return answerJSON(409, obj{"message": "conflict"})
@@ -326,6 +397,7 @@ func (w *world) patch(path string, body []byte) (int, []byte, error) {
 }
 
 func (w *world) post(path string, body []byte) (int, []byte, error) {
+	path, dry := strings.CutSuffix(path, "?dryRun=All")
 	for _, p := range w.pods {
 		if path != "/api/v1/namespaces/"+p.ns+"/pods/"+p.name+"/eviction" {
 			continue
@@ -341,7 +413,7 @@ func (w *world) post(path string, body []byte) (int, []byte, error) {
 		if err := json.Unmarshal(body, &e); err != nil || e.DeleteOptions.Preconditions.UID != p.uid || e.DeleteOptions.GracePeriodSeconds != nil {
 			w.t.Errorf("eviction of %s is not of the Pod that was judged, or shortens its end: %s", p.name, body)
 		}
-		if !w.node(p.node).cordon || p.owner == "DaemonSet" || p.static || p.ns == "catalyst" {
+		if !w.node(p.node).cordon || p.owner == "DaemonSet" || p.static || p.ns == "catalyst" || p.volume == "" {
 			w.t.Errorf("Pod %s of node %s must not be evicted now", p.name, p.node)
 		}
 		if w.evictCode != 0 {
@@ -350,7 +422,7 @@ func (w *world) post(path string, body []byte) (int, []byte, error) {
 		if p.budget {
 			return answerJSON(429, obj{"message": "Cannot evict pod as it would violate the pod's disruption budget."})
 		}
-		if p.ends.IsZero() {
+		if p.ends.IsZero() && !dry {
 			p.ends = w.now.Add(15 * time.Second)
 			w.writes = append(w.writes, "evict "+p.name)
 		}
@@ -366,6 +438,7 @@ var errDead = errors.New("the process is dead")
 type process struct {
 	w           *world
 	calls, dies int
+	after       time.Duration // its own time after its death, which the world does not see
 }
 
 func (p *process) dead() bool {
@@ -373,31 +446,41 @@ func (p *process) dead() bool {
 	return p.dies > 0 && p.calls >= p.dies
 }
 
-func (p *process) Get(_ context.Context, path string) (int, []byte, error) {
+func (p *process) Get(ctx context.Context, path string) (int, []byte, error) {
+	if ctx.Err() != nil {
+		return 0, nil, ops.Transient(ctx.Err())
+	}
 	if p.dead() {
 		return 0, nil, ops.Transient(errDead)
 	}
 	return p.w.get(path)
 }
 
-func (p *process) Patch(_ context.Context, path string, body []byte) (int, []byte, error) {
+func (p *process) Patch(ctx context.Context, path string, body []byte) (int, []byte, error) {
+	if ctx.Err() != nil {
+		return 0, nil, ops.Transient(ctx.Err())
+	}
 	if p.dead() {
 		return 0, nil, ops.Transient(errDead)
 	}
 	return p.w.patch(path, body)
 }
 
-func (p *process) Post(_ context.Context, path string, body []byte) (int, []byte, error) {
+func (p *process) Post(ctx context.Context, path string, body []byte) (int, []byte, error) {
+	if ctx.Err() != nil {
+		return 0, nil, ops.Transient(ctx.Err())
+	}
 	if p.dead() {
 		return 0, nil, ops.Transient(errDead)
 	}
 	return p.w.post(path, body)
 }
 
-func (p *process) Now() time.Time { return p.w.now }
+func (p *process) Now() time.Time { return p.w.now.Add(p.after) }
 
 func (p *process) Sleep(ctx context.Context, d time.Duration) error {
 	if p.dead() {
+		p.after += d
 		return errDead
 	}
 	p.w.tick(d)

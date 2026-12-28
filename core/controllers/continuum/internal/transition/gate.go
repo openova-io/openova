@@ -83,7 +83,7 @@ func (e evaluator) rebootGate(starting bool) (string, *Interruption) {
 	for _, r := range involved(e.rec) {
 		if rs := e.reboot(r); rs != nil && len(rs.Draining) > 0 {
 			reason = ReasonNodeDraining
-			why = fmt.Sprintf("node %s of region %s is being drained by the reboot agent (kured holds its lock for it and has cordoned it)", strings.Join(rs.Draining, ", "), r)
+			why = fmt.Sprintf("node %s of region %s is being drained (the reboot agent's lock is held for it and it is cordoned)", strings.Join(rs.Draining, ", "), r)
 			break
 		}
 	}
@@ -97,7 +97,7 @@ func (e evaluator) rebootGate(starting bool) (string, *Interruption) {
 		if rs := e.reboot(r); reason == "" && starting && rs != nil && !rs.Unknown && rs.Holdable && !rs.Held {
 			lock := "free"
 			if rs.Holder != "" {
-				lock = "held by node " + rs.Holder
+				lock = "held by " + rs.Holder
 			}
 			reason = ReasonRebootHoldPending
 			why = fmt.Sprintf("region %s does not hold its reboot agent yet (kured's lock is %s); the move starts when no node of its regions can be drained", r, lock)
