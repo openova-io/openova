@@ -323,9 +323,10 @@ setupJob:
 # the source Secret in catalyst-system so the lookup hits a non-nil
 # value on the next Flux reconcile.
 #
-# Disable when the operator has an alternative seam (e.g. an external
-# SMTP relay in front of the Sovereign-local Stalwart, where the
-# submission credentials come from elsewhere).
+# The platform writes this Secret: a hand edit there is written over at the
+# next sync. To send mail through a relay, set MAIL_MODE to relay in the
+# Sovereign's variables document (contract C5); this chart then installs no
+# mail server and does not write the Secret.
 sovereignSMTPCredentialsMirror:
   enabled: true
   # Hard-coded by chart contract (matches bp-catalyst-platform's
