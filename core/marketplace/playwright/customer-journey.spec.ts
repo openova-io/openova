@@ -1024,14 +1024,17 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
     // active one is running, later ones are still pending (no premature green).
     await expect(page.locator('[data-testid="provisioning-stage"][data-status="completed"]')).toHaveCount(2)
     await expect(page.locator('[data-testid="provisioning-stage"][data-status="running"]')).toContainText('Provisioning vCluster')
-    await expect(page.locator('[data-testid="provisioning-stage"][data-status="pending"]')).toHaveCount(3)
+    // Three of the workflow, and the page's own last one: the console's address.
+    await expect(page.locator('[data-testid="provisioning-stage"][data-status="pending"]')).toHaveCount(4)
+    await expect(timeline.getByText("Securing your console's address", { exact: true })).toBeVisible()
+    await expect(page.getByText(/usually takes 6 to 8 minutes/i)).toBeVisible()
     // Host not ready → we have NOT forwarded off the marketplace origin.
     expect(page.url(), 'stays on the marketplace-origin /launching page').toContain('/launching')
   })
 
   test('22 launching interstitial surfaces WHICH stage failed on a terminal backend failure (honest, no infinite spinner)', async ({ page }) => {
-    // Host stays unreachable — a spinner-forever bug would ride out the full
-    // timeout here. The honest behaviour is to STOP the instant the backend
+    // Host stays unreachable — a spinner-forever bug would wait on
+    // here. The honest behaviour is to STOP the instant the backend
     // reports a terminal failure and name the stage that broke.
     await page.route('**/api/provisioning/console-ready**', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ready: false }) }),

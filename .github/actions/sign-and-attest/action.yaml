@@ -41,6 +41,14 @@
 # attests with the release key only, on refs/heads/main only, and verifies
 # both against keys/release-cosign.pub; without the key it fails.
 #
+# The registry may answer "not found" for a moment after it took a write. So
+# after each signature and after the attestation the step reads its own write
+# back (cosign download, which proves presence and checks nothing) and, only
+# while the registry does not serve it, asks again after 1, 2, 4, 8, 15 and 30
+# seconds. After those 60 seconds it fails and says so. The verifications are
+# strict and run once, after the write is readable: a wrong key, a wrong type
+# or a tampered entry fails at once and is never tried again.
+#
 # Inputs:
 #   ref     the image name without tag and without digest, for example
 #           ghcr.io/openova-io/openova/catalyst-api
@@ -193,14 +201,46 @@ runs:
           echo "::notice::sign-and-attest: no Actions identity token: ${image} is signed and attested with the release key only"
         fi
 
+        # served <what> <signature|attestation> <mark>: return when the registry serves the entry
+        # this step has just written. cosign keeps the entries under a tag beside the image and
+        # reads "not found" there as "no entries", so a verify that comes before the registry
+        # serves the tag fails like one without a signature, and a second cosign sign would
+        # replace the first signature instead of adding to it. cosign download prints the
+        # entries and verifies nothing; the mark is the text only an entry of this kind has.
+        # Only the answer "nothing there (yet)" is waited for; every other error ends the step.
+        served() {
+          local what="$1" kind="$2" mark="$3" total=0 pause
+          local got="${RUNNER_TEMP}/served-${DIGEST#sha256:}.out" said="${RUNNER_TEMP}/served-${DIGEST#sha256:}.err"
+          for pause in 1 2 4 8 15 30 end; do
+            if cosign download "$kind" "$image" > "$got" 2> "$said"; then
+              if grep -qF -e "$mark" "$got"; then
+                echo "sign-and-attest: the registry serves ${what} (waited ${total} seconds)"
+                return 0
+              fi
+            elif ! grep -qF -e "no signatures associated with" -e "found no attestations" "$said"; then
+              echo "::error::sign-and-attest: reading back ${what} of ${image} failed: $(tr '\n' ' ' < "$said")"
+              return 1
+            fi
+            if [ "$pause" != end ]; then
+              echo "sign-and-attest: the registry does not serve ${what} yet, asking again in ${pause} seconds"
+              sleep "$pause"
+              total=$((total + pause))
+            fi
+          done
+          echo "::error::sign-and-attest: the registry did not serve this step's own write, ${what} of ${image}, within ${total} seconds; nothing was verified"
+          return 1
+        }
+
         if [ "$keyless" = yes ]; then
           echo "sign-and-attest: signing ${image}"
           cosign sign --yes "$image"
+          served "the keyless signature" signature '"Cert":{'
         fi
 
         if [ "$with_key" = yes ]; then
           echo "sign-and-attest: signing ${image} with the release key, without a transparency-log upload"
           COSIGN_PASSWORD="$RELEASE_KEY_PASSWORD" cosign sign --yes --key env://RELEASE_KEY --tlog-upload=false "$image"
+          served "the release-key signature" signature '"Cert":null'
         fi
 
         sbom_from="${SBOM_SOURCE:-registry:${image}}"
@@ -217,6 +257,7 @@ runs:
         else
           COSIGN_PASSWORD="$RELEASE_KEY_PASSWORD" cosign attest --yes --key env://RELEASE_KEY --tlog-upload=false --type spdxjson --predicate "$sbom" "$image"
         fi
+        served "the attestation" attestation '"payloadType"'
 
         if [ "$keyless" = yes ]; then
           echo "sign-and-attest: verifying the signature"

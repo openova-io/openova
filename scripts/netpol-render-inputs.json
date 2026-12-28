@@ -111,7 +111,9 @@
       "networkPolicy.enabled=true",
       "sovereignFqdn=t99.omani.works",
       "oidcGate.enabled=true",
-      "oidcGate.allowedGroups[0]=acme"
+      "oidcGate.allowedGroups[0]=acme",
+      "agentPods.enabled=true",
+      "agentPods.image.tag=v0.18.1"
     ]
   },
   "products/continuum/chart": {

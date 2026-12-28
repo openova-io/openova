@@ -26,9 +26,9 @@ import (
 // zone-bootstrap-job.yaml). From the gate run's machine:
 //
 //   - ENTRY-1: the registry lists the edge address of two or more regions,
-//     and the name server of each region (the first ExternalIP of its
-//     control-plane nodes, as check SOV-G19 reads them) answers the apex and a
-//     name only the wildcard covers with authority and one edge address;
+//     and the name server of each region (at the address the delegation names,
+//     delegatedAddresses) answers the apex and a name only the wildcard
+//     covers with authority and one edge address;
 //   - ENTRY-2: within 60 seconds every region's name server answers both
 //     names with the edge address of the first region, in registry order,
 //     whose port 443 accepts a connection from the gate run's machine.
@@ -84,13 +84,13 @@ func (entryFailoverCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 			return fmt.Errorf("the network registry lists %d edge address: entry has no region to fail over to", len(edges))
 		}
 		answers := map[string]string{}
-		for _, region := range cc.Regions {
-			addresses, err := controlPlaneExternalIPs(ctx, region)
+		sources := map[string]Evidence{}
+		ev["nameServers"] = sources
+		for i, region := range cc.Regions {
+			sources[region.ID] = Evidence{}
+			addresses, err := delegatedAddresses(ctx, cc.Regions, i, sources[region.ID])
 			if err != nil {
 				return err
-			}
-			if len(addresses) == 0 {
-				return fmt.Errorf("no control-plane node of region %s has an ExternalIP address: not measured", region.ID)
 			}
 			servers = append(servers, addresses[0])
 			for _, name := range names {
@@ -153,6 +153,22 @@ func (entryFailoverCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 // registryEdges are the edge addresses of the network registry region holds,
 // in the registry's order of the regions.
 func registryEdges(ctx context.Context, region kube.Region) ([]string, error) {
+	entries, err := registryEdgeEntries(ctx, region)
+	if err != nil {
+		return nil, err
+	}
+	edges := []string{}
+	for _, edge := range entries {
+		if edge != "" {
+			edges = append(edges, edge)
+		}
+	}
+	return edges, nil
+}
+
+// registryEdgeEntries is one edge address per region of that registry, "" for
+// a region without one, so that entry i belongs to region i.
+func registryEdgeEntries(ctx context.Context, region kube.Region) ([]string, error) {
 	maps, err := region.GetList(ctx, "configmaps", "flux-system")
 	if err != nil {
 		return nil, err
@@ -171,9 +187,7 @@ func registryEdges(ctx context.Context, region kube.Region) ([]string, error) {
 		}
 		edges := []string{}
 		for _, r := range doc.Regions {
-			if r.EdgeAddress != "" {
-				edges = append(edges, r.EdgeAddress)
-			}
+			edges = append(edges, r.EdgeAddress)
 		}
 		return edges, nil
 	}

@@ -7,6 +7,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 func TestOrganizationLockLetsOneChangeInAtATime(t *testing.T) {
@@ -76,6 +79,45 @@ func TestOrganizationLockEndsTheWaitWithTheCaller(t *testing.T) {
 		next.Release()
 		if n := len(s.locks.m); n != 0 {
 			t.Errorf("%d locks are kept; want 0", n)
+		}
+	})
+}
+
+// Whoever waited for the lock and then has no time left to read the record is
+// told that another change ran, and nobody else is.
+func TestAChangeThatWaitedForTheLockSaysSo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, err := mongo.Connect(options.Client().ApplyURI("mongodb://127.0.0.1:1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = client.Disconnect(context.Background()) }()
+		s := New(client, "none")
+		gone, cancel := context.WithCancel(context.Background())
+		cancel()
+		change := func(o *LockedOrganization) error {
+			defer o.Release()
+			_, err := o.EndLaunch(gone, "a", "x", "", "y", "")
+			return err
+		}
+		first, err := s.LockOrganization(context.Background(), "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer := make(chan error)
+		go func() {
+			o, err := s.LockOrganization(context.Background(), "a")
+			if err == nil {
+				err = change(o)
+			}
+			answer <- err
+		}()
+		synctest.Wait() // it waits for the first change
+		if err := change(first); err == nil || errors.Is(err, ErrAnotherChange) {
+			t.Errorf("the first change waited for nobody and got %v", err)
+		}
+		if err := <-answer; !errors.Is(err, ErrAnotherChange) {
+			t.Errorf("the second change waited for the first and got %v", err)
 		}
 	})
 }

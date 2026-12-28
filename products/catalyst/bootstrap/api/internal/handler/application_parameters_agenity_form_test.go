@@ -185,3 +185,37 @@ func TestAgenityOrderForm_RefusesAWrongTypeInADescribedField(t *testing.T) {
 		}
 	}
 }
+
+// Agents in Pods of their own need the platform's admission rule for these
+// Pods. Until it is there nobody of an Organization turns them on (ADR-0051):
+// neither the route nor the application-controller takes a value for them.
+func TestAgenityOrderForm_KeepsAgentPodsClosed(t *testing.T) {
+	form := agenityOrderForm(t)
+	for name, c := range map[string]struct {
+		raw   string
+		valid bool
+	}{
+		"what the console sends for an object without a field": {`{}`, true},
+		"the switch":                  {`{"enabled":true}`, false},
+		"the switch as a text":        {`{"enabled":"true"}`, false},
+		"the switch, with an image":   {`{"enabled":true,"image":{"tag":"v0.18.1"}}`, false},
+		"an image without the switch": {`{"image":{"repository":"registry.example.com/any/image"}}`, false},
+		"no object":                   {`true`, false},
+	} {
+		for door, params := range agenityWrittenParameters(t) {
+			var value interface{}
+			if err := yaml.Unmarshal([]byte(c.raw), &value); err != nil {
+				t.Fatal(err)
+			}
+			params["agentPods"] = value
+			params["image"] = map[string]interface{}{"repository": "registry.example.com/any/image", "tag": "1"}
+			rep, err := validate.Parameters(form, params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Valid != c.valid {
+				t.Errorf("agentPods: %s, beside what %s writes: valid=%v, want %v (%v)", name, door, rep.Valid, c.valid, rep.Errors)
+			}
+		}
+	}
+}

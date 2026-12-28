@@ -68,6 +68,23 @@ func TestACallerThatHangsUpLeavesNoLaunchUnannounced(t *testing.T) {
 	}
 }
 
+// A caller who has gone when his change is about to be written does not take the
+// write along: it would otherwise run on, with nobody who waits for it.
+func TestAWriteOutlivesItsCaller(t *testing.T) {
+	s := store.New(client, newDatabase(t))
+	o := newOrganization(t, s, active)
+	ctx, hangUp := context.WithCancel(t.Context())
+	defer hangUp()
+	_, err := s.UpdateTenant(ctx, o.ID, func(o *store.Tenant) error {
+		hangUp()
+		o.Name = replacedBy
+		return nil
+	})
+	if name := read(t, s, o.ID).Name; err != nil || name != replacedBy {
+		t.Errorf("the change ended with %v and left the name %q, want it written: %q", err, name, replacedBy)
+	}
+}
+
 // A process that ended in the middle of a change leaves its claim behind. It
 // holds others off while its write could still come, and no longer. How long that
 // is, the waiting process measures itself: the time on the claim comes from

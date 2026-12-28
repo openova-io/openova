@@ -1316,6 +1316,9 @@ test.describe('one continuous table: unbroken columns, aligned cards, a sticky h
     await page.getByTestId('package-sticky-choose-plan.l').click()
     await page.waitForURL(/\/apps/, { timeout: 10_000 })
     expect((await readCart(page)).packageSku).toBe('plan.l')
+    // The next page still asks for files after its load event, and
+    // atMarketplaceHost answers them: end the test when none is on its way.
+    await page.waitForLoadState('networkidle')
   })
 
   test('at 400 px: the cards follow the subtitle, each column still runs unbroken in its scroll box, the feature names stay pinned, and the page body never scrolls sideways', async ({ page }) => {

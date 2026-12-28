@@ -134,7 +134,8 @@ func detached(ctx context.Context) (context.Context, context.CancelFunc) {
 //
 // ctx is the caller's and bounds only the reading and the waiting. A wait that
 // ends without its turn is an ErrAnotherChange, also when the end of the time
-// reaches the database first and comes back as an error of its own. From the
+// reaches the database first and comes back as an error of its own, and also
+// when the time was spent waiting for the lock. From the
 // claim on the change has its own time limit: a caller who hangs up would
 // otherwise leave a write behind that nobody waits for and nobody announces.
 //
@@ -142,7 +143,7 @@ func detached(ctx context.Context) (context.Context, context.CancelFunc) {
 // stays, and holds the next change off until a late write can no longer come.
 func (o *LockedOrganization) change(ctx context.Context, filter bson.D,
 	write func(context.Context, fencedChange) (bool, error)) (bool, error) {
-	pause, began, told, waiting := firstPause, time.Now(), false, false
+	pause, began, told, waiting := firstPause, time.Now(), false, o.waited
 	unread := func(err error) error {
 		if waiting {
 			return fmt.Errorf("%w: %w", ErrAnotherChange, err)

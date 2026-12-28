@@ -31,9 +31,16 @@ import (
 //     host port 53 over UDP and one over TCP (the balancer forwards to every
 //     edge node);
 //   - from the gate run's machine, outside every network of the Sovereign,
-//     the ExternalIP of every node that is no edge node gets no reply to a
-//     query on port 53 over UDP and accepts no connection on a public port
-//     over TCP: the general security group keeps them closed.
+//     the outside address of every node that is no edge node gets no reply to
+//     a query on port 53 over UDP and accepts no connection on a public port
+//     over TCP: the general security group keeps them closed. The address is
+//     the node's ExternalIP; for a control plane without one it is the
+//     recorded address (nodesOutsideAddresses). The evidence names the nodes
+//     whose outside address nobody states: they are judged by their Pods only.
+//     So a region can pass without a dial: when no node outside its edge pool
+//     has a known address. The evidence then holds a note that says so.
+//     An address counts as closed only when the same machine reaches its port
+//     6443; else it is not judged and the step fails (closedNotJudged).
 //
 // A last step reads the edge addresses of the network registry
 // (flux-system/sovereign-network-registry, as check ENTRY reads them): each
@@ -101,27 +108,24 @@ func (edgeListenersCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 			}
 			edges := []string{}
 			isEdge := map[string]bool{}
-			others := []string{}
-			seen := map[string]bool{}
+			rest := []kube.Object{}
 			for _, node := range nodes {
 				if node.Str("metadata", "labels", edgeLabel) == "edge" {
 					isEdge[node.Name()] = true
 					edges = append(edges, node.Name())
 					continue
 				}
-				for _, a := range node.Objects("status", "addresses") {
-					if ip := a.Str("address"); a.Str("type") == "ExternalIP" && ip != "" && !seen[ip] {
-						seen[ip] = true
-						others = append(others, ip)
-					}
-				}
+				rest = append(rest, node)
 			}
 			sort.Strings(edges)
-			sort.Strings(others)
 			ev["edgeNodes"] = edges
-			ev["otherAddresses"] = others
 			if len(edges) == 0 {
 				return fmt.Errorf("region %s has no node labelled %s=edge: not measured", region.ID, edgeLabel)
+			}
+			others, err := nodesOutsideAddresses(ctx, region.ID, rest, configMapsOf(ctx, region), ev)
+			ev["otherAddresses"] = others
+			if err != nil {
+				return err
 			}
 			pods, err := region.GetList(ctx, "pods", "")
 			if err != nil {
@@ -153,6 +157,19 @@ func (edgeListenersCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 				if p.Answered {
 					failures = append(failures, fmt.Sprintf("%s answers on port %d over %s from outside: the port is open on a node that is no edge node", p.Address, p.Port, p.Transport))
 				}
+			}
+			// Silence is "closed" only at an address a control reached.
+			controls := map[string]string{}
+			ev["controls"] = controls
+			for i, why := range edgeControls(ctx, others) {
+				controls[others[i]] = "port " + strconv.Itoa(peerPortsControlPort) + " answers"
+				if why != "" {
+					controls[others[i]] = why
+					failures = append(failures, why)
+				}
+			}
+			if len(others) == 0 {
+				ev["note"] = "no node outside the edge pool has a known outside address: the nodes are judged by their Pods only"
 			}
 			if len(failures) > 0 {
 				return fmt.Errorf("region %s: %v", region.ID, failures)
@@ -245,6 +262,29 @@ func edgeHolders(pods []kube.Object, isEdge map[string]bool) []edgeHolder {
 		}
 		return a.Protocol < b.Protocol
 	})
+	return out
+}
+
+// edgeControls says for each address why the silence of its public ports proves
+// nothing, or "" (closedNotJudged). The controls run at once.
+func edgeControls(ctx context.Context, addresses []string) []string {
+	out := make([]string, len(addresses))
+	var wg sync.WaitGroup
+	for i, address := range addresses {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out[i] = closedNotJudged(ctx, func(ctx context.Context, target string) error {
+				conn, err := edgeListenersDial(ctx, target)
+				if err != nil {
+					return err
+				}
+				_ = conn.Close()
+				return nil
+			}, address, peerPortsControlPort, edgePublicPorts)
+		}()
+	}
+	wg.Wait()
 	return out
 }
 
