@@ -69,9 +69,11 @@ spec:
     disableWait: true
     # The removal of a Context runs before an upgrade. When it fails the upgrade
     # is tried again until it succeeds: the new Contexts' Jobs come after it.
-    strategy:
-      name: RetryOnFailure
-      retryInterval: 1m
+    # Not upgrade.strategy: a Sovereign still on Flux 2.4 refuses that field.
+    remediation:
+      retries: -1
+  rollback:
+    disableWait: true
   # The Organizations' Contexts on this shared instance: the catalogue route writes each
   # Organization's section of this ConfigMap in every region's platform folder (module
   # object-bucket) and the chart concatenates key organizationContexts after buckets. Flux merges

@@ -65,8 +65,8 @@ check "R1 its Job never gives up: the kubelet restarts the script, with no last 
   test "$(yq ea -o=json -I=0 '[select(.kind == "Job")] | .[0].spec | [.template.spec.restartPolicy, .backoffLimit, .activeDeadlineSeconds, .template.spec.containers[0].terminationMessagePolicy]' "$TMP/one.yaml")" = '["OnFailure",2147483647,null,"FallbackToLogsOnError"]'
 check "R1 its name is not the one of the chart that gave up after 4 tries, so an upgrade replaces such a Failed Job" \
   grep -q -F '|until-done" (toJson $ctx) $settings $script)' "$CHART/templates/jobs.yaml"
-check "R1 slot 63 tries a failed upgrade (its removal Job) again without an end and without a rollback" \
-  test "$(yq ea -o=json -I=0 '[select(.kind == "HelmRelease")] | .[0].spec.upgrade | [.strategy, .remediation]' "$SLOT")" = '[{"name":"RetryOnFailure","retryInterval":"1m"},null]'
+check "R1 slot 63 tries a failed upgrade (its removal Job) again without an end, with a rollback that waits for no workload" \
+  test "$(yq ea -o=json -I=0 '[select(.kind == "HelmRelease")] | .[0].spec | [.upgrade.remediation, .rollback]' "$SLOT")" = '[{"retries":-1},{"disableWait":true}]'
 
 render "$TMP/two.yaml" "[$(ctx acme probe objects),$(ctx beta probe objects)]"
 B2=$(expected_bucket beta probe objects)

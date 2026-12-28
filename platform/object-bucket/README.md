@@ -65,7 +65,7 @@ bucket. The keys never become a Secret object; the platform's own administrator 
   status and log hold the last line `OBJECT-BUCKET fail <context> <what>`, which names the cause. A
   changed Context, setting or script has a new Job name: Flux's upgrade makes the new Job and
   deletes the old one. The Job that removes an entry is a Helm hook and has 4 tries; when they
-  fail, slot 63 tries the whole upgrade again after a minute, without an end.
+  fail, slot 63 tries the whole upgrade again without an end, 15 minutes apart at most.
 - **Moving a consumer to another bucket.** The removal deletes the old key before the new binding is
   written. For the recordings bucket, end the open access sessions first: a session with stored
   chunks cannot be sealed in another bucket and closes with its recording `failed`.

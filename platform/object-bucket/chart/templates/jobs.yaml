@@ -11,7 +11,7 @@ ConfigMap <release>-contexts lists the Contexts of the revision, one key per buc
 the chart reads that list as the cluster holds it (lookup): a Context in it that is gone from
 .Values.buckets gets a pre-upgrade Job with MODE=remove, which deletes its key and its binding and
 keeps the bucket. A failed removal fails the upgrade before the list changes, so the next attempt,
-which kit slot 63 makes without an end (RetryOnFailure), renders it again. helm template has no
+which kit slot 63 makes without an end (upgrade.remediation.retries -1), renders it again. helm template has no
 cluster: it renders no removal.
 */ -}}
 {{- $contexts := include "objectBucket.contexts" . | fromJsonArray }}

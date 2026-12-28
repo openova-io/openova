@@ -38,7 +38,7 @@
 #      binding mounts the very class parameters of access-recordings, so it ends
 #      only when the epoch the new Pods mount is written. Its bound is shorter
 #      than the slot's timeout, and slot 52 tries a failed upgrade again without
-#      an end and without a rollback.
+#      an end, with a rollback that waits for no workload.
 #
 # Usage: bash tests/upgrade-cleanup-render.sh. Needs helm and yq (CI: the
 # versions of .github/workflows/blueprint-release.yaml).
@@ -178,7 +178,7 @@ same "the class the Job mounts" "$(yq '.spec.template.spec.volumes[].csi.volumeA
 same "the command, the deadline and the tries of the wait" "$(yq -o=json -I=0 '[.spec.template.spec.containers[0].command, .spec.activeDeadlineSeconds, .spec.backoffLimit]' "$TMP/wait.yaml")" '[["true"],300,2]'
 same "managed-by of the wait and its Pod template" "$(yq '.metadata.labels["app.kubernetes.io/managed-by"] + " " + .spec.template.metadata.labels["app.kubernetes.io/managed-by"]' "$TMP/wait.yaml")" "flux flux"
 same "the token of the wait" "$(yq '.spec.template.spec.automountServiceAccountToken' "$TMP/wait.yaml")" "false"
-same "the timeout and the strategy of the upgrade in slot 52" "$(yq ea -o=json -I=0 '[select(.kind == "HelmRelease")] | .[0].spec | [.timeout // .upgrade.timeout, .upgrade.strategy, .upgrade.remediation]' "$TMP/slot.yaml")" \
-  '["15m",{"name":"RetryOnFailure","retryInterval":"1m"},null]'
+same "the timeout, the tries and the rollback of the upgrade in slot 52" "$(yq ea -o=json -I=0 '[select(.kind == "HelmRelease")] | .[0].spec | [.timeout // .upgrade.timeout, .upgrade.remediation, .rollback]' "$TMP/slot.yaml")" \
+  '["15m",{"retries":-1},{"disableWait":true}]'
 
 echo "All upgrade-cleanup render tests passed."

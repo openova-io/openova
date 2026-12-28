@@ -11,10 +11,11 @@ So the upgrade begins with this Job. It mounts the same six keys at the same
 path and ends at once. While the binding is not there its Pod does not start;
 after activeDeadlineSeconds the Job fails, the upgrade fails before it changed
 a Deployment, and the controller that runs goes on with the binding it has.
-The Ready condition of the HelmRelease then names this Job, whose name says
+The Released condition of the HelmRelease then names this Job, whose name says
 what is missing: binding-recordings-e<N>-not-yet-written. Slot 52 tries a
-failed upgrade again every minute without an end and without a rollback
-(upgrade.strategy RetryOnFailure), so the roll follows the binding by itself.
+failed upgrade again without an end (upgrade.remediation.retries -1), so the
+roll follows the binding by itself. Flux rolls the release back before each
+try; no workload was changed, so that restarts none.
 
 It renders on an upgrade only: on an install there is no controller that could
 go on. The class is a hook of its own, as access-recordings still holds the
