@@ -7,10 +7,12 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"sigs.k8s.io/yaml"
 )
@@ -19,6 +21,12 @@ const (
 	own    = "sovereign.example"
 	second = "region-b"
 )
+
+// TestMain shortens the pauses between the repeats.
+func TestMain(m *testing.M) {
+	readPause, releaseFor, releasePause = time.Millisecond, 100*time.Millisecond, time.Millisecond
+	os.Exit(m.Run())
+}
 
 // manifest is a hold as the step writes it: a cloud opened by pattern and by
 // range, an object store by name, port 53.
@@ -48,6 +56,10 @@ var (
 	origin   = place{"origin-registry.example", "203.0.113.10", 443}
 	parent   = place{"registry.parent.example", "203.0.113.20", 443}
 	anywhere = place{"", "192.0.2.77", 443}
+	// mirror and depot lie in no range that another policy names, so only the
+	// closing of their name holds them.
+	mirror   = place{"mirror.origin.example", "192.0.2.80", 443}
+	depot    = place{"depot.origin.example", "192.0.2.81", 443}
 	store    = place{"store.cloud.example", "203.0.113.200", 443}
 	cloudAPI = place{"disk.region.cloud.example", "203.0.113.201", 443}
 	cloudIP  = place{"", "198.51.100.7", 443}
@@ -55,7 +67,7 @@ var (
 )
 
 // outsidePlaces are what no Pod may reach during a hold.
-var outsidePlaces = []place{origin, parent, anywhere, {"registry.parent.example", "203.0.113.20", 6443}, {"", "2001:db8::1", 443}}
+var outsidePlaces = []place{origin, parent, anywhere, mirror, depot, {"registry.parent.example", "203.0.113.20", 6443}, {"", "2001:db8::1", 443}}
 
 // The openings a Sovereign has beside its hold, in the forms its charts use.
 const (
@@ -64,7 +76,12 @@ const (
 		{"to":[{"namespaceSelector":{}}]},{"to":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}]}}`
 	openPort = `{"metadata":{"name":"open-port","namespace":"tools"},"spec":{"podSelector":{"matchLabels":{"app":"tool"}},"egress":[{"ports":[{"port":443,"protocol":"TCP"}]}]}}`
 	named    = `{"metadata":{"name":"allow-registry","namespace":"registry"},"spec":{"endpointSelector":{"matchLabels":{"component":"core"}},"egress":[
-		{"toFQDNs":[{"matchName":"Origin-Registry.example."},{"matchName":"store.cloud.example"},{"matchName":"registry.sovereign.example"}],"toPorts":[{"ports":[{"port":"443","protocol":"TCP"}]}]}]}}`
+		{"toFQDNs":[{"matchName":"Origin-Registry.example"},{"matchName":"store.cloud.example"},{"matchName":"registry.sovereign.example"}],"toPorts":[{"ports":[{"port":"443","protocol":"TCP"}]}]}]}}`
+	// spelled and dotted write their names as DNS allows and no other policy of
+	// their Pods opens anything: a capital letter, a closing dot, an underscore
+	// in front.
+	spelled = `{"metadata":{"name":"spelled","namespace":"names"},"spec":{"endpointSelector":{},"egress":[{"toFQDNs":[{"matchName":"Mirror.Origin.example"}]}]}}`
+	dotted  = `{"metadata":{"name":"dotted","namespace":"dots"},"spec":{"endpointSelector":{},"egress":[{"toFQDNs":[{"matchName":"Depot.Origin.example."},{"matchName":"_files.example"}]}]}}`
 	scanner = `{"metadata":{"name":"allow-scanner","namespace":"scanner"},"spec":{"endpointSelector":{},"egress":[
 		{"toFQDNs":[{"matchPattern":"*.parent.example"}]},{"toEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"registry"}}]}]}}`
 	narrow = `{"metadata":{"name":"allow-range"},"spec":{"endpointSelector":{"matchLabels":{"any:app":"ranger"}},"egress":[
@@ -83,12 +100,14 @@ type cluster struct {
 	policies map[string][]string
 	hold     string
 	refused  string
+	// lost is the number of reads whose answer is still to be lost.
+	lost *int
 }
 
 func sovereign() cluster {
 	return cluster{policies: map[string][]string{
 		clusterWide:                         {narrow, world, raw, harmless, node},
-		"ciliumnetworkpolicies.cilium.io":   {named, scanner},
+		"ciliumnetworkpolicies.cilium.io":   {named, spelled, dotted, scanner},
 		"networkpolicies.networking.k8s.io": {plane, openPort},
 	}}
 }
@@ -111,6 +130,10 @@ func kubectl(regions map[string]cluster) func(context.Context, string, []byte, .
 		}
 		if args[1] == c.refused {
 			return nil, errors.New("Forbidden")
+		}
+		if c.lost != nil && *c.lost > 0 {
+			*c.lost--
+			return nil, errors.New("connection lost")
 		}
 		if args[2] == Hold {
 			if c.hold == "" {
@@ -212,7 +235,9 @@ func matches(s *selector, labels map[string]string) bool {
 }
 
 // identity is the labels Cilium gives a place: the world, every range around
-// it that a rule names, every name or pattern of a rule that matches it.
+// it that a rule names, every name or pattern of a rule that matches it. DNS
+// compares names without regard to case and closing dot; the label carries the
+// name as the rule writes it (Cilium 1.20: FQDNSelector.IdentityLabel).
 func (p place) identity(all []policy) map[string]string {
 	a := netip.MustParseAddr(p.address)
 	out := map[string]string{"reserved:world": ""}
@@ -224,7 +249,7 @@ func (p place) identity(all []policy) map[string]string {
 		for _, s := range append(slices.Clone(x.Specs), *orEmpty(x.Spec)) {
 			for _, r := range s.Egress {
 				for _, f := range r.ToFQDNs {
-					if n := normal(f.MatchName + f.MatchPattern); p.name != "" && covers(n, p.name) {
+					if n := f.MatchName + f.MatchPattern; p.name != "" && covers(normal(n), p.name) {
 						out["fqdn:"+n] = ""
 					}
 				}
@@ -277,7 +302,7 @@ func admits(r egress, p place, id map[string]string) bool {
 		}
 	}
 	for _, f := range r.ToFQDNs {
-		if _, ok := id["fqdn:"+normal(f.MatchName+f.MatchPattern)]; ok {
+		if _, ok := id["fqdn:"+f.MatchName+f.MatchPattern]; ok {
 			return true
 		}
 	}
@@ -333,7 +358,7 @@ func pod(ns string, labels ...string) map[string]string {
 
 var pods = []map[string]string{
 	pod("registry", "component=core"), pod("registry", "component=db"), pod("tools", "app=tool"), pod("tools", "app=other"),
-	pod("scanner"), pod("x", "app=ranger"), pod("x", "app=browser"), pod("x", "app=raw"), pod("anything"),
+	pod("scanner"), pod("names"), pod("dots"), pod("x", "app=ranger"), pod("x", "app=browser"), pod("x", "app=raw"), pod("anything"),
 }
 
 // TestTheHoldIsTrueForEveryPod: with the policies of a Sovereign beside it the
@@ -366,6 +391,7 @@ func TestTheHoldIsTrueForEveryPod(t *testing.T) {
 	if got := leaks(hold); len(got) != 0 {
 		t.Errorf("under the hold:\n%s\n%s", strings.Join(got, "\n"), hold)
 	}
+	unusable(t, hold)
 	all := c.all(t, hold)
 	for _, p := range pods {
 		for _, o := range []place{store, cloudIP, resolver} {
@@ -381,9 +407,16 @@ func TestTheHoldIsTrueForEveryPod(t *testing.T) {
 	if want := "*.region.cloud.example *.store.cloud.example 10.0.0.0/8 198.51.100.0/24 store.cloud.example port-53-everywhere"; ev[0] != want {
 		t.Errorf("the list is\n%s\nwant\n%s", ev[0], want)
 	}
-	text := strings.Join(ev[1:], "\n")
+	for _, want := range []string{"Pods on the host network", "port 53 and ICMP", "shares its address", "fits *.region.cloud.example or *.store.cloud.example;", "after the last one", "CronJob", "no agent is asked", "IPv6"} {
+		if !strings.Contains(ev[1], want) {
+			t.Errorf("what the hold does not prove lacks %q: %s", want, ev[1])
+		}
+	}
+	text := strings.Join(ev[2:], "\n")
 	for _, want := range []string{
-		"closed for the hold: origin-registry.example, opened by CiliumNetworkPolicy registry/allow-registry",
+		"closed for the hold: Origin-Registry.example, opened by CiliumNetworkPolicy registry/allow-registry",
+		"closed for the hold: Mirror.Origin.example, opened by CiliumNetworkPolicy names/spelled",
+		"closed for the hold: Depot.Origin.example., opened by CiliumNetworkPolicy dots/dotted",
 		"closed for the hold: *.parent.example, opened by CiliumNetworkPolicy scanner/allow-scanner",
 		"closed for the hold: 0.0.0.0/0, opened by NetworkPolicy registry/registry-default-deny",
 		"closed for the hold: every place, opened by NetworkPolicy tools/open-port",
@@ -398,6 +431,150 @@ func TestTheHoldIsTrueForEveryPod(t *testing.T) {
 	for _, not := range []string{"baseline", "node-rule", "registry.sovereign.example", "198.51.100.7", "store.cloud"} {
 		if strings.Contains(text, not) {
 			t.Errorf("the evidence names %s:\n%s", not, text)
+		}
+	}
+}
+
+// unusable fails for a key that Cilium does not take as a label: it refuses the
+// whole policy for one of them, and then the region has no hold at all.
+func unusable(t *testing.T, hold string) {
+	t.Helper()
+	for _, m := range regexp.MustCompile(`"key":"fqdn:([^"]*)"`).FindAllStringSubmatch(hold, -1) {
+		if n := m[1]; len(n) > 63 || !regexp.MustCompile(`^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$`).MatchString(n) {
+			t.Errorf("Cilium refuses a hold with the key fqdn:%s", n)
+		}
+	}
+}
+
+// TestTheListItself: a name of the hold's own list stays open however the list
+// or a policy writes it, and never makes the hold one that Cilium refuses.
+func TestTheListItself(t *testing.T) {
+	var hold policy
+	if err := yaml.Unmarshal([]byte(strings.Replace(manifest, "store.cloud.example", "Store.cloud.example", 1)+
+		"    - {\"toFQDNs\":[{\"matchName\":\"dotted.cloud.example.\"}]}\n"), &hold); err != nil {
+		t.Fatal(err)
+	}
+	l, err := listOf(hold.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := text(l.world(selector{}, ""))
+	unusable(t, keys)
+	if !strings.Contains(keys, `"fqdn:Store.cloud.example"`) {
+		t.Errorf("the closings do not except the list's name as it is written: %s", keys)
+	}
+	p := parse(t, `{"metadata":{"name":"p"},"spec":{"endpointSelector":{},"egress":[{"toFQDNs":[{"matchName":"store.Cloud.example."},{"matchName":"dotted.cloud.example"}]}]}}`)
+	if w := l.ways("CiliumNetworkPolicy", p[0], own); len(w) != 0 {
+		t.Errorf("names of the list are closed: %+v", w)
+	}
+}
+
+// TestALostReadIsRepeated: one read without an answer fails neither phase; a
+// region that never answers does.
+func TestALostReadIsRepeated(t *testing.T) {
+	for lost, ok := range map[int]bool{0: true, 1: true, 2: true, 1000: false} {
+		c := sovereign()
+		n := lost
+		c.lost = &n
+		_, hold, err := closed(t, map[string]cluster{".": c}, "primary")
+		if (err == nil) != ok {
+			t.Errorf("close with %d lost reads: %v", lost, err)
+		}
+		if !ok {
+			continue
+		}
+		n, c.hold = lost, hold
+		if _, err := check(t, map[string]cluster{".": c}, "--regions", "primary"); err != nil {
+			t.Errorf("check with %d lost reads: %v", lost, err)
+		}
+	}
+}
+
+// region is a region under the hold, as the release meets it.
+type region struct {
+	refuses   int    // deletes that are refused
+	lost      bool   // the delete works, its answer is lost
+	stays     bool   // the delete is accepted and the object stays
+	unread    string // the answer of every read, an error
+	unserved  bool
+	reads     int
+	gone, was bool
+}
+
+func (r *region) answer(args []string) ([]byte, error) {
+	const kind = clusterWide
+	if len(args) < 3 || args[1] != kind || args[2] != Hold || !slices.Contains(args, "--ignore-not-found=true") {
+		return nil, errors.New("unexpected: " + strings.Join(args, " "))
+	}
+	if r.unserved {
+		return nil, errors.New(`error: the server doesn't have a resource type "` + kind + `"`)
+	}
+	switch args[0] {
+	case "delete":
+		r.was = true
+		if r.refuses > 0 {
+			r.refuses--
+			return nil, errors.New("Forbidden")
+		}
+		r.gone = !r.stays
+		if r.lost {
+			return nil, errors.New("connection lost")
+		}
+		return nil, nil
+	case "get":
+		r.reads++
+		if r.unread != "" {
+			return nil, errors.New(r.unread)
+		}
+		if r.gone {
+			return nil, nil
+		}
+		return []byte("ciliumclusterwidenetworkpolicy.cilium.io/" + Hold + "\n"), nil
+	}
+	return nil, errors.New("unexpected: " + strings.Join(args, " "))
+}
+
+// TestTheReleaseIsReadBack: in either region, only a read that finds no hold
+// is a release; every other end names the region.
+func TestTheReleaseIsReadBack(t *testing.T) {
+	const ever = 1 << 30
+	for name, tc := range map[string]struct {
+		r    region
+		want string // "" is a release
+	}{
+		"deleted":                     {region{}, ""},
+		"refused at first":            {region{refuses: 2}, ""},
+		"the answer is lost":          {region{lost: true}, ""},
+		"the kind is not served":      {region{unserved: true}, ""},
+		"refused for ever":            {region{refuses: ever}, "the hold is still there, the region is closed: Forbidden"},
+		"accepted, and it stays":      {region{stays: true}, "the hold is still there after its delete, the region is closed"},
+		"it cannot be read back":      {region{unread: "Forbidden"}, "the hold cannot be read back, so the region may still be closed: Forbidden"},
+		"refused, and gone by itself": {region{refuses: ever, gone: true}, ""},
+	} {
+		for bad, n := range map[string]string{".": "primary", second: second} {
+			t.Run(name+" in "+n, func(t *testing.T) {
+				regions := map[string]*region{".": {}, second: {}}
+				r := tc.r
+				regions[bad] = &r
+				ev, err := run(context.Background(), []string{"--phase", "release", "--secondary-kubeconfigs", folder(t)}, &strings.Builder{},
+					func(_ context.Context, kubeconfig string, _ []byte, args ...string) ([]byte, error) {
+						return regions[strings.TrimSuffix(filepath.Base(kubeconfig), ".yaml")].answer(args)
+					})
+				for k, x := range regions {
+					if !x.unserved && (!x.was || x.reads == 0) {
+						t.Errorf("region %s: deleted %v, read %d times", k, x.was, x.reads)
+					}
+				}
+				if tc.want == "" {
+					if err != nil || !slices.Equal(ev, []string{"region primary: the hold is gone", "region region-b: the hold is gone"}) {
+						t.Errorf("%q, %v", ev, err)
+					}
+					return
+				}
+				if err == nil || err.Error() != "region "+n+": "+tc.want || len(ev) != 1 {
+					t.Errorf("%q, %v; want region %s: %s", ev, err, n, tc.want)
+				}
+			})
 		}
 	}
 }
@@ -485,7 +662,7 @@ func TestWhatCannotBeReadFails(t *testing.T) {
 func TestNothingToClose(t *testing.T) {
 	c := cluster{policies: map[string][]string{clusterWide: {harmless}, "ciliumnetworkpolicies.cilium.io": nil, "networkpolicies.networking.k8s.io": nil}}
 	ev, hold, err := closed(t, map[string]cluster{".": c}, "primary")
-	if err != nil || len(ev) != 1 || strings.Contains(hold, "specs") {
+	if err != nil || len(ev) != 2 || strings.Contains(hold, "specs") {
 		t.Errorf("close: %q %v\n%s", ev, err, hold)
 	}
 }

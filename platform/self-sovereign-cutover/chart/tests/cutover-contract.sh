@@ -1573,7 +1573,7 @@ fi
 # (c) Step-08 leg: the secondary hold manifest is a COPY of the region-A
 # manifest before region-A's own cloud opening goes in (so ALLOW_CIDRS is
 # inherited verbatim; SOV-679: the cloud opening is each region's own), plus the mesh toEndpoints allow (toCIDR never matches a
-# ClusterMesh remote identity), delete-before-apply self-heal, teardown on
+# ClusterMesh remote identity), the release of every region at the start and on
 # every path, and per-region verdicts.
 if ! grep -q 'cp /work/egress-deny-common.yaml /work/egress-deny-secondary.yaml' "$S08"; then
   echo "FAIL: step-08 secondary manifest is not derived from the manifest all regions share — the Sovereign's own ranges would not be inherited (#5359)" >&2
@@ -1591,8 +1591,8 @@ if grep -A1 'toEndpoints:' "$S08" | grep_q -e '- {}'; then
   echo "FAIL: step-08 hold manifest allows toEndpoints [{}] — that is the LOCAL cluster only (#7900)" >&2
   c71_fail=1
 fi
-if ! grep -q 'secondary_policy_teardown' "$S08"; then
-  echo "FAIL: step-08 has no secondary_policy_teardown — a leaked region-B default-deny would freeze its CSI attaches (#5359)" >&2
+if ! grep -q "trap 'hold_release || exit 1' EXIT" "$S08" || ! grep -q 'egress-ways --phase release' "$S08"; then
+  echo "FAIL: step-08 does not release the hold of every region on its way out — a leaked region-B default-deny would freeze its CSI attaches (#5359)" >&2
   c71_fail=1
 fi
 if ! grep -q 'SECONDARY_EXTRA_ALLOW_CIDRS' "$S08"; then

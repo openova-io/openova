@@ -14,13 +14,15 @@
 //   - check reads each region's live hold and policies again and fails with the
 //     name of every way out that the live hold does not close: a policy that
 //     came or changed after the hold was written.
+//   - release deletes the hold in every region and reads back that it is gone.
 //
 // A deny cannot carry a host name (EgressDenyRule has no toFQDNs), but it can
 // select the labels of an outside identity: reserved:world, cidr:<range> and,
-// for a host a rule of the region names, fqdn:<name>. A way out to a name or a
-// narrow range is closed for every Pod. One without such a name (the world, a
-// wide range, a pattern, a service, a group) is closed for the Pods its policy
-// selects, by a deny of the whole world. Every closing excepts the ranges and
+// for a host a rule of the region names, fqdn:<name> with the name as that rule
+// writes it. A way out to a name or a narrow range is closed for every Pod. One
+// without such a label (the world, a wide range, a pattern, a service, a group,
+// a name that no label can carry) is closed for the Pods its policy selects, by
+// a deny of the whole world. Every closing excepts the ranges and
 // the names of the hold's list; a pattern ("*.region.cloud.example") cannot be
 // excepted, so the Pods of such a policy lose the hosts opened by pattern
 // alone. Port 53 stays open to the world on the hold's own list and is left out
@@ -43,6 +45,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"sigs.k8s.io/yaml"
 
@@ -54,9 +58,7 @@ const Hold = "cutover-egress-block"
 
 const (
 	// wide is the shortest prefix that is closed as a range for every Pod.
-	wide = 8
-	// longest is what a label key may have after its source.
-	longest      = 63
+	wide         = 8
 	namespaceKey = "k8s:io.kubernetes.pod.namespace"
 	// clusterWide is the kind of the hold, whose policies have no namespace.
 	clusterWide = "ciliumclusterwidenetworkpolicies.cilium.io"
@@ -155,6 +157,12 @@ type way struct {
 	closing        spec
 }
 
+// labelName is what Cilium accepts as a label's name, at most 63 characters. A
+// policy that selects any other is refused as a whole.
+var labelName = regexp.MustCompile(`^([A-Za-z0-9][-A-Za-z0-9_.]{0,61})?[A-Za-z0-9]$`)
+
+// normal is a name as DNS compares it. The label of an address carries the
+// name as the policy writes it, so a key is never built from the normal form.
 func normal(name string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
 }
@@ -188,8 +196,8 @@ func listOf(hold *spec) (allowed, error) {
 		for _, f := range r.ToFQDNs {
 			if n := normal(f.MatchName); n != "" {
 				l.names = append(l.names, n)
-				if len(n) <= longest {
-					l.exceptKey("fqdn:" + n)
+				if labelName.MatchString(f.MatchName) {
+					l.exceptKey("fqdn:" + f.MatchName)
 				}
 			}
 			if n := normal(f.MatchPattern); n != "" {
@@ -288,7 +296,7 @@ func outside(s selector) bool {
 }
 
 // places returns every place a rule allows that may lie outside the cluster:
-// a name, a range, or a word for one that has neither ("" is none).
+// a name as the rule writes it, a range, or a word for one that has neither.
 func places(r egress) (names []string, ranges []netip.Prefix, broad []string) {
 	if only53(r) {
 		return nil, nil, nil
@@ -337,11 +345,10 @@ func places(r egress) (names []string, ranges []netip.Prefix, broad []string) {
 		broad = append(broad, "an identity outside the cluster")
 	}
 	for _, f := range r.ToFQDNs {
-		if n := normal(f.MatchName); n != "" {
-			names = append(names, n)
-		}
-		if n := normal(f.MatchPattern); n != "" {
-			names = append(names, n)
+		for _, n := range []string{f.MatchName, f.MatchPattern} {
+			if n != "" {
+				names = append(names, n)
+			}
 		}
 	}
 	return names, ranges, broad
@@ -403,18 +410,19 @@ func (l *allowed) ways(kind string, p policy, own string) []way {
 		}
 		for _, r := range s.Egress {
 			names, ranges, broad := places(r)
-			for _, n := range names {
+			for _, name := range names {
+				n := normal(name)
 				switch {
 				case own != "" && (n == own || strings.HasSuffix(n, "."+own)):
 				case strings.Contains(n, "*"):
 					if !slices.Contains(l.patterns, n) {
-						broad = append(broad, n)
+						broad = append(broad, name)
 					}
 				case l.hasName(n):
-				case len(n) > longest:
-					broad = append(broad, n)
+				case !labelName.MatchString(name):
+					broad = append(broad, name)
 				default:
-					out = append(out, way{id, n, l.world(selector{}, "fqdn:"+n)})
+					out = append(out, way{id, name, l.world(selector{}, "fqdn:"+name)})
 				}
 			}
 			for _, c := range ranges {
@@ -446,6 +454,71 @@ var kinds = []struct{ resource, short string }{
 
 // absent is kubectl's answer for a kind the API server does not serve.
 var absent = regexp.MustCompile(`(?i)the server doesn't have a resource type|could not find the requested resource|no matches for kind`)
+
+// The bounds of the repeats: a read that fails is tried reads times; the hold is
+// deleted until it is read as gone, for releaseFor.
+var (
+	reads        = 3
+	readPause    = 5 * time.Second
+	releaseFor   = 75 * time.Second
+	releasePause = 3 * time.Second
+)
+
+// callLimit ends one call of kubectl of the release.
+const callLimit = 15 * time.Second
+
+// rest waits for d, or until ctx ends.
+func rest(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+}
+
+// patient repeats a read that got no answer: one lost call is no way out. An
+// answer (the kind is not served, the object does not exist) is not repeated.
+func patient(kubectl proof.Kubectl) proof.Kubectl {
+	return func(ctx context.Context, kubeconfig string, stdin []byte, args ...string) (out []byte, err error) {
+		for i := range reads {
+			if i > 0 {
+				rest(ctx, readPause)
+			}
+			out, err = kubectl(ctx, kubeconfig, stdin, args...)
+			if err == nil || ctx.Err() != nil || absent.MatchString(err.Error()) || strings.Contains(err.Error(), "NotFound") {
+				break
+			}
+		}
+		return out, err
+	}
+}
+
+// Release deletes the hold of region r and reads back that it is gone, again
+// and again for releaseFor. Only the read decides: a delete that is refused or
+// whose answer is lost leaves the region closed or not, and the read tells.
+func Release(ctx context.Context, kubectl proof.Kubectl, r proof.Region) error {
+	call := func(args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(ctx, callLimit)
+		defer cancel()
+		return kubectl(ctx, r.Kubeconfig, nil, append(args, "--ignore-not-found=true", "--request-timeout=10s")...)
+	}
+	for end := time.Now().Add(releaseFor); ; rest(ctx, releasePause) {
+		_, derr := call("delete", clusterWide, Hold, "--wait=false")
+		left, err := call("get", clusterWide, Hold, "-o", "name")
+		switch {
+		case err == nil && len(bytes.TrimSpace(left)) == 0, err != nil && absent.MatchString(err.Error()):
+			return nil
+		case err != nil:
+			err = fmt.Errorf("the hold cannot be read back, so the region may still be closed: %w", err)
+		case derr != nil:
+			err = fmt.Errorf("the hold is still there, the region is closed: %w", derr)
+		default:
+			err = errors.New("the hold is still there after its delete, the region is closed")
+		}
+		if ctx.Err() != nil || !time.Now().Before(end) {
+			return err
+		}
+	}
+}
 
 // foreign reads every policy of region r and returns the ways out that are not
 // on the list, by policy. A list that cannot be read is an error.
@@ -487,7 +560,8 @@ func text(s spec) string {
 }
 
 // Close appends the closings of region r to the hold in manifest. The first
-// evidence is the list of what stays open, the rest each way that is closed.
+// evidence is the list of what stays open, the second what the hold does not
+// prove, the rest each way that is closed.
 func Close(ctx context.Context, kubectl proof.Kubectl, r proof.Region, own, manifest string) ([]string, error) {
 	raw, err := os.ReadFile(manifest) //nolint:gosec // G304: the manifest the step wrote
 	if err != nil {
@@ -508,7 +582,7 @@ func Close(ctx context.Context, kubectl proof.Kubectl, r proof.Region, own, mani
 	if err != nil {
 		return nil, err
 	}
-	evidence := []string{strings.Join(l.open(), " ")}
+	evidence := []string{strings.Join(l.open(), " "), strings.Join(l.unproven(), "; ")}
 	var closings []string
 	for _, w := range ways {
 		evidence = append(evidence, "closed for the hold: "+w.target+", opened by "+w.policy)
@@ -534,6 +608,25 @@ func (l *allowed) open() []string {
 	out = append(append(out, l.names...), l.patterns...)
 	slices.Sort(out)
 	return append(slices.Compact(out), "port-53-everywhere")
+}
+
+// unproven names what a hold that stands does not prove in its region.
+func (l *allowed) unproven() []string {
+	out := []string{
+		"Pods on the host network (no policy for Pods selects them; the step names them and judges their image hosts)",
+		"port 53 and ICMP, which stay open to every address",
+		"a host that shares its address with a host of the list",
+	}
+	if len(l.patterns) > 0 {
+		p := slices.Clone(l.patterns)
+		slices.Sort(p)
+		out = append(out, "every service of the cloud whose name fits "+strings.Join(slices.Compact(p), " or "))
+	}
+	return append(out,
+		"what a policy opens between two reads of the policies, and after the last one",
+		"the image of a CronJob that has no Pod during the step",
+		"the state of the network agents (the hold's object and its condition are read, no agent is asked)",
+		"IPv6, where a cluster gives it to its Pods")
 }
 
 // Check fails with every way out of region r that its live hold does not close.
@@ -572,7 +665,7 @@ func Check(ctx context.Context, kubectl proof.Kubectl, r proof.Region, own strin
 	return len(live), errors.Join(bad...)
 }
 
-const usage = "usage: egress-ways --phase close --region <name> --manifest <file> --fqdn <fqdn> [--secondary-kubeconfigs <dir>] | --phase check --fqdn <fqdn> [--regions <names>] [--secondary-kubeconfigs <dir>]"
+const usage = "usage: egress-ways --phase close --region <name> --manifest <file> --fqdn <fqdn> [--secondary-kubeconfigs <dir>] | --phase check --fqdn <fqdn> [--regions <names>] [--secondary-kubeconfigs <dir>] | --phase release [--regions <names>] [--secondary-kubeconfigs <dir>]"
 
 // Main is the subcommand egress-ways.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -589,8 +682,8 @@ func run(ctx context.Context, args []string, stderr io.Writer, kubectl proof.Kub
 	fs.StringVar(&manifest, "manifest", "", "")
 	fs.StringVar(&own, "fqdn", os.Getenv("SOVEREIGN_FQDN"), "")
 	fs.StringVar(&dir, "secondary-kubeconfigs", "/secondary-kubeconfigs", "")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || own == "" ||
-		(phase != "close" && phase != "check") || (phase == "close") != (region != "" && manifest != "") {
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || (own == "" && phase != "release") ||
+		!slices.Contains([]string{"close", "check", "release"}, phase) || (phase == "close") != (region != "" && manifest != "") {
 		return nil, errors.New(usage)
 	}
 	own = normal(own)
@@ -607,7 +700,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, kubectl proof.Kub
 		if err != nil {
 			return nil, err
 		}
-		evidence, err := Close(ctx, kubectl, r, own, manifest)
+		evidence, err := Close(ctx, patient(kubectl), r, own, manifest)
 		if err != nil {
 			return evidence, fmt.Errorf("region %s: %w", region, err)
 		}
@@ -619,21 +712,30 @@ func run(ctx context.Context, args []string, stderr io.Writer, kubectl proof.Kub
 			names = append(names, r.Name)
 		}
 	}
-	var evidence []string
-	var bad []error
-	for _, n := range names {
-		r, err := find(n)
-		closed := 0
-		if err == nil {
-			if closed, err = Check(ctx, kubectl, r, own); err != nil {
-				err = fmt.Errorf("region %s: %w", n, err)
-			}
+	judge := func(r proof.Region) (string, error) {
+		if phase == "release" {
+			return "the hold is gone", Release(ctx, kubectl, r)
 		}
-		if err != nil {
-			bad = append(bad, err)
-			continue
-		}
-		evidence = append(evidence, fmt.Sprintf("region %s: no policy opens a way out beside the list; %d closings hold", n, closed))
+		closed, err := Check(ctx, patient(kubectl), r, own)
+		return fmt.Sprintf("no policy opens a way out beside the list; %d closings hold", closed), err
 	}
-	return evidence, errors.Join(bad...)
+	// The regions side by side: one that does not answer holds up no other.
+	said, bad := make([]string, len(names)), make([]error, len(names))
+	var all sync.WaitGroup
+	for i, n := range names {
+		all.Go(func() {
+			r, err := find(n)
+			if err != nil {
+				bad[i] = err
+				return
+			}
+			if said[i], err = judge(r); err != nil {
+				said[i], bad[i] = "", fmt.Errorf("region %s: %w", n, err)
+				return
+			}
+			said[i] = "region " + n + ": " + said[i]
+		})
+	}
+	all.Wait()
+	return slices.DeleteFunc(said, func(s string) bool { return s == "" }), errors.Join(bad...)
 }

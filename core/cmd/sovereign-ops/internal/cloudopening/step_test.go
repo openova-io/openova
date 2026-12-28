@@ -87,6 +87,7 @@ const kubectlStub = `#!/bin/sh
 region=primary
 if [ "$1" = --kubeconfig ]; then region=$(basename "$2" .yaml); shift 2; fi
 if [ "$1" = -n ]; then shift 2; fi
+if [ "$1" = delete ]; then rm -f "$CLUSTER/$region/$2 $3"; exit 0; fi
 [ "$1" = get ] || { echo "unexpected: $*" >&2; exit 1; }
 case "$3" in -*) f="$2" ;; *) f="$2 $3" ;; esac
 if [ -f "$CLUSTER/$region/$f" ]; then cat "$CLUSTER/$region/$f"; exit 0; fi
@@ -211,8 +212,8 @@ func TestTheStepsOwnCommands(t *testing.T) {
 				if err != nil {
 					t.Fatalf("region %s: %v", region, err)
 				}
-				if len(ev) != 3 || !strings.HasSuffix(ev[0], " port-53-everywhere") || !strings.HasPrefix(ev[1], "closed for the hold: ") {
-					t.Errorf("region %s: %q, want its list and two closings", region, ev)
+				if len(ev) != 4 || !strings.HasSuffix(ev[0], " port-53-everywhere") || !strings.HasPrefix(ev[1], "Pods on the host network") || !strings.HasPrefix(ev[2], "closed for the hold: ") {
+					t.Errorf("region %s: %q, want its list, what it does not prove and two closings", region, ev)
 				}
 				raw, err := os.ReadFile(manifest) //nolint:gosec // G304: a file of this test
 				if err != nil {
@@ -237,6 +238,15 @@ func TestTheStepsOwnCommands(t *testing.T) {
 				_, err = ops(egressways.Main, "egress-ways", "--phase check", check)
 				if err == nil || !strings.Contains(err.Error(), "region "+region+": CiliumClusterwideNetworkPolicy late opens a way out to ") {
 					t.Errorf("region %s: a policy that came later: %v", region, err)
+				}
+			}
+
+			if ev, err := ops(egressways.Main, "egress-ways", "--phase release", nil); err != nil || len(ev) != 2 {
+				t.Errorf("release: %q, %v", ev, err)
+			}
+			for region := range clouds {
+				if _, err := os.Stat(filepath.Join(root, region, clusterWide+" cutover-egress-block")); err == nil {
+					t.Errorf("region %s: the hold is still there", region)
 				}
 			}
 

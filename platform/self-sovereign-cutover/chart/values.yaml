@@ -1598,6 +1598,8 @@ egressTest:
   # enableDefaultDeny.egress:false. blockedDomains is retained only for the
   # active call-home assertion (the hosts we PROVE are unreachable from a
   # pod under the policy); the policy itself no longer enumerates them.
+  # With `false` only the addresses of blockedDomains are denied: the step then
+  # says that this is no sovereignty proof and writes no proof result.
   defaultDenyEgress: true
   # Intra-cluster CIDRs that stay reachable under the default-deny hold.
   # These are the standard k3s ranges; a Sovereign on non-default CIDRs

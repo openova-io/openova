@@ -23,17 +23,21 @@ const (
 	ResultRecord = "step.egress-block-test.proofResult"
 	// LeftRecord names what a clean-up of the probes could not remove.
 	LeftRecord = "step.egress-block-test.leftBehind"
+	// HoldRecord names the regions in which the hold could not be removed.
+	HoldRecord = "step.egress-block-test.holdLeft"
+	// NoProofRecord says why an attempt that ended well is no proof.
+	NoProofRecord = "step.egress-block-test.notAProof"
 )
 
 // owned reports a record the proof owns on the status ConfigMap.
 func owned(k string) bool {
-	if strings.HasPrefix(k, "proof.") || k == FreshRecord || k == ResultRecord || k == LeftRecord {
+	if strings.HasPrefix(k, "proof.") || k == FreshRecord || k == ResultRecord || k == LeftRecord || k == HoldRecord || k == NoProofRecord {
 		return true
 	}
 	if !strings.HasPrefix(k, "step.egress-block-test.region.") {
 		return false
 	}
-	for _, s := range []string{".holdStart", ".holdSeconds", ".policyReadBack", ".stayedOpen", ".hostNetwork"} {
+	for _, s := range []string{".holdStart", ".holdSeconds", ".policyReadBack", ".stayedOpen", ".notProven", ".hostNetwork"} {
 		if strings.HasSuffix(k, s) {
 			return true
 		}
