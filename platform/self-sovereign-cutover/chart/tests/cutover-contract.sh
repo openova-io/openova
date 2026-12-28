@@ -2720,14 +2720,15 @@ fi
 grep -q 'names a HEALTHY HelmRelease' "$TMP/c95/out.txt" || { echo "FAIL: CONTROL — the platform stale-override rejection lost its class name (#5391/#6273)" >&2; exit 1; }
 echo "  PASS (#6273: BOTH Phase A0 passes partition by ownership — the HelmRelease pass and the override-free wl_pending pass each WARN-and-proceed on Organization namespaces with every offender named, its TERMINAL tag intact and the re-install cost stated; platform offenders stay FATAL, named and classified, are counted alone in the headline, and the VACUITY CONTROL proves that FATAL flips to a warning when the one discriminating input flips; leak controls: identical workloads in harbor still fatal, unlabelled namespaces still fatal, stale override on a platform release still rejected)"
 
-echo "[cutover-contract] Case 96: the ownership-pivot step mounts no Secret but the peer regions' kubeconfigs — it reads the two flux-system credential Secrets through the API server, under a Role that names exactly them (SOV-420)"
+echo "[cutover-contract] Case 96: the ownership-pivot step mounts no Secret but the peer regions' kubeconfigs and the registry's pull login — it reads the two flux-system credential Secrets through the API server, under a Role that names exactly them (SOV-420)"
 # The step's Pod runs in the release namespace. The bucket key pair
 # (object-storage) and the bootstrap cloud key (cloud-credentials) exist only in
 # flux-system, and a Pod cannot mount a Secret of another namespace: a secret
 # volume here leaves the Pod in FailedMount and the cutover stops at this step.
 # A mounted subset of keys also ties the step to one cloud's key names (the
 # Hetzner hcloud-token was never mounted). So: no secret volume but the peer
-# regions' kubeconfigs, which are in the release namespace (Case 97), the two
+# regions' kubeconfigs, which are in the release namespace (Case 97), and the pull
+# secret every namespace holds, the login of the provider mirror (Case 98), the two
 # namespace/name flags the program reads through the API server, and a Role in
 # flux-system that grants get on exactly those two names to the step's account.
 c96_spec="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-03x-ownership-pivot") | .data.podSpec' "$TMP/render.yaml" | grep -vx -- --- || true)"
@@ -2740,14 +2741,14 @@ c96_secret_volumes() { # $1 = a podSpec; prints every volume that carries a Secr
   yq '.volumes[] | select(has("projected")) | .projected.sources[] | select(has("secret")) | .secret.name' <<<"$1"
 }
 c96_found="$(c96_secret_volumes "$c96_spec")"
-if [ "$c96_found" != "secondary-kubeconfigs" ]; then
-  echo "FAIL: the ownership-pivot podSpec mounts the Secrets '$(printf '%s' "$c96_found" | paste -sd' ' -)', want secondary-kubeconfigs alone; the Pod runs outside flux-system and would sit in FailedMount (SOV-420)" >&2
+if [ "$(paste -sd' ' - <<<"$c96_found")" != "tofu-oci-login secondary-kubeconfigs" ]; then
+  echo "FAIL: the ownership-pivot podSpec mounts the Secrets '$(printf '%s' "$c96_found" | paste -sd' ' -)', want tofu-oci-login and secondary-kubeconfigs alone; the Pod runs outside flux-system and would sit in FailedMount (SOV-420)" >&2
   exit 1
 fi
 # CONTROL — the same podSpec with one secret volume added must be caught, or the
 # predicate above passes because it reads nothing.
 c96_ctl_spec="$(yq '.volumes += [{"name": "c96-control", "secret": {"secretName": "object-storage"}}]' <<<"$c96_spec")"
-if [ "$(c96_secret_volumes "$c96_ctl_spec" | paste -sd' ' -)" != "secondary-kubeconfigs c96-control" ]; then
+if [ "$(c96_secret_volumes "$c96_ctl_spec" | paste -sd' ' -)" != "tofu-oci-login secondary-kubeconfigs c96-control" ]; then
   echo "FAIL: CONTROL — a podSpec with a secret volume added was not caught; Case 96's predicate cannot see a mount (SOV-420)" >&2
   exit 1
 fi
@@ -2804,7 +2805,7 @@ if [ -z "$c96_sa_ns" ] || [ "$c96_binding" != "sovereign-ops-credentials|Service
   echo "FAIL: RoleBinding flux-system/sovereign-ops-credentials is '$c96_binding', want the Role bound to ServiceAccount ${c96_sa_ns:-<none>}/${c96_sa} that runs the step (SOV-420)" >&2
   exit 1
 fi
-echo "  PASS (SOV-420: the ownership-pivot podSpec mounts no Secret but the peer regions' kubeconfigs, CONTROL proves an added secret volume is caught; it passes both flux-system Secrets by namespace/name; Role flux-system/sovereign-ops-credentials grants get on object-storage and get and update on cloud-credentials and bootstrap-seed, the Secret writes of sovereign-ops, bound to ${c96_sa_ns}/${c96_sa}; the bring-up wait reads by list only)"
+echo "  PASS (SOV-420: the ownership-pivot podSpec mounts no Secret but the peer regions' kubeconfigs and the pull login, CONTROL proves an added secret volume is caught; it passes both flux-system Secrets by namespace/name; Role flux-system/sovereign-ops-credentials grants get on object-storage and get and update on cloud-credentials and bootstrap-seed, the Secret writes of sovereign-ops, bound to ${c96_sa_ns}/${c96_sa}; the bring-up wait reads by list only)"
 
 echo "[cutover-contract] Case 97: every step that runs a sovereign-ops command which reaches the peer regions' APIs carries their kubeconfigs"
 # A command reaches the peers' APIs when it reads the folder of the flag
@@ -2841,5 +2842,63 @@ if [ "$(printf '%s\n' $c97_seen | sort | paste -sd' ' -)" != "ownership-pivot pa
   exit 1
 fi
 echo "  PASS (ownership-pivot, upstream-flip and parent-release each pass --kubeconfig-dir and mount the optional Secret cutover-secondary-kubeconfigs read-only; CONTROL proves a missing mount is caught)"
+
+echo "[cutover-contract] Case 98: the plan gate of ownership-pivot, and of the rotation of the cloud key, has room for the providers and takes them from the Sovereign's mirror alone"
+# The plan installs the pack's providers: 814 MiB unpacked for the largest pack
+# (DESIGN.md, step 4). In the work volume, in memory, they do not fit, and
+# without a CLI configuration OpenTofu asks the public provider registry. So
+# both flags are passed, the tree is a volume on the disk with room for twice
+# the measure, the work folder stays in memory, the memory limit holds that
+# volume and the providers, and the configuration is the kit's own.
+c98_mib() { case "$1" in *Gi) echo $((${1%Gi} * 1024)) ;; *Mi) echo "${1%Mi}" ;; *) echo 0 ;; esac; }
+c98_gap() { # $1 = a file with a podSpec; prints what it lacks
+  local dir vol tree_mib work_mib limit_mib
+  yq '.containers[0].args[]' "$1" | grep_q -xF -- "--tree-dir=/tree" || echo "the argument --tree-dir=/tree"
+  yq '.containers[0].args[]' "$1" | grep_q -xF -- "--tofu-cli-config=/etc/opentofu/cli/.tofurc" || echo "the argument --tofu-cli-config"
+  for dir in /tree:tree: /work:work: /etc/opentofu/cli:tofu-cli:true /etc/opentofu/oci:tofu-oci-login:true; do
+    vol="$(yq ".containers[0].volumeMounts[] | select(.mountPath == \"${dir%%:*}\") | .mountPath + \":\" + .name + \":\" + ((.readOnly // \"\") | tostring)" "$1")"
+    [ "$vol" = "$dir" ] || echo "the mount $dir (it has '$vol')"
+  done
+  [ "$(yq '.volumes[] | select(.name == "tree") | .emptyDir | (has("sizeLimit") | tostring) + "|" + (.medium // "disk")' "$1")" = "true|disk" ] || echo "a tree volume on the disk with a sizeLimit"
+  [ "$(yq '.volumes[] | select(.name == "work") | .emptyDir.medium' "$1")" = "Memory" ] || echo "a work volume in memory"
+  [ "$(yq '.volumes[] | select(.name == "tofu-oci-login") | .secret | .secretName + "|" + (.optional | tostring) + "|" + .items[0].key + "|" + .items[0].path' "$1")" = "ghcr-pull|true|.dockerconfigjson|config.json" ] || echo "the pull login as config.json"
+  tree_mib="$(c98_mib "$(yq '.volumes[] | select(.name == "tree") | .emptyDir.sizeLimit' "$1")")"
+  work_mib="$(c98_mib "$(yq '.volumes[] | select(.name == "work") | .emptyDir.sizeLimit' "$1")")"
+  limit_mib="$(c98_mib "$(yq '.containers[0].resources.limits.memory' "$1")")"
+  [ "$tree_mib" -ge $((2 * 818)) ] || echo "room for the tree and the providers (818 MiB, twice): it has $tree_mib MiB"
+  [ "$limit_mib" -ge $((work_mib + 270 + 4 * 307)) ] || echo "memory for the work volume and a plan (512 + 270 + 4 x 307 MiB): it has $limit_mib MiB"
+}
+c98_rot="$CHART_DIR/../../../clusters/_template/infrastructure/base/credential-rotation.yaml"
+printf '%s\n' "$c96_spec" >"$TMP/c98-step.yaml"
+yq 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec' "$c98_rot" | grep -vx -- --- >"$TMP/c98-cronjob.yaml"
+yq 'select(.kind == "Job") | .spec.template.spec' "$c98_rot" | grep -vx -- --- >"$TMP/c98-job.yaml"
+for c98_what in step cronjob job; do
+  c98_lacks="$(c98_gap "$TMP/c98-$c98_what.yaml")"
+  if [ -n "$c98_lacks" ]; then
+    echo "FAIL: the plan gate of the $c98_what lacks $(paste -sd';' - <<<"$c98_lacks")" >&2
+    exit 1
+  fi
+done
+# CONTROL — the volume back in memory, a small limit and a missing flag are each caught.
+for c98_ctl in '(.volumes[] | select(.name == "tree") | .emptyDir.medium) = "Memory"' '.containers[0].resources.limits.memory = "1Gi"' \
+  '(.volumes[] | select(.name == "tree") | .emptyDir.sizeLimit) = "512Mi"' 'del(.containers[0].args[] | select(test("tofu-cli-config")))'; do
+  yq "$c98_ctl" "$TMP/c98-step.yaml" >"$TMP/c98-ctl.yaml"
+  [ -n "$(c98_gap "$TMP/c98-ctl.yaml")" ] || { echo "FAIL: CONTROL — the change $c98_ctl was not caught" >&2; exit 1; }
+done
+# The configurations are the kit's opentofu-cli-config: the rotation's word for
+# word, the step's with the host of the Sovereign's registry in the place of the
+# kit variable, as Flux substitutes it after upstream-flip.
+yq '.data[".tofurc"]' "$CHART_DIR/../../../clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml" >"$TMP/c98-kit"
+yq 'select(.kind == "ConfigMap" and .metadata.name == "credential-rotation-tofu-cli") | .data[".tofurc"]' "$c98_rot" | grep -vx -- --- >"$TMP/c98-rot" || true
+helm template ssc "$CHART_DIR" --set sovereign.fqdn=t42.omani.works --set sovereign.harborPublicURL=https://registry.t42.omani.works >"$TMP/c98-render.yaml"
+c98_host=registry.t42.omani.works
+yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-03x-ownership-pivot") | .data[".tofurc"]' "$TMP/c98-render.yaml" | grep -vx -- --- >"$TMP/c98-tofurc" || true
+sed -e "s/\${REGISTRY_HOST:=ghcr\.io}/$c98_host/g" -e 's/\$\$/$/g' "$TMP/c98-kit" >"$TMP/c98-want"
+grep -qF "\"$c98_host/openova-io/tofu-providers/\${namespace}/\${type}\"" "$TMP/c98-want" || { echo "FAIL: the kit's configuration does not follow REGISTRY_HOST" >&2; exit 1; }
+if ! diff -B "$TMP/c98-want" "$TMP/c98-tofurc" >&2 || ! diff -B "$TMP/c98-kit" "$TMP/c98-rot" >&2; then
+  echo "FAIL: the CLI configuration of the step (first) or of the rotation (second) is not the kit's opentofu-cli-config" >&2
+  exit 1
+fi
+echo "  PASS (the step, the CronJob and the Job of the rotation keep the tree on a disk with room for the providers and the secrets in memory; their OpenTofu CLI configuration is the kit's, with the Sovereign's registry alone; CONTROLs prove each part)"
 
 echo "[cutover-contract] All gates green."

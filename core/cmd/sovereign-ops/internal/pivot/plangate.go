@@ -112,17 +112,14 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 	if err != nil {
 		return "", nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "ownership-pivot.auto.tfvars.json"), vars, 0o600); err != nil {
-		return "", nil, fmt.Errorf("write the variables: %w", err)
-	}
-	if err := p.configure(ctx, dir, stateKey); err != nil {
+	if err := p.initPack(ctx, dir, vars); err != nil {
 		return "", nil, err
 	}
-	_, code, perr := p.tofuRun(ctx, dir, []int{0, 2}, "plan", "-input=false", "-lock=false", "-detailed-exitcode", "-out=plan.bin")
+	_, code, perr := p.tofuRun(ctx, dir, []int{0, 2}, "plan", "-input=false", "-lock=false", "-detailed-exitcode", "-out="+p.planFile())
 	var show []byte
 	var showErr error
 	if perr == nil && code == 2 {
-		show, _, showErr = p.tofuRun(ctx, dir, []int{0}, "show", "-json", "plan.bin")
+		show, _, showErr = p.tofuRun(ctx, dir, []int{0}, "show", "-json", p.planFile())
 	}
 	v := classify(code, show, showErr)
 	if perr != nil {
@@ -138,9 +135,10 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 
 // fetchTree fetches the tree of the running revision into the folder plan of
 // the run, once per run, and returns the folder of the pack's bootstrap
-// module.
+// module. The tree holds no credential, and the plan gate installs the
+// providers of the module in it: with --tree-dir it is on a disk.
 func (p *pivot) fetchTree(ctx context.Context) (string, error) {
-	tree := filepath.Join(p.work, "plan")
+	tree := filepath.Join(p.trees, "plan")
 	dir := filepath.Join(tree, "infra", "providers", p.kit.provider)
 	if p.treeReady {
 		return dir, nil
