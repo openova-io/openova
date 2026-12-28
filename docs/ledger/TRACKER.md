@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T20:30:03Z` |
+| Last refreshed | `2026-12-28T02:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10690](https://github.com/openova-io/openova/issues/10690) | MIG-122 Plan validation | Other |
 | [#10699](https://github.com/openova-io/openova/issues/10699) | SEC-274 Delete the second image verifier: kit slot 32 and platform/sigstore | Other |
 | [#10715](https://github.com/openova-io/openova/issues/10715) | SEC-224 Roll-out: products/catalyst | Other |
 | [#10721](https://github.com/openova-io/openova/issues/10721) | SOV-530 Offline bundle load | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11289](https://github.com/openova-io/openova/issues/11289) | CMP-154 Secrets axis: the signals of the secrets area | Other |
 | [#11301](https://github.com/openova-io/openova/issues/11301) | bp-agenity: a restart of the workspace Pod loses the daemon's data | Other |
 | [#11310](https://github.com/openova-io/openova/issues/11310) | bp-agenity: the sign-in screen reports a failure after a sign-in that worked, an | Other |
+| [#11499](https://github.com/openova-io/openova/issues/11499) | SOV-651 Ask Flux for the retry of a stuck release instead of changing its spec | Other |
 
 ---
 
@@ -307,6 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-28T02:43 | [#11575](https://github.com/openova-io/openova/pull/11575) | #7087 | docs(plan): rows for a wipe that ends clean, events that alw |
+| 2026-12-27T23:41 | [#11532](https://github.com/openova-io/openova/pull/11532) | #7087 | docs(plan): rows for the move of the Organization records, a |
+| 2026-12-27T23:18 | [#11511](https://github.com/openova-io/openova/pull/11511) | #7087 | docs(plan): rows for the 21 tasks of the gate, access, datab |
+| 2026-12-27T21:37 | [#11501](https://github.com/openova-io/openova/pull/11501) | #7087 | docs(plan): the repair of the gate's checks carries its merg |
+| 2026-12-27T21:26 | [#11493](https://github.com/openova-io/openova/pull/11493) | #7087 | docs(plan): rows for the 19 tasks of ownership checks, check |
+| 2026-12-27T22:53 | [#11490](https://github.com/openova-io/openova/pull/11490) | #7087 | docs(architecture): the events of a product run on its own N |
 | 2026-12-27T18:59 | [#11489](https://github.com/openova-io/openova/pull/11489) | #7087 | docs(security): the rule for the public UDP port of a produc |
 | 2026-12-27T19:06 | [#11488](https://github.com/openova-io/openova/pull/11488) | #7087 | docs(plan): rows for the 21 tasks the gate runs of 27 Decemb |
 | 2026-12-27T18:19 | [#11478](https://github.com/openova-io/openova/pull/11478) | #7087 | fix(acceptance): the gate checks that judged a sound two-reg |
@@ -331,12 +337,6 @@ flowchart LR
 | 2026-12-27T11:06 | [#11455](https://github.com/openova-io/openova/pull/11455) | #7087 | fix(stalwart-sovereign): mail of the installation's own doma |
 | 2026-12-27T11:33 | [#11454](https://github.com/openova-io/openova/pull/11454) | #7087 | fix(provisioning): a region of a pinned node image starts wi |
 | 2026-12-27T09:30 | [#11453](https://github.com/openova-io/openova/pull/11453) | #7087 | fix(wordpress-tenant,powerdns-admin): no visitor becomes the |
-| 2026-12-27T08:33 | [#11452](https://github.com/openova-io/openova/pull/11452) | #7087 | fix(bootstrap): after the seed only the Git root writes the  |
-| 2026-12-27T08:03 | [#11451](https://github.com/openova-io/openova/pull/11451) | #7087 | docs(plan): twenty repairs found by a customer's order and a |
-| 2026-12-27T08:23 | [#11450](https://github.com/openova-io/openova/pull/11450) | #7087 | docs(plan): 24 merged repairs carry their merge commit |
-| 2026-12-27T08:02 | [#11449](https://github.com/openova-io/openova/pull/11449) | #7087 | fix(console): the menu stays on every page, a link survives  |
-| 2026-12-27T07:48 | [#11448](https://github.com/openova-io/openova/pull/11448) | #7087 | fix(catalyst-platform): the storefront's sign-in mail and th |
-| 2026-12-27T07:27 | [#11447](https://github.com/openova-io/openova/pull/11447) | #7087 | docs(plan): five merged repairs get the size of their change |
 
 ---
 
