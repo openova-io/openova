@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -125,6 +128,33 @@ func checkList(t *testing.T, args []string) {
 	for _, n := range longStanding {
 		if !slices.Contains(printed, n) {
 			t.Errorf("%q: the long-standing subcommand %q is missing from %v", args, n, printed)
+		}
+	}
+}
+
+// TestTheCutoverCallsKnownSubcommands: every subcommand a template of the
+// cutover's chart calls is a key of the table.
+func TestTheCutoverCallsKnownSubcommands(t *testing.T) {
+	files, err := filepath.Glob("../../../platform/self-sovereign-cutover/chart/templates/*.yaml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no template: %v", err)
+	}
+	called := map[string]bool{}
+	for _, f := range files {
+		raw, err := os.ReadFile(f) //nolint:gosec // G304: a template of this repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(`/ops/sovereign-ops ([a-z][a-z-]+)`).FindAllStringSubmatch(string(raw), -1) {
+			called[m[1]] = true
+			if _, ok := subcommands[m[1]]; !ok {
+				t.Errorf("%s calls %q, which is no subcommand", filepath.Base(f), m[1])
+			}
+		}
+	}
+	for _, n := range []string{"cloud-opening", "egress-ways", "image-hosts", "release-owners"} {
+		if !called[n] {
+			t.Errorf("no template calls %s", n)
 		}
 	}
 }

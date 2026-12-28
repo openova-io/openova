@@ -878,7 +878,7 @@ func (r *rotationRun) refusal(ctx context.Context) (string, string, error) {
 // the rotation writes it anywhere: provider-identity probe, the call
 // verify-old-dead makes for the old key.
 func (r *rotationRun) proveNext(ctx context.Context) error {
-	in, err := json.Marshal(map[string]interface{}{"credentials": r.next.creds})
+	in, err := ProbeInput(r.plain, r.next.creds)
 	if err != nil {
 		return err
 	}
@@ -1111,7 +1111,7 @@ func (r *rotationRun) revokeKey(ctx context.Context, creds map[string]string, id
 }
 
 func (r *rotationRun) verifyOldDead(ctx context.Context) (string, error) {
-	in, err := json.Marshal(map[string]interface{}{"credentials": r.old.creds})
+	in, err := ProbeInput(r.plain, r.old.creds)
 	if err != nil {
 		return "", err
 	}

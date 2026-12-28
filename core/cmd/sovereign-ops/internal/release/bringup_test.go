@@ -178,6 +178,7 @@ func TestCredentialRevokeLeavesARegionOfAnotherProvider(t *testing.T) {
 	delete(f.peer.data, "kube-system/routes")
 	f.peer.setSeed("aws-bucket-ak", "aws-bucket-sk")
 	f.withFiles("terraform.tfstate", "dep-1~r1/terraform.tfstate")
+	f.tookOver()
 	if _, err := run(context.Background(), f.cfg, f.d); err != nil {
 		t.Fatalf("run: %v", err)
 	}
