@@ -58,9 +58,10 @@ const topicProvisionEvents = "org.provision.events"
 
 // staleProvisionTimeout (#3898) is how long an in-flight provision row may go
 // without an updated_at refresh before the dedup collision path treats it as
-// abandoned and reaps it. The workflow refreshes updated_at on every step and
-// its longest single wait is 10 minutes (waitForHelmRelease / waitForVclusterApp),
-// so 30 minutes leaves a comfortable margin: a healthy provision is never
+// abandoned and reaps it. The workflow refreshes updated_at on every step, and
+// its longest step waits three times in a row: for the vCluster (10 minutes),
+// its DNS (150 seconds) and its kubeconfig (5 minutes), 17.5 minutes together.
+// 30 minutes leaves 12.5 minutes of margin: a healthy provision is never
 // reaped, but a row stranded by a Pod crash/roll is recovered well before a
 // human would notice the tenant wedged out of the funnel.
 const staleProvisionTimeout = 30 * time.Minute

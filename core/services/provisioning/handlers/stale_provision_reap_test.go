@@ -9,8 +9,8 @@
 // The reap is only SAFE if the staleness threshold is strictly larger than the
 // longest gap a HEALTHY workflow can leave between updated_at refreshes. The
 // workflow stamps updated_at on every markStep / completeStep, and its longest
-// single blocking wait is 10 minutes (waitForHelmRelease / waitForVclusterApp).
-// If staleProvisionTimeout were ≤ that wait, a perfectly healthy provision that
+// step waits three times in a row, 17.5 minutes together (longestHealthyStep).
+// If staleProvisionTimeout were ≤ that step, a perfectly healthy provision that
 // happened to be mid-wait at the moment of a duplicate dispatch could be reaped
 // out from under its own running goroutine — forking a second workflow and
 // re-introducing the exact #3744 self-race the dedup exists to prevent.
@@ -25,23 +25,20 @@ import (
 	"time"
 )
 
-// maxSingleStepWait is the longest single blocking wait in
-// runProvisioningWorkflow (waitForHelmRelease + each waitForVclusterApp are all
-// 10 minutes). Kept here as the asserted reference; if the workflow ever grows
-// a longer wait, this constant — and staleProvisionTimeout — must grow with it.
-const maxSingleStepWait = 10 * time.Minute
+// longestHealthyStep is the longest time a live runProvisioningWorkflow leaves
+// its row untouched: the step of the vCluster waits for its HelmRelease (10
+// minutes), its DNS (150 seconds) and its kubeconfig, one after the other. The
+// step of an Application waits once, 10 minutes. If a step grows, this value
+// and staleProvisionTimeout must grow with it.
+const longestHealthyStep = 10*time.Minute + 150*time.Second + vclusterKubeconfigWaitTimeout
 
-func TestStaleProvisionTimeout_ExceedsLongestHealthyStepWait(t *testing.T) {
-	if staleProvisionTimeout <= maxSingleStepWait {
-		t.Fatalf("staleProvisionTimeout (%s) must be strictly greater than the longest healthy single-step wait (%s); "+
-			"otherwise the #3898 reaper could kill a healthy in-flight provision mid-wait and re-open the #3744 self-race",
-			staleProvisionTimeout, maxSingleStepWait)
-	}
-	// A comfortable margin (≥2×) guards against clock skew between the worker
-	// stamping updated_at and the reaper computing its cutoff.
-	if staleProvisionTimeout < 2*maxSingleStepWait {
-		t.Errorf("staleProvisionTimeout (%s) leaves under a 2× margin over the longest step wait (%s) — "+
-			"prefer more headroom so clock skew can't trip a premature reap",
-			staleProvisionTimeout, maxSingleStepWait)
+func TestStaleProvisionTimeout_ExceedsLongestHealthyStep(t *testing.T) {
+	// The margin covers a clock difference between the Pod that stamped
+	// updated_at and the Pod that computes the cutoff.
+	const margin = 10 * time.Minute
+	if staleProvisionTimeout < longestHealthyStep+margin {
+		t.Fatalf("staleProvisionTimeout (%s) must exceed the longest healthy step (%s) by at least %s; "+
+			"otherwise the #3898 reaper could end a healthy provision in its wait and re-open the #3744 self-race",
+			staleProvisionTimeout, longestHealthyStep, margin)
 	}
 }
