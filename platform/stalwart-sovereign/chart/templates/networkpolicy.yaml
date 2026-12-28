@@ -21,6 +21,8 @@ need:
     - DNS.
     - The Kubernetes API (the mirror Secret, the records ConfigMap).
     - HTTP 8080 (admin API) of the mail server.
+    - The control-plane API, only when it publishes the DNS records: the Job
+      asks it whether they are published.
     - OpenBao, only when the Job stores the notification login there.
 */}}
 {{- if and (include "bp-stalwart-sovereign.active" .) .Values.networkPolicy.enabled }}
@@ -95,6 +97,19 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    {{- if include "bp-stalwart-sovereign.publishEnabled" . }}
+    # The control-plane API: are the DNS records published (dns.publish.statusURL)?
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: catalyst-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: catalyst-api
+      ports:
+        - protocol: TCP
+          port: 8080
+    {{- end }}
     {{- if include "bp-stalwart-sovereign.notifyEnabled" . }}
     # OpenBao: the setup Job stores the login of the notification service's
     # sender. 8202 is its TLS listener, 8200 the plain one while a Sovereign

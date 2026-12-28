@@ -18,12 +18,14 @@ import (
 )
 
 const (
-	mdkSecret  = "powerdns-org-dns-api-key"
+	mdkSecret  = "powerdns-org-dns-api-key" //nolint:gosec // the name of a Secret, not a value
 	mdkMirror  = "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces"
 	mdkTwo     = "tests/fixtures/variables/two-region-primary.env"
 	mdkAPICode = "products/catalyst/bootstrap/api/cmd/api/notify_wire.go"
 	mdkSlotDNS = "clusters/_template/bootstrap-kit/11-powerdns.yaml"
 	mdkSlotAPI = "clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml"
+	mdkStatus  = "products/catalyst/bootstrap/api/internal/notifydomain/status.go"
+	mdkSlotSMT = "clusters/_template/bootstrap-kit/95-bp-stalwart-sovereign.yaml"
 )
 
 func TestMailDNSKeyReachesTheAPI(t *testing.T) {
@@ -84,6 +86,55 @@ func TestMailDNSKeyReachesTheAPI(t *testing.T) {
 				t.Errorf("catalyst-api does not mount the optional Secret %s at %s, where it reads the key", mdkSecret, dir)
 			}
 		})
+	}
+}
+
+// TestMailSetupJobMayAskTheAPI: the API answers one ServiceAccount how far the
+// mail records are. The setup Job and the CronJob of slot 95 must run under it,
+// or the Job never turns green.
+func TestMailSetupJobMayAskTheAPI(t *testing.T) {
+	root := repoRoot(t)
+	helmBin := os.Getenv("HELM_BIN")
+	if helmBin == "" {
+		helmBin = "helm"
+	}
+	read := func(f string) string {
+		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f))) //nolint:gosec // a file of the repository, named by the test
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	m := regexp.MustCompile(`(?m)^const MailSetupServiceAccount = "system:serviceaccount:([^:"]+):([^"]+)"$`).FindStringSubmatch(read(mdkStatus))
+	if m == nil {
+		t.Fatalf("%s names no MailSetupServiceAccount", mdkStatus)
+	}
+	chart := filepath.Join(root, "platform", "stalwart-sovereign", "chart")
+	ensureChartDeps(t, helmBin, chart)
+	rel := mpeSlot(t, read(mdkSlotSMT), soVariables(t))
+	if rel.namespace != m[1] {
+		t.Errorf("slot 95 installs into %s, the API answers a ServiceAccount of %s", rel.namespace, m[1])
+	}
+	docs, msg := mpeRender(t, helmBin, chart, rel)
+	if msg != "" {
+		t.Fatalf("slot 95 does not render: %s", msg)
+	}
+	asking := 0
+	for _, d := range docs {
+		pod := cbDig(d, "spec", "template")
+		if d["kind"] == "CronJob" {
+			pod = cbDig(d, "spec", "jobTemplate", "spec", "template")
+		}
+		if cbDig(pod, "metadata", "labels", "catalyst.openova.io/job") != "stalwart-sovereign-setup" {
+			continue
+		}
+		asking++
+		if sa := cbDig(pod, "spec", "serviceAccountName"); sa != m[2] {
+			t.Errorf("%s of slot 95 runs as %v, the API answers only %s", d["kind"], sa, m[2])
+		}
+	}
+	if asking != 2 {
+		t.Errorf("%d workloads of slot 95 carry the label the network policies admit, want the setup Job and its CronJob", asking)
 	}
 }
 

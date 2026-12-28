@@ -13,12 +13,16 @@ import (
 	"testing"
 	"time"
 
+	authnv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifycallers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifydomain"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 )
 
@@ -127,6 +131,7 @@ func TestMailRecordsWaitForTheKey(t *testing.T) {
 	t.Setenv("CATALYST_POWERDNS_API_URL", srv.URL)
 	t.Setenv("CATALYST_POWERDNS_API_KEY", "")
 	prevFile, prevClient, prevDelay := mailDNSKeyFile, mailRecordsClient, notifycallers.RetryDelay
+	prevStatus := ownMailStatus
 	mailDNSKeyFile = filepath.Join(t.TempDir(), "api-key")
 	notifycallers.RetryDelay = func(int) time.Duration { return 20 * time.Millisecond }
 	cm := func(ns, name, version string, data map[string]string) *corev1.ConfigMap {
@@ -140,25 +145,35 @@ func TestMailRecordsWaitForTheKey(t *testing.T) {
 			"dkim.json":        `{"domain":"cloud.example.org",` + keys,
 			"notify.json":      `{"domain":"notify.cloud.example.org","mailHost":"mail.cloud.example.org","mxPriority":10,"spf":"v=spf1 mx -all","dmarc":"v=DMARC1; p=reject; adkim=s; aspf=s; rua=mailto:dmarc@cloud.example.org","selectors":["a","b"]}`,
 			"notify-dkim.json": `{"domain":"notify.cloud.example.org",` + keys,
-		}),
-		cm("platform", name+"-status", "42", nil))
+		}))
 	mailRecordsClient = func() (kubernetes.Interface, error) { return cs, nil }
+	reviewer := fake.NewClientset()
+	reviewer.PrependReactor("create", "tokenreviews", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, &authnv1.TokenReview{Status: authnv1.TokenReviewStatus{
+			Authenticated: true, User: authnv1.UserInfo{Username: notifydomain.MailSetupServiceAccount},
+		}}, nil
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	var publishers sync.WaitGroup
 	t.Cleanup(func() {
 		cancel()
 		publishers.Wait() // they read these variables
 		mailDNSKeyFile, mailRecordsClient, notifycallers.RetryDelay = prevFile, prevClient, prevDelay
+		ownMailStatus = prevStatus
 	})
+	ownMailStatus = notifydomain.NewStatusRoute(func() (kubernetes.Interface, error) { return reviewer, nil })
 	status := func(state, reason string) map[string]string {
 		t.Helper()
 		var data map[string]string
 		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-			got, err := cs.CoreV1().ConfigMaps("platform").Get(ctx, name+"-status", metav1.GetOptions{})
-			if err != nil {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Authorization", "Bearer x")
+			rec := httptest.NewRecorder()
+			ownMailStatus.HandleStatus(rec, req)
+			if err := json.Unmarshal(rec.Body.Bytes(), &data); err != nil {
 				t.Fatal(err)
 			}
-			if data = got.Data; data["state"] == state && strings.Contains(data["reason"], reason) && data["observedResourceVersion"] == "41" {
+			if data["state"] == state && strings.Contains(data["reason"], reason) && data["observedResourceVersion"] == "41" {
 				return data
 			}
 		}

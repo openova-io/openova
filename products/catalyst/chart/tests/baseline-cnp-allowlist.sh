@@ -743,4 +743,27 @@ if [ "$(grep -c 'port: ' <<<"$_ax25")" != "1" ]; then
 fi
 echo "  PASS (egress TCP/3001 to the Axon Pods of every cluster)"
 
+echo "[baseline-cnp] Case 26: ingress admits the setup Job of the mail server on 8080, and nothing else of namespace platform (SVC-623)"
+# The Job asks catalyst-api whether the DNS records of the mail domain are
+# published. Without the rule the call is dropped and the Job never turns green.
+_ms26=$(awk '
+  /^  ingress:/ {ing = 1; next}
+  /^  egress:/ {ing = 0}
+  ing && /^    - / {if (rule ~ /platform/) print rule; rule = ""}
+  ing && !/^ *#/ {rule = rule $0 "\n"}
+  END {if (rule ~ /platform/) print rule}' "$TMP/cnp.yaml")
+_want26='    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: platform
+            k8s:catalyst.openova.io/job: stalwart-sovereign-setup
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP'
+if [ "$(sed '/^$/d' <<<"$_ms26")" != "$_want26" ]; then
+  printf 'FAIL: the ingress of namespace platform is not the setup Job on TCP/8080 alone. Rendered:\n%s\n' "$_ms26" >&2
+  exit 1
+fi
+echo "  PASS (the pods of the setup Job, TCP/8080)"
+
 echo "[baseline-cnp] All gates green."

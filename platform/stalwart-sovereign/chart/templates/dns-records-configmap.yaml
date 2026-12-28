@@ -6,9 +6,7 @@ records.json holds the SPF and DMARC records of the Sovereign's own domain. The
 public DKIM values are written by the setup Job as the key dkim.json, which is
 never rendered here, so that an upgrade does not empty it. With
 "publish": true the control-plane API publishes all of them in the Sovereign's own
-name server (templates/mail-domain.yaml) and says in the ConfigMap <name>-status
-whether it did. That one is rendered empty, so that an upgrade never takes the
-API's words away.
+name server (templates/mail-domain.yaml) and tells the setup Job whether it did.
 
 With notifyDomain.domain the key notify.json holds the records of the sending
 domain of the notification service (ADR-0044 N12) but its DKIM values: the
@@ -45,9 +43,9 @@ data:
     # DNS records of the Sovereign's mail domain
 {{ if include "bp-stalwart-sovereign.publishEnabled" . }}
     The control-plane API publishes these records in the Sovereign's own name
-    server and keeps them equal to this list. The ConfigMap
-    `{{ include "bp-stalwart-sovereign.dnsRecordsConfigMapName" . }}-status` says whether they are published, or what is
-    missing, and names a value of another hand that was replaced.
+    server and keeps them equal to this list. The log of the setup Job says
+    whether they are published, or what is missing; the log of the API also
+    names a value of another hand that was replaced.
 {{- else }}
     Publish these records in the zone of `{{ $fqdn }}`: this release does not do
     it (dns.publish.enabled is false).
@@ -110,15 +108,4 @@ data:
       "selectors": {{ $n.selectors | toJson }}
     }
   {{- end }}
-{{- if include "bp-stalwart-sovereign.publishEnabled" . }}
----
-# Written by the control-plane API, read by the setup Job (step 9) and a person.
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "bp-stalwart-sovereign.dnsRecordsConfigMapName" . }}-status
-  labels:
-    {{- include "bp-stalwart-sovereign.labels" . | nindent 4 }}
-    catalyst.openova.io/component: stalwart-sovereign-dns-records-status
-{{- end }}
 {{- end -}}

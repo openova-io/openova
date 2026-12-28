@@ -73,7 +73,7 @@
 #       the domain is signed either way.
 #   R31 The Job is not green while the control-plane API published nothing, waits for something
 #       or published older records, and it prints the reason. The wait is bounded. Without
-#       dns.publish there is no such step, no status ConfigMap and no right to read one.
+#       dns.publish there is no such step and no network path to that API.
 #   R30 The Job has a ServiceAccount of its own, the one subject of every RoleBinding of the
 #       chart; the server's pod runs under another one.
 # Exit 0 when every rule holds, 1 when one fails.
@@ -123,7 +123,7 @@ write_fake_curl() { # <file>: a stand-in for curl that answers from files under 
 #   role-refused, role-lost   an address is refused, or answered with a success and not kept
 #   dkim-json          the last body written to the records ConfigMap that holds dkim.json
 #   records-write      HTTP code for every write of a records ConfigMap
-#   status             HTTP code and data of the status ConfigMap; absent = published, version 7
+#   status             HTTP code and answer of the API's status route; absent = published, version 7
 # Every call is one line of $FAKE/calls: <method> <path>.
 method=GET; url=""; w=0; f=0; data=""; out=""
 while [ $# -gt 0 ]; do
@@ -216,10 +216,10 @@ case "$method $path" in
     else code=404; fi ;;
   "GET /api/v1/namespaces/stalwart-sovereign/configmaps/dns-records")
     code=200; answer '{"kind":"ConfigMap","metadata":{"name":"dns-records","resourceVersion":"7"},"data":{}}' ;;
-  "GET /api/v1/namespaces/stalwart-sovereign/configmaps/dns-records-status")
+  "GET /api/v1/internal/mail-domain/records-status")
     code=200; data='{"state":"Published","observedResourceVersion":"7"}'
     if [ -e "$FAKE/status" ]; then read -r code data < "$FAKE/status" || true; fi
-    answer '{"kind":"ConfigMap","data":'"$data"',"metadata":{"name":"dns-records-status","resourceVersion":"9"}}' ;;
+    answer "$data" ;;
   "PATCH /api/v1/namespaces/"*"/configmaps/"*)
     if [ -e "$FAKE/records-write" ]; then code="$(cat "$FAKE/records-write")"
     else code=200; if body | grep -q '"dkim.json"'; then body > "$FAKE/dkim-json"; fi; fi ;;
@@ -436,7 +436,7 @@ PY
   while IFS='|' read -r status want; do
     fresh "$w"; printf '%s\n' "$status" > "$w/fake/status"
     rc="$(run_job "$w")"
-    looks="$(grep -c 'configmaps/dns-records-status$' "$w/fake/calls" || true)"
+    looks="$(grep -c 'mail-domain/records-status$' "$w/fake/calls" || true)"
     if [ "$rc" != "1" ] || ! grep -q -F "are not published: $want" "$w/out" || grep -q 'are published' "$w/out"; then
       echo "FAIL R31: the API reports <$status> and the run ends with exit $rc: $(tail -1 "$w/out")"; fail=1
     fi
@@ -445,7 +445,8 @@ PY
     fi
   done <<'EOF'
 200 {}|the control-plane API has reported nothing yet
-404 {}|the ConfigMap dns-records-status cannot be read (HTTP 404)
+404 {}|the control-plane API does not say how far it is (HTTP 404)
+403 {"error":"unauthorized-sa"}|the control-plane API does not say how far it is (HTTP 403)
 200 {"state":"Waiting","reason":"no key of the name server","observedResourceVersion":"7"}|the control-plane API reports Waiting: no key of the name server
 200 {"state":"Published","observedResourceVersion":"6"}|the control-plane API has not published the newest records yet
 EOF
@@ -674,10 +675,11 @@ check() { # <chart dir>; prints one line per failed rule
      || ! grep -q '^ *"publish": false' "$nopub" || ! grep -q 'admin POST /api/dkim' "$nopub"; then
     echo "FAIL R29: records.json does not follow dns.publish.enabled, or the domain is not signed without it"; fail=1
   fi
-  # R31, the render: the step, the ConfigMap and the right come and go together.
-  if [ "$(grep -c '^  name: .*dns-records-required-status"*$' "$out")" != "1" ] || ! grep -q 'resourceNames: .*dns-records-required-status' "$out" \
-     || grep -q -e 'dns-records-required-status' -e 'CONFIGMAP}-status' "$nopub"; then
-    echo "FAIL R31: the status ConfigMap, the right to read it and the step that reads it do not follow dns.publish.enabled"; fail=1
+  # R31, the render: the step and its network path come and go together.
+  if ! grep -q "look 'http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/internal/mail-domain/records-status'" "$out" \
+     || [ "$(grep -c '^ *app.kubernetes.io/name: catalyst-api$' "$out")" != "1" ] \
+     || grep -q -e 'records-status' -e 'app.kubernetes.io/name: catalyst-api$' "$nopub"; then
+    echo "FAIL R31: the step that asks the control-plane API and its network path do not follow dns.publish.enabled"; fail=1
   fi
   rm -f "$nopub"
 
@@ -754,7 +756,7 @@ PY
   mutate R31 mail-domain.yaml $'if [ "${published}" != "1" ]; then\n' $'if false; then\n'
   mutate R31 mail-domain.yaml '!= "${wanted}" ]' '= "never" ]'
   mutate R31 mail-domain.yaml 'for i in $(seq 1 20); do' 'for i in $(seq 1 60); do'
-  mutate R31 setup-job-rbac.yaml '-status' ''
+  mutate R31 networkpolicy.yaml 'app.kubernetes.io/name: catalyst-api' 'app.kubernetes.io/name: other'
   mutate R30 setup-job.yaml 'include "bp-stalwart-sovereign.setupServiceAccountName"' 'include "bp-stalwart-sovereign.serviceAccountName"'
   return "$rc"
 }

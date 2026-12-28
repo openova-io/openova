@@ -28,10 +28,11 @@ Sovereign's own name server when they differ, and reads them back. After a
 lost mail volume the next run of the Job makes new keys and writes them into
 the ConfigMap, and the records follow.
 
-The API says how far it is in the ConfigMap <records>-status: state, reason,
-zone, observedResourceVersion and replaced (a value of another hand it took
-away). Step 9 reads it and ends the run with exit 1 until it says Published for
-the version of the records ConfigMap that is there now.
+The API says how far it is at dns.publish.statusURL: state, reason, zone,
+observedResourceVersion and replaced (a value of another hand it took away). It
+answers the ServiceAccount of the setup Job alone. Step 9 asks it and ends the
+run with exit 1 until it says Published for the version of the records ConfigMap
+that is there now.
 
 A failure of step 7 or 9 ends the run with exit 1: a green Job means a domain
 that is signed and whose records are published. MX is not published: with the mail
@@ -196,10 +197,10 @@ for i in $(seq 1 20); do
   if [ "${code}" != "200" ] || [ -z "${wanted}" ]; then
     why="the records ConfigMap cannot be read (HTTP ${code})"
   else
-    look "${RECORDS}-status"
+    look {{ .Values.dns.publish.statusURL | squote }}
     state="$(value state)"
     if [ "${code}" != "200" ]; then
-      why="the ConfigMap ${DNS_RECORDS_CONFIGMAP}-status cannot be read (HTTP ${code})"
+      why="the control-plane API does not say how far it is (HTTP ${code})"
     elif [ -z "${state}" ]; then
       why="the control-plane API has reported nothing yet"
     elif [ "${state}" != "Published" ]; then

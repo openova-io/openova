@@ -33,8 +33,7 @@ type nameServer struct {
 	writes int
 	deaf   bool // accepts a write and does not keep it
 
-	status  OwnStatus // the last one reported
-	refused error     // the answer to a report
+	status OwnStatus // the last one reported
 }
 
 func (n *nameServer) ZoneExists(_ context.Context, name string) (bool, error) {
@@ -72,10 +71,7 @@ func ownPublisher(n *nameServer, data map[string]string, registry *string) OwnPu
 		Read: func(context.Context) (OwnSources, error) {
 			return OwnSources{Records: data, Version: "7", Registry: *registry}, nil
 		},
-		Report: func(_ context.Context, s OwnStatus) error {
-			n.status = s
-			return n.refused
-		}}
+		Report: func(s OwnStatus) { n.status = s }}
 }
 
 // TestOwnPublishFollowsItsSources: the records are written once, left alone
@@ -210,14 +206,6 @@ func TestOwnPublishAloneAtItsNames(t *testing.T) {
 	want := []string{"_dmarc." + ownDomain + ": v=DMARC1; p=reject", "_dmarc." + ownDomain + ": odd", "a._domainkey." + ownDomain + ": k=rsa; p=b2xk"}
 	if !slices.Equal(n.status.Replaced, want) {
 		t.Errorf("replaced %q", n.status.Replaced)
-	}
-}
-
-// TestOwnPublishReportFails: an outcome that nobody can read is tried again.
-func TestOwnPublishReportFails(t *testing.T) {
-	n, registry := &nameServer{sets: map[string][]powerdns.Record{}, refused: errors.New("refused")}, ownRegistry
-	if _, err := ownPublisher(n, map[string]string{KeyOwn: ownJSON, KeyOwnDKIM: ownDKIM("b25l")}, &registry).Publish(context.Background(), ownDomain); !errors.Is(err, n.refused) {
-		t.Errorf("error %v", err)
 	}
 }
 

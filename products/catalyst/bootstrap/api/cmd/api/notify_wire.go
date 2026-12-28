@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -14,12 +13,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifydomain"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
@@ -42,6 +41,10 @@ var mailRecordsClient = func() (kubernetes.Interface, error) {
 	}
 	return kubernetes.NewForConfig(cfg)
 }
+
+// ownMailStatus holds how far the records of the own domain are; the setup Job
+// of the mail server reads it (routes_internal.go).
+var ownMailStatus = notifydomain.NewStatusRoute(jobauth.InCluster)
 
 // mailDNSKeyFile is the mounted key of the Sovereign's own name server. The
 // Secret behind it may arrive after this API has started.
@@ -140,49 +143,6 @@ func readOwnMailRecords(ctx context.Context, name string) (notifydomain.OwnSourc
 	return src, nil
 }
 
-// mailRecordsStatus is the suffix of the ConfigMap beside the records document
-// that holds the outcome. The mail server's chart creates it and its setup Job
-// ends green only on state Published for the present version of the document.
-const mailRecordsStatus = "-status"
-
-// reportOwnMailRecords writes the outcome when it differs from the one that is
-// there. A chart that has no such ConfigMap reads none. The last replaced values
-// stay until others are replaced.
-func reportOwnMailRecords(ctx context.Context, records string, s notifydomain.OwnStatus) error {
-	cs, err := mailRecordsClient()
-	if err != nil {
-		return err
-	}
-	cms := cs.CoreV1().ConfigMaps(mailRecordsNamespace)
-	have, err := cms.Get(ctx, records+mailRecordsStatus, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	want := map[string]string{
-		"state": s.State, "reason": s.Reason, "zone": s.Zone, "observedResourceVersion": s.Version,
-	}
-	if len(s.Replaced) > 0 {
-		want["replaced"] = strings.Join(s.Replaced, "\n")
-	}
-	for k, v := range want {
-		if old, ok := have.Data[k]; ok && old == v {
-			delete(want, k)
-		}
-	}
-	if len(want) == 0 {
-		return nil
-	}
-	patch, err := json.Marshal(map[string]any{"data": want})
-	if err != nil {
-		return err
-	}
-	_, err = cms.Patch(ctx, records+mailRecordsStatus, types.MergePatchType, patch, metav1.PatchOptions{})
-	return err
-}
-
 // watchConfigMap signals out, which holds one signal, at every event of one
 // ConfigMap and at every resync. The informer repeats a refused list itself.
 func watchConfigMap(ctx context.Context, cs kubernetes.Interface, namespace, name string, resync time.Duration, out chan<- struct{}) error {
@@ -235,12 +195,10 @@ func publishOwnMailDomain(ctx context.Context, dns notifydomain.OwnZones) {
 		}
 	}
 	notifydomain.OwnPublisher{
-		Log:  slog.Default(),
-		DNS:  dns,
-		Read: func(ctx context.Context) (notifydomain.OwnSources, error) { return readOwnMailRecords(ctx, records) },
-		Report: func(ctx context.Context, s notifydomain.OwnStatus) error {
-			return reportOwnMailRecords(ctx, records, s)
-		},
+		Log:    slog.Default(),
+		DNS:    dns,
+		Read:   func(ctx context.Context) (notifydomain.OwnSources, error) { return readOwnMailRecords(ctx, records) },
+		Report: ownMailStatus.Report,
 	}.Run(ctx, domain, changed)
 }
 

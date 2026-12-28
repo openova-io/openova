@@ -69,7 +69,7 @@ type OwnPublisher struct {
 	DNS  OwnZones
 	Read func(ctx context.Context) (OwnSources, error)
 	// Report leaves the outcome where others can read it.
-	Report func(ctx context.Context, s OwnStatus) error
+	Report func(OwnStatus)
 }
 
 // Run publishes the records now and again after each signal of changed.
@@ -104,9 +104,7 @@ func (p OwnPublisher) Publish(ctx context.Context, domain string) (string, error
 		st.State, st.Reason = OwnWaiting, err.Error()
 	}
 	if src.Version != "" {
-		if rerr := p.Report(ctx, st); rerr != nil {
-			err = errors.Join(err, fmt.Errorf("notifydomain: status: %w", rerr))
-		}
+		p.Report(st)
 	}
 	if err != nil || !wrote {
 		return "", err
