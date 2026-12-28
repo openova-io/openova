@@ -24,6 +24,7 @@ import (
 	"github.com/openova-io/openova/core/services/domain/handlers"
 	"github.com/openova-io/openova/core/services/domain/store"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
@@ -40,6 +41,9 @@ const (
 var (
 	client *mongo.Client // nil without the variable
 	dbSeq  atomic.Int64
+
+	// onCommand, when set, is told the name of each command as it is sent.
+	onCommand atomic.Pointer[func(name string)]
 )
 
 func TestMain(m *testing.M) {
@@ -62,7 +66,12 @@ func TestMain(m *testing.M) {
 		defer close(ended)
 		_ = f.Run(ctx)
 	}()
-	if client, err = mongo.Connect(options.Client().ApplyURI(f.MongoDBURI())); err != nil {
+	monitor := &event.CommandMonitor{Started: func(_ context.Context, e *event.CommandStartedEvent) {
+		if f := onCommand.Load(); f != nil {
+			(*f)(e.CommandName)
+		}
+	}}
+	if client, err = mongo.Connect(options.Client().ApplyURI(f.MongoDBURI()).SetMonitor(monitor)); err != nil {
 		fmt.Println("no connection to the document database:", err)
 		os.Exit(1)
 	}
@@ -130,9 +139,9 @@ func (s *service) check(ctx context.Context, id string) (code int, status string
 }
 
 // remove is DELETE /domain/domains/{id}.
-func (s *service) remove(id string) int {
+func (s *service) remove(ctx context.Context, id string) int {
 	w := httptest.NewRecorder()
-	s.DeleteDomain(w, request(context.Background(), http.MethodDelete, id))
+	s.DeleteDomain(w, request(ctx, http.MethodDelete, id))
 	return w.Code
 }
 
@@ -215,7 +224,7 @@ func TestACheckDoesNotAnswerForARemovedDomain(t *testing.T) {
 		},
 		func() {
 			<-dns.asked
-			if code := s.remove(id); code != http.StatusNoContent {
+			if code := s.remove(context.Background(), id); code != http.StatusNoContent {
 				t.Errorf("the removal answers %d", code)
 			}
 			close(dns.answer)
@@ -240,6 +249,41 @@ func TestACheckThatCannotBeSavedFails(t *testing.T) {
 	}
 	if d := s.stored(id); d.DNSStatus != "pending" {
 		t.Errorf("the record says %q", d.DNSStatus)
+	}
+}
+
+// The customer closes the page at the moment the change is written. The database
+// may finish a write that nobody waits for any more, so the change must keep its
+// turn until the write has ended, and not hand it to the next change before.
+func TestAChangeThatHasBegunIsFinished(t *testing.T) {
+	s := newService(t, func(string) (string, error) { return target, nil })
+	during := func(command string, change func(ctx context.Context) int) int {
+		ctx, leave := context.WithCancel(context.Background())
+		defer leave()
+		sent := false
+		f := func(name string) {
+			if name == command {
+				sent = true
+				leave()
+			}
+		}
+		onCommand.Store(&f)
+		defer onCommand.Store(nil)
+		code := change(ctx)
+		if !sent {
+			t.Fatalf("no command %q was sent", command)
+		}
+		return code
+	}
+
+	id := s.customDomain("org")
+	code := during("update", func(ctx context.Context) int { code, _ := s.check(ctx, id); return code })
+	if d := s.stored(id); code != http.StatusOK || d.DNSStatus != "verified" {
+		t.Errorf("the check answers %d and the record says %q", code, d.DNSStatus)
+	}
+	code = during("delete", func(ctx context.Context) int { return s.remove(ctx, id) })
+	if d := s.stored(id); code != http.StatusNoContent || d != nil {
+		t.Errorf("the removal answers %d and the record is %+v", code, d)
 	}
 }
 
@@ -312,7 +356,7 @@ func TestARemovedDomainStaysRemoved(t *testing.T) {
 	found := func(string) (string, error) { return target, nil }
 	for name, removal := range map[string]func(s *service, tenantID, id string) error{
 		"by the customer": func(s *service, _, id string) error {
-			if code := s.remove(id); code != http.StatusNoContent {
+			if code := s.remove(context.Background(), id); code != http.StatusNoContent {
 				return fmt.Errorf("the removal answers %d", code)
 			}
 			return nil

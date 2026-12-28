@@ -6,13 +6,18 @@ metadata:
   namespace: org-services
 spec:
   # One process writes the records of the domains: the changes of one domain wait
-  # for each other inside it (core/services/domain/store/domain_lock.go). A
-  # rolling update would run two for a moment. So the Pod is replaced, and the
-  # service does not answer for the seconds in between.
+  # for each other inside it (core/services/domain/store/domain_lock.go). So a roll
+  # never adds a second Pod (maxSurge: 0): the old one is told to end first, and
+  # the service does not answer until the new one runs. Not Recreate: over a
+  # Deployment that already runs with a rollingUpdate the API server refuses it,
+  # and the upgrade of the whole chart with it.
   # tests/domain-one-writer.sh keeps this.
   replicas: 1
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app: org-domain

@@ -111,6 +111,29 @@ var ErrDomainChanged = errors.New("store: the domain changed after it was read")
 // ErrDomainRemoved says that the record is gone. Nothing was written.
 var ErrDomainRemoved = errors.New("store: the domain was removed")
 
+// changeTimeout bounds one change, so that a database that does not answer does
+// not hold up every later change of that domain.
+const changeTimeout = 10 * time.Second
+
+// beginChange waits for the turn of the domain id. The change then runs with the
+// returned context, and done gives the turn on.
+//
+// A caller that leaves while it waits changes nothing. Once the change has its
+// turn it no longer ends with the caller: the database may still finish a write
+// that was given up, after the next change has begun.
+func (s *Store) beginChange(ctx context.Context, id string) (change context.Context, done func(), err error) {
+	release, err := s.locks.acquire(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, nil, fmt.Errorf("store: change of domain %s: %w", id, err)
+	}
+	change, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeTimeout)
+	return change, func() { cancel(); release() }, nil
+}
+
 // RecordCheck writes the result of a DNS check of the domain read, and nothing
 // else of the record. It writes only while the record is still the one that was
 // read before the check; if not, the error is ErrDomainChanged or
@@ -121,11 +144,11 @@ var ErrDomainRemoved = errors.New("store: the domain was removed")
 //
 // A check that finds the DNS wrong leaves tls_ready as it is.
 func (s *Store) RecordCheck(ctx context.Context, read *Domain, verified bool) error {
-	release, err := s.locks.acquire(ctx, read.ID)
+	ctx, done, err := s.beginChange(ctx, read.ID)
 	if err != nil {
 		return err
 	}
-	defer release()
+	defer done()
 
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	if !now.After(read.UpdatedAt) {
@@ -192,11 +215,11 @@ func (s *Store) DeleteDomainsByTenant(ctx context.Context, tenantID string) (int
 // remove deletes one record while no other change of it runs, and says how many
 // records that were.
 func (s *Store) remove(ctx context.Context, id string) (int64, error) {
-	release, err := s.locks.acquire(ctx, id)
+	ctx, done, err := s.beginChange(ctx, id)
 	if err != nil {
 		return 0, err
 	}
-	defer release()
+	defer done()
 	res, err := s.domains().DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
 	if err != nil {
 		return 0, fmt.Errorf("store: delete domain %s: %w", id, err)

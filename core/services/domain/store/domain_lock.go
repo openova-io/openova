@@ -14,9 +14,11 @@ import (
 // So this process lets the changes of one domain wait for each other. The lock
 // is taken in the store itself, so that no caller can forget it. It holds
 // between the changes of ONE process, which is all of them while this service
-// is the only writer of its records and runs as one Pod that is replaced and
-// never rolled beside itself. The chart declares that, and
-// products/catalyst/chart/tests/domain-one-writer.sh keeps it.
+// is the only writer of its records and runs as one Pod. The chart declares one
+// replica and a roll that adds no second Pod, and
+// products/catalyst/chart/tests/domain-one-writer.sh keeps it. In such a roll the
+// new process can start while the old one still ends; it ends at once on the
+// signal, so the two share a moment only when the signal reaches it late.
 
 // domainLocks holds one lock per domain, for as long as somebody holds it or
 // waits for it. The zero value is ready.
