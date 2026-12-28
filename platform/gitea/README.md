@@ -186,8 +186,10 @@ spec:
 
 A Blueprint declares its client at the Git server in one ConfigMap (label
 `git.openova.io/app-registration`), and the organization-controller registers it
-in every region: [`docs/RUNBOOKS.md`](../../docs/RUNBOOKS.md) §3.4b. A registration
-the platform keeps ends in `(<namespace>/<declaration>/<account>)`. An application
+in every region, once for each person of the Organization, so that one person's
+grant can be ended alone: [`docs/RUNBOOKS.md`](../../docs/RUNBOOKS.md) §3.4b. A
+registration the platform keeps ends in
+`(<namespace>/<declaration>/<account>/<person>)`. An application
 without that ending is never changed by the platform. The declared scopes do not
 limit the product: at the shipped version a consent gives it the person's whole
 right.

@@ -11,7 +11,12 @@ import (
 	"testing"
 )
 
-var testGitClient = GitClientRef{Namespace: "acme", Account: "workspace", Declaration: "workspace"}
+var testGitClient = GitClientRef{Namespace: "acme", Account: "workspace", Declaration: "workspace", Person: "person-1"}
+
+const (
+	testClientPlace = "acme/sa/workspace/git-client-workspace/person-1"
+	testGrantPlace  = "acme/sa/workspace/git-grant-workspace/person-1"
+)
 
 // twoStores is this region's store (region-a) and the store of region-b. The
 // peer knows no ServiceAccount of region-a, only the identity token that
@@ -32,9 +37,16 @@ func (s *twoStores) kv(w http.ResponseWriter, r *http.Request, token string, val
 	switch {
 	case isData && r.Method == http.MethodPost:
 		var in struct {
-			Data map[string]string `json:"data"`
+			Data    map[string]string `json:"data"`
+			Options struct {
+				CAS *int `json:"cas"`
+			} `json:"options"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in.Data == nil || in.Options.CAS != nil && values[data] != nil {
+			http.Error(w, `{"errors":["check-and-set parameter did not match the current version"]}`, http.StatusBadRequest)
+			return
+		}
 		values[data] = in.Data
 		w.WriteHeader(http.StatusOK)
 	case isMeta && r.Method == http.MethodGet && values[meta] == nil:
@@ -105,7 +117,6 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 // signed identity, at the place the product's ServiceAccount alone reads.
 func TestGitClientStore_EachRegionsValueLiesInItsOwnStore(t *testing.T) {
 	ctx := context.Background()
-	const path = "acme/sa/workspace/git-client-workspace/e1"
 	for region, isPeer := range map[string]bool{"": false, "region-a": false, "region-b": true} {
 		t.Run("region "+region, func(t *testing.T) {
 			s, store := newTwoStores(t)
@@ -119,8 +130,15 @@ func TestGitClientStore_EachRegionsValueLiesInItsOwnStore(t *testing.T) {
 			if err := store.Put(ctx, region, testGitClient, "id-1", "secret-1"); err != nil {
 				t.Fatal(err)
 			}
-			if want := map[string]string{"client_id": "id-1", "client_secret": "secret-1"}; !reflect.DeepEqual(here[path], want) || len(here) != 1 {
-				t.Errorf("stored %v at %v", here[path], here)
+			name := "region-a"
+			if isPeer {
+				name = "region-b"
+			}
+			if want := map[string]map[string]string{
+				testClientPlace: {"client_id": "id-1", "client_secret": "secret-1", "region": name},
+				testGrantPlace:  {},
+			}; !reflect.DeepEqual(here, want) {
+				t.Errorf("stored %v, want %v", here, want)
 			}
 			if len(there) != 0 {
 				t.Errorf("the other region's store holds %v", there)
@@ -143,12 +161,43 @@ func TestGitClientStore_EachRegionsValueLiesInItsOwnStore(t *testing.T) {
 	}
 }
 
+// TestGitClientStore_AGrantOutlivesItsClientsValue: a changed client leaves
+// what the person allowed the product; only Delete takes it. A place without its
+// grant counts as missing, so the next pass makes it again.
+func TestGitClientStore_AGrantOutlivesItsClientsValue(t *testing.T) {
+	ctx := context.Background()
+	s, store := newTwoStores(t)
+	put := func(id string) {
+		t.Helper()
+		if err := store.Put(ctx, "", testGitClient, id, "secret-of-"+id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("id-1")
+	s.own[testGrantPlace] = map[string]string{"grant": "of person 1"} // the product writes it
+	if err := store.Withdraw(ctx, "", testGitClient); err != nil {
+		t.Fatal(err)
+	}
+	if _, there := s.own[testClientPlace]; there || s.own[testGrantPlace]["grant"] == "" {
+		t.Errorf("after Withdraw: %v", s.own)
+	}
+	put("id-1")
+	if s.own[testGrantPlace]["grant"] == "" || s.own[testClientPlace]["client_id"] != "id-1" {
+		t.Errorf("after the change: %v", s.own)
+	}
+	delete(s.own, testGrantPlace)
+	if has, err := store.Has(ctx, "", testGitClient); err != nil || has {
+		t.Errorf("without the grant's place: has=%v, %v", has, err)
+	}
+}
+
 // TestGitClientStore_NoNameLeavesItsPlace: a name that would address another
 // path sends no request at all.
 func TestGitClientStore_NoNameLeavesItsPlace(t *testing.T) {
 	s, store := newTwoStores(t)
 	for _, ref := range []GitClientRef{
-		{"acme", "workspace", "../../other"}, {"acme/sa/x", "workspace", "a"}, {"acme", "", "a"}, {"acme", "*", "a"},
+		{"acme", "workspace", "../../other", "p"}, {"acme/sa/x", "workspace", "a", "p"}, {"acme", "", "a", "p"}, {"acme", "*", "a", "p"},
+		{"acme", "workspace", "a", "../q"}, {"acme", "workspace", "a", "p/q"}, {"acme", "workspace", "a", "+"},
 	} {
 		if err := store.Put(context.Background(), "", ref, "id", "secret"); err == nil {
 			t.Errorf("%+v was accepted", ref)

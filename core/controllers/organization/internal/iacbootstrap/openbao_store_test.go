@@ -291,9 +291,9 @@ func TestRoleIsAProducerOfBpOpenbao(t *testing.T) {
 	if len(paths) != 1 {
 		t.Fatalf("%s: %d entries of producers have the role %s, want 1", bpOpenbaoValues, len(paths), Role)
 	}
-	want := []string{"catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*", "+/sa/+/git-client-*"}
+	want := []string{"catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*", "+/sa/+/git-client-*", "+/sa/+/git-grant-*"}
 	if !reflect.DeepEqual(paths[0], want) {
-		t.Errorf("paths of %s = %q, want %q: the robot tokens, the Git clients and nothing else", Role, paths[0], want)
+		t.Errorf("paths of %s = %q, want %q: the robot tokens, the Git clients, the places of the grants and nothing else", Role, paths[0], want)
 	}
 	for _, robot := range []string{"acme" + RobotUserSuffix, FleetRobot} {
 		if !globMatch(want[0], RobotTokenPath(robot)) {
@@ -305,13 +305,16 @@ func TestRoleIsAProducerOfBpOpenbao(t *testing.T) {
 			t.Errorf("the pattern %q holds %q, which is no robot token", want[0], other)
 		}
 	}
-	ref := GitClientRef{Namespace: "acme", Account: "workspace", Declaration: "board"}
-	if path, err := ref.path(); err != nil || !globMatch(want[1], path) {
-		t.Errorf("the Git client's path %q (%v) lies outside %q", path, err, want[1])
-	}
-	for _, other := range []string{"acme/shared/git-client-board/e1", "acme/sa/workspace/model-key/e1"} {
-		if globMatch(want[1], other) {
-			t.Errorf("the pattern %q holds %q, which is no Git client", want[1], other)
+	ref := GitClientRef{Namespace: "acme", Account: "workspace", Declaration: "board", Person: "person-1"}
+	for i, place := range []string{gitClientPlace, gitGrantPlace} {
+		pattern := want[1+i]
+		if path, err := ref.path(place); err != nil || !globMatch(pattern, path) {
+			t.Errorf("the path %q (%v) lies outside %q", path, err, pattern)
+		}
+		for _, other := range []string{"acme/shared/" + place + "board/person-1", "acme/sa/workspace/model-key/e1"} {
+			if globMatch(pattern, other) {
+				t.Errorf("the pattern %q holds %q, which is no place of a Git client", pattern, other)
+			}
 		}
 	}
 }

@@ -52,6 +52,7 @@ func removeGitMembersFinalizer(org *orgapi.Organization) bool {
 // its work repository, in every region. The writer comes first: its deletion
 // ends the copying to the others. One region's fault does not hold the others.
 func (r *Reconciler) closeGitOrganization(ctx context.Context, gitOrg string) error {
+	defer r.sayGitMembersChanged()
 	var errs []error
 	for i, region := range r.GiteaClient.OAuthRegions() {
 		name := "the region that writes"

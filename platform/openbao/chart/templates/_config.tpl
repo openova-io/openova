@@ -161,10 +161,19 @@ access-recordings. Each region creates its own key under the same name, so
 with peers (.peers) it may also mint the token that lets it read the public
 keys of its namespace and service account in every peer region (role
 transit-keys of jwt-peer-<region>): a verifier is given all of them, and a
-signature of either region verifies after a failover. */ -}}
+signature of either region verifies after a failover. ACC-640: below its own
+account it may replace the value of one kind of place, git-grant-*: what the
+people who use the product allowed it at the Git server. It has no create and
+nothing on the metadata, so it writes only where the organization-controller
+made the place, for a product that declares a Git client and for a member of its
+Organization, and a place the controller removed stays closed to it. The longer
+path replaces the one above it, so it names read again. */ -}}
 {{- define "openbao.policy.workload" -}}
 path "mounted/data/{{ .ns }}/sa/{{ .sa }}/*" {
   capabilities = ["read"]
+}
+path "mounted/data/{{ .ns }}/sa/{{ .sa }}/git-grant-*" {
+  capabilities = ["read", "update"]
 }
 path "mounted/data/{{ .ns }}/shared/*" {
   capabilities = ["read"]
@@ -1146,8 +1155,9 @@ region the way pki/ is: its own intermediate, which the root signs. */ -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/sovereign-ops-peer" "payload" (dict "policy" (include "openbao.policy.sovereign-ops-peer" $ctx))) -}}
 {{- end -}}
 {{- /* SVC-638: what the organization-controller of a peer region may write
-here: the id and secret of a product's Git client, never read back. */ -}}
-{{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/git-client-peer" "payload" (dict "policy" (include "openbao.policy.producer" (dict "paths" (list "+/sa/+/git-client-*"))))) -}}
+here: the id and secret of a product's Git client and (ACC-640) the empty place
+of a person's grant, never read back. */ -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/git-client-peer" "payload" (dict "policy" (include "openbao.policy.producer" (dict "paths" (list "+/sa/+/git-client-*" "+/sa/+/git-grant-*"))))) -}}
 {{- end -}}
 {{- range $rn := keys $readerOf | sortAlpha -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/secrets-birth-readers-%s" $rn) "payload" (dict "policy" (include "openbao.policy.secrets-birth-readers" (dict "readers" (index $readerOf $rn) "kv" $kv "apps" $apps)))) -}}

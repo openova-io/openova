@@ -508,11 +508,13 @@ transitKeys: []
 #                 the robot's name, so gitea-robot-* is the narrowest pattern
 #                 of the grammar that holds both. And the id and secret of
 #                 each Git client a product declares (SVC-638), at
-#                 git-client-<declaration>/e1 below the subtree of the
-#                 declared service account, in every region's OpenBao: with
-#                 peers this policy also mints the identity token of the
-#                 peers' role git-client, whose policy holds that one
-#                 pattern.
+#                 git-client-<declaration>/<person> below the subtree of the
+#                 declared service account, and beside it the empty place
+#                 git-grant-<declaration>/<person> in which the product keeps
+#                 what that person allowed it (ACC-640), in every region's
+#                 OpenBao: with peers this policy also mints the identity
+#                 token of the peers' role git-client, whose policy holds
+#                 those two patterns.
 #   model-upstream-key
 #                 the Job model-meter-upstream-key of bp-model-gateway
 #                 (platform/model-gateway), on a Sovereign that uses its
@@ -566,6 +568,7 @@ producers:
     paths:
       - "catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*"
       - "+/sa/+/git-client-*"
+      - "+/sa/+/git-grant-*"
   - name: model-upstream-key
     serviceAccount: model-meter-upstream-key
     namespace: model-gateway

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -29,26 +30,51 @@ import (
 )
 
 // gitServer answers the four calls of an OAuth2 application the way Gitea
-// does: a create and every change issue a new secret, and a list shows none.
+// does: a create and every change issue a new secret, and a list shows none. It
+// knows one organization, "acme", with one team.
 type gitServer struct {
+	// people is the team: id at the sign-in → sign-in source. nil: no organization.
+	people  map[string]int64
 	name    string
 	apps    []gitea.OAuthApplication
 	last    int64
 	secrets int
 	writes  []string
-	down    bool
+	down    bool   // answers no call about applications
+	refuses string // a method that fails
 	log     *[]string
 }
 
 func (g *gitServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if g.down {
+	const path = "/api/v1/user/applications/oauth2"
+	first := r.URL.Query().Get("page") == "1"
+	switch {
+	case r.URL.Path == "/api/v1/orgs/acme/teams" && g.people != nil:
+		teams := []gitea.Team{}
+		if first {
+			teams = append(teams, gitea.Team{ID: 7, Name: "developers"})
+		}
+		_ = json.NewEncoder(w).Encode(teams)
+		return
+	case r.URL.Path == "/api/v1/teams/7/members":
+		members := []gitea.AdminUser{}
+		if first {
+			for person, source := range g.people {
+				members = append(members, gitea.AdminUser{Username: "u-" + person, LoginName: person, SourceID: source})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(members)
+		return
+	case !strings.HasPrefix(r.URL.Path, path):
+		http.Error(w, `{}`, http.StatusNotFound)
+		return
+	case g.down || r.Method == g.refuses:
 		http.Error(w, `{}`, http.StatusInternalServerError)
 		return
 	}
-	const path = "/api/v1/user/applications/oauth2"
 	if r.Method == http.MethodGet && r.URL.Path == path {
 		list := []gitea.OAuthApplication{}
-		if r.URL.Query().Get("page") == "1" {
+		if first {
 			for _, a := range g.apps {
 				a.ClientSecret = ""
 				list = append(list, a)
@@ -84,20 +110,23 @@ func (g *gitServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // secretStore is the secret stores of all regions: "<region>/<namespace>/
-// <account>/<declaration>" → "<id> <secret>".
+// <account>/<declaration>/<person>" → "<id> <secret>", and the grant that the
+// product wrote beside it ("" is a prepared place).
 type secretStore struct {
 	values  map[string]string
+	grants  map[string]string
 	failPut bool
 	log     *[]string
 }
 
 func placeOf(region string, ref iacbootstrap.GitClientRef) string {
-	return region + "/" + ref.Namespace + "/" + ref.Account + "/" + ref.Declaration
+	return region + "/" + ref.Namespace + "/" + ref.Account + "/" + ref.Declaration + "/" + ref.Person
 }
 
 func (s *secretStore) Has(_ context.Context, region string, ref iacbootstrap.GitClientRef) (bool, error) {
-	_, ok := s.values[placeOf(region, ref)]
-	return ok, nil
+	_, client := s.values[placeOf(region, ref)]
+	_, grant := s.grants[placeOf(region, ref)]
+	return client && grant, nil
 }
 
 func (s *secretStore) Put(_ context.Context, region string, ref iacbootstrap.GitClientRef, id, secret string) error {
@@ -106,12 +135,20 @@ func (s *secretStore) Put(_ context.Context, region string, ref iacbootstrap.Git
 	}
 	*s.log = append(*s.log, "put "+placeOf(region, ref))
 	s.values[placeOf(region, ref)] = id + " " + secret
+	s.grants[placeOf(region, ref)] += ""
+	return nil
+}
+
+func (s *secretStore) Withdraw(_ context.Context, region string, ref iacbootstrap.GitClientRef) error {
+	*s.log = append(*s.log, "withdraw "+placeOf(region, ref))
+	delete(s.values, placeOf(region, ref))
 	return nil
 }
 
 func (s *secretStore) Delete(_ context.Context, region string, ref iacbootstrap.GitClientRef) error {
 	*s.log = append(*s.log, "delete "+placeOf(region, ref))
 	delete(s.values, placeOf(region, ref))
+	delete(s.grants, placeOf(region, ref))
 	return nil
 }
 
@@ -148,9 +185,9 @@ func newGitClientWorld(t *testing.T, own, b []client.Object) *gitClientWorld {
 				return c.List(ctx, l, o...)
 			},
 		}).Build(),
-		gitA:  &gitServer{name: "a", log: steps},
+		gitA:  &gitServer{name: "a", log: steps, people: map[string]int64{ada: testSource}},
 		gitB:  &gitServer{name: "b", log: steps},
-		store: &secretStore{values: map[string]string{}, log: steps},
+		store: &secretStore{values: map[string]string{}, grants: map[string]string{}, log: steps},
 	}
 	srvA, srvB := httptest.NewServer(w.gitA), httptest.NewServer(w.gitB)
 	t.Cleanup(srvA.Close)
@@ -159,6 +196,7 @@ func newGitClientWorld(t *testing.T, own, b []client.Object) *gitClientWorld {
 	git.Followers = []gitea.Follower{{Region: "b", BaseURL: srvB.URL, Username: "admin", Password: "p"}}
 	w.regions = &consoleRegionResolution{Targets: []consoleRegionTarget{{Region: "a", Host: true, Client: w.own}, {Region: "b", Client: w.b}}}
 	w.r = &GitClientReconciler{Client: w.own, Git: git, Store: w.store, Log: logr.Discard(),
+		source:  func() int64 { return testSource },
 		Regions: func(context.Context) consoleRegionResolution { return *w.regions }}
 	return w
 }
@@ -186,7 +224,7 @@ func (w *gitClientWorld) want(apps map[string]string) {
 		for _, a := range g.apps {
 			got[a.Name] = strings.Join(a.RedirectURIs, " ")
 			if m := gitClientMark.FindStringSubmatch(a.Name); m != nil {
-				live[region+"/"+m[1]+"/"+m[3]+"/"+m[2]] = a.ClientID + " " + a.ClientSecret
+				live[region+"/"+m[1]+"/"+m[3]+"/"+m[2]+"/"+m[4]] = a.ClientID + " " + a.ClientSecret
 				if !a.Confidential {
 					w.t.Errorf("%s: %s is a public client", g.name, a.Name)
 				}
@@ -198,6 +236,9 @@ func (w *gitClientWorld) want(apps map[string]string) {
 	}
 	if !reflect.DeepEqual(w.store.values, live) {
 		w.t.Errorf("stored values\n got %v\nwant %v", w.store.values, live)
+	}
+	if got, want := slices.Sorted(maps.Keys(w.store.grants)), slices.Sorted(maps.Keys(live)); !slices.Equal(got, want) {
+		w.t.Errorf("places of grants\n got %v\nwant %v", got, want)
 	}
 }
 
@@ -218,8 +259,15 @@ func gitClientCM(namespace, body string) *corev1.ConfigMap {
 
 const (
 	goodGitClient = `{"name":"Board","redirectUri":"https://board.example/cb","scopes":["read:user","write:repository"],"serviceAccount":"board"}`
-	boardApp      = "Board (acme/board/board)"
 	boardURI      = "https://board.example/cb"
+
+	testSource = int64(3)
+	ada        = "5b0f7c1e-0000-4000-8000-00000000000a"
+	bob        = "5b0f7c1e-0000-4000-8000-00000000000b"
+	boardApp   = "Board (acme/board/board/" + ada + ")"
+	bobsApp    = "Board (acme/board/board/" + bob + ")"
+	adasPlace  = "/acme/board/board/" + ada
+	bobsPlace  = "/acme/board/board/" + bob
 )
 
 func registered(t *testing.T) *gitClientWorld {
@@ -271,7 +319,7 @@ func reasons(t *testing.T, c client.Client) []string {
 // in its own region's store, and a second pass that writes nothing.
 func TestGitClient_New(t *testing.T) {
 	w := registered(t)
-	if a, b := w.store.values["/acme/board/board"], w.store.values["b/acme/board/board"]; a == b || a == "" {
+	if a, b := w.store.values[adasPlace], w.store.values["b"+adasPlace]; a == b || a == "" {
 		t.Errorf("values %q and %q", a, b)
 	}
 	w.idle()
@@ -286,17 +334,22 @@ func TestGitClient_DeclaredInOneRegionOnly(t *testing.T) {
 }
 
 // TestGitClient_Changed: the same application takes the new values and the
-// stored secret is the new one; the old value goes before the change.
+// stored secret is the new one; the old value goes before the change. What the
+// person allowed stays.
 func TestGitClient_Changed(t *testing.T) {
 	w := registered(t)
 	id := w.gitA.apps[0].ClientID
+	w.store.grants[adasPlace] = "ada's grant"
 	w.declare([]client.Client{w.own, w.b}, strings.Replace(goodGitClient, "/cb", "/new", 1))
 	w.mustPass()
 	w.want(map[string]string{boardApp: "https://board.example/new"})
 	if w.gitA.apps[0].ClientID != id {
 		t.Error("the client id changed: every consent is lost")
 	}
-	if want := []string{"delete /acme/board/board", "a PATCH", "put /acme/board/board", "delete b/acme/board/board", "b PATCH", "put b/acme/board/board"}; !reflect.DeepEqual(*w.steps, want) {
+	if w.store.grants[adasPlace] != "ada's grant" {
+		t.Error("the grant is gone")
+	}
+	if want := []string{"withdraw " + adasPlace, "a PATCH", "put " + adasPlace, "withdraw b" + adasPlace, "b PATCH", "put b" + adasPlace}; !reflect.DeepEqual(*w.steps, want) {
 		t.Errorf("order\n got %v\nwant %v", *w.steps, want)
 	}
 	w.idle()
@@ -308,7 +361,7 @@ func TestGitClient_ChangedAccount(t *testing.T) {
 	w := registered(t)
 	w.declare([]client.Client{w.own, w.b}, strings.Replace(goodGitClient, `"serviceAccount":"board"`, `"serviceAccount":"other"`, 1))
 	w.mustPass()
-	w.want(map[string]string{"Board (acme/board/other)": boardURI})
+	w.want(map[string]string{"Board (acme/board/other/" + ada + ")": boardURI})
 	w.idle()
 }
 
@@ -423,7 +476,7 @@ func TestGitClient_AStoppedPassIsRepaired(t *testing.T) {
 	w.store.failPut = false
 	w.mustPass()
 	w.want(map[string]string{boardApp: boardURI})
-	delete(w.store.values, "b/acme/board/board")
+	delete(w.store.values, "b"+adasPlace)
 	w.mustPass()
 	w.want(map[string]string{boardApp: boardURI})
 	if len(w.gitA.writes) != 0 {
@@ -432,14 +485,15 @@ func TestGitClient_AStoppedPassIsRepaired(t *testing.T) {
 	w.idle()
 }
 
-// TestGitClient_OneOfTwo: a second application of the same declaration goes.
+// TestGitClient_OneOfTwo: which of two applications of one person the stored
+// secret belongs to is not known, so both go and a new one comes.
 func TestGitClient_OneOfTwo(t *testing.T) {
 	w := registered(t)
 	extra := w.gitA.apps[0]
 	extra.ID, extra.ClientID = 77, "extra"
 	w.gitA.apps, w.gitA.last = append(w.gitA.apps, extra), 77
 	w.mustPass()
-	if len(w.gitA.apps) != 1 || w.gitA.apps[0].ID != 1 {
+	if len(w.gitA.apps) != 1 || w.gitA.apps[0].ID != 78 {
 		t.Errorf("applications: %+v", w.gitA.apps)
 	}
 	w.want(map[string]string{boardApp: boardURI})
@@ -454,7 +508,7 @@ func TestGitClient_ARegionThatIsDownHoldsNoOther(t *testing.T) {
 	if _, err := w.pass(); err == nil || !strings.Contains(err.Error(), "git server of region") {
 		t.Errorf("error: %v", err)
 	}
-	if len(w.gitB.apps) != 1 || w.store.values["b/acme/board/board"] == "" {
+	if len(w.gitB.apps) != 1 || w.store.values["b"+adasPlace] == "" {
 		t.Errorf("region b: %+v, %v", w.gitB.apps, w.store.values)
 	}
 	w.gitA.down = false
