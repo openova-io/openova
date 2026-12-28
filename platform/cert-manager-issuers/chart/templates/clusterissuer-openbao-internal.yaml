@@ -25,7 +25,7 @@ clusterissuers.yaml. In a secondary region (SEC-252) pki/ holds that
 region's own intermediate, signed by the root in the primary region's
 OpenBao (bp-openbao values §pki, templates/pki-bootstrap-job.yaml), so both
 issuers sign there under the same root; until that intermediate is set,
-OpenBao refuses their requests.
+neither is Ready there and their requests wait.
 
 The listener (SEC-330). Both dial the listener of the stage
 (templates/_openbao-listener.tpl). On https they check it against ca.crt of

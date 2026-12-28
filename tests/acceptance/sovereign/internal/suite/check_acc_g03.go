@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -21,6 +22,12 @@ const (
 	accG03Pod     = "tests/acceptance/sovereign/fixtures/access/g03/conformance-pod.yaml"
 	accG03Session = "tests/acceptance/sovereign/fixtures/access/g03/session.yaml"
 )
+
+// accG03Key is a PEM private key of any kind: its first line, header lines where it has them, and the start of its
+// body. kubectl prints a line end inside a value as \n, inside a value that is JSON itself as \\n. The first line alone
+// is no key: the ConfigMap access-review-rules holds the pattern by which the session review finds a printed key.
+var accG03Key = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----` +
+	`(?:(?:\\+[nrt]|\s)+[A-Za-z-]+: [^\\\n]*)*(?:\\+[nrt]|\s)*[A-Za-z0-9+/]{16}`)
 
 type accG03Check struct {
 	kubectl kubectlFunc
@@ -123,7 +130,7 @@ func (c accG03Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 	}) {
 		return nil
 	}
-	checkStep(rec, accG03ID, 3, "no Secret was created in guacamole or in the check's namespace, and no ConfigMap, pod annotation or session there holds PRIVATE KEY", func(ev Evidence) error {
+	checkStep(rec, accG03ID, 3, "no Secret was created in guacamole or in the check's namespace, and no ConfigMap, pod annotation or session there holds a private key", func(ev Evidence) error {
 		after, err := (accG14Check{kubectl: c.kubectl}).secrets(ctx, region, ns)
 		if err != nil {
 			return err
@@ -133,14 +140,14 @@ func (c accG03Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 			return fmt.Errorf("the Secrets changed: before %v, after %v", before, after)
 		}
 		for _, n := range []string{accG14NS, ns} {
-			for _, args := range [][]string{{"configmaps,pods", "-o", `jsonpath={range .items[*]}{.kind}/{.metadata.name} {.metadata.annotations} {.data}{"\n"}{end}`},
+			for _, args := range [][]string{{"configmaps,pods", "-o", `jsonpath={range .items[*]}{.kind}/{.metadata.name} {.metadata.annotations} {.data} {.spec}{"\n"}{end}`},
 				{"accesssessions", "-o", "json"}} {
 				out, err := c.kubectl(region, ctx, nil, append([]string{"-n", n, "get"}, args...)...)
 				if err != nil {
 					return err
 				}
-				if strings.Contains(string(out), "PRIVATE KEY") {
-					return fmt.Errorf("a %s of namespace %s holds PRIVATE KEY", args[0], n)
+				if accG03Key.Match(out) {
+					return fmt.Errorf("a %s of namespace %s holds a private key", args[0], n)
 				}
 			}
 		}

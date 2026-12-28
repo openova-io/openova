@@ -165,10 +165,7 @@ func (r *runner) j1(ctx context.Context) bool {
 		if res.Status >= 200 && res.Status < 300 {
 			r.app.Created = true
 		}
-		if res.Status != 201 {
-			return fmt.Errorf("HTTP %d (want 201): %s", res.Status, trunc(string(res.Body), 300))
-		}
-		return nil
+		return installAccepted(res)
 	}) {
 		return false
 	}
