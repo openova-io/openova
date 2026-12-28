@@ -3,6 +3,8 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -158,6 +160,46 @@ func TestAdminRelaunch_SaysThatAnotherChangeRuns(t *testing.T) {
 	}
 	if took := time.Since(begun); took > 2*userWait {
 		t.Errorf("he waited %s", took)
+	}
+}
+
+// answeringStore is a store whose every change ends with one error, at once.
+type answeringStore struct {
+	*oneTenantStore
+	err error
+}
+
+func (s answeringStore) LaunchTenant(context.Context, string, string, string, string, store.Commerce) (*store.Tenant, error) {
+	return nil, s.err
+}
+
+func (s answeringStore) UpdateTenant(context.Context, string, func(*store.Tenant) error) (*store.Tenant, error) {
+	return nil, s.err
+}
+
+// The end of the wait can come back from the database, as an error of its own
+// and before the handler's time is over. The person is told the same.
+func TestAWaitTheDatabaseEndedIsAnsweredLikeEveryOther(t *testing.T) {
+	database := errors.New("(InternalError) i/o timeout")
+	inVain := answeringStore{parkedOrder(), fmt.Errorf("store: update tenant: %w: %w", store.ErrAnotherChange, database)}
+	broken := answeringStore{parkedOrder(), database}
+	change := func(s answeringStore) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		changeOrganization(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", "missing", "failed", func(*store.Tenant) error { return nil })
+		return rec
+	}
+	relaunch := func(s answeringStore) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		(&Handler{}).adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed, store.Commerce{})
+		return rec
+	}
+	for name, send := range map[string]func(answeringStore) *httptest.ResponseRecorder{"change": change, "relaunch": relaunch} {
+		if rec := send(inVain); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "another change of this organization is still running, try again") {
+			t.Errorf("%s, waited in vain: %d %s, want that another change runs", name, rec.Code, rec.Body)
+		}
+		if rec := send(broken); strings.Contains(rec.Body.String(), "another change of this organization") {
+			t.Errorf("%s, the database failed: %d %s, and no other change runs", name, rec.Code, rec.Body)
+		}
 	}
 }
 

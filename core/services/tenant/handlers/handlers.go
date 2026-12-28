@@ -148,7 +148,7 @@ func changeOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 	case err == nil || refused != nil:
 	case errors.Is(err, store.ErrTenantNotFound):
 		respond.Error(w, http.StatusNotFound, missing)
-	case wait.Err() != nil:
+	case waitedInVain(wait, err):
 		stillChanging(w, id, err)
 	default:
 		slog.Error("the Organization could not be changed", "tenant_id", id, "error", err)
@@ -449,7 +449,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		}
 		defer org.Release()
 		won, err := takeUpUnpaidOrder(r.Context(), org, tenant)
-		if errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrAnotherChange) {
 			stillChanging(w, tenant.ID, err)
 			return
 		}

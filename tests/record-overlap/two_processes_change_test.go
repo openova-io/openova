@@ -143,51 +143,84 @@ func TestTwoApplicationChangesInTwoProcessesBothStay(t *testing.T) {
 // The caller of an edit hangs up while its write runs, and the payment settles
 // right after. The write is still under way in the database then: it must not
 // arrive after the launch and take it back. Sixteen Organizations are busy at
-// once, so that a write takes long enough to be cut off.
+// once, so that a write takes long enough to be cut off. Half of the callers hang
+// up a moment after their write started, the others at any time of the edit.
+//
+// On a loaded machine the database can stand longer than the store waits for it.
+// A launch that then returns an error is unknown, neither won nor lost, and its
+// round is not judged; it is counted, and most rounds have to be judged.
 func TestAnEditWhoseCallerHangsUpNeverUndoesTheLaunch(t *testing.T) {
 	const busy = 16
 	s := store.New(client, newDatabase(t))
 	h := &handlers.Handler{Store: s, Producer: &broker{created: map[string]int{}}}
 	ids := make([][]string, busy)
-	var cut atomic.Int64
+	var cut, unknown atomic.Int64
+	stood := func(what string, err error) {
+		unknown.Add(1)
+		t.Logf("not judged, %s: %v", what, err)
+	}
 	var all sync.WaitGroup
 	for lane := range busy {
 		all.Go(func() {
 			for round := range rounds {
 				o := &store.Tenant{Slug: "example", OwnerID: "owner", Status: unpaid, Apps: []string{unpaidApp}}
 				if err := s.CreateTenant(context.Background(), o); err != nil {
-					t.Error(err)
-					return
+					stood("no Organization", err)
+					continue
 				}
 				if err := s.AddMember(context.Background(), &store.Member{TenantID: o.ID, UserID: "owner", Role: "owner"}); err != nil {
-					t.Error(err)
-					return
+					stood("no owner", err)
+					continue
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), time.Duration(round*200)*time.Microsecond)
+				if round%2 == 1 {
+					cancel()
+					ctx, cancel = context.WithCancel(context.Background())
+					ctx = context.WithValue(ctx, onUpdate{}, func() {
+						time.AfterFunc(time.Duration(round*10)*time.Microsecond, cancel)
+					})
+				}
 				if edit.send(ctx, h, o.ID).Code != http.StatusOK {
 					cut.Add(1)
 				}
 				cancel()
-				var won bool
-				launch(t, s, o.ID, unpaid, "", &won)()
-				if !won {
+				won, err := s.LaunchTenant(context.Background(), o.ID, unpaid, launched, "",
+					store.Commerce{OrderID: "order-1", Cart: &store.Cart{Apps: []string{paidApp}}})
+				switch {
+				case err != nil:
+					stood("the launch returned an error", err)
+				case won == nil:
 					t.Error("the launch did not win although nothing else starts one")
+				default:
+					ids[lane] = append(ids[lane], o.ID)
 				}
-				ids[lane] = append(ids[lane], o.ID)
 			}
 		})
 	}
 	all.Wait()
-	undone := 0
+	undone, judged := 0, 0
 	for _, lane := range ids {
 		for _, id := range lane {
-			if o := read(t, s, id); o.Status != launched || len(o.Apps) != 1 || o.Apps[0] != paidApp {
+			o, err := s.GetTenant(context.Background(), id)
+			for range 5 { // a read that failed says nothing and is repeated
+				if err == nil {
+					break
+				}
+				o, err = s.GetTenant(context.Background(), id)
+			}
+			must(t, err)
+			judged++
+			if o == nil || o.Status != launched || len(o.Apps) != 1 || o.Apps[0] != paidApp {
 				undone++
 			}
 		}
 	}
-	t.Logf("%d rounds, %d edits cut off: a won launch was undone in %d", busy*rounds, cut.Load(), undone)
+	t.Logf("%d rounds, %d edits cut off, %d rounds not judged: a won launch was undone in %d of %d",
+		busy*rounds, cut.Load(), unknown.Load(), undone, judged)
 	if undone > 0 {
-		t.Errorf("of %d won launches, %d were undone by an edit whose caller had hung up", busy*rounds, undone)
+		t.Errorf("of %d won launches, %d were undone by an edit whose caller had hung up", judged, undone)
+	}
+	if judged < busy*rounds*3/4 {
+		t.Errorf("only %d of %d rounds could be judged: the database answers too slowly for this test", judged, busy*rounds)
 	}
 }

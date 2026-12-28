@@ -404,7 +404,7 @@ func (h *Handler) adminRelaunch(w http.ResponseWriter, r *http.Request, s launch
 	ctx, cancel := context.WithTimeout(r.Context(), userWait)
 	defer cancel()
 	t, err := h.launchFrom(ctx, s, id, from, c)
-	if errors.Is(err, context.DeadlineExceeded) && t == nil {
+	if t == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrAnotherChange)) {
 		stillChanging(w, id, err)
 		return
 	}
