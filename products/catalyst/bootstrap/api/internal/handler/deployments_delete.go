@@ -154,6 +154,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	// that it is gone and writes no file again after Step 1.
 	h.deployments.Delete(id)
 	h.loops.Wake(id) // its standing loops end now
+	notifyRegistrar(h).Remove(id)
 
 	// Step 1 — on-disk record delete. Best-effort; surface a "note" but
 	// don't fail the response if the underlying file is already missing.

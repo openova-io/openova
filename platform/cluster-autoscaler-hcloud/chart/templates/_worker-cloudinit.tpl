@@ -20,8 +20,9 @@ workerCloudInitFrom takes a dict:
 {{/*
 workerRegistries: /etc/rancher/k3s/registries.yaml as one line of JSON, the
 rule of contract C5 (Go form: upstream.Variables.RegistriesYAML; tofu form:
-local.registry_mirror_yaml_hetzner). Each proxy name lists this region's
-registry, then (while sovereignConsume is origin) its origin, with a rewrite
+local.registry_mirror_yaml_hetzner). Each proxy name lists (while
+sovereignConsume is origin) its origin, then this region's registry, which runs
+only once its Blueprint is installed (SOV-654), with a rewrite
 to its project path when that is not empty; then LOCAL_REGISTRY_HOST, then
 ORIGIN_REGISTRY_HOST (while origin, unless it is a proxy name), then "*".
 toJson sorts the keys as tofu jsonencode does.
@@ -40,7 +41,7 @@ toJson sorts the keys as tofu jsonencode does.
 {{- range $n, $p := $projects -}}
   {{- $o := default $originHost (toString (get $endpoints $n)) -}}
   {{- $ep := list $local -}}
-  {{- if $originOn -}}{{- $ep = append $ep $o -}}{{- end -}}
+  {{- if $originOn -}}{{- $ep = list $o $local -}}{{- end -}}
   {{- $m := dict "endpoint" $ep -}}
   {{- if ne (toString $p) "" -}}
     {{- $_ := set $m "rewrite" (dict "(.*)" (printf "%s/$1" $p)) -}}
@@ -54,7 +55,7 @@ toJson sorts the keys as tofu jsonencode does.
 {{- end -}}
 {{- $_ := set $mirrors (toString $w.localRegistryHost) (dict "endpoint" (list $local)) -}}
 {{- if and $originOn (not (hasKey $projects (toString $w.originRegistryHost))) -}}
-  {{- $_ := set $mirrors (toString $w.originRegistryHost) (dict "endpoint" (list $local $originHost)) -}}
+  {{- $_ := set $mirrors (toString $w.originRegistryHost) (dict "endpoint" (list $originHost $local)) -}}
 {{- end -}}
 {{- $_ := set $mirrors "*" (dict "endpoint" (list $local)) -}}
 {{- $configs := dict -}}

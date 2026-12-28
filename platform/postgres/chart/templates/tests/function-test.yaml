@@ -9,9 +9,12 @@ pg_isready. The script is POSIX sh: tests/postgres-render.sh refuses the string
 "/bin/bash" in a replica-side render. The test dials the Cluster of this region: `<instance>-rw`, or
 `<instance>-replica-rw` on a replica half.
 
-Three cases, decided at render time:
+Four cases, decided at render time:
   - databases[] is empty: nothing to log in to; it passes with the reason
     "no databases declared".
+  - this is a replica side whose database pair is not switched on yet
+    (bp-postgres.preFlipSecondary): this region runs no Cluster, so there is
+    nothing to dial; it passes with that reason.
   - this is a replica side (bp-postgres.isReplicaSide), whose credentials
     exist only once the primary region's copy has reached this region's
     store, or the instance declares no static role for the test
@@ -47,8 +50,12 @@ it dials, and nothing else; the CSI driver, not the Pod, reaches OpenBao.
 {{- $test := include "bp-postgres.functionTestRole" . | default "null" | fromJson }}
 {{- $mode := "write" }}
 {{- $why := "" }}
+{{- $none := "no databases declared" }}
 {{- if not .Values.databases }}
 {{- $mode = "none" }}
+{{- else if include "bp-postgres.preFlipSecondary" . }}
+{{- $mode = "none" }}
+{{- $none = "no database Cluster in this region until the database pair is switched on" }}
 {{- else if include "bp-postgres.isReplicaSide" . }}
 {{- $mode = "ready" }}
 {{- $why = "this is a replica side, so no login was tried" }}
@@ -178,7 +185,7 @@ spec:
               fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
               oneline() { printf '%s' "$1" | tr '\n' ' ' | cut -c1-200; }
               if [ "${TEST_MODE}" = "none" ]; then
-                echo "FUNCTION-TEST pass {{ .Chart.Name }} no databases declared"
+                echo "FUNCTION-TEST pass {{ .Chart.Name }} {{ $none }}"
                 exit 0
               fi
               if [ "${TEST_MODE}" = "ready" ]; then

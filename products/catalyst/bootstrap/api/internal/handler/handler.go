@@ -72,6 +72,8 @@ type Handler struct {
 	loops lifecycle.Loops
 	// followerDeliveries — when a pass last changed a follower region's inputs (#7902, crossregion.InputSync).
 	followerDeliveries crossregion.Deliveries
+	// WiringGit — commits the wiring of this Sovereign's regions once Flux owns it (SOV-650); nil without a commit library.
+	WiringGit crossregion.GitWiring
 
 	// jobsSeedInFlight guards the BACKGROUND jobs.Store refresh (#6749). The
 	// /jobs read path used to run chrootSeedJobsStoreIfEmpty +

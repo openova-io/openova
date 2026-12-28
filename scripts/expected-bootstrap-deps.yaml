@@ -107,7 +107,8 @@ slots:
     # is hostNetwork and the P2P mesh rides the pod network (CNI must be Ready).
     # Self-contained per cluster — no cross-plane/cross-region image path. The
     # post-cutover registry-pivot (ghcr → local Harbor) is a SEPARATE later step.
-    depends_on: [bp-cilium]
+    # Its bundled mysql and redis bind volumes: storage-ready.
+    depends_on: [bp-cilium, storage-ready]
     wave: present
   - slot: 7
     name: bp-nats-jetstream
@@ -316,9 +317,11 @@ slots:
     name: storage-ready
     # The neutral storage gate (chart bp-storage-ready). Its hook Job exits 0
     # when the StorageClass named by SOVEREIGN_CNPG_STORAGE_CLASS is the
-    # cluster default; it waits at most 10 minutes, then Flux retries. Only
-    # Flux is needed to install it.
-    depends_on: [bp-flux]
+    # cluster default; it waits at most 10 minutes, then Flux retries. It
+    # starts after the release that brings the class: the slot names it by the
+    # variable STORAGE_DRIVER_RELEASE, whose value each provider pack states.
+    # check-bootstrap-deps.sh puts the value of every pack here.
+    depends_on: [bp-flux, "${STORAGE_DRIVER_RELEASE}"]
     wave: W2.K1
   - slot: 15b
     name: bp-secrets-store-csi
@@ -409,7 +412,7 @@ slots:
     # (placement.yaml) — the generator adds the bp-rtz-vcluster runtime edge
     # (the vc-rtz Secret doesn't exist until that HR is Ready). Same pattern as
     # loki/mimir/tempo declaring bp-mgmt-vcluster.
-    depends_on: [bp-flux, bp-cert-manager]
+    depends_on: [bp-flux, bp-cert-manager, storage-ready]
     wave: W2.K1
   - slot: 19
     name: bp-harbor
@@ -499,15 +502,15 @@ slots:
   # overlay that flips any of them to SeaweedFS S3 MUST re-add the edge.
   - slot: 22
     name: bp-loki
-    depends_on: []
+    depends_on: [storage-ready]
     wave: W2.K2
   - slot: 23
     name: bp-mimir
-    depends_on: []
+    depends_on: [storage-ready]
     wave: W2.K2
   - slot: 24
     name: bp-tempo
-    depends_on: []
+    depends_on: [storage-ready]
     wave: W2.K2
   - slot: 25
     name: bp-grafana
@@ -631,7 +634,7 @@ slots:
     # (placement.yaml) — the generator adds the bp-rtz-vcluster runtime edge
     # (the vc-rtz Secret doesn't exist until that HR is Ready). Same pattern as
     # loki/mimir/tempo declaring bp-mgmt-vcluster.
-    depends_on: []
+    depends_on: [storage-ready]
     wave: W2.K4
   - slot: 40
     name: bp-llm-gateway
@@ -944,11 +947,12 @@ slots:
   # enforces its CiliumNetworkPolicies and publishes the global Service,
   # bp-nats-jetstream is the bus of the meter, bp-axon the simulation back end,
   # bp-secrets-store-csi the driver that mounts the parent's key when the back
-  # end upstream is on. Not bp-catalyst-platform: it is suspended outside the
-  # primary region.
+  # end upstream is on, bp-catalyst-platform the release that brings the
+  # definition the meter lists; its readyExpr passes outside the primary region,
+  # where that release is suspended and no meter runs.
   - slot: 81
     name: bp-model-gateway
-    depends_on: [bp-cilium, bp-nats-jetstream, bp-axon, bp-model-gateway-controller, bp-secrets-store-csi]
+    depends_on: [bp-cilium, bp-nats-jetstream, bp-axon, bp-model-gateway-controller, bp-secrets-store-csi, bp-catalyst-platform]
     wave: present
   - slot: 81a
     name: bp-model-gateway-controller

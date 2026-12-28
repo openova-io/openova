@@ -423,7 +423,7 @@ export function ResourcesListPage() {
                 className={
                   'rounded px-3 py-1 text-sm font-medium transition-colors ' +
                   (active
-                    ? 'bg-[var(--color-brand-500,#6366f1)] text-white'
+                    ? 'bg-[var(--color-brand-500)] text-[var(--color-on-brand)]'
                     : 'text-[var(--color-text-dim,#94a3b8)] hover:bg-[var(--color-bg-3,#1e293b)]')
                 }
                 data-testid={`resources-kind-tab-${k.id}`}
@@ -462,7 +462,7 @@ export function ResourcesListPage() {
           </label>
           <Link
             to={`${basePath}/resources/apply` as never}
-            className="rounded bg-[var(--color-brand-500,#6366f1)] px-3 py-1 text-sm text-white hover:opacity-90"
+            className="rounded bg-[var(--color-brand-500)] px-3 py-1 text-sm text-[var(--color-on-brand)] hover:bg-[var(--color-brand-400)] active:bg-[var(--color-brand-600)]"
             data-testid="resources-apply-cta"
           >
             Apply YAML

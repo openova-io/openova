@@ -2,14 +2,15 @@
 ScheduledBackup of the database cluster (decision record 0036, B1 database
 row; FND-183; the helpers bp-postgres.backup* of _helpers.tpl). It renders
 with the Cluster (the same enabled and CNPG API gates as cluster.yaml and
-replica-cluster.yaml) when backup.objectStore.bucket is set: a base backup of
+replica-cluster.yaml, so none on a pre-flip secondary, which runs no Cluster)
+when backup.objectStore.bucket is set: a base backup of
 the Cluster this release renders, on backup.schedule (six fields, seconds
 first), owned by the ScheduledBackup, and one at once when it is created, so
 that the archived write-ahead log has a base from the start. It is named after
 the archive: a new life of the database gets a new one, and with it its first
 base backup at once.
 */ -}}
-{{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (include "bp-postgres.backupOn" .) }}
+{{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (include "bp-postgres.backupOn" .) (not (include "bp-postgres.preFlipSecondary" .)) }}
 {{- $cluster := include "bp-postgres.backupCluster" . }}
 {{- $namespace := include "bp-postgres.namespace" . }}
 {{- $name := include "bp-postgres.cnpgArchiveName" . }}

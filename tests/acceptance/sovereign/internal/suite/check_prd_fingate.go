@@ -1862,7 +1862,8 @@ if bao token revoke -self >/dev/null 2>&1; then echo revoked=yes; else echo revo
 const fgtKCScript = `set -eu
 c=/tmp/gate-prd-fingate.kcadm.$$
 trap 'rm -f "$c"' EXIT
-KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD" "$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" >/dev/null
+p=$(cat "$KC_BOOTSTRAP_ADMIN_PASSWORD_FILE")
+KC_CLI_PASSWORD="$p" "$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" >/dev/null
 kc() { "$k" "$@" --config "$c" -r "$REALM"; }
 case "$MODE" in
 user-up|user-down) what=users q=username ;;

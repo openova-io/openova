@@ -100,7 +100,8 @@ func TestChildVariablesOriginAddresses(t *testing.T) {
 					t.Errorf("no mirror entry for %s", name)
 					continue
 				}
-				if want := []string{local, wantEndpoints[name]}; !reflect.DeepEqual(m.Endpoint, want) {
+				// Before the cutover the own registry is the last (SOV-654).
+				if want := []string{wantEndpoints[name], local}; !reflect.DeepEqual(m.Endpoint, want) {
 					t.Errorf("%s: endpoints %v, want %v", name, m.Endpoint, want)
 				}
 				if path == "" && m.Rewrite != nil {

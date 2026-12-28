@@ -25,9 +25,10 @@ policy already covers them).
 
 Renders only when NOT active-hot-standby (the AHS path's own netpol already
 carries the carve-out) AND the netpol is enabled AND a Cluster is actually
-rendered (the postgresql.cnpg.io/v1 capability gate — same as cluster.yaml).
+rendered (the postgresql.cnpg.io/v1 capability gate and the side gate, both
+the same as cluster.yaml: a pre-flip secondary runs no Cluster, SOV-649).
 */ -}}
-{{- if and (ne (toString .Values.enabled) "false") (not (include "bp-postgres.activeHotStandby" .)) .Values.topology.networkPolicy.enabled (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") }}
+{{- if and (ne (toString .Values.enabled) "false") (not (include "bp-postgres.activeHotStandby" .)) (not (include "bp-postgres.isReplicaSide" .)) .Values.topology.networkPolicy.enabled (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

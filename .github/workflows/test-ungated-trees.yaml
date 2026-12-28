@@ -65,6 +65,7 @@ on:
       - 'products/ops-records/**'
       - 'tools/chart-upgrade/**'
       - 'scripts/ci-runner/**'
+      - '.github/actions/sign-and-attest/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
       - '**/go.mod'
@@ -97,6 +98,7 @@ on:
       - 'products/ops-records/**'
       - 'tools/chart-upgrade/**'
       - 'scripts/ci-runner/**'
+      - '.github/actions/sign-and-attest/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
       - '**/go.mod'
@@ -322,6 +324,19 @@ jobs:
           "$RUNNER_TEMP/bin/ownci" publishes -repo .
           -list scripts/ci-runner/push-run.txt -secrets scripts/ci-runner/push-secrets.txt
           -not-run scripts/ci-runner/not-run.txt -job-drop scripts/ci-runner/job-drop-push.txt
+
+  # The signing step of every image build and chart release, run with stand-in cosign and Syft
+  # commands, and the comparison with the runner's copy of the action. No key and no registry.
+  signing-step:
+    name: sh test — .github/actions/sign-and-attest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PyYAML
+        run: python3 -m pip install --quiet pyyaml
+      - name: Sign, attest and verify, against a registry that serves writes late
+        run: bash .github/actions/sign-and-attest/test-sign.sh
 
   pool-domain-manager:
     name: go test — core/pool-domain-manager (+ Postgres reservation integration)
