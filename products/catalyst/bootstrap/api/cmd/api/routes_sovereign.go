@@ -40,12 +40,14 @@ func registerPublicSovereign(r chi.Router, d routeDeps) {
 	// exists on the child yet, so there the parent proves itself with a token
 	// it signed for this Sovereign and this route (internal/parentcall). On a
 	// parent the caller is a region's first-boot script, and the handler
-	// demands the bearer token of its deployment.
+	// demands the bearer token of its deployment. A Sovereign that is a parent
+	// itself takes both calls (childRegions).
 	// Earlier registration inside the auth group (rg) caused mothership
 	// POSTs to 401, suppressing the D16 fan-out silently. Bytes never
 	// leave the chroot disk or enter logged structs (INVIOLABLE-PRINCIPLES #10).
 	r.Group(func(r chi.Router) {
-		r.Use(onSovereign(newParentCalls(d.log).Only(parentcall.SecondaryKubeconfig)))
+		fromParent := newParentCalls(d.log).Only(parentcall.SecondaryKubeconfig)
+		r.Use(onSovereign(childRegions(d.self.Mothership, fromParent)))
 		r.Post("/api/v1/sovereign/secondary-kubeconfig", h.HandleSovereignSecondaryKubeconfig)
 	})
 }

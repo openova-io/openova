@@ -200,7 +200,7 @@ func (h *Handler) GetDashboardTreemap(w http.ResponseWriter, r *http.Request) {
 	// Node labels (`openova.io/region` / `topology.kubernetes.io/region`)
 	// are missing — common on HCS where Huawei CCM doesn't stamp the
 	// topology label. Without this fallback, dimensionKey returns the
-	// raw clusterID (e.g. `afc8800bc03751c6` / `hw-me-east-215-a-rtz-prod`)
+	// raw clusterID (e.g. a deployment id / `hw-ab-east-1-a-rtz-prod`)
 	// as the "region" label, producing meaningless bucket names.
 	//
 	// Convention: primary clusterID = `<depID>` (or
@@ -250,17 +250,7 @@ func (h *Handler) GetDashboardTreemap(w http.ResponseWriter, r *http.Request) {
 	}
 	clusterIDs := []string{clusterID}
 	if wantFanOut {
-		// h.k8sCache.Clusters() returns every registered ID. Primary
-		// is included; deduplicate via the local map. When PR B ships
-		// the mothership handover hook, secondaries land here.
-		seen := map[string]struct{}{clusterID: {}}
-		for _, cid := range h.k8sCache.Clusters() {
-			if _, ok := seen[cid]; ok {
-				continue
-			}
-			seen[cid] = struct{}{}
-			clusterIDs = append(clusterIDs, cid)
-		}
+		clusterIDs = h.deploymentScopedClusterIDs(clusterID)
 	}
 
 	var rows []podRow
@@ -431,7 +421,7 @@ type podRow struct {
 // vCluster is still a vCluster.
 //
 // The second signal is the control-plane pod itself: the loft-sh chart labels
-// it `app=vcluster` (verified live on hw292 region A, read-only: the ONLY
+// it `app=vcluster` (verified live in one region, read-only: the ONLY
 // `app=vcluster` pod cluster-wide is `uatco/vcluster-0` — no false positive in
 // vcluster-system or any platform namespace). This is the same third-source
 // signal topology_loader.go:995-1010 already uses to stop reporting
@@ -552,7 +542,7 @@ func buildPodRows(pods, pvcs, podMetrics, namespaces, nodes, replicaSets []*unst
 		// G77 #2624: when every label lookup misses (HCS doesn't stamp
 		// topology labels by default), fall back to the cluster's
 		// declared cloudRegion. dimensionKey then groups by real region
-		// codes (`me-east-215-a`, `me-east-215-b`) instead of the raw
+		// codes (`ab-east-1-a`, `ab-east-1-b`) instead of the raw
 		// clusterID hex.
 		if region == "" && clusterCloudRegion != "" {
 			region = clusterCloudRegion
