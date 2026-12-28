@@ -105,6 +105,9 @@ type Controller struct {
 	// none, or nil = no writer lease): every group whose Primary is there
 	// moves on its loss (transition.Policy.PromotedFrom).
 	PromotedFrom func() string
+	// Drill measures a declared loss of the writer region, after each tick
+	// (nil = no writer lease, so no survivor to measure).
+	Drill func(context.Context) error
 
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
@@ -140,6 +143,11 @@ func (c *Controller) Start(ctx context.Context) error {
 	for {
 		if err := c.Reconcile(ctx); err != nil {
 			c.log().Warn("continuum tick", "err", err)
+		}
+		if c.Drill != nil {
+			if err := c.Drill(ctx); err != nil {
+				c.log().Warn("continuum loss drill", "err", err)
+			}
 		}
 		select {
 		case <-ctx.Done():

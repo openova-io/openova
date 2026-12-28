@@ -95,9 +95,15 @@ instance:
     log_statement: "ddl"
     log_min_duration_statement: "1000"
 
-  # enableSuperuserAccess keeps a -superuser Secret for incident-response
-  # introspection (consistent with the legacy per-consumer Clusters).
-  enableSuperuserAccess: true
+  # enableSuperuserAccess: whether the superuser `postgres` has a password.
+  # Off: no program logs in with one. CNPG then deletes the
+  # <instance>-superuser Secret it generated and sets the password to NULL on
+  # the primary, which the standby in the other region replays; a password
+  # that was handed out before opens nothing any more. The operator, the
+  # Database objects and the retire gate use the local socket of the server's
+  # Pod, and so does an operator who has to look inside:
+  # `kubectl exec <instance>-1 -c postgres -- psql`.
+  enableSuperuserAccess: false
 
   monitoring:
     enablePodMonitor: false
@@ -144,8 +150,8 @@ topology:
   # ── Split-side — WHICH HALF of the cross-region pair this install renders.
   # primary|replica|secondary (secondary aliases replica so the bootstrap-kit
   # substitutes the per-region SOVEREIGN_REGION_ROLE verbatim). Empty/unset →
-  # primary, so a singleton install (where the split never applies) is
-  # unchanged. ONLY consulted in active-hot-standby mode.
+  # primary, so a singleton install is unchanged. A replica side whose pair is
+  # not switched on yet runs no database at all (_helpers.tpl).
   side: primary
   # ── Region pinning (active-hot-standby only). Canonical openova.io/region
   # node labels the primary / replica Cluster CRs pin on. Stamped from the

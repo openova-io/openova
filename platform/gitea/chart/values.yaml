@@ -275,6 +275,29 @@ gitea:
     annotations:
       secret.reloader.stakater.com/reload: "gitea-admin-secret"
       configmap.reloader.stakater.com/reload: "gitea-mirror"
+    # CTL-615: git runs the hooks of ConfigMap gitea-mirror-hooks
+    # (templates/mirror-hooks.yaml): no push mirror overwrites a follower region
+    # that holds commits this Git server lacks. The path is the mountPath below;
+    # the mount is not optional, because a missing folder would switch off
+    # Gitea's own receive hooks.
+    env:
+      - name: GIT_CONFIG_COUNT
+        value: "1"
+      - name: GIT_CONFIG_KEY_0
+        value: core.hooksPath
+      - name: GIT_CONFIG_VALUE_0
+        value: /etc/gitea-mirror-hooks
+  extraVolumes:
+    - name: mirror-hooks
+      configMap:
+        name: gitea-mirror-hooks
+        defaultMode: 0555
+  # The init containers get the same environment, so they get the folder too.
+  extraInitVolumeMounts: &mirrorHooksMount
+    - name: mirror-hooks
+      mountPath: /etc/gitea-mirror-hooks
+      readOnly: true
+  extraContainerVolumeMounts: *mirrorHooksMount
   # The upstream connection test Pod gitea-test-connection — OFF (CMP-067).
   # Kit slot 10 enables the release's tests, so helm-controller creates it
   # after each install and upgrade, and it pulls busybox:latest directly with

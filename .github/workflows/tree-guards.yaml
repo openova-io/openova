@@ -312,12 +312,6 @@ jobs:
       - name: 'secret-guards | G5 no new Secret writer in Go code'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: bash scripts/check-no-secret-writers.sh
-      - name: 'secret-guards | G6 self-test'
-        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        run: bash scripts/check-reflector-scope.sh --self-test
-      - name: 'secret-guards | G6 no new wide reflector scope or legacy store use'
-        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        run: bash scripts/check-reflector-scope.sh
       - name: 'secret-guards | G7 self-test'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: bash scripts/check-openbao-no-unseal-secret.sh --self-test
@@ -414,6 +408,12 @@ jobs:
       - name: 'python-shrinks | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./...
+      - name: 'secret-guards | G6 self-test'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: bash scripts/check-reflector-scope.sh --self-test
+      - name: 'secret-guards | G6 no new wide reflector scope or legacy store use'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: bash scripts/check-reflector-scope.sh
       - name: 'kube-access | Every test hook that runs kubectl reaches the API server through kube-access-lib'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/kube-access
@@ -498,6 +498,13 @@ jobs:
       - name: 'cnpg-backup | Every CloudNativePG Cluster of the kit render archives with the checksum settings and a pinned image, and waits for a login that reaches its namespace (of the QA test pair the settings and the image)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/cnpg-backup -render "$RUNNER_TEMP/kit-render"
+      # db-login-follows reads the source: the render above leaves a release's postRenderers out.
+      - name: 'db-login-follows | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/db-login-follows
+      - name: 'db-login-follows | Every workload with a login of a static database role follows a new password by itself'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/db-login-follows
       # openbao-plain-address (SEC-330) reads the source and the render of the kit written above.
       - name: 'openbao-plain-address | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/signal"
@@ -347,6 +348,7 @@ func main() {
 	// serves every other endpoint and /healthz returns plain "ok"
 	// per the legacy contract.
 	ctx := context.Background()
+	srv := &http.Server{Addr: ":" + port, ReadHeaderTimeout: 10 * time.Second} // serves once every route is wired, below
 	homeCore := mustHomeCoreClient(log)
 	var orgWatch orgconsole.Source // the Organization console index's events; set once the cache runs
 	k8sFactory, err := k8scache.FactoryFromEnv(ctx, log, homeCore)
@@ -360,8 +362,7 @@ func main() {
 				"err", err,
 			)
 		} else {
-			sar := k8scache.NewSARCache()
-			setK8sCache(log, h, k8sFactory, sar, env("CATALYST_K8SCACHE_USER_HEADER", "X-Forwarded-User"))
+			setK8sCache(srv, log, h, k8sFactory, k8scache.NewSARCache(), env("CATALYST_K8SCACHE_USER_HEADER", "X-Forwarded-User"))
 			orgWatch = k8sFactory
 			log.Info("k8scache: data plane started",
 				"sovereigns", len(k8sFactory.Clusters()),
@@ -777,7 +778,7 @@ func main() {
 	// Order matters: Shutdown FIRST (stop accepting, drain in-flight
 	// requests), then join the orphan releases. Draining first would let a
 	// new request spawn work after we had already waited.
-	srv := &http.Server{Addr: ":" + port, Handler: r}
+	srv.Handler = r
 	drained := make(chan struct{})
 
 	sigCh := make(chan os.Signal, 1)
@@ -1271,8 +1272,12 @@ func runTierRoleBootstrap(ctx context.Context, log *slog.Logger, kc *keycloak.Cl
 //     into the sovereign-fqdn ConfigMap; the next Pod restart picks
 //     it up once the orchestrator overlay writer commits).
 //
-// Backoff: same shape as runTierRoleBootstrap — 0s, 5s, 10s, 20s, 40s,
-// behind the informer's first sync and Git on a freshly rolled chroot.
+// Retry: until it succeeds or ctx, the server's context, ends (SOV-658).
+// The informer's first sync, the Git service and its token can each come
+// many minutes after this process on a fresh installation, and a seed that
+// gave up left the owner out of the user list until the hand-over sign-in.
+// The wait doubles from settingRetryFirst to settingRetryMax, as the
+// setting adoption's does, plus up to a fifth of jitter.
 // Per docs/INVIOLABLE-PRINCIPLES.md #10 the email is logged at Info;
 // nothing else (no JWTs, no secrets) is logged.
 //
@@ -1297,41 +1302,39 @@ func runBakeTimeOwnerSeed(ctx context.Context, log *slog.Logger, deps func(conte
 		return
 	}
 
-	delays := []time.Duration{0, 5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second}
-	var lastErr error
-	for i, d := range delays {
-		if d > 0 {
-			select {
-			case <-ctx.Done():
-				log.Warn("user-access: bake-time owner seed cancelled during backoff",
-					"attempt", i+1,
-				)
-				return
-			case <-time.After(d):
-			}
-		}
+	wait := settingRetryFirst
+	for attempt := 1; ; attempt++ {
 		err := handler.EnsureOwnerUserAccess(ctx, deps, email, fqdn)
 		if err == nil {
 			// Per docs/INVIOLABLE-PRINCIPLES.md #10 the email is the
 			// only operator-derived value logged here.
 			log.Info("user-access: owner auto-seeded at bake-time (TBD-A34)",
-				"attempt", i+1,
+				"attempt", attempt,
 				"email", email,
 				"sovereignFQDN", fqdn,
 			)
 			return
 		}
-		lastErr = err
+		pause := wait + rand.N(wait/5+1) //nolint:gosec // spreads retries, guards nothing
 		log.Warn("user-access: bake-time owner seed failed; will retry",
-			"attempt", i+1,
+			"attempt", attempt,
+			"retryIn", pause.String(),
 			"err", err,
 		)
+		t := time.NewTimer(pause)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			log.Warn("user-access: bake-time owner seed stopped with the server before it succeeded",
+				"attempt", attempt,
+			)
+			return
+		case <-t.C:
+		}
+		if wait *= 2; wait > settingRetryMax {
+			wait = settingRetryMax
+		}
 	}
-	log.Error("user-access: bake-time owner seed gave up after all retries",
-		"email", email,
-		"sovereignFQDN", fqdn,
-		"err", lastErr,
-	)
 }
 
 // waitForKeycloak polls the Keycloak service-account token endpoint

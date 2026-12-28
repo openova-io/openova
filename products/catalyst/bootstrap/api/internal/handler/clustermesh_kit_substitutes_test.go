@@ -8,6 +8,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
@@ -22,8 +23,8 @@ const sovereignVariablesName = "sovereign-variables"
 
 // buildBootstrapKitKustomizationFromSource returns the bootstrap-kit
 // Kustomization as a fresh installation has it: NO inline
-// spec.postBuild.substitute, only a substituteFrom reference to the
-// ConfigMap flux-system/sovereign-variables.
+// spec.postBuild.substitute, only substituteFrom references to the ConfigMaps
+// flux-system/sovereign-variables and, after it, flux-system/sovereign-wiring.
 func buildBootstrapKitKustomizationFromSource() *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
@@ -38,6 +39,7 @@ func buildBootstrapKitKustomizationFromSource() *unstructured.Unstructured {
 			"postBuild": map[string]any{
 				"substituteFrom": []any{
 					map[string]any{"kind": "ConfigMap", "name": sovereignVariablesName},
+					map[string]any{"kind": "ConfigMap", "name": crossregion.WiringConfigMap, "optional": true},
 				},
 			},
 		},
@@ -82,6 +84,24 @@ func useVariablesConfigMapInFixture(t *testing.T, fx *testFixture, extra map[str
 	}
 }
 
+// wiredValues returns the values of ConfigMap sovereign-wiring in one region, and
+// fails when the Kustomization bootstrap-kit got an inline map beside it.
+func wiredValues(t *testing.T, fx *testFixture, kcPath string) map[string]string {
+	t.Helper()
+	ks := getBootstrapKitKustomization(t, fx.dynClients[kcPath])
+	if inline, found, _ := unstructured.NestedMap(ks.Object, "spec", "postBuild", "substitute"); found {
+		t.Errorf("%q: the Kustomization got the inline map %v; the wiring belongs into ConfigMap %s", kcPath, inline, crossregion.WiringConfigMap)
+	}
+	cm, err := fx.clients[kcPath].CoreV1().ConfigMaps(fluxSystemNamespace).Get(context.Background(), crossregion.WiringConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read ConfigMap %s: %v", crossregion.WiringConfigMap, err)
+	}
+	return cm.Data
+}
+
 // TestAutoEstablishClusterMesh_FlipsCNPGPairGateFromVariablesConfigMap is
 // the #7902 defect-2 case: on a fresh installation the region keys live in
 // the ConfigMap named by substituteFrom, not in an inline map. The switch
@@ -106,17 +126,47 @@ func TestAutoEstablishClusterMesh_FlipsCNPGPairGateFromVariablesConfigMap(t *tes
 	if !converged {
 		t.Errorf("database-pair switch did not land: the orchestrator would retry for ever\nevents:\n%s", dumpClusterMeshEvents(fx.dep))
 	}
-	assertGateFlipped(t, fx.dynClients[fx.primaryKubeconfigPath], "primary")
-	assertGateFlipped(t, fx.dynClients[fx.secondaryKubeconfigPath], "secondary")
 
-	// The switch is written inline (an inline value wins over a source
-	// value in Flux); the reference to the ConfigMap must survive the patch.
+	// The switch and the peer names stand together in ConfigMap
+	// sovereign-wiring of both regions, and Flux was asked to read them.
 	for _, kcPath := range []string{fx.primaryKubeconfigPath, fx.secondaryKubeconfigPath} {
-		ks := getBootstrapKitKustomization(t, fx.dynClients[kcPath])
-		from, found, _ := unstructured.NestedSlice(ks.Object, "spec", "postBuild", "substituteFrom")
-		if !found || len(from) != 1 {
-			t.Errorf("region %q: spec.postBuild.substituteFrom = %v, want the one ConfigMap reference kept", kcPath, from)
+		data := wiredValues(t, fx, kcPath)
+		if data[clusterMeshCNPGPairSubstituteKey] != "true" || data[clusterMeshPeerClusterMeshNamesSubstituteKey] == "" {
+			t.Errorf("region %q: ConfigMap %s = %v, want the database-pair switch with its peer names", kcPath, crossregion.WiringConfigMap, data)
 		}
+		ks := getBootstrapKitKustomization(t, fx.dynClients[kcPath])
+		if ks.GetAnnotations()[fluxReconcileRequestedAtAnnotation] == "" {
+			t.Errorf("region %q: no reconcile was requested", kcPath)
+		}
+		from, _, _ := unstructured.NestedSlice(ks.Object, "spec", "postBuild", "substituteFrom")
+		if len(from) != 2 {
+			t.Errorf("region %q: spec.postBuild.substituteFrom = %v, want both references kept", kcPath, from)
+		}
+	}
+}
+
+// TestPatchSecondaryCrossRegionHosts_ParentLeavesTheWiringToGit: once the seed
+// committed the wiring, Flux owns the ConfigMap (its label). The parent has no
+// Git writer, so it writes nothing to the cluster any more.
+func TestPatchSecondaryCrossRegionHosts_ParentLeavesTheWiringToGit(t *testing.T) {
+	fx := newTestFixture(t, []bool{true, true})
+	useVariablesConfigMapInFixture(t, fx, map[string]string{clusterMeshSharedPGSubstituteKey: "true"})
+	restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
+	defer restoreDyn()
+	follower := fx.clients[fx.secondaryKubeconfigPath]
+	if _, err := follower.CoreV1().ConfigMaps(fluxSystemNamespace).Create(context.Background(), &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: crossregion.WiringConfigMap, Namespace: fluxSystemNamespace,
+			Labels: map[string]string{"kustomize.toolkit.fluxcd.io/name": "sovereign-root"}},
+		Data: map[string]string{clusterMeshHarborRedisTypeSubstituteKey: "older"},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	fx.handler.patchSecondaryCrossRegionHosts(context.Background(), fx.dep, []regionSlot{
+		{key: "", kubeconfigPath: fx.primaryKubeconfigPath, clientset: fx.clients[fx.primaryKubeconfigPath]},
+		{key: "hel1-1", kubeconfigPath: fx.secondaryKubeconfigPath, clientset: follower},
+	})
+	if data := wiredValues(t, fx, fx.secondaryKubeconfigPath); len(data) != 1 || data[clusterMeshHarborRedisTypeSubstituteKey] != "older" {
+		t.Errorf("ConfigMap %s = %v: the parent wrote over what Git holds", crossregion.WiringConfigMap, data)
 	}
 }
 
@@ -176,11 +226,10 @@ func TestPatchSecondaryCrossRegionHosts_RegistryPerRegion(t *testing.T) {
 		fx.handler.patchSecondaryCrossRegionHosts(context.Background(), fx.dep, slots)
 		restoreDyn()
 
-		ks := getBootstrapKitKustomization(t, fx.dynClients[fx.secondaryKubeconfigPath])
-		inline, _, _ := unstructured.NestedStringMap(ks.Object, "spec", "postBuild", "substitute")
+		wired := wiredValues(t, fx, fx.secondaryKubeconfigPath)
 		for _, k := range []string{clusterMeshKeycloakPGHostSubstituteKey, clusterMeshGiteaPGHostSubstituteKey} {
-			if inline[k] != clusterMeshSharedPGMeshRWHost {
-				t.Errorf("perRegion=%t: %s = %q, want the shared database's mesh host", perRegion, k, inline[k])
+			if wired[k] != clusterMeshSharedPGMeshRWHost {
+				t.Errorf("perRegion=%t: %s = %q, want the shared database's mesh host", perRegion, k, wired[k])
 			}
 		}
 		want := map[string]string{
@@ -189,7 +238,7 @@ func TestPatchSecondaryCrossRegionHosts_RegistryPerRegion(t *testing.T) {
 			clusterMeshHarborRedisAddrSubstituteKey: clusterMeshHarborRedisMeshAddr,
 		}
 		for k, w := range want {
-			got, held := inline[k]
+			got, held := wired[k]
 			if perRegion && held {
 				t.Errorf("a registry per region: %s = %q written on the follower", k, got)
 			}
@@ -222,24 +271,22 @@ func TestPatchSecondaryCrossRegionHosts_ReadsVariablesConfigMap(t *testing.T) {
 	}
 	fx.handler.patchSecondaryCrossRegionHosts(context.Background(), fx.dep, slots)
 
-	ks := getBootstrapKitKustomization(t, fx.dynClients[fx.secondaryKubeconfigPath])
-	inline, _, _ := unstructured.NestedStringMap(ks.Object, "spec", "postBuild", "substitute")
-	if got := inline[clusterMeshHarborRedisTypeSubstituteKey]; got != clusterMeshHarborRedisExternalType {
-		t.Errorf("follower inline %s = %q, want %q (the function skipped a Kustomization without an inline map)",
+	wired := wiredValues(t, fx, fx.secondaryKubeconfigPath)
+	if got := wired[clusterMeshHarborRedisTypeSubstituteKey]; got != clusterMeshHarborRedisExternalType {
+		t.Errorf("follower wiring %s = %q, want %q (the function skipped a Kustomization without an inline map)",
 			clusterMeshHarborRedisTypeSubstituteKey, got, clusterMeshHarborRedisExternalType)
 	}
-	if got := inline[clusterMeshHarborRedisAddrSubstituteKey]; got != clusterMeshHarborRedisMeshAddr {
-		t.Errorf("follower inline %s = %q, want %q", clusterMeshHarborRedisAddrSubstituteKey, got, clusterMeshHarborRedisMeshAddr)
+	if got := wired[clusterMeshHarborRedisAddrSubstituteKey]; got != clusterMeshHarborRedisMeshAddr {
+		t.Errorf("follower wiring %s = %q, want %q", clusterMeshHarborRedisAddrSubstituteKey, got, clusterMeshHarborRedisMeshAddr)
 	}
 	for _, k := range []string{clusterMeshKeycloakPGHostSubstituteKey, clusterMeshGiteaPGHostSubstituteKey, clusterMeshHarborPGHostSubstituteKey} {
-		if v, ok := inline[k]; ok {
-			t.Errorf("follower inline %s = %q written although the ConfigMap already holds the mesh host", k, v)
+		if v, ok := wired[k]; ok {
+			t.Errorf("follower wiring %s = %q written although the ConfigMap already holds the mesh host", k, v)
 		}
 	}
 	// The primary is never patched.
-	pks := getBootstrapKitKustomization(t, fx.dynClients[fx.primaryKubeconfigPath])
-	if _, found, _ := unstructured.NestedStringMap(pks.Object, "spec", "postBuild", "substitute"); found {
-		t.Errorf("primary Kustomization got an inline map; the function must leave the primary alone")
+	if data := wiredValues(t, fx, fx.primaryKubeconfigPath); data != nil {
+		t.Errorf("the primary got the wiring %v; the function must leave the primary alone", data)
 	}
 }
 

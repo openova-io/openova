@@ -49,7 +49,10 @@
 #       pod of machine-ops, out to the OpenBao server on 8200 and 8202, and the
 #       inventory controller alone besides to the migration controller of
 #       catalyst-infra on 8080, and the operations controller alone besides to
-#       the bus of nats-system on 4222; each rule is judged with its own port. The
+#       the bus of nats-system on 4222; each rule is judged with its own port. It
+#       lets one pod in by a rule of its own, the system-upgrade-controller of
+#       kube-system to the inventory controller on 8082, and kube-system.yaml
+#       lets that controller, by its labels, out to exactly that. The
 #       file openbao.yaml admits machine-ops on 8200 and 8202 alone, in one rule, and
 #       the file nats-system.yaml the operations controller of machine-ops
 #       alone, by its labels, on 4222 alone. The file falco.yaml lets falcoctl
@@ -822,6 +825,14 @@ check_chart() {
         echo "R4: the egress of the mesh API server of kube-system for one peer of meshPeers is not exactly that of expected-mesh.yaml"
         bad=1
       fi
+      podspec "$w/mesh-none-obj.yaml" "        app.kubernetes.io/name: system-upgrade-controller" "$w/suc-pod.yaml"
+      if ! grep -q -x -F '        app.kubernetes.io/component: controller' "$w/suc-pod.yaml" \
+        || [ "$(peerports "$w/suc-pod.yaml")" != 'machine-ops "8082" ' ] \
+        || ! grep -q -x -F '            app.kubernetes.io/component: inventory' "$w/suc-pod.yaml" \
+        || [ "$(grep -c -F 'port: "8082"' "$w/mesh-none-obj.yaml")" != 1 ]; then
+        echo "R4: the system-upgrade-controller of kube-system, and it alone, is not let out to exactly the inventory controller of machine-ops on 8082"
+        bad=1
+      fi
     fi
   fi
   # The stores of a pair. The seed Job of powerdns logs in at the store of
@@ -947,12 +958,12 @@ check_chart() {
       for flag in operations inventory; do
         podspec "$w/mops-obj.yaml" "        app.kubernetes.io/component: $flag" "$w/mops-$flag.yaml"
         want='nats-system "4222" openbao "8200""8202" '
-        [ "$flag" = inventory ] && want='catalyst-infra "8080" openbao "8200""8202" '
+        [ "$flag" = inventory ] && want='catalyst-infra "8080" kube-system "8082" openbao "8200""8202" '
         if ! grep -q -x -F '        app.kubernetes.io/name: bp-machine-operations' "$w/mops-$flag.yaml" \
           || [ "$(peerports "$w/mops-$flag.yaml")" != "$want" ] \
           || ! grep -q -x -F '            app.kubernetes.io/name: openbao' "$w/mops-$flag.yaml" \
           || ! grep -q -x -F '            component: server' "$w/mops-$flag.yaml"; then
-          echo "R4: the $flag controller of machine-ops is not let out to exactly: $want(namespace and port of each rule)"
+          echo "R4: the $flag controller of machine-ops is not let out to, and in from, exactly: $want(namespace and port of each rule)"
           bad=1
         fi
       done
@@ -961,13 +972,19 @@ check_chart() {
         echo "R4: the inventory controller of machine-ops is not let out to the migration controller of catalyst-infra"
         bad=1
       fi
+      if ! sed -n '/^    ingress:$/,/^    egress:$/p' "$w/mops-inventory.yaml" | grep -x -F -A 1 '            app.kubernetes.io/component: controller' \
+        | grep -x -F '            app.kubernetes.io/name: system-upgrade-controller' >/dev/null; then
+        echo "R4: the inventory controller of machine-ops admits another pod of kube-system than the system-upgrade-controller"
+        bad=1
+      fi
       sed -n '/^spec:$/,/^specs:$/p' "$w/mops-obj.yaml" > "$w/mops-ns.yaml"
       if [ "$(grep -c -x -F '  - endpointSelector:' "$w/mops-obj.yaml")" != 2 ] \
-        || [ ! -s "$w/mops-ns.yaml" ] || grep -q -F -e 'openbao' -e 'catalyst-infra' -e 'nats-system' "$w/mops-ns.yaml" \
+        || [ ! -s "$w/mops-ns.yaml" ] || grep -q -F -e 'openbao' -e 'catalyst-infra' -e 'nats-system' -e 'kube-system' "$w/mops-ns.yaml" \
+        || [ "$(grep -c -F 'port: "8082"' "$w/mops-obj.yaml")" != 1 ] \
         || [ "$(grep -c -F 'io.kubernetes.pod.namespace: openbao' "$w/mops-obj.yaml")" != 2 ] \
         || [ "$(grep -c -F 'port: "8080"' "$w/mops-obj.yaml")" != 1 ] \
         || [ "$(grep -c -F 'io.kubernetes.pod.namespace: nats-system' "$w/mops-obj.yaml")" != 1 ]; then
-        echo "R4: machine-ops lets another pod than its two controllers out to OpenBao, another than the inventory controller out on 8080, or another than the operations controller out to the bus"
+        echo "R4: machine-ops lets another pod than its two controllers out to OpenBao, another than the inventory controller out on 8080 or in on 8082, or another than the operations controller out to the bus"
         bad=1
       fi
     fi

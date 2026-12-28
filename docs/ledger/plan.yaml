@@ -9949,7 +9949,7 @@ packages:
   - id: A2
     run: "set -o pipefail && c=platform/crossplane-claims/chart && bash \"$c/tests/nodepool-apiserver.sh\" \"$c\" > /dev/null && bash \"$c/tests/composition-validate.sh\" > /dev/null && bash \"$c/tests/function-test-render.sh\" > /dev/null"
   - id: A3
-    run: "set -o pipefail && (cd tests/e2e/bootstrap-kit && go test -count=1 -run '^TestProviderPack_' . > /dev/null) && n=\"$(cat clusters/_template/providers/huawei/kustomization.yaml clusters/_template/providers/local/kustomization.yaml | grep -c -x -F '  - compositions/nodepool-native.yaml')\" && test \"$n\" = 2"
+    run: "set -o pipefail && (cd tests/e2e/bootstrap-kit && go test -count=1 -run '^TestProviderPack_' . > /dev/null) && n=\"$(git grep -h -E '^  - (compositions/)?nodepool-native[.]yaml$' -- clusters/_template/providers/huawei clusters/_template/providers/local | wc -l)\" && test \"$n\" = 2"
   - id: A4
     run: "set -o pipefail && bash products/catalyst/chart/tests/intent-lock.sh > /dev/null && python3 scripts/check-lock-stages.py > /dev/null && (cd products/catalyst/bootstrap/api && go test -count=1 ./internal/clusterwrite/ > /dev/null) && s=\"$(grep -c -x -F '    infrastructure: audit' products/catalyst/chart/values.yaml)\" && r=\"$(grep -c -x -F '        resources: [nodepools]' products/catalyst/chart/values.yaml)\" && test \"$s\" = 1 && test \"$r\" = 1"
   - id: A5
@@ -10507,7 +10507,7 @@ packages:
   - id: A3
     run: "grep -q -F 'var _ providers.NodePoolTemplate = (*Provider)(nil)' products/catalyst/bootstrap/api/internal/providers/aws/nodepool.go && grep -q -F '[]string{\"aws\", \"huawei\", \"local\"}' products/catalyst/bootstrap/api/internal/lifecycle/pools_test.go && grep -q -F 'pack: \"aws\"' products/catalyst/bootstrap/api/internal/lifecycle/pools_test.go && cd products/catalyst/bootstrap/api && go test -count=1 -run 'TestPool' ./internal/lifecycle/ && go test -count=1 -run 'TestProviderPacks' ./internal/providers/conformance/"
   - id: A4
-    run: "grep -q -E '^[[:space:]]+\"aws\": +\\{.*\"Composition <nil>/nodepool-native\"' tests/e2e/bootstrap-kit/provider_pack_cld144_test.go && grep -q -F '//infra/providers/aws/day2/nodepool?ref=' clusters/_template/providers/aws/compositions/nodepool-native.yaml && cmp -s infra/providers/huawei/workspaces/nodepool.yaml infra/providers/aws/workspaces/nodepool.yaml && cd tests/e2e/bootstrap-kit && go test -count=1 -run 'TestProviderPack_' . && cd ../../../core/cmd/cert-manager-dynadot-webhook && go test -count=1 -run 'TestKit' ./workspacemodule/"
+    run: "test \"$(git grep -h -E '^  - (compositions/)?nodepool-native[.]yaml$' -- clusters/_template/providers/aws | wc -l)\" = 1 && grep -q -F '//infra/providers/aws/day2/nodepool?ref=' clusters/_template/providers/aws/compositions/nodepool-native.yaml && cmp -s infra/providers/huawei/workspaces/nodepool.yaml infra/providers/aws/workspaces/nodepool.yaml && cd tests/e2e/bootstrap-kit && go test -count=1 -run 'TestProviderPack_' . && cd ../../../core/cmd/cert-manager-dynadot-webhook && go test -count=1 -run 'TestKit' ./workspacemodule/"
   - id: A5
     run: "p='cp_private_ip|node_ip|server_url|node_labels|node_taints|node-taint:|\"\\$\\{[lt]\\}\"|^%\\{ end(for|if) ~?\\}$|^[ ]*#( |$)' && a=\"$(grep -v -E \"$p\" infra/providers/aws/cloudinit-worker.tftpl)\" && b=\"$(grep -v -E \"$p\" infra/providers/aws/day2/nodepool/cloudinit-worker.tftpl)\" && test -n \"$a\" && test \"$a\" = \"$b\" && grep -q -E '^ +server: \\$\\{server_url\\}$' infra/providers/aws/day2/nodepool/cloudinit-worker.tftpl"
   rollback: revert
@@ -10794,7 +10794,7 @@ packages:
   implements: []
   proven_by: null
   precondition:
-    run: "grep -c -x -F '  - compositions/objectbucket-native.yaml' clusters/_template/providers/huawei/kustomization.yaml"
+    run: "git grep -h -E '^  - (compositions/)?objectbucket-native[.]yaml$' -- clusters/_template/providers/huawei | wc -l"
     expect: "0"
   acceptance:
   - id: A1
@@ -10802,7 +10802,7 @@ packages:
   - id: A2
     run: "d=infra/providers/huawei/day2/objectbucket && tofu -chdir=\"$d\" init -backend=false -input=false -no-color > /dev/null && tofu -chdir=\"$d\" fmt -check -recursive > /dev/null && tofu -chdir=\"$d\" validate -no-color > /dev/null && out=\"$(tofu -chdir=\"$d\" test -no-color)\" && test \"$(grep -c -x -E '  run \"(bucket_key_and_binding|other_region|versioning|retention|binding_for_another_namespace|refuses_binding_path_of_another_mount|refuses_binding_path_outside_shared|refuses_versioning_with_retention|refuses_regions_of_two_cloud_regions)\"\\.\\.\\. pass' <<< \"$out\")\" = 9 && test \"$(grep -c -x -F 'Success! 26 passed, 0 failed.' <<< \"$out\")\" = 1"
   - id: A3
-    run: "(cd platform/crossplane-claims/chart && helm dependency build > /dev/null) && bash platform/crossplane-claims/chart/tests/function-test-render.sh > /dev/null && out=\"$(helm template crossplane-claims platform/crossplane-claims/chart --namespace crossplane-system --show-only templates/xrds/objectbucket.yaml)\" && test \"$(grep -c -x -F '  defaultCompositionRef:' <<< \"$out\")\" = 1 && test \"$(grep -c -x -F '    name: objectbucket-native' <<< \"$out\")\" = 1 && test \"$(grep -c -x -F '  - compositions/objectbucket-native.yaml' clusters/_template/providers/huawei/kustomization.yaml)\" = 1 && (cd tests/e2e/bootstrap-kit && go test -count=1 -run '^TestProviderPack_' . > /dev/null) && (cd products/catalyst/bootstrap/api && go test -count=1 ./internal/cloudprofile/ > /dev/null) && (cd core/cmd/cert-manager-dynadot-webhook && go test -count=1 ./workspacemodule/ > /dev/null)"
+    run: "(cd platform/crossplane-claims/chart && helm dependency build > /dev/null) && bash platform/crossplane-claims/chart/tests/function-test-render.sh > /dev/null && out=\"$(helm template crossplane-claims platform/crossplane-claims/chart --namespace crossplane-system --show-only templates/xrds/objectbucket.yaml)\" && test \"$(grep -c -x -F '  defaultCompositionRef:' <<< \"$out\")\" = 1 && test \"$(grep -c -x -F '    name: objectbucket-native' <<< \"$out\")\" = 1 && test \"$(git grep -h -E '^  - (compositions/)?objectbucket-native[.]yaml$' -- clusters/_template/providers/huawei | wc -l)\" = 1 && (cd tests/e2e/bootstrap-kit && go test -count=1 -run '^TestProviderPack_' . > /dev/null) && (cd products/catalyst/bootstrap/api && go test -count=1 ./internal/cloudprofile/ > /dev/null) && (cd core/cmd/cert-manager-dynadot-webhook && go test -count=1 ./workspacemodule/ > /dev/null)"
   - id: A4
     run: "(cd platform/openbao/chart && helm dependency build > /dev/null) && out=\"$(helm template openbao platform/openbao/chart --namespace openbao)\" && test \"$(grep -c -x -F '  sys.policies.acl.producer-provider-opentofu.json: \"{\\\"policy\\\":\\\"path \\\\\\\"mounted/data/+/shared/binding-*\\\\\\\" {\\\\n  capabilities = [\\\\\\\"create\\\\\\\", \\\\\\\"update\\\\\\\"]\\\\n}\\\\npath \\\\\\\"mounted/metadata/+/shared/binding-*\\\\\\\" {\\\\n  capabilities = [\\\\\\\"read\\\\\\\", \\\\\\\"delete\\\\\\\"]\\\\n}\\\\n\\\"}\"' <<< \"$out\")\" = 1 && test \"$(grep -c -x -F '  auth.kubernetes.role.producer-provider-opentofu.json: \"{\\\"audience\\\":\\\"openbao\\\",\\\"bound_service_account_names\\\":[\\\"provider-opentofu\\\"],\\\"bound_service_account_namespaces\\\":[\\\"crossplane-system\\\"],\\\"max_ttl\\\":\\\"1h\\\",\\\"policies\\\":[\\\"producer-provider-opentofu\\\"],\\\"ttl\\\":\\\"15m\\\"}\"' <<< \"$out\")\" = 1 && f=clusters/_template/infrastructure/providers/base/provider-opentofu.yaml && test \"$(grep -c -x -F '  serviceAccountTemplate:' \"$f\")\" = 1 && test \"$(grep -c -x -F '                      audience: openbao' \"$f\")\" = 1"
   - id: A5
@@ -10852,7 +10852,7 @@ packages:
   implements: []
   proven_by: null
   precondition:
-    run: "grep -c -x -F '  - compositions/postgresinstance-native.yaml' clusters/_template/providers/huawei/kustomization.yaml"
+    run: "git grep -h -E '^  - (compositions/)?postgresinstance-native[.]yaml$' -- clusters/_template/providers/huawei | wc -l"
     expect: "0"
   acceptance:
   - id: A1
@@ -10860,7 +10860,7 @@ packages:
   - id: A2
     run: "d=infra/providers/huawei/day2/postgresinstance && tofu -chdir=\"$d\" init -backend=false -input=false -no-color > /dev/null && tofu -chdir=\"$d\" fmt -check -recursive > /dev/null && tofu -chdir=\"$d\" validate -no-color > /dev/null && out=\"$(tofu -chdir=\"$d\" test -no-color)\" && test \"$(grep -c -x -E '  run \"(server_databases_and_bindings|refuses_version_change|refuses_region_change|refuses_owner_change|resize_and_grow|high_availability_on|database_added_and_removed|own_region_high_availability|region_b_asked_by_region_a|refuses_name_prefix_of_55|refuses_binding_path_outside_shared|refuses_regions_of_two_cloud_regions)\"\\.\\.\\. pass' <<< \"$out\")\" = 12 && test \"$(grep -c -x -F 'Success! 52 passed, 0 failed.' <<< \"$out\")\" = 1"
   - id: A3
-    run: "f=clusters/_template/providers/huawei/compositions/postgresinstance-native.yaml && test \"$(grep -c -x -F '  - compositions/postgresinstance-native.yaml' clusters/_template/providers/huawei/kustomization.yaml)\" = 1 && test \"$(grep -c -x -F '  name: postgresinstance-native' \"$f\")\" = 1 && test \"$(grep -c -F 'module: git::${GITOPS_REPO_URL}//infra/providers/huawei/day2/postgresinstance?ref=${GITOPS_REVISION}' \"$f\")\" = 1 && test \"$(grep -c -x -F '  day2: {contracts: [virtualmachine, objectbucket, postgresinstance]}' infra/providers/huawei/profile.yaml)\" = 1 && (cd tests/e2e/bootstrap-kit && go test -count=1 -run '^TestProviderPack_' . > /dev/null) && python3 scripts/generators/providers.py --check > /dev/null"
+    run: "f=clusters/_template/providers/huawei/compositions/postgresinstance-native.yaml && test \"$(git grep -h -E '^  - (compositions/)?postgresinstance-native[.]yaml$' -- clusters/_template/providers/huawei | wc -l)\" = 1 && test \"$(grep -c -x -F '  name: postgresinstance-native' \"$f\")\" = 1 && test \"$(grep -c -F 'module: git::${GITOPS_REPO_URL}//infra/providers/huawei/day2/postgresinstance?ref=${GITOPS_REVISION}' \"$f\")\" = 1 && test \"$(grep -c -E '^  day2: .* postgresinstance[],]' infra/providers/huawei/profile.yaml)\" = 1 && (cd tests/e2e/bootstrap-kit && go test -count=1 -run '^TestProviderPack_' . > /dev/null) && python3 scripts/generators/providers.py --check > /dev/null"
   - id: A4
     run: "test \"$(sed -n '/^- id: CLD-G19$/,/^  delivered_by: /p' docs/ledger/gates.yaml | grep -c -x -F -e '  state: expected-fail' -e '  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g19.go' -e '  delivered_by: CLD-222')\" = 3 && grep -q -x -F 'const cldG19ID = \"CLD-G19\"' tests/acceptance/sovereign/internal/suite/check_cld_g19.go && python3 scripts/acceptance-gate.py validate --base origin/main --body-file <(echo 'Work-Package: CLD-222')"
   rollback: revert
@@ -26609,7 +26609,7 @@ packages:
   - id: A2
     run: "c=platform/sovereign-tls-vars/chart && k=clusters/_template/bootstrap-kit/12a-bp-sovereign-tls-vars.yaml && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(NO_COLOR=1 bash \"$c/tests/sovereign-tls-vars-render.sh\")\" && grep -q -x -F '[render] Case 5: sharedGateway httpsPort/httpPort flows into every PARENT_DOMAINS_LISTENERS_YAML listener' <<<\"$out\" && test \"$(grep -c -x -F '  PASS' <<<\"$out\")\" = 5 && grep -q -x -F '      httpsPort: ${SOVEREIGN_GATEWAY_HTTPS_PORT:=443}' \"$k\" && grep -q -x -F '      httpPort: ${SOVEREIGN_GATEWAY_HTTP_PORT:=80}' \"$k\""
   - id: A3
-    run: "for p in hetzner huawei local; do test \"$(grep -c -x -F '  - compositions/waf-coraza.yaml' \"clusters/_template/providers/$p/kustomization.yaml\")\" = 1 || exit 1; done && test \"$(grep -c -x -F '  - compositions/waf-native.yaml' clusters/_template/providers/huawei/kustomization.yaml)\" = 1 && cd tests/e2e/bootstrap-kit && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestProviderPack_' .)\" && test \"$(grep -c -E '^--- PASS: TestProviderPack_' <<<\"$out\")\" = 5 && test \"$(grep -c -E '^ *--- (FAIL|SKIP)' <<<\"$out\")\" = 0"
+    run: "for p in hetzner huawei local; do test \"$(git grep -h -E '^  - (compositions/)?waf-coraza[.]yaml$' -- \"clusters/_template/providers/$p\" | wc -l)\" = 1 || exit 1; done && test \"$(git grep -h -E '^  - (compositions/)?waf-native[.]yaml$' -- clusters/_template/providers/huawei | wc -l)\" = 1 && cd tests/e2e/bootstrap-kit && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestProviderPack_' .)\" && test \"$(grep -c -E '^--- PASS: TestProviderPack_' <<<\"$out\")\" -ge 5 && test \"$(grep -c -E '^ *--- (FAIL|SKIP)' <<<\"$out\")\" = 0"
   - id: A4
     run: "test \"$(sed -n '/^- id: NET-G15$/,/^  delivered_by: /p' docs/ledger/gates.yaml | grep -c -x -F -e '  state: required' -e '  delivered_by: NET-257')\" = 2"
   rollback: revert
@@ -46650,7 +46650,7 @@ packages:
   - id: A2
     run: "set -o pipefail && c=platform/crossplane-claims/chart && bash \"$c/tests/composition-validate.sh\" > /dev/null && bash \"$c/tests/function-test-render.sh\" > /dev/null && out=\"$(cd tests/e2e/bootstrap-kit && NO_COLOR=1 go test -count=1 -v -run '^TestVirtualMachineRules$' .)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c '^--- PASS: TestVirtualMachineRules ')\" && test \"$n\" = 1"
   - id: A3
-    run: "set -o pipefail && (cd tests/e2e/bootstrap-kit && go test -count=1 -run '^TestProviderPack_' . > /dev/null) && (cd core/cmd/cert-manager-dynadot-webhook && go test -count=1 ./workspacemodule/ > /dev/null) && out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v ./internal/cloudprofile/)\" && m=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: TestMachineImages(Schema|Modules) ')\" && test \"$m\" = 2 && n=\"$(cat clusters/_template/providers/huawei/kustomization.yaml clusters/_template/providers/local/kustomization.yaml | grep -c -x -F '  - compositions/virtualmachine-native.yaml')\" && test \"$n\" = 2"
+    run: "set -o pipefail && (cd tests/e2e/bootstrap-kit && go test -count=1 -run '^TestProviderPack_' . > /dev/null) && (cd core/cmd/cert-manager-dynadot-webhook && go test -count=1 ./workspacemodule/ > /dev/null) && out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v ./internal/cloudprofile/)\" && m=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: TestMachineImages(Schema|Modules) ')\" && test \"$m\" = 2 && n=\"$(git grep -h -E '^  - (compositions/)?virtualmachine-native[.]yaml$' -- clusters/_template/providers/huawei clusters/_template/providers/local | wc -l)\" && test \"$n\" = 2"
   - id: A4
     run: "set -o pipefail && bash products/catalyst/chart/tests/intent-lock.sh > /dev/null && python3 scripts/check-lock-stages.py > /dev/null && (cd products/catalyst/bootstrap/api && go test -count=1 ./internal/clusterwrite/ > /dev/null) && r=\"$(grep -c -x -F '        resources: [nodepools, virtualmachines]' products/catalyst/chart/values.yaml)\" && test \"$r\" = 1"
   - id: A5
@@ -53209,7 +53209,7 @@ packages:
   repeatable: false
   ticket_rev: 1
   dropped: false
-  delivers: "The spike record says for each cloud of the pair what was measured on one accelerator machine and what was not: the driver route, the policy exceptions, the cold load time of a chat model and a tool-calling completion. On the National Cloud the machine carries one Atlas 300I PRO card, on the second region one NVIDIA A10G card. A measured no is a result. A cloud that was not measured is a later revision of this ticket. The machine stands alone and runs the stock Ubuntu 24.04 image with one k3s node: it is not the gate environment and not the platform's node image, so an answer holds for stock Ubuntu only. PRD-405 measures the driver route on the platform's own nodes. PRD-401 starts from this record."
+  delivers: "The spike record says for each cloud of the pair what was measured on one accelerator machine and what was not: the driver route, the policy exceptions, the cold load time of a chat model and a tool-calling completion. On the National Cloud the machine carries one Atlas 300I PRO card, on the second region one NVIDIA A10G card. A measured no is a result. A cloud that was not measured is a later revision of this ticket. The machine stands alone and runs the stock Ubuntu 24.04 image with one k3s node: it is not the gate environment and not the platform's node image, so an answer holds for stock Ubuntu only. PRD-405 measures the driver route on the platform's own nodes. PRD-401 starts from this record. The half on the Huawei cloud is measured first, because PRD-611 waits for its answer."
 - id: PRD-101
   title: Vendor the six public documents and write the profile
   area: PRD
@@ -64376,6 +64376,7 @@ packages:
   - products/agenity/chart/tests/agent-pods-render.sh
   - products/agenity/chart/values.yaml
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/api/internal/handler/application_parameters_agenity_form_test.go
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
   - scripts/netpol-render-inputs.json
@@ -66596,11 +66597,16 @@ packages:
   depends_on: []
   after: [SOV-648]
   touches:
+  - .github/workflows/tree-guards.yaml
+  - clusters/_template/bootstrap-kit/19-harbor.yaml
   - platform/harbor/chart/templates/**
   - platform/harbor/chart/tests/**
   - platform/keycloak/chart/templates/**
   - platform/keycloak/chart/tests/**
+  - platform/secrets-lib/README.md
   - platform/secrets-lib/chart/templates/_db-regions.tpl
+  - platform/secrets-lib/chart/tests/**
+  - tools/guards/**
   resources: []
   flips: []
   implements: []
@@ -66700,7 +66706,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A new Organization or part of the platform has the Secrets it waits for within five minutes of its namespace, and as a rule at once. Before, the copier broke off its pass over a new namespace when a short-lived Secret ended during the pass, and the namespace waited for the rest until the copier began again, 44 minutes in one case. Now one Secret that has gone does not end the pass, and the copier begins again soon by itself. The first step is to read whether a newer version of the copier has repaired this; if not, the time after which it begins again is set short and the chart says why. A database that was started without its login for the archive is the part of SOV-648. Proof: a test makes namespaces while Secrets come and go, and finds every copy there within five minutes; it is red before. On an installation no Pod of a new namespace waits longer than that for a copied Secret. Both parts need a running cluster."
+  delivers: "A new Organization or part of the platform has the Secrets it waits for within about five minutes of its namespace. Before, the copier broke off its pass over a new namespace when a short-lived Secret ended during the pass, and the namespace waited for the rest until the copier began again, 44 minutes in one case. Now the copier begins again after five minutes by itself and fills what was left out, and the chart says why. A pass that does not break off at all comes with the newer version of the copier, in SOV-662. A database that was started without its login for the archive is the part of SOV-648. Proof: a render test finds the short time in the copier's settings; it is red before. On an installation no Pod of a new namespace waits longer than that for a copied Secret. The last part needs an installation."
 - id: SOV-657
   title: "A pass of the secret store's configuration keeps its login to its end"
   area: SOV
@@ -66990,7 +66996,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A person who installs or changes an application sets exactly what its Blueprint offers, and a setting that it does not name is answered with its name. The install route and the application controller hold the same rule from the same function, so an entry that comes over Git is judged like one from the console. The first step is a list of the settings that installed applications use today, so that none of them stops. Proof: a test gives each Blueprint of the catalog a setting it does not name, over both ways, and finds it refused by name, and finds every value set of the kit accepted; a guard is red for a Blueprint that leaves the question open. A second reader reads the change before it merges."
+  delivers: "A person who installs or changes an application sets exactly what its Blueprint offers, and a setting that it does not name is answered with its name. The install route and the application controller hold the same rule from the same function, so an entry that comes over Git is judged like one from the console. An application is judged by the Blueprint of the version it names, not by another one of the same name, and a setting reaches the chart as the value it is. The first step is a list of the settings that installed applications use today, so that none of them stops. Proof: a test gives each Blueprint of the catalog a setting it does not name, over both ways, and finds it refused by name, finds every value set of the kit accepted, and finds an application of an older version judged by that version; a guard is red for a Blueprint that leaves the question open. A second reader reads the change before it merges."
 - id: CTL-842
   title: "A value removed in the console also leaves an older installation"
   area: CTL
@@ -67161,3 +67167,750 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A customer who paid, signed out and signs in again finds his order as placed and does not pay a second time. BSS-627 brings this for the orders of today's billing service. An order that an older one had paid, and whose Organization has not started yet, was still called not placed after a new sign-in. Now the billing service answers from the payment itself, whichever version took it. Proof: a test sets up an order as the older version left it, paid and with no Organization, signs out and in, and finds it shown as placed with no way to pay again; it is red before."
+- id: SOV-660
+  title: "The cutover brings every image and chart of the release into the installation's own registry"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml
+  - clusters/_template/bootstrap-kit/26-network-policies.yaml
+  - core/cmd/sovereign-ops/internal/closure/**
+  - core/cmd/sovereign-ops/internal/releasebuild/**
+  - core/cmd/sovereign-ops/internal/releasesync/**
+  - core/cmd/sovereign-ops/main_test.go
+  - core/controllers/pkg/release/**
+  - platform/harbor/chart/**
+  - platform/network-policies/**
+  - platform/self-sovereign-cutover/chart/**
+  - tests/e2e/bootstrap-kit/ring*_allow_net*_test.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An installation can become independent of its parent. The first step of the cutover copies everything the release names into the installation's own registry. Before, it copied only the platform's own part: the artifacts of other projects were not found where the step looked for them, so the step could not pass and no installation of that release could go on. Now the release's list says for each artifact where it is read, the step reads it there and writes it under the name by which the installation asks for it, and an artifact that cannot be copied is named with the answer of the registry. Proof: a test gives the step a release with artifacts of the platform and of other projects, each behind its own registry, and finds every one in the target with the same digest; it is red before. A second test builds the list of the present kit and finds no artifact without a place to read it. On an installation the step ends with nothing failed and the cutover goes on to its last step. The last part needs an installation. A second reader reads the change before it merges."
+- id: SOV-661
+  title: "The parent sends the hand-over archive again until the installation has it"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SOV-655]
+  touches:
+  - core/cmd/sovereign-ops/internal/pivot/**
+  - core/cmd/sovereign-ops/internal/release/**
+  - products/catalyst/bootstrap/api/internal/handler/handover*.go
+  - products/catalyst/bootstrap/api/internal/handler/phase1_watch*.go
+  - products/catalyst/bootstrap/api/internal/handler/tofu_archive_handover_export*.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A hand-over ends by itself, also when the installation could not take the archive at the first moment. SOV-655 brings an archive of any size over. Before this task the parent stops trying after some minutes, and then a person has to start the sending again. Now the parent looks for every installation that is handed over and has not confirmed its archive, and sends it again with growing pauses until the confirmation is there, also after a restart of the parent; the installation's status says what is still waited for. An archive that has been used is removed from the installation's secret store with all its parts, and the place of the archive is written in one constant that every program reads. Proof: a test lets the first sendings fail, restarts the parent in between and finds the archive confirmed once and not sent again; it is red before. A second test writes and reads an archive in parts against a real secret store of the pinned version, ends one write halfway and finds the reader refuse it. On an installation the archive arrives without a hand. The last part needs an installation."
+- id: SOV-662
+  title: "The copier of Secrets survives a Secret that ends, and stays quick for months"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SOV-656]
+  touches:
+  - clusters/_template/bootstrap-kit/05a-reflector.yaml
+  - platform/reflector/blueprint.yaml
+  - platform/reflector/chart/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A new namespace has its copied Secrets at once as a rule, and a change of a Secret reaches its copies in seconds also after months without a restart. SOV-656 set a short time after which the copier begins again by itself. Two things stay: a pass over a new namespace can still break off when a Secret ends during it, which the project behind the copier has repaired in version 10.0.41, and the version in use keeps a list that grows for as long as its Pod runs, so that a change takes longer from week to week. Now the chart takes a version from 10.0.41 on, its image is in the release's list and in the installation's own registry, the list does not grow, or the chart sees to it by a means that the change names, and the setting of SOV-656 stays only when it is still needed. Proof: a test makes namespaces while Secrets come and go and finds every copy there at once and no pass that broke off; it is red before. A second one counts the entries of the list over many sessions and finds them equal. Both need a running cluster."
+- id: SOV-663
+  title: "A database login that is refused is seen before a user meets it"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SOV-653]
+  touches:
+  - docs/RUNBOOKS.md
+  - platform/mimir/chart/**
+  - platform/opentelemetry/chart/**
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An administrator learns within minutes that a part of the platform can no longer sign in to its database, with the name of the part. Before, only the log of the database said it, while the release read Ready. Now the collector counts the refused logins of every PostgreSQL cluster by database and by role, an alert rule reports a count that goes on, and the runbook says what to look at first. The name of a role is in the count, never a password. Proof: a test gives the collector's rules the log lines of the pinned database version, one refused login among them, and finds the count with its labels; a second test finds the alert for a count that goes on and none for a single mistyped login. On an installation a login with a wrong password raises the count. The last part needs an installation."
+- id: SOV-664
+  title: "A database password that is changed on purpose locks nobody out"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SOV-653]
+  touches:
+  - platform/openbao/chart/**
+  - platform/secrets-lib/chart/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An administrator can change a database password at any time, and the people who work notice nothing. SOV-653 lets the running Pods take a new password by themselves within about an hour; in that time a new connection can be refused. Now the old login stays valid until every Pod has the new one, by two logins that take turns or by a shorter time between two readings of the secret store: the first step weighs the two and the change says why. A change that could not be finished while the primary of a database moved to the other region is finished or named, and does not wait unseen. Proof: a test changes the password while connections are opened again and again and finds none refused; it is red before. A second test moves the primary in the middle of a change and finds the end state equal in both regions. On an installation the change is done for the sign-in service while a person signs in. The last part needs an installation."
+- id: SOV-665
+  title: "The mail server of an Organization uses the certificate the Organization already has"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SOV-659]
+  touches:
+  - core/controllers/organization/internal/gitops/**
+  - core/pool-domain-manager/internal/pdns/**
+  - platform/stalwart-tenant/chart/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A new Organization's mail works as soon as its console does, and each Organization takes one public certificate instead of two from the weekly number the authority allows. Before, the mail server asked for a certificate of its own and waited for it a second time, though the Organization's certificate already covers its name. Now the mail server uses that certificate and takes a renewed one without a hand. The zones that the pool of names makes for new installations name the same short time for a name that does not exist as the zones of SOV-659; whether they delay anything today is measured first. Proof: a render test finds one certificate for an Organization with mail and the mail server reading it, and is red before; a second one renews the certificate and finds the mail server serving the new one. On an installation the mail server of a new Organization answers with a valid certificate. The last part needs an installation."
+- id: CTL-843
+  title: "A region counts as ready only when its Compositions are there"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-643]
+  touches:
+  - products/catalyst/bootstrap/api/internal/crossregion/gate.go
+  - products/catalyst/bootstrap/api/internal/crossregion/gate_test.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The first cloud resource that a person orders in a new region finds the platform ready for it. SOV-643 gives the Compositions of a cloud a Kustomization of their own; the gate that waits for every region does not know it yet and looks at two others. Now it waits for the third as well, and for a region whose release does not have it yet it goes on without it. Proof: a test holds the Compositions of one region back and finds the gate closed with the region's name and what is missing; it is red before. A second test takes a region of an older release and finds the gate open."
+- id: SOV-666
+  title: "A wipe ends well only for the account that holds the installation"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-631]
+  touches:
+  - products/catalyst/bootstrap/api/internal/handler/wipe*.go
+  - products/catalyst/bootstrap/api/internal/providergroup/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An administrator who reads that an installation is wiped can rely on it. SOV-631 lets the request of a wipe name the access to each cloud. Now the platform compares the account of that access with the one the installation was made in before anything is removed, and a wipe with another account is refused with the names of the cloud and of what does not fit, never a value; the record of an installation is closed only when its own account was read and is empty. The refusals of SOV-631 are made clear where they were not, and the chart refuses the same shape of an access as the API. Proof: a test starts a wipe with the access of another account and finds it refused, nothing removed and the record open; it is red before. A second one wipes with the right access and ends clean. A second reader reads the change before it merges."
+- id: SVC-664
+  title: "The end of an Organization reaches the records that every service keeps of it"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SVC-649]
+  touches:
+  - core/controllers/organization/internal/controller/**
+  - core/services/billing/handlers/**
+  - core/services/domain/handlers/**
+  - core/services/provisioning/handlers/**
+  - core/services/tenant/handlers/**
+  - docs/contracts/C3-event-subjects.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "When an Organization is deleted, its names are free again, its members are taken out and its bill is closed, whichever way the deletion was started. SVC-649 makes sure that the event arrives. Before, four listeners compared the short name in the event with a record that is kept under another key, so they found nothing to do for a deletion that did not begin in the storefront. Now the event carries both keys, the contract says which one means what, and the listeners of billing, of names, of members and of provisioning find their records by the right one, also for an Organization that is known by its name alone. A record that the law asks to keep, such as an invoice, stays and is only closed. Proof: a test for each listener deletes an Organization that began in the console and finds its records gone or closed and those of another Organization with a similar name as they were; the first part is red before. On an installation a deleted Organization's name can be ordered again. The last part needs an installation. A second reader reads the change before it merges, because it lets four services delete more than before."
+- id: ACC-658
+  title: "An account that was switched off with an owner is named until someone settles it"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [ACC-628]
+  touches:
+  - core/controllers/organization/internal/controller/**
+  - docs/RUNBOOKS.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An administrator who corrects a wrongly entered owner sees which account is still switched off because of it. ACC-628 switches off an account that must not be used while its address stands in the list of owners, and nothing reports it after the address has left the list. Now the controller writes at the switch-off a mark that only an administrator can see or change, each pass reads the marks, and the Organization's status says that an account waits, without its address, until it is on again. The account is not switched on by itself unless it is known that its login belongs to the person of the Organization. An account that was already off for another reason carries no mark and is neither named nor switched on. The guide says how to settle it. Proof: tests against a real sign-in service enter a wrong owner and take it out again, and find the status, the account off and the status gone once it is on; an account that an application had switched off stays as it was, and the holder of an account cannot change the mark. The first is red before. A second reader reads the change before it merges."
+- id: NET-631
+  title: "Every exception of the gateway's firewall belongs to one host"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: [NET-626]
+  touches:
+  - docs/RUNBOOKS.md
+  - platform/cilium/chart/templates/coraza-filter.yaml
+  - platform/cilium/chart/tests/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An administrator can set a further public host to block without a second thought about the exceptions of the first. Some hosts need an exception from the firewall's rules for one of their own functions. Now each exception names the host it was made for and holds nowhere else, a guard is red for one that names none, and the guide says for each what it lets pass and which limits do not hold for it. It is done before a second host is set to block. Proof: a test with the pinned filter sends the same request to the host of the exception and to another blocking host and finds it taken by the first and refused by the second; it is red before."
+- id: FND-642
+  title: "The mesh test no longer holds a check machine for an hour"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/test-mesh-hermetic.yaml
+  - scripts/ci-runner/**
+  - tests/hermetic/mesh/**
+  - tools/guards/cmd/trigger-reads/reads.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A finished pull request is judged sooner. The test that joins two clusters runs on a check machine itself and holds its place for 3,460 seconds; with many pull requests open, finished ones stood for half an hour without a round. It also starts for changes far from the mesh, because the program that brings its two regions up reads much of the tree. The first step measures how long each of its five cases takes and how often a pull request started it that changed nothing of the mesh. Now a pull request that changes the mesh runs the whole test in a shorter time, a pull request that only changes what the two regions are built from runs a short part or is judged by the other tests of the same local installation, and the whole test runs on main after each such merge, so nothing is left untested. Proof: the runner's own times of a day before and after stand in the change; a seeded fault in the mesh is still found on its pull request, and one in what the regions are built from is found on the pull request or on main."
+- id: FND-643
+  title: "The check of a chart's annotations is green for every chart and starts when a chart changes"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/check-chart-annotations.yaml
+  - platform/keycloak/chart/**
+  - platform/vllm/chart/**
+  - scripts/check-chart-annotations.sh
+  - tools/guards/cmd/trigger-reads/reads.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A developer who changes a chart learns before the merge that it cannot be published. Before, the check over all charts was red on main for two of them, one that renders nothing with its default values and one whose library was not there during the check, and nobody saw it, because the check starts only when the file with a chart's version changes. Now both are repaired, each at its cause, and the check starts for a change of any file of a chart and judges the charts that changed. Proof: the check over all charts ends without a finding on main and names the two before the repair; a chart with a removed annotation and an unchanged version is refused."
+- id: CLD-602
+  title: "A gate check judges a Sovereign of one region on Huawei"
+  area: CLD
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: GATE
+  depends_on: []
+  after: []
+  touches:
+  - docs/ledger/gates.yaml
+  - scripts/acceptance-gate.py
+  - tests/acceptance/sovereign/internal/suite/check_cld_*.go
+  - tests/acceptance/sovereign/internal/suite/single_region*.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A Sovereign with one region on Huawei is judged by the same steps as one on the two other clouds. CLD-G14 and CLD-G16 judge such a life cycle on Hetzner and on AWS; for Huawei there is none, so nobody could say that this shape works there. Now a new check follows the installation from its creation to its end: created from a release, the whole kit Ready, one Application installed and answering, and after the wipe nothing left in the account. It is expected to fail until SOV-667 has its record. Proof: the check's own tests give it a good record and one record for each step that failed, and find the step named; a record of another cloud or of two regions is refused."
+- id: SOV-667
+  title: "One region in one zone on Huawei installs without a hand"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: [CLD-602]
+  after: [SOV-642, SOV-644, SOV-645, SOV-648, SOV-655, SOV-656, SOV-659, SOV-660]
+  touches:
+  - clusters/_template/**
+  - docs/RUNBOOKS.md
+  - infra/providers/huawei/**
+  - products/catalyst/bootstrap/api/internal/provisioner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A customer who needs a single site gets one that installs by itself. The pair of regions is the shape that is tested; one region in one zone has not been installed from a present release on this cloud. Now one is created from a release in the account that is used today, as a track of its own beside the pair, and is followed to its end: handed over, independent of the parent and judged by CLD-602. What this shape needs is measured and written into the guide: public addresses, processors, memory, disks and the size of the hand-over archive. A fault that only this shape has is repaired in the same row when it is small and becomes a row of its own when it is not. Proof: the installation's record is complete without a hand on it, and the check of CLD-602 is green on it. The whole row needs an installation."
+- id: SOV-668
+  title: "A Sovereign can be created with three control-plane nodes in a region"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - infra/providers/huawei/variables.tf
+  - products/catalyst/bootstrap/api/internal/handler/deployments*.go
+  - products/catalyst/bootstrap/api/internal/provisioner/**
+  - products/catalyst/bootstrap/ui/src/pages/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An installation with one region keeps answering when one of its machines stops. The cloud module can already start three control-plane nodes; the request that creates an installation has no field for it, so there is always one. Now the request and the console offer one or three for each region, one stays the default, two is refused with the reason, and the check before the creation counts the machines that were asked for. Proof: a test creates with three and finds three in what the module receives, and one when nothing was said; the first is red before. On an installation with three, one control-plane machine is switched off and the console and an Application still answer. The last part needs an installation."
+- id: CLD-603
+  title: "The parent holds several named accounts of one cloud, and a creation names one"
+  area: CLD
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-631, SOV-666]
+  touches:
+  - docs/SECURITY.md
+  - products/catalyst/bootstrap/api/internal/handler/deployments*.go
+  - products/catalyst/bootstrap/api/internal/handler/janitor*.go
+  - products/catalyst/bootstrap/api/internal/handler/wipe*.go
+  - products/catalyst/bootstrap/api/internal/parentadmission/**
+  - products/catalyst/bootstrap/api/internal/providergroup/**
+  - products/catalyst/bootstrap/api/internal/provisioner/**
+  - products/catalyst/chart/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An installation can be made in a second tenant of the same cloud, beside those of the first. Before, the parent had one access for each cloud, and every creation took it. Now the parent reads several named accesses of one cloud, each as a mounted file from the secret store, and the request that creates an installation gives only a name. The name stays with the installation: its retry, its wipe, the cleaner and the check before the creation use this account and no other, and an unknown name is refused before anything is made. The installation that says nothing uses the account of today. No key stands in a request, a record, a log or an answer. Proof: a test holds two accounts side by side, runs all five ways for one installation in each and finds every call to the cloud made with the right one; it is red before. A second test searches records, logs and answers for the values of both. A second reader reads the change before it merges."
+- id: CLD-604
+  title: "A second tenant of the same cloud has its installation document and a machine image that starts"
+  area: CLD
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: [CLD-603]
+  after: []
+  touches:
+  - docs/RUNBOOKS.md
+  - infra/providers/huawei/README.md
+  - infra/providers/huawei/profile.yaml
+  - products/catalyst/bootstrap/api/internal/providers/huawei/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An administrator prepares a second tenant of the same cloud from one page of the guide. A new tenant has neither the machine image that the platform starts nor the document that says which networks, zones and machine types an installation takes there. Now the guide says step by step how the image is made or shared there and how the document is written, a check reads the tenant and names each thing that is missing, and nothing of one tenant is written into the repository. Proof: the check's test gives it a tenant without the image and one without a machine type and finds each named. In the second tenant a test machine starts from the named image and is removed again. The last part needs access to that tenant."
+- id: SEC-646
+  title: "An installation in another tenant pulls from its parent over an encrypted public address"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: [CLD-603]
+  after: []
+  touches:
+  - infra/providers/huawei/**
+  - products/catalyst/bootstrap/api/internal/providers/huawei/origin_registry*.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An installation gets its images and charts from the parent in the same safe way, whichever tenant it stands in. Now a node is given the parent's registry by a public name with a certificate that it checks, at its first boot already, and uses no way that exists only inside one tenant. SOV-940 plans to delete the older way; this task does not wait for it and says in its change what then remains for that one. Proof: a test reads the first-boot files for an installation in the parent's own tenant and in another and finds in both only the name with its check of the certificate; it is red before. In the second tenant a node pulls an image and a chart. The last part needs access to that tenant."
+- id: INF-631
+  title: "The check before a creation compares the tenant's quota with the whole installation"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [CLD-603]
+  touches:
+  - products/catalyst/bootstrap/api/internal/parentadmission/**
+  - products/catalyst/bootstrap/api/internal/providers/huawei/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An administrator learns before the creation that a tenant is too small, and what is missing, instead of after an hour. Before, the check read the quota of networks only. Now it adds up what the installation asks for in all its regions, that is machines, processors, memory, disks, public addresses and balancers, compares each with what the tenant still has free, and refuses the creation with every number that is short, the needed one beside the free one. A quota that the cloud does not tell is named as not read and not taken for enough. Proof: a test gives it a tenant that is short of each of the six in turn and finds the refusal with its number, and one that is large enough and finds the creation going on; the first is red before. The sum is compared with what the installation of SOV-667 really used."
+- id: SOV-669
+  title: "An AI lab installation is created in its own tenant"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: [CLD-603, CLD-604, SEC-646, INF-631, SOV-667]
+  after: [PRD-608, PRD-609, PRD-610]
+  touches:
+  - clusters/_template/**
+  - docs/RUNBOOKS.md
+  - infra/providers/huawei/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A team that builds with AI gets an environment of its own: one region in one zone, in a second tenant of the same cloud, independent of its parent. Now such an installation is created from a release with the named account, handed over and made independent, with the model capabilities for embeddings and for speech switched on. The parts that need an accelerator come with their own rows when the tenant has such machines; the installation does not wait for them. Proof: the same as of SOV-667, in that tenant: no hand on it, the check of CLD-602 green, and nothing of it in the first tenant's account. Besides, a person signs in, uploads a document and finds it by a question. The whole row needs access to that tenant."
+- id: PRD-611
+  title: "The chat model server and its runtime serve a second maker's accelerator card"
+  area: PRD
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: [PRD-090]
+  after: [PRD-401, AIP-291]
+  touches:
+  - platform/gpu-runtime/**
+  - platform/vllm/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A chat model runs inside the customer's own environment also on the cards that this cloud has. The rows for the model server and for the runtime are written for one maker's cards; the Huawei cloud offers another's. PRD-090 measures whether a model answers there and by which driver route, and this task starts from its record: when the answer is no, it ends with that and changes nothing. It is needed only when an installation gets such cards. Now both charts know the second kind of card by one setting, bring its device plugin and its build of the model server, and with the first kind render what they rendered before. Proof: a render test for each kind of card, the one of the first kind without a difference to before. On a node with that card a model answers and calls a tool. The last part needs a machine with that card."
+- id: INF-632
+  title: "A pool of machines names its own image and disk size"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: []
+  after: [PRD-090]
+  touches:
+  - clusters/_template/providers/*/compositions/nodepool-native.yaml
+  - infra/providers/*/day2/nodepool/**
+  - platform/crossplane-claims/chart/templates/xrds/nodepool.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An administrator adds machines that need another image or a larger disk than the rest, such as machines with an accelerator, whose driver is in the image and whose models are large. Before, every pool started with the installation's image and one disk size. Now a pool may name both, a pool that names none stays as it is and none of its machines is made anew, and an image or a size that the cloud does not have is refused with a plain reason. Proof: a test for each cloud finds the two values in what the module receives and no change for a pool without them; the first is red before. On an installation a pool with another image and a disk of 200 GB joins. The last part needs an installation."
+- id: PRD-612
+  title: "The chat model can be switched on when a Sovereign is created"
+  area: PRD
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: SUBSTRATE
+  depends_on: [AIP-291]
+  after: [PRD-608]
+  touches:
+  - clusters/_template/bootstrap-kit/39-bp-vllm.yaml
+  - docs/contracts/c5-kit-keys-settable.txt
+  - docs/contracts/c5-kit-keys.txt
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A sovereign-admin who has machines with an accelerator switches the chat model on in the request that creates the Sovereign, like the capabilities for embeddings and for speech. The slot has its switch, but the switch is not among those a creation may set. Now it is, off stays the default, and a creation that sets it without a pool that can carry the model is refused with that reason. Proof: a test creates with the switch on and a fitting pool and finds the slot on; without the pool it finds the refusal. The first is red before."
+- id: PRD-613
+  title: "A decision record settles notebooks and the tracking of experiments"
+  area: PRD
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTRACTS
+  depends_on: []
+  after: []
+  touches:
+  - docs/adr/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A team that trains models knows what the platform gives it for that and what it does not. The catalog has neither a notebook server nor a place where experiments are kept. Now a decision record says whether both become Blueprints, with which product each, under which licence, which of the supported data stores it uses, how a person signs in, and how a notebook is kept away from other Organizations; a no is an answer, with its reason. The rows that build it follow the record. Proof: the record names for each candidate the licence and the data stores, READ at the source with its version, and the chosen ones were started once with the platform's sign-in."
+- id: FND-641
+  title: "The documents say which part of the AI capabilities exists"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTRACTS
+  depends_on: []
+  after: []
+  touches:
+  - docs/ARCHITECTURE.md
+  - docs/STATUS.md
+  - infra/providers/huawei/README.md
+  - infra/providers/huawei/main.tf
+  - products/cortex/README.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A person who reads what OpenOva offers for AI finds what is there today and what is planned, and the same in every document. Before, the status page, the architecture and the page of Cortex said different things, and the page of the Huawei module and its comments named more machines and more public addresses than the module makes. Now each says what the tree holds, with a planned part named as planned. Proof: the change lists for each corrected line the file that shows it, and the guard of the documents' state is green."

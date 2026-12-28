@@ -1,0 +1,62 @@
+{{- /*
+CTL-615 (decision record 0027): a push to a follower region never overwrites
+commits that only the follower holds.
+
+Gitea pushes a mirror with `git push --mirror`, which forces, on each commit,
+at each interval and whenever a controller or the backfill asks for a push. All
+of them are that one git command in the writer's Git server, and git runs the
+hook pre-push in it before anything is sent. values.yaml mounts this ConfigMap
+into the Gitea pod and names the folder as core.hooksPath in the pod's
+environment (GIT_CONFIG_*), so the setting and the files come and go together;
+Gitea's own [git.config] would write it into the data volume, where it would
+outlive this ConfigMap and switch off the hooks below. Every region has it: a
+follower may become the writer.
+
+core.hooksPath replaces the hooks folder of each repository, where Gitea keeps
+its own receive hooks (branch protection, the events of a push). So each
+receive hook is here too and runs the repository's own.
+
+The phrase "the follower region is ahead of the writer" is read by the
+controllers in the last error of the push mirror
+(core/controllers/pkg/gitea/followers.go, followerAheadPhrase).
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gitea-mirror-hooks
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-gitea
+    catalyst.openova.io/component: gitea-mirror-hooks
+data:
+  pre-push: |
+    #!/bin/sh
+    # git calls: pre-push <remote> <url>. A push to a path is Gitea's own, into
+    # a repository of this server; a push mirror has a URL. The URL can hold a
+    # credential and is never printed.
+    case "$2" in *://*) ;; *) exit 0 ;; esac
+    # Asked of the follower and not read from standard input: git does not list
+    # there the refs that a mirror push deletes. Every ref counts: a push mirror
+    # carries branches and tags only, and deletes whatever else it finds.
+    if ! held=$(git ls-remote --refs "$1" 2>/dev/null); then
+      echo "gitea-mirror: cannot read what the follower region holds. Nothing was pushed." >&2
+      exit 1
+    fi
+    [ -n "$held" ] || exit 0
+    if ! known=$(printf '%s\n' "$held" | cut -f1 | git cat-file --batch-check); then
+      echo "gitea-mirror: cannot compare the follower region with this repository. Nothing was pushed." >&2
+      exit 1
+    fi
+    lacks=$(printf '%s\n' "$known" | sed -n 's/ missing$//p' | head -n 1)
+    [ -n "$lacks" ] || exit 0
+    ref=$(printf '%s\n' "$held" | grep "^$lacks" | head -n 1 | cut -f2)
+    echo "gitea-mirror: the follower region is ahead of the writer: it holds $ref at $lacks, which this Git server lacks. Nothing was pushed." >&2
+    exit 1
+{{- range list "pre-receive" "update" "post-receive" "proc-receive" }}
+  {{ . }}: |
+    #!/bin/sh
+    # The repository's own hook, which core.hooksPath would hide.
+    own="${GIT_DIR:-.}/hooks/${0##*/}"
+    [ -x "$own" ] || exit 0
+    exec "$own" "$@"
+{{- end }}

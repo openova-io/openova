@@ -700,8 +700,8 @@ run "each_control_plane_reads_only_its_own_document" {
   }
 
   assert {
-    condition     = alltrue([for n in ["docker.io", "ghcr.io"] : jsonencode(jsondecode(aws_s3_object.worker_registries.content).mirrors[n].endpoint) == jsonencode(["https://registry.catalyst.example", "https://registry.openova.example"])]) && jsondecode(aws_s3_object.worker_registries.content).mirrors["ghcr.io"].rewrite["^openova-io/openova/(.*)"] == "openova-io/openova/$1"
-    error_message = "The workers' registry file does not send docker.io and the first-party names of ghcr.io to this region's registry and then to the origin."
+    condition     = alltrue([for n in ["docker.io", "ghcr.io"] : jsonencode(jsondecode(aws_s3_object.worker_registries.content).mirrors[n].endpoint) == jsonencode(["https://registry.openova.example", "https://registry.catalyst.example"])]) && jsondecode(aws_s3_object.worker_registries.content).mirrors["ghcr.io"].rewrite["^openova-io/openova/(.*)"] == "openova-io/openova/$1"
+    error_message = "The workers' registry file does not send docker.io and the first-party names of ghcr.io to the origin and then to this region's registry."
   }
 
   assert {
@@ -726,6 +726,10 @@ run "each_control_plane_reads_only_its_own_document" {
   }
 
   # A day-2 pool reads the same objects with the same identity.
+  assert {
+    condition     = output.day2_facts.control_plane_public_ips_json == jsonencode(output.control_plane_ips_per_region) && length(output.control_plane_ips_per_region) == 2
+    error_message = "control_plane_public_ips_json must map each region code to the public address of its control-plane node, as control_plane_ips_per_region does."
+  }
   assert {
     condition = jsondecode(output.day2_facts.node_label_files_json) == { for code, o in aws_s3_object.worker_label : code => {
       url              = "https://node-boot-0001.s3.cloud-region-1.amazonaws.com/${o.key}"

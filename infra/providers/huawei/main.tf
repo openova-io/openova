@@ -1083,8 +1083,9 @@ locals {
 
   # SOV-132: the node registry file /etc/rancher/k3s/registries.yaml, built
   # from the variables document by the rule of contract C5 (Go form:
-  # upstream.Variables.RegistriesYAML): each proxy name lists this region's
-  # registry, then (while SOVEREIGN_CONSUME is origin) its origin, with a
+  # upstream.Variables.RegistriesYAML; the mirrors come from the one template
+  # of all clouds, SOV-654): each proxy name lists (while SOVEREIGN_CONSUME is
+  # origin) its origin, then this region's registry, with a
   # rewrite to its project path when that is not empty; then entries for
   # LOCAL_REGISTRY_HOST, for ORIGIN_REGISTRY_HOST (while origin, unless it is a
   # proxy name) and "*". With --disable-default-registry-endpoint no name falls
@@ -1104,7 +1105,7 @@ locals {
   # hosts.toml and applies it in Go map order, not list order, so the two
   # rules must be mutually exclusive: RE2 has no negative lookahead, so the
   # catch-all is anchored to NOT match the openova-io/openova/ prefix by a
-  # first-mismatch alternation (hw182, 2026-06-22).
+  # first-mismatch alternation.
   node_registry_hosted_rewrites = {
     "ghcr.io" = {
       "^openova-io/openova/(.*)"                                                                                                                                                                     = "openova-io/openova/$1"
@@ -1112,15 +1113,16 @@ locals {
     }
   }
   registry_mirror_yaml_huawei = jsonencode({
-    mirrors = merge(
-      { for n, p in local.node_registry_projects : n => merge(
-        { endpoint = concat([local.node_registry_local], local.node_registry_origin_on ? [local.node_registry_origin[n]] : []) },
-        { for k, r in { rewrite = lookup(local.node_registry_hosted_rewrites, n, { "(.*)" = "${p}/$1" }) } : k => r if p != "" || contains(keys(local.node_registry_hosted_rewrites), n) },
-      ) },
-      { (var.variables["LOCAL_REGISTRY_HOST"]) = { endpoint = [local.node_registry_local] } },
-      { for h in [var.variables["ORIGIN_REGISTRY_HOST"]] : h => { endpoint = [local.node_registry_local, local.node_registry_origin_host] } if local.node_registry_origin_on && !contains(keys(local.node_registry_projects), h) },
-      { "*" = { endpoint = [local.node_registry_local] } },
-    )
+    mirrors = jsondecode(templatefile("${path.module}/../_shared/node-registry-mirrors.tftpl", {
+      projects             = local.node_registry_projects
+      own                  = local.node_registry_local
+      origin_on            = local.node_registry_origin_on
+      origin               = local.node_registry_origin
+      origin_host          = local.node_registry_origin_host
+      hosted_rewrites      = local.node_registry_hosted_rewrites
+      local_registry_host  = var.variables["LOCAL_REGISTRY_HOST"]
+      origin_registry_host = var.variables["ORIGIN_REGISTRY_HOST"]
+    }))
     configs = {
       for h in distinct([for n, p in local.node_registry_projects : regex("^[a-z]+://([^/]+)", local.node_registry_origin[n])[0] if local.node_registry_origin_on && p != ""]) :
       h => { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } }
@@ -1171,7 +1173,10 @@ locals {
   # programs the datapath + allocates the nodePort. NO host-level REDIRECT, NO
   # :30443. (The #4687/#4689 sharing-key option-B that co-located the gateway
   # VIP on this CP-node EIP is removed — that EIP is a 1:1 NAT, unreachable.)
-  # Plain POSIX (`nohup sh -c`, not bash; dash -n clean — no $(( )) here).
+  # Plain POSIX (`nohup sh -c`, not bash). HCL escapes only a dollar
+  # before a brace: a doubled dollar before a parenthesis reaches the node
+  # as written, sh refuses the whole loop as a syntax error and not one log
+  # is sent (scripts/check-cloudinit-primary-kubeconfig-capture.sh runs it).
   #
   # #5042(b) / CLD-132 — the second item writes the failure-mark helper
   # /var/lib/catalyst/mark (mode 0700, root only: it carries the bearer
@@ -1202,7 +1207,7 @@ locals {
               --data-binary @/var/log/cloud-init-output.log \
               --max-time 20 \
               "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/cloudinit-log?node=$(hostname)" >/dev/null 2>&1 || true
-            n=$$((n+1))
+            n=$((n+1))
             sleep 30
           done
         ' >/dev/null 2>&1 &

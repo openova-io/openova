@@ -24,6 +24,7 @@ type lossCluster struct {
 	replicas    string              // the CNPG clusters of the follower, items of a JSON list
 	replication string              // the rows of pg_stat_replication of the pair's primary
 	sealed      string              // the region whose OpenBao is sealed
+	drills      map[string]string   // region id -> its answer to the drills script
 	calls       []string
 	reads       map[string]int
 }
@@ -82,6 +83,8 @@ func (f *lossCluster) kubectl(r kube.Region, _ context.Context, stdin io.Reader,
 		n := min(f.reads[r.ID], len(answers)-1)
 		f.reads[r.ID]++
 		return []byte(answers[n]), nil
+	case args[0] == "exec" && args[3] == "gitea-7c9-y" && args[len(args)-1] == regionLossDrills:
+		return []byte(f.drills[r.ID]), nil
 	case args[0] == "exec" && slices.Contains(args, "psql"):
 		b, _ := io.ReadAll(stdin)
 		if !strings.HasPrefix(string(b), "BEGIN READ ONLY;\n"+regionLossReplSQL) {
@@ -215,6 +218,24 @@ func TestRegionLossCheck(t *testing.T) {
 				t.Errorf("%s: the check reads only, but it ran %s", name, call)
 			}
 		}
+	}
+}
+
+// Step 7 judges the recorded drill: with a good one it no longer says that
+// there is none, and stays red for the services that nothing measures yet.
+func TestRegionLossCheckReadsTheDrill(t *testing.T) {
+	f := lossGood()
+	f.reads = map[string]int{}
+	f.drills = map[string]string{"region-b": lossDeclared + "record " + lossRecord + "\n"}
+	r := runCheck(t, "none", regionLossCheck{kubectl: f.kubectl, lag: time.Millisecond}, &CheckContext{})
+	if got := failedIDs(r); !slices.Equal(got, []string{"CTL-G10.7"}) {
+		t.Fatalf("want only step 7 failed, got %v: %v", got, failedSteps(r))
+	}
+	if why := failedSteps(r)[0]; why == regionLossNoDrill || !strings.Contains(why, regionLossUnmeasured) {
+		t.Errorf("step 7 does not judge the recorded drill: %q", why)
+	}
+	if r.run.Checks[0].Status != Fail {
+		t.Errorf("the check is %s; while a service is unmeasured it must fail", r.run.Checks[0].Status)
 	}
 }
 
