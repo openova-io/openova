@@ -343,7 +343,7 @@ fi
 # (LoadRestrictionsNone): a provider overlay names files of this folder, which
 # lie outside its own.
 if [[ -n "${_KUSTOMIZE}" ]]; then
-  for kdir in "${KIT_DIR}" "${OVERLAY_ROOT}"/*/ "${OVERLAY_ROOT}"/*/variables/; do
+  for kdir in "${KIT_DIR}" "${OVERLAY_ROOT}"/*/ "${OVERLAY_ROOT}"/*/variables/ "${OVERLAY_ROOT}"/*/compositions/; do
     [[ -f "${kdir%/}/kustomization.yaml" ]] || continue
     kdir="${kdir%/}"
     if _kustomize_err="$(${_KUSTOMIZE} --load-restrictor LoadRestrictionsNone "${kdir}" 2>&1 >/dev/null)"; then
