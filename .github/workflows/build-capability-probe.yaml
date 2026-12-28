@@ -61,8 +61,8 @@ jobs:
           sh core/cmd/capability-probe/testdata/s3-server.sh start "$RUNNER_TEMP/s3" 8333 > "$RUNNER_TEMP/s3.env"
           cat "$RUNNER_TEMP/s3.env" >> "$GITHUB_ENV"
 
-      # The binder's SQL (state, apply, remove) runs in a real PostgreSQL: the platform's image,
-      # tag 16, pinned by digest and started as cortex-ci.yaml starts it, trusting user postgres,
+      # The binder's SQL (state, apply, remove) runs in a real PostgreSQL: the platform's image
+      # (instance.pgVersion of platform/postgres), pinned by digest and started as cortex-ci.yaml starts it, trusting user postgres,
       # and waited for with the container's own pg_isready. The job's own image carries no psql
       # client (the project's runner has none), so the psql the test runs, with the flags the
       # binder's exec uses, is the container's own, run with docker exec -i as

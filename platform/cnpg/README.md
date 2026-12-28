@@ -82,6 +82,25 @@ spec:
     size: 10Gi
     storageClass: <storage-class>
 
+  # The archiver's S3 client sends a checksum only where the operation demands one:
+  # some S3-compatible stores refuse every upload that carries it.
+  env:
+    - name: AWS_REQUEST_CHECKSUM_CALCULATION
+      value: when_required
+    - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+      value: when_required
+
+  # An instance reads the login of the store when it starts. One that starts before the
+  # Secret is there never archives, so it waits for it: kubelet mounts the volume only
+  # when the Secret and the key exist. Mount a key that is not the secret itself.
+  projectedVolumeTemplate:
+    sources:
+      - secret:
+          name: seaweedfs-credentials
+          items:
+            - key: region
+              path: archive-login/region
+
   backup:
     barmanObjectStore:
       destinationPath: s3://cnpg-backups/<org>
@@ -145,6 +164,26 @@ backup in the Sovereign's object store, below
 - The alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting` report a
   database that does not archive: `docs/RUNBOOKS.md`, "A database does not archive".
 - The databases that an Organization orders are not covered yet.
+
+### Change the database image
+
+Name the version and its digest (`<version>@sha256:<digest>`), never a floating
+tag. For a Cluster with one instance the operator deletes the Pod first and does
+not pull the new image before. After the cutover the nodes take images from the
+Sovereign's own registry, and that registry can stand on the database that just
+stopped: then the image cannot come.
+
+A node that holds the digest under any tag of the same repository starts it
+without a pull. So before an upgrade that changes the digest, on a Sovereign that
+runs, read which nodes hold it:
+
+```
+kubectl get nodes -o json | jq -r '.items[] | .metadata.name + " " + ([.status.images[].names[] | select(contains("<digest>"))] | first // "missing")'
+```
+
+(The kubelet lists its 50 largest images, so `missing` can be wrong, never the
+other way.) On each node that misses it, run a Pod with the new image while the
+registry still answers, then upgrade.
 
 | Type | Schedule | Retention |
 |------|----------|-----------|

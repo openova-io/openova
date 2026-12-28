@@ -11,6 +11,10 @@
 #   4. An archive belongs to one life of a database: a Cluster that does not stand
 #      yet gets a new archive name, one that stands keeps the name it has, and the
 #      kept record names the earlier ones.
+#   5. A Cluster that archives sets the two checksum variables of the S3 client
+#      (some S3-compatible stores refuse the checksum a newer client adds), and its
+#      image names one version, never a floating tag. Its instances wait for the
+#      login of the store: one that starts before it never archives.
 #
 # Usage: bash tests/cnpg-backup-render.sh [CHART_DIR]   (helm 3, yq v4)
 export KUBECONFIG=/dev/null LC_ALL=C
@@ -49,6 +53,14 @@ while read -r name ns; do
   if [ "$got" = "object-storage s3-access-key object-storage s3-secret-key object-storage s3-region" ]; then pass "$name takes the key by reference"; else fail "$name: credentials are '$got'"; fi
   got="$(q "select(.kind == \"ScheduledBackup\" and .spec.cluster.name == \"$name\") | [.metadata.namespace, .spec.schedule, .spec.immediate, .spec.method] | join(\"|\")" "$TMP/on.yaml")"
   if [ "$got" = "$ns|0 0 2 * * *|true|barmanObjectStore" ]; then pass "$name has a daily ScheduledBackup"; else fail "$name: ScheduledBackup is '$got'"; fi
+  got="$(q "$CLUSTERS | select(.metadata.name == \"$name\") | .spec.env[] | .name + \"=\" + .value" "$TMP/on.yaml" | sort | paste -sd ' ')"
+  if [ "$got" = "AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required" ]; then
+    pass "$name sends a checksum only where the store demands one"; else fail "$name: the archiver's checksum variables are '$got'"; fi
+  got="$(q "$CLUSTERS | select(.metadata.name == \"$name\") | .spec | [.projectedVolumeTemplate.sources[].secret | [.name, .items[].key, .optional // false] | join(\" \")] | join(\",\")" "$TMP/on.yaml")"
+  want="$(q "$one.barmanObjectStore.s3Credentials.region | [.name, .key, false] | join(\" \")" "$TMP/on.yaml")"
+  if [ "$got" = "$want" ]; then pass "$name does not start before the store's login is there"; else fail "$name: waits for '$got', want '$want'"; fi
+  got="$(q "$CLUSTERS | select(.metadata.name == \"$name\") | .spec.imageName" "$TMP/on.yaml")"
+  if [[ "$got" =~ (:[0-9]+\.[0-9][^:/@]*|@sha256:[0-9a-f]{64})$ ]]; then pass "$name names one image version"; else fail "$name: '$got' is a floating image tag"; fi
 done < "$TMP/names"
 
 render > "$TMP/off.yaml"
