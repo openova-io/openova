@@ -1896,6 +1896,22 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 	takenBack := func() bool {
 		return cutoverWayBack(h, deps, steps, runEpoch, bus).Do(ctx)
 	}
+	// harbor-prewarm filled the local Harbor: the first region's nodes are asked
+	// for its registry files (#3671), again after a skipped step if they never were.
+	askForLocalFiles := func(step string, skipped bool) {
+		if step != cutoverStepHarborPrewarm {
+			return
+		}
+		first := registrypivot.Region{Name: "primary", Client: deps.core, NS: deps.ns, Status: cutoverStatusConfigMapName()}
+		if asked, err := registrypivot.AskLocal(ctx, first, skipped); err != nil {
+			h.log.Warn("cutover: the first region was not asked for the local registry files", "err", err)
+		} else if asked {
+			h.publishCutoverEvent(bus, cutoverEvent{
+				Time: time.Now().UTC().Format(time.RFC3339), Phase: cutoverPhaseStepFinished, Level: "info", Step: step,
+				Message: "registriesYamlActive flipped to v2 — registry-pivot DaemonSet will write node containerd to local Harbor",
+			})
+		}
+	}
 	for i, step := range steps {
 		if takenBack() {
 			return
@@ -1916,7 +1932,7 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 				Message: fmt.Sprintf("step %s already succeeded on a prior run; skipping", step.stepName),
 			})
 			// The activity view has it from projectCutoverResumeSeed above.
-			h.askForLocalRegistryFiles(ctx, deps, bus, step.stepName, true)
+			askForLocalFiles(step.stepName, true)
 			continue
 		}
 
@@ -1979,7 +1995,7 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 			return
 		}
 
-		h.askForLocalRegistryFiles(ctx, deps, bus, step.stepName, false)
+		askForLocalFiles(step.stepName, false)
 	}
 
 	finishedAt := time.Now().UTC()
