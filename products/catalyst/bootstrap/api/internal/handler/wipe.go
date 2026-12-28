@@ -64,6 +64,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wipereport"
 
@@ -164,14 +165,14 @@ func shouldRefuseWipe(status string, startedAt, now time.Time, threshold time.Du
 	return age < threshold
 }
 
-// wipeRequest is the body of POST /api/v1/deployments/{id}/wipe: the
-// credentials map of the deployment's provider (keys of its cloud profile),
-// re-prompted because catalyst-api GCs secrets from the in-memory Request
-// after writeTfvars. The map is the only field of the body that carries a
-// credential (CLD-124). A key the body leaves out comes from the
-// record, the workdir variables file or the operator (providergroup.Credentials).
-type wipeRequest struct {
-	Credentials map[string]string `json:"credentials,omitempty"`
+// wipeRequest is the body of POST /api/v1/deployments/{id}/wipe. Its
+// credentials are re-prompted because secrets leave the in-memory Request after
+// writeTfvars; providergroup.Credentials says where a key it leaves out is read.
+type wipeRequest = providergroup.WipeBody
+
+// writeInvalidField answers 400 with the field fe refuses and why.
+func writeInvalidField(w http.ResponseWriter, fe *providers.FieldError) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": fe.Field, "message": fe.Message})
 }
 
 // wipeResponse is the wipe's report, on the wire and in lastWipeReport.
@@ -190,9 +191,9 @@ type wipeResponse = wipereport.Report
 //     lastWipeReport.recordRetained: the destroy did not end well, the
 //     record stays, and this request may be sent again.
 //   - 400 Bad Request when the body cannot be parsed, when the record
-//     names no provider ("provider unknown"; it is read from the record,
-//     never inferred or defaulted), or when a credential the cloud profile
-//     requires resolves from no source (providergroup.Credentials).
+//     names no provider ("provider unknown", never defaulted), or when a
+//     cloud lacks its access or the body names a wrong one
+//     (providergroup.Refused, Bodies). Nothing is removed before that.
 //   - 404 Not Found when the deployment id is unknown
 //   - 409 Conflict if a purge goroutine is ALREADY running for this
 //     deployment in this process (dep.wipeInFlight==true), OR (issue
@@ -254,19 +255,18 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	if admin {
 		resolve = providergroup.CallCredentials
 	}
-	calls := providergroup.Calls(id, dep.Request, h.tofuWorkDir(), body.Credentials, resolve)
+	bodies, fe := providergroup.Bodies(dep.Request, body.Credentials, body.CredentialsByProvider)
+	if fe != nil {
+		writeInvalidField(w, fe)
+		return
+	}
+	calls := providergroup.Calls(id, dep.Request, h.tofuWorkDir(), bodies, resolve)
 	if !noRefusal(h, w, r, parentadmission.Wipe(admin, calls)) {
 		return
 	}
-	for k, c := range calls {
-		if c.Err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": c.Err.Field, "message": c.Err.Message})
-			return
-		}
-		if fe := providergroup.MissingCredential(c.Provider(), c.Request.Installation, c.Creds); fe != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": providergroup.CredentialField(k, c.Provider(), fe.Field), "message": fe.Message + ": not in the body, the record, its variables file or the operator's configuration"})
-			return
-		}
+	if fe := providergroup.Refused(calls, !admin); fe != nil {
+		writeInvalidField(w, fe)
+		return
 	}
 
 	// Issue #914 — minimum-life guard against externally-triggered

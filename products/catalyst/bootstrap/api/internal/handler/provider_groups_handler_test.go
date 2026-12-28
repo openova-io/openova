@@ -43,12 +43,20 @@ var (
 	s5Mu    sync.Mutex
 	s5Seen  []s5Call
 	s5Fails = map[string]bool{}
+	s5Hooks = map[string]func(){} // run at the start of a provider's wipe
 )
+
+func s5During(provider string, hook func()) {
+	s5Mu.Lock()
+	defer s5Mu.Unlock()
+	s5Hooks[provider] = hook
+}
 
 func s5Reset(fail ...string) {
 	s5Mu.Lock()
 	defer s5Mu.Unlock()
 	s5Seen = nil
+	s5Hooks = map[string]func(){}
 	s5Fails = map[string]bool{}
 	for _, f := range fail {
 		s5Fails[f] = true
@@ -111,6 +119,12 @@ type s5Fake struct{ name string }
 func (p s5Fake) Name() string { return p.name }
 
 func (p s5Fake) Wipe(_ context.Context, spec providers.WipeSpec, _ func(msg string)) (*providers.WipeResult, error) {
+	s5Mu.Lock()
+	hook := s5Hooks[p.name]
+	s5Mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	if s5Record("wipe", p.name, spec.DeploymentID, spec.Creds.Raw, spec.Recorded) {
 		return &providers.WipeResult{ProviderPurge: map[string][]string{}, Errors: []string{p.name + " destroy failed"}}, nil
 	}
@@ -357,7 +371,7 @@ func TestProviderGroupsJanitor_PerProvider(t *testing.T) {
 		t.Error("DeploymentIDOfWorkdir")
 	}
 
-	calls := providergroup.Calls(dep.ID, dep.Request, root, map[string]string{"hcloud_token": "fake-hetzner-token"}, providergroup.CallCredentials)
+	calls := providergroup.Calls(dep.ID, dep.Request, root, []map[string]string{{"hcloud_token": "fake-hetzner-token"}}, providergroup.CallCredentials)
 	if len(calls) != 2 || calls[1].Dir != filepath.Join(root, dep.ID+"~r1") ||
 		len(calls[1].Request.Regions) != 1 || calls[1].Request.Regions[0].CloudRegion != "rb" ||
 		calls[1].Creds["token"] != "b-secret" || calls[1].Creds["hcloud_token"] != "" {
@@ -476,7 +490,7 @@ func TestProviderGroupsOneGroup_SamePathAsBase(t *testing.T) {
 	body := map[string]string{"hcloud_token": "fake-hetzner-token"}
 	cp := s5Fake{name: s5A}
 
-	calls := providergroup.Calls(dep.ID, dep.Request, root, body, providergroup.CallCredentials)
+	calls := providergroup.Calls(dep.ID, dep.Request, root, []map[string]string{body}, providergroup.CallCredentials)
 	baseCreds, baseErr := providergroup.CallCredentials(cp, s5A, body, dep.Request, dir)
 	if len(calls) != 1 || calls[0].Dir != dir || !reflect.DeepEqual(calls[0].Request, dep.Request) ||
 		!reflect.DeepEqual(calls[0].Creds, baseCreds) || (calls[0].Err == nil) != (baseErr == nil) {
@@ -556,7 +570,7 @@ func TestProviderGroupsWipe_HomeGroupDrainsOnceBeforeItsWipe(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("CATALYST_TOFU_WORKDIR", root)
 			dep := s5Dep("dep-s5-drain", tc.two)
-			calls := providergroup.Calls(dep.ID, dep.Request, root, map[string]string{"hcloud_token": "fake-hetzner-token"}, providergroup.CallCredentials)
+			calls := providergroup.Calls(dep.ID, dep.Request, root, []map[string]string{{"hcloud_token": "fake-hetzner-token"}}, providergroup.CallCredentials)
 			in := providergroup.WipeInput{
 				DeploymentID: dep.ID,
 				FQDN:         dep.Request.SovereignFQDN,
