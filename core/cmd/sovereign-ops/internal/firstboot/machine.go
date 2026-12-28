@@ -30,12 +30,13 @@ import (
 //
 //	machine-check    looks, changes nothing, and returns every finding
 //	machine-prepare  looks, and only when nothing is refused makes the machine fit
+//	machine-content  lays the node content onto a machine that is ready
 //	machine-remove   takes away what was put there, from the record of it
 //
 // Every change is written to the record before it is made. So a run that broke
 // off is finished by the next one, and a removal undoes also a half-made change.
 
-const machineUsage = "usage: firstboot (machine-check | machine-prepare) --plan <file> | machine-remove [--erase-data]"
+const machineUsage = "usage: firstboot (machine-check | machine-prepare) --plan <file> | machine-content --want <version> --layer-sha256 <sum> | machine-remove [--erase-data]"
 
 const (
 	// machineRecord is what the program changed on the machine.
@@ -604,13 +605,24 @@ func machineMain(ctx context.Context, action string, args []string, stderr io.Wr
 	root := fs.String("root", "/", "the root folder of the machine")
 	plan := fs.String("plan", "", "the plan: what the owner says about the machine")
 	erase := fs.Bool("erase-data", false, "machine-remove: write the data disks with zeros too")
+	want := fs.String("want", "", "machine-content: the version of the node content")
+	layerSum := fs.String("layer-sha256", "", "machine-content: the sum of the content's layer, which comes on the standard input")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		return nil, errors.New(machineUsage)
 	}
-	if !slices.Contains([]string{"machine-check", "machine-prepare", "machine-remove"}, action) {
+	if !slices.Contains([]string{"machine-check", "machine-prepare", machineContent, "machine-remove"}, action) {
 		return nil, errors.New(machineUsage)
 	}
 	m := newMachine(*root, stderr)
+	if action == machineContent {
+		if *plan != "" || *erase {
+			return nil, errors.New(machineUsage)
+		}
+		return m.content(ctx, os.Stdin, *want, *layerSum)
+	}
+	if *want != "" || *layerSum != "" {
+		return nil, errors.New(machineUsage)
+	}
 	if action == "machine-remove" {
 		if *plan != "" {
 			return nil, errors.New(machineUsage)
