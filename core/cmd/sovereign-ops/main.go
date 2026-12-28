@@ -19,9 +19,11 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/capools"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudopening"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/egressways"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/firstboot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/imagehosts"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/listenerca"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/nodehosts"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/noderegistries"
@@ -55,8 +57,10 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"closure-copy":       closure.Main,
 	"cloud-opening":      cloudopening.Main,
 	"decommission":       restore.DecommissionMain,
+	"egress-ways":        egressways.Main,
 	"file-place":         fileplace.Main,
 	"firstboot":          firstboot.Main,
+	"image-hosts":        imagehosts.Main,
 	"independence-begin": proof.BeginMain,
 	"independence-proof": proof.Main,
 	"listener-ca":        listenerca.Main,

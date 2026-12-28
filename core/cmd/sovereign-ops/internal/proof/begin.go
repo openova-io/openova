@@ -33,7 +33,7 @@ func owned(k string) bool {
 	if !strings.HasPrefix(k, "step.egress-block-test.region.") {
 		return false
 	}
-	for _, s := range []string{".holdStart", ".holdSeconds", ".policyReadBack"} {
+	for _, s := range []string{".holdStart", ".holdSeconds", ".policyReadBack", ".stayedOpen", ".hostNetwork"} {
 		if strings.HasSuffix(k, s) {
 			return true
 		}

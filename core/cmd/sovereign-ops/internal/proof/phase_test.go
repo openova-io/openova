@@ -224,7 +224,8 @@ func TestBegin(t *testing.T) {
 	ctx := context.Background()
 	f := newFake()
 	mine := []string{RunRecord, Keys[0], Keys[3], FreshRecord, ResultRecord, LeftRecord,
-		holdKey("primary") + "holdStart", holdKey("region-b") + "holdSeconds", holdKey("region-b") + "policyReadBack"}
+		holdKey("primary") + "holdStart", holdKey("region-b") + "holdSeconds", holdKey("region-b") + "policyReadBack",
+		holdKey("region-b") + "stayedOpen", holdKey("primary") + "hostNetwork"}
 	for _, k := range mine {
 		f.status[k] = "r0:x"
 	}
@@ -234,7 +235,7 @@ func TestBegin(t *testing.T) {
 	}
 	p := f.prober(t)
 	ev, err := p.Begin(ctx)
-	if err != nil || len(ev) != 1 || ev[0] != "run r1 begins: 9 records of earlier attempts removed" {
+	if err != nil || len(ev) != 1 || ev[0] != "run r1 begins: 11 records of earlier attempts removed" {
 		t.Fatalf("Begin: %v %v", ev, err)
 	}
 	if len(f.status) != len(kept)+1 || f.status[RunRecord] != "r1" {
