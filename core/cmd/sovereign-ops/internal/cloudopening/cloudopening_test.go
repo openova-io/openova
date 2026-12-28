@@ -116,7 +116,8 @@ func merged(a, b map[string]string) map[string]string {
 }
 
 // admits judges an opening as Cilium does: "*" of a matchPattern stands for
-// characters of one label; a rule without ports admits every port.
+// characters of one label, "**." in front for one label or several; a rule
+// without ports admits every port.
 func admits(t *testing.T, opening, target string) bool {
 	t.Helper()
 	var rules []rule
@@ -137,7 +138,11 @@ func admits(t *testing.T, opening, target string) bool {
 			continue
 		}
 		for _, f := range r.ToFQDNs {
-			re := strings.ReplaceAll(regexp.QuoteMeta(f.MatchPattern), `\*`, `[-a-z0-9_]*`)
+			several, rest := "", f.MatchPattern
+			if r, ok := strings.CutPrefix(rest, "**."); ok {
+				several, rest = `([-a-z0-9_]+\.)+`, r
+			}
+			re := several + strings.ReplaceAll(regexp.QuoteMeta(rest), `\*`, `[-a-z0-9_]*`)
 			if f.MatchName == host || (f.MatchPattern != "" && regexp.MustCompile("^"+re+"$").MatchString(host)) {
 				return true
 			}
@@ -218,6 +223,13 @@ func fakeKubectl(regions map[string]map[string]map[string]string) func(context.C
 		if !ok {
 			return nil, errors.New("connection refused")
 		}
+		if slices.Equal(args[:2], []string{"get", "clusterissuers.cert-manager.io"}) {
+			ci, ok := cms["issuer "+args[2]]
+			if !ok {
+				return nil, nil
+			}
+			return json.Marshal(map[string]any{"spec": map[string]any{"acme": ci}})
+		}
 		if want := []string{"-n", "flux-system", "get", "configmap"}; !slices.Equal(args[:4], want) {
 			return nil, errors.New("unexpected call")
 		}
@@ -229,13 +241,107 @@ func fakeKubectl(regions map[string]map[string]map[string]string) func(context.C
 	}
 }
 
+func kubeconfig(t *testing.T, dir, region, server string) {
+	t.Helper()
+	text := "clusters:\n- name: x\n  cluster: {server: \"" + server + "\"}\nusers:\n- name: x\n  user: {token: never-shown}\n"
+	if err := os.WriteFile(filepath.Join(dir, region+".yaml"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Beside its cloud a region keeps its certificate authority and its mail
+// server, and the first region the API server of the second. The evidence names
+// each of them with its port, and nothing else of the kubeconfig.
+func TestWhatARegionNeedsStaysOpenAndIsNamed(t *testing.T) {
+	const acme, api = "https://acme.authority.example/directory", "https://198.51.100.200:6443"
+	base := merged(packConstants(t, "hetzner", packs["hetzner"].vars), packs["hetzner"].vars)
+	for _, c := range []struct {
+		name       string
+		vars       map[string]string
+		server     string
+		open, shut []string
+	}{
+		{"own mail server", map[string]string{keyIssuer: "le", keyFQDN: "sov.example.test"}, api,
+			[]string{"acme.authority.example:443", "mail.sov.example.test:587"}, []string{"sov.example.test:443", "x.authority.example:443"}},
+		{"relay", map[string]string{keyMail: "relay", keyRelayHost: "relay.example.org.", keyRelayPort: "2525", keyFQDN: "sov.example.test"}, api,
+			[]string{"relay.example.org:2525"}, []string{"mail.sov.example.test:587", "acme.authority.example:443"}},
+		{"the parent's mail", map[string]string{keyMail: "parent", keyFQDN: "sov.example.test"}, api, nil, []string{"mail.sov.example.test:587"}},
+		{"issuer inside the cluster", map[string]string{keyIssuer: "own"}, api, nil, []string{"acme.authority.example:443"}},
+		{"issuer that is absent", map[string]string{keyIssuer: "gone"}, api, nil, []string{"acme.authority.example:443"}},
+		{"bucket, API server by name", map[string]string{"OBJECT_STORAGE_BUCKET": "a-bucket"}, "https://api.second.example.test:6443", []string{"api.second.example.test:6443"}, nil},
+	} {
+		secondaries := t.TempDir()
+		kubeconfig(t, secondaries, "second", c.server)
+		vars := merged(base, c.vars)
+		cms := map[string]map[string]string{"sovereign-variables": vars, "issuer le": {"server": acme}, "issuer own": {"server": "https://ca.pki.svc.cluster.local/acme"}}
+		cfg := config{out: filepath.Join(t.TempDir(), "out"), secondaries: secondaries, namespace: "flux-system", names: []string{"sovereign-variables"}}
+		evidence, err := run(context.Background(), cfg, fakeKubectl(map[string]map[string]map[string]string{".": cms, "second": cms}))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if strings.Contains(strings.Join(evidence, "\n"), "never-shown") {
+			t.Errorf("%s: the evidence shows a credential", c.name)
+		}
+		apiHost := strings.TrimPrefix(c.server, "https://")
+		for i, region := range []string{"primary", "second"} {
+			b, err := os.ReadFile(filepath.Join(cfg.out, region+".yaml")) //nolint:gosec // G304: a file of this test's temporary folder
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, h := range append(slices.Clone(c.open), packs["hetzner"].open...) {
+				if h == "api.second.example.test:6443" && i == 1 {
+					continue
+				}
+				if !admits(t, string(b), h) {
+					t.Errorf("%s: region %s closes %s\n%s", c.name, region, h, b)
+				}
+			}
+			for _, h := range append(slices.Clone(c.shut), never...) {
+				if admits(t, string(b), h) {
+					t.Errorf("%s: region %s opens %s\n%s", c.name, region, h, b)
+				}
+			}
+			for _, h := range c.open {
+				if host, p, _ := strings.Cut(h, ":"); i == 0 && !strings.Contains(evidence[0], host+":"+p) {
+					t.Errorf("%s: the evidence does not name %s: %s", c.name, h, evidence[0])
+				}
+			}
+			// Only the region the step runs in calls the other API server.
+			if got := admits(t, string(b), apiHost); got != (i == 0) {
+				t.Errorf("%s: region %s opens the second region's API server: %v", c.name, region, got)
+			}
+			if c.vars["OBJECT_STORAGE_BUCKET"] != "" && !strings.Contains(string(b), `{"matchName":"a-bucket.fsn1.your-objectstorage.com"}`) {
+				t.Errorf("%s: the bucket is not opened by its own name\n%s", c.name, b)
+			}
+		}
+	}
+}
+
+// What a region needs and cannot be read fails the whole by its name.
+func TestANeedThatCannotBeReadIsNamed(t *testing.T) {
+	base := merged(packConstants(t, "hetzner", packs["hetzner"].vars), packs["hetzner"].vars)
+	for _, c := range []struct{ server, relay, port, want string }{
+		{"", "", "", "the API server of region second"},
+		{"https://198.51.100.200:6443", "no host", "587", "its mail server"},
+		{"https://198.51.100.200:6443", "relay.example.org", "none", "its mail server"},
+	} {
+		secondaries := t.TempDir()
+		kubeconfig(t, secondaries, "second", c.server)
+		cms := map[string]map[string]string{"sovereign-variables": merged(base, map[string]string{keyMail: "relay", keyRelayHost: c.relay, keyRelayPort: c.port})}
+		cfg := config{out: filepath.Join(t.TempDir(), "out"), secondaries: secondaries, namespace: "flux-system", names: []string{"sovereign-variables"}}
+		_, err := run(context.Background(), cfg, fakeKubectl(map[string]map[string]map[string]string{".": cms, "second": cms}))
+		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "never-shown") {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+}
+
 // A Sovereign with one region on each of two clouds: each region's file holds
 // its own cloud's opening and not the other's.
 func TestEachRegionItsOwnCloud(t *testing.T) {
 	secondaries := t.TempDir()
-	if err := os.WriteFile(filepath.Join(secondaries, "second.yaml"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	kubeconfig(t, secondaries, "second", "https://198.51.100.200:6443")
 	of := func(pack string) map[string]map[string]string {
 		return map[string]map[string]string{"provider-variables": packConstants(t, pack, packs[pack].vars), "sovereign-variables": packs[pack].vars}
 	}
@@ -270,9 +376,7 @@ func TestEachRegionItsOwnCloud(t *testing.T) {
 func TestARegionWithoutAnOpeningIsNamed(t *testing.T) {
 	secondaries := t.TempDir()
 	for _, n := range []string{"second", "third"} {
-		if err := os.WriteFile(filepath.Join(secondaries, n+".yaml"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		kubeconfig(t, secondaries, n, "https://198.51.100.200:6443")
 	}
 	good := map[string]map[string]string{"sovereign-variables": packs["huawei"].vars}
 	none := map[string]map[string]string{"sovereign-variables": {"SOVEREIGN_REGION_KEY": "eu-x", "PROVIDER_API_CIDRS_YAML": "[]", keyEndpoints: ""}}

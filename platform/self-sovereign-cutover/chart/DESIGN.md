@@ -147,8 +147,13 @@ to a file of its memory-backed work folder and removed at the end. The store
 of every region admits the step's Pods, namespace `catalyst` with the label
 `cutover.openova.io/step=ownership-pivot`, on 8200 only: the network
 policies' `allow/openbao.yaml` for either region, and, in a peer region,
-`openbao-allow-peer-region-ingress` (bp-openbao). Its last two sub-steps hand the base
-over: `base-inputs` writes the hand-over inputs once to the store, at
+`openbao-allow-peer-region-ingress` (bp-openbao). On a Sovereign on more than one
+cloud, `state-push` and `plan-gate` do for every further cloud what they do for
+the first one: its states go to `sovereign-base-r<n>` in the same bucket, its
+base is planned with its own key by the same gate, and its key and variables
+are then kept in the store. A cloud that is not taken over stops the step with
+the name of its group, and `parent-release` does not call the parent. The last
+two sub-steps hand the base over: `base-inputs` writes the hand-over inputs once to the store, at
 `openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1`, and copies
 each cloud value named by the provider pack's `workspaces/cloud-values.yaml`
 to its reader paths in the store of each region of that provider, skipping a

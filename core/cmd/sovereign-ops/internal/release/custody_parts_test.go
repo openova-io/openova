@@ -75,3 +75,23 @@ func TestReleaseStopsAtABundleThatIsNotWhole(t *testing.T) {
 		t.Fatalf("the parent was called %d times", f.calls)
 	}
 }
+
+// The settings of a probe come from the variables of this deployment's own
+// bootstrap run; without them the cloud is not asked.
+func TestTheProbeNeedsTheVariablesOfThisDeployment(t *testing.T) {
+	for want, change := range map[string]func(rec map[string]any){
+		"belongs to deployment":     func(rec map[string]any) { rec["deploymentId"] = "dep-other" },
+		"holds no file " + varsName: func(rec map[string]any) { rec["files"] = "{}" },
+	} {
+		f := newFixture(t, "supplied")
+		f.withFiles("terraform.tfstate")
+		change(f.store.data[custodyPath])
+		_, err := run(context.Background(), f.cfg, f.d)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q, got %v", want, err)
+		}
+		if len(f.identity.probes) != 0 || f.calls != 0 {
+			t.Errorf("%s: %d probes, %d calls of the parent", want, len(f.identity.probes), f.calls)
+		}
+	}
+}

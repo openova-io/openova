@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/controllers/pkg/custodybundle"
 )
 
@@ -86,12 +88,17 @@ func cloudGroups(base map[string]json.RawMessage) ([]cloudGroup, error) {
 	return groups, nil
 }
 
-// provenDestroyed refuses unless the state of every further cloud of the
-// Sovereign, and of each bootstrap unit of that provider's pack, lies in the
-// inputs folder as the destroy left it: with its lineage and without a managed
-// resource. --module destroys the first cloud only, and the steps after it
-// delete the store that holds the last copy of the others' states.
-func provenDestroyed(c decom, base map[string]json.RawMessage) ([]string, error) {
+// farCloud is a further cloud of the Sovereign with the module folder of its
+// provider and the bootstrap units of that provider's pack.
+type farCloud struct {
+	cloudGroup
+	module string
+	units  []string
+}
+
+// farClouds finds the module and the units of every further cloud in the
+// providers folder that holds --module, the module of the first cloud.
+func farClouds(c decom, base map[string]json.RawMessage) ([]farCloud, error) {
 	groups, err := cloudGroups(base)
 	if err != nil || len(groups) == 0 {
 		return nil, err
@@ -99,7 +106,7 @@ func provenDestroyed(c decom, base map[string]json.RawMessage) ([]string, error)
 	if own := filepath.Base(c.module); own != groups[0].provider {
 		return nil, fmt.Errorf("--module is of provider %s and the first cloud of the Sovereign is of provider %s; nothing is destroyed", own, groups[0].provider)
 	}
-	var proven []string
+	var clouds []farCloud
 	for _, g := range groups[1:] {
 		module := filepath.Join(filepath.Dir(c.module), g.provider)
 		if st, err := os.Lstat(module); err != nil || !st.IsDir() {
@@ -109,19 +116,62 @@ func provenDestroyed(c decom, base map[string]json.RawMessage) ([]string, error)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w; nothing is destroyed", g, err)
 		}
-		names := []string{g.name()}
-		for _, u := range units {
-			names = append(names, g.name()+"-"+u)
-		}
-		for _, n := range names {
-			if err := emptyState(filepath.Join(c.inputs, n+".tfstate")); err != nil {
-				return nil, fmt.Errorf("%s is not proven destroyed: %w; its state and variables are the files <deployment id>~r%d/ of the custody bundle secret/%s in the Sovereign's OpenBao: destroy it with them and keep that store until then; nothing is destroyed",
-					g, err, g.first, custodybundle.Path)
-			}
-		}
-		proven = append(proven, fmt.Sprintf("%s is proven destroyed: %s hold no resource", g, strings.Join(names, ", ")))
+		clouds = append(clouds, farCloud{cloudGroup: g, module: module, units: units})
 	}
-	return proven, nil
+	return clouds, nil
+}
+
+// jobs are the runs of this cloud, its units in their order and then its base.
+// Each has its own state in the bucket, and one var-file: the variables the
+// ownership pivot keeps for it, which hold that cloud's key.
+func (f farCloud) jobs() []job {
+	provider := filepath.Base(f.module)
+	var jobs []job
+	for _, u := range f.units {
+		n := f.name() + "-" + u
+		jobs = append(jobs, job{name: n, dir: filepath.Join(provider, "day2", u), files: []string{n + "-inputs.json"}, further: true})
+	}
+	return append(jobs, job{name: f.name(), dir: provider, files: []string{f.name() + "-inputs.json"}, further: true})
+}
+
+// plan orders the destroy of this cloud, its units reversed and its base last,
+// and tells which of its states hold nothing. A state the bucket does not hold
+// is destroyed only when the inputs folder has the state its destroy left:
+// whatever else refuses, because the steps after this command delete the store
+// that holds the last copy of that state.
+func (f farCloud) plan(c decom, states map[string]state) (order []job, proven []string, err error) {
+	jobs := f.jobs()
+	units := jobs[:len(jobs)-1]
+	slices.Reverse(units)
+	for _, j := range jobs {
+		s := states[j.name]
+		switch {
+		case s.lineage == "" && len(s.instances) == 0:
+			if err := emptyState(filepath.Join(c.inputs, j.name+".tfstate")); err != nil {
+				return nil, nil, fmt.Errorf("%s is not proven destroyed: the bucket holds no state %s, and %w; its state and variables are the files <deployment id>~r%d/ of the custody bundle secret/%s in the Sovereign's OpenBao: destroy it with them and keep that store until then; nothing is destroyed",
+					f, j.name, err, f.first, custodybundle.Path)
+			}
+			proven = append(proven, j.name)
+		case len(s.instances) == 0:
+			proven = append(proven, j.name)
+		case s.fqdn != "" && s.fqdn != c.fqdn:
+			return nil, nil, fmt.Errorf("the state %s names the Sovereign %s, not --confirm-fqdn %s; nothing is destroyed", j.name, s.fqdn, c.fqdn)
+		default:
+			vars, err := varFile(filepath.Join(c.inputs, j.files[0]), "the inputs of "+f.String())
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w: they are the field variables of secret/%s in the Sovereign's OpenBao; nothing is destroyed", err, pivot.GroupInputsPath(j.name))
+			}
+			var fqdn string
+			if raw, ok := vars["sovereign_fqdn"]; (ok || j.name == f.name()) && (json.Unmarshal(raw, &fqdn) != nil || fqdn != c.fqdn) {
+				return nil, nil, fmt.Errorf("the inputs %s are not of the Sovereign %s; nothing is destroyed", filepath.Join(c.inputs, j.files[0]), c.fqdn)
+			}
+			order = append(order, j)
+		}
+	}
+	if len(proven) > 0 {
+		proven = []string{fmt.Sprintf("of %s nothing is left in %s", f, strings.Join(proven, ", "))}
+	}
+	return order, proven, nil
 }
 
 // emptyState refuses a file that is not the state a complete destroy leaves.

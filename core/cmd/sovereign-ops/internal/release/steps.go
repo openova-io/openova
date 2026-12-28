@@ -82,6 +82,7 @@ type releaser struct {
 	// The object storage's key pair in the own key and in the bootstrap key;
 	// nil when the object storage does not sign with the cloud key.
 	storageOwn, storageBoot map[string]string
+	vars                    []byte // firstVars
 }
 
 // accessGit is the bootstrap units ownership-pivot recorded and the root of
@@ -218,9 +219,38 @@ func (r *releaser) bootKey(ctx context.Context) (map[string]string, error) {
 // errNoProbe is a pack that has no way to ask its cloud about a key.
 var errNoProbe = errors.New("cannot probe a key")
 
+// firstVars are the variables of the first cloud's bootstrap run, a file of the
+// custody bundle.
+func (r *releaser) firstVars(ctx context.Context) ([]byte, error) {
+	if r.vars != nil {
+		return r.vars, nil
+	}
+	rec, err := r.bao.get(ctx, custodyPath)
+	if err != nil {
+		return nil, err
+	}
+	if id, _ := rec["deploymentId"].(string); id != r.kit.deploymentID {
+		return nil, fmt.Errorf("the custody bundle %s belongs to deployment %q, not %s", custodyPath, id, r.kit.deploymentID)
+	}
+	enc, err := custodybundle.Files(ctx, rec, r.bao.get)
+	if err != nil {
+		return nil, err
+	}
+	vars, err := base64.StdEncoding.DecodeString(enc[varsName])
+	if err != nil || len(vars) == 0 {
+		return nil, fmt.Errorf("the custody bundle %s holds no file %s: whether the cloud accepts a key cannot be asked without it", custodyPath, varsName)
+	}
+	r.vars = vars
+	return vars, nil
+}
+
 // oldKeyDead probes the cloud with key: true when the cloud rejects it.
 func (r *releaser) oldKeyDead(ctx context.Context, key map[string]string) (bool, error) {
-	in, err := json.Marshal(map[string]interface{}{"credentials": key})
+	vars, err := r.firstVars(ctx)
+	if err != nil {
+		return false, err
+	}
+	in, err := pivot.ProbeInput(vars, key)
 	if err != nil {
 		return false, err
 	}
@@ -387,6 +417,13 @@ func (r *releaser) keepKeys(ctx context.Context, own, boot map[string]string) (s
 		// another key that works, or fails with the route for a new one open.
 		return "", nil, &ownerwait.KeyRefused{Provider: r.kit.provider, Fields: slices.Sorted(maps.Keys(boot)),
 			Err: fmt.Errorf("the cloud %s refuses the Sovereign's own key at secret/%s", r.kit.provider, pivot.OwnKeyPath(r.kit.provider))}
+	}
+	// A key written since the plan would leave the parent erased and the
+	// Sovereign on a key that no plan has passed with. A pivot of an older
+	// release recorded no key of its plan.
+	if on := r.status[pivot.KeyPlanKey]; on != "" && on != cloudkey.Fingerprint(r.kit.provider, own) {
+		return "", nil, &ownerwait.KeyRefused{Provider: r.kit.provider, Fields: slices.Sorted(maps.Keys(boot)),
+			Err: fmt.Errorf("secret/%s holds another key than the one the plan of ownership-pivot passed with: ownership-pivot has to plan with it first", pivot.OwnKeyPath(r.kit.provider))}
 	}
 	keys, err := pivot.BootstrapSecretKeys(r.status)
 	if err != nil {
@@ -1082,13 +1119,22 @@ func (r *releaser) judged(ctx context.Context, rep report, raw []byte) (string, 
 	if left := rep.left(); len(left) > 0 {
 		return "", nil, fmt.Errorf("the parent used the release token, its report is stored, and %s", strings.Join(left, "; "))
 	}
-	said := "the parent released deployment " + r.kit.deploymentID + "; its custody report sha256:" + digest(raw) + " is stored in OpenBao"
-	if r.kit.mode != "supplied" {
-		return said, nil, nil
-	}
-	facts, why, err := r.markShared(ctx, rep)
+	states, err := r.takenOver()
 	if err != nil {
-		return "", nil, err
+		return "", nil, fmt.Errorf("the parent used the release token, its report is stored, and %w", err)
+	}
+	said := "the parent released deployment " + r.kit.deploymentID + further(states) + "; its custody report sha256:" + digest(raw) + " is stored in OpenBao"
+	facts, why := map[string]string{}, ""
+	if r.kit.mode == "supplied" {
+		if facts, why, err = r.markShared(ctx, rep); err != nil {
+			return "", nil, err
+		}
+	}
+	if len(states) > 0 {
+		if facts == nil {
+			facts = map[string]string{}
+		}
+		facts[keyClouds] = cloudList(r.kit.provider, states)
 	}
 	if why != "" {
 		said += "; the key the Sovereign was created with counts as shared: " + why
@@ -1177,14 +1223,68 @@ func (r *releaser) listShared(ctx context.Context, creds map[string]string) erro
 	return nil
 }
 
+// keyClouds is the status key under which release-call records, for a Sovereign
+// on more than one cloud, each cloud the parent let go of: the first provider
+// and r<n>=<provider> for each further one.
+const keyClouds = "release.clouds"
+
+// takenOver are the states of the further clouds of the Sovereign as the
+// ownership pivot recorded them: each in the Sovereign's own bucket and planned
+// there. A cloud that is not taken over is an error with the name of its group,
+// and of the kind that has the engine run the pivot again.
+func (r *releaser) takenOver() ([]pivot.GroupState, error) {
+	want, err := pivot.CloudGroups(r.kit.regions, r.kit.providers, r.kit.self, r.kit.provider)
+	if err != nil {
+		return nil, err
+	}
+	states, err := pivot.TakenOver(r.status, want)
+	if err != nil {
+		return nil, &ownerwait.PivotOwed{Err: err}
+	}
+	return states, nil
+}
+
+// further names each further cloud of states, for the evidence.
+func further(states []pivot.GroupState) string {
+	out := ""
+	for _, s := range states {
+		if s.Unit == "" {
+			out += fmt.Sprintf(" and its %s, whose state the Sovereign holds at serial %d", s.Group, s.Serial)
+		}
+	}
+	return out
+}
+
+// letGo is the custody proof's sentence on the further clouds.
+func letGo(states []pivot.GroupState) string {
+	if len(states) == 0 {
+		return ""
+	}
+	return ", of the first cloud" + further(states)
+}
+
+func cloudList(first string, states []pivot.GroupState) string {
+	for _, s := range states {
+		if s.Unit == "" {
+			first += "," + s.Group.Name + "=" + s.Group.Provider
+		}
+	}
+	return first
+}
+
 // stateName is the state file of one working directory of the parent.
 const stateName = "terraform.tfstate"
+
+// varsName is the file of the custody bundle with a bootstrap run's variables.
+const varsName = "tofu.auto.tfvars.json"
 
 // everyStateHeld makes sure the custody bundle rec holds a state for every
 // cloud of the Sovereign. The parent erases the working directory of each cloud
 // at the release, and the state of a cloud that was not handed over would be
 // gone for good. The bundle has the files of the first cloud at its top and
-// those of each further one below "<deployment id>~r<n>/". It returns every
+// those of each further one below "<deployment id>~r<n>/". Each state of a
+// further cloud must also be the one the ownership pivot moved into the
+// Sovereign's own bucket and planned there (takenOver). It returns every
 // state of a further cloud, sorted, in the form the parent compares:
 // "r<n>[/tofu-state/<unit>]:<serial>:<lineage>".
 func (r *releaser) everyStateHeld(ctx context.Context, rec map[string]interface{}) ([]string, error) {
@@ -1198,6 +1298,7 @@ func (r *releaser) everyStateHeld(ctx context.Context, rec map[string]interface{
 	}
 	first, further := false, 0
 	var held []string
+	bundle := map[string]pivot.GroupState{}
 	for name, v := range enc {
 		dir, below := strings.CutSuffix(name, "/"+stateName)
 		dir, ofFurther := strings.CutPrefix(dir, r.kit.deploymentID+"~")
@@ -1207,8 +1308,8 @@ func (r *releaser) everyStateHeld(ctx context.Context, rec map[string]interface{
 		}
 		raw, err := base64.StdEncoding.DecodeString(v)
 		var state struct {
-			Serial  *int64 `json:"serial"`
-			Lineage string `json:"lineage"`
+			Serial  *uint64 `json:"serial"`
+			Lineage string  `json:"lineage"`
 		}
 		if err != nil || json.Unmarshal(raw, &state) != nil || state.Lineage == "" || state.Serial == nil {
 			return nil, fmt.Errorf("the custody bundle's file %s is no state: the parent is not asked to erase its copy", name)
@@ -1218,12 +1319,30 @@ func (r *releaser) everyStateHeld(ctx context.Context, rec map[string]interface{
 			continue
 		}
 		held = append(held, fmt.Sprintf("%s:%d:%s", dir, *state.Serial, state.Lineage))
+		bundle[dir] = pivot.GroupState{Serial: *state.Serial, Lineage: state.Lineage}
 		if !isUnit {
 			further++
 		}
 	}
 	if !first || further < len(clouds)-1 {
 		return nil, fmt.Errorf("the custody bundle does not hold a state for each of the Sovereign's %d clouds (first cloud: %t, further ones: %d): the parent is not asked to erase its copies, which would be the only ones", len(clouds), first, further)
+	}
+	states, err := r.takenOver()
+	if err != nil {
+		return nil, fmt.Errorf("%w: the parent is not asked to erase its copy", err)
+	}
+	for _, s := range states {
+		dir := s.Group.Name
+		if s.Unit != "" {
+			dir += "/tofu-state/" + s.Unit
+		}
+		if b, ok := bundle[dir]; !ok || b.Lineage != s.Lineage || b.Serial > s.Serial {
+			return nil, &ownerwait.PivotOwed{Err: fmt.Errorf("the state %s of %s in the Sovereign's own bucket is not the one of the custody bundle, or an older one: the parent is not asked to erase its copy", dir, s.Group)}
+		}
+		delete(bundle, dir)
+	}
+	for _, dir := range slices.Sorted(maps.Keys(bundle)) {
+		return nil, &ownerwait.PivotOwed{Err: fmt.Errorf("the custody bundle holds the state %s of a further cloud, and the ownership pivot has not taken it over: the parent is not asked to erase its copy", dir)}
 	}
 	sort.Strings(held)
 	return held, nil
@@ -1289,9 +1408,8 @@ func strays(regionName string, items []secretItem) []string {
 // reading; only when every condition holds is the custody holder written as
 // self. It deletes nothing: the cutover's retry and its internal trigger read
 // the custody bundle until the chain is complete, the egress-block test runs
-// after this step, and the bundle is the only copy of the state of a second
-// cloud until that state is pushed into the Sovereign's own state store. The
-// deletion of the bundle is recorded as owed (custodyBundleDeletionOwed). In
+// after this step. The deletion of the bundle is recorded as owed
+// (custodyBundleDeletionOwed). In
 // mode supplied the Sovereign keeps the key it was created with, so there no
 // key is asked to be dead and no rotation is recorded.
 func (r *releaser) custodyProof(ctx context.Context) (string, map[string]string, error) {
@@ -1337,9 +1455,18 @@ func (r *releaser) custodyProof(ctx context.Context) (string, map[string]string,
 	default:
 		failed = append(failed, rep.left()...)
 	}
+	states, stateErr := r.takenOver()
+	if stateErr != nil {
+		failed = append(failed, stateErr.Error())
+	}
 	if len(failed) > 0 {
 		sort.Strings(failed)
-		return "", nil, fmt.Errorf("the custody proof failed: %s", strings.Join(failed, "; "))
+		err := fmt.Errorf("the custody proof failed: %s", strings.Join(failed, "; "))
+		var owed *ownerwait.PivotOwed
+		if errors.As(stateErr, &owed) {
+			err = &ownerwait.PivotOwed{Err: err}
+		}
+		return "", nil, err
 	}
 	facts := map[string]string{
 		"custodyHolder":       "self",
@@ -1351,7 +1478,7 @@ func (r *releaser) custodyProof(ctx context.Context) (string, map[string]string,
 	if r.kit.mode == "minted" {
 		facts["rotation.lastSucceededAt"] = r.d.now().UTC().Format(time.RFC3339)
 	}
-	return said + fmt.Sprintf("no parent access is left in %d regions, no Secret carries a parent credential and the parent's report holds nothing; the custody bundle %s is kept for the steps after this one and its deletion is recorded as owed", len(regs), custodyPath), facts, nil
+	return said + fmt.Sprintf("no parent access is left in %d regions, no Secret carries a parent credential and the parent's report holds nothing%s; the custody bundle %s is kept for the steps after this one and its deletion is recorded as owed", len(regs), letGo(states), custodyPath), facts, nil
 }
 
 // keyDeletionOwed is the status key that names the custody bundle whose

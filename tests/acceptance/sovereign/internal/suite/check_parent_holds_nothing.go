@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,7 +26,8 @@ import (
 //     custody-proof, reads each region itself, so the parent's report is not
 //     the only proof. Nothing here says that the cloud refuses the key the
 //     Sovereign was created with: a Sovereign keeps that key until it has
-//     replaced it after the cutover.
+//     replaced it after the cutover. On a Sovereign on more than one cloud
+//     the record names every further cloud the parent let go of.
 //  3. No region holds the service account parent-bootstrap.
 //  4. In the first region, each bootstrap unit the ownership pivot recorded
 //     (pivot.bootstrapUnits in the cutover status) lists no address of the
@@ -44,6 +46,9 @@ const (
 	bootstrapUnitsKey = "pivot.bootstrapUnits"
 	unitInputsNS      = "catalyst-infra"
 	unitInputsKey     = "inputs.auto.tfvars.json"
+	// releasedCloudsKey is where the parent release records the clouds it was
+	// made for: the first provider, then r<n>=<provider> for each further one.
+	releasedCloudsKey = "release.clouds"
 )
 
 // unitAccessInputs names, for each bootstrap unit, the input that lists the
@@ -196,7 +201,8 @@ func holdIsEmpty(name string, v any) bool {
 }
 
 // released reads the cutover status in region and fails unless every
-// sub-step of the parent release is done.
+// sub-step of the parent release is done and it names every further cloud the
+// ownership pivot took over.
 func (c parentHoldsNothingCheck) released(ctx context.Context, region kube.Region, ev Evidence) error {
 	data, err := c.status(ctx, region)
 	if err != nil {
@@ -212,6 +218,19 @@ func (c parentHoldsNothingCheck) released(ctx context.Context, region kube.Regio
 	}
 	if len(open) > 0 {
 		return fmt.Errorf("the parent release did not pass %s", strings.Join(open, ", "))
+	}
+	clouds, err := recordedClouds(data[cloudGroupsKey])
+	if err != nil {
+		return err
+	}
+	let := data[releasedCloudsKey]
+	if len(clouds) > 0 {
+		ev[releasedCloudsKey] = let
+	}
+	for _, g := range clouds {
+		if !slices.Contains(strings.Split(let, ","), g.Group+"="+g.Provider) {
+			return fmt.Errorf("the parent release does not name %s (%s is %q)", g, releasedCloudsKey, let)
+		}
 	}
 	return nil
 }
