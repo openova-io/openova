@@ -6304,7 +6304,7 @@ prices; the statement issued for period N carries:
 | `plan.<slug>` **in advance** for N+1 — *"M package — November 2026, billed in advance"* | the Source was on a package in the last hour of N, its customer is active when N is rated, the Source is not disabled | 1 `month` × the **flat monthly price** = the book's annual price ÷ 12 (M 53.88 ÷ 12 = 4.490) — never hours × an hourly rate, so a 31-day and a 28-day month both bill M at exactly 4.490 |
 | `plan.<slug>` for N itself, **not paid in advance** — the Source's first period, a period resumed after a suspension, or the first statement of a Source rated before 0.1.65 | each plan span of N | one package for the whole of N: 1 `month` × the flat price, *"M package — October 2026 (not billed in advance)"*; otherwise per span `hour` × (monthly ÷ the hours of N, rounded to 8) |
 | `plan.<slug>` **upgrade** — *"Upgrade M → L — 16 to 31 December 2026, 384 of 744 hours at the 3.500 monthly difference"* | N was paid in advance and the Source moved to a dearer package inside N | the hours on the dearer package × (the monthly **difference** ÷ the hours of N, rounded to 8) |
-| `checkout.credit` — *"Paid at checkout — 4.490 OMR for the M package, credited"* | the Source's FIRST period (no plan-hour before N) and the checkout collected an amount (`spec.commerce.prepaidAmount`) | 1 `period` × −(that amount), at most the package lines above it on the statement, so the package is never charged twice |
+| `checkout.credit` — *"Paid at checkout — 4.490 OMR for the M package, credited"* | the Source's FIRST period (no plan-hour before N) and the checkout collected an amount (`spec.commerce.prepaidAmount`); also the period in which a later order of the same Organization was recorded (`source_payments`) | 1 `period` × −(that amount), at most the package lines above it on the statement, so the package is never charged twice |
 | the usage above the package for N — `k8s.vcpu`, `k8s.mem_gb`, `k8s.pvc_gb`, `eip.bandwidth_mbps` | grow | in arrears, as below |
 
 The rules, in order: the plan **paid** for N is the advance line an earlier
@@ -6432,7 +6432,13 @@ surcharge, at most the order total) and hands it over as
 `spec.commerce.prepaidAmount` (billing → `order.placed` / the settlement
 launch body `prepaid_amount` → the Organization-record service → provisioning); the adapter records it
 on the platform Source (`cost_sources.prepaid_amount`, `attachPrepaid`, only
-when it differs) and the Source's first statement credits it.
+when it differs) and the Source's first statement credits it. An order that
+changes the purchase of an Organization that exists replaces the block and
+carries the annotation `catalyst.openova.io/ordered-at`; its amount is one row
+of `source_payments` (one per order, written once) and leaves the first order's
+amount alone. The statement of the period the row was written in credits it: the
+period the new package starts in, also when the order was placed in the last
+minutes of the period before.
 
 **The DR topology.** XL includes active-passive (level 1). On S, M and L the
 `dr_topology` cell is **optional and grow-only** at "single region": the

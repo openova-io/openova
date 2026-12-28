@@ -37,7 +37,8 @@ import (
 //	100 × 384 = 56,400 gb-h ≥ 52,080 — no usage above the package.
 //	  plan.l           upgrade M → L, 384 h × (3.500 ÷ 744 = 0.00470430)     =  1.806451
 //	  plan.l           January, in advance                                   =  7.990000
-//	  subtotal                                                               =  9.796451
+//	  checkout.credit  the 7.990 the checkout of the upgrade collected       = −7.990000
+//	  subtotal                                                               =  1.806451
 func TestIntegrationPrepaidPackageWorkedExample(t *testing.T) {
 	h, st, mail, _, _ := setupAPI(t)
 	ctx := context.Background()
@@ -80,6 +81,13 @@ func TestIntegrationPrepaidPackageWorkedExample(t *testing.T) {
 	// What the checkout collected (spec.commerce.prepaidAmount).
 	if err := st.SetSourcePrepaid(ctx, src.ID, "4.490"); err != nil {
 		t.Fatal(err)
+	}
+	// What the checkout of the upgrade collected on 16 December, delivered twice.
+	for i, want := range []bool{true, false} {
+		at := time.Date(2026, 12, 16+i, 0, 0, 0, 0, time.UTC)
+		if recorded, err := st.RecordSourcePayment(ctx, src.ID, "order-2", "7.990", at); err != nil || recorded != want {
+			t.Fatalf("payment %d recorded = %v, %v", i, recorded, err)
+		}
 	}
 	op.mustJSON("PUT", "/api/v1/customers/"+cid+"/sources/"+src.ID+"/overage", map[string]any{"overage_mode": "grow"}, 200)
 
@@ -157,7 +165,8 @@ func TestIntegrationPrepaidPackageWorkedExample(t *testing.T) {
 		{store.SKUMem, "1440.000000", store.UnitMem, "0.664762", "", "Memory above the M package, grow"},
 		{store.SKUPVC, "50400.000000", store.UnitPVC, "0.695376", "", ""},
 	})
-	statement("2026-12", "9.796451", []line{
+	statement("2026-12", "1.806451", []line{
+		{"checkout.credit", "1.000000", "period", "-7.990000", "", "Paid at checkout — 7.990 OMR for the L package, credited"},
 		{"plan.l", "384.000000", "hour", "1.806451", "2026-12-16", "Upgrade M → L — 16 to 31 December 2026, 384 of 744 hours at the 3.500 monthly difference"},
 		{"plan.l", "1.000000", "month", "7.990000", "2027-01-01", "L package — January 2027, billed in advance"},
 	})

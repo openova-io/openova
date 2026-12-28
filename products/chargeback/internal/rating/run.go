@@ -827,5 +827,8 @@ func commitmentInputOf(ctx context.Context, st *store.Store, c store.Customer, s
 		return in, err
 	}
 	in.FirstPeriod = !before
+	if in.Payments, err = st.SourcePayments(ctx, src.ID, from, to); err != nil {
+		return in, err
+	}
 	return in, nil
 }

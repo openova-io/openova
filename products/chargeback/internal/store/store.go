@@ -681,6 +681,10 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// reported (federation.go). Appended at the very END: migrations are
 	// positional. Located by content as MigrationUplink.
 	uplinkMigrationSQL,
+	// DESIGN.md §22.11 (BSS-620) — what a later order of an Organization
+	// collected, one row per order. Appended at the very END: migrations are
+	// positional (payments.go).
+	sourcePaymentsMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

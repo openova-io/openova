@@ -52,6 +52,37 @@ func TestSyncOrganizationRecordsThePrepaidAmountOnce(t *testing.T) {
 	}
 }
 
+// The payment of an order that changed the package of an Organization that
+// exists is its own row, once; the first order's amount stays on the Source.
+func TestSyncOrganizationRecordsThePaymentOfALaterOrder(t *testing.T) {
+	repo := growRepo(t)
+	s := &OrgSync{Repo: repo, Metrics: metrics.New()}
+	ctx := context.Background()
+	if err := s.SyncOrganization(ctx, orgUnstructured("acme", func(spec map[string]any) {
+		spec["planSlug"] = "m"
+		withCommerce("plan.m", nil, map[string]any{"prepaidAmount": "4.490"})(spec)
+	})); err != nil {
+		t.Fatal(err)
+	}
+	later := orgUnstructured("acme", func(spec map[string]any) {
+		spec["planSlug"] = "l"
+		withCommerce("plan.l", nil, map[string]any{"prepaidAmount": "7.990", "orderID": "ord-2"})(spec)
+	})
+	later.SetAnnotations(map[string]string{orderedAtAnnotation: "2026-12-16T00:00:00Z"})
+	for i := 0; i < 2; i++ {
+		if err := s.SyncOrganization(ctx, later); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := orgSourceOf(t, repo, "acme")
+	if src.PrepaidAmount == nil || string(*src.PrepaidAmount) != "4.490" || repo.prepaidWrites != 1 {
+		t.Fatalf("the first order's amount = %v after %d writes, want 4.490 once", src.PrepaidAmount, repo.prepaidWrites)
+	}
+	if len(repo.payments) != 1 || string(repo.payments[src.ID+"/ord-2"]) != "7.990" {
+		t.Fatalf("payments = %v, want 7.990 for ord-2", repo.payments)
+	}
+}
+
 // The retired flexi plan reads as S in grow mode; a mode the order states
 // wins over the mapping.
 func TestReadOrgMapsTheRetiredFlexiPlanToSGrow(t *testing.T) {

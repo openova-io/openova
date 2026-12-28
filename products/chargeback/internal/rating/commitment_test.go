@@ -109,6 +109,30 @@ func TestFirstStatementCreditsTheCheckout(t *testing.T) {
 	}
 }
 
+// Later orders inside the first period: every payment is credited, together
+// never more than the package lines.
+func TestLaterOrdersCreditTheirPayments(t *testing.T) {
+	in := commitIn(day(2026, 10, 1), span("m", day(2026, 10, 10), day(2026, 11, 1)))
+	in.FirstPeriod = true
+	paid := store.Decimal("4.490")
+	in.Source.PrepaidAmount = &paid
+	in.Payments = []store.Decimal{"1.000", "9.000"}
+	lines, _, err := Commitment(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var credits []string
+	for _, l := range lines {
+		if l.SKU == CheckoutCreditSKU {
+			credits = append(credits, string(l.Amount))
+		}
+	}
+	// The package lines are 3.186454 + 4.490000 = 7.676454.
+	if len(credits) != 3 || credits[0] != "-4.490000" || credits[1] != "-1.000000" || credits[2] != "-2.186454" {
+		t.Fatalf("credits = %v", credits)
+	}
+}
+
 // A steady month: November was paid on October's statement, so November's
 // statement carries December in advance and nothing for November.
 func TestSteadyMonthBillsOnlyTheNextMonthInAdvance(t *testing.T) {

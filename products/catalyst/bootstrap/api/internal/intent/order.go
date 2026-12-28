@@ -20,7 +20,7 @@ const (
 	// OrderedAtAnnotation records on the file of an Organization when the order
 	// of its commerce block was placed (RFC 3339). Absent, the block is that of
 	// the order the Organization was created from. The chargeback application
-	// reads it to credit the order's payment in the period it was paid in.
+	// reads it to tell the payment of a later order from that of the first one.
 	OrderedAtAnnotation = "catalyst.openova.io/ordered-at"
 	// AcceptedOrderAnnotation keeps, once a later order replaced the commerce
 	// block, what AcceptedOrder answered before: the order the Organization was
