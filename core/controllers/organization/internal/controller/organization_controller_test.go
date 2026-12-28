@@ -1584,6 +1584,11 @@ func TestReconcile_PerOrgRealm_ErrorFailsReconcile(t *testing.T) {
 		got.Status.Conditions[3].Type != "TLSReady" {
 		t.Errorf("expected Ready=False/PerOrgRealmFailed, got %+v", got.Status.Conditions)
 	}
+	// The consoles read the realm's own state: a failed one is not "not
+	// reported yet".
+	if got.Status.PerOrgRealm.State != "Failed" || got.Status.PerOrgRealm.LastError == "" {
+		t.Errorf("status.perOrgRealm = %+v, want Failed with its reason", got.Status.PerOrgRealm)
+	}
 }
 
 func TestReconcile_PerOrgRealm_DisabledWhenFlagOff(t *testing.T) {

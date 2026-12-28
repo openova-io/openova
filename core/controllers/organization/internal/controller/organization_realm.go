@@ -449,6 +449,28 @@ func (p *realmPass) userProfile(ctx context.Context) error {
 	return p.write(ctx, http.MethodPut, "/users/profile", profile)
 }
 
+// noDefaultGroup takes the member groups out of those every new account gets: a
+// customer an application adds is no member. A realm without the mark keeps
+// them, it is not judged yet.
+func (p *realmPass) noDefaultGroup(ctx context.Context) error {
+	if !p.marked {
+		return nil
+	}
+	var given []kcGroup
+	if err := p.get(ctx, "/default-groups", &given); err != nil {
+		return err
+	}
+	for _, g := range given {
+		if !slices.Contains(realmGroups, g.Name) || g.ID != p.groupIDs[g.Name] {
+			continue
+		}
+		if err := p.write(ctx, http.MethodDelete, "/default-groups/"+url.PathEscape(g.ID), nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (p *realmPass) groups(ctx context.Context) error {
 	list := func() error {
 		var observed []kcGroup
@@ -461,6 +483,9 @@ func (p *realmPass) groups(ctx context.Context) error {
 		return nil
 	}
 	if err := list(); err != nil {
+		return err
+	}
+	if err := p.noDefaultGroup(ctx); err != nil {
 		return err
 	}
 	missing := false
@@ -686,17 +711,20 @@ func (p *realmPass) identityProvider(ctx context.Context) error {
 	return p.brokerUserName(ctx)
 }
 
-// brokerUserName keeps the mapper that takes a person's user name in this realm
-// from the address the Sovereign's realm has verified. A person is matched to
-// an account by that address only: the user name of the Sovereign's realm can
-// come from a company's directory and proves nothing here.
+// brokerUserName keeps the mapper that decides which user name a person brings.
+// The first sign-in looks for an account by the address and then by the user
+// name, and the user name must never find one: that of the Sovereign's realm can
+// come from a company's directory, and an application's customer can have chosen
+// a member's address as theirs. So it is the id of the person's account at the
+// Sovereign, which Keycloak made and nobody chose. The account keeps its own
+// name: IMPORT writes nothing to an account that stands.
 func (p *realmPass) brokerUserName(ctx context.Context) error {
-	const name = "user name is the address"
+	const name = "user name finds no account"
 	want := map[string]any{
 		"name":                   name,
 		"identityProviderAlias":  brokerAlias,
 		"identityProviderMapper": "oidc-username-idp-mapper",
-		"config":                 map[string]any{"template": "${CLAIM.email}", "target": "LOCAL", "syncMode": "INHERIT"},
+		"config":                 map[string]any{"template": "${CLAIM.sub}", "target": "LOCAL", "syncMode": "IMPORT"},
 	}
 	path := providerPath + "/" + brokerAlias + "/mappers"
 	var mappers []map[string]any
@@ -730,17 +758,22 @@ func (p *realmPass) sovereignBroker(ctx context.Context) error {
 		"validateSignature": "true",
 		"useJwksUrl":        "true",
 		"guiOrder":          "1",
-		brokerMarkerKey:     p.broker.mark(),
+		// At every sign-in, not only the first: a person whose address the
+		// Sovereign's realm has not seen proven gets no further than this.
+		"filteredByClaim":  "true",
+		"claimFilterName":  "email_verified",
+		"claimFilterValue": "true",
+		brokerMarkerKey:    p.broker.mark(),
 	}
 	want := map[string]any{
 		"alias":       brokerAlias,
 		"displayName": "Sovereign SSO",
 		"providerId":  "keycloak-oidc",
 		"enabled":     true,
-		// The Sovereign's realm holds one account per address, only an
-		// administrator changes that address, and the roster's people have a
-		// verified account there before this realm knows them
-		// (EnsureGroupMembers), so an address it vouches for is that person's.
+		// The Sovereign's realm holds one account per address and only an
+		// administrator changes that address. It also holds accounts whose
+		// address nobody proved, such as those a company's own sign-in service
+		// made: trustEmail does not look at that, the claim filter above does.
 		"trustEmail":                true,
 		"storeToken":                false,
 		"addReadTokenRoleOnCreate":  false,

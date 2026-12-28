@@ -397,9 +397,13 @@ spec:
                     `federationConfig.clientId`,
                     `federationConfig.clientSecretRef`,
                     `federationConfig.authorizationUrl/tokenUrl/jwksUrl`.
-                    `claimMappers` is OPTIONAL — without it Keycloak's
-                    default `oidc-user-attribute-idp-mapper` for `email`
-                    / `name` / `given_name` still fires.
+                    `claimMappers` is OPTIONAL.
+
+                    This sign-in makes no account. A person needs one
+                    first (as an owner of the Organization, or by one
+                    sign-in by mail) and links it at the first company
+                    sign-in with a proof: a mail to the account's
+                    address, or the account's own sign-in.
                   properties:
                     federationProvider:
                       type: string

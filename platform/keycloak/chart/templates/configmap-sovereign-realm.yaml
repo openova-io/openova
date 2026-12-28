@@ -1089,6 +1089,43 @@ data:
             { "authenticator": "idp-create-user-if-unique", "requirement": "ALTERNATIVE", "priority": 10, "autheticatorFlow": false },
             { "authenticator": "idp-auto-link", "requirement": "ALTERNATIVE", "priority": 20, "autheticatorFlow": false }
           ]
+        },
+        {{- /*
+        The first sign-in through every other sign-in service, a company's
+        own above all. It makes no account: the person needs one already (the
+        roster of an Organization, or one sign-in by mail), and it is linked
+        only after the person confirmed it by mail or by the account's own
+        sign-in. An account made here would carry an address nobody proved,
+        and the mail sign-in of that address's holder would later join the
+        same account. The organization-controller and the administrator's
+        route of catalyst-api name this flow on every sign-in service they
+        make. The realm must not name it in firstBrokerLoginFlow: the import
+        makes the realm before its flows, and Keycloak refuses a realm that
+        names a flow it does not hold. The built-in flow "first broker login"
+        cannot be changed by an import.
+        */ -}}
+        {
+          "alias": "first broker login known account",
+          "description": "First sign-in through a sign-in service other than the mail one: links an existing account after a proof, never makes one.",
+          "providerId": "basic-flow",
+          "topLevel": true,
+          "builtIn": false,
+          "authenticationExecutions": [
+            { "authenticator": "idp-detect-existing-broker-user", "requirement": "REQUIRED", "priority": 10, "autheticatorFlow": false },
+            { "authenticator": "idp-confirm-link", "requirement": "REQUIRED", "priority": 20, "autheticatorFlow": false },
+            { "flowAlias": "known account proof", "requirement": "REQUIRED", "priority": 30, "autheticatorFlow": true }
+          ]
+        },
+        {
+          "alias": "known account proof",
+          "description": "The person proves the account by mail or by its own sign-in.",
+          "providerId": "basic-flow",
+          "topLevel": false,
+          "builtIn": false,
+          "authenticationExecutions": [
+            { "authenticator": "idp-email-verification", "requirement": "ALTERNATIVE", "priority": 10, "autheticatorFlow": false },
+            { "authenticator": "idp-username-password-form", "requirement": "ALTERNATIVE", "priority": 20, "autheticatorFlow": false }
+          ]
         }
       ],
       "identityProviders": [

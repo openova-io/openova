@@ -64,13 +64,13 @@ func TestIntegrationAMemberIsMatchedByTheAddress(t *testing.T) {
 			m["config"].(map[string]any)["template"] = "${CLAIM.preferred_username}"
 		})
 		e.ensure(want)
-		if got := read()["config"].(map[string]any)["template"]; got != "${CLAIM.email}" {
+		if got := read()["config"].(map[string]any)["template"]; got != "${CLAIM.sub}" {
 			t.Errorf("a changed rule stays: %v", got)
 		}
 		// The same as a realm from before the rule.
 		a.raw(http.MethodDelete, path+"/"+text(first["id"]), nil)
 		e.ensure(want)
-		if got := read()["config"].(map[string]any)["template"]; got != "${CLAIM.email}" {
+		if got := read()["config"].(map[string]any)["template"]; got != "${CLAIM.sub}" {
 			t.Errorf("a removed rule did not come back: %v", got)
 		}
 		e.settled(want)

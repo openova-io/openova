@@ -39,6 +39,12 @@ var (
 	errAddressTaken = errors.New("an account that an application of the Organization made already holds this address in the Organization's realm: " +
 		"it is left as it is and this owner gets no access until the Organization gives that account another address or removes it")
 
+	// errNameTaken refuses a member whose address another account carries as its
+	// user name: a realm holds one account per user name, and that account is
+	// another person's.
+	errNameTaken = errors.New("another account in the Organization's realm has this address as its user name: " +
+		"it is left as it is and this owner gets no access until the Organization removes that account; its application makes it again under another user name")
+
 	// errNoOwners refuses an empty roster: it is a mistake in the Organization's
 	// object far more often than a wish, and the accounts it would remove do not
 	// come back with their sign-ins to the applications.
@@ -145,7 +151,7 @@ func (p *realmPass) members(ctx context.Context) error {
 		switch {
 		case err == nil:
 			standing++
-		case !p.marked && errors.Is(err, errAddressTaken):
+		case !p.marked && (errors.Is(err, errAddressTaken) || errors.Is(err, errNameTaken)):
 			// One of the accounts markRealm counts.
 		default:
 			p.refuse(email, err)
@@ -236,6 +242,10 @@ func (p *realmPass) addMember(ctx context.Context, email, group string) error {
 		return err
 	} else if u != nil && !p.made(*u) {
 		return errAddressTaken
+	} else if u == nil {
+		if err := p.freeName(ctx, email); err != nil {
+			return err
+		}
 	}
 	createErr := p.write(ctx, http.MethodPost, "/users", map[string]any{
 		"username":        email,
@@ -260,6 +270,25 @@ func (p *realmPass) addMember(ctx context.Context, email, group string) error {
 		return errAddressTaken
 	}
 	return p.write(ctx, http.MethodPut, p.membership(u.ID, group), nil)
+}
+
+// freeName makes sure that no account has the address as its user name. One this
+// controller made is the member's own with an address changed since: it goes, the
+// member's new account follows at once. Any other account is left alone.
+func (p *realmPass) freeName(ctx context.Context, email string) error {
+	var users []kcUser
+	if err := p.get(ctx, "/users?exact=true&username="+url.QueryEscape(email), &users); err != nil {
+		return err
+	}
+	for _, u := range users {
+		if !p.marked || !p.made(u) {
+			return errNameTaken
+		}
+		if err := p.write(ctx, http.MethodDelete, "/users/"+url.PathEscape(u.ID), nil); err != nil && !hasStatus(err, http.StatusNotFound) {
+			return err
+		}
+	}
+	return nil
 }
 
 // accountOf returns the realm's account with exactly this address, or nil.

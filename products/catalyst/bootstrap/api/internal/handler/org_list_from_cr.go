@@ -303,7 +303,28 @@ func orgCRToResponse(obj *unstructured.Unstructured, otechFQDN string) orgTenant
 		CreatedAt:     obj.GetCreationTimestamp().Time,
 		UpdatedAt:     obj.GetCreationTimestamp().Time,
 	}
-	return orgTenantRecordToResponse(rec)
+	resp := orgTenantRecordToResponse(rec)
+	// Set on the answer, not on the record: the record's error is read for the
+	// step it stopped at, which this sentence does not name.
+	resp.LastError = notReadyMessage(obj)
+	return resp
+}
+
+// notReadyMessage is what the organization-controller says while it cannot
+// bring the Organization to Ready: the message of the Ready condition, empty
+// when it is not False. It is the sovereign-admin's reading: what has to be
+// done by a person stands there.
+func notReadyMessage(obj *unstructured.Unstructured) string {
+	conds, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
+	for _, c := range conds {
+		cm, ok := c.(map[string]any)
+		if !ok || cm["type"] != "Ready" || cm["status"] != "False" {
+			continue
+		}
+		message, _ := cm["message"].(string)
+		return strings.TrimSpace(message)
+	}
+	return ""
 }
 
 // observedIsolationFromCR reports the boundary primitive the org-controller
@@ -438,7 +459,22 @@ func mergeOrgResponses(local, fromCR []orgTenantResponse, observed observedIsola
 	// Local first: it wins on collision. The BSS door authored the in-flight
 	// provisioning detail (7-step timeline, last_error, commit_sha) that the
 	// CR does not carry — but NOT the boundary, which is measured (#6145).
+	// Nor does it know what the organization-controller reports afterwards: a
+	// row without an error of its own takes the one of its CR.
+	reported := make(map[string]string, len(fromCR)*2)
+	for _, r := range fromCR {
+		for _, k := range orgMergeKeys(r) {
+			if reported[k] == "" {
+				reported[k] = r.LastError
+			}
+		}
+	}
 	for _, r := range local {
+		for _, k := range orgMergeKeys(r) {
+			if r.LastError == "" {
+				r.LastError = reported[k]
+			}
+		}
 		add(applyObservedIsolation(r, observed.lookup(r)))
 	}
 	for _, r := range fromCR {

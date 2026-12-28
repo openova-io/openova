@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -229,11 +230,70 @@ func TestIntegrationChartRealmAddress(t *testing.T) {
 		t.Error("a person gave the own account another address")
 	}
 
+	t.Run("an address a company's sign-in service states", func(t *testing.T) {
+		e.companyBesideTheMail(t, slug, text(providers[0]["alias"]), mailbox)
+	})
+
 	// Only the profile holds that: opened by hand, the change goes through, and
 	// the pass over the Organization refuses the account.
 	s.raw(http.MethodDelete, "users/"+mustUser(t, e, itVictim).ID, nil)
 	setEmailEditors(s, "admin", "user")
 	e.refusesTheTakenAddress(t, second)
+}
+
+// companyBesideTheMail: the chart's realm links a person who proved a mailbox to
+// the account that has the address already. So a company's sign-in service makes
+// no account there: its person needs one first and links it with a proof.
+func (e *orgRealmIT) companyBesideTheMail(t *testing.T, slug, mail, mailbox string) {
+	t.Helper()
+	sov := e.in(e.sovereign)
+	e.personIn(slug, itCustomer, itPassword)
+	customer := e.account(t, slug, itCustomer)
+	company := e.company(t, knownAccountFlow)
+	e.takesMail(t, e.sovereign)
+	linkAccount := url.Values{"submitAction": {"linkAccount"}}
+	e.in(company).raw(http.MethodPost, "users", e.personOf("stranger", itCustomer, true))
+	nobody := func(when string, forms ...url.Values) {
+		t.Helper()
+		if claims, _ := e.signIn(t, slug, "blog", "blog-test", "stranger", itPassword, forms...); claims != nil {
+			t.Errorf("%s: the company's person signed in as %v, the customer is %s", when, claims["sub"], customer.ID)
+		}
+	}
+	e.signInThrough(t, itCompany, company)
+	nobody("before the mailbox's holder")
+	if at, found := e.userOf(e.sovereign, itCustomer); found {
+		t.Errorf("the company's sign-in service made an account at the Sovereign: %+v", at)
+	}
+
+	e.personIn(mailbox, itCustomer, itPassword)
+	for range 2 {
+		e.signInThrough(t, mail, mailbox)
+		if claims, page := e.signIn(t, slug, "blog", "blog-test", itCustomer, itPassword); claims["sub"] != customer.ID {
+			t.Errorf("the holder of the mailbox signed in as %v, want %s: %.300s", claims["sub"], customer.ID, page)
+		}
+		e.signInThrough(t, itCompany, company)
+		nobody("after the mailbox's holder", linkAccount)
+		e.mailed() // the mail went to the mailbox's holder, who opens nothing
+		at := mustUser(t, e, itCustomer)
+		if links := e.linksOf(e.sovereign, at.ID); !at.EmailVerified || strings.Contains(links, itCompany) {
+			t.Errorf("the account of the mailbox's holder: verified %v, links %s", at.EmailVerified, links)
+		}
+	}
+
+	// A person of the company who has an account at the Sovereign links it once,
+	// by the mail that goes to the account's address (nil opens it), and comes in with the company's sign-in alone from then on.
+	const colleague = "colleague@example.com"
+	e.personIn(e.sovereign, colleague, itPassword)
+	e.personIn(slug, colleague, itPassword)
+	e.in(company).raw(http.MethodPost, "users", e.personOf("colleague", colleague, true))
+	for _, forms := range [][]url.Values{{linkAccount, nil}, {}} {
+		claims, page := e.signIn(t, slug, "blog", "blog-test", "colleague", itPassword, forms...)
+		if text(claims["email"]) != colleague {
+			t.Errorf("the company's person with an account at the Sovereign is not signed in: %v %.600s", claims, page)
+		}
+	}
+	e.signInThrough(t, mail, mailbox)
+	sov.raw(http.MethodDelete, "identity-provider/instances/"+itCompany, nil)
 }
 
 func mustUser(t *testing.T, e *orgRealmIT, email string) kcUser {
@@ -243,4 +303,80 @@ func mustUser(t *testing.T, e *orgRealmIT, email string) kcUser {
 		t.Fatalf("no account with the address %s", email)
 	}
 	return user
+}
+
+// TestIntegrationAnotherPersonsUserName: a customer of an application of the
+// Organization has the address of a later owner as user name. It is that
+// customer's account: the owner is told what to do and never gets into it.
+func TestIntegrationAnotherPersonsUserName(t *testing.T) {
+	e := newOrgRealmIT(t)
+	const slug = "it-username"
+	e.drop(slug)
+	dev := RealmMember{Email: itDev, Group: realmGroupOps}
+	e.ensure(OrganizationRealm{Slug: slug, Members: []RealmMember{dev}})
+	e.blog(t, slug)
+	e.in(slug).raw(http.MethodPost, "users", e.personOf(itOwner, itCustomer, true))
+	customer := e.account(t, slug, itCustomer)
+	want := OrganizationRealm{Slug: slug, Members: []RealmMember{dev, {Email: itOwner, Group: realmGroupAdmins}}}
+
+	refused := func() {
+		t.Helper()
+		_, err := e.realms.EnsureRealm(e.ctx, want)
+		if !errors.Is(err, errNameTaken) || !strings.Contains(err.Error(), itOwner) {
+			t.Fatalf("EnsureRealm with an owner whose address is a customer's user name: %v", err)
+		}
+	}
+	refused()
+	e.person(itOwner, itPassword)
+	if claims, _ := e.signIn(t, slug, "blog", "blog-test", itOwner, itPassword); claims != nil {
+		t.Errorf("the owner signed in as %v, the customer's account is %s", claims["sub"], customer.ID)
+	}
+	refused()
+	if links := e.linksOf(slug, customer.ID); links != "[]" {
+		t.Errorf("the customer's account is linked: %s", links)
+	}
+	if now := e.account(t, slug, itCustomer); !reflect.DeepEqual(now, customer) {
+		t.Errorf("the customer's account changed: %+v, was %+v", now, customer)
+	}
+
+	// The Organization does what the sentence says.
+	e.in(slug).raw(http.MethodDelete, "users/"+customer.ID, nil)
+	e.ensure(want)
+	again := e.personOf("customer", itCustomer, true)
+	e.in(slug).raw(http.MethodPost, "users", again)
+	customer = e.account(t, slug, itCustomer)
+	if groups, in := e.signsIn(t, slug, itOwner, itPassword); !in || !sameGroups(groups, realmGroupAdmins) {
+		t.Errorf("the owner signed in %v with %v", in, groups)
+	}
+	if links := e.linksOf(slug, customer.ID); links != "[]" {
+		t.Errorf("the customer's account is linked: %s", links)
+	}
+	var named struct {
+		Username string `json:"username"`
+	}
+	if e.in(slug).get("users/"+e.account(t, slug, itOwner).ID, &named); named.Username != itOwner {
+		t.Errorf("the owner's account is named %q after the sign-in, want the address", named.Username)
+	}
+	e.settled(want)
+}
+
+// TestIntegrationAMemberWhoseAddressChanged: the only owner's account got another
+// address in the Organization's realm and still has the owner's as user name. The
+// next pass makes the owner's account anew.
+func TestIntegrationAMemberWhoseAddressChanged(t *testing.T) {
+	e := newOrgRealmIT(t)
+	const slug = "it-moved"
+	e.drop(slug)
+	want := OrganizationRealm{Slug: slug, Members: []RealmMember{{Email: itOwner, Group: realmGroupAdmins}}}
+	e.ensure(want)
+	before := e.account(t, slug, itOwner)
+	e.in(slug).edit("users/"+before.ID, func(u map[string]any) { u["email"] = "moved@marks.example" })
+	e.ensure(want)
+	if now := e.account(t, slug, itOwner); now.ID == before.ID || !hasMark(now, slug) {
+		t.Errorf("the owner's account: %+v, was %+v", now, before)
+	}
+	if u, found := e.userOf(slug, "moved@marks.example"); found {
+		t.Errorf("the account with the other address stands: %+v", u)
+	}
+	e.settled(want)
 }

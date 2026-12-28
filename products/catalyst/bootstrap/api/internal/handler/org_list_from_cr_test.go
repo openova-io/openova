@@ -196,6 +196,47 @@ func TestListOrganizations_LocalWinsOnCollision(t *testing.T) {
 	}
 }
 
+// The organization-controller's sentence reaches the sovereign-admin's
+// directory, for an Organization with a local record and for one without.
+func TestListOrganizations_ShowsWhyNotReady(t *testing.T) {
+	const why = "no owner has an account in the Organization's realm yet"
+	notReady := func(slug string) *unstructured.Unstructured {
+		cr := orgReadyCR(slug, slug, "omani.homes", "owner@"+slug+".test", "")
+		if err := unstructured.SetNestedSlice(cr.Object, []any{
+			map[string]any{"type": "DNSReady", "status": "False", "message": "another step"},
+			map[string]any{"type": "Ready", "status": "False", "reason": "PerOrgRealmFailed", "message": why},
+		}, "status", "conditions"); err != nil {
+			t.Fatal(err)
+		}
+		return cr
+	}
+	h, st := newOrgHandlerWithSeededCRs(t, notReady("acme"), notReady("funnel"),
+		orgReadyCR("fine", "fine", "omani.homes", "owner@fine.test", "Ready"))
+	if err := st.Put(store.OrganizationProvisionRecord{
+		OrganizationID: "uuid-acme", State: store.STSDone, Subdomain: "acme",
+		DomainMode: store.OrganizationDomainFreeSubdomain, ParentDomain: "omani.homes",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.HandleListOrganizations(w, httptest.NewRequest(http.MethodGet, "/api/v1/organizations", nil))
+	var got struct {
+		Items []orgTenantResponse `json:"items"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"acme": why, "funnel": why, "fine": ""}
+	if len(got.Items) != len(want) {
+		t.Fatalf("%d rows, want %d", len(got.Items), len(want))
+	}
+	for _, row := range got.Items {
+		if row.LastError != want[row.Subdomain] {
+			t.Errorf("%s: last_error %q, want %q", row.Subdomain, row.LastError, want[row.Subdomain])
+		}
+	}
+}
+
 // TestGetOrganization_FunnelCRBySlug is the org-detail half: a slug-addressed
 // GET resolves the Organization CR when the local store has no matching
 // record. Before the fix this 404'd org-tenant-not-found.

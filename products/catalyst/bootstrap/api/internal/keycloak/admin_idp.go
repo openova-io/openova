@@ -65,6 +65,11 @@ var ErrIdentityProviderNotFound = errors.New("keycloak: identity provider not fo
 // catches it and re-finds via GetIdentityProvider.
 var errIdentityProviderAlreadyExists = errors.New("keycloak: identity provider already exists")
 
+// KnownAccountFlow is the flow of the Sovereign's realm (chart bp-keycloak) for
+// the first sign-in through a sign-in service other than the mail one: it links
+// an account that exists after a proof and makes none.
+const KnownAccountFlow = "first broker login known account"
+
 // IdentityProvider matches the slice of Keycloak's IdentityProviderRepresentation
 // catalyst-api consumes / writes. Per slice F1 brief: `Alias` is the
 // per-Org-bound human-readable identifier (e.g. "azure-sso-acme"),
@@ -107,15 +112,14 @@ type IdentityProvider struct {
 
 	// LinkOnly=true lets existing realm users link their account to
 	// the IdP without ever creating a new user via this IdP. Catalyst
-	// keeps this `false` for B2B Azure AD federation (the whole point
-	// is auto-creating users on first login).
+	// keeps this `false`: with it set nobody could sign in through a
+	// service they had not linked from inside an open session.
 	LinkOnly bool `json:"linkOnly,omitempty"`
 
 	// FirstBrokerLoginFlowAlias selects which Keycloak authentication
-	// flow runs the first time a federated user logs in. "first broker
-	// login" is the Keycloak default; a future slice may ship a
-	// catalyst-customized flow that sets `realm_access.roles` from a
-	// claim mapper before the first profile-review step.
+	// flow runs the first time a federated user logs in. Everything
+	// Catalyst creates names KnownAccountFlow; the Keycloak default,
+	// "first broker login", makes an account with an unproven address.
 	FirstBrokerLoginFlowAlias string `json:"firstBrokerLoginFlowAlias,omitempty"`
 
 	// Config is the protocol-specific config map. Per Keycloak's API

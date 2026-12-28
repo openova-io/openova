@@ -46,8 +46,14 @@ Date: 2026-12-27
    realm without it nothing tells a member from a customer, a member group least of all, because the earlier path put every
    new account into the viewers' group. There the controller marks only the accounts it makes, changes no other, reports how
    many it cannot judge, and is not Ready until a sovereign-admin has settled the realm: a wrong removal cannot be undone.
-   A person is matched to an account by the verified address only. The provider `sovereign-broker` takes the user name from
-   the address too, so a user name chosen elsewhere never joins two people; every pass puts that rule back.
+   A person is matched to an account by the verified address only. The provider `sovereign-broker` lets in only a sign-in whose
+   address the realm `sovereign` holds as verified, and hands on no user name, so neither an address nobody proved nor a user
+   name chosen elsewhere joins two people; every pass puts both rules back. A new account is in no group until a pass has
+   judged it: a realm with the mark has no member group among its default groups.
+   A company's own sign-in service in the realm `sovereign` makes no account and answers for no address. The person needs an
+   account first, and the first company sign-in links it only after a proof: a mail to the account's address, or the account's
+   own sign-in. The flow is `first broker login known account`; the controller and the administrator's route name it on every
+   such service.
    A pass never locks an Organization out: with an empty list it removes nobody, and the last account of a member goes only
    once another owner has one. Both stand in the status, and the Organization is not Ready.
    What is refused to one person holds nobody else: removals run first, in every pass, and the refusal stands in the status.

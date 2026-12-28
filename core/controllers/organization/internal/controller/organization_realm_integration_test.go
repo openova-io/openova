@@ -83,6 +83,8 @@ type orgRealmIT struct {
 	realms    *LiveOrganizationRealms
 	// signInRealm holds the sign-in form a person ends at.
 	signInRealm string
+	// mailed waits for the link of the last mail Keycloak sent.
+	mailed func() string
 }
 
 // orgRealmSetup is what a test gives instead of the plain Keycloak. The zero
@@ -271,9 +273,10 @@ func (j loopbackJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 var formAction = regexp.MustCompile(`<form[^>]*action="([^"]+)"`)
 
 // signIn walks a browser from an application of the realm to the Sovereign's
-// sign-in and back. It returns the claims of the person's token, or the page
-// the walk ended on.
-func (e *orgRealmIT) signIn(t *testing.T, realm, clientID, secret, email, password string) (claims map[string]any, page string) {
+// sign-in and back; forms are what the person sends on the pages after the
+// sign-in form. It returns the claims of the person's token, or the page the
+// walk ended on.
+func (e *orgRealmIT) signIn(t *testing.T, realm, clientID, secret, email, password string, forms ...url.Values) (claims map[string]any, page string) {
 	t.Helper()
 	jar, err := cookiejar.New(nil)
 	if err != nil {
@@ -318,6 +321,17 @@ func (e *orgRealmIT) signIn(t *testing.T, realm, clientID, secret, email, passwo
 		t.Fatalf("no sign-in form at %s (%d)", resp.Request.URL.Path, resp.StatusCode)
 	}
 	resp, body = do(http.MethodPost, html.UnescapeString(action[1]), url.Values{"username": {email}, "password": {password}})
+	for _, form := range forms {
+		if form == nil {
+			resp, body = do(http.MethodGet, e.mailed(), nil)
+			continue
+		}
+		next := formAction.FindStringSubmatch(body)
+		if next == nil {
+			t.Fatalf("no form for %v at %s (%d)", form, resp.Request.URL.Path, resp.StatusCode)
+		}
+		resp, body = do(http.MethodPost, html.UnescapeString(next[1]), form)
+	}
 	back, err := resp.Location()
 	if err != nil {
 		return nil, body

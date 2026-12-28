@@ -249,7 +249,7 @@ func TestIntegrationRealmWithoutTheMark(t *testing.T) {
 	}
 
 	// The sovereign-admin settles it once, as docs/RUNBOOKS.md 2.13 says.
-	a.raw(http.MethodDelete, "default-groups/"+viewers, nil)
+	// The group every new account got is the controller's own to take away.
 	for _, m := range all {
 		a.raw(http.MethodDelete, "users/"+before[m.Email].ID, nil)
 	}
@@ -264,6 +264,8 @@ func TestIntegrationRealmWithoutTheMark(t *testing.T) {
 	if u := e.account(t, slug, itCustomer); u.ID != customer.ID || len(u.Attributes["loyalty"]) != 1 {
 		t.Errorf("the customer's account was changed: %+v", u)
 	}
+	// A customer the application adds now is in no member group from the start.
+	e.personIn(slug, "next@marks.example", itPassword)
 	if got, members := e.groupsOf(slug), map[string]string{itOwner: realmGroupAdmins, itDev: realmGroupOps}; !maps.Equal(got, members) {
 		t.Errorf("the member groups hold %v, want %v", got, members)
 	}

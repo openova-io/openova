@@ -11,7 +11,7 @@ export function signInNote(signIn: string): string {
     case 'pending':
       return 'The sign-in of your organization is still being set up. An application that needs it stays closed until it is ready.';
     case 'failed':
-      return 'The sign-in of your organization could not be set up yet. An application that needs it stays closed; the platform keeps trying.';
+      return 'The sign-in of your organization could not be set up yet. An application that needs it stays closed; the platform keeps trying. If this stays, ask your provider, who can read the reason.';
     case 'off':
       return 'Your organization has no sign-in of its own here. An application that needs it stays closed.';
     default:

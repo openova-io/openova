@@ -120,25 +120,25 @@ func orgConsoleRedirectURI(slug, poolTLD string) (redirect, origin string) {
 // (products/catalyst/bootstrap/api/internal/keycloak/admin_idp.go).
 // The duplication is intentional — see file-level doc above.
 type KCIdentityProvider struct {
-	Alias                     string
-	DisplayName               string
-	ProviderID                string
-	Enabled                   bool
-	StoreToken                bool
-	AddReadTokenRoleOnCreate  bool
-	LinkOnly                  bool
-	FirstBrokerLoginFlowAlias string
-	Config                    map[string]string
+	Alias                     string            `json:"alias"`
+	DisplayName               string            `json:"displayName,omitempty"`
+	ProviderID                string            `json:"providerId"`
+	Enabled                   bool              `json:"enabled"`
+	StoreToken                bool              `json:"storeToken"`
+	AddReadTokenRoleOnCreate  bool              `json:"addReadTokenRoleOnCreate"`
+	LinkOnly                  bool              `json:"linkOnly"`
+	FirstBrokerLoginFlowAlias string            `json:"firstBrokerLoginFlowAlias,omitempty"`
+	Config                    map[string]string `json:"config,omitempty"`
 }
 
 // KCIdentityProviderMapper mirrors the F1 catalyst-api
 // IdentityProviderMapper type.
 type KCIdentityProviderMapper struct {
-	ID                     string
-	Name                   string
-	IdentityProviderAlias  string
-	IdentityProviderMapper string
-	Config                 map[string]string
+	ID                     string            `json:"id,omitempty"`
+	Name                   string            `json:"name"`
+	IdentityProviderAlias  string            `json:"identityProviderAlias"`
+	IdentityProviderMapper string            `json:"identityProviderMapper"`
+	Config                 map[string]string `json:"config,omitempty"`
 }
 
 // LiveKeycloak is the production KeycloakClient — wraps the Keycloak

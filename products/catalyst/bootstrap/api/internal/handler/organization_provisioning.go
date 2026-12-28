@@ -962,6 +962,14 @@ func (h *Handler) HandleListOrganizations(w http.ResponseWriter, r *http.Request
 		h.log.Warn("org-tenant: list Organization CRs failed — directory degrades to local store only", "err", err)
 	}
 
+	slug, scoped := h.orgScopeForRequest(r)
+	if scoped {
+		// What the organization-controller reports is written for the
+		// sovereign-admin: it can name the platform's own services.
+		for i := range fromCR {
+			fromCR[i].LastError = ""
+		}
+	}
 	out := mergeOrgResponses(local, fromCR, observed)
 
 	// #6081 (UAT row 218) — an Org-scoped session sees its OWN row and nothing
@@ -988,7 +996,7 @@ func (h *Handler) HandleListOrganizations(w http.ResponseWriter, r *http.Request
 	//
 	// A Sovereign-admin / operator session returns ("", false) here and keeps
 	// the full cross-Org directory with zero behaviour change.
-	if slug, scoped := h.orgScopeForRequest(r); scoped {
+	if scoped {
 		out = confineOrgResponsesToSlug(out, slug)
 	}
 

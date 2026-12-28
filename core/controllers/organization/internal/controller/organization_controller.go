@@ -736,15 +736,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// refusal of one owner must not leave an account to somebody who was taken
 	// off the roster.
 	realmStatus, realmOK := r.reconcilePerOrgRealm(ctx, &org, rosterAfter(realmMembers(&org), groupErr))
-	if groupErr != nil {
-		message := groupErr.Error()
-		if !realmOK {
-			message += "; the Organization's own realm: " + realmStatus.LastError
-		}
-		return fail(groupReason, message)
+	if groupErr != nil && realmOK {
+		return fail(groupReason, groupErr.Error())
 	}
 	if !realmOK {
-		return fail("PerOrgRealmFailed", realmStatus.LastError)
+		reason, message := "PerOrgRealmFailed", realmStatus.LastError
+		if groupErr != nil {
+			reason = groupReason
+			message = groupErr.Error() + "; the Organization's own realm: " + message
+		}
+		// The realm's own state stays in the status: the consoles read it, and
+		// without it a realm that failed looks like one not reported yet.
+		st := r.failed(&org, reason, message, dnsCond, idCond, tlsCond)
+		st.PerOrgRealm = realmStatus
+		return r.failWith(ctx, &org, reason, st)
 	}
 
 	// 1c. The realm profile the Organization's registration asks for
@@ -1517,10 +1522,15 @@ func patchFinalizers(ctx context.Context, c client.Client, org *orgapi.Organizat
 // Returns a controller-runtime requeue so transient failures (network blips)
 // self-heal.
 func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason, message string, ran ...orgapi.Condition) (ctrl.Result, error) {
+	return r.failWith(ctx, org, reason, r.failed(org, reason, message, ran...))
+}
+
+// failed logs a failure and is the status fail writes for it.
+func (r *Reconciler) failed(org *orgapi.Organization, reason, message string, ran ...orgapi.Condition) orgapi.OrganizationStatus {
 	r.Log.Error(errors.New(reason), message,
 		"organization", org.Name,
 		"slug", org.Spec.Slug)
-	return r.failWith(ctx, org, reason, orgapi.OrganizationStatus{
+	return orgapi.OrganizationStatus{
 		Conditions: append([]orgapi.Condition{
 			{
 				Type:               "Ready",
@@ -1531,7 +1541,7 @@ func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason,
 			},
 		}, ran...),
 		ObservedGeneration: org.Generation,
-	})
+	}
 }
 
 // failWith writes the status of a reconcile that fails closed and returns its
@@ -1768,6 +1778,13 @@ func federationAlias(provider, slug string) string {
 	return fmt.Sprintf("%s-%s", provider, slug)
 }
 
+// knownAccountFlow is the first sign-in through a company's sign-in service,
+// kept by the keycloak chart in the Sovereign's realm: it links an account that
+// exists after a proof and never makes one. An account made there would carry
+// an address nobody proved. A realm without the flow refuses the sign-in
+// service, and the condition says so.
+const knownAccountFlow = "first broker login known account"
+
 // reconcileFederation is the F2 wire-up. Returns the two status
 // conditions (IdentityProviderConfigured + IdentityProviderClaimMappersConfigured)
 // and a non-nil error iff the reconcile failed in a way that should
@@ -1844,7 +1861,7 @@ func (r *Reconciler) reconcileFederation(ctx context.Context, org *orgapi.Organi
 		DisplayName:               displayName,
 		ProviderID:                "oidc",
 		Enabled:                   true,
-		FirstBrokerLoginFlowAlias: "first broker login",
+		FirstBrokerLoginFlowAlias: knownAccountFlow,
 		Config:                    buildIdPConfig(cfg, clientSecret),
 	}
 
