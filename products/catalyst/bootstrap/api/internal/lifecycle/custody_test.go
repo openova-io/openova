@@ -1153,3 +1153,40 @@ func TestReleaseTokenMintAndMatch(t *testing.T) {
 		}
 	}
 }
+
+// TestRemoveKubeconfigs: every file of the deployment goes from every
+// directory, and no file of another one.
+func TestRemoveKubeconfigs(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	for _, dir := range []string{a, b} {
+		for _, n := range []string{"d1.yaml", "d1-region-b.yaml", "d1-region-b.peer", "d1-region-b.nodeip", "d10.yaml", "d2-d1.yaml"} {
+			if err := os.WriteFile(filepath.Join(dir, n), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := RemoveKubeconfigs(" ", a); err == nil {
+		t.Error("an empty id is accepted")
+	}
+	for range 2 { // the second time nothing is there, which is no error
+		if err := RemoveKubeconfigs("d1", a, "", b, a, filepath.Join(a, "absent")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{a, b} {
+		var left []string
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			left = append(left, e.Name())
+		}
+		if !slices.Equal(left, []string{"d10.yaml", "d2-d1.yaml"}) {
+			t.Errorf("left: %v", left)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(a, "d1.yaml", "full"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveKubeconfigs("d1", a); err == nil {
+		t.Error("a file that stays is not reported")
+	}
+}

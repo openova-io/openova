@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,6 +25,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -40,7 +42,7 @@ var (
 )
 
 func recordOf(id, fqdn string) *Deployment {
-	return &Deployment{ID: id, Request: provisioner.Request{SovereignFQDN: fqdn,
+	return &Deployment{ID: id, StartedAt: time.Now(), Request: provisioner.Request{SovereignFQDN: fqdn,
 		Regions: []provisioner.RegionSpec{{CloudRegion: "region-a"}, {CloudRegion: "region-b"}}}}
 }
 
@@ -186,6 +188,19 @@ func secretKeys(t *testing.T, deps *cutoverDeps) []string {
 	return keys
 }
 
+// childRegionCalls: the child's second region gives the parent its kubeconfig.
+func childRegionCalls(t *testing.T, h *Handler, token string) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"deploymentId": "child1", "regionKey": "region-b-1", "kubeconfigYaml": completeKubeconfigSameCluster})
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/sovereign/secondary-kubeconfig", bytes.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	h.HandleSovereignSecondaryKubeconfig(w, kubeconfigroute.AsChildRegion(r))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("the child's call: %d %s", w.Code, w.Body)
+	}
+}
+
 // TestCutoverSecretNeverHoldsAChildsKubeconfig: the parent has two regions and
 // cannot name its own files, and the only pair on the disk is its child's,
 // complete since the child's second region called.
@@ -216,14 +231,7 @@ func TestCutoverSecretNeverHoldsAChildsKubeconfig(t *testing.T) {
 				writeKubeconfigFile5488(t, dir, "own-region-b-1")
 			}
 
-			body, _ := json.Marshal(map[string]string{"deploymentId": "child1", "regionKey": "region-b-1", "kubeconfigYaml": completeKubeconfigSameCluster})
-			r := httptest.NewRequest(http.MethodPost, "/api/v1/sovereign/secondary-kubeconfig", bytes.NewReader(body))
-			r.Header.Set("Authorization", "Bearer "+token)
-			w := httptest.NewRecorder()
-			h.HandleSovereignSecondaryKubeconfig(w, kubeconfigroute.AsChildRegion(r))
-			if w.Code != http.StatusCreated {
-				t.Fatalf("the child's call: %d %s", w.Code, w.Body)
-			}
+			childRegionCalls(t, h, token)
 			if _, err := os.Stat(filepath.Join(dir, "child1-region-b-1.yaml")); err != nil {
 				t.Fatal(err)
 			}
@@ -267,5 +275,112 @@ func TestSelfHealLeavesAChildsAddress(t *testing.T) {
 	h.SelfHealSecondaryKubeconfigsOnDisk(slog.New(slog.NewTextHandler(&logged, nil)))
 	if !strings.Contains(logged.String(), "own-region-b") || strings.Contains(logged.String(), "child1") {
 		t.Errorf("want the parent's file read and no file of the child:\n%s", logged.String())
+	}
+}
+
+// TestARemovedChildLeavesNothingToTheParent: a child is known by its record
+// only, so what takes the record away takes its files and its clusters too. The
+// Sovereign itself may go on running: its credentials are live ones.
+func TestARemovedChildLeavesNothingToTheParent(t *testing.T) {
+	for name, remove := range map[string]func(t *testing.T, h *Handler){
+		"the record-only delete": func(t *testing.T, h *Handler) {
+			w := httptest.NewRecorder()
+			routerForDelete(h).ServeHTTP(w, adminRequest(http.MethodDelete, "/api/v1/deployments/child1", nil))
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"localCleaned":true`) {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+		},
+		"the janitor": func(t *testing.T, h *Handler) {
+			if err := h.reapDeployment("child1", "test", t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _, dir := newFixture5488(t, "", 2)
+			h.deployments.Delete("")
+			h.kubeconfigsDir = dir
+			h.deployments.Store("own", recordOf("own", fqdn5488))
+			child := recordOf("child1", "one.example.test")
+			child.Status, child.kubeconfigBearerHash = "ready", deploymentbearer.Hash("right")
+			h.deployments.Store("child1", child)
+			h.SetK8sCache(newK8sCacheForUnreachableClusters(t), nil, "")
+			for _, id := range []string{"own", "own-region-b-1", "child1"} {
+				writeKubeconfigFile5488(t, dir, id)
+				if err := h.k8sCache.AddCluster(k8scache.ClusterRef{ID: id, KubeconfigPath: filepath.Join(dir, id+".yaml")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			childRegionCalls(t, h, "right")
+			if err := os.WriteFile(lifecycle.PeerKubeconfigPath(dir, "child1-region-b-1"), []byte("a credential"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sameSet(t, "the cache before", h.k8sCache.Clusters(), []string{"own", "own-region-b-1", "child1", "child1-region-b-1"})
+
+			remove(t, h)
+
+			var files []string
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				files = append(files, e.Name())
+			}
+			sameSet(t, "files", files, []string{"own.yaml", "own-region-b-1.yaml"})
+			sameSet(t, "the cache", h.k8sCache.Clusters(), []string{"own", "own-region-b-1"})
+			sameSet(t, "the parent's clusters", h.deploymentScopedClusterIDs("own"), []string{"own", "own-region-b-1"})
+		})
+	}
+}
+
+// TestNoRecordIsMadeUpForAStrangersID: a page that asks for the id of a removed
+// child gets a 404 and leaves no record of the parent's name under that id.
+// The Sovereign's own ids are answered as before, and so is every id while its
+// own record has not arrived.
+func TestNoRecordIsMadeUpForAStrangersID(t *testing.T) {
+	t.Setenv("SOVEREIGN_FQDN", parentFQDN)
+	t.Setenv("CATALYST_SELF_DEPLOYMENT_ID", "stamped")
+	h := NewWithPDM(silentLogger(), &fakePDM{})
+	if h.chrootEnsureDeployment("early") == nil {
+		t.Error("before its own record arrives a Sovereign answers for the id it is asked for")
+	}
+	h.deployments.Store("own", recordOf("own", parentFQDN))
+	for id, want := range map[string]int{"child1": http.StatusNotFound, "own10": http.StatusNotFound,
+		"own": http.StatusOK, "own-region-b": http.StatusOK, parentAlias: http.StatusOK, "stamped": http.StatusOK} {
+		r := chi.NewRouter()
+		r.Get("/api/v1/deployments/{id}", h.GetDeployment)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, adminRequest(http.MethodGet, "/api/v1/deployments/"+id, nil))
+		_, held := h.deployments.Load(id)
+		if w.Code != want || held != (want == http.StatusOK) {
+			t.Errorf("%s: %d, record held %t; want %d", id, w.Code, held, want)
+		}
+	}
+}
+
+// TestAMadeUpRecordIsNeverTheCutovers: one made up before the real record
+// arrived has the parent's name and here a child's id and files. The records
+// come in random order, so the choice is made many times.
+func TestAMadeUpRecordIsNeverTheCutovers(t *testing.T) {
+	for i := range 60 {
+		h, deps, dir := newFixture5488(t, "", 2) // a record with no id lies there too
+		for _, id := range []string{"own", "own-region-b-1", "child1", "child1-region-z-1"} {
+			writeKubeconfigFile5488(t, dir, id)
+		}
+		if made := h.chrootEnsureDeployment("child1"); made == nil || !made.StartedAt.IsZero() {
+			t.Fatalf("the made-up record: %+v", made)
+		}
+		if got := h.resolveCutoverDeployment(); got == nil || got.ID != "child1" {
+			t.Fatalf("run %d: with no real record the one with an id is taken, got %+v", i, got)
+		}
+		h.deployments.Store("own", recordOf("own", fqdn5488))
+		if got := h.resolveCutoverDeployment(); got == nil || got.ID != "own" {
+			t.Fatalf("run %d: the cutover reads the record of %q", i, got.ID)
+		}
+		n, err := h.materializeSecondaryKubeconfigsSecret(context.Background(), deps)
+		if keys := secretKeys(t, deps); err != nil || n != 1 || !slices.Equal(keys, []string{"region-b-1.yaml"}) {
+			t.Fatalf("run %d: delivered %d (%v), keys %v", i, n, err, keys)
+		}
 	}
 }

@@ -123,35 +123,34 @@ func cutoverSecondaryKubeconfigsSecretName() string {
 // chroot, and a chroot serves exactly one deployment (#5131
 // chrootServesDeployment discriminator — reused verbatim).
 //
-// #5488 — prefer a record with a NON-EMPTY ID. chrootServesDeployment
-// discriminates on SovereignFQDN alone, so a degraded record synthesized
-// with an empty ID (the historical chrootEnsureDeployment("") mint, now
-// guarded at the source) matches exactly as well as the real imported
-// record. sync.Map.Range order is nondeterministic, so before this
-// preference the pre-flight sometimes resolved the empty-ID record and
-// could not derive its own on-disk kubeconfig paths, as
-// measured on one installation. A fully-populated match now always wins; the
-// empty-ID record is returned only when it is the ONLY match, and every
-// caller that builds paths from the record diagnoses that state
-// explicitly instead of concatenating a blank.
+// #5488 — chrootServesDeployment discriminates on SovereignFQDN alone, so a
+// record chrootEnsureDeployment made up (under any id a page asked for, or
+// historically an empty one) matches as well as the real imported record, and
+// sync.Map.Range order is nondeterministic. So the real record always wins: it
+// has an ID and the time it was created, which a made-up one lacks. Then comes
+// a made-up record with an ID, and one without only when it is the ONLY match;
+// every caller that builds paths from the record diagnoses that state.
 func (h *Handler) resolveCutoverDeployment() *Deployment {
 	var found *Deployment
+	best := 0
 	h.deployments.Range(func(_, value any) bool {
 		dep, ok := value.(*Deployment)
 		if !ok || dep == nil || !h.chrootServesDeployment(dep) {
 			return true
 		}
 		dep.mu.Lock()
-		id := strings.TrimSpace(dep.ID)
+		rank := 1
+		if strings.TrimSpace(dep.ID) != "" {
+			rank = 2
+			if !dep.StartedAt.IsZero() {
+				rank = 3
+			}
+		}
 		dep.mu.Unlock()
-		if id != "" {
-			found = dep
-			return false // fully-populated match — stop scanning.
+		if rank > best {
+			found, best = dep, rank
 		}
-		if found == nil {
-			found = dep // degraded (empty-ID) match — keep scanning for better.
-		}
-		return true
+		return best < 3
 	})
 	return found
 }

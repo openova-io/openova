@@ -37,6 +37,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -74,6 +75,12 @@ func (h *Handler) chrootEnsureDeployment(depID string) *Deployment {
 	}
 	if val, ok := h.deployments.Load(depID); ok {
 		return val.(*Deployment)
+	}
+	// With its own imported record held, a Sovereign answers for its own ids
+	// only: any other one is a stranger's, or a child's whose record is gone.
+	if own := h.resolveCutoverDeployment(); own != nil && !own.StartedAt.IsZero() && !k8scache.BelongsTo(
+		[]string{own.ID, "sovereign-" + selfFQDN, strings.TrimSpace(os.Getenv("CATALYST_SELF_DEPLOYMENT_ID"))}, depID) {
+		return nil
 	}
 	// chroot fallback: empty until deployment record settles.
 	// Channels are pre-closed so consumers that select on them

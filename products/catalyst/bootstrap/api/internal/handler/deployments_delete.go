@@ -6,7 +6,8 @@
 //
 //   - "Delete record only" — calls DELETE /api/v1/deployments/{id} (this
 //     file). Removes the deployment from the in-memory map + on-disk
-//     store + the kubeconfig file on the catalyst-api Pod. Does NOT
+//     store + the kubeconfig of every region on the catalyst-api Pod, and
+//     its clusters from the informer cache. Does NOT
 //     touch Hetzner. The Sovereign that was provisioned by this
 //     deployment KEEPS RUNNING in Hetzner — the operator has chosen to
 //     orphan it. Useful when the customer Sovereign has been handed
@@ -40,12 +41,12 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 )
 
@@ -176,18 +177,18 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		out.StoreDeleted = true
 	}
 
-	// Step 2 — kubeconfig file on disk. Same mode-0600 file the wipe
-	// path removes. Best-effort; absence is success.
-	if h.kubeconfigsDir != "" {
-		kcPath := filepath.Join(h.kubeconfigsDir, id+".yaml")
-		if err := os.Remove(kcPath); err != nil && !os.IsNotExist(err) {
-			h.log.Warn("delete-deployment: kubeconfig delete failed",
-				"id", id, "path", kcPath, "err", err)
-		} else {
-			out.LocalCleaned = true
-		}
+	// Step 2 — the kubeconfigs of ALL its regions, then its cached clusters
+	// (the cache reads the folder again). Without a record, one that stays
+	// counts as this Sovereign's own (childDeployments). Absence is success.
+	if err := lifecycle.RemoveKubeconfigs(id, h.kubeconfigsDir, secondaryKubeconfigsDir()); err != nil {
+		h.log.Warn("delete-deployment: kubeconfig delete failed", "id", id, "err", err)
+		out.Note = noteAppend(out.Note, "kubeconfig delete: "+err.Error())
 	} else {
 		out.LocalCleaned = true
+	}
+	if h.k8sCache != nil {
+		h.k8sCache.RemoveDeployment(id)
+		h.k8sCache.UnquarantineDeployment(id)
 	}
 
 	// Step 2b (Refs #3728) — release the pool subdomain ONLY when the

@@ -110,6 +110,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -398,20 +399,8 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 		}
 	}
 
-	// Kubeconfig (primary + multi-region secondaries).
-	if h.kubeconfigsDir != "" {
-		kc := filepath.Join(h.kubeconfigsDir, id+".yaml")
-		addErr("remove primary kubeconfig", os.Remove(kc))
-		if entries, derr := os.ReadDir(h.kubeconfigsDir); derr == nil {
-			prefix := id + "-"
-			for _, e := range entries {
-				n := e.Name()
-				if strings.HasPrefix(n, prefix) && strings.HasSuffix(n, ".yaml") {
-					addErr("remove secondary kubeconfig "+n, os.Remove(filepath.Join(h.kubeconfigsDir, n)))
-				}
-			}
-		}
-	}
+	// Kubeconfigs (primary + multi-region secondaries).
+	addErr("remove kubeconfigs", lifecycle.RemoveKubeconfigs(id, h.kubeconfigsDir, secondaryKubeconfigsDir()))
 
 	// Tofu workdir, then the directories of any further provider groups.
 	addErr("remove tofu workdir", os.RemoveAll(filepath.Join(tofuWorkDir, id)))
@@ -435,10 +424,10 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 	h.deployments.Delete(id)
 	h.loops.Wake(id) // its standing loops end now
 
-	// Eject the chroot client from k8scache.Factory so helmwatch.Bridge
-	// stops connecting to a kubeconfig that no longer exists.
+	// Eject the clients of every region from k8scache.Factory so
+	// helmwatch.Bridge stops connecting to a kubeconfig that no longer exists.
 	if h.k8sCache != nil {
-		h.k8sCache.RemoveCluster(id)
+		h.k8sCache.RemoveDeployment(id)
 	}
 
 	return firstErr

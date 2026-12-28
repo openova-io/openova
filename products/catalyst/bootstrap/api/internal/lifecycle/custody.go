@@ -398,6 +398,26 @@ func kubeconfigDirs(p Places) []string {
 	return out
 }
 
+// RemoveKubeconfigs removes every file of deployment id from the kubeconfig
+// directories dirs: the document of each region, with its peer credential and
+// its address. A file or a directory that is not there is no error.
+func RemoveKubeconfigs(id string, dirs ...string) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("no deployment id: no kubeconfig is removed")
+	}
+	var errs []error
+	for _, dir := range kubeconfigDirs(Places{Kubeconfigs: dirs}) {
+		names, err := childNames(dir, id)
+		errs = append(errs, err)
+		for _, n := range names {
+			if err := os.Remove(filepath.Join(dir, n)); !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func kindOf(name string) string {
 	switch {
 	case strings.HasSuffix(name, ".yaml"):
