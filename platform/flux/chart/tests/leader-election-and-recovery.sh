@@ -20,7 +20,8 @@
 #       trigger condition is much rarer.
 #   (2) RECOVERY: a CronJob that detects HRs stuck in Ready=Unknown for
 #       >threshold where the underlying Helm release is Status=deployed,
-#       and asks helm-controller for a retry without touching its spec.
+#       and asks helm-controller for a retry without touching its spec
+#       or its status (SOV-651, SOV-640).
 #
 # Usage: bash tests/leader-election-and-recovery.sh [CHART_DIR]
 
@@ -156,91 +157,109 @@ if ! grep -q '"15m"' "$TMP/render-15m.yaml"; then
 fi
 echo "  PASS: stuckThreshold operator override flows through"
 
-# ── Case 7 — TBD-A66 deployed-but-unknown-Ready branch is present ────────
-# The recovery script must include the second detection branch added in
-# bp-flux 1.2.3 (TBD-A66 / issue #1989): HRs where Ready=Unknown but
-# `.status.history[0].status=deployed` get a direct status-subresource
-# patch instead of a requested retry (which doesn't work on slow-secondary-
-# CP apiserver-flap stuck state).
-echo "[leader-election-925] Case 7: TBD-A66 deployed-but-unknown-Ready branch present in recovery script"
-# 7a — the ConfigMap script references the history[0].status check.
-if ! grep -q '\.status\.history\[0\]\.status' "$TMP/render.yaml"; then
-  echo "FAIL: recovery script missing .status.history[0].status check (TBD-A66 branch removed?)." >&2
-  exit 1
-fi
-echo "  PASS: history[0].status check present"
-# 7b — the script issues a status-subresource patch.
-if ! grep -q -- '--subresource=status' "$TMP/render.yaml"; then
-  echo "FAIL: recovery script missing 'kubectl patch --subresource=status' (TBD-A66 fix path broken)." >&2
-  exit 1
-fi
-echo "  PASS: status-subresource patch present"
-# 7c — the script stamps the audit/idempotency annotation.
-if ! grep -q 'stuck-hr-recovery.openova.io/auto-corrected-at' "$TMP/render.yaml"; then
-  echo "FAIL: audit annotation 'stuck-hr-recovery.openova.io/auto-corrected-at' missing (idempotency guard removed?)." >&2
-  exit 1
-fi
-echo "  PASS: audit/idempotency annotation present"
-# 7d — RBAC grants helmreleases/status patch verb.
-if ! grep -q '"helmreleases/status"' "$TMP/render.yaml"; then
-  echo "FAIL: ClusterRole missing helmreleases/status resource (status subresource patch will 403)." >&2
-  exit 1
-fi
-echo "  PASS: ClusterRole grants helmreleases/status verbs"
-# 7e — Ready=True message references TBD-A66 (audit trail traceability).
-if ! grep -q 'auto-corrected from deployed-but-unknown-Ready' "$TMP/render.yaml"; then
-  echo "FAIL: Ready=True message doesn't carry the TBD-A66 audit string (operators won't be able to grep)." >&2
-  exit 1
-fi
-echo "  PASS: Ready=True message carries TBD-A66 audit string"
+# ── Case 7 — SOV-640: the recovery reports no state it has not measured ──
+# Only helm-controller says that a release is Ready. The recovery once wrote
+# Ready=True into the status itself; neither the write nor the right to it
+# may come back.
+echo "[leader-election-925] Case 7: SOV-640 recovery writes no status and has no right to"
+for forbidden in '--subresource' 'helmreleases/status' 'auto-corrected'; do
+  if grep -nF -- "$forbidden" <(grep -vE '^[[:space:]]*#' "$TMP/render.yaml") >&2; then
+    echo "FAIL: the render holds '$forbidden': the recovery may not write the status of a HelmRelease." >&2
+    exit 1
+  fi
+done
+echo "  PASS: no write of a status, and no right to one"
 
-# ── Case 8 — TBD-A66-followup (#1995) observability: structured [A66] logs ──
-# The 1.2.3 implementation swallowed `kubectl patch --subresource=status`
-# stderr via `2>&1` to /dev/null, so silent failures looked identical to
-# silent successes. 1.2.4 captures stderr to a temp file and emits three
-# structured log lines that operators / agents can grep:
-#   detection: `[A66] HR <ns>/<name> Ready=Unknown for <age>s, history[0]=deployed → attempting patch`
-#   success:   `[A66] HR <ns>/<name> patched to Ready=True`
-#   failure:   `[A66] HR <ns>/<name> patch FAILED: <stderr captured>`
-# Asserting on the static literal fragments here is enough — the ${var}
-# expansions are runtime-substituted by the script at execution time.
-echo "[leader-election-925] Case 8: TBD-A66-followup #1995 structured [A66] log lines + stderr capture"
-# 8a — detection log line is emitted before the patch.
-if ! grep -q '\[A66\] HR .* Ready=Unknown for .* history\[0\]=deployed → attempting patch' "$TMP/render.yaml"; then
-  echo "FAIL: detection log line '[A66] HR ... Ready=Unknown ... history[0]=deployed → attempting patch' missing (followup #1995 regressed)." >&2
-  exit 1
+# ── Case 8 — SOV-640: what recover.sh does, with the tools of its image ──
+# The job's image is Alpine: its shell, date, sort and tail are busybox's, and
+# that date does not read the time format of Kubernetes. So the script itself
+# runs here against a stand-in of kubectl, once with this machine's tools and
+# once with busybox's. The workflow flux-stuck-recovery.yaml runs the same job
+# in the image itself, against the real helm-controller.
+echo "[leader-election-925] Case 8: SOV-640 recover.sh asks for exactly the stuck releases"
+run_dir="$TMP/run"
+mkdir -p "$run_dir/bin" "$run_dir/busybox"
+script_doc=$(grep -l '^  name: bp-flux-stuck-hr-recovery-script$' "$TMP/docs"/*.yaml)
+sed -n '/^  recover.sh: |$/,$p' "$script_doc" | sed -e 1d -e 's/^    //' \
+  -e "s#/config/stuck-threshold#$run_dir/stuck-threshold#" > "$run_dir/recover.sh"
+echo 5m > "$run_dir/stuck-threshold"
+
+# One row per release, in the order of the fields the script itself reads.
+read -ra fields <<<"$(sed -n "s/.*while IFS='|' read -r \(.*\); do\$/\1/p" "$run_dir/recover.sh")"
+hr_row() { # name, suspended, Ready, since when
+  local field row=""
+  for field in "${fields[@]}"; do
+    case "$field" in
+      NS) row+="org-a" ;;
+      NAME) row+="$1" ;;
+      SUSPENDED) row+="$2" ;;
+      READY_STATUS) row+="$3" ;;
+      READY_TRANSITION) row+="$4" ;;
+    esac
+    row+="|"
+  done
+  echo "${row%|}"
+}
+long_ago=$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+just_now=$(date -u -d '1 minute ago' +%Y-%m-%dT%H:%M:%SZ)
+{
+  hr_row stuck "" Unknown "$long_ago"
+  hr_row suspended true Unknown "$long_ago"
+  hr_row recent "" Unknown "$just_now"
+  hr_row ready "" True "$long_ago"
+  hr_row in-flight "" Unknown "$long_ago"
+  hr_row bad-time "" Unknown "not-a-time"
+  hr_row resumed false Unknown "$long_ago"
+} > "$run_dir/releases"
+# The stand-in answers the two reads and notes every other call. The newest
+# revision is 10, listed before 9, as the API server sorts them by name.
+cat > "$run_dir/bin/kubectl" <<EOF
+#!/usr/bin/env bash
+case "\$1 \$2 \$*" in
+  "get hr "*) cat "$run_dir/releases" ;;
+  "get secret "*name=in-flight*) printf '10|pending-upgrade\n9|deployed\n' ;;
+  "get secret "*) printf '10|deployed\n9|superseded\n' ;;
+  *) echo "\$*" >> "$run_dir/writes" ;;
+esac
+EOF
+chmod +x "$run_dir/bin/kubectl"
+
+check_recovery() { # label, PATH, command...
+  local label="$1" path="$2"
+  shift 2
+  : > "$run_dir/writes"
+  if ! PATH="$path" "$@" "$run_dir/recover.sh" > "$run_dir/out" 2>&1; then
+    echo "FAIL: recover.sh ended red with $label:" >&2
+    cat "$run_dir/out" >&2
+    exit 1
+  fi
+  local asked
+  asked=$(sed -n 's/^patch hr -n org-a \([^ ]*\) .*/\1/p' "$run_dir/writes" | xargs)
+  if [ "$asked" != "stuck resumed" ] || [ "$(wc -l < "$run_dir/writes")" -ne 2 ]; then
+    echo "FAIL: with $label recover.sh must write to 'stuck' and 'resumed' once each and to nothing else; it wrote:" >&2
+    cat "$run_dir/writes" "$run_dir/out" >&2
+    exit 1
+  fi
+  local line
+  for line in 'skip org-a/suspended: suspended' 'skip org-a/bad-time: cannot read the time not-a-time' \
+    'skip org-a/in-flight: helm revision 10 is pending-upgrade'; do
+    if ! grep -qF "$line" "$run_dir/out"; then
+      echo "FAIL: with $label recover.sh does not say '$line':" >&2
+      cat "$run_dir/out" >&2
+      exit 1
+    fi
+  done
+  echo "  PASS: with $label the two stuck releases are asked for, the other five are left alone"
+}
+if busybox_bin=$(command -v busybox); then
+  for tool in sh date sort tail cat; do
+    ln -s "$busybox_bin" "$run_dir/busybox/$tool"
+  done
+  check_recovery "busybox's tools" "$run_dir/busybox:$run_dir/bin:$PATH" "$run_dir/busybox/sh"
+else
+  echo "  NOT RUN: no busybox here; flux-stuck-recovery.yaml runs the job in its own image"
 fi
-echo "  PASS: detection log line present"
-# 8b — success log line follows a successful patch.
-if ! grep -q '\[A66\] HR .* patched to Ready=True' "$TMP/render.yaml"; then
-  echo "FAIL: success log line '[A66] HR ... patched to Ready=True' missing (followup #1995 regressed)." >&2
-  exit 1
-fi
-echo "  PASS: success log line present"
-# 8c — failure log line carries captured stderr (the literal stem
-# 'patch FAILED:' is the operator/agent grep target; the appended
-# stderr is runtime-bound).
-if ! grep -q '\[A66\] HR .* patch FAILED:' "$TMP/render.yaml"; then
-  echo "FAIL: failure log line '[A66] HR ... patch FAILED: <stderr>' missing — stderr is silently swallowed again (followup #1995 regressed)." >&2
-  exit 1
-fi
-echo "  PASS: failure log line present"
-# 8d — the `2>&1` stderr-to-stdout-then-discard pattern on the critical
-# kubectl patch is gone. We allow `2>` (redirect to file) and `>&1` in
-# unrelated contexts, but the specific `2>&1` IMMEDIATELY following
-# `kubectl patch ... --subresource=status` would re-introduce the bug.
-if grep -E 'kubectl patch hr [^|]*--subresource=status[^|]*>/dev/null 2>&1' "$TMP/render.yaml"; then
-  echo "FAIL: kubectl patch --subresource=status still pipes stderr to /dev/null via 2>&1 — followup #1995 regressed." >&2
-  exit 1
-fi
-echo "  PASS: status-subresource patch no longer discards stderr via 2>&1"
-# 8e — stderr is captured to a tempfile so multi-line apiserver errors
-# survive intact (the followup explicitly mktemps under /tmp).
-if ! grep -q 'mktemp /tmp/a66-patch-err' "$TMP/render.yaml"; then
-  echo "FAIL: stderr capture tempfile 'mktemp /tmp/a66-patch-err.XXXXXX' missing — failure stderr will not be logged." >&2
-  exit 1
-fi
-echo "  PASS: stderr is captured via mktemp under /tmp"
+check_recovery "this machine's tools" "$run_dir/bin:$PATH" sh
 
 # ── Case 9 — SOV-651: the recovery asks for a retry, never writes a spec ──
 # The spec of a HelmRelease has one writer; the intent lock refuses any
@@ -267,4 +286,4 @@ for annotation in requestedAt resetAt; do
 done
 echo "  PASS: requestedAt and resetAt are set in one patch with one token"
 
-echo "[leader-election-925] All issue #925 + TBD-A66 + TBD-A66-followup #1995 + SOV-651 mitigation gates green."
+echo "[leader-election-925] All issue #925 + SOV-651 + SOV-640 mitigation gates green."
