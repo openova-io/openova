@@ -80,6 +80,9 @@ on:
       - 'tests/fixtures/release/**'
       - 'tests/fixtures/variables/today.env'
       - 'tests/hermetic/handover/fixtures/ownership-pivot-job.yaml'
+      # read by the releasebuild package's test of the pull-request check of a
+      # changed chart (chartcheck_test.go).
+      - '.github/workflows/chart-tests-pr.yaml'
       # The guard that renders the first-boot documents the firstboot
       # package's test real_document_test.go reads, and what it reads.
       - 'tools/guards/cmd/first-boot-size/**'
