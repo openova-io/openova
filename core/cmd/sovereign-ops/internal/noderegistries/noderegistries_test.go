@@ -292,6 +292,35 @@ func TestMainWritesTheFileFromTheVariablesDocument(t *testing.T) {
 	}
 }
 
+// A region whose first boot also wrote its own pod range and the switch of
+// its route controller (the pack aws) gets the same complete file: a document
+// contract C5 refuses would leave the file empty.
+func TestMainWritesTheFileOfARegionWithRouteKeys(t *testing.T) {
+	doc := document()
+	doc["REGION_POD_CIDR"] = "10.42.0.0/16"
+	doc["REGION_CLOUD_ROUTES"] = "true"
+	cluster(t, http.StatusOK, doc)
+	to := filepath.Join(t.TempDir(), "registries.yaml")
+	evidence, err := Main(context.Background(), []string{"--to", to, "--hosted-rewrites", hosted}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Clean(to))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := Render(document(), []byte(hosted))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("wrote %q\nwant the file of the same document without the two keys\n%s\nevidence %v", got, want, evidence)
+	}
+	if n := len(mirrors(t, got)); n != 8+2 {
+		t.Errorf("%d names, want the 8 proxied names, the local host and *", n)
+	}
+}
+
 // A transient failure fails the run and writes nothing, so the init
 // container retries: an error status, a throttled read, an answer that is
 // no JSON and no answer at all say nothing about the document.
