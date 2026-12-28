@@ -25,7 +25,7 @@ func mkOrderAt(t *testing.T, s *Store, custID, tenantID, status string, age time
 	o := &Order{
 		CustomerID:  custID,
 		TenantID:    tenantID,
-		PlanID:      "plan-m",
+		PlanID:      "plan-of-" + tenantID, // each order another purchase
 		AmountOMR:   10,
 		Status:      status,
 		PriceSource: "offer:0",

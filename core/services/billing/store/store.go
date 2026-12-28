@@ -388,6 +388,8 @@ func (s *Store) Migrate(ctx context.Context) error {
 		   ON event_outbox (created_at) WHERE published_at IS NULL`,
 		checkoutKeysTable,
 		deletedOrganizationsTable,
+		samePurchaseJudgedColumn,
+		refuseUnjudgedRepeat,
 	}
 
 	for _, q := range queries {
@@ -1324,8 +1326,8 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *Check
 	// 1. Persist the order.
 	order.OverageMode = orderOverageMode(order.OverageMode)
 	if err := tx.QueryRowContext(ctx,
-		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+		`INSERT INTO orders (customer_id, tenant_id, plan_id, apps, addons, topology, amount_omr, amount_baisa, status, stripe_session_id, promo_code, package_sku, price_source, addon_lines, overage_mode, grow_ceiling, spend_limit_month, prepaid_baisa, offer_version, same_purchase_judged)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, true)
 		 RETURNING id, created_at`,
 		order.CustomerID, order.TenantID, order.PlanID, order.Apps, order.Addons,
 		orderTopology(order.Topology), order.AmountOMR, order.AmountBaisa, order.Status,

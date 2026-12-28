@@ -62,6 +62,15 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   one sends its id as `besides_order`. Only the order named in `order_id` counts,
   so two such requests at once are one order more, not two. It is an order for another
   Organization: one that has its order gets no second one, also not this way.
+- **Two versions side by side:** while a new release is rolled out, an instance of
+  the release before the checkout key can serve beside this one. It judges no
+  repeat, so the shared database does: this version marks the orders it judged
+  (`orders.same_purchase_judged`), and a trigger refuses any other completed order
+  for an Organization that has one, or of the same purchase within an hour. The
+  older instance rolls back and answers 500, nothing is paid. An order that it
+  placed itself has no key: a question about a key for that Organization is
+  answered `already-ordered`, never `order-not-placed`. The older instance does not
+  know `besides_order` either: one more within the hour goes through at this version.
 - **Ask before creating:** `asks_only` without `tenant_id` asks whether the caller
   already ordered this purchase: 409 `already-ordered` as above, or 200
   `{"already_ordered": false}`. It needs no key, writes nothing and does not count

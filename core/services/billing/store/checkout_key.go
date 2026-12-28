@@ -114,8 +114,10 @@ func judgeCheckoutKey(key *CheckoutKey, row *sql.Row) error {
 // customer row as CreditOnlyCheckout, so it waits for one that is running.
 //
 // It returns ErrCheckoutKeyClosed when the key has paid nothing,
-// *RepeatedCheckoutError or ErrCheckoutKeyReused when it has paid, and any
-// other error when the question could not be answered.
+// *RepeatedCheckoutError or ErrCheckoutKeyReused when it has paid,
+// *AlreadyOrderedError when an older version of billing, which keeps no keys,
+// placed the order of the Organization, and any other error when the question
+// could not be answered.
 func (s *Store) CloseCheckout(ctx context.Context, customerID, tenantID string, key *CheckoutKey) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -129,6 +131,9 @@ func (s *Store) CloseCheckout(ctx context.Context, customerID, tenantID string, 
 		return fmt.Errorf("store: lock customer: %w", err)
 	}
 	if err := findCheckoutTx(ctx, tx, customerID, tenantID, key); err != nil {
+		return err
+	}
+	if err := findUnjudgedOrderTx(ctx, tx, customerID, tenantID); err != nil {
 		return err
 	}
 	if err := writeCheckoutKeyTx(ctx, tx, customerID, tenantID, key, sql.NullString{}, ""); err != nil {
