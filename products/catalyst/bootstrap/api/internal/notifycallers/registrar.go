@@ -32,8 +32,8 @@ const (
 var (
 	// ErrNoKubeconfig says that no cluster of the child can be read from here.
 	ErrNoKubeconfig = errors.New("no kubeconfig of this Sovereign is stored here")
-	// ErrGone says that the child is wiped or released.
-	ErrGone = errors.New("the deployment is wiped or released")
+	// ErrGone says that the child is wiped or released, or its record deleted.
+	ErrGone = errors.New("the deployment is wiped, released or deleted")
 )
 
 // RetryDelay is the pause after the try-th failure: 5 seconds, doubled up to
@@ -64,7 +64,8 @@ type Child struct {
 	// MailMode is the MAIL_MODE the create decided. It names the account of the
 	// child that calls (subject).
 	MailMode string
-	// Gone reports whether the child is wiped, being wiped or released.
+	// Gone reports whether the child is wiped, being wiped or released, or its
+	// record is deleted. It says so before Remove is called.
 	Gone func() bool
 	// Kubeconfigs gives the kubeconfig file of each cluster that is stored now.
 	Kubeconfigs func() map[string]string
@@ -220,20 +221,33 @@ func (r Registrar) Put(ctx context.Context, child Child) ([]string, error) {
 		}
 		reg.Keys = append(reg.Keys, keys...)
 	}
+	// The child may have gone while its keys were read. Its removal waits for
+	// this PUT, or this PUT is not made.
+	defer lockCaller(child.ID)()
+	if child.Gone() {
+		return nil, ErrGone
+	}
 	if err := client.Put(ctx, child.ID, reg); err != nil {
 		return nil, err
-	}
-	// A wipe that began meanwhile removed the caller before this PUT made it.
-	if child.Gone() {
-		r.Remove(child.ID)
-		return nil, ErrGone
 	}
 	return clusters, nil
 }
 
-// Remove takes the child's right to send away and returns at once. A failure is
-// logged with the call that removes the caller by hand; it never stops the
-// wipe.
+// callerLocks holds one lock per child. Under it a registration looks whether
+// the child is gone and writes, and a removal deletes.
+var callerLocks sync.Map
+
+// lockCaller takes the lock of the child and gives the function that frees it.
+func lockCaller(id string) func() {
+	mu, _ := callerLocks.LoadOrStore(id, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	return mu.(*sync.Mutex).Unlock
+}
+
+// Remove takes the child's right to send away and returns at once. The child
+// is gone (Child.Gone) before the call, so no registration writes after it. A
+// failure is logged with the call that removes the caller by hand; it never
+// stops what ended the child.
 func (r Registrar) Remove(id string) {
 	client := OwnService()
 	if client == nil {
@@ -242,7 +256,9 @@ func (r Registrar) Remove(id string) {
 	go func() {
 		ctx := context.Background()
 		for try := 0; ; try++ {
+			unlock := lockCaller(id)
 			err := client.Remove(ctx, id)
+			unlock()
 			if err == nil {
 				r.Log.Info("notification caller removed", "id", id)
 				return
@@ -268,7 +284,7 @@ func (r Registrar) Serve(w http.ResponseWriter, req *http.Request, child Child) 
 	clusters, err := r.Put(req.Context(), child)
 	switch {
 	case errors.Is(err, ErrGone):
-		answer(w, http.StatusConflict, map[string]any{"error": "wiped", "message": "the deployment is wiped"})
+		answer(w, http.StatusConflict, map[string]any{"error": "wiped", "message": ErrGone.Error()})
 	case errors.Is(err, ErrNoKubeconfig):
 		answer(w, http.StatusConflict, map[string]any{"error": "no-kubeconfig",
 			"message": ErrNoKubeconfig.Error() + ": put the public keys of its clusters with PUT /v1/callers/" + child.ID + " of the notification service"})

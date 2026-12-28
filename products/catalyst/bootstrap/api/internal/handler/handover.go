@@ -149,6 +149,15 @@ func (c custodyChildren) Release(id string, tomb store.Record) error {
 		return err
 	}
 	c.h.deployments.Store(id, fromRecord(tomb))
+	// ADR-0044 N9: the registration ends with the choice of an own mail service
+	// and stays with the choice of the parent. A child that did not say keeps
+	// it: its sign-in codes may still go through this parent (ADR-0045).
+	switch tomb.Custody.MailService {
+	case lifecycle.MailServiceOwn:
+		notifyRegistrar(c.h).Remove(id)
+	case "":
+		c.h.log.Warn("the released child did not say which mail service it uses: its notification caller stays; remove it with DELETE /v1/callers/{id} of the notification service when it has its own", "id", id)
+	}
 	return nil
 }
 

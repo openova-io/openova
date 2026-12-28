@@ -382,6 +382,7 @@ type fixture struct {
 	store     *fakeStore
 	identity  *fakeIdentity
 	calls     int
+	query     string // the query of the last call to the parent
 	answer    int
 	reply     string
 	cfg       config
@@ -435,6 +436,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 	f := &fixture{own: newCluster(), peer: newCluster(), identity: &fakeIdentity{}, answer: http.StatusOK, reply: released}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls++
+		f.query = r.URL.RawQuery
 		var body map[string]interface{}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if r.URL.Path != "/api/v1/handover/finalise/dep-1" || r.Header.Get("Authorization") != "Bearer rel-tok" ||
@@ -984,6 +986,20 @@ func TestParentAddressMustBeHTTPS(t *testing.T) {
 		}
 		if plain != 0 || logins != 0 || f.calls != 0 || len(f.identity.calls) != 0 {
 			t.Fatalf("%s: plain calls %d, logins %d, parent calls %d, provider-identity %v", addr, plain, logins, f.calls, f.identity.calls)
+		}
+	}
+}
+
+// The release tells the parent which mail service the Sovereign uses from then
+// on: the parent's when its variables hold that service's address (ADR-0045).
+func TestReleaseTellsTheMailService(t *testing.T) {
+	for addr, want := range map[string]string{"": "mailService=own", " ": "mailService=own",
+		"https://notification.parent.example.net": "mailService=parent"} {
+		f := newFixture(t, "supplied")
+		f.identity.revoked = true
+		f.own.cms["flux-system/sovereign-variables"]["ORIGIN_PARENT_NOTIFY_URL"] = addr
+		if _, err := run(context.Background(), f.cfg, f.d); err != nil || f.calls != 1 || f.query != want {
+			t.Errorf("address %q: query %q, want %q (calls %d, err %v)", addr, f.query, want, f.calls, err)
 		}
 	}
 }

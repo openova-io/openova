@@ -953,7 +953,8 @@ func (r *releaser) releaseCall(ctx context.Context) (string, map[string]string, 
 	if err != nil {
 		return "", nil, err
 	}
-	u := strings.TrimRight(r.kit.parentURL, "/") + "/api/v1/handover/finalise/" + url.PathEscape(r.kit.deploymentID)
+	u := strings.TrimRight(r.kit.parentURL, "/") + "/api/v1/handover/finalise/" + url.PathEscape(r.kit.deploymentID) +
+		"?mailService=" + r.kit.mailService
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
 	if err != nil {
 		return "", nil, err

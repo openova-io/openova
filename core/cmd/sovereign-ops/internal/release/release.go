@@ -173,6 +173,7 @@ type kit struct {
 	provider, deploymentID, mode, parentURL, self, fqdn string
 	regions                                             []string
 	providers                                           map[string]string // the provider of each region, as SOVEREIGN_REGIONS_JSON names it
+	mailService                                         string            // own or parent (ADR-0044 N9)
 }
 
 var (
@@ -203,6 +204,12 @@ func readKit(ctx context.Context, c cluster) (kit, error) {
 		if v == "" || !safe.MatchString(v) {
 			return kit{}, fmt.Errorf("the Sovereign's variable %s is empty or not a plain value", key)
 		}
+	}
+	// A Sovereign with the address of its parent's notification service sends
+	// through it, also after the release (ADR-0045); without one it has its own.
+	k.mailService = "own"
+	if strings.TrimSpace(vals["ORIGIN_PARENT_NOTIFY_URL"]) != "" {
+		k.mailService = "parent"
 	}
 	if k.mode != "minted" && k.mode != "supplied" {
 		return kit{}, fmt.Errorf("CLOUD_CREDENTIAL_MODE is %q, neither minted nor supplied", k.mode)

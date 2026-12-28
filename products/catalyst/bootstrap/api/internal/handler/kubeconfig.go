@@ -764,9 +764,16 @@ func notifyRegistrar(h *Handler) notifycallers.Registrar {
 func notifyChild(h *Handler, dep *Deployment) notifycallers.Child {
 	return notifycallers.Child{ID: dep.ID, FQDN: dep.Request.SovereignFQDN, MailMode: dep.Request.MailMode,
 		Gone: func() bool {
-			dep.mu.Lock()
-			defer dep.mu.Unlock()
-			return dep.wipeInFlight || dep.Status == "wiping" || dep.Status == "wiped" || dep.Status == lifecycle.StatusReleased
+			// The row as it is now: a deleted record has none, and a release
+			// puts another one in the place of dep.
+			val, ok := h.deployments.Load(dep.ID)
+			if !ok {
+				return true
+			}
+			now := val.(*Deployment)
+			now.mu.Lock()
+			defer now.mu.Unlock()
+			return now.wipeInFlight || now.Status == "wiping" || now.Status == "wiped" || now.Status == lifecycle.StatusReleased
 		},
 		Kubeconfigs: func() map[string]string {
 			paths := map[string]string{}
