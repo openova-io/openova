@@ -591,17 +591,8 @@ func validateRBACAssignRequestStrict(req rbacAssignRequest) (string, string, boo
 	return "", "", true
 }
 
-// publishRBACAssignAudit emits one audit event per find-or-create
-// outcome:
-//
-//   - applied=created  → AuditTypeRBACGrantCreated
-//   - applied=updated  → AuditTypeRBACGrantUpdated  (+ AuditTypeRBACTierChanged if tier moved)
-//   - applied=no-op    → no event (no state change)
-//
-// Splitting tier-changed from grant-updated lets the audit-trail UI
-// render a distinct rotation pill without scanning Detail. Both events
-// share the same target identity / scopes so consumers can correlate
-// them.
+// publishRBACAssignAudit makes the audit records of one find-or-create
+// outcome (audit.Bus.RecordAssignment).
 func (h *Handler) publishRBACAssignAudit(
 	ctx context.Context,
 	depID string,
@@ -610,9 +601,6 @@ func (h *Handler) publishRBACAssignAudit(
 	prevTier string,
 ) {
 	if h == nil || h.auditBus == nil {
-		return
-	}
-	if resp.Applied == "no-op" {
 		return
 	}
 	actor := rbacAuditActorFromClaims(auth.ClaimsFromContext(ctx))
@@ -631,7 +619,7 @@ func (h *Handler) publishRBACAssignAudit(
 			break
 		}
 	}
-	base := audit.Event{
+	h.auditBus.RecordAssignment(ctx, resp.Applied, audit.Event{
 		SovereignID:       depID,
 		Actor:             actor,
 		TargetUser:        target,
@@ -640,29 +628,7 @@ func (h *Handler) publishRBACAssignAudit(
 		Tier:              strings.ToLower(req.Tier),
 		Scopes:            scopes,
 		UserAccessRef:     resp.UserAccess.Name,
-	}
-	switch resp.Applied {
-	case "created":
-		ev := base
-		ev.AuditType = audit.AuditTypeRBACGrantCreated
-		ev.Detail = fmt.Sprintf("granted %s tier on UserAccess %s", base.Tier, base.UserAccessRef)
-		h.auditBus.Publish(ctx, ev)
-	case "updated":
-		ev := base
-		ev.AuditType = audit.AuditTypeRBACGrantUpdated
-		ev.PreviousTier = strings.ToLower(strings.TrimSpace(prevTier))
-		ev.Detail = fmt.Sprintf("rotated UserAccess %s to %s tier", base.UserAccessRef, base.Tier)
-		h.auditBus.Publish(ctx, ev)
-		// Emit a sibling tier-changed event when the tier actually moved.
-		if ev.PreviousTier != "" && ev.PreviousTier != base.Tier {
-			tev := base
-			tev.AuditType = audit.AuditTypeRBACTierChanged
-			tev.PreviousTier = ev.PreviousTier
-			tev.Detail = fmt.Sprintf("tier rotated %s → %s on UserAccess %s",
-				ev.PreviousTier, base.Tier, base.UserAccessRef)
-			h.auditBus.Publish(ctx, tev)
-		}
-	}
+	}, prevTier)
 }
 
 // ── Core find-or-create logic ─────────────────────────────────────────

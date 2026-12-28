@@ -36,7 +36,6 @@
 package handler
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -388,23 +387,6 @@ func writeRBACAuditSSEFrame(w http.ResponseWriter, enc *json.Encoder, ev audit.E
 		return err
 	}
 	return nil
-}
-
-// ── Audit-emit helper used by user_access.go ─────────────────────────
-
-// emitRBACAuditEvent publishes an audit event on the Handler's Bus.
-// Nil-tolerant — when h.auditBus is nil (test harness didn't wire one,
-// or production env lacks NATS) the call is a no-op so a change of
-// rights never fails because audit isn't wired.
-//
-// `actor` is sourced from the JWT claims (preferred email, fallback
-// to subject). The caller passes the rest of the tagged fields per
-// the canonical Event shape.
-func (h *Handler) emitRBACAuditEvent(ctx context.Context, ev audit.Event) {
-	if h == nil || h.auditBus == nil {
-		return
-	}
-	h.auditBus.Publish(ctx, ev)
 }
 
 // rbacAuditActorFromClaims returns the actor identity to stamp on

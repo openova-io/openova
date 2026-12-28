@@ -51,7 +51,6 @@ package handler
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -373,38 +372,14 @@ func (h *Handler) SetAccessIntent(f func(context.Context) (intent.Deps, error)) 
 // committed change of grant (intent.Deps.Committed): who changed it, whose
 // right it is and what it gives.
 func (h *Handler) userAccessRecord(ctx context.Context, depID, auditType string, grant *unstructured.Unstructured, email string) func(intent.Outcome) {
-	item := unstructuredToUserAccess(grant)
-	ev := audit.Event{
-		AuditType:       auditType,
-		SovereignID:     depID,
-		Actor:           rbacAuditActorFromClaims(auth.ClaimsFromContext(ctx)),
-		TargetUser:      strings.TrimSpace(item.Spec.User.KeycloakSubject),
-		TargetUserEmail: strings.TrimSpace(email),
-		Tier:            strings.ToLower(rbacAssignReadTierLabel(grant)),
-		UserAccessRef:   item.Name,
+	ev := audit.GrantRecord(auditType, grant)
+	ev.SovereignID, ev.TargetUserEmail = depID, strings.TrimSpace(email)
+	ev.Actor = rbacAuditActorFromClaims(auth.ClaimsFromContext(ctx))
+	return func(intent.Outcome) {
+		if h.auditBus != nil {
+			h.auditBus.Publish(ctx, ev)
+		}
 	}
-	if ev.TargetUser == "" {
-		ev.TargetUser = strings.Join(item.Spec.User.KeycloakGroups, ", ")
-	}
-	for _, s := range rbacAssignReadScopes(grant) {
-		ev.Scopes = append(ev.Scopes, audit.EventScope{Key: s.Key, Value: s.Value})
-	}
-	roles := make([]string, 0, len(item.Spec.Applications))
-	for _, a := range item.Spec.Applications {
-		ev.Scopes = append(ev.Scopes, audit.EventScope{Key: scopeKeyApplication, Value: a.App})
-		roles = append(roles, a.App+"="+a.Role)
-	}
-	if len(roles) == 1 && ev.Tier == "" {
-		ev.Tier = item.Spec.Applications[0].Role
-	}
-	if len(ev.Scopes) == 1 && ev.Scopes[0].Key == scopeKeyApplication && ev.Scopes[0].Value != "*" {
-		ev.TargetApplication = ev.Scopes[0].Value
-	}
-	ev.Detail = fmt.Sprintf("%s UserAccess %s", strings.TrimPrefix(auditType, "rbac-grant-"), item.Name)
-	if len(roles) > 0 {
-		ev.Detail += " (" + strings.Join(roles, ", ") + ")"
-	}
-	return func(intent.Outcome) { h.emitRBACAuditEvent(ctx, ev) }
 }
 
 // answerUserAccess answers a committed change of a grant: once applied,
