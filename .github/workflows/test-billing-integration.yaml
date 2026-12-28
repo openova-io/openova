@@ -15,12 +15,16 @@ on:
     paths:
       - 'core/services/billing/**'
       - 'core/services/shared/**'
+      - 'platform/postgres/chart/files/event-outbox-queries.yaml'
+      - 'clusters/_template/sovereign-region/observability/event-outbox.yaml'
       - '.github/workflows/test-billing-integration.yaml'
     branches: [main]
   pull_request:
     paths:
       - 'core/services/billing/**'
       - 'core/services/shared/**'
+      - 'platform/postgres/chart/files/event-outbox-queries.yaml'
+      - 'clusters/_template/sovereign-region/observability/event-outbox.yaml'
       - '.github/workflows/test-billing-integration.yaml'
       - 'core/controllers/pkg/offer/default-offer.json'
       - 'core/controllers/pkg/offer/testdata/verdicts.json'

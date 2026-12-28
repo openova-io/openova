@@ -261,6 +261,13 @@ spec:
   {{- end }}
 
   enableSuperuserAccess: {{ .Values.instance.enableSuperuserAccess | default false }}
+  {{- if (default (dict) .Values.instance.monitoring).eventOutboxDatabases }}
+
+  monitoring:
+    customQueriesConfigMap:
+      - name: {{ include "bp-postgres.eventOutboxQueries" . }}
+        key: queries
+  {{- end }}
 
   # ── Reverse-direction replication Service (#6149) ─────────────────
   # Publish THIS cluster's writable endpoint across the mesh as
