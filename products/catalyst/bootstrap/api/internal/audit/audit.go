@@ -60,17 +60,17 @@ import (
 // ── Canonical audit-type names (per EPIC-3 #1098 §6 design doc) ──────
 
 const (
-	// AuditTypeRBACGrantCreated fires when /rbac/assign creates a new
-	// UserAccess CR (Applied = "created").
+	// AuditTypeRBACGrantCreated fires when /rbac/assign (Applied =
+	// "created") or the user-access route creates a UserAccess CR.
 	AuditTypeRBACGrantCreated = "rbac-grant-created"
 
 	// AuditTypeRBACGrantUpdated fires when /rbac/assign updates the
 	// tier on an existing UserAccess CR for the same scope set
-	// (Applied = "updated").
+	// (Applied = "updated"), or the user-access route replaces a grant.
 	AuditTypeRBACGrantUpdated = "rbac-grant-updated"
 
-	// AuditTypeRBACGrantDeleted fires when /rbac/assign or a sibling
-	// endpoint removes a UserAccess CR.
+	// AuditTypeRBACGrantDeleted fires when the user-access route removes
+	// a UserAccess CR.
 	AuditTypeRBACGrantDeleted = "rbac-grant-deleted"
 
 	// AuditTypeRBACTierChanged is the explicit-tier-change variant —
@@ -128,7 +128,7 @@ type Event struct {
 
 	// ── RBAC-event-specific fields ──
 	//
-	// All optional. Populated by the rbac_assign.go emit-side; ignored
+	// All optional. Populated by rbac_assign.go and user_access.go; ignored
 	// by non-RBAC consumers.
 
 	// TargetUser — the user the grant was applied to (Keycloak

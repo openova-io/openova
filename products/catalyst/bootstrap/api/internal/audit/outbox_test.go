@@ -133,8 +133,8 @@ func TestAnUnusableFolderHoldsTheEventInMemory(t *testing.T) {
 	pub := &refuser{down: true}
 	b := NewBus(BusConfig{Publisher: pub, OutboxDir: dir, Log: slog.New(slog.NewJSONHandler(&logged, nil))})
 	b.Publish(context.Background(), event("a"))
-	if b.Waiting() != 1 || !strings.Contains(logged.String(), "cannot be stored") {
-		t.Fatalf("waiting %d, log %s", b.Waiting(), logged.String())
+	if b.Waiting() != 1 || gauge(t) != 2 || !strings.Contains(logged.String(), "cannot be stored") {
+		t.Fatalf("waiting %d, gauge %v (the event and the folder), log %s", b.Waiting(), gauge(t), logged.String())
 	}
 	// The folder returns: the next pass writes the event.
 	if err := errors.Join(os.Remove(dir), os.Mkdir(dir, 0o700)); err != nil {

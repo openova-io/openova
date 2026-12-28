@@ -390,12 +390,12 @@ func writeRBACAuditSSEFrame(w http.ResponseWriter, enc *json.Encoder, ev audit.E
 	return nil
 }
 
-// ── Audit-emit helper used by rbac_assign.go ─────────────────────────
+// ── Audit-emit helper used by user_access.go ─────────────────────────
 
 // emitRBACAuditEvent publishes an audit event on the Handler's Bus.
 // Nil-tolerant — when h.auditBus is nil (test harness didn't wire one,
-// or production env lacks NATS) the call is a no-op so the rbac_assign
-// hot path never fails because audit isn't wired.
+// or production env lacks NATS) the call is a no-op so a change of
+// rights never fails because audit isn't wired.
 //
 // `actor` is sourced from the JWT claims (preferred email, fallback
 // to subject). The caller passes the rest of the tagged fields per

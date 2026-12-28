@@ -57,7 +57,7 @@ type outbox struct {
 
 	mu         sync.Mutex
 	waiting    []waitingEvent // oldest first
-	unreadable int            // files of the folder that hold no event
+	unreadable int            // files of the folder that hold no event; the folder itself when the start could not read it
 }
 
 type waitingEvent struct {
@@ -78,6 +78,7 @@ func openOutbox(dir string, log *slog.Logger) *outbox {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		log.Error("audit: the folder of waiting records cannot be read", "dir", dir, "err", err)
+		o.unreadable++ // records may lie there unseen: the gauge says so until the next start
 	}
 	for _, e := range entries {
 		part := strings.HasSuffix(e.Name(), partSuffix)

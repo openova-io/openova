@@ -440,7 +440,14 @@ func (h *Handler) serveRBACAssign(w http.ResponseWriter, r *http.Request, dep *D
 		writeUserAccessRefusal(w, err, "rbac-assign-failed")
 		return
 	}
-	resp, status, prevTier, err := rbacAssignFindOrCreate(r.Context(), client, d, intentAuthor(r.Context()), body, dep)
+	// The audit record is made straight after the commit, before the wait for
+	// the cluster: a repeated request is a no-op and would not make it up.
+	record := func(applied, name, prevTier string) {
+		h.publishRBACAssignAudit(r.Context(), depID, body, rbacAssignResponse{
+			UserAccess: rbacAssignUserAccessRef{Name: name}, Applied: applied,
+		}, prevTier)
+	}
+	resp, status, err := rbacAssignFindOrCreate(r.Context(), client, d, intentAuthor(r.Context()), body, dep, record)
 	switch {
 	case err != nil && status == 0:
 		writeUserAccessRefusal(w, err, "rbac-assign-failed")
@@ -468,14 +475,6 @@ func (h *Handler) serveRBACAssign(w http.ResponseWriter, r *http.Request, dep *D
 	if resp.Principal == "" {
 		resp.Principal = strings.TrimSpace(body.User.KeycloakSubject)
 	}
-
-	// Emit the audit event after the grant is committed (the commit is
-	// the record; the event feeds the stream). Per ADR-0001 §3 the
-	// canonical transport is the catalyst.audit JetStream subject; the
-	// audit Bus mirrors to NATS when CATALYST_NATS_URL is set and serves
-	// the in-process /audit/rbac listing endpoint regardless. Nil-tolerant:
-	// when the Bus isn't wired (tests, no-NATS dev) the call is a no-op.
-	h.publishRBACAssignAudit(r.Context(), depID, body, resp, prevTier)
 
 	if resp.Applied == "no-op" {
 		writeJSON(w, status, resp)
@@ -689,11 +688,13 @@ const rbacAssignMaxRetries = 2
 // re-evaluates once more, so two concurrent creators for the same
 // (user, scope) converge to the no-op or update path.
 //
-// Returns the response body, the HTTP status code, the previous tier
-// (when the path was Updated; "" otherwise — the audit-emit on the
-// handler side surfaces tier rotation as a sibling rbac-tier-changed
-// event), and any error: status 0 when the commit was refused (the
-// caller answers it with writeUserAccessRefusal), 5xx or 409 otherwise.
+// record is called once, straight after the commit, with "created" or
+// "updated", the grant's name and the previous tier ("" for a create);
+// never for a no-op or a refusal.
+//
+// Returns the response body, the HTTP status code and any error: status 0
+// when the commit was refused (the caller answers it with
+// writeUserAccessRefusal), 5xx or 409 otherwise.
 func rbacAssignFindOrCreate(
 	ctx context.Context,
 	client dynamic.Interface,
@@ -701,7 +702,8 @@ func rbacAssignFindOrCreate(
 	author gitwrite.Identity,
 	body rbacAssignRequest,
 	dep *Deployment,
-) (rbacAssignResponse, int, string, error) {
+	record func(applied, name, prevTier string),
+) (rbacAssignResponse, int, error) {
 	wantScope := normalizeScopeSlice(body.Scope)
 	wantTier := strings.ToLower(strings.TrimSpace(body.Tier))
 	keycloakSubject := strings.TrimSpace(body.User.KeycloakSubject)
@@ -718,17 +720,17 @@ func rbacAssignFindOrCreate(
 		case err == nil:
 			items = listIface.Items
 		case !apierrors.IsNotFound(err):
-			return rbacAssignResponse{}, http.StatusInternalServerError, "", fmt.Errorf("list useraccesses: %w", err)
+			return rbacAssignResponse{}, http.StatusInternalServerError, fmt.Errorf("list useraccesses: %w", err)
 		}
 		match := rbacAssignFindMatch(items, keycloakSubject, wantScope)
 		if match == nil {
 			// Path 3: no match → create.
-			resp, status, err := rbacAssignCreate(ctx, d, author, body, wantScope, wantTier, dep)
+			resp, status, err := rbacAssignCreate(ctx, d, author, body, wantScope, wantTier, dep, record)
 			if gitwrite.IsConflict(err) {
 				lastErr = err
 				continue
 			}
-			return resp, status, "", err
+			return resp, status, err
 		}
 		currentTier := strings.ToLower(rbacAssignReadTierLabel(match))
 		resp := rbacAssignResponse{
@@ -738,9 +740,10 @@ func rbacAssignFindOrCreate(
 		}
 		if currentTier == wantTier {
 			// Path 2a: same scope, same tier → no-op.
-			return resp, http.StatusOK, currentTier, nil
+			return resp, http.StatusOK, nil
 		}
 		// Path 2b: same scope, different tier → commit the tier.
+		d.Committed = func(intent.Outcome) { record("updated", match.GetName(), currentTier) }
 		out, err := intent.UpdateAccess(ctx, d, match.GetName(), func(o *unstructured.Unstructured) error {
 			labels := o.GetLabels()
 			if labels == nil {
@@ -755,12 +758,12 @@ func rbacAssignFindOrCreate(
 			continue
 		}
 		if err != nil {
-			return rbacAssignResponse{}, 0, currentTier, err
+			return rbacAssignResponse{}, 0, err
 		}
 		resp.Applied, resp.outcome = "updated", out
-		return resp.applied(d), http.StatusOK, currentTier, nil
+		return resp.applied(d), http.StatusOK, nil
 	}
-	return rbacAssignResponse{}, http.StatusConflict, "", fmt.Errorf("rbac-assign: gave up after %d retries: %w", rbacAssignMaxRetries, lastErr)
+	return rbacAssignResponse{}, http.StatusConflict, fmt.Errorf("rbac-assign: gave up after %d retries: %w", rbacAssignMaxRetries, lastErr)
 }
 
 // applied fills the grant's reference from the object as the cluster
@@ -790,6 +793,7 @@ func rbacAssignCreate(
 	wantScope []rbacAssignScopeBody,
 	wantTier string,
 	dep *Deployment,
+	record func(applied, name, prevTier string),
 ) (rbacAssignResponse, int, error) {
 	keycloakSubject := strings.TrimSpace(body.User.KeycloakSubject)
 	name := rbacAssignName(keycloakSubject, body.User.Email, wantScope)
@@ -827,6 +831,7 @@ func rbacAssignCreate(
 	}
 	_ = unstructured.SetNestedMap(obj.Object, spec, "spec")
 
+	d.Committed = func(intent.Outcome) { record("created", name, "") }
 	out, err := intent.CreateAccess(ctx, d, obj, author, gitwrite.ViaAPI)
 	if err != nil {
 		return rbacAssignResponse{}, 0, err
