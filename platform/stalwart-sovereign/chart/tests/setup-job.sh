@@ -63,7 +63,8 @@
 #   R23 Without notifyDomain.domain the Job has no notify step, no way to OpenBao, and no volume.
 #   R24 The Job makes the RSA and the Ed25519 key of the Sovereign's domain before it reads them;
 #       a refused key, a refused reload or a key the server does not list ends the run with exit 1.
-#   R25 A second run keeps the keys. After a lost mail volume a run makes new ones and stores them.
+#   R25 A second run keeps the keys. After a lost mail volume a run makes new ones and stores them,
+#       under selectors that never had another key.
 #   R26 postmaster and abuse are addresses of the submission account, confirmed by a read.
 #   R27 Both public keys, as the server lists them, are stored in the records ConfigMap, where the
 #       control-plane API reads them to publish them; exit 1 when they are not stored.
@@ -76,6 +77,10 @@
 #       dns.publish there is no such step and no network path to that API.
 #   R32 The Job's log names every record of another hand that the API replaced, one per line, also
 #       while the API waits; without one it says nothing about it.
+#   R33 A change of the key loses no mail: the new selectors are published beside the old ones,
+#       the server signs at every moment with keys the name server answers with, and the old ones
+#       get a last day seven days after the change. Keys made before a selector was part of a
+#       signature's id stay in use.
 #   R30 The Job has a ServiceAccount of its own, the one subject of every RoleBinding of the
 #       chart; the server's pod runs under another one.
 # Exit 0 when every rule holds, 1 when one fails.
@@ -120,12 +125,19 @@ write_fake_curl() { # <file>: a stand-in for curl that answers from files under 
 #   mirror             the mirror Secret exists (holds the last body written)
 #   mirror-write       HTTP code for every write of the mirror
 #   dkim-<id>, key-<id>  a DKIM signature: the body that asked for it, and its public key
-#   dkim-refused, reload-refused, no-keys   no signature is made, loaded or listed
+#   dkim-refused, rule-refused, reload-refused, no-keys   no signature is made, ruled, loaded or listed
+#   rule               the last body written to the server's settings
+#   signing            the ids of the signatures the server signs the domain's mail with, once loaded
 #   roles              the addresses added to the submission principal
 #   role-refused, role-lost   an address is refused, or answered with a success and not kept
 #   dkim-json          the last body written to the records ConfigMap that holds dkim.json
 #   records-write      HTTP code for every write of a records ConfigMap
-#   status             HTTP code and answer of the API's status route; absent = published, version 7
+#   status             HTTP code and answer of the API's status route; absent = the API answers
+#                      the first look at a new version as before, and publishes it by the next look
+#   version, seen, observed  the version of the records ConfigMap (absent = 7), the one looked at, the published one
+#   published          what the name server answers with: <selector> <value>, one line per key
+#   history            the selectors of every publication, one line each
+#   not-published      the server signed with a key the name server did not hold
 # Every call is one line of $FAKE/calls: <method> <path>.
 method=GET; url=""; w=0; f=0; data=""; out=""
 while [ $# -gt 0 ]; do
@@ -145,6 +157,22 @@ path="/${url#*://*/}"
 echo "$method $path" >> "$FAKE/calls"
 body() { if [ "${data#@}" != "$data" ]; then cat "${data#@}"; else printf '%s' "$data"; fi; }
 answer() { if [ -n "$out" ] && [ "$out" != /dev/null ]; then printf '%s' "$1" > "$out"; elif [ -z "$out" ]; then printf '%s' "$1"; fi; }
+rule_ids() { # the ids the server signs with: those of the rule, else of the release's own rule
+  if [ -e "$FAKE/rule" ]; then jq -r '.[0].values[] | select(.[0] == "auth.dkim.sign.0.then") | .[1]' "$FAKE/rule" | tr -d "[]',"
+  else echo "rsa-render-test.example.test ed25519-render-test.example.test"; fi
+}
+key_line() { # <id>: <selector> <value> of the signature
+  local type=ed25519
+  if grep -q '"algorithm":"Rsa"' "$FAKE/dkim-$1"; then type=rsa; fi
+  echo "$(jq -r .selector "$FAKE/dkim-$1") v=DKIM1; k=$type; h=sha256; p=$(cat "$FAKE/key-$1")"
+}
+look_up() { # a receiver looks up every key the server signs with
+  local id
+  for id in $(cat "$FAKE/signing" 2>/dev/null); do
+    if ! key_line "$id" | grep -q -s -x -F -f - "$FAKE/published"; then echo "$id" >> "$FAKE/not-published"; fi
+  done
+}
+version() { cat "$FAKE/version" 2>/dev/null || echo 7; }
 code=500
 case "$method $path" in
   "GET /healthz/ready")
@@ -185,13 +213,28 @@ case "$method $path" in
     fi ;;
   "GET /api/reload")
     code=200
-    if [ -e "$FAKE/reload-refused" ]; then answer '{"error":"other"}'; else answer '{"data":{"warnings":{},"errors":{}}}'; fi ;;
+    if [ -e "$FAKE/reload-refused" ]; then answer '{"error":"other"}'
+    else
+      answer '{"data":{"warnings":{},"errors":{}}}'
+      for id in $(rule_ids); do if [ -e "$FAKE/key-$id" ]; then echo "$id"; fi; done > "$FAKE/signing"
+      look_up
+    fi ;;
+  "GET /api/settings/group?prefix=signature&suffix=selector&field=selector")
+    code=200; list=""
+    for k in "$FAKE"/dkim-*-render-test.example.test; do
+      if [ -e "$k" ]; then list="$list$(jq -c '{selector, _id: .id}' "$k"),"; fi
+    done
+    answer "{\"data\":{\"total\":2,\"items\":[${list%,}]}}" ;;
+  "POST /api/settings")
+    code=200
+    if [ -e "$FAKE/rule-refused" ]; then answer '{"error":"assertFailed"}'; else body > "$FAKE/rule"; answer '{"data":null}'; fi ;;
   "GET /api/dns/records/render-test.example.test")
     code=200; list='{"type":"MX","name":"render-test.example.test.","content":"10 mail.render-test.example.test."}'
     if [ ! -e "$FAKE/no-keys" ]; then
-      for k in rsa:a ed25519:b; do
-        if [ -e "$FAKE/key-${k%:*}-render-test.example.test" ]; then
-          list="$list,{\"type\":\"TXT\",\"name\":\"${k#*:}._domainkey.render-test.example.test.\",\"content\":\"v=DKIM1; k=${k%:*}; h=sha256; p=$(cat "$FAKE/key-${k%:*}-render-test.example.test")\"}"
+      for k in "$FAKE"/key-*; do
+        if [ -e "$k" ]; then
+          line="$(key_line "${k#"$FAKE/key-"}")"
+          list="$list,{\"type\":\"TXT\",\"name\":\"${line%% *}._domainkey.render-test.example.test.\",\"content\":\"${line#* }\"}"
         fi
       done
     fi
@@ -217,14 +260,32 @@ case "$method $path" in
     elif [ -e "$FAKE/mirror" ]; then code=200; body > "$FAKE/mirror"
     else code=404; fi ;;
   "GET /api/v1/namespaces/stalwart-sovereign/configmaps/dns-records")
-    code=200; answer '{"kind":"ConfigMap","metadata":{"name":"dns-records","resourceVersion":"7"},"data":{}}' ;;
+    code=200; content='{}'
+    if [ -e "$FAKE/dkim-json" ]; then content="$(sed 's/^{"data"://; s/}$//' "$FAKE/dkim-json")"; fi
+    answer '{"kind":"ConfigMap","metadata":{"name":"dns-records","resourceVersion":"'"$(version)"'"},"data":'"$content"'}' ;;
   "GET /api/v1/internal/mail-domain/records-status")
-    code=200; data='{"state":"Published","observedResourceVersion":"7"}'
-    if [ -e "$FAKE/status" ]; then read -r code data < "$FAKE/status" || true; fi
-    answer "$data" ;;
+    code=200
+    if [ -e "$FAKE/status" ]; then read -r code data < "$FAKE/status" || true; answer "$data"
+    else
+      if [ -e "$FAKE/dkim-json" ] && [ "$(cat "$FAKE/observed" 2>/dev/null)" != "$(version)" ] && [ "$(cat "$FAKE/seen" 2>/dev/null)" = "$(version)" ]; then
+        jq -r '.data["dkim.json"] | fromjson | .records[] | select(.retire == null or .retire > now) | "\(.selector) \(.value)"' "$FAKE/dkim-json" > "$FAKE/published"
+        cut -d ' ' -f 1 "$FAKE/published" | sort | tr '\n' ' ' >> "$FAKE/history"; echo >> "$FAKE/history"
+        version > "$FAKE/observed"
+        look_up
+      fi
+      version > "$FAKE/seen"
+      if [ -e "$FAKE/observed" ]; then answer '{"dkim":"Published","state":"Published","observedResourceVersion":"'"$(cat "$FAKE/observed")"'"}'
+      else answer '{}'; fi
+    fi ;;
   "PATCH /api/v1/namespaces/"*"/configmaps/"*)
     if [ -e "$FAKE/records-write" ]; then code="$(cat "$FAKE/records-write")"
-    else code=200; if body | grep -q '"dkim.json"'; then body > "$FAKE/dkim-json"; fi; fi ;;
+    else
+      code=200
+      if body | grep -q '"dkim.json"' && ! body | cmp -s - "$FAKE/dkim-json"; then
+        if [ -e "$FAKE/dkim-json" ]; then echo "$(($(version) + 1))" > "$FAKE/version"; fi
+        body > "$FAKE/dkim-json"
+      fi
+    fi ;;
 esac
 if [ "$w" = 1 ]; then printf '%s' "$code"; fi
 if [ "$f" = 1 ] && [ "$code" -ge 400 ]; then exit 22; fi
@@ -244,7 +305,7 @@ run_job() { # <work dir>: runs the Job's script once; prints its exit code; outp
       MAIL_SERVICE="stalwart-sovereign-bp-stalwart-sovereign-mail" PIN_ENABLED="true" PIN_NAMESPACE="kube-system" \
       PIN_CONFIGMAP="coredns-custom" PIN_ENTRY="stalwart-sovereign-mail-pin.server" \
       MIRROR_NAMESPACE="catalyst-system" MIRROR_NAME="sovereign-smtp-credentials" MIRROR_ENABLED="true" \
-      DKIM_SELECTOR_RSA="a" DKIM_SELECTOR_ED25519="b" RECORDS_ENABLED="true" \
+      DKIM_SELECTOR_RSA="${SEL_RSA:-a}" DKIM_SELECTOR_ED25519="${SEL_ED25519:-b}" RECORDS_ENABLED="true" \
       REFLECTION_NAMESPACES="chargeback" ADMIN_PASSWORD="standin-admin-pw" SUBMISSION_PASSWORD="standin-submission-pw" \
       sh -ec "$(cat "$w/script.sh")" ) > "$w/out" 2>&1 || rc=$?
   touch "$w/fake/calls"
@@ -269,14 +330,19 @@ pin_ok() { # <work dir>: the pin the stand-in holds maps mail.<fqdn> to the Serv
   [ -e "$p" ] && grep -q -F '"stalwart-sovereign-mail-pin.server":"mail.render-test.example.test {\n    hosts {\n        10.43.0.25 mail.render-test.example.test\n        fallthrough\n    }\n    forward . /etc/resolv.conf\n}\n"' "$p"
 }
 
-dkim_why() { # <work dir>: prints why the stored public keys are not the ones of the stand-in, or nothing
-  local f="$1/fake" d=render-test.example.test
-  jq -e --arg d "$d" --arg rsa "$(cat "$f/key-rsa-$d" 2>/dev/null)" --arg ed "$(cat "$f/key-ed25519-$d" 2>/dev/null)" '
-      (.data["dkim.json"] | fromjson) == {domain: $d, records: [
-        {selector: "a", value: "v=DKIM1; k=rsa; h=sha256; p=\($rsa)"},
-        {selector: "b", value: "v=DKIM1; k=ed25519; h=sha256; p=\($ed)"}]}
+dkim_why() { # <work dir> [selector selector]: prints why the stored public keys in use are not the ones of the stand-in, or nothing
+  local f="$1/fake" d=render-test.example.test rsa="${2:-a}" ed="${3:-b}"
+  jq -e --arg d "$d" --arg a "$rsa" --arg b "$ed" \
+      --arg rsa "$(cat "$f/key-rsa-$rsa-$d" 2>/dev/null)" --arg ed "$(cat "$f/key-ed25519-$ed-$d" 2>/dev/null)" '
+      (.data["dkim.json"] | fromjson | .records |= map(select(.retire == null))) == {domain: $d, records: [
+        {selector: $a, value: "v=DKIM1; k=rsa; h=sha256; p=\($rsa)"},
+        {selector: $b, value: "v=DKIM1; k=ed25519; h=sha256; p=\($ed)"}]}
       and $rsa != "" and $ed != ""' "$f/dkim-json" >/dev/null 2>&1 \
-    || echo "dkim.json cannot be read, or holds other records than the two keys of the server"
+    || echo "dkim.json cannot be read, or holds other records in use than the two keys of the server"
+}
+
+signs_with() { # <work dir>: the ids of the signatures the server signs with, in one line
+  { cat "$1/fake/signing" 2>/dev/null || true; } | tr '\n' ' ' | sed 's/ $//'
 }
 
 behaviour() { # <rendered file>; prints one line per failed rule
@@ -387,9 +453,9 @@ PY
   fresh "$w"; why=""
   rc="$(run_job "$w")"
   if [ "$rc" != "0" ]; then why="exit $rc: $(tail -1 "$w/out")"
-  elif [ "$(grep -E ' /api/(dkim|reload|dns/)' "$w/fake/calls" | tr '\n' ',')" != "POST /api/dkim,POST /api/dkim,GET /api/reload,GET /api/dns/records/$fqdn," ]; then why="other calls, or another order"
-  elif [ "$(cat "$w/fake/dkim-rsa-$fqdn" 2>/dev/null)" != "{\"id\":\"rsa-$fqdn\",\"algorithm\":\"Rsa\",\"domain\":\"$fqdn\",\"selector\":\"a\"}" ] \
-    || [ "$(cat "$w/fake/dkim-ed25519-$fqdn" 2>/dev/null)" != "{\"id\":\"ed25519-$fqdn\",\"algorithm\":\"Ed25519\",\"domain\":\"$fqdn\",\"selector\":\"b\"}" ]; then why="another signature is asked for"
+  elif [ "$(grep -E ' /api/(dkim|reload|dns/|settings)' "$w/fake/calls" | sed 's/?.*//' | tr '\n' ',')" != "GET /api/dns/records/$fqdn,POST /api/dkim,GET /api/dns/records/$fqdn,POST /api/dkim,GET /api/dns/records/$fqdn,GET /api/settings/group,POST /api/settings,GET /api/reload," ]; then why="other calls, or another order"
+  elif [ "$(cat "$w/fake/dkim-rsa-a-$fqdn" 2>/dev/null)" != "{\"id\":\"rsa-a-$fqdn\",\"algorithm\":\"Rsa\",\"domain\":\"$fqdn\",\"selector\":\"a\"}" ] \
+    || [ "$(cat "$w/fake/dkim-ed25519-b-$fqdn" 2>/dev/null)" != "{\"id\":\"ed25519-b-$fqdn\",\"algorithm\":\"Ed25519\",\"domain\":\"$fqdn\",\"selector\":\"b\"}" ]; then why="another signature is asked for"
   fi
   if [ -n "$why" ]; then echo "FAIL R24: the Job does not make the two DKIM keys of the domain before it reads them ($why)"; fail=1; fi
 
@@ -406,14 +472,15 @@ PY
   if [ "$rc" != "0" ] || [ -z "$first" ] || [ "$(cat "$w"/fake/key-*)" != "$first" ] || [ -n "$(dkim_why "$w")" ]; then
     echo "FAIL R25: a second run makes other keys, or fails (exit $rc: $(tail -1 "$w/out"))"; fail=1
   fi
-  rm -f "$w"/fake/key-* "$w"/fake/dkim-rsa-* "$w"/fake/dkim-ed25519-* "$w/fake/domain" "$w/fake/principal" "$w/fake/roles"
+  rm -f "$w"/fake/key-* "$w"/fake/dkim-rsa-* "$w"/fake/dkim-ed25519-* "$w/fake/domain" "$w/fake/principal" "$w/fake/roles" \
+    "$w/fake/rule" "$w/fake/signing"
   rc="$(run_job "$w")"
-  why="$(dkim_why "$w")"
+  why="$(dkim_why "$w" a-r2 b-r2)"
   if [ "$rc" != "0" ] || [ -n "$why" ] || [ "$(cat "$w"/fake/key-* 2>/dev/null || true)" = "$first" ]; then
     echo "FAIL R25: after a lost mail volume a run does not make and store new keys (exit $rc: $(tail -1 "$w/out"); ${why:-stored})"; fail=1
   fi
 
-  for f in dkim-refused reload-refused no-keys; do
+  for f in dkim-refused rule-refused reload-refused no-keys; do
     fresh "$w"; : > "$w/fake/$f"
     rc="$(run_job "$w")"
     if [ "$rc" != "1" ] || grep -q 'is signed' "$w/out"; then
@@ -429,7 +496,7 @@ PY
   # R27: no green run without the stored keys.
   fresh "$w"; printf '500' > "$w/fake/records-write"
   rc="$(run_job "$w")"
-  if [ "$rc" != "1" ] || grep -q 'is signed' "$w/out"; then
+  if [ "$rc" != "1" ] || grep -q 'is signed' "$w/out" || ! grep -q 'not stored (HTTP 500)' "$w/out"; then
     echo "FAIL R27: with public keys that cannot be stored the run does not end with exit 1 (exit $rc)"; fail=1
   fi
 
@@ -475,6 +542,64 @@ EOF
 0|Published
 1|Waiting
 EOF
+
+  # R33: both selectors of each key published while the key changes, and no signature nobody can check.
+  local old="rsa-a-$fqdn ed25519-b-$fqdn" new="rsa-a2-$fqdn ed25519-b2-$fqdn" kept k
+  fresh "$w"; why=""
+  rc="$(run_job "$w")"
+  if [ "$rc" != "0" ] || [ "$(signs_with "$w")" != "$old" ]; then why="the first run ends with exit $rc and the server signs with <$(signs_with "$w")>"; fi
+  printf '200 {"dkim":"","state":"Waiting","reason":"held back","observedResourceVersion":"8"}\n' > "$w/fake/status"
+  rc="$(SEL_RSA=a2 SEL_ED25519=b2 run_job "$w")"
+  if [ "$rc" != "1" ] || [ "$(signs_with "$w")" != "$old" ] \
+     || [ "$(jq -r '.data["dkim.json"] | fromjson | .records | map(.selector) | join(" ")' "$w/fake/dkim-json" 2>/dev/null)" != "a2 b2 a b" ]; then
+    why="$why; new keys that are not published: exit $rc, the server signs with <$(signs_with "$w")>"
+  fi
+  rm -f "$w/fake/status"
+  rc="$(SEL_RSA=a2 SEL_ED25519=b2 run_job "$w")"
+  if [ "$rc" != "0" ] || [ "$(signs_with "$w")" != "$new" ] || [ -n "$(dkim_why "$w" a2 b2)" ]; then why="$why; after the change: exit $rc, the server signs with <$(signs_with "$w")>"; fi
+  if ! grep -q -s -x 'a a2 b b2 ' "$w/fake/history"; then why="$why; the old and the new selectors were never published together"; fi
+  if ! jq -e '.data["dkim.json"] | fromjson | .records | map(select(.retire != null)) | (map(.selector) | sort) == ["a", "b"]
+      and all(.[]; .retire > now + 604200 and .retire <= now + 604800)' "$w/fake/dkim-json" > /dev/null 2>&1; then
+    why="$why; the old selectors have no last day in seven days"
+  fi
+  if ! jq -e '.[0].values | map({key: .[0], value: .[1]}) | from_entries
+      | .["auth.dkim.sign.0.if"] == "sender_domain == \u0027render-test.example.test\u0027"
+      and .["auth.dkim.sign.1.then"] == "[\u0027rsa-\u0027 + sender_domain, \u0027ed25519-\u0027 + sender_domain]"
+      and .["auth.dkim.sign.2.else"] == "false"' "$w/fake/rule" > /dev/null 2>&1; then
+    why="$why; the rule is not the domain's own beside the server's rule for every other domain"
+  fi
+  kept="$(cat "$w/fake/dkim-json" 2>/dev/null || true)"
+  rc="$(SEL_RSA=a2 SEL_ED25519=b2 run_job "$w")"
+  if [ "$rc" != "0" ] || [ "$(cat "$w/fake/dkim-json" 2>/dev/null)" != "$kept" ] || grep -q 'POST /api/dkim' "$w/fake/calls"; then why="$why; another run changes the keys or their last day (exit $rc)"; fi
+  rc="$(run_job "$w")"
+  if [ "$rc" != "0" ] || [ "$(signs_with "$w")" != "rsa-a-r2-$fqdn ed25519-b-r2-$fqdn" ]; then why="$why; a retired selector is used again (exit $rc, <$(signs_with "$w")>)"; fi
+  if [ -e "$w/fake/not-published" ]; then why="$why; the server signed with a key the name server did not hold: $(sort -u "$w/fake/not-published" | tr '\n' ' ')"; fi
+  if [ -n "$why" ]; then echo "FAIL R33: a change of the key loses mail (${why#; })"; fail=1; fi
+
+  # R33: a domain that signs since before a selector was part of the id keeps its keys and its mail signed.
+  fresh "$w"; why=""
+  for k in rsa:Rsa:a ed25519:Ed25519:b; do
+    f="${k%%:*}-$fqdn"; first="${k#*:}"
+    printf '{"id":"%s","algorithm":"%s","domain":"%s","selector":"%s"}' "$f" "${first%:*}" "$fqdn" "${k##*:}" > "$w/fake/dkim-$f"
+    printf 'c3RhbmRpbg' > "$w/fake/key-$f"
+    echo "$f" >> "$w/fake/signing"
+    echo "${k##*:} v=DKIM1; k=${k%%:*}; h=sha256; p=c3RhbmRpbg" >> "$w/fake/published"
+  done
+  rc="$(run_job "$w")"
+  if [ "$rc" != "0" ] || [ "$(signs_with "$w")" != "rsa-$fqdn ed25519-$fqdn" ] || grep -q 'POST /api/dkim' "$w/fake/calls"; then
+    why="exit $rc, the server signs with <$(signs_with "$w")>"
+  fi
+  rc="$(SEL_RSA=a2 SEL_ED25519=b2 run_job "$w")"
+  if [ "$rc" != "0" ] || [ "$(signs_with "$w")" != "$new" ]; then why="$why; after a change: exit $rc, the server signs with <$(signs_with "$w")>"; fi
+  if [ -e "$w/fake/not-published" ]; then why="$why; the server signed with a key the name server did not hold"; fi
+  if [ -n "$why" ]; then echo "FAIL R33: a domain that has its keys already does not keep them (${why#; })"; fail=1; fi
+
+  # R33: the keys are published, another record is not: the mail is signed, the run is not green.
+  fresh "$w"; printf '200 {"dkim":"Published","state":"Waiting","reason":"no address","observedResourceVersion":"7"}\n' > "$w/fake/status"
+  rc="$(run_job "$w")"
+  if [ "$rc" != "1" ] || [ "$(signs_with "$w")" != "$old" ]; then
+    echo "FAIL R33: with published keys and another record waiting the run ends with exit $rc and the server signs with <$(signs_with "$w")>"; fail=1
+  fi
 
   rm -rf "$w"
   return "$fail"
@@ -692,7 +817,8 @@ check() { # <chart dir>; prints one line per failed rule
   local nopub
   nopub="$(mktemp)"
   if ! grep -q '^ *"publish": true' "$out" || ! render "$dir" "$nopub" --set dns.publish.enabled=false \
-     || ! grep -q '^ *"publish": false' "$nopub" || ! grep -q 'admin POST /api/dkim' "$nopub"; then
+     || ! grep -q '^ *"publish": false' "$nopub" || ! grep -q 'admin POST /api/dkim' "$nopub" \
+     || ! grep -A2 '^ *store_dkim$' "$nopub" | grep '^ *sign_with_keys$' >/dev/null; then
     echo "FAIL R29: records.json does not follow dns.publish.enabled, or the domain is not signed without it"; fail=1
   fi
   # R31, the render: the step and its network path come and go together.
@@ -766,19 +892,25 @@ PY
   mutate R21 setup-job.yaml '        - name: MIRROR_NAME' '        - name: MIRROR_SECRET_NAME'
   mutate R23 notify-identity.yaml '$n.domain | default ""' '$n.domain | default "notify.example.org"'
   mutate R24 mail-domain.yaml '  admin POST /api/dkim /tmp/principal.json' '  code=200; a=data'
-  mutate R25 mail-domain.yaml '{ [ "${a}" != "data" ] && [ "${a}" != "fieldAlreadyExists" ]; }' '[ "${a}" != "data" ]'
+  mutate R25 mail-domain.yaml 'known="$(line_of "${DKIM_RECORDS}" "${SELECTOR}")"' 'known=""'
   mutate R26 mail-domain.yaml $'for role in postmaster abuse; do\n  printf' $'for role in postmaster; do\n  printf'
   mutate R25 mail-domain.yaml $'  patch_records\n  if' $'  [ -e "$FAKE/dkim-json" ] || patch_records\n  code=200\n  if'
   mutate R27 mail-domain.yaml '  if [ "${code}" != "200" ]; then log "DKIM records' '  if false; then log "DKIM records'
   mutate R27 mail-domain.yaml $'  patch_records\n  if' $'  :\n  if'
   mutate R28 networkpolicy.yaml $'          port: 6443\n' $'          port: 6443\n        - protocol: TCP\n          port: 8081\n'
   mutate R29 dns-records-configmap.yaml 'ternary "true" "false"' 'ternary "true" "true"'
+  mutate R29 mail-domain.yaml $'{{- if not (include "bp-stalwart-sovereign.publishEnabled" .) }}\nsign_with_keys' $'{{- if false }}\nsign_with_keys'
   mutate R31 mail-domain.yaml $'if [ "${published}" != "1" ]; then\n' $'if false; then\n'
   mutate R31 mail-domain.yaml '!= "${wanted}" ]' '= "never" ]'
   mutate R31 mail-domain.yaml 'for i in $(seq 1 20); do' 'for i in $(seq 1 60); do'
   mutate R32 mail-domain.yaml 'if [ -n "${replaced}" ]; then' 'if false; then'
   mutate R32 mail-domain.yaml $'if [ -n "${replaced}" ]; then' $'if [ "${published}${replaced:+1}" = "11" ]; then'
   mutate R31 networkpolicy.yaml 'app.kubernetes.io/name: catalyst-api' 'app.kubernetes.io/name: other'
+  mutate R33 mail-domain.yaml ' && [ "$(value observedResourceVersion)" = "${wanted}" ] \' ' \'
+  mutate R33 mail-domain.yaml '|| [ "$(value dkim)" = "Published" ]; }' '; }'
+  mutate R33 mail-domain.yaml '    printf '"'%s\\n'"' "${DKIM_RECORDS}" | sed "/^${USE_RSA} /d;/^${USE_ED25519} /d;/^$/d")"' '    )"'
+  mutate R33 mail-domain.yaml 'if [ "${DKIM_RECORDS}" != "${before}" ]; then store_dkim; fi' ':'
+  mutate R33 mail-domain.yaml '" "$1-${SOVEREIGN_FQDN}"; do' '"; do'
   mutate R30 setup-job.yaml 'include "bp-stalwart-sovereign.setupServiceAccountName"' 'include "bp-stalwart-sovereign.serviceAccountName"'
   return "$rc"
 }

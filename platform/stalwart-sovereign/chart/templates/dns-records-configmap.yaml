@@ -55,7 +55,7 @@ data:
     |------|------|-------|
     | TXT  | {{ $fqdn }} | {{ $spf }} |
     | TXT  | _dmarc.{{ $fqdn }} | {{ include "bp-stalwart-sovereign.dmarcRecord" . }} |
-    | TXT  | <selector>._domainkey.{{ $fqdn }} | the two values of the key dkim.json, written by the setup Job |
+    | TXT  | <selector>._domainkey.{{ $fqdn }} | every value of the key dkim.json, written by the setup Job |
     {{- if $inbound }}
     | MX   | {{ $fqdn }} | 10 {{ $mailHost }} |
     | A    | {{ $mailHost }} | the address of the mail LoadBalancer Service |

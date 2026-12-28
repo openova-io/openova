@@ -72,7 +72,9 @@ case "$method $path" in
   "PATCH /api/principal/"*)
     if [ "$mine" = 1 ] && [ -e "$FAKE/write-refused" ]; then answer '{"error":"other"}'
     else answer '{"data":null}'; printf '%s' "$body" > "$FAKE/patch-${path##*/}"; fi ;;
-  "POST /api/dkim"|"GET /api/reload") answer '{"data":null}' ;;
+  "POST /api/dkim"|"POST /api/settings"|"GET /api/reload") answer '{"data":null}' ;;
+  "GET /api/settings/group?prefix=signature&"*)
+    answer '{"data":{"total":2,"items":[{"_id":"rsa-render-test.example.test","selector":"a"},{"_id":"ed25519-render-test.example.test","selector":"b"}]}}' ;;
   "GET /api/dns/records/"*)
     d="${path##*/}"
     answer "{\"data\":[{\"type\":\"TXT\",\"name\":\"a._domainkey.$d.\",\"content\":\"v=DKIM1; k=rsa; h=sha256; p=UlNB\"},{\"type\":\"TXT\",\"name\":\"b._domainkey.$d.\",\"content\":\"v=DKIM1; k=ed25519; h=sha256; p=RUQy\"}]}" ;;
