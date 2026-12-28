@@ -302,11 +302,11 @@ oidcGate:
     # Cilium the policy verdict runs AFTER the Service DNAT, so the Pod port is
     # the load-bearing one (the #4437 port trap: allowing only 80 drops it).
     keycloakPort: 80
-  # The SPA bootstrap-token seed (#4556): 302 the bare root, AFTER the full KC
-  # SSO, to `<dashboardPath>?token=<value>` so the agenity `/app/` SPA seeds
-  # localStorage and lands authenticated with NO paste. value is a SENTINEL
-  # (the daemon runs authMode=none, so it is never verified — it only satisfies
-  # the SPA's localStorage presence-check). VERIFIED live (#4556).
+  # The SPA bootstrap-token seed (#4556): the gateway 302s the bare root to
+  # `<dashboardPath>?token=<value>`; the gate signs the visitor in on that page,
+  # and the agenity `/app/` SPA seeds localStorage with NO paste. value is a
+  # SENTINEL (the daemon runs authMode=none, so it is never verified — it only
+  # satisfies the SPA's localStorage presence-check).
   spaTokenSeed:
     dashboardPath: /app/
     value: sso
