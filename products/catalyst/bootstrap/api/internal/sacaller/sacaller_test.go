@@ -44,6 +44,38 @@ func TestValidateReturnsTheReviewedUser(t *testing.T) {
 	}
 }
 
+// TestValidateAudience: the review is asked for the one audience, and only an
+// answer that names it is accepted.
+func TestValidateAudience(t *testing.T) {
+	const account = "system:serviceaccount:org-services:org-auth"
+	for _, c := range []struct {
+		name     string
+		answered []string
+		ok       bool
+	}{
+		{"made for the audience", []string{"sign-in-codes"}, true},
+		{"made for another audience", []string{"https://kubernetes.default.svc"}, false},
+		{"the review names no audience", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var seen string
+			core := review(authnv1.TokenReviewStatus{Authenticated: true, Audiences: c.answered,
+				User: authnv1.UserInfo{Username: account}}, nil, &seen)
+			user, err := ValidateAudience(context.Background(), core, "secret-token", "sign-in-codes")
+			asked := core.Actions()[0].(clienttesting.CreateAction).GetObject().(*authnv1.TokenReview).Spec.Audiences
+			if len(asked) != 1 || asked[0] != "sign-in-codes" {
+				t.Fatalf("the review was asked for the audiences %v", asked)
+			}
+			if c.ok && (err != nil || user != account) {
+				t.Fatalf("ValidateAudience = %q, %v", user, err)
+			}
+			if !c.ok && (err == nil || user != "" || strings.Contains(err.Error(), "secret-token")) {
+				t.Fatalf("ValidateAudience = %q, %v; want an error that never names the token", user, err)
+			}
+		})
+	}
+}
+
 // TestValidateRefuses: every way a token is not accepted is an error, and
 // no error ever names the token.
 func TestValidateRefuses(t *testing.T) {

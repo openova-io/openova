@@ -83,21 +83,24 @@ func quoted(text string) string {
 // query string). The login URL is shown only as informational text so
 // the operator pastes the code into the on-screen 6-box input.
 func Send(to, pin string) error {
+	return send(to, pin, LoginURL())
+}
+
+// SendStorefront sends the code of a customer who signs in at the storefront,
+// on the way Send takes. Its text names no page: the customer enters the code
+// where they asked for it, which is never the login page of the console.
+func SendStorefront(to, pin string) error {
+	return send(to, pin, "")
+}
+
+// send sends the code. loginURL is the page the mail server's text names,
+// empty for none; a notice has the text of the notification service.
+func send(to, pin, loginURL string) error {
 	if len(pin) != 6 {
 		return errors.New("sign-in mail: pin must be 6 digits")
 	}
-	// A registered caller of a notification service sends the code there,
-	// whatever the mail mode; a code the service refused is an error, never a
-	// mail over SMTP. Only a mailbox on this Sovereign's own mail server stays
-	// with that server: the service cannot reach it.
-	if notifycallers.IsCaller(os.Getenv) && !onOwnMailServer(context.Background(), to) {
-		return sendPinNotice(to, pin)
-	}
-	// The Sovereign's own mail server, read live (see Resolve).
-	mail := Resolve(context.Background())
-	// MAIL_MODE parent: this Sovereign submits no mail over SMTP; its
-	// notification service carries the code (ADR-0044).
-	if errors.Is(mail.Refused, mailsettings.ErrParent) {
+	mail, notice := wayOf(context.Background(), to)
+	if notice {
 		return sendPinNotice(to, pin)
 	}
 	if mail.Refused != nil {
@@ -106,7 +109,6 @@ func Send(to, pin string) error {
 	from := mail.From
 
 	subject := fmt.Sprintf("Your OpenOva sign-in code: %s", pin)
-	loginURL := LoginURL()
 	plain := PlainText(pin, loginURL)
 	html := HTML(pin, loginURL)
 
@@ -122,6 +124,23 @@ func Send(to, pin string) error {
 	}
 
 	return smtp.SendMail(mail.Addr(), authMethod, from, []string{to}, []byte(msg))
+}
+
+// wayOf says whether the notification service carries a code to this address,
+// and names the mail server for the case that it does not.
+func wayOf(ctx context.Context, to string) (mail Settings, notice bool) {
+	// A registered caller of a notification service sends the code there,
+	// whatever the mail mode; a code the service refused is an error, never a
+	// mail over SMTP. Only a mailbox on this Sovereign's own mail server stays
+	// with that server: the service cannot reach it.
+	if notifycallers.IsCaller(os.Getenv) && !onOwnMailServer(ctx, to) {
+		return Settings{}, true
+	}
+	// The Sovereign's own mail server, read live (see Resolve).
+	mail = Resolve(ctx)
+	// MAIL_MODE parent: this Sovereign submits no mail over SMTP; its
+	// notification service carries the code (ADR-0044).
+	return mail, errors.Is(mail.Refused, mailsettings.ErrParent)
 }
 
 // LoginURL returns the console login URL the PIN email body
@@ -144,11 +163,15 @@ func LoginURL() string {
 }
 
 // PlainText is the text/plain alternative — terse, copy-friendly,
-// single-shot copy of the 6-digit code.
+// single-shot copy of the 6-digit code. An empty loginURL names no page.
 func PlainText(pin, loginURL string) string {
+	where := "Enter it at " + loginURL
+	if loginURL == "" {
+		where = "Enter it on the page where you asked for it."
+	}
 	return "Your OpenOva sign-in code is:\r\n\r\n" +
 		"  " + pin + "\r\n\r\n" +
-		"Enter it at " + loginURL + "\r\n" +
+		where + "\r\n" +
 		"This code expires in 10 minutes.\r\n\r\n" +
 		"If you didn't request this, you can ignore this email."
 }
@@ -165,6 +188,8 @@ func PlainText(pin, loginURL string) string {
 //   - Big monospaced 6-digit code in a tinted box (one-tap copy on iOS)
 //   - Expiration line + ignore-if-not-you safety line below
 //   - Footer credit line
+//
+// An empty loginURL names no page.
 func HTML(pin, loginURL string) string {
 	const (
 		bg      = "#f5f6f8"
@@ -185,6 +210,10 @@ func HTML(pin, loginURL string) string {
 	if i := strings.Index(loginHost, "/"); i >= 0 {
 		loginHost = loginHost[:i]
 	}
+	where := `at <a href="` + loginURL + `" style="color:` + brand + `;text-decoration:none;font-weight:500;">` + loginHost + `</a>`
+	if loginURL == "" {
+		where = "on the page where you asked for it"
+	}
 	return `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Your OpenOva sign-in code</title></head>
@@ -198,7 +227,7 @@ func HTML(pin, loginURL string) string {
     </td></tr>
     <tr><td style="background:` + card + `;border:1px solid ` + border + `;border-radius:14px;padding:32px 32px 28px 32px;">
       <h1 style="margin:0 0 6px 0;font-size:20px;font-weight:600;letter-spacing:-0.01em;color:` + textPri + `;">Your sign-in code</h1>
-      <p style="margin:0 0 24px 0;font-size:14px;line-height:1.55;color:` + textSec + `;">Enter this 6-digit code at <a href="` + loginURL + `" style="color:` + brand + `;text-decoration:none;font-weight:500;">` + loginHost + `</a> to finish signing in.</p>
+      <p style="margin:0 0 24px 0;font-size:14px;line-height:1.55;color:` + textSec + `;">Enter this 6-digit code ` + where + ` to finish signing in.</p>
       <div style="background:` + codeBg + `;border:1px solid ` + border + `;border-radius:12px;padding:18px 0;text-align:center;font-family:'SF Mono',Menlo,Consolas,monospace;font-size:34px;font-weight:600;letter-spacing:10px;color:` + codeFg + `;">` + pin + `</div>
       <p style="margin:18px 0 0 0;font-size:13px;line-height:1.5;color:` + textSec + `;">This code expires in 10 minutes. If you didn't request this, you can safely ignore this email — your account stays secure.</p>
     </td></tr>

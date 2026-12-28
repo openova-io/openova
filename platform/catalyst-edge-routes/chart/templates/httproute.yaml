@@ -69,13 +69,15 @@ spec:
       backendRefs:
         - name: catalyst-api
           port: 8080
-    # CTL-205 — mirror of the region-a rule: /api/v1/internal/organizations is
-    # called inside the cluster only. This rule, the longest prefix that
+    # CTL-205, SVC-621 — mirror of the region-a rules: these internal routes
+    # are called inside the cluster only. Each rule, the longest prefix that
     # matches, has no backendRefs, so the gateway forwards nothing under it.
+    {{- range list "organizations" "sign-in-codes" "cutover/trigger" }}
     - matches:
         - path:
             type: PathPrefix
-            value: "/api/v1/internal/organizations"
+            value: "/api/v1/internal/{{ . }}"
+    {{- end }}
     - matches:
         - path:
             type: PathPrefix
@@ -118,11 +120,13 @@ spec:
   hostnames:
     - {{ $apiHost | quote }}
   rules:
-    # CTL-205 — the same backend-less rule on the API host.
+    # CTL-205, SVC-621 — the same backend-less rules on the API host.
+    {{- range list "organizations" "sign-in-codes" "cutover/trigger" }}
     - matches:
         - path:
             type: PathPrefix
-            value: "/api/v1/internal/organizations"
+            value: "/api/v1/internal/{{ . }}"
+    {{- end }}
     - matches:
         - path:
             type: PathPrefix
