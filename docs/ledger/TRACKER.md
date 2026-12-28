@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T19:45:04Z` |
+| Last refreshed | `2026-12-28T20:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-28T19:00 | [#11743](https://github.com/openova-io/openova/pull/11743) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
 | 2026-12-28T18:27 | [#11741](https://github.com/openova-io/openova/pull/11741) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
+| 2026-12-28T19:47 | [#11740](https://github.com/openova-io/openova/pull/11740) | #7087 | fix(cutover): the cutover ends without an act of the owner a |
 | 2026-12-28T15:37 | [#11739](https://github.com/openova-io/openova/pull/11739) | #7087 | docs(plan): rows for the replacement of the cloud key, the c |
 | 2026-12-28T17:08 | [#11738](https://github.com/openova-io/openova/pull/11738) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
 | 2026-12-28T17:51 | [#11737](https://github.com/openova-io/openova/pull/11737) | #7087 | fix(crossregion): the wiring between two regions converges b |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-28T10:51 | [#11699](https://github.com/openova-io/openova/pull/11699) | #7087 | fix(notify): the right to send notices through the parent en |
 | 2026-12-28T10:16 | [#11680](https://github.com/openova-io/openova/pull/11680) | #7087 | fix(postgres): a follower region runs no shared database bef |
 | 2026-12-28T10:17 | [#11677](https://github.com/openova-io/openova/pull/11677) | #7087 | fix(catalyst-api): retry the owner's own access until Git is |
-| 2026-12-28T11:06 | [#11654](https://github.com/openova-io/openova/pull/11654) | #7087 | fix(secrets-lib): switching a second region on keeps every d |
 
 ---
 
