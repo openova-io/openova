@@ -12,6 +12,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/latehandover"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // The late hand-over (docs/adr/0047, which also keeps the history of #3319,
@@ -34,6 +35,50 @@ func convergedLateLoop(h *Handler, dep *Deployment) latehandover.Loop {
 		},
 		HandOver: func() bool { return convergedLateHandOver(h, dep) },
 	}
+}
+
+// installationLoop wires the look at the installation document in every region
+// (lifecycle.InstallationLoop). It is due while the parent holds this very
+// record, a way into its cluster, and nobody asked to wipe it.
+func installationLoop(h *Handler, dep *Deployment) lifecycle.InstallationLoop {
+	return lifecycle.InstallationLoop{
+		Loops: &h.loops, Log: h.log, ID: dep.ID, Clusters: h.k8sCache, State: &dep.installation,
+		Request: func() *provisioner.Request {
+			dep.mu.Lock()
+			defer dep.mu.Unlock()
+			req := dep.Request
+			return &req
+		},
+		Due: func() bool {
+			if !holdsRecord(h, dep) || h.chrootServesDeployment(dep) {
+				return false
+			}
+			dep.mu.Lock()
+			ended := dep.wipeAskedAt != nil || dep.wipeInFlight || dep.Status == "wiping" || dep.Status == "wiped" || dep.Status == lifecycle.StatusReleased
+			dep.mu.Unlock()
+			_, reachable := h.resolvePrimaryKubeconfigPath(dep)
+			return !ended && reachable
+		},
+		HandedOver: func() bool {
+			dep.mu.Lock()
+			defer dep.mu.Unlock()
+			return lifecycle.ReadHandover(dep.Result) == lifecycle.HandoverDone
+		},
+		Save: func() { h.persistDeployment(dep) },
+	}
+}
+
+// installationDue: a restart found a delivery that is still owed, or a record
+// that is ready and not handed over. A Sovereign that was handed over with no
+// delivery on record is left alone (SOV-340). It reads the record alone: main
+// restores the records before it builds the cluster cache.
+func installationDue(h *Handler, dep *Deployment) bool {
+	loop := installationLoop(h, dep)
+	dep.mu.Lock()
+	past := dep.Status == "ready" || (dep.Result != nil && dep.Result.HandoverFiredAt != nil)
+	dep.mu.Unlock()
+	owed := dep.installation.Get() != nil || !loop.HandedOver()
+	return past && owed && !dep.installation.Settled() && loop.Due()
 }
 
 // lateHandoverDue: this parent still holds this very record, does not run on

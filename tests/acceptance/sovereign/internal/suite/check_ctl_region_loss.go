@@ -41,9 +41,9 @@ import (
 //     minutes, the survivor of a database pair is writable within 15 minutes,
 //     the survivor's edge answers the name of an Application within 2
 //     minutes) are measured from a loss of the writer region and the
-//     promotion commit of R4. No loss drill exists yet, so this step fails
-//     and says why: the check stays expected-fail until the package that
-//     implements promotion by commit adds the drill and sets it to required.
+//     promotion commit of R4. The check never causes that loss: it judges the
+//     record of a drill the installation's owner declared
+//     (check_ctl_region_loss_drill.go), and without one it fails and says so.
 //
 // etcd and the domain events have no number of recovery to judge (R1). Every
 // step runs whatever an earlier one gave, except that a Sovereign of one
@@ -79,11 +79,6 @@ done`
 // regionLossGitHost prints the database HOST of the configuration file the Git
 // server runs with, and nothing else of that file: it also holds passwords.
 const regionLossGitHost = `sed -n '/^\[database\]/,/^\[/{s/^HOST[[:space:]]*=[[:space:]]*//p;}' "${GITEA_APP_INI:-/data/gitea/conf/app.ini}"`
-
-// regionLossNoDrill is the reason of step 7.
-const regionLossNoDrill = "no loss drill measures the recovery times yet: the survivor's Git accepting commits within 10 minutes, " +
-	"its database pair writable within 15 minutes and its edge answering an Application's name within 2 minutes need a lost " +
-	"writer region and the promotion commit of decision record 0027 R4, which the package that implements promotion by commit brings"
 
 type regionLossCheck struct {
 	kubectl kubectlFunc
@@ -125,8 +120,8 @@ func (c regionLossCheck) Run(ctx context.Context, cc *CheckContext, rec StepReco
 	checkStep(rec, regionLossID, 6, "every region's OpenBao serves its own store", func(ev Evidence) error {
 		return regionLossEach(cc.Regions, ev, func(r kube.Region, ev Evidence) error { return c.ownBao(ctx, r, ev) })
 	})
-	checkStep(rec, regionLossID, 7, "the recovery times after a loss of the writer region are measured", func(Evidence) error {
-		return errors.New(regionLossNoDrill)
+	checkStep(rec, regionLossID, 7, "the recovery times after a loss of the writer region are measured", func(ev Evidence) error {
+		return c.drilled(ctx, cc.Regions, ev)
 	})
 	return nil
 }

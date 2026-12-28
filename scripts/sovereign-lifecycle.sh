@@ -12,6 +12,7 @@
 #   * for .github/workflows/release-flight.yaml, whose one rule is that everything that can refuse the fire is checked
 #     before the wipe: standing, target, record, rules, request-body, nodes, certs, preflight, cloudinit-log and store
 #     before it; wipe-result, sweep and fire after it (resume-check first on a resume); wait-ready, kubeconfig(-match)
+#   * requested -> for .github/workflows/foundation-gate.yaml: nodes and providers from the record of an installation
 # The capture relies on the control-plane self-uploading its log (#3132); on
 # kom4dc the log cannot be pulled (no console-output API, no reachable sshd), so
 # this is the only forensic for a Phase-1 failure. Refs #3132.
@@ -713,22 +714,46 @@ rules() {
   esac
 }
 
+# pack_nodes <provider> — how the module of one provider, in the tree of the product (PREFLIGHT_PRODUCT_ROOT, else this
+# tree), makes the nodes of a region, as "<prefix> <control planes> <workers>". The prefix is the one of the region's
+# label "<prefix>-<code>-rtz-prod": sovereign_region_key of its main.tf, or the map region_label that names it. The
+# control planes are the default of its variable <provider>_control_plane_count (the request cannot set it), or "size"
+# when the module makes one machine for each region with a control-plane size. The workers are the count the module
+# makes when the request says 0. Exit 3: the module does not say all three.
+pack_nodes() {
+  local dir="${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT}/infra/providers/$1" pre cp w
+  local lab='"([a-z0-9]+)-[$][{]r[.]code[}]-rtz-prod"'
+  pre="$(sed -n -E "s/^[[:space:]]*sovereign_region_key[[:space:]]*=[[:space:]]*${lab}.*\$/\1/p" "$dir/main.tf" 2>/dev/null | sort -u)"
+  if [ -z "$pre" ] && grep -qsE '^[[:space:]]*sovereign_region_key[[:space:]]*=[[:space:]]*local[.]region_label\[r[.]code\]' "$dir/main.tf"; then
+    pre="$(sed -n -E "s/^[[:space:]]*region_label[[:space:]]*=[[:space:]]*[{] for r in var[.]regions : r[.]code => ${lab} [}]\$/\1/p" "$dir/main.tf" | sort -u)"
+  fi
+  cp="$(awk -v v="variable \"$1_control_plane_count\" {" '$0 == v {f = 1; next} f && /^}/ {exit} f && $1 == "default" && $2 == "=" {print $3; exit}' "$dir/variables.tf" 2>/dev/null)"
+  if [ -z "$cp" ] && grep -qsE '^[[:space:]]*control_plane_regions[[:space:]]*=[[:space:]]*[{] for code, r in local[.]region_by_code : code => r if r[.]control_plane_size != "" [}]$' "$dir/main.tf" \
+    && awk '/^resource "[a-z0-9_]+" "cp" [{]$/ {f = 1; next} f && /^}/ {f = 0} f && $1 == "for_each" && $3 == "local.control_plane_regions" {n = 1} END {exit !n}' "$dir/main.tf"; then cp=size; fi
+  w="$(sed -n -E -e 's/^.*for i in range\(r[.]worker_count\) :.*$/0/p' -e 's/^.*for i in range\(r[.]worker_count > 0 [?] r[.]worker_count : ([0-9]+)\) :.*$/\1/p' "$dir/main.tf" 2>/dev/null | sort -u)"
+  [[ "$pre" =~ ^[a-z0-9]+$ ]] && [[ "$cp" =~ ^([1-9][0-9]*|size)$ ]] && [[ "$w" =~ ^[0-9]+$ ]] || return 3
+  echo "$pre $cp $w"
+}
+
 # nodes <body file> — the gate input nodes_requested (check FND-G03) of the body a flight fires: per region of the
-# body "<region id>=<nodes>", as the provider module of the body's one provider, in the tree of the product
-# (PREFLIGHT_PRODUCT_ROOT, else this tree), makes them: the region id is its label "<prefix>-<code>-rtz-prod"
-# (sovereign_region_key of its main.tf; the code is the region's code, else its cloudRegion), the nodes are the
-# default of its variable <provider>_control_plane_count (the request cannot set it) plus the workers (workerCount,
-# 3 when it is 0). Exit 2: usage; 3: not measured (the body names no one provider, the module says neither).
+# body "<region id>=<nodes>", as the module of that region's own provider makes them (pack_nodes): a Sovereign may have
+# its regions on two providers. The code in the region id is the region's code, else its cloudRegion; the nodes are the
+# control planes plus the workers (workerCount, the module's own count when it is 0). Exit 2: usage; 3: not measured
+# (a region names no provider, its module does not say the numbers, or the region has no control-plane size where the
+# module makes the control plane by it).
 nodes() {
-  local f="${1:-}" root="${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT}" p pre cp
+  local f="${1:-}" p list said packs='{}'
   [ "$#" = 1 ] && [ -s "$f" ] || { echo "usage: $0 nodes <body file>" >&2; return 2; }
-  p="$(jq -er '[.regions[].provider] | unique | if length == 1 and (.[0] | test("^[a-z0-9-]+$")) then .[0] else error("") end' "$f" 2>/dev/null)" \
-    || { echo "NODES NOT MEASURED: the regions of the body do not name one provider" >&2; return 3; }
-  pre="$(sed -n -E 's/^[[:space:]]*sovereign_region_key[[:space:]]*=[[:space:]]*"([a-z0-9]+)-[$][{]r[.]code[}]-rtz-prod".*$/\1/p' "${root}/infra/providers/${p}/main.tf" 2>/dev/null | sort -u)"
-  cp="$(awk -v v="variable \"${p}_control_plane_count\" {" '$0 == v {f = 1; next} f && /^}/ {exit} f && $1 == "default" && $2 == "=" {print $3; exit}' "${root}/infra/providers/${p}/variables.tf" 2>/dev/null)"
-  [[ "$pre" =~ ^[a-z0-9]+$ ]] && [[ "$cp" =~ ^[1-9][0-9]*$ ]] \
-    || { echo "NODES NOT MEASURED: infra/providers/${p} of ${root} names no one region label or no control-plane count" >&2; return 3; }
-  jq -er --arg pre "$pre" --argjson cp "$cp" '[.regions[] | "\($pre)-\(if (.code // "") != "" then .code else .cloudRegion end)-rtz-prod=\($cp + (if (.workerCount // 0) > 0 then .workerCount else 3 end))"] | join(",")' "$f"
+  list="$(jq -er '[.regions[].provider] | if length > 0 and all(.[]; type == "string" and test("^[a-z0-9-]+$")) then unique | .[] else error("") end' "$f" 2>/dev/null)" \
+    || { echo "NODES NOT MEASURED: a region of the body names no provider" >&2; return 3; }
+  while IFS= read -r p; do
+    said="$(pack_nodes "$p")" || { echo "NODES NOT MEASURED: the tooling does not know the provider ${p}: infra/providers/${p} of ${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT} does not name one region label, one control-plane count and one worker count" >&2; return 3; }
+    packs="$(jq -c --arg p "$p" --arg s "$said" '.[$p] = ($s | split(" ") | {pre: .[0], cp: .[1], w: (.[2] | tonumber)})' <<<"$packs")" || return 3
+  done <<<"$list"
+  jq -er --argjson packs "$packs" '[.regions[] | $packs[.provider] as $m
+    | (if $m.cp != "size" then ($m.cp | tonumber) elif (.controlPlaneSize // "") != "" then 1 else error("no control-plane size") end) as $cp
+    | "\($m.pre)-\(if (.code // "") != "" then .code else .cloudRegion end)-rtz-prod=\($cp + (if (.workerCount // 0) > 0 then .workerCount else $m.w end))"] | join(",")' "$f" 2>/dev/null \
+    || { echo "NODES NOT MEASURED: a region of the body has no control-plane size" >&2; return 3; }
 }
 
 # providers <body file> — the gate input providers_requested (check D0.11) of the same body: per region
@@ -738,6 +763,35 @@ providers() {
   local ids
   ids="$(nodes "$@")" || return
   jq -er --arg ids "$ids" '[($ids | split(",")), .regions] | transpose | map("\(.[0] | split("=")[0])=\(.[1].provider)") | join(",")' "$1"
+}
+
+# requested <deployment id> — the gate inputs of nodes and providers from the installation's own record, for a gate run at
+# which nobody gives them: the request the deployment was created from (.request of the record catalyst-api on the parent
+# keeps; every credential in it is redacted before it is stored), read with the kubeconfig GATE_PARENT_KUBECONFIG as
+# scripts/check-zero-change-plan.sh reads it. A region that names no provider has the one of the request. Prints
+# "nodes=<value>" and "providers=<value>". A value given by hand (NODES_REQUESTED, PROVIDERS_REQUESTED) wins, each on its
+# own; with both given the parent is not read. Exit 2: usage; 3: a value that was not given is not measured: it is
+# printed empty, never as zero, and the reason is on standard error.
+requested() {
+  local id="${1:-}" n="${NODES_REQUESTED:-}" p="${PROVIDERS_REQUESTED:-}" t why=""
+  [ "$#" -le 1 ] || { echo "usage: $0 requested <deployment id>" >&2; return 2; }
+  if [ -z "$n" ] || [ -z "$p" ]; then
+    t="$(umask 077; mktemp)" || return 3
+    # shellcheck disable=SC2016 # the Pod expands its own variable and the argument
+    if [ -z "$id" ]; then why="no deployment id is given"
+    elif ! [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]]; then why="the deployment id is not of the form letters, digits and hyphens"
+    elif [ ! -s "${GATE_PARENT_KUBECONFIG:-}" ]; then why="no kubeconfig of the parent is given (GATE_PARENT_KUBECONFIG)"
+    elif ! kubectl --kubeconfig "$GATE_PARENT_KUBECONFIG" --request-timeout=60s -n catalyst exec deploy/catalyst-api -- \
+      sh -c 'cat "${CATALYST_DEPLOYMENTS_DIR:-/var/lib/catalyst/deployments}/$1.json"' sh "$id" 2>/dev/null \
+      | jq -ce '.request | (.provider // "") as $p | {regions: [.regions[] | if (.provider // "") == "" then .provider = $p else . end]}' > "$t" 2>/dev/null; then
+      why="the parent gives no record with a request and its regions for deployment ${id}"
+    elif [ -z "$n" ] && ! n="$(nodes "$t")"; then why="the request of deployment ${id} does not say its nodes"
+    elif [ -z "$p" ] && ! p="$(providers "$t")"; then why="the request of deployment ${id} does not say its regions"
+    fi
+    rm -f "$t"
+  fi
+  printf 'nodes=%s\nproviders=%s\n' "$n" "$p"
+  [ -z "$why" ] || { echo "REQUEST NOT MEASURED: ${why}" >&2; return 3; }
 }
 
 # writes <file> [canon] — every line of <file> that makes a write call, in any form: a method POST, PUT, PATCH or DELETE
@@ -1152,7 +1206,7 @@ self_test() {
   [ "$(FIRE_REQUEST='{"qaTestEnabled":true,"x":"y"}' request_body t1 omani.works | jq -c '[.qaTestEnabled, .x, .sovereignFQDN]')" = '[true,"y","t1.omani.works"]' ] \
     && echo "ok   request body: the keys of FIRE_REQUEST replace and add keys" || { echo "FAIL request body"; failed=1; }
   mkdir -p "$d/root/infra/providers/p1"
-  printf '%s\n' 'locals {' '  x = {' '      sovereign_region_key  = "px-${r.code}-rtz-prod"' '  }' '}' > "$d/root/infra/providers/p1/main.tf"
+  printf '%s\n' 'locals {' '  x = {' '      sovereign_region_key  = "px-${r.code}-rtz-prod"' '  }' '    for i in range(r.worker_count > 0 ? r.worker_count : 3) : {' '}' > "$d/root/infra/providers/p1/main.tf"
   printf '%s\n' 'variable "p1_control_plane_count" {' '  type        = number' '  default     = 2' '}' > "$d/root/infra/providers/p1/variables.tf"
   printf '{"regions":[{"provider":"p1","cloudRegion":"ra","workerCount":5},{"provider":"p1","cloudRegion":"rb","code":"cb","workerCount":0}]}\n' > "$d/nb.json"
   got="$(PREFLIGHT_PRODUCT_ROOT="$d/root" nodes "$d/nb.json" 2>&1)"
@@ -1162,8 +1216,59 @@ self_test() {
   printf '{"regions":[{"provider":"p2","cloudRegion":"ra"}]}\n' > "$d/n2.json"
   PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a provider whose module names no region label is not measured" 3 "" nodes "$d/n2.json"
   printf '{"regions":[{"provider":"p1","cloudRegion":"ra"},{"provider":"p2","cloudRegion":"rb"}]}\n' > "$d/n3.json"
-  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a body whose regions name two providers is not measured" 3 "" nodes "$d/n3.json"
+  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a body with one region whose module does not say its nodes is not measured" 3 "" nodes "$d/n3.json"
   PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "providers: a body whose region ids are not measured gives none" 3 "" providers "$d/n3.json"
+  # Two providers: each region counts as its own module makes it. p3 makes one control plane for each region with a size.
+  mkdir -p "$d/root/infra/providers/p3"; : > "$d/root/infra/providers/p3/variables.tf"
+  printf '%s\n' 'locals {' '  region_label   = { for r in var.regions : r.code => "py-${r.code}-rtz-prod" }' '  workers = merge([for r in var.regions : { for i in range(r.worker_count) : "w" => {' \
+    '    sovereign_region_key  = local.region_label[r.code]' '  control_plane_regions = { for code, r in local.region_by_code : code => r if r.control_plane_size != "" }' '}' \
+    'resource "px_instance" "cp" {' '  for_each = local.control_plane_regions' '}' > "$d/root/infra/providers/p3/main.tf"
+  printf '{"regions":[{"provider":"p1","cloudRegion":"ra","workerCount":5},{"provider":"p3","cloudRegion":"rb","controlPlaneSize":"c","workerCount":3},{"provider":"p3","cloudRegion":"rc","controlPlaneSize":"c"}]}\n' > "$d/n4.json"
+  got="$(PREFLIGHT_PRODUCT_ROOT="$d/root" nodes "$d/n4.json" 2>&1) $(PREFLIGHT_PRODUCT_ROOT="$d/root" providers "$d/n4.json" 2>&1)"
+  [ "$got" = "px-ra-rtz-prod=7,py-rb-rtz-prod=4,py-rc-rtz-prod=1 px-ra-rtz-prod=p1,py-rb-rtz-prod=p3,py-rc-rtz-prod=p3" ] \
+    && echo "ok   nodes: the regions of a body on two providers count as their own modules make them" || { echo "FAIL nodes on two providers: $got"; failed=1; }
+  jq -c 'del(.regions[1].controlPlaneSize)' "$d/n4.json" > "$d/n5.json"
+  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a region without the control-plane size its module needs is not measured" 3 "" nodes "$d/n5.json"
+  # requested: the same values from the record of the deployment. The stand-in for kubectl gives STUB_KUBECTL_DOC.
+  req_() { # req_ <name> <wanted exit> <wanted standard output, the two lines joined by a space> <wanted words on standard error>
+    got="$(PATH="$d/bin:$PATH" PREFLIGHT_PRODUCT_ROOT="$d/root" STUB_KUBECTL_DOC="$d/rec.json" GATE_PARENT_KUBECONFIG="${PK-$d/ka}" requested "${ID-aa11}" 2> "$d/err")"; r=$?
+    if [ "$r" = "$2" ] && [ "${got//$'\n'/ }" = "$3" ] && if [ "$2" = 0 ]; then [ ! -s "$d/err" ]; else grep -q -F -- "$4" "$d/err"; fi; then echo "ok   requested: $1"
+    else echo "FAIL requested: $1: exit $r, $got, $(cat "$d/err")"; failed=1; fi
+  }
+  : > "$d/err"; local r
+  local n1="nodes=px-ra-rtz-prod=7,px-cb-rtz-prod=5" p1="providers=px-ra-rtz-prod=p1,px-cb-rtz-prod=p1"
+  local n4="nodes=px-ra-rtz-prod=7,py-rb-rtz-prod=4,py-rc-rtz-prod=1" p4="providers=px-ra-rtz-prod=p1,py-rb-rtz-prod=p3,py-rc-rtz-prod=p3"
+  jq -c '{id: "aa11", request: .}' "$d/nb.json" > "$d/rec.json"; req_ "the record of an installation on one provider" 0 "$n1 $p1" ""
+  jq -c '{id: "aa11", request: {provider: "p1", regions: [.regions[] | del(.provider)]}}' "$d/nb.json" > "$d/rec.json"
+  req_ "a region that names no provider has the one of the request" 0 "$n1 $p1" ""
+  jq -c '{id: "aa11", request: .}' "$d/n4.json" > "$d/rec.json"; req_ "the record of an installation on two providers, another count per region" 0 "$n4 $p4" ""
+  NODES_REQUESTED="x=9" req_ "the nodes given by hand win, the providers come from the record" 0 "nodes=x=9 $p4" ""
+  PROVIDERS_REQUESTED="x=p9" req_ "the providers given by hand win, the nodes come from the record" 0 "$n4 providers=x=p9" ""
+  PK="" ID="" NODES_REQUESTED="x=9" PROVIDERS_REQUESTED="x=p9" req_ "with both given by hand nothing is read" 0 "nodes=x=9 providers=x=p9" ""
+  ID="" req_ "no deployment id is not measured" 3 "nodes= providers=" "no deployment id is given"
+  ID="../aa11" req_ "an id with a path in it is refused" 3 "nodes= providers=" "not of the form"
+  PK="" NODES_REQUESTED="x=9" req_ "without access to the parent the value given by hand stays" 3 "nodes=x=9 providers=" "no kubeconfig of the parent"
+  jq -c '{id: "aa11", request: .}' "$d/n3.json" > "$d/rec.json"
+  req_ "a provider the tooling does not know is named and gives no number" 3 "nodes= providers=" "the tooling does not know the provider p2"
+  echo '{"id":"aa11"}' > "$d/rec.json"; req_ "a record without a request is not measured" 3 "nodes= providers=" "no record with a request"
+  rm -f "$d/rec.json"; req_ "a record that cannot be read is not measured" 3 "nodes= providers=" "no record with a request"
+  # The gate workflow hands the suite what requested printed, and a value given at dispatch before it.
+  local gate="$REPO_ROOT/.github/workflows/foundation-gate.yaml"
+  if grep -q -F 'bash scripts/sovereign-lifecycle.sh requested "$DEPLOYMENT_ID"' "$gate" \
+    && grep -q -F 'ACCEPT_NODES_REQUESTED: ${{ inputs.nodes_requested || steps.requested.outputs.nodes }}' "$gate" \
+    && grep -q -F 'ACCEPT_PROVIDERS_REQUESTED: ${{ inputs.providers_requested || steps.requested.outputs.providers }}' "$gate"; then
+    echo "ok   requested: the gate workflow hands its values to the suite"; else echo "FAIL requested: the gate workflow does not hand its values to the suite"; failed=1; fi
+  # The modules of this tree: a body with one region of each that counts alone gives the same counts, joined.
+  local m one="" both="[]" mods=0
+  for m in "$REPO_ROOT"/infra/providers/*/main.tf; do
+    m="${m%/main.tf}"; m="${m##*/}"
+    jq -nc --arg p "$m" --arg r "r$mods" '{regions: [{provider: $p, cloudRegion: $r, controlPlaneSize: "c", workerCount: 3}]}' > "$d/n6.json"
+    got="$(PREFLIGHT_PRODUCT_ROOT="$REPO_ROOT" nodes "$d/n6.json" 2>/dev/null)" || continue
+    one="${one:+$one,}$got"; both="$(jq -c --argjson b "$both" '$b + .regions' "$d/n6.json")"; mods=$((mods + 1))
+  done
+  printf '{"regions":%s}\n' "$both" > "$d/n7.json"
+  got="$(PREFLIGHT_PRODUCT_ROOT="$REPO_ROOT" nodes "$d/n7.json" 2>&1)"
+  [ "$mods" -ge 2 ] && [ "$got" = "$one" ] && echo "ok   nodes: the $mods modules of this tree that count give one body its ids and counts" || { echo "FAIL nodes on the $mods modules of this tree: $got, want $one"; failed=1; }
   # The body of the flight: the request the workflow gives (TRAIN_PROVISION_REQUEST, its one place) over the built body.
   local r0 r1 req
   req="$(awk '/^  TRAIN_PROVISION_REQUEST: [|]$/{f=1;next} f && /^    /{print;next} f{exit}' "${REPO_ROOT}/.github/workflows/release-flight.yaml" | jq -c --arg k "$k" '. + {sshPublicKey: $k}' 2>/dev/null)"
@@ -1223,6 +1328,7 @@ case "${1:-}" in
   preflight)    shift; preflight "$@" ;;
   nodes)        shift; nodes "$@" ;;
   providers)    shift; providers "$@" ;;
+  requested)    shift; requested "$@" ;;
   target)       shift; target "$@" ;;
   record)       shift; record "$@" ;;
   certs)        shift; certs "$@" ;;
@@ -1234,7 +1340,7 @@ case "${1:-}" in
   --self-test) self_test ;;
   *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn [decommission flags]] | capture <id> | sweep <id>"
      echo "          | standing | wipe-result <id> | wait-ready <id> | kubeconfig <id> a|b | kubeconfig-match <id> <a> <b> | --self-test"
-     echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file> | providers <body file>"
+     echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file> | providers <body file> | requested <id>"
      echo "          | target flight|resume <id> | record [<id>] | certs <body file> | cloudinit-log <id> [<dir>] | store <dir> | stored <id> <dir>"
      echo "          | resume-check <dir> <candidate id> | unseal <sealed file> <out file>}"
      echo "  fire needs PREV_ID=<last wiped id> with a clean sweep; wipe ALWAYS captures first."; exit 2 ;;

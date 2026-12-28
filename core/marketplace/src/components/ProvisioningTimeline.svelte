@@ -5,10 +5,10 @@
   // Org (core/services/provisioning/handlers/consumer.go): Creating Organization →
   // Committing manifests to Git → Provisioning vCluster → Installing <dep>
   // (dependency) → Deploying <app> → Configuring TLS certificates → Running
-  // health checks. Stage NAMES are rendered verbatim from the backend
-  // payload — this component invents none, so dependency/app rows scale with
-  // the real order and the labels always match what the workflow actually
-  // did.
+  // health checks. Stage NAMES are rendered verbatim from the caller — this
+  // component invents none, so dependency/app rows scale with the real order
+  // and the labels always match what the workflow actually did. The launching
+  // page adds one last stage of its own: the console answering (BSS-610).
   //
   // HONEST STATES ONLY. Each stage renders its real backend status:
   //   completed → green check      running → accent spinner

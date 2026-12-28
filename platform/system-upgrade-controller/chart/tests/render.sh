@@ -16,7 +16,9 @@
 #    Harbor proxy; the controller's images are pinned, the upgrade image takes
 #    the Plan's version as its tag.
 # C7 The controller: one replica, resource requests, the label of cilium's
-#    mutual TLS, and the selector label the controller reads its name from.
+#    mutual TLS, and the selector label the controller reads its name from. Its
+#    anti-affinity keeps a second controller off its node and no Pod of a Plan:
+#    a region may have one control-plane node.
 # C8 The Plan CRD is the upstream one and every rendered Plan has its required
 #    upgrade image; no Service and no NodePort; every object in the release
 #    namespace.
@@ -132,6 +134,44 @@ check "C7 the controller reads its name from the selector label it is selected b
   -a "$(q "$D"'.template.metadata.labels["upgrade.cattle.io/controller"]' "$TMP/one.yaml")" = system-upgrade-controller \
   -a "$(q "$D"'.template.spec.containers[0].env[] | select(.name == "SYSTEM_UPGRADE_CONTROLLER_NAME") | .valueFrom.fieldRef.fieldPath' "$TMP/one.yaml")" = \
   "metadata.labels['upgrade.cattle.io/controller']"
+
+# The controller (v0.21.0, pkg/upgrade/job/job.go) puts on the Pod of a Plan's Job
+# its own labels, of which upgrade.cattle.io/controller has the value of its own
+# Pod, and every label of the Plan whose key has no "cattle.io/". A required
+# anti-affinity also keeps away the Pods that come after the one that declares it.
+render "$TMP/all.yaml" --set "k3s.version=$V" --set gatewayAdmission.enabled=true
+yq ea -o=json '[.]' "$TMP/all.yaml" >"$TMP/all.json"
+affinity() {  # affinity <jq expression>: evaluated over the objects of all.json
+  jq -r '
+    def holds($l): . as $e | ($l | has($e.key)) as $has |
+      if .operator == "In" then $has and (.values | index($l[$e.key])) != null
+      elif .operator == "NotIn" then ($has and (.values | index($l[$e.key])) != null) | not
+      elif .operator == "Exists" then $has
+      elif .operator == "DoesNotExist" then ($has | not)
+      else error("unknown operator \(.operator)") end;
+    def matches($l): (.labelSelector.matchLabels // {} | to_entries | all(.value == $l[.key]))
+      and (.labelSelector.matchExpressions // [] | all(holds($l)));
+    def terms: [.[] | select(.spec.template.spec?) | .metadata.name as $w | .spec.template as $t |
+      $t.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution // [] | .[] |
+      {workload: $w, own: $t.metadata.labels, term: .}];
+    def planpods: [.[] | select(.kind == "Plan") | . as $p | {plan: .metadata.name, labels: ({
+        "upgrade.cattle.io/controller": "system-upgrade-controller",
+        "upgrade.cattle.io/exclusive": (.spec.exclusive // false | tostring),
+        "upgrade.cattle.io/node": "node-1",
+        "upgrade.cattle.io/plan": .metadata.name,
+        "upgrade.cattle.io/version": .spec.version,
+        "plan.upgrade.cattle.io/\($p.metadata.name)": "hash"
+      } + (.metadata.labels // {} | with_entries(select(.key | contains("cattle.io/") | not))))}];
+    '"$1" "$TMP/all.json"
+}
+check "C7 the four Plans and the controller's one required anti-affinity are what the next check reads" \
+  test "$(affinity '[planpods[].plan] | sort | join(" ")') $(affinity '[terms[].workload] | join(" ")')" = \
+  "api-admission-gate k3s-agent k3s-server node-ssh-trust system-upgrade-controller"
+KEPT_OFF=$(affinity 'terms as $t | planpods[] | . as $p | $t[] | select(.term | matches($p.labels)) | "\($p.plan) (kept off the node of \(.workload))"')
+[ -z "$KEPT_OFF" ] || echo "$KEPT_OFF"
+check "C7 no required anti-affinity of the chart keeps the Pod of a Plan off the controller's node" test -z "$KEPT_OFF"
+check "C7 the controller's anti-affinity still keeps a second controller off its node" \
+  test "$(affinity 'terms[] | select(.workload == "system-upgrade-controller") | .own as $own | .term | "\(matches($own)) \(.topologyKey)"')" = "true kubernetes.io/hostname"
 
 check "C8 the chart's CRD is plans.upgrade.cattle.io, served at v1, with spec.upgrade required" \
   test "$(yq '.metadata.name + " " + (.spec.versions[0].name) + " " + (.spec.versions[0].served | tostring) + " " + (.spec.versions[0].schema.openAPIV3Schema.properties.spec.required | join(","))' "$CHART/crds/plan.yaml")" = \

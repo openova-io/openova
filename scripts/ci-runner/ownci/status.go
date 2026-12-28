@@ -22,6 +22,8 @@ type poster struct {
 	// cancelled is set when the run was told to stop (a new head superseded it): from then on
 	// nothing is posted, and the statuses that have not ended are marked by ownci supersede.
 	cancelled atomic.Bool
+	// led orders the results of all runs of the commit (ledger.go); nil: each post stands alone.
+	led *ledger
 	// dryPosted keeps, in dry mode, the last state and description of each context (tests).
 	dryMu     sync.Mutex
 	dryPosted map[string]string

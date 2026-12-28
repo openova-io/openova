@@ -110,10 +110,33 @@ describe('LoginPage — the return address is never shown', () => {
     })
   })
 
+  const FROM_APPLICATION = 'After you sign in, you continue to the application you opened.'
+
   it.each([
-    ['a long OIDC authorize address', OIDC_NEXT],
+    ['a long authorize address', OIDC_NEXT],
+    ['another query', 'https://console.env.example.test/oidc/auth?client_id=call+this+number'],
+    ['a path of the console', '/oidc/auth?client_id=call+this+number'],
+  ])('says with one fixed sentence that an application sent the visitor, for %s', (_name, next) => {
+    const plain = render(<LoginPage />)
+    const plainText = plain.container.textContent!
+    plain.unmount()
+
+    searchState.current = { next }
+    const { container } = render(<LoginPage />)
+    expect(screen.getByTestId('login-from-application').textContent).toBe(FROM_APPLICATION)
+    // Nothing else on the page differs.
+    expect(container.textContent!.replace(FROM_APPLICATION, '')).toBe(plainText)
+    const markup = container.innerHTML.replaceAll('xmlns="http://www.w3.org/2000/svg"', '')
+    for (const leaked of ['http', '?', 'client_id', 'state=', 'nonce', 'call', '/oidc/auth']) {
+      expect(markup).not.toContain(leaked)
+    }
+  })
+
+  it.each([
     ['a path of the console with a query', '/jobs/timeline?client_id=made-up-client'],
     ['an address of a foreign host', 'https://foreign.example.test/phish?client_id=x'],
+    ['the same route on a foreign host', 'https://foreign.example.test/oidc/auth?client_id=x'],
+    ['the route name inside a query', '/jobs/timeline?x=/oidc/auth'],
   ])('renders the same page as without a return address for %s', (_name, next) => {
     const plain = render(<LoginPage />)
     const plainText = plain.container.textContent
@@ -202,6 +225,86 @@ describe('LoginPage — a malformed address is not sent', () => {
     })
     const sent = JSON.parse(String(fetchSpy.mock.calls[0]![1]!.body)) as { email: string }
     expect(sent.email).toBe('first.last+tag@example.test')
+  })
+})
+
+describe('LoginPage — a failed request is told in the words of the page', () => {
+  async function failWith(reply: () => Promise<Response>) {
+    vi.spyOn(global, 'fetch').mockImplementation(reply)
+    render(<LoginPage />)
+    const email = screen.getByTestId('login-email') as HTMLInputElement
+    fireEvent.change(email, { target: { value: 'person@example.test' } })
+    fireEvent.submit(email.closest('form')!)
+    return (await screen.findByRole('alert')).textContent
+  }
+  const answer = (status: number, body: string) => async () => new Response(body, { status })
+
+  const DOWN =
+    'Sign-in is not working right now. Try again in a few minutes. If it goes on, tell your administrator.'
+
+  it('when the service is not reached', async () => {
+    expect(await failWith(() => Promise.reject(new TypeError('Failed to fetch')))).toBe(
+      'We could not reach the sign-in service. Check your connection and try again.',
+    )
+  })
+
+  it.each([
+    [
+      'the address is refused by the mail server',
+      422,
+      '{"error":"email-rejected","detail":"550 5.1.1 mailbox unavailable"}',
+      'We could not send a code to this address. Check the address, or ask your administrator.',
+    ],
+    [
+      'the mail is not sent',
+      502,
+      '{"error":"email-send-failed","detail":"dial tcp: refused"}',
+      'We could not send the code. Try again in a few minutes.',
+    ],
+    ['the server has a fault', 500, '{"error":"pin-generation-failed","detail":"rand"}', DOWN],
+    ['sign-in is not set up', 503, '{"error":"auth-unconfigured"}', DOWN],
+    ['a gateway answers with a page', 504, '<html>upstream timed out</html>', DOWN],
+    ['the answer is empty JSON', 200, 'null', DOWN],
+    ['a name of the language comes as the code', 500, '{"error":"constructor"}', DOWN],
+    [
+      'the limit is reached',
+      429,
+      '{"error":"pin-rate-limited","retryAfterSec":42}',
+      'Please wait 42s before requesting another code.',
+    ],
+  ])('when %s', async (_name, status, body, text) => {
+    expect(await failWith(answer(status, body))).toBe(text)
+    expect(navigateSpy).not.toHaveBeenCalled()
+  })
+
+  it('takes the text away when the address is changed', async () => {
+    await failWith(answer(500, '{}'))
+    fireEvent.change(screen.getByTestId('login-email'), { target: { value: 'other@example.test' } })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByTestId('login-error-banner')).toBeNull()
+  })
+})
+
+describe('LoginPage — what the page says before anything is typed', () => {
+  it('names the console and calls the code a code', () => {
+    const { container } = render(<LoginPage />)
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
+      'Sign in to the Catalyst console',
+    )
+    expect(container.textContent).toContain('6-digit code')
+    expect(container.textContent).not.toMatch(/\bPIN\b/)
+  })
+
+  it('says why the button is off, for the eye and for a screen reader', () => {
+    render(<LoginPage />)
+    const button = screen.getByTestId('login-submit') as HTMLButtonElement
+    const reason = () => document.getElementById(button.getAttribute('aria-describedby')!)!.textContent
+    expect(button.disabled).toBe(true)
+    expect(reason()).toBe('Type your email address to turn on the button.')
+
+    fireEvent.change(screen.getByTestId('login-email'), { target: { value: 'person@example.test' } })
+    expect(button.disabled).toBe(false)
+    expect(reason()).toBe('We send the code to this address.')
   })
 })
 
