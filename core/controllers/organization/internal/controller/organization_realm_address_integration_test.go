@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -377,6 +378,175 @@ func TestIntegrationACustomerHoldsALaterOwnersAddress(t *testing.T) {
 	}
 	if code := e.passwordAnswer(t, slug, "customer"); code != http.StatusOK {
 		t.Errorf("the customer's password answers %d after the address was settled", code)
+	}
+	e.settled(want)
+}
+
+// tokenAnswer asks for tokens of an account of the realm.
+func (e *orgRealmIT) tokenAnswer(t *testing.T, realm string, form url.Values) (int, map[string]any) {
+	t.Helper()
+	form.Set("client_id", "admin-cli")
+	resp, err := http.PostForm(e.addr+"/realms/"+url.PathEscape(realm)+"/protocol/openid-connect/token", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+// TestIntegrationACustomerWhoSignedInBecomesAnOwner: the person signed in
+// through the Sovereign before anybody made them an owner, so the customer's
+// account is linked to them. The pass takes the link and the sessions with it,
+// from an account somebody else switched off too: the owner never lands in the
+// customer's account again, and what was open stays closed once it is on.
+func TestIntegrationACustomerWhoSignedInBecomesAnOwner(t *testing.T) {
+	for name, offAlready := range map[string]bool{"on": false, "off already": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newOrgRealmIT(t)
+			const slug = "it-linkedbefore"
+			e.drop(slug)
+			dev := RealmMember{Email: itDev, Group: realmGroupOps}
+			e.ensure(OrganizationRealm{Slug: slug, Members: []RealmMember{dev}})
+			e.blog(t, slug)
+			a := e.in(slug)
+			a.raw(http.MethodPost, "users", e.personOf("customer", itOwner, false))
+			customer := e.account(t, slug, itOwner)
+			e.person(itOwner, itPassword)
+			if claims, _ := e.signIn(t, slug, "blog", "blog-test", itOwner, itPassword); claims["sub"] != customer.ID {
+				t.Fatalf("precondition: the person signed in as %v, the customer's account is %s", claims["sub"], customer.ID)
+			}
+			if links := e.linksOf(slug, customer.ID); !strings.Contains(links, brokerAlias) {
+				t.Fatalf("precondition: the customer's account is not linked: %s", links)
+			}
+			refresh := map[string]string{}
+			for _, scope := range []string{"openid", "openid offline_access"} {
+				code, got := e.tokenAnswer(t, slug, url.Values{
+					"grant_type": {"password"}, "scope": {scope}, "username": {"customer"}, "password": {itPassword},
+				})
+				if refresh[scope] = text(got["refresh_token"]); code != http.StatusOK || refresh[scope] == "" {
+					t.Fatalf("precondition: a session with %q answers %d", scope, code)
+				}
+			}
+			if offAlready {
+				a.edit("users/"+customer.ID, func(u map[string]any) { u["enabled"] = false })
+			}
+
+			want := OrganizationRealm{Slug: slug, Members: []RealmMember{dev, {Email: itOwner, Group: realmGroupAdmins}}}
+			if _, err := e.realms.EnsureRealm(e.ctx, want); !errors.Is(err, errAddressTaken) {
+				t.Fatalf("the pass with an owner whose address a customer's account holds: %v", err)
+			}
+			if now := e.account(t, slug, itOwner); now.ID != customer.ID || now.Enabled {
+				t.Errorf("the customer's account after the pass: %+v", now)
+			}
+			if links := e.linksOf(slug, customer.ID); links != "[]" {
+				t.Errorf("the customer's account is linked still: %s", links)
+			}
+
+			// The Organization does what the sentence says, and the owner is
+			// faster than the next pass.
+			a.edit("users/"+customer.ID, func(u map[string]any) {
+				u["email"], u["emailVerified"], u["enabled"] = itCustomer, false, true
+			})
+			claims, _ := e.signIn(t, slug, "blog", "blog-test", itOwner, itPassword)
+			t.Logf("the owner before the next pass: %v", claims)
+			if claims["sub"] == customer.ID {
+				t.Error("the owner landed in the customer's account")
+			}
+			for scope, token := range refresh {
+				if code, _ := e.tokenAnswer(t, slug, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}}); code != http.StatusBadRequest {
+					t.Errorf("a session with %q from before the switch-off answers %d", scope, code)
+				}
+			}
+			e.ensure(want)
+			owner := e.account(t, slug, itOwner)
+			if claims, page := e.signIn(t, slug, "blog", "blog-test", itOwner, itPassword); claims["sub"] != owner.ID || owner.ID == customer.ID {
+				t.Errorf("the owner signed in as %v, the owner's account is %s and the customer's %s: %.300s", claims["sub"], owner.ID, customer.ID, page)
+			}
+			if groups, in := e.signsIn(t, slug, itOwner, itPassword); !in || !sameGroups(groups, realmGroupAdmins) {
+				t.Errorf("the owner signed in %v with %v", in, groups)
+			}
+			if now := e.account(t, slug, itCustomer); now.ID != customer.ID || !now.Enabled || now.EmailVerified {
+				t.Errorf("the customer's account: %+v, was %+v", now, customer)
+			}
+			if code := e.passwordAnswer(t, slug, "customer"); code != http.StatusOK {
+				t.Errorf("the customer's password answers %d after the address was settled", code)
+			}
+			e.settled(want)
+		})
+	}
+}
+
+// TestIntegrationACustomersAccountThatCannotBeSwitchedOff: Keycloak writes no
+// account that breaks the realm's user profile. Every pass says that it is on
+// still, and none says that it is off; once its attributes are right it goes off.
+func TestIntegrationACustomersAccountThatCannotBeSwitchedOff(t *testing.T) {
+	e := newOrgRealmIT(t)
+	const slug = "it-profile"
+	e.drop(slug)
+	dev := RealmMember{Email: itDev, Group: realmGroupOps}
+	e.ensure(OrganizationRealm{Slug: slug, Members: []RealmMember{dev}})
+	a := e.in(slug)
+	tier := func(options ...string) {
+		a.edit("users/profile", func(p map[string]any) {
+			others, _ := p["attributes"].([]any)
+			others = slices.DeleteFunc(others, func(x any) bool { return text(x.(map[string]any)["name"]) == "tier" })
+			p["attributes"] = append(others, map[string]any{
+				"name":        "tier",
+				"permissions": map[string]any{"view": []string{"admin"}, "edit": []string{"admin"}},
+				"validations": map[string]any{"options": map[string]any{"options": options}},
+			})
+		})
+	}
+	tier("silver", "gold")
+	person := e.personOf("customer", itOwner, false)
+	person["attributes"] = map[string]any{"tier": []string{"silver"}}
+	a.raw(http.MethodPost, "users", person)
+	tier("gold")
+	want := OrganizationRealm{Slug: slug, Members: []RealmMember{dev, {Email: itOwner, Group: realmGroupAdmins}}}
+	pass := func(says, never string, on bool) {
+		t.Helper()
+		_, err := e.realms.EnsureRealm(e.ctx, want)
+		if !errors.Is(err, errAddressTaken) || !strings.Contains(err.Error(), says) || strings.Contains(err.Error(), never) {
+			t.Errorf("the pass says %v, want %q and not %q", err, says, never)
+		}
+		if now := e.account(t, slug, itOwner); now.Enabled != on {
+			t.Errorf("the customer's account: %+v, want it on = %v", now, on)
+		}
+	}
+	pass("on still", "is switched off", true)
+	pass("on still", "is switched off", true)
+	a.edit("users/"+e.account(t, slug, itOwner).ID, func(u map[string]any) { u["attributes"] = map[string]any{"tier": []string{"gold"}} })
+	pass("is switched off", "on still", false)
+}
+
+// TestIntegrationACustomerNamedByTheAddress: the customer's account has the
+// owner's address as user name too. Another address is not enough, only its
+// removal lets the owner in, and the pass says so at each step.
+func TestIntegrationACustomerNamedByTheAddress(t *testing.T) {
+	e := newOrgRealmIT(t)
+	const slug = "it-namedso"
+	e.drop(slug)
+	dev := RealmMember{Email: itDev, Group: realmGroupOps}
+	e.ensure(OrganizationRealm{Slug: slug, Members: []RealmMember{dev}})
+	e.blog(t, slug)
+	a := e.in(slug)
+	a.raw(http.MethodPost, "users", e.personOf(itOwner, itOwner, false))
+	customer := e.account(t, slug, itOwner)
+	e.person(itOwner, itPassword)
+	want := OrganizationRealm{Slug: slug, Members: []RealmMember{dev, {Email: itOwner, Group: realmGroupAdmins}}}
+	if _, err := e.realms.EnsureRealm(e.ctx, want); !errors.Is(err, errAddressTaken) || !strings.Contains(err.Error(), "user name") {
+		t.Errorf("the pass does not say that such an account has to be removed: %v", err)
+	}
+	a.edit("users/"+customer.ID, func(u map[string]any) { u["email"], u["enabled"] = itCustomer, true })
+	if _, err := e.realms.EnsureRealm(e.ctx, want); !errors.Is(err, errNameTaken) {
+		t.Errorf("the pass after another address alone: %v", err)
+	}
+	a.raw(http.MethodDelete, "users/"+customer.ID, nil)
+	e.ensure(want)
+	if groups, in := e.signsIn(t, slug, itOwner, itPassword); !in || !sameGroups(groups, realmGroupAdmins) {
+		t.Errorf("the owner signed in %v with %v", in, groups)
 	}
 	e.settled(want)
 }

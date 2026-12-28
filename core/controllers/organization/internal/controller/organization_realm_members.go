@@ -7,7 +7,7 @@ package controller
 // Everybody else is an application's own user, a bank's customer for example:
 // the application made that account and answers for it, and nothing here
 // deletes it or gives it a member group. One that holds an owner's address is
-// switched off (switchOff).
+// switched off and parted from the owner's sign-in (switchOff).
 //
 // The mark tells them apart: the attribute organizationAttribute, set in the
 // request that creates the account. The realm's user profile lets only an
@@ -36,9 +36,9 @@ import (
 var (
 	// errAddressTaken refuses a member whose address an application's own user
 	// already holds in a marked realm: that account is not this controller's to
-	// take over, and a realm holds one account per address.
-	errAddressTaken = errors.New("an account that an application of the Organization made already holds this address in the Organization's realm: " +
-		"it is switched off and this owner gets no access until the Organization gives that account another address and switches it on again, or removes it")
+	// take over, and a realm holds one account per address. switchOff adds what
+	// became of the account and what the Organization does next.
+	errAddressTaken = errors.New("an account that an application of the Organization made already holds this address in the Organization's realm, and this owner gets no access")
 
 	// errNameTaken refuses a member whose address another account carries as its
 	// user name: a realm holds one account per user name, and that account is
@@ -273,25 +273,95 @@ func (p *realmPass) addMember(ctx context.Context, email, group string) error {
 	return p.write(ctx, http.MethodPut, p.membership(u.ID, group), nil)
 }
 
-// switchOff refuses the address the account holds and switches the account off.
-// Left on, it would take the owner in at the first sign-in through the
-// Sovereign's realm: Keycloak links the two by the address and calls it proven,
-// and whoever has the account's password would share it with the owner. In a
-// realm without the mark the account may be a member's, so nothing is changed.
+// switchOff refuses the address the account holds, switches the account off and
+// parts it from the owner's sign-in. Left on, it would take the owner in at the
+// first sign-in through the Sovereign's realm: Keycloak links the two by the
+// address and calls it proven, and whoever has the account's password would
+// share it with the owner. In a realm without the mark the account may be a
+// member's, so nothing is changed.
+//
+// The order matters: an account that is on could be linked again at once. Every
+// pass repeats the parting while the account holds the address, also for one
+// somebody else switched off: nothing in Keycloak tells whether an earlier pass
+// came to its end.
 func (p *realmPass) switchOff(ctx context.Context, u kcUser) error {
-	if !p.marked || !u.Enabled {
+	if !p.marked {
 		return errAddressTaken
 	}
 	path := "/users/" + url.PathEscape(u.ID)
-	var account map[string]any
-	if err := p.get(ctx, path, &account); err != nil {
-		return errors.Join(errAddressTaken, fmt.Errorf("the account is not switched off yet: %w", err))
+	if u.Enabled {
+		var account map[string]any
+		err := p.get(ctx, path, &account)
+		if err == nil {
+			account["enabled"] = false
+			err = p.write(ctx, http.MethodPut, path, account)
+		}
+		if err != nil {
+			return fmt.Errorf("%w: that account is on still, every pass tries again; one that breaks the realm's user profile "+
+				"has to get valid attributes first, or be removed: %w", errAddressTaken, err)
+		}
 	}
-	account["enabled"] = false
-	if err := p.write(ctx, http.MethodPut, path, account); err != nil {
-		return errors.Join(errAddressTaken, fmt.Errorf("the account is not switched off yet: %w", err))
+	if err := p.part(ctx, path); err != nil {
+		return fmt.Errorf("%w: that account is switched off, but its link to the Sovereign's sign-in or its sessions are there still, "+
+			"every pass tries again and it stays off until then: %w", errAddressTaken, err)
 	}
-	return errAddressTaken
+	return fmt.Errorf("%w: that account is switched off until the Organization gives it another address and switches it on again, or removes it; "+
+		"one that has the address as its user name too has to be removed", errAddressTaken)
+}
+
+// part takes the account's link to the Sovereign's realm away and ends its
+// sessions. With the link the owner would sign in to this account whatever
+// address it has by then, and a session from before would live again as soon as
+// the account is on.
+func (p *realmPass) part(ctx context.Context, path string) error {
+	var links []struct {
+		IdentityProvider string `json:"identityProvider"`
+	}
+	if err := p.get(ctx, path+"/federated-identity", &links); err != nil {
+		return err
+	}
+	for _, link := range links {
+		if link.IdentityProvider != brokerAlias {
+			continue
+		}
+		if err := p.write(ctx, http.MethodDelete, path+"/federated-identity/"+brokerAlias, nil); err != nil && !hasStatus(err, http.StatusNotFound) {
+			return err
+		}
+	}
+	if err := p.write(ctx, http.MethodPost, path+"/logout", nil); err != nil {
+		return err
+	}
+	return p.endOffline(ctx, path)
+}
+
+// endOffline ends the account's offline sessions, which a logout leaves. The
+// list of consents names the clients that hold one; the consents stay.
+func (p *realmPass) endOffline(ctx context.Context, path string) error {
+	var consents []struct {
+		AdditionalGrants []struct {
+			Client string `json:"client"`
+		} `json:"additionalGrants"`
+	}
+	if err := p.get(ctx, path+"/consents", &consents); err != nil {
+		return err
+	}
+	for _, consent := range consents {
+		for _, grant := range consent.AdditionalGrants {
+			var sessions []struct {
+				ID string `json:"id"`
+			}
+			if err := p.get(ctx, path+"/offline-sessions/"+url.PathEscape(grant.Client), &sessions); err != nil {
+				return err
+			}
+			for _, session := range sessions {
+				err := p.write(ctx, http.MethodDelete, "/sessions/"+url.PathEscape(session.ID)+"?isOffline=true", nil)
+				if err != nil && !hasStatus(err, http.StatusNotFound) {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // freeName makes sure that no account has the address as its user name. One this

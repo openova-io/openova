@@ -27,6 +27,8 @@ type simAccount struct {
 	off      bool
 	mark     string
 	groups   []string
+	links    []string // identity providers
+	offline  []string // offline sessions, all of the client "app"
 }
 
 // simRealm is the realm "bank" of a Keycloak, as far as its accounts go.
@@ -84,8 +86,14 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(len(s.accounts))
 	case part[0] == "groups" && len(part) == 3:
 		s.list(w, func(a *simAccount) bool { return slices.Contains(a.groups, part[1]) })
+	case part[0] == "sessions" && r.URL.Query().Get("isOffline") == "true":
+		for _, a := range s.accounts {
+			a.offline = slices.DeleteFunc(a.offline, func(id string) bool { return id == part[1] })
+		}
 	case part[0] != "users" || len(part) < 2 || s.accounts[part[1]] == nil:
 		w.WriteHeader(http.StatusNotFound)
+	case len(part) > 2 && part[2] != "groups":
+		s.signIns(w, r.Method, s.accounts[part[1]], part[2:])
 	case len(part) == 4 && r.Method == http.MethodPut:
 		a := s.accounts[part[1]]
 		if !slices.Contains(a.groups, part[3]) {
@@ -103,6 +111,32 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		_ = json.NewEncoder(w).Encode(s.user(part[1]))
 	}
+}
+
+// signIns answers what Keycloak keeps of an account's sign-ins.
+func (s *simRealm) signIns(w http.ResponseWriter, method string, a *simAccount, part []string) {
+	out := []map[string]any{}
+	switch what := strings.Join(part, "/"); {
+	case what == "federated-identity":
+		for _, alias := range a.links {
+			out = append(out, map[string]any{"identityProvider": alias})
+		}
+	case part[0] == "federated-identity" && method == http.MethodDelete:
+		a.links = slices.DeleteFunc(a.links, func(alias string) bool { return alias == part[1] })
+	case what == "consents":
+		out = append(out, map[string]any{"clientId": "consented"})
+		if len(a.offline) > 0 {
+			out = append(out, map[string]any{"clientId": "app", "additionalGrants": []map[string]any{{"client": "app-id", "key": "Offline Token"}}})
+		}
+	case what == "offline-sessions/app-id":
+		for _, id := range a.offline {
+			out = append(out, map[string]any{"id": id})
+		}
+	case what == "logout" && method == http.MethodPost:
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 func (s *simRealm) user(id string) kcUser {
@@ -189,8 +223,9 @@ func TestTheCustomersInARealmAreLeftAlone(t *testing.T) {
 
 // A realm holds one account per address. A customer's account with an owner's
 // address is switched off, whoever marked it, and gets no right; the other
-// owners are served. The Organization switches it on again once it has another
-// address, not before.
+// owners are served. Its link to the Sovereign's realm and its sessions go with
+// it, also when somebody else switched it off; a link to another realm stays.
+// The Organization switches it on again once it has another address, not before.
 func TestACustomersAccountNeverBecomesAMembers(t *testing.T) {
 	s := &simRealm{accounts: map[string]*simAccount{
 		"c1": {email: "a-owner@bank.example", mark: "somebody-else"}, "c2": {email: "customer@mail.example"},
@@ -209,14 +244,22 @@ func TestACustomersAccountNeverBecomesAMembers(t *testing.T) {
 		s.holds(t, held)
 	}
 	refused()
-	refused()
-	if len(s.wrote) > 0 {
-		t.Errorf("an account that is off was written again: %v", s.wrote)
+	c1 := s.accounts["c1"]
+	parted := []string{"DELETE /users/c1/federated-identity/" + brokerAlias, "POST /users/c1/logout", "DELETE /sessions/one", "DELETE /sessions/two"}
+	for _, off := range []bool{false, true} {
+		want := parted
+		if !off {
+			want = append([]string{"PUT /users/c1"}, parted...)
+		}
+		c1.off, c1.links, c1.offline = off, []string{"elsewhere", brokerAlias}, []string{"one", "two"}
+		refused()
+		if !slices.Equal(s.wrote, want) || !slices.Equal(c1.links, []string{"elsewhere"}) || c1.mark != "somebody-else" {
+			t.Errorf("an account that was off = %v: %+v, written %v, want %v", off, c1, s.wrote, want)
+		}
 	}
-	s.accounts["c1"].off = false
 	refused()
-	if s.accounts["c1"].mark != "somebody-else" || !slices.Equal(s.wrote, []string{"PUT /users/c1"}) {
-		t.Errorf("the account that was switched on again: %+v, written %v", s.accounts["c1"], s.wrote)
+	if !slices.Equal(s.wrote, []string{"POST /users/c1/logout"}) {
+		t.Errorf("an account that is off and parted: written %v", s.wrote)
 	}
 
 	s.accounts["c1"].off, s.accounts["c1"].email = false, "renamed@mail.example"
@@ -229,14 +272,35 @@ func TestACustomersAccountNeverBecomesAMembers(t *testing.T) {
 	})
 }
 
-// An account that could not be switched off is said to be on still.
-func TestAHeldAddressThatStaysOnIsReported(t *testing.T) {
-	s := &simRealm{refuse: "PUT /users/c1", accounts: map[string]*simAccount{"c1": {email: "owner@bank.example"}}}
-	err := s.pass(t, true, RealmMember{Email: "owner@bank.example", Group: realmGroupAdmins})
-	if !errors.Is(err, errAddressTaken) || !strings.Contains(err.Error(), "not switched off yet") {
-		t.Errorf("refused = %v, want the taken address and the failed write", err)
+// The refusal says what became of the account: one that could not be switched
+// off is on still, one that could not be parted from the sign-ins is off.
+func TestAHeldAddressSaysWhatIsLeftToDo(t *testing.T) {
+	const on, linked, done = "on still", "its link to the Sovereign's sign-in or its sessions are there still", "switches it on again"
+	for refuse, want := range map[string]struct{ says, holds string }{
+		"":              {done, " off"},
+		"PUT /users/c1": {on, ""},
+		"DELETE /users/c1/federated-identity/" + brokerAlias: {linked, " off"},
+		"POST /users/c1/logout":                              {linked, " off"},
+		"GET /users/c1/consents":                             {linked, " off"},
+		"DELETE /sessions/one":                               {linked, " off"},
+	} {
+		s := &simRealm{refuse: refuse, accounts: map[string]*simAccount{
+			"c1": {email: "owner@bank.example", links: []string{brokerAlias}, offline: []string{"one"}},
+		}}
+		err := s.pass(t, true, RealmMember{Email: "owner@bank.example", Group: realmGroupAdmins})
+		if !errors.Is(err, errAddressTaken) {
+			t.Fatalf("refused %q: %v, want the taken address", refuse, err)
+		}
+		for _, sentence := range []string{on, linked, done} {
+			if strings.Contains(err.Error(), sentence) != (sentence == want.says) {
+				t.Errorf("refused %q: %v, want only %q", refuse, err, want.says)
+			}
+		}
+		if strings.Contains(err.Error(), "\n") {
+			t.Errorf("refused %q: more than one line: %v", refuse, err)
+		}
+		s.holds(t, map[string]string{"owner@bank.example": want.holds})
 	}
-	s.holds(t, map[string]string{"owner@bank.example": ""})
 }
 
 // In a realm without the mark nothing says whose an account is, a member group

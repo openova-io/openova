@@ -43,8 +43,9 @@ Date: 2026-12-27
    The controller knows its accounts by a mark, the attribute `openova.organization`, which only an administrator of the realm
    can see or change. An account without the mark belongs to an application of the Organization, for example a bank's customer:
    it is never removed, never taken over, and never stays in a member group. One that holds the address of an owner is
-   switched off: Keycloak would otherwise lead the owner's first sign-in into it, and its holder would go on using it. The
-   Organization settles whose account it is. The realm itself carries the same mark. In a
+   switched off, its link to the realm `sovereign` is removed and its sessions are ended, the offline ones too, at every
+   pass: Keycloak would otherwise lead the owner's sign-in into it, and its holder would go on using it. The Organization
+   settles whose account it is. The realm itself carries the same mark. In a
    realm without it nothing tells a member from a customer, a member group least of all, because the earlier path put every
    new account into the viewers' group. There the controller marks only the accounts it makes, changes no other, reports how
    many it cannot judge, and is not Ready until a sovereign-admin has settled the realm: a wrong removal cannot be undone.
@@ -111,8 +112,14 @@ workload. Consistency before availability: while Keycloak cannot be read, the la
 - The Organization page of `spec.owners` is the list of who may sign in. A person who is only invited on the console's Team
   page is not in that list and gets no account; the page says so.
 - A customer of an Organization's application who becomes an owner cannot sign in at first. The account made by the
-  application is switched off until the Organization gives it another address and switches it on again, or removes it. The
-  owner's account comes with the next pass.
+  application is switched off until the Organization gives it another address and switches it on again, or removes it. An
+  account that has the address as its user name too can only be removed, because a user name is not changed in this realm.
+  The owner's account comes with the next pass.
+- An account that was switched off this way stays off when the address leaves the list of owners, and nothing reports it:
+  the controller does not record that it was the one. A person switches it on again (`docs/RUNBOOKS.md` 2.13).
+- Until the first pass that sees both, an owner with a proven address who signs in lands in the customer's account that holds
+  this address. The same is true while Keycloak refuses to switch the account off, because it breaks the realm's user
+  profile; the condition says so.
 - A changed e-mail address in the `sovereign` realm makes the old account in the Organization's realm go and a new one come
   once `spec.owners` names the new address.
 - Without the lightweight token Keycloak would put the administration roles of every realm the client made into its token, about
