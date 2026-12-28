@@ -302,6 +302,41 @@ func TestWriteWiringRepeatsTheRequestAfterACommit(t *testing.T) {
 	}
 }
 
+// The value is in force from another source than the ConfigMap. It is committed
+// and the repository refuses the request: it is asked until Flux has applied
+// the file, and no pass fails the caller.
+func TestWriteRepeatsTheRequestForAValueInForceFromAnotherSource(t *testing.T) {
+	owner := map[string]string{fluxOwnerLabel: regionSource}
+	values := map[string]string{pairSwitch: "true"}
+	_, dyn := wiringRig(t, []*unstructured.Unstructured{listed(kitKustomization, map[string]any{pairSwitch: "true"}), regionRepository()})
+	refuse := true
+	dyn.PrependReactor("patch", "gitrepositories", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return refuse, nil, errors.New("refused")
+	})
+	for _, pass := range []struct {
+		name   string
+		git    GitWiring
+		refuse bool
+		data   map[string]string // of the ConfigMap in the cluster
+		asked  int
+	}{
+		{"commit, request refused", &recordedGit{}, true, nil, 1},
+		{"refused again", heldGit{}, true, nil, 1},
+		{"accepted", heldGit{}, false, nil, 1},
+		{"Flux applied the file", heldGit{}, false, values, 0},
+	} {
+		refuse = pass.refuse
+		dyn.ClearActions()
+		cs := k8sfake.NewSimpleClientset(configMap(WiringConfigMap, owner, pass.data), configMap("sovereign-variables", nil, nil))
+		if _, err := (Wiring{Git: pass.git, CallTimeout: testTimeout, Log: quietLog()}).Write(context.Background(), cs, dyn, []string{kitKustomization}, values); err != nil {
+			t.Errorf("%s: %v", pass.name, err)
+		}
+		if n := asksOfGit(dyn.Actions()); n != pass.asked {
+			t.Errorf("%s: the repository was asked %d times, want %d", pass.name, n, pass.asked)
+		}
+	}
+}
+
 // silentGit does not answer: a call ends only when its context does.
 type silentGit struct{ calls int }
 

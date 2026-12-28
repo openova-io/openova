@@ -183,8 +183,9 @@ func WriteWiring(ctx context.Context, cs kubernetes.Interface, dyn dynamic.Inter
 			errs = append(errs, err)
 		case owned && !committed && len(differing) > 0 && len(lacking(cm, differing)) == 0:
 			errs = append(errs, errOverridden)
-		case committed || !owned || len(differing) > 0:
-			// Asked on every pass until Flux has applied the file.
+		case committed || !owned || len(lacking(cm, values)) > 0:
+			// Asked on every pass until Flux has applied the file, also when a
+			// value is in force from another source.
 			errs = append(errs, w.askGitRepository(ctx))
 		}
 	}
