@@ -183,7 +183,7 @@ Each component below was described by a folder that held a README only, nine of 
 - OpenSearch: full-text search, log analytics and a store for security events. Not built.
 - OpenTofu as a Blueprint: not built. OpenTofu itself provisions a new Sovereign from outside the cluster, and Crossplane adopts what it created ([ADR-0011](adr/0011-opentofu-crossplane-adoption-seam.md)).
 - Stalwart as a general mail Blueprint: not built. The two Stalwart Blueprints that have a chart stay.
-- Strimzi: Apache Kafka on Kubernetes, for Applications. Not built.
+- Apache Kafka on Kubernetes, for Applications: not built and not offered. A product runs its events on its own NATS JetStream instance ([ADR-0041](adr/0041-product-events-on-an-own-jetstream-instance.md)); the chart values for that are the work of SVC-372, not merged yet.
 - Fabric: a data-integration and lakehouse product composed of the components above. Not built.
 - Relay: a communication product with mail, video, chat and WebRTC. Not built.
 
