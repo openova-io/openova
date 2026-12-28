@@ -29,7 +29,7 @@ func fieldOf(err error) string {
 func owner(t *testing.T) map[string]string {
 	key, _ := newKey(t)
 	return map[string]string{
-		credAddress: "203.0.113.7:2222", credHostKey: "SHA256:" + strings.Repeat("a", 43), credKey: key, credDisks: "nvme-one",
+		fieldAddress: "203.0.113.7:2222", fieldHostKey: "SHA256:" + strings.Repeat("a", 43), fieldKey: key, fieldDisks: "nvme-one",
 	}
 }
 
@@ -38,7 +38,7 @@ func owner(t *testing.T) map[string]string {
 func TestNormalize(t *testing.T) {
 	profile := packProfile(t)
 	good := owner(t)
-	key := good[credKey]
+	key := good[fieldKey]
 	cases := []struct {
 		name  string
 		set   map[string]string
@@ -46,39 +46,39 @@ func TestNormalize(t *testing.T) {
 		field string
 	}{
 		{"good", nil, nil, ""},
-		{"a backup store", map[string]string{credEndpoint: "https://s3.example.test", credRegion: "r", credBucket: "b", credAccessKey: "a", credSecretKey: "s"}, nil, ""},
-		{"a key pasted into a field of one line", map[string]string{credKey: strings.ReplaceAll(key, "\n", "")}, nil, ""},
-		{"a key with spaces for its line breaks", map[string]string{credKey: strings.ReplaceAll(key, "\n", " ")}, nil, ""},
-		{"the key of a stored record", map[string]string{credKey: provisioner.RedactedMarker}, nil, ""},
+		{"a backup store", map[string]string{fieldEndpoint: "https://s3.example.test", fieldRegion: "r", fieldBucket: "b", fieldAccessKey: "a", fieldSecretKey: "s"}, nil, ""},
+		{"a key pasted into a field of one line", map[string]string{fieldKey: strings.ReplaceAll(key, "\n", "")}, nil, ""},
+		{"a key with spaces for its line breaks", map[string]string{fieldKey: strings.ReplaceAll(key, "\n", " ")}, nil, ""},
+		{"the key of a stored record", map[string]string{fieldKey: provisioner.RedactedMarker}, nil, ""},
 		{"two regions", nil, func(s *providers.ProvisionSpec) { s.Regions = append(s.Regions, providers.RegionSpec{Code: "b"}) }, "regions"},
 		{"no region", nil, func(s *providers.ProvisionSpec) { s.Regions = nil }, "regions"},
 		{"a worker", nil, func(s *providers.ProvisionSpec) { s.Regions[0].WorkerCount = 1 }, "regions[0].workerCount"},
 		{"another cloud region", nil, func(s *providers.ProvisionSpec) { s.Regions[0].CloudRegion = "x" }, "regions[0].cloudRegion"},
 		{"another zone", nil, func(s *providers.ProvisionSpec) { s.Regions[0].Zone = "x" }, "regions[0].zone"},
 		{"another flavor", nil, func(s *providers.ProvisionSpec) { s.Regions[0].ControlPlaneSize = "x" }, "regions[0].controlPlaneSize"},
-		{"no address", map[string]string{credAddress: ""}, nil, "credentials." + credAddress},
-		{"a name for an address", map[string]string{credAddress: "server.example.test"}, nil, "credentials." + credAddress},
-		{"a bad port", map[string]string{credAddress: "203.0.113.7:0"}, nil, "credentials." + credAddress},
-		{"the parent itself", map[string]string{credAddress: "127.0.0.1"}, nil, "credentials." + credAddress},
-		{"no fingerprint", map[string]string{credHostKey: "ssh-ed25519 AAAA"}, nil, "credentials." + credHostKey},
-		{"a user that is a command", map[string]string{credUser: "a;b"}, nil, "credentials." + credUser},
-		{"no key", map[string]string{credKey: " "}, nil, "credentials." + credKey},
-		{"half a key", map[string]string{credKey: key[:80]}, nil, "credentials." + credKey},
-		{"a disk that changes its name", map[string]string{credDisks: "/dev/sdb"}, nil, "credentials." + credDisks},
-		{"a disk that is a path", map[string]string{credDisks: "../../sdb"}, nil, "credentials." + credDisks},
-		{"one disk twice", map[string]string{credDisks: "a,a"}, nil, "credentials." + credDisks},
-		{"three disks", map[string]string{credDisks: "a,b,c"}, nil, "credentials." + credDisks},
-		{"a bad own address", map[string]string{credNodeIP: "x"}, nil, "credentials." + credNodeIP},
-		{"a stub name server", map[string]string{credNameServers: "127.0.0.53"}, nil, "credentials." + credNameServers},
-		{"four name servers", map[string]string{credNameServers: "192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4"}, nil, "credentials." + credNameServers},
-		{"neither true nor false", map[string]string{credPermissive: "yes"}, nil, "credentials." + credPermissive},
-		{"a Pods' range too small", map[string]string{credPodCIDR: "10.50.0.0/24"}, nil, "credentials." + credPodCIDR},
-		{"a Pods' range over the server", map[string]string{credPodCIDR: "203.0.0.0/16"}, nil, "credentials." + credPodCIDR},
-		{"a Pods' range over the Services", map[string]string{credPodCIDR: "10.96.0.0/12"}, nil, "credentials." + credPodCIDR},
-		{"a Services' range the kit does not open", map[string]string{credServiceCIDR: "10.40.0.0/16"}, nil, "credentials." + credServiceCIDR},
-		{"a backup store without its bucket", map[string]string{credEndpoint: "https://s3.example.test", credRegion: "r", credAccessKey: "a", credSecretKey: "s"}, nil, "credentials." + credBucket},
-		{"a backup bucket without its store", map[string]string{credBucket: "b"}, nil, "credentials." + credEndpoint},
-		{"a backup store without encryption", map[string]string{credEndpoint: "http://s3.example.test", credBucket: "b", credAccessKey: "a", credSecretKey: "s"}, nil, "credentials." + credEndpoint},
+		{"no address", map[string]string{fieldAddress: ""}, nil, "credentials." + fieldAddress},
+		{"a name for an address", map[string]string{fieldAddress: "server.example.test"}, nil, "credentials." + fieldAddress},
+		{"a bad port", map[string]string{fieldAddress: "203.0.113.7:0"}, nil, "credentials." + fieldAddress},
+		{"the parent itself", map[string]string{fieldAddress: "127.0.0.1"}, nil, "credentials." + fieldAddress},
+		{"no fingerprint", map[string]string{fieldHostKey: "ssh-ed25519 AAAA"}, nil, "credentials." + fieldHostKey},
+		{"a user that is a command", map[string]string{fieldUser: "a;b"}, nil, "credentials." + fieldUser},
+		{"no key", map[string]string{fieldKey: " "}, nil, "credentials." + fieldKey},
+		{"half a key", map[string]string{fieldKey: key[:80]}, nil, "credentials." + fieldKey},
+		{"a disk that changes its name", map[string]string{fieldDisks: "/dev/sdb"}, nil, "credentials." + fieldDisks},
+		{"a disk that is a path", map[string]string{fieldDisks: "../../sdb"}, nil, "credentials." + fieldDisks},
+		{"one disk twice", map[string]string{fieldDisks: "a,a"}, nil, "credentials." + fieldDisks},
+		{"three disks", map[string]string{fieldDisks: "a,b,c"}, nil, "credentials." + fieldDisks},
+		{"a bad own address", map[string]string{fieldNodeIP: "x"}, nil, "credentials." + fieldNodeIP},
+		{"a stub name server", map[string]string{fieldNameServers: "127.0.0.53"}, nil, "credentials." + fieldNameServers},
+		{"four name servers", map[string]string{fieldNameServers: "192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4"}, nil, "credentials." + fieldNameServers},
+		{"neither true nor false", map[string]string{fieldPermissive: "yes"}, nil, "credentials." + fieldPermissive},
+		{"a Pods' range too small", map[string]string{fieldPodCIDR: "10.50.0.0/24"}, nil, "credentials." + fieldPodCIDR},
+		{"a Pods' range over the server", map[string]string{fieldPodCIDR: "203.0.0.0/16"}, nil, "credentials." + fieldPodCIDR},
+		{"a Pods' range over the Services", map[string]string{fieldPodCIDR: "10.96.0.0/12"}, nil, "credentials." + fieldPodCIDR},
+		{"a Services' range the kit does not open", map[string]string{fieldServiceCIDR: "10.40.0.0/16"}, nil, "credentials." + fieldServiceCIDR},
+		{"a backup store without its bucket", map[string]string{fieldEndpoint: "https://s3.example.test", fieldRegion: "r", fieldAccessKey: "a", fieldSecretKey: "s"}, nil, "credentials." + fieldBucket},
+		{"a backup bucket without its store", map[string]string{fieldBucket: "b"}, nil, "credentials." + fieldEndpoint},
+		{"a backup store without encryption", map[string]string{fieldEndpoint: "http://s3.example.test", fieldBucket: "b", fieldAccessKey: "a", fieldSecretKey: "s"}, nil, "credentials." + fieldEndpoint},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -114,8 +114,8 @@ func TestNormalize(t *testing.T) {
 // it while the engine learns which input carries which credential.
 func TestTfVars(t *testing.T) {
 	raw := owner(t)
-	raw[credEndpoint], raw[credRegion], raw[credBucket], raw[credAccessKey], raw[credSecretKey] = "https://s3.example.test", "r", "b", "a", "s"
-	raw[credNodeIP] = "192.0.2.10"
+	raw[fieldEndpoint], raw[fieldRegion], raw[fieldBucket], raw[fieldAccessKey], raw[fieldSecretKey] = "https://s3.example.test", "r", "b", "a", "s"
+	raw[fieldNodeIP] = "192.0.2.10"
 	spec := providers.ProvisionSpec{Creds: providers.ProviderCreds{Raw: raw}, Regions: []providers.RegionSpec{{Code: "home"}}}
 	vars, err := New().TfVars(spec, packProfile(t))
 	must(t, err)
@@ -245,16 +245,16 @@ func TestAnUnfitServerIsRefused(t *testing.T) {
 			m.says["machine-check"] = failed("the machine does not fit, nothing was changed. ports (443): taken. To repair: stop it.")
 		}, "ports (443): taken. To repair: stop it.", true},
 		{"another host key", func(_ *standIn, _ *registry, s *providers.ProvisionSpec) {
-			s.Creds.Raw[credHostKey] = "SHA256:" + strings.Repeat("b", 43)
+			s.Creds.Raw[fieldHostKey] = "SHA256:" + strings.Repeat("b", 43)
 		}, "and not the one given", false},
 		{"another key", func(_ *standIn, _ *registry, s *providers.ProvisionSpec) {
-			s.Creds.Raw[credKey], _ = newKey(t)
+			s.Creds.Raw[fieldKey], _ = newKey(t)
 		}, "refused the key", false},
 		{"the key is gone from the record", func(_ *standIn, _ *registry, s *providers.ProvisionSpec) {
-			delete(s.Creds.Raw, credKey)
+			delete(s.Creds.Raw, fieldKey)
 		}, "is needed again", false},
 		{"a user without rights", func(m *standIn, _ *registry, s *providers.ProvisionSpec) {
-			m.noSudo, s.Creds.Raw[credUser] = true, "admin"
+			m.noSudo, s.Creds.Raw[fieldUser] = true, "admin"
 		}, "sudo without a password", false},
 		{"no content for its processor", func(m *standIn, _ *registry, _ *providers.ProvisionSpec) {
 			m.arch = "aarch64"
@@ -293,7 +293,7 @@ func TestPostApplyBringsTheSovereignUp(t *testing.T) {
 	m, r := newStandIn(t), newRegistry(t, "arm64", false)
 	m.arch = "aarch64"
 	spec := m.spec()
-	spec.Creds.Raw[credUser] = "admin"
+	spec.Creds.Raw[fieldUser] = "admin"
 	_, err := adapter(t, r).PostApply(context.Background(), providers.PostApplyInput{Spec: spec, Outputs: outputs()})
 	must(t, err)
 	if got := m.actions(); !reflect.DeepEqual(got, []string{"machine-prepare", "machine-content", "run"}) {
@@ -377,7 +377,7 @@ func TestWipe(t *testing.T) {
 		{"something is left", func(m *standIn, _ *providers.WipeSpec) {
 			m.record, m.hasProgram, m.says["machine-remove"] = recordOf(testID, false), true, failed("this is left of the cluster: /run/k3s")
 		}, true, false, ""},
-		{"no key", func(_ *standIn, s *providers.WipeSpec) { delete(s.Creds.Raw, credKey) }, false, false, ""},
+		{"no key", func(_ *standIn, s *providers.WipeSpec) { delete(s.Creds.Raw, fieldKey) }, false, false, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -405,7 +405,7 @@ func TestWipe(t *testing.T) {
 			if !strings.Contains(strings.Join(said, "\n"), c.says) {
 				t.Fatalf("said %v, want %q", said, c.says)
 			}
-			if _, has := asked.Credentials[credKey]; has || asked.DeploymentID != testID {
+			if _, has := asked.Credentials[fieldKey]; has || asked.DeploymentID != testID {
 				t.Fatalf("the engine's request: %v", asked.DeploymentID)
 			}
 		})
@@ -438,7 +438,7 @@ func TestWhatIsThere(t *testing.T) {
 		t.Fatalf("ProbeKey = %v, %v", accepted, err)
 	}
 	other := m.creds()
-	other.Raw[credKey], _ = newKey(t)
+	other.Raw[fieldKey], _ = newKey(t)
 	if accepted, err := p.ProbeKey(ctx, other); accepted || err != nil {
 		t.Fatalf("ProbeKey of another key = %v, %v", accepted, err)
 	}
@@ -446,7 +446,7 @@ func TestWhatIsThere(t *testing.T) {
 		t.Fatalf("a machine that lets nobody in: %v %v", live, err)
 	}
 	gone := m.creds()
-	gone.Raw[credAddress] = "127.0.0.1:1"
+	gone.Raw[fieldAddress] = "127.0.0.1:1"
 	if accepted, err := p.ProbeKey(ctx, gone); accepted || err == nil {
 		t.Fatalf("ProbeKey of a silent server = %v, %v", accepted, err)
 	}
@@ -486,7 +486,7 @@ func TestTheEngineTakesTheRequest(t *testing.T) {
 	provisioner.ProvidersDir = filepath.Dir(moduleDir())
 	t.Cleanup(func() { provisioner.ProvidersDir = old })
 	raw := owner(t)
-	raw[credEndpoint], raw[credRegion], raw[credBucket], raw[credAccessKey], raw[credSecretKey] = "https://s3.example.test", "r", "b", "a", "s"
+	raw[fieldEndpoint], raw[fieldRegion], raw[fieldBucket], raw[fieldAccessKey], raw[fieldSecretKey] = "https://s3.example.test", "r", "b", "a", "s"
 	r := provisioner.Request{
 		Provider: Name, SovereignFQDN: "sov.example.test", Region: "site-1", OrgName: "o", OrgEmail: "o@example.test", HarborRobotToken: "x",
 		SSHPublicKey: "ssh-ed25519 AAAA", Regions: []provisioner.RegionSpec{{Provider: Name, CloudRegion: "site-1"}},

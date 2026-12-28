@@ -234,7 +234,7 @@ func (s *standIn) actions() []string {
 // creds are what the owner of the stand-in gives.
 func (s *standIn) creds() providers.ProviderCreds {
 	return providers.ProviderCreds{Raw: map[string]string{
-		credAddress: s.addr, credHostKey: s.hostKey, credKey: s.key, credDisks: "ata-one, /dev/disk/by-path/pci-0",
+		fieldAddress: s.addr, fieldHostKey: s.hostKey, fieldKey: s.key, fieldDisks: "ata-one, /dev/disk/by-path/pci-0",
 	}}
 }
 

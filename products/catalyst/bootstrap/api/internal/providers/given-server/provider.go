@@ -55,8 +55,8 @@ const (
 // region and the two keys of the object store are not here: the engine reads
 // them from the same fields and writes them itself.
 var tfInputs = map[string]string{
-	"object_storage_endpoint": credEndpoint,
-	"object_storage_bucket":   credBucket,
+	"object_storage_endpoint": fieldEndpoint,
+	"object_storage_bucket":   fieldBucket,
 }
 
 // Provider implements providers.CloudProvider for this pack.
@@ -150,11 +150,11 @@ func (p *Provider) Normalize(spec *providers.ProvisionSpec, profile *cloudprofil
 		return err
 	}
 	if s.address.IsLoopback() || s.address.IsUnspecified() || s.address.IsMulticast() || s.nodeIP.IsLoopback() || s.nodeIP.IsUnspecified() || s.nodeIP.IsMulticast() {
-		return bad(credAddress, "is not the address of another machine")
+		return bad(fieldAddress, "is not the address of another machine")
 	}
 	// The record of a deployment holds the marker in place of the key.
-	if spec.Creds.Get(credKey) != provisioner.RedactedMarker {
-		if _, err := parseKey(spec.Creds.Get(credKey)); err != nil {
+	if spec.Creds.Get(fieldKey) != provisioner.RedactedMarker {
+		if _, err := parseKey(spec.Creds.Get(fieldKey)); err != nil {
 			return err
 		}
 	}
@@ -511,7 +511,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 
 	// The engine's request can be written down; the key is not in it.
 	creds := maps.Clone(spec.Creds.Raw)
-	delete(creds, credKey)
+	delete(creds, fieldKey)
 	events, done := make(chan provisioner.Event, 32), make(chan struct{})
 	go func() {
 		defer close(done)
@@ -534,7 +534,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	switch removed, err := p.removeCluster(ctx, spec, progress); {
 	case err != nil:
 		out.Errors = append(out.Errors, "take the cluster off the server: "+err.Error())
-		out.ResidualOrphans = map[string][]string{"servers": {spec.Creds.Get(credAddress)}}
+		out.ResidualOrphans = map[string][]string{"servers": {spec.Creds.Get(fieldAddress)}}
 	default:
 		out.VerifiedZeroOrphans = true
 		if removed {
