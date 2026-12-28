@@ -537,7 +537,7 @@ same "the mount class of the recordings, but its objects" "$(yq -N -o=json -I=0 
   '{"provider":"openbao","parameters":{"openbaoAddress":"http://openbao.openbao.svc.cluster.local:8200","roleName":"workload","audience":"openbao"}}'
 # The path slot 63 writes the binding to, for the Context of namespace guacamole.
 bucket_path="$(yq -N 'select(.kind == "HelmRelease") | .spec.values.buckets[] | select(.consumer.namespace == "guacamole") | .binding.path' \
-  "$repo_root/clusters/_template/bootstrap-kit/63-bp-object-bucket.yaml")"
+  "$repo_root/clusters/_template/bootstrap-kit/63-bp-object-bucket.yaml" | sed -n 1p)"
 same "the binding of slot 63 for namespace guacamole" "$bucket_path" "mounted/data/guacamole/shared/binding-recordings/e2"
 same "the files the mount class mounts" "$(yq -N '.spec.parameters.objects | from_yaml | .[] | .objectName + " " + .secretPath + " " + .secretKey' "$TMP/spc.yaml")" \
   "$(for k in endpoint region bucket path-style access-key-id secret-access-key; do echo "$k $bucket_path $k"; done)"
@@ -600,7 +600,7 @@ same "where catalyst-api reaches the controller" "$(yq -N -o=json -I=0 "select(.
 # has a digest, in the region of the controller; the controller is then told
 # its address and mounts a token of the renderer's audience.
 FRAME="sha256:$(printf '2468ace013579bdf%.0s' 1 2 3 4)"
-frame_objects() { objects "$1" | { grep -F 'access-frame-renderer' || true; }; }
+frame_objects() { objects "$1" | { grep -F 'access-frame' || true; }; }
 frame_flags() { yq -N 'select(.kind == "Deployment" and .metadata.name == "access-controller") | .spec.template.spec.containers[0].args[] | select(test("^--frame-"))' "$1"; }
 same "the renderer's objects with no digest" "$(frame_objects "$TMP/slot-render.yaml")" ""
 same "the controller's frame flags with no renderer" "$(frame_flags "$TMP/slot-render.yaml")" ""
@@ -608,6 +608,7 @@ same "the controller's frame token with no renderer" "$(yq -N 'select(.kind == "
 render "$TMP/frame.yaml" --set "access.frameRenderer.image.digest=$FRAME"
 same "the renderer's objects" "$(frame_objects "$TMP/frame.yaml")" "$(printf '%s\n' "ClusterRole /bp-guacamole-access-frame-renderer" \
   "ClusterRoleBinding /bp-guacamole-access-frame-renderer" "Deployment guacamole/access-frame-renderer" \
+  "SecretProviderClass guacamole/access-frames" \
   "Service guacamole/access-frame-renderer" "ServiceAccount guacamole/access-frame-renderer")"
 render "$TMP/frame-off.yaml" --set "access.frameRenderer.image.digest=$FRAME" --set access.controller.image.digest=
 same "the renderer's objects with no controller" "$(frame_objects "$TMP/frame-off.yaml")" ""
@@ -618,14 +619,30 @@ same "the renderer's flags" "$(fr '.containers[0].args')" \
   '["--address=:8090","--recording-binding-dir=/bindings/recordings","--caller=system:serviceaccount:guacamole:access-controller"]'
 same "the renderer's replicas and strategy" "$(yq -N '(.spec.replicas | tostring) + " " + .spec.strategy.type' "$TMP/frame-deploy.yaml")" "1 Recreate"
 same "the renderer's Pod rolls with the binding's version" "$(yq -N -o=json -I=0 '.spec.template.metadata.annotations' "$TMP/frame-deploy.yaml")" \
-  '{"secrets.openova.io/recordings-binding":"mounted/data/guacamole/shared/binding-recordings/e2"}'
+  '{"secrets.openova.io/recordings-binding":"mounted/data/guacamole/shared/binding-frames/e1"}'
 same "the renderer's account" "$(fr '.serviceAccountName')" '"access-frame-renderer"'
 same "the renderer's memory limit" "$(fr '.containers[0].resources.limits.memory')" '"1Gi"'
 same "the renderer's container security" "$(fr '.containers[0].securityContext')" \
   '{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}'
 same "the renderer's mounts" "$(fr '.containers[0].volumeMounts')" \
   '[{"name":"recordings","mountPath":"/bindings/recordings","readOnly":true},{"name":"tmp","mountPath":"/tmp"},{"name":"shm","mountPath":"/dev/shm"}]'
-same "the renderer's binding of the recordings bucket" "$(fr '.volumes[] | select(.name == "recordings") | .csi.volumeAttributes.secretProviderClass')" '"access-recordings"'
+same "the renderer's binding of the recordings bucket" "$(fr '.volumes[] | select(.name == "recordings") | .csi.volumeAttributes.secretProviderClass')" '"access-frames"'
+# The renderer's key is its own (SEC-637): it reads the recordings, never the key that writes them.
+slot63="$repo_root/clusters/_template/bootstrap-kit/63-bp-object-bucket.yaml"
+frames_path="$(yq -N 'select(.kind == "HelmRelease") | .spec.values.buckets[] | select(.consumer.namespace == "guacamole" and .writePrefix == "frames/") | .binding.path' "$slot63")"
+same "the frames binding of slot 63" "$frames_path" "mounted/data/guacamole/shared/binding-frames/e1"
+same "the files the renderer's class mounts" "$(yq -N 'select(.kind == "SecretProviderClass" and .metadata.name == "access-frames") | .spec.parameters.objects | from_yaml | .[] | .objectName + " " + .secretPath + " " + .secretKey' "$TMP/frame.yaml")" \
+  "$(for k in endpoint region bucket path-style access-key-id secret-access-key; do echo "$k $frames_path $k"; done)"
+same "the renderer's class, but its objects" "$(yq -N -o=json -I=0 'select(.kind == "SecretProviderClass" and .metadata.name == "access-frames") | .spec | del(.parameters.objects)' "$TMP/frame.yaml")" \
+  "$(yq -N -o=json -I=0 'select(.kind == "SecretProviderClass" and .metadata.name == "access-recordings") | .spec | del(.parameters.objects)' "$TMP/frame.yaml")"
+same "the workloads that mount the key that writes recordings" "$(yq -N 'select(.kind == "Deployment" and (.spec.template.spec.volumes[] | select(.csi.volumeAttributes.secretProviderClass == "access-recordings"))) | .metadata.name' "$TMP/frame.yaml")" "access-controller"
+for bad in binding-recordings/e2 binding-frames/e0 ""; do
+  if render "$TMP/bad-frames.yaml" --set "access.frameRenderer.image.digest=$FRAME" --set "access.frameRenderer.binding=$bad" 2> "$TMP/bad-frames.err"; then
+    fail "the frames binding [$bad] rendered"
+  fi
+  grep -qF "access.frameRenderer.binding \"$bad\" is not binding-frames/e<N>" "$TMP/bad-frames.err" || fail "the frames binding [$bad] failed for another reason: $(cat "$TMP/bad-frames.err")"
+  echo "PASS: the frames binding [$bad] fails the render"
+done
 same "the renderer's Service" "$(yq -N -o=json -I=0 'select(.kind == "Service" and .metadata.name == "access-frame-renderer") | .spec' "$TMP/frame.yaml")" \
   '{"type":"ClusterIP","selector":{"app.kubernetes.io/name":"access-frame-renderer","app.kubernetes.io/instance":"guacamole"},"ports":[{"name":"http","port":8090,"targetPort":"http","protocol":"TCP"}]}'
 same "the node ports of every Service" "$(yq -N 'select(.kind == "Service") | .spec.ports[] | select(has("nodePort")) | .nodePort' "$TMP/frame.yaml")" ""
