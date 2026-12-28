@@ -452,14 +452,19 @@ func (e *refusedKey) Error() string { return "CredentialRefused: " + e.said }
 
 // probe is probeOf for the first cloud.
 func (p *pivot) probe(ctx context.Context, creds map[string]string, name string) (string, error) {
-	return p.probeOf(ctx, p.kit.provider, creds, name)
+	vars, err := p.custodyFile(ctx, varsName)
+	if err != nil {
+		return "", err
+	}
+	return p.probeOf(ctx, p.kit.provider, vars, creds, name)
 }
 
 // probeOf asks the cloud of the provider whether it accepts the key creds, which
 // the texts call name, so that a dead key is said here in the cloud's words and
-// not by a failed plan. A pack that cannot probe leaves the judgement to the plan gate.
-func (p *pivot) probeOf(ctx context.Context, provider string, creds map[string]string, name string) (string, error) {
-	in, err := json.Marshal(map[string]interface{}{"credentials": creds})
+// not by a failed plan. vars are the variables of that cloud's bootstrap run.
+// A pack that cannot probe leaves the judgement to the plan gate.
+func (p *pivot) probeOf(ctx context.Context, provider string, vars []byte, creds map[string]string, name string) (string, error) {
+	in, err := ProbeInput(vars, creds)
 	if err != nil {
 		return "", err
 	}

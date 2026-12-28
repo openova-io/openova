@@ -30,7 +30,8 @@ var (
 
 func awsTfvars() []byte {
 	b, _ := json.Marshal(map[string]interface{}{"aws_access_key": awsKeyFix["aws_access_key"], "aws_secret_key": awsKeyFix["aws_secret_key"],
-		"dynadot_key": dynadotFix, "regions": []string{peerID}})
+		"dynadot_key": dynadotFix, "region": "cloud-region-2",
+		"regions": []map[string]string{{"code": peerID, "cloud_region": "cloud-region-2"}}})
 	return b
 }
 

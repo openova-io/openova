@@ -386,6 +386,15 @@ func (f *fakeIdentity) run(_ context.Context, _ string, _ []string, stdin []byte
 		if err := json.Unmarshal(stdin, &in); err != nil {
 			return nil, []byte("bad input"), 1, nil
 		}
+		// The pack whose cloud has an address of its own gets it with the region
+		// and the TLS setting beside the key, another pack gets the key alone.
+		for name, want := range callFix {
+			got, given := in.Credentials[name]
+			if (args[2] == "huawei" && got != want) || (args[2] != "huawei" && given) {
+				return nil, []byte("the setting " + name + " is wrong for " + args[2]), 1, nil
+			}
+			delete(in.Credentials, name)
+		}
 		f.probes = append(f.probes, in.Credentials)
 		// The cloud rejects a key it never had (refuse) and, once revoked or
 		// deleted, the bootstrap key; it accepts every other key.
@@ -532,9 +541,24 @@ func newFixture(t *testing.T, mode string) *fixture {
 	return f
 }
 
-// withFiles makes the custody bundle hold these files, each a small state.
+// callFix are the settings of a call to the fixture's huawei cloud.
+var callFix = map[string]string{"region": "cloud-region-1", "cloud_api_domain": "cloud.example.test", "cloud_api_insecure_tls": "true"}
+
+// firstCloudVars are the variables of the first cloud's bootstrap run, with an
+// API address when its pack declares one.
+func (f *fixture) firstCloudVars() string {
+	vars := map[string]interface{}{"region": "r-1", "regions": []map[string]string{{"code": "r1", "cloud_region": callFix["region"]}}}
+	if f.own.cms["flux-system/sovereign-variables"]["PROVIDER"] == "huawei" {
+		vars["cloud_api_domain"], vars["cloud_api_insecure_tls"] = callFix["cloud_api_domain"], callFix["cloud_api_insecure_tls"]
+	}
+	b, _ := json.Marshal(vars)
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+// withFiles makes the custody bundle hold these files, each a small state, and
+// the variables of the first cloud's run.
 func (f *fixture) withFiles(names ...string) {
-	files := map[string]string{}
+	files := map[string]string{varsName: f.firstCloudVars()}
 	for _, n := range names {
 		files[n] = base64.StdEncoding.EncodeToString([]byte(`{"version":4,"serial":3,"lineage":"lin-1"}`))
 	}
@@ -926,6 +950,7 @@ func TestBootKeyReadThroughThePivotsMapping(t *testing.T) {
 	// A hetzner Sovereign with a supplied key: the probes carry the token.
 	f := newFixture(t, "supplied")
 	f.own.cms["flux-system/sovereign-variables"]["PROVIDER"] = "hetzner"
+	f.withFiles("terraform.tfstate")
 	f.own.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = strings.ReplaceAll(regionsFix("hetzner"), "huawei", "hetzner")
 	f.status()[pivot.KeyBootstrapSecretKeys] = `{"hcloud_token":"hcloud-token"}`
 	f.status()[pivot.KeyBringUpReaders] = "[]"

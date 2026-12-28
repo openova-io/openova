@@ -221,7 +221,8 @@ func TestBaseKeepsSecretsInTheStore(t *testing.T) {
 	leaky := newWorld(t, "huawei", "supplied")
 	leaky.setOwnKey(ownKeyFix)
 	vars, _ := json.Marshal(map[string]interface{}{"huawei_access_key": bootKey["access_key"], "huawei_secret_key": bootKey["secret_key"],
-		"huawei_project_id": bootKey["project_id"], "dynadot_key": dynadotFix, "admin_seed": seedFix, "regions": []string{selfFix, dynadotFix}})
+		"huawei_project_id": bootKey["project_id"], "dynadot_key": dynadotFix, "admin_seed": seedFix, settingAPIDomain: callFix[settingAPIDomain], settingInsecureTLS: callFix[settingInsecureTLS],
+		"regions": []map[string]string{{"code": selfFix, "cloud_region": callFix[settingRegion]}, {"code": dynadotFix}}})
 	files, _ := json.Marshal(map[string]string{"terraform.tfstate": base64.StdEncoding.EncodeToString(stateDoc(lineageFix, 9, 3)),
 		"tofu.auto.tfvars.json": base64.StdEncoding.EncodeToString(vars)})
 	leaky.kv[custodyPath]["files"] = string(files)
@@ -327,7 +328,8 @@ func TestRefusals(t *testing.T) {
 		{"kit: not a pack", "supplied", kit("PROVIDER", "../huawei"), "is not the name of a provider pack"},
 		{"kit: no status ConfigMap", "supplied", func(w *world) { delete(w.cms, "catalyst/self-sovereign-cutover-status") }, "the cutover creates it before its first step"},
 		{"bundle: another deployment", "supplied", bundle("deploymentId", "dep-other"), `is of deployment "dep-other"`},
-		{"bundle: no state", "supplied", bundle("files", `{}`), "holds no file terraform.tfstate"},
+		{"bundle: no state", "supplied", func(w *world) { w.addCustody(map[string][]byte{"terraform.tfstate": nil}) }, "holds no file terraform.tfstate"},
+		{"bundle: no variables", "supplied", bundle("files", `{}`), "holds no file " + varsName},
 		{"bundle: files not JSON", "supplied", bundle("files", `x`), "is not a JSON object of files"},
 		{"bundle: not base64", "supplied", bundle("files", `{"terraform.tfstate":"%%"}`), "is not base64"},
 		{"bundle: none", "supplied", func(w *world) { delete(w.kv, custodyPath) }, "the parent stores it at the hand-over"},

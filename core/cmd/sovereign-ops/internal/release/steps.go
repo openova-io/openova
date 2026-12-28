@@ -82,6 +82,7 @@ type releaser struct {
 	// The object storage's key pair in the own key and in the bootstrap key;
 	// nil when the object storage does not sign with the cloud key.
 	storageOwn, storageBoot map[string]string
+	vars                    []byte // firstVars
 }
 
 // accessGit is the bootstrap units ownership-pivot recorded and the root of
@@ -218,9 +219,38 @@ func (r *releaser) bootKey(ctx context.Context) (map[string]string, error) {
 // errNoProbe is a pack that has no way to ask its cloud about a key.
 var errNoProbe = errors.New("cannot probe a key")
 
+// firstVars are the variables of the first cloud's bootstrap run, a file of the
+// custody bundle.
+func (r *releaser) firstVars(ctx context.Context) ([]byte, error) {
+	if r.vars != nil {
+		return r.vars, nil
+	}
+	rec, err := r.bao.get(ctx, custodyPath)
+	if err != nil {
+		return nil, err
+	}
+	if id, _ := rec["deploymentId"].(string); id != r.kit.deploymentID {
+		return nil, fmt.Errorf("the custody bundle %s belongs to deployment %q, not %s", custodyPath, id, r.kit.deploymentID)
+	}
+	enc, err := custodybundle.Files(ctx, rec, r.bao.get)
+	if err != nil {
+		return nil, err
+	}
+	vars, err := base64.StdEncoding.DecodeString(enc[varsName])
+	if err != nil || len(vars) == 0 {
+		return nil, fmt.Errorf("the custody bundle %s holds no file %s: whether the cloud accepts a key cannot be asked without it", custodyPath, varsName)
+	}
+	r.vars = vars
+	return vars, nil
+}
+
 // oldKeyDead probes the cloud with key: true when the cloud rejects it.
 func (r *releaser) oldKeyDead(ctx context.Context, key map[string]string) (bool, error) {
-	in, err := json.Marshal(map[string]interface{}{"credentials": key})
+	vars, err := r.firstVars(ctx)
+	if err != nil {
+		return false, err
+	}
+	in, err := pivot.ProbeInput(vars, key)
 	if err != nil {
 		return false, err
 	}
@@ -1244,6 +1274,9 @@ func cloudList(first string, states []pivot.GroupState) string {
 
 // stateName is the state file of one working directory of the parent.
 const stateName = "terraform.tfstate"
+
+// varsName is the file of the custody bundle with a bootstrap run's variables.
+const varsName = "tofu.auto.tfvars.json"
 
 // everyStateHeld makes sure the custody bundle rec holds a state for every
 // cloud of the Sovereign. The parent erases the working directory of each cloud

@@ -63,7 +63,8 @@ func stateDoc(l string, s, n int) []byte {
 // pack's names, and a secret that is no cloud key.
 func custodyTfvars() []byte {
 	b, _ := json.Marshal(map[string]interface{}{"huawei_access_key": bootKey["access_key"], "huawei_secret_key": bootKey["secret_key"],
-		"huawei_project_id": bootKey["project_id"], "dynadot_key": dynadotFix, "admin_seed": seedFix, "regions": []string{selfFix}})
+		"huawei_project_id": bootKey["project_id"], "dynadot_key": dynadotFix, "admin_seed": seedFix, settingAPIDomain: callFix[settingAPIDomain], settingInsecureTLS: callFix[settingInsecureTLS],
+		"regions": []map[string]string{{"code": selfFix, "cloud_region": callFix[settingRegion]}}})
 	return b
 }
 
@@ -235,6 +236,14 @@ func newWorld(t *testing.T, provider, mode string) *world {
 	files, _ := json.Marshal(map[string]string{"terraform.tfstate": base64.StdEncoding.EncodeToString(stateDoc(lineageFix, 9, 3)),
 		"tofu.auto.tfvars.json": base64.StdEncoding.EncodeToString(custodyTfvars())})
 	w.kv[custodyPath] = map[string]interface{}{"deploymentId": deployment, "sovereignFqdn": "t42.omani.works", "files": string(files)}
+	if provider != "huawei" { // no other pack declares the settings of a call
+		var vars map[string]interface{}
+		must(t, json.Unmarshal(custodyTfvars(), &vars))
+		delete(vars, settingAPIDomain)
+		delete(vars, settingInsecureTLS)
+		b, _ := json.Marshal(vars)
+		w.addCustody(map[string][]byte{varsName: b})
+	}
 	own, _ := json.Marshal(map[string]interface{}{"identity": "sovereign-" + deployment, "keyId": "key-1", "credentials": ownKeyFix})
 	w.identity = string(own)
 	return w
@@ -642,13 +651,12 @@ func (f identityFake) probe(stdin []byte, args []string) ([]byte, []byte, int, e
 		w.t.Errorf("provider-identity %v: the arguments are the verb and --provider <pack>, nothing else", args)
 	}
 	w.probes = append(w.probes, stdin)
-	var in struct{ Credentials map[string]string }
-	must(w.t, json.Unmarshal(stdin, &in))
-	if in.Credentials[field] == "" {
+	creds := onlyKey(w.t, args[2], stdin)
+	if creds[field] == "" {
 		w.t.Errorf("provider-identity %v: the key is not one of that cloud", args)
 	}
 	switch {
-	case w.refuse[in.Credentials[field]]:
+	case w.refuse[creds[field]]:
 		return []byte(`{"accepted":false}`), []byte("status 401: the key does not exist"), 3, nil
 	case w.silent == args[2]:
 		return nil, []byte("no answer"), 1, nil

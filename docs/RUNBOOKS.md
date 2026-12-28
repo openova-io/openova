@@ -1340,6 +1340,10 @@ The key of a further cloud goes the way of the first one. The step asks that clo
 
 A Sovereign that an earlier release took over on its first cloud only needs no act either: *parent-release* finds the further cloud missing, sets `pivotOwed`, and the next run takes over the others.
 
+That needs the newer image of the API too, because an older one does not read `pivotOwed`. With an older API nothing is erased at the parent: *parent-release* fails with the name of the group, and after three repetitions the engine halts. Update the API image. The update alone does not start a halted cutover: press **Resume cutover** on the cutover card, or call `POST /api/v1/sovereign/cutover/start` as the sovereign-admin. The steps that ended well are not run again, except ownership-pivot, which takes over the missing cloud.
+
+**What a question about a key needs.** A cloud whose API address belongs to one installation is asked with that address, the region and the TLS setting beside the key. The steps read them where the Sovereign already holds them: *ownership-pivot* and *parent-release* in `tofu.auto.tfvars.json` of the custody bundle (a further cloud's in the folder of its group), *rotate-credential* in the ConfigMap `catalyst-infra/sovereign-base-inputs`. They are no part of the key, and no step stores them with it.
+
 The step compares each state in the bucket with the one it was handed. Where the bucket holds the same lineage and serial with other resources, the step stops and pushes nothing over it. No normal run makes such a state. Keep the object, find out who wrote it, and compare it with the file of the custody bundle before anything is removed.
 
 **An older parent.** A new Sovereign still sends `cloudCredentialRevoked: true` in the body of the release call, because an older parent refuses the call without it, and adds `credential=adopted` to the address. An older parent ignores the address part and logs the release with that field, which is not true: the key was kept. A parent that knows it writes `credentialAdopted: true` on the record. An older parent also reports no comparison, so the key counts as shared.

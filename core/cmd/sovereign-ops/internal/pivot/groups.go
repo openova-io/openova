@@ -317,12 +317,12 @@ func (p *pivot) storedKey(ctx context.Context, provider string) (creds map[strin
 // dead the cloud's words). When the cloud refuses both the step fails and the
 // request names this provider, so that the route takes another key for it. No
 // step asks anyone to write into the store.
-func (p *pivot) workingKey(ctx context.Context, g CloudGroup, boot, own map[string]string, held bool) (key map[string]string, kept bool, dead string, err error) {
+func (p *pivot) workingKey(ctx context.Context, g CloudGroup, vars []byte, boot, own map[string]string, held bool) (key map[string]string, kept bool, dead string, err error) {
 	name := "the key the cloud was created with"
 	if held {
 		name = "the key at " + kvMount + "/" + OwnKeyPath(g.Provider)
 	}
-	_, err = p.probeOf(ctx, g.Provider, own, name)
+	_, err = p.probeOf(ctx, g.Provider, vars, own, name)
 	if err == nil {
 		return own, held, "", nil
 	}
@@ -330,7 +330,7 @@ func (p *pivot) workingKey(ctx context.Context, g CloudGroup, boot, own map[stri
 		return nil, false, "", err
 	}
 	if held && !maps.Equal(own, boot) {
-		if _, err = p.probeOf(ctx, g.Provider, boot, "the key the cloud was created with"); err == nil {
+		if _, err = p.probeOf(ctx, g.Provider, vars, boot, "the key the cloud was created with"); err == nil {
 			return boot, false, dead, nil
 		}
 		words := refusal(err)
@@ -363,7 +363,7 @@ func (p *pivot) planGroup(ctx context.Context, g CloudGroup, facts map[string]st
 	if err != nil {
 		return "", err
 	}
-	own, held, dead, err := p.workingKey(ctx, g, boot, own, held)
+	own, held, dead, err := p.workingKey(ctx, g, raw, boot, own, held)
 	if err != nil {
 		return "", err
 	}
@@ -461,7 +461,11 @@ func (p *pivot) groupPlansHold(ctx context.Context) (bool, string, error) {
 			return false, "the plan of " + g.String() + " was not made with the key at " + kvMount + "/" + OwnKeyPath(g.Provider), nil
 		}
 		if p.status[ownerwait.KeyRequest] != "" {
-			if _, err := p.probeOf(ctx, g.Provider, creds, "the key at "+kvMount+"/"+OwnKeyPath(g.Provider)); err != nil {
+			vars, err := p.custodyFile(ctx, g.folder(p.kit.deploymentID)+varsName)
+			if err != nil {
+				return false, "", err
+			}
+			if _, err := p.probeOf(ctx, g.Provider, vars, creds, "the key at "+kvMount+"/"+OwnKeyPath(g.Provider)); err != nil {
 				if words := refusal(err); words != "" {
 					return false, words, nil
 				}
