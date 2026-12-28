@@ -19,7 +19,6 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"gopkg.in/yaml.v3"
-	authnv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -35,6 +34,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller/sacallertest"
 )
 
 // The caller of the tests and its entry.
@@ -62,18 +62,9 @@ func newSigner(t *testing.T) *handoverjwt.Signer {
 }
 
 // reviewer is a cluster that holds objects and whose TokenReview resolves
-// every token to user, or refuses it when user is "".
+// every token to user, made for this route, or refuses it when user is "".
 func reviewer(user string, objects ...k8sruntime.Object) Clients {
-	client := fakek8s.NewClientset(objects...)
-	client.PrependReactor("create", "tokenreviews", func(action clienttesting.Action) (bool, k8sruntime.Object, error) {
-		out := action.(clienttesting.CreateAction).GetObject().(*authnv1.TokenReview).DeepCopy()
-		if user == "" {
-			out.Status = authnv1.TokenReviewStatus{Error: "token expired"}
-		} else {
-			out.Status = authnv1.TokenReviewStatus{Authenticated: true, User: authnv1.UserInfo{Username: user}}
-		}
-		return true, out, nil
-	})
+	client := sacallertest.Cluster(user, CallerAudience, objects...)
 	return func() (kubernetes.Interface, error) { return client, nil }
 }
 
@@ -209,6 +200,20 @@ func TestIssueLife(t *testing.T) {
 
 // TestIssueRefusals: every refusal of the contract, with its status and
 // code, and no audit event for any of them.
+// TestIssueTakesItsOwnToken: the agent-token route takes a token made for it
+// and refuses one made for another service.
+func TestIssueTakesItsOwnToken(t *testing.T) {
+	sacallertest.RouteTakesItsOwnToken(t, testCaller, CallerAudience, http.StatusOK, http.StatusBadGateway,
+		func(t *testing.T, review clienttesting.ReactionFunc) int {
+			f := newFixture(t, testCaller)
+			client := fakek8s.NewClientset()
+			client.PrependReactor("create", "tokenreviews", review)
+			f.tokens.clients = func() (kubernetes.Interface, error) { return client, nil }
+			code, _ := issue(t, f.tokens, "projected", `{"organization": "acme", "agent": "correlator", "tier": "viewer"}`)
+			return code
+		})
+}
+
 func TestIssueRefusals(t *testing.T) {
 	good := `{"organization": "acme", "agent": "correlator", "tier": "viewer"}`
 	cases := []struct {

@@ -54,8 +54,9 @@ const (
 	// DefaultCatalystAPIURL is the in-cluster address of catalyst-api.
 	DefaultCatalystAPIURL = "http://catalyst-api.catalyst-system.svc.cluster.local:8080"
 	// DefaultServiceAccountIdentityFile is the projected ServiceAccount token
-	// this service presents to catalyst-api.
-	DefaultServiceAccountIdentityFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	// this service presents to catalyst-api. The chart projects it with the
+	// audience catalyst-organizations, so it is good for that route alone.
+	DefaultServiceAccountIdentityFile = "/var/run/secrets/catalyst-api/token"
 	// internalOrganizationsPath is the route of catalyst-api.
 	internalOrganizationsPath = "/api/v1/internal/organizations"
 	// organizationAPITimeout bounds one call: catalyst-api waits for Flux to

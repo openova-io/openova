@@ -48,6 +48,10 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
+// Audience is the audience of the ServiceAccount token the storefront's Organization
+// routes take (SEC-639).
+const Audience = "catalyst-organizations"
+
 const (
 	// ProvisioningServiceAccount is the TokenReview username of the
 	// provisioning service: ServiceAccount provisioning in namespace
@@ -206,7 +210,7 @@ func (rt *Route) authenticate(w http.ResponseWriter, r *http.Request) bool {
 		refuse(w, http.StatusServiceUnavailable, "no-cluster-client", "the caller's token cannot be reviewed: catalyst-api has no client of its cluster")
 		return false
 	}
-	user, err := sacaller.Validate(r.Context(), core, bearer)
+	user, err := sacaller.Validate(r.Context(), core, Audience, bearer)
 	if err != nil {
 		refuse(w, http.StatusBadGateway, "token-review-failed", err.Error())
 		return false
