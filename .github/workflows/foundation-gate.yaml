@@ -21,8 +21,9 @@ name: foundation-gate
 #   harness    pull requests only: the row map guard (tools/guards/cmd/check-uat-row-map) and the self-test
 #              of the browser harness (products/catalyst/bootstrap/ui/e2e/gate/self-test/run.sh).
 #   candidate  with candidate_id only: scripts/release-candidate.sh verify; live needs it green.
-#   addresses  environment gate: reads the control-plane addresses of every region with kubectl
-#              (scripts/gate-outside-dial.py addresses), on its machine or in a Job on the parent;
+#   addresses  environment gate: reads the control-plane addresses of every region with kubectl, from its
+#              nodes or, when they state none, from the installation's network registry
+#              (scripts/gate-parent-job.sh region-addresses), on its machine or in a Job on the parent;
 #              in parent execution it first builds or finds the images of the Job.
 #   outside    on a runner hosted by GitHub, whose address is in no list of the Sovereign's
 #              firewall: scripts/gate-outside-dial.py dial opens a TCP connection to port 6443 of
@@ -230,6 +231,8 @@ on:
       # The transcription sample (PRD) and the conformance Job (the report test).
       - 'platform/speech/chart/**'
       - 'platform/conformance/chart/**'
+      # The mail Blueprint publishes the address BSS-G01 asks (TestAppHostLabelMirrorsTheMailBlueprint).
+      - 'platform/stalwart-tenant/blueprint.yaml'
       # The CRDs of the platform chart (CTL intent, lock and rebuild); its other files change with every release bump.
       - 'products/catalyst/chart/crds/**'
       # The Flux values (CTL rebuild), the metadata deny policy, the claim XRDs (CLD-G18, WAF, INF-G03), the capability probe (CLD-G18/G19).
@@ -512,8 +515,12 @@ jobs:
           else
             for r in a b; do
               kubectl --kubeconfig "$d/$r.yaml" get nodes -o json > "$d/$r.json"
+              for o in kube-system/cilium-config flux-system/sovereign-network-registry; do # for a region whose nodes state no outside address
+                kubectl --kubeconfig "$d/$r.yaml" -n "${o%/*}" get configmap "${o#*/}" --ignore-not-found -o json >> "$d/$r.json" \
+                  || echo "::warning::the ConfigMap $o of region $r could not be read"
+              done
             done
-            list="$(python3 scripts/gate-outside-dial.py addresses "$d/a.json" "$d/b.json")"
+            list="$(bash scripts/gate-parent-job.sh region-addresses "$d/a.json" "$d/b.json" | python3 scripts/gate-outside-dial.py addresses)"
           fi
           echo "list=$list" >> "$GITHUB_OUTPUT"
           echo "Control-plane addresses: $list" >> "$GITHUB_STEP_SUMMARY"

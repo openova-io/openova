@@ -517,7 +517,7 @@ func (r *fgtRun) signAs(ctx context.Context, csr, cn, urn string) (string, error
 	if strings.Count(sa, ".") != 2 {
 		return "", fmt.Errorf("the API server returned no token for %s/%s", r.c.org, fgtSA)
 	}
-	res, err := r.c.kubectl(r.region, ctx, strings.NewReader(fgtSignInput(sa, csr, cn, urn)), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
+	res, err := r.c.kubectl(r.region, ctx, strings.NewReader(secBaoEnv+fgtSignInput(sa, csr, cn, urn)), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
 	if err != nil {
 		return "", fmt.Errorf("the signing script in %s/%s failed; its output is not shown because it may hold a token or a key", secScopeBaoNS, pods[0])
 	}

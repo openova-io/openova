@@ -12,7 +12,7 @@ description: |
   packages or reboots itself (ADR-0046); kured reboots a node that needs it,
   one node at a time, inside its reboot span.
 type: application
-version: 0.1.6
+version: 0.1.7
 appVersion: "1.23.0"
 keywords: [catalyst, blueprint, kured, reboot, unattended-upgrades, node-patching]
 maintainers:

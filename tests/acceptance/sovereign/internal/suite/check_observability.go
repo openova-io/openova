@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,9 +60,14 @@ import (
 //     waits for exactly one resolved event with the same alertId; no third
 //     event of the alert may follow within the settle time.
 //
-// The reads go through kubectl get, and the HTTP and bus calls through kubectl
-// port-forward to the Services, so the stores and the bus answer the check
-// whatever their network policies admit. The check creates no object. What it
+// The reads go through kubectl get, and the calls of the stores and of the bus
+// through kubectl port-forward to the Services, so they answer the check
+// whatever their network policies admit. The writes to the collector do not: a
+// port-forward connects to the loopback address of the pod, and the receivers
+// listen on the pod's own address alone, so it only ever ends in an EOF. The
+// check writes as a caller does, through the Service, from a dial Pod in the
+// namespace that the collector's policy admits; the Pod is the one object the
+// check creates, and it deletes it before the step ends. What the check
 // writes stays in the stores until their retention drops it; the alert is
 // posted with an end 15 minutes after its start, so the Alertmanager resolves
 // it by itself, and the check resolves it at once also when a step after the
@@ -70,6 +76,9 @@ const observabilityID = "FND-G19"
 
 const (
 	obsCollectorNS = "opentelemetry"
+	// obsWriterNS is the namespace that the collector's policy admits on its
+	// OTLP ports.
+	obsWriterNS    = "catalyst-system"
 	obsCollector   = "opentelemetry-opentelemetry-collector"       // the Service
 	obsCollectorDS = "opentelemetry-opentelemetry-collector-agent" // the DaemonSet behind it
 	// obsCollectors selects every workload that is a telemetry collector: the
@@ -381,22 +390,73 @@ func obsRejected(body []byte) (int64, error) {
 	return n, nil
 }
 
-// telemetry judges step 2.
-func (c observabilityCheck) telemetry(ctx context.Context, s *obsSession, run string, ev Evidence) error {
-	p, err := newObsProbe(run, s.r.ID, c.now())
+// obsWriteScript runs in the dial Pod as `sh -s -- <url> <seconds> <body>`. It
+// posts the body as JSON and prints the body of the answer, then on two lines
+// of their own the exit code of wget and what wget said, which with -S holds
+// the status line of the answer. It judges nothing.
+const obsWriteScript = `{ said=$(wget -S -q -O - -T "$2" --header "Content-Type: application/json" --post-data "$3" "$1" 2>&1 1>&3); rc=$?; } 3>&1
+echo
+echo "write_rc=$rc"
+echo "write_said=$(printf '%s' "$said" | tr '\r\n' '  ')"
+`
+
+var obsWritten = regexp.MustCompile(`(?s)^(.*)\nwrite_rc=(\d+)\nwrite_said=([^\n]*)\n?$`)
+var obsStatusLine = regexp.MustCompile(`HTTP/\d(?:\.\d)? (\d{3})`)
+
+// obsWriteAnswer reads the output of obsWriteScript. A write whose answer has
+// no status line, or that wget broke off after a 2xx, is an error.
+func obsWriteAnswer(out []byte) (int, []byte, error) {
+	m := obsWritten.FindSubmatch(out)
+	if m == nil {
+		return 0, nil, fmt.Errorf("the dial Pod printed no result: %s", api.Snippet(out))
+	}
+	l := obsStatusLine.FindSubmatch(m[3])
+	if l == nil {
+		return 0, nil, fmt.Errorf("no answer (wget ended with %s): %s", m[2], api.Snippet(m[3]))
+	}
+	status, err := strconv.Atoi(string(l[1]))
+	if err != nil {
+		return 0, nil, err
+	}
+	if status/100 == 2 && string(m[2]) != "0" {
+		return 0, nil, fmt.Errorf("the answer %d broke off (wget ended with %s): %s", status, m[2], api.Snippet(m[3]))
+	}
+	return status, m[1], nil
+}
+
+// write sends the three requests of a probe to the collector, each once, from
+// a dial Pod that it deletes before it returns.
+func (c observabilityCheck) write(ctx context.Context, r kube.Region, run string, p obsProbe) (err error) {
+	from := DialSource{Namespace: obsWriterNS}
+	to := DialTarget{Namespace: obsOTLP.ns, Service: obsOTLP.service, Port: obsOTLP.port}
+	d := &Dialer{Kubectl: c.kubectl, Region: r, Run: run}
+	defer func() { err = errors.Join(err, d.Stop(ctx)) }()
+	if err := d.Start(ctx, []DialSource{from}); err != nil {
+		return err
+	}
+	res, err := d.Dial(ctx, from, to)
 	if err != nil {
 		return err
 	}
-	ev["value"], ev["line"], ev["trace_id"], ev["span"] = p.value, p.line, p.traceID, p.span
+	if res.Outcome != DialConnected {
+		return fmt.Errorf("the dial from the namespace %s to %s port %d: %s (%s); the control dial: %s",
+			from.Namespace, to.Host(), to.Port, res.Outcome, res.Output, res.Control)
+	}
+	pod := d.pods[from.key()]
 	reqs := p.otlp()
 	for _, path := range []string{"/v1/metrics", "/v1/logs", "/v1/traces"} {
 		body, err := json.Marshal(reqs[path])
 		if err != nil {
 			return err
 		}
-		status, ans, err := s.call(ctx, obsOTLP, http.MethodPost, path, body)
+		out, err := c.kubectl(r, ctx, strings.NewReader(obsWriteScript), "-n", pod.namespace, "exec", "-i", pod.name, "-c", "dial", "--",
+			"sh", "-s", "--", fmt.Sprintf("http://%s:%d%s", to.Host(), to.Port, path), strconv.Itoa(int(c.waits.call.Seconds())), string(body))
 		if err != nil {
-			return fmt.Errorf("write to the collector: %v", err)
+			return fmt.Errorf("POST %s in %s/%s: %v", path, pod.namespace, pod.name, err)
+		}
+		status, ans, err := obsWriteAnswer(out)
+		if err != nil {
+			return fmt.Errorf("POST %s: %v", path, err)
 		}
 		if status != http.StatusOK {
 			return fmt.Errorf("the collector answered POST %s with %d %s, want 200", path, status, api.Snippet(ans))
@@ -404,6 +464,19 @@ func (c observabilityCheck) telemetry(ctx context.Context, s *obsSession, run st
 		if n, err := obsRejected(ans); err != nil || n != 0 {
 			return fmt.Errorf("the collector answered POST %s with 200 but rejected %d items %s (%v)", path, n, api.Snippet(ans), err)
 		}
+	}
+	return nil
+}
+
+// telemetry judges step 2.
+func (c observabilityCheck) telemetry(ctx context.Context, s *obsSession, run string, ev Evidence) error {
+	p, err := newObsProbe(run, s.r.ID, c.now())
+	if err != nil {
+		return err
+	}
+	ev["value"], ev["line"], ev["trace_id"], ev["span"] = p.value, p.line, p.traceID, p.span
+	if err := c.write(ctx, s.r, run, p); err != nil {
+		return fmt.Errorf("write to the collector: %w", err)
 	}
 	written := c.now()
 	found := map[string]float64{}
