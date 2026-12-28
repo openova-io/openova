@@ -1332,9 +1332,9 @@ func (h *Handler) patchSecondaryCrossRegionHosts(ctx context.Context, dep *Deplo
 // drifted). A steady-state match returns changed=false so a caller can
 // gate a downstream side-effect (e.g. crossregion.InputSync's per-region
 // change report) STRICTLY on a real change and never thrash on the level-trigger re-run.
-// CLD-168: an existing destination a leave guard reports true for is not
-// written (crossregion.ApplyGuardedCopy); the error is then
-// crossregion.ErrOwnedByExternalSecret.
+// An existing destination a leave guard reports true for (CLD-168), or a database
+// Cluster owns with other content (SOV-649), is not written; the error is then
+// crossregion.ErrOwnedByExternalSecret or ErrOwnedByDatabaseCluster (ApplyGuardedCopy).
 func (h *Handler) copySecretAcrossClusters(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface, namespace string, leave ...func(*corev1.Secret) bool) (bool, error) {
 	if src == nil {
 		return false, fmt.Errorf("source Secret is nil")
@@ -1363,8 +1363,8 @@ func (h *Handler) copySecretAcrossClusters(ctx context.Context, src *corev1.Secr
 	// resourceVersions for no reason and add needless apiserver load.
 	// Update in place, orphaned: an owned copy is written too (#7922, crossregion.ApplyCopy).
 	write, changed, left := crossregion.ApplyGuardedCopy(existing, desired, leave...)
-	if left {
-		return false, crossregion.ErrOwnedByExternalSecret
+	if left != nil {
+		return false, left
 	}
 	if !write {
 		return false, nil
@@ -1389,8 +1389,8 @@ func (h *Handler) updateCopiedSecret(ctx context.Context, desired *corev1.Secret
 	// #3583: the racing creator may have already written the desired bytes —
 	// skip the redundant Update if so, unless it left the copy owned (#7922).
 	write, changed, left := crossregion.ApplyGuardedCopy(existing, desired, leave...)
-	if left {
-		return false, crossregion.ErrOwnedByExternalSecret
+	if left != nil {
+		return false, left
 	}
 	if !write {
 		return false, nil

@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T09:15:04Z` |
+| Last refreshed | `2026-12-28T13:30:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,10 +307,25 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-28T12:51 | [#11728](https://github.com/openova-io/openova/pull/11728) | #7087 | fix(nodes): a node asks the origin before the registry that  |
+| 2026-12-28T13:20 | [#11727](https://github.com/openova-io/openova/pull/11727) | #7087 | fix(kit): no release holds a helm-controller place while it  |
+| 2026-12-28T11:18 | [#11721](https://github.com/openova-io/openova/pull/11721) | #7087 | fix(openbao): a pass of the store's configuration keeps its  |
+| 2026-12-28T09:23 | [#11716](https://github.com/openova-io/openova/pull/11716) | #7087 | docs(plan): faults of a pair's install, reader rows and an A |
+| 2026-12-28T09:48 | [#11713](https://github.com/openova-io/openova/pull/11713) | #7087 | docs(plan): the tasks merged on 28 December carry their merg |
+| 2026-12-28T10:52 | [#11712](https://github.com/openova-io/openova/pull/11712) | #7087 | fix(reflector): a new namespace never waits long for its cop |
+| 2026-12-28T11:17 | [#11703](https://github.com/openova-io/openova/pull/11703) | #7087 | fix(powerdns): the zone Jobs keep their account through an u |
+| 2026-12-28T12:39 | [#11700](https://github.com/openova-io/openova/pull/11700) | #7087 | fix(api): a registration for notices is completed when a reg |
+| 2026-12-28T10:51 | [#11699](https://github.com/openova-io/openova/pull/11699) | #7087 | fix(notify): the right to send notices through the parent en |
+| 2026-12-28T10:16 | [#11680](https://github.com/openova-io/openova/pull/11680) | #7087 | fix(postgres): a follower region runs no shared database bef |
+| 2026-12-28T10:17 | [#11677](https://github.com/openova-io/openova/pull/11677) | #7087 | fix(catalyst-api): retry the owner's own access until Git is |
+| 2026-12-28T11:06 | [#11654](https://github.com/openova-io/openova/pull/11654) | #7087 | fix(secrets-lib): switching a second region on keeps every d |
+| 2026-12-28T12:39 | [#11653](https://github.com/openova-io/openova/pull/11653) | #7087 | fix(node-access): a late or changed SSH authority key runs o |
+| 2026-12-28T09:55 | [#11652](https://github.com/openova-io/openova/pull/11652) | #7087 | fix(system-upgrade-controller): a Plan's Job runs beside the |
 | 2026-12-28T06:00 | [#11649](https://github.com/openova-io/openova/pull/11649) | wrong(CTL-650) |  |
 | 2026-12-28T06:44 | [#11648](https://github.com/openova-io/openova/pull/11648) | #7087 | docs(plan): faults of a pair's install, reader rows and CTL- |
 | 2026-12-28T06:46 | [#11633](https://github.com/openova-io/openova/pull/11633) | #7087 | docs(plan): the tasks merged on 28 December carry their merg |
 | 2026-12-28T04:29 | [#11620](https://github.com/openova-io/openova/pull/11620) | #7087 | docs(plan): rows from the install of a pair and from the sec |
+| 2026-12-28T13:00 | [#11611](https://github.com/openova-io/openova/pull/11611) | #7087 | refactor(api): carry the wiring between two regions in a Con |
 | 2026-12-28T09:05 | [#11610](https://github.com/openova-io/openova/pull/11610) | #7087 | feat(agenity): agents can have Pods of their own, off by def |
 | 2026-12-28T08:56 | [#11609](https://github.com/openova-io/openova/pull/11609) | #7087 | fix(api): the second region's kubeconfig renews the child's  |
 | 2026-12-28T03:32 | [#11607](https://github.com/openova-io/openova/pull/11607) | #7087 | docs(plan): rows from the second readers of the last repairs |
@@ -322,21 +337,6 @@ flowchart LR
 | 2026-12-28T02:43 | [#11575](https://github.com/openova-io/openova/pull/11575) | #7087 | docs(plan): rows for a wipe that ends clean, events that alw |
 | 2026-12-28T03:29 | [#11574](https://github.com/openova-io/openova/pull/11574) | #7087 | fix(gate): the dial from outside takes a region's address fr |
 | 2026-12-28T09:10 | [#11571](https://github.com/openova-io/openova/pull/11571) | #7087 | fix(postgres): no superuser password on a database server (S |
-| 2026-12-28T08:49 | [#11558](https://github.com/openova-io/openova/pull/11558) | #7087 | fix(gate): read the identity administrator's password from t |
-| 2026-12-28T03:22 | [#11557](https://github.com/openova-io/openova/pull/11557) | #7087 | fix(ci-runner): a check round does not land on a busy or ful |
-| 2026-12-28T02:59 | [#11536](https://github.com/openova-io/openova/pull/11536) | #7087 | docs(access): each region runs its own access controller (AC |
-| 2026-12-27T23:41 | [#11532](https://github.com/openova-io/openova/pull/11532) | #7087 | docs(plan): rows for the move of the Organization records, a |
-| 2026-12-28T08:48 | [#11516](https://github.com/openova-io/openova/pull/11516) | #7087 | fix(catalyst-api): a test's NATS server takes its port itsel |
-| 2026-12-28T03:22 | [#11515](https://github.com/openova-io/openova/pull/11515) | #7087 | fix(contracts): the table of the mutating routes names the a |
-| 2026-12-28T03:52 | [#11514](https://github.com/openova-io/openova/pull/11514) | #7087 | docs(adr): Organization records change in one PostgreSQL tra |
-| 2026-12-27T23:18 | [#11511](https://github.com/openova-io/openova/pull/11511) | #7087 | docs(plan): rows for the 21 tasks of the gate, access, datab |
-| 2026-12-28T09:09 | [#11508](https://github.com/openova-io/openova/pull/11508) | #7087 | fix(console): the filled buttons of the resource pages are r |
-| 2026-12-28T09:08 | [#11507](https://github.com/openova-io/openova/pull/11507) | #7087 | fix(console): the sign-in page says what it opens and shows  |
-| 2026-12-28T09:07 | [#11502](https://github.com/openova-io/openova/pull/11502) | #7087 | feat(continuum): measure a declared loss of the writer regio |
-| 2026-12-27T21:37 | [#11501](https://github.com/openova-io/openova/pull/11501) | #7087 | docs(plan): the repair of the gate's checks carries its merg |
-| 2026-12-28T09:04 | [#11500](https://github.com/openova-io/openova/pull/11500) | #7087 | fix(catalyst-api): a region that missed its cloud's installa |
-| 2026-12-28T08:50 | [#11497](https://github.com/openova-io/openova/pull/11497) | #7087 | fix(gate): the gate reads the nodes and providers of an inst |
-| 2026-12-28T08:42 | [#11495](https://github.com/openova-io/openova/pull/11495) | #7087 | fix(guards): the node-port guard sees the Services Cilium ma |
 
 ---
 

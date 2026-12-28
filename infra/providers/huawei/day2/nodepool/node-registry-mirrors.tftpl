@@ -1,0 +1,16 @@
+${jsonencode(merge(
+  # The mirrors of /etc/rancher/k3s/registries.yaml, one source for every cloud
+  # (contract C5; Go form: renderRegistries of the first-boot program). While the
+  # Sovereign consumes from the origin, each name lists the origin first and this
+  # region's own registry last: containerd asks the addresses in this order for
+  # each request and waits its dial time on one that does not answer, and the own
+  # registry runs only once its Blueprint is installed (SOV-654). The cutover
+  # moves the nodes to the own registry.
+  { for n, p in projects : n => merge(
+    { endpoint = concat(origin_on ? [origin[n]] : [], [own]) },
+    { for k, r in { rewrite = lookup(hosted_rewrites, n, { "(.*)" = "${p}/$1" }) } : k => r if p != "" || contains(keys(hosted_rewrites), n) },
+  ) },
+  { (local_registry_host) = { endpoint = [own] } },
+  { for h in [origin_registry_host] : h => { endpoint = [origin_host, own] } if origin_on && !contains(keys(projects), h) },
+  { "*" = { endpoint = [own] } },
+))}

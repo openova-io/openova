@@ -150,6 +150,7 @@ func (c custodyChildren) Release(id string, tomb store.Record) error {
 		return err
 	}
 	c.h.deployments.Store(id, fromRecord(tomb))
+	notifyRegistrar(c.h).Released(id, tomb.Custody.MailService)
 	return nil
 }
 

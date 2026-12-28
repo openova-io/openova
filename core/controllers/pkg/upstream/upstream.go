@@ -645,13 +645,15 @@ type mirror struct {
 // Empty means none.
 //
 // For each name N of ProxyProjects, with project path P, the entry N lists,
-// in order: dragonflyProxy when it is not empty; https://<LocalRegistryHost>;
-// and, only while Consume is origin, the origin endpoint
-// (OriginProxyEndpoints[N] when present, else
-// <OriginRegistryScheme>://<OriginRegistryHost>). Its rewrite maps "(.*)" to
-// "P/$1" when P is not empty. Three more entries follow: LocalRegistryHost
+// in order: dragonflyProxy when it is not empty; only while Consume is origin,
+// the origin endpoint (OriginProxyEndpoints[N] when present, else
+// <OriginRegistryScheme>://<OriginRegistryHost>); and last
+// https://<LocalRegistryHost>. The local registry comes last because it runs
+// only once its Blueprint is installed, and containerd waits its dial time on
+// an address that does not answer, for each request (SOV-654). Its rewrite
+// maps "(.*)" to "P/$1" when P is not empty. Three more entries follow: LocalRegistryHost
 // with the single endpoint https://<LocalRegistryHost>; while Consume is
-// origin, OriginRegistryHost with the local endpoint first and the origin
+// origin, OriginRegistryHost with the origin endpoint first and the local
 // endpoint second; and "*" with the single endpoint
 // https://<LocalRegistryHost> and no rewrite. When OriginRegistryHost is
 // itself a name of ProxyProjects, the entry of that name stands and no
@@ -686,7 +688,6 @@ func (v Variables) RegistriesYAML(dragonflyProxy string, hostedRewrites []byte) 
 		if dragonflyProxy != "" {
 			m.Endpoint = append(m.Endpoint, dragonflyProxy)
 		}
-		m.Endpoint = append(m.Endpoint, local)
 		if origin {
 			if e, ok := v.OriginProxyEndpoints[n]; ok && e != "" {
 				m.Endpoint = append(m.Endpoint, e)
@@ -694,6 +695,7 @@ func (v Variables) RegistriesYAML(dragonflyProxy string, hostedRewrites []byte) 
 				m.Endpoint = append(m.Endpoint, originDefault)
 			}
 		}
+		m.Endpoint = append(m.Endpoint, local)
 		if r, ok := rewrites[n]; ok {
 			m.Rewrite = r
 		} else if p != "" {
@@ -709,7 +711,7 @@ func (v Variables) RegistriesYAML(dragonflyProxy string, hostedRewrites []byte) 
 		extra = append(extra, struct {
 			name string
 			m    mirror
-		}{v.OriginRegistryHost, mirror{Endpoint: []string{local, originDefault}}})
+		}{v.OriginRegistryHost, mirror{Endpoint: []string{originDefault, local}}})
 	}
 	extra = append(extra, struct {
 		name string

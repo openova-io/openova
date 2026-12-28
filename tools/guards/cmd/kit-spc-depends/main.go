@@ -18,7 +18,9 @@
 // the base values alone), in two region roles: primary, the value set
 // tests/fixtures/variables/today.env with the pack's substitutes laid over it,
 // and secondary, with tests/fixtures/variables/two-region-secondary.env
-// between the two. A pack's substitutes are the literal entries of its
+// between the two. Under the pack's substitutes lie its constants, the entries
+// of clusters/_template/providers/<pack>/variables/provider-variables.yaml. A
+// pack's substitutes are the literal entries of its
 // provider-substitutes.yaml.tftpl (KEY: "value") and of the block
 // pack_substitutes of its main.tf (KEY = "value"); a value the pack computes
 // keeps the base value.
@@ -40,8 +42,10 @@
 // namespace that defaults to the dependent's own), and is not itself among the
 // releases the driver depends on (the edge would be a cycle). In a kit that
 // holds the driver, every release the driver depends on, directly or through
-// others, is a release of the kit and not suspended: a missing one holds the
-// driver back for ever.
+// others, is a release of the kit or of the pack's overlay beside it
+// (clusters/_template/providers/<pack>/kustomization.yaml, whose releases are
+// read for their edges and not rendered), and not suspended: a missing one
+// holds the driver back for ever.
 //
 // The raw objects. A kit file may hold objects beside its HelmReleases (a
 // Namespace, a ConfigMap, a HelmRepository); Flux applies them with the kit in
@@ -158,7 +162,12 @@ func run(args []string, out, errw io.Writer) int {
 				held[r.id()] = true
 			}
 		}
-		notes, found, n := verdict(u.String(), rels)
+		beside, err := e.readOverlay(u.Overlay, u.Vars)
+		if err != nil {
+			say(errw, "kit-spc-depends: %s: %v\n", u, err)
+			return 2
+		}
+		notes, found, n := verdict(u.String(), rels, beside)
 		users += n
 		rawNote, rawFound := rawVerdict(u.String(), rels, raws)
 		if rawNote != "" {
@@ -190,12 +199,16 @@ func run(args []string, out, errw io.Writer) int {
 	return 0
 }
 
-// verdict judges the releases of one kit at one pack's values in one role. It
+// verdict judges the releases of one kit at one pack's values in one role;
+// beside are the releases of the pack's overlay, which only answer an edge. It
 // returns a line for each release that renders the kind and holds, the
 // findings, and the number of releases that render the kind.
-func verdict(where string, rels []release) (notes, findings []string, users int) {
+func verdict(where string, rels, beside []release) (notes, findings []string, users int) {
 	byID := map[string]release{}
 	var drivers []release
+	for _, r := range beside {
+		byID[r.id()] = r
+	}
 	for _, r := range rels {
 		byID[r.id()] = r
 		if r.chart == driverChart && !r.suspended {
@@ -232,7 +245,7 @@ func verdict(where string, rels []release) (notes, findings []string, users int)
 			r, ok := byID[n]
 			switch {
 			case !ok:
-				bad("the driver's release %s (%s) depends on %s (through %s), which the kit does not hold: the driver never installs", d.id(), d.file, n, via[n])
+				bad("the driver's release %s (%s) depends on %s (through %s), which neither the kit nor the pack's overlay holds: the driver never installs", d.id(), d.file, n, via[n])
 				continue
 			case r.suspended:
 				bad("the driver's release %s (%s) depends on %s (%s, through %s), which is suspended here: the driver never installs", d.id(), d.file, n, r.file, via[n])
