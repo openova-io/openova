@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T13:00:05Z` |
+| Last refreshed | `2026-12-28T13:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -324,6 +324,7 @@ flowchart LR
 | 2026-12-28T06:44 | [#11648](https://github.com/openova-io/openova/pull/11648) | #7087 | docs(plan): faults of a pair's install, reader rows and CTL- |
 | 2026-12-28T06:46 | [#11633](https://github.com/openova-io/openova/pull/11633) | #7087 | docs(plan): the tasks merged on 28 December carry their merg |
 | 2026-12-28T04:29 | [#11620](https://github.com/openova-io/openova/pull/11620) | #7087 | docs(plan): rows from the install of a pair and from the sec |
+| 2026-12-28T13:00 | [#11611](https://github.com/openova-io/openova/pull/11611) | #7087 | refactor(api): carry the wiring between two regions in a Con |
 | 2026-12-28T09:05 | [#11610](https://github.com/openova-io/openova/pull/11610) | #7087 | feat(agenity): agents can have Pods of their own, off by def |
 | 2026-12-28T08:56 | [#11609](https://github.com/openova-io/openova/pull/11609) | #7087 | fix(api): the second region's kubeconfig renews the child's  |
 | 2026-12-28T03:32 | [#11607](https://github.com/openova-io/openova/pull/11607) | #7087 | docs(plan): rows from the second readers of the last repairs |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-28T03:29 | [#11574](https://github.com/openova-io/openova/pull/11574) | #7087 | fix(gate): the dial from outside takes a region's address fr |
 | 2026-12-28T09:10 | [#11571](https://github.com/openova-io/openova/pull/11571) | #7087 | fix(postgres): no superuser password on a database server (S |
 | 2026-12-28T09:17 | [#11566](https://github.com/openova-io/openova/pull/11566) | #7087 | fix(gitea): a push mirror never overwrites a follower region |
-| 2026-12-28T08:49 | [#11558](https://github.com/openova-io/openova/pull/11558) | #7087 | fix(gate): read the identity administrator's password from t |
 
 ---
 
