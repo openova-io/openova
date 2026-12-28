@@ -44,3 +44,14 @@ func TestFence(t *testing.T) {
 		t.Errorf("version 3: %v, want %v", third, want)
 	}
 }
+
+// A change that has to read again raises the version of the same update once
+// more, so the update it was given stays as it is.
+func TestWithFieldLeavesTheUpdateAsItIs(t *testing.T) {
+	update := bson.D{{Key: "$set", Value: bson.D{{Key: "status", Value: "deleted"}}}}
+	want := bson.D{{Key: "$set", Value: bson.D{{Key: "status", Value: "deleted"}, {Key: "version", Value: 2}}}}
+	withField(update, "$set", "version", 1)
+	if got := withField(update, "$set", "version", 2); !reflect.DeepEqual(got, want) {
+		t.Errorf("the second time %v, want %v", got, want)
+	}
+}

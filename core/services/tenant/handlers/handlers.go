@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -114,11 +115,41 @@ type Handler struct {
 func (h *Handler) lockOrganization(w http.ResponseWriter, r *http.Request, id string) (*store.LockedOrganization, bool) {
 	org, err := h.Store.LockOrganization(r.Context(), id)
 	if err != nil {
-		slog.Warn("the request ended while it waited for another change of the Organization", "tenant_id", id, "error", err)
-		respond.Error(w, http.StatusServiceUnavailable, "another change of this organization is still running, try again")
+		stillChanging(w, id, err)
 		return nil, false
 	}
 	return org, true
+}
+
+// stillChanging answers a request whose caller's time ended while it waited
+// for another change of the Organization.
+func stillChanging(w http.ResponseWriter, id string, err error) {
+	slog.Warn("the request ended while it waited for another change of the Organization", "tenant_id", id, "error", err)
+	respond.Error(w, http.StatusServiceUnavailable, "another change of this organization is still running, try again")
+}
+
+// changeOrganization writes what edit decides on the record as it is at the
+// moment of the write. A refusal of edit comes back in refused, for the caller
+// to answer. Every other failure is answered here: with missing when there is
+// no record, with failed when the store did not say that the change is written.
+// nil and a nil refused: the answer is written.
+func (h *Handler) changeOrganization(w http.ResponseWriter, r *http.Request, id, missing, failed string,
+	edit func(*store.Tenant) error) (written *store.Tenant, refused error) {
+	written, err := h.Store.UpdateTenant(r.Context(), id, func(t *store.Tenant) error {
+		refused = edit(t)
+		return refused
+	})
+	switch {
+	case err == nil || refused != nil:
+	case errors.Is(err, store.ErrTenantNotFound):
+		respond.Error(w, http.StatusNotFound, missing)
+	case r.Context().Err() != nil:
+		stillChanging(w, id, err)
+	default:
+		slog.Error("the Organization could not be changed", "tenant_id", id, "error", err)
+		respond.Error(w, http.StatusInternalServerError, failed)
+	}
+	return written, refused
 }
 
 // requireMembership checks that the calling user is a member of the tenant
@@ -687,32 +718,19 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The whole record is written back, so it is held from the read on.
-	org, ok := h.lockOrganization(w, r, id)
+	// A refused plan answers here and the store is never written.
+	planID, ok := h.checkOrgPlan(r.Context(), w, body)
 	if !ok {
 		return
 	}
-	defer org.Release()
-
-	existing, err := h.Store.GetTenant(r.Context(), id)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get organization")
-		return
+	updated, _ := h.changeOrganization(w, r, id, "organization not found", "failed to update organization",
+		func(t *store.Tenant) error {
+			body.applyTo(t, planID)
+			return nil
+		})
+	if updated != nil {
+		respond.OK(w, updated)
 	}
-	if existing == nil {
-		respond.Error(w, http.StatusNotFound, "organization not found")
-		return
-	}
-
-	// A refused update answers here and the store is never written.
-	if !h.applyOrgUpdate(r.Context(), w, existing, body) {
-		return
-	}
-	if err := org.UpdateTenant(r.Context(), id, existing); err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
-		return
-	}
-	respond.OK(w, existing)
 }
 
 // orgUpdate is the partial body of PUT /organizations/{id}: a nil or absent
@@ -728,10 +746,9 @@ type orgUpdate struct {
 	CustomDomains []string `json:"custom_domains"`
 }
 
-// applyOrgUpdate applies body to t, the record UpdateOrg writes, and returns
-// false, having answered the request, when the update must not be written.
-// A non-empty plan_id is checked against the committed offer BEFORE any field
-// is applied, so a refusal leaves t as stored:
+// checkOrgPlan checks a non-empty plan_id against the committed offer BEFORE any
+// field is applied, and returns the slug to store; nil when the body names no
+// plan. false: the update must not be written and the request is answered:
 //
 //   - a value that is not a plan of the offer answers 422 plan-unknown;
 //   - an offer that cannot be read answers 502;
@@ -739,32 +756,37 @@ type orgUpdate struct {
 //
 // This is the way to give a plan to a row that holds an old catalog id and no
 // package_sku (the 409 plan-unknown of an install names it).
-func (h *Handler) applyOrgUpdate(ctx context.Context, w http.ResponseWriter, t *store.Tenant, body orgUpdate) bool {
-	planID := t.PlanID
-	if body.PlanID != nil {
-		planID = planSlug(*body.PlanID)
-		if planID != "" {
-			if h.Offer == nil {
-				slog.Error("update organization: no offer reader configured", "plan_id", *body.PlanID)
-				respond.Error(w, http.StatusBadGateway, "failed to look up plan")
-				return false
-			}
-			pkg, err := h.Offer.PlanBySlug(ctx, planID)
-			if err != nil {
-				slog.Error("update organization: read offer", "error", err, "plan_id", *body.PlanID)
-				respond.Error(w, http.StatusBadGateway, "failed to look up plan")
-				return false
-			}
-			if pkg == nil {
-				respond.JSON(w, http.StatusUnprocessableEntity, map[string]any{
-					"error":   "plan-unknown",
-					"message": fmt.Sprintf("The plan %q is not a plan of the offer.", *body.PlanID),
-				})
-				return false
-			}
-		}
+func (h *Handler) checkOrgPlan(ctx context.Context, w http.ResponseWriter, body orgUpdate) (*string, bool) {
+	if body.PlanID == nil {
+		return nil, true
 	}
+	planID := planSlug(*body.PlanID)
+	if planID == "" {
+		return &planID, true
+	}
+	if h.Offer == nil {
+		slog.Error("update organization: no offer reader configured", "plan_id", *body.PlanID)
+		respond.Error(w, http.StatusBadGateway, "failed to look up plan")
+		return nil, false
+	}
+	pkg, err := h.Offer.PlanBySlug(ctx, planID)
+	if err != nil {
+		slog.Error("update organization: read offer", "error", err, "plan_id", *body.PlanID)
+		respond.Error(w, http.StatusBadGateway, "failed to look up plan")
+		return nil, false
+	}
+	if pkg == nil {
+		respond.JSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error":   "plan-unknown",
+			"message": fmt.Sprintf("The plan %q is not a plan of the offer.", *body.PlanID),
+		})
+		return nil, false
+	}
+	return &planID, true
+}
 
+// applyTo applies the body to t, with the plan checkOrgPlan returned.
+func (body orgUpdate) applyTo(t *store.Tenant, planID *string) {
 	if body.Name != nil {
 		t.Name = *body.Name
 	}
@@ -774,7 +796,9 @@ func (h *Handler) applyOrgUpdate(ctx context.Context, w http.ResponseWriter, t *
 	if body.Industry != nil {
 		t.Industry = *body.Industry
 	}
-	t.PlanID = planID
+	if planID != nil {
+		t.PlanID = *planID
+	}
 	if body.Apps != nil {
 		t.Apps = body.Apps
 	}
@@ -787,7 +811,6 @@ func (h *Handler) applyOrgUpdate(ctx context.Context, w http.ResponseWriter, t *
 	if body.CustomDomains != nil {
 		t.CustomDomains = body.CustomDomains
 	}
-	return true
 }
 
 // DeleteOrg soft-deletes an organization (owner only).
@@ -797,26 +820,13 @@ func (h *Handler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	org, ok := h.lockOrganization(w, r, id)
-	if !ok {
-		return
-	}
-	defer org.Release()
-
-	existing, err := h.Store.GetTenant(r.Context(), id)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get organization")
-		return
-	}
-	if existing == nil {
-		respond.Error(w, http.StatusNotFound, "organization not found")
-		return
-	}
-
 	// Soft delete: set status to "deleted".
-	existing.Status = "deleted"
-	if err := org.UpdateTenant(r.Context(), id, existing); err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to delete organization")
+	existing, _ := h.changeOrganization(w, r, id, "organization not found", "failed to delete organization",
+		func(t *store.Tenant) error {
+			t.Status = statusDeleted
+			return nil
+		})
+	if existing == nil {
 		return
 	}
 
@@ -1043,37 +1053,29 @@ func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The whole record is written back, so it is held from the read on.
-	org, ok := h.lockOrganization(w, r, id)
-	if !ok {
-		return
+	from := ""
+	tenant, refused := h.changeOrganization(w, r, id, "tenant not found", "failed to update tenant status",
+		func(t *store.Tenant) error {
+			if body.Status == statusProvisioning && relaunchable(t) {
+				from = t.Status
+				return errLaunchAgain
+			}
+			t.Status = body.Status
+			return nil
+		})
+	switch {
+	case refused != nil:
+		h.adminRelaunch(w, r, h.Store, id, from)
+	case tenant != nil:
+		respond.OK(w, tenant)
 	}
-	defer org.Release()
-
-	tenant, err := h.Store.GetTenant(r.Context(), id)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get tenant")
-		return
-	}
-	if tenant == nil {
-		respond.Error(w, http.StatusNotFound, "tenant not found")
-		return
-	}
-
-	if body.Status == statusProvisioning && relaunchable(tenant) {
-		// The launch takes the lock itself and reads again.
-		org.Release()
-		h.adminRelaunch(w, r, h.Store, id, tenant.Status)
-		return
-	}
-
-	tenant.Status = body.Status
-	if err := org.UpdateTenant(r.Context(), id, tenant); err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to update tenant status")
-		return
-	}
-	respond.OK(w, tenant)
 }
+
+// Refusals of an edit that is answered in another way.
+var (
+	errLaunchAgain    = errors.New("the Organization has to be launched again")
+	errAlreadyDeleted = errors.New("the Organization is deleted")
+)
 
 // AdminDeleteTenant soft-deletes any tenant and publishes tenant.deleted
 // (superadmin only, no membership check).
@@ -1084,34 +1086,24 @@ func (h *Handler) AdminDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.PathValue("id")
-	org, ok := h.lockOrganization(w, r, id)
-	if !ok {
-		return
-	}
-	defer org.Release()
-
-	tenant, err := h.Store.GetTenant(r.Context(), id)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get tenant")
-		return
-	}
-	if tenant == nil {
-		respond.Error(w, http.StatusNotFound, "tenant not found")
-		return
-	}
 	// Already soft-deleted — a subsequent DELETE request should 404, not
 	// return 'deleted' status again. Caught by dod-chaos scenario8_negativeOps
 	// on 2026-04-20: a second admin delete was quietly returning 200 which
 	// would cause duplicate tenant.deleted events to fire and confuse audit
 	// trails.
-	if tenant.Status == "deleted" {
+	tenant, refused := h.changeOrganization(w, r, id, "tenant not found", "failed to delete tenant",
+		func(t *store.Tenant) error {
+			if t.Status == statusDeleted {
+				return errAlreadyDeleted
+			}
+			t.Status = statusDeleted
+			return nil
+		})
+	if refused != nil {
 		respond.Error(w, http.StatusNotFound, "tenant already deleted")
 		return
 	}
-
-	tenant.Status = "deleted"
-	if err := org.UpdateTenant(r.Context(), id, tenant); err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to delete tenant")
+	if tenant == nil {
 		return
 	}
 

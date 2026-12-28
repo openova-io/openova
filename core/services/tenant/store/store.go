@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -185,6 +186,8 @@ func (o *LockedOrganization) CreateTenant(ctx context.Context, t *Tenant) error 
 	t.CreatedAt = now
 	t.UpdatedAt = now
 	t.fillEmptyLists()
+	ctx, cancel := detached(ctx)
+	defer cancel()
 	_, err := o.store.tenants().InsertOne(ctx, t)
 	if err != nil {
 		return fmt.Errorf("store: create tenant: %w", err)
@@ -503,8 +506,7 @@ func (o *LockedOrganization) SetAppState(ctx context.Context, tenantID, appID, s
 		{Key: "app_states." + appID, Value: state},
 		{Key: "updated_at", Value: time.Now().UTC()},
 	}}}
-	_, err := o.store.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: tenantID}}, update)
-	if err != nil {
+	if _, err := o.updateRecord(ctx, update); err != nil {
 		return fmt.Errorf("store: set app state %s/%s: %w", tenantID, appID, err)
 	}
 	return nil
@@ -532,8 +534,7 @@ func (o *LockedOrganization) ClearAppState(ctx context.Context, tenantID, appID 
 		{Key: "$unset", Value: bson.D{{Key: "app_states." + appID, Value: ""}}},
 		{Key: "$set", Value: bson.D{{Key: "updated_at", Value: time.Now().UTC()}}},
 	}
-	_, err := o.store.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: tenantID}}, update)
-	if err != nil {
+	if _, err := o.updateRecord(ctx, update); err != nil {
 		return fmt.Errorf("store: clear app state %s/%s: %w", tenantID, appID, err)
 	}
 	return nil
@@ -562,45 +563,70 @@ func (o *LockedOrganization) RemoveAppFromTenant(ctx context.Context, tenantID, 
 		{Key: "$unset", Value: bson.D{{Key: "app_states." + appID, Value: ""}}},
 		{Key: "$set", Value: bson.D{{Key: "updated_at", Value: time.Now().UTC()}}},
 	}
-	_, err := o.store.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: tenantID}}, update)
-	if err != nil {
+	if _, err := o.updateRecord(ctx, update); err != nil {
 		return fmt.Errorf("store: remove app %s/%s: %w", tenantID, appID, err)
 	}
 	return nil
 }
 
-// UpdateTenant updates a tenant by _id, setting updated_at.
-func (s *Store) UpdateTenant(ctx context.Context, id string, t *Tenant) error {
+// ErrTenantNotFound says that there is no record of the Organization.
+var ErrTenantNotFound = errors.New("store: tenant not found")
+
+// UpdateTenant changes the record of an Organization with edit and returns it
+// as it was written.
+//
+// edit gets the record as it is at the moment of the write, never an older
+// copy: a caller that read the record before cannot undo what others wrote
+// meanwhile. It decides on that record, and refuses with an error, which comes
+// back as it is; nothing is written then. When another process is first, edit
+// runs again on the record that process left, so it changes nothing but its
+// argument.
+func (s *Store) UpdateTenant(ctx context.Context, id string, edit func(*Tenant) error) (*Tenant, error) {
 	o, err := s.LockOrganization(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer o.Release()
-	return o.UpdateTenant(ctx, id, t)
+	return o.UpdateTenant(ctx, id, edit)
 }
 
 // UpdateTenant is Store.UpdateTenant under the held lock.
-func (o *LockedOrganization) UpdateTenant(ctx context.Context, id string, t *Tenant) error {
+func (o *LockedOrganization) UpdateTenant(ctx context.Context, id string, edit func(*Tenant) error) (*Tenant, error) {
 	if err := o.holds(id); err != nil {
-		return err
+		return nil, err
 	}
-	t.UpdatedAt = time.Now().UTC()
-	update := bson.D{{Key: "$set", Value: t}}
-	res, err := o.store.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
-	if err != nil {
-		return fmt.Errorf("store: update tenant %s: %w", id, err)
+	var written *Tenant
+	var refused error
+	_, err := o.change(ctx, bson.D{{Key: "_id", Value: id}}, func(ctx context.Context, c fencedChange) (bool, error) {
+		t := c.current
+		if refused = edit(t); refused != nil {
+			return true, nil
+		}
+		t.UpdatedAt, t.Version = time.Now().UTC(), c.version
+		res, err := o.store.tenants().UpdateOne(ctx, c.filter, bson.D{{Key: "$set", Value: t}})
+		if err != nil || res.MatchedCount == 0 {
+			return false, err
+		}
+		written = t
+		return true, nil
+	})
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("store: update tenant %s: %w", id, err)
+	case refused != nil:
+		return nil, refused
+	case written == nil:
+		return nil, fmt.Errorf("%w: %s", ErrTenantNotFound, id)
 	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: tenant %s not found", id)
-	}
-	return nil
+	return written, nil
 }
 
 // AtomicAppendApps adds newAppIDs to tenant.apps and merges their app_states
 // entries. It writes only what it adds, so that a caller with an older copy of
 // the record cannot take another app away; that two of these changes do not
-// overwrite each other is the work of the lock, not of the operators (see
-// organization_lock.go). An id that is already there is not added twice.
+// overwrite each other is the work of the lock and of the claim, not of the
+// operators (see organization_lock.go and organization_change.go). An id that
+// is already there is not added twice.
 func (s *Store) AtomicAppendApps(ctx context.Context, id string, newAppIDs []string, appStates map[string]string) error {
 	o, err := s.LockOrganization(ctx, id)
 	if err != nil {
@@ -625,12 +651,12 @@ func (o *LockedOrganization) AtomicAppendApps(ctx context.Context, id string, ne
 		}},
 		{Key: "$set", Value: setFields},
 	}
-	res, err := o.store.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
+	found, err := o.updateRecord(ctx, update)
 	if err != nil {
 		return fmt.Errorf("store: atomic append apps %s: %w", id, err)
 	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: tenant %s not found", id)
+	if !found {
+		return fmt.Errorf("%w: %s", ErrTenantNotFound, id)
 	}
 	return nil
 }
@@ -659,12 +685,12 @@ func (o *LockedOrganization) AtomicRemoveApp(ctx context.Context, id, appID, app
 			{Key: "app_states." + appID, Value: appState},
 		}},
 	}
-	res, err := o.store.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
+	found, err := o.updateRecord(ctx, update)
 	if err != nil {
 		return fmt.Errorf("store: atomic remove app %s/%s: %w", id, appID, err)
 	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: tenant %s not found", id)
+	if !found {
+		return fmt.Errorf("%w: %s", ErrTenantNotFound, id)
 	}
 	return nil
 }
@@ -739,21 +765,21 @@ func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) error 
 	if err := o.holds(id); err != nil {
 		return err
 	}
-	if _, err := o.store.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: id}}); err != nil {
-		return fmt.Errorf("store: delete members for tenant %s: %w", id, err)
+	if _, err := o.DeleteMembersByTenant(ctx, id); err != nil {
+		return err
 	}
-
-	res, err := o.store.tenants().DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
+	// Idempotent: a redelivered provision.tenant_removed event finds no record
+	// and no members any more. That is success, so that the consumer commits
+	// the offset instead of queuing the event for ever.
+	_, err := o.change(ctx, bson.D{{Key: "_id", Value: id}}, func(ctx context.Context, c fencedChange) (bool, error) {
+		res, err := o.store.tenants().DeleteOne(ctx, c.filter)
+		if err != nil {
+			return false, err
+		}
+		return res.DeletedCount > 0, nil
+	})
 	if err != nil {
 		return fmt.Errorf("store: delete tenant %s: %w", id, err)
-	}
-	if res.DeletedCount == 0 {
-		// Idempotent: a redelivered provision.tenant_removed event after a
-		// successful cascade is a no-op, not an error. Members were already
-		// purged above (second DeleteMany is also a no-op). Returning nil
-		// lets the consumer commit the offset rather than re-queuing
-		// forever.
-		return nil
 	}
 	return nil
 }
@@ -840,6 +866,8 @@ func (o *LockedOrganization) AddMember(ctx context.Context, m *Member) error {
 	if m.JoinedAt.IsZero() {
 		m.JoinedAt = time.Now().UTC()
 	}
+	ctx, cancel := detached(ctx)
+	defer cancel()
 	_, err := o.store.members().InsertOne(ctx, m)
 	if err != nil {
 		return fmt.Errorf("store: add member: %w", err)
@@ -882,6 +910,8 @@ func (o *LockedOrganization) RemoveMember(ctx context.Context, tenantID, userID 
 		{Key: "tenant_id", Value: tenantID},
 		{Key: "user_id", Value: userID},
 	}
+	ctx, cancel := detached(ctx)
+	defer cancel()
 	res, err := o.store.members().DeleteOne(ctx, filter)
 	if err != nil {
 		return fmt.Errorf("store: remove member %s from %s: %w", userID, tenantID, err)
@@ -915,6 +945,8 @@ func (o *LockedOrganization) DeleteMembersByTenant(ctx context.Context, tenantID
 	if tenantID == "" {
 		return 0, nil
 	}
+	ctx, cancel := detached(ctx)
+	defer cancel()
 	res, err := o.store.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: tenantID}})
 	if err != nil {
 		return 0, fmt.Errorf("store: delete members for tenant %s: %w", tenantID, err)

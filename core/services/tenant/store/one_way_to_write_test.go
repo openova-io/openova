@@ -22,6 +22,16 @@ var collectionWrites = map[string]bool{
 // holds itself, and change, whose claim asks it.
 var asksForTheHeld = map[string]bool{"holds": true, "change": true}
 
+// recordWrites change a record that is already there. Only the insert of a new
+// one needs no claim: its id is unique.
+var recordWrites = map[string]bool{
+	"InsertMany": true,
+	"UpdateOne":  true, "UpdateMany": true, "UpdateByID": true,
+	"ReplaceOne": true, "DeleteOne": true, "DeleteMany": true,
+	"FindOneAndUpdate": true, "FindOneAndReplace": true, "FindOneAndDelete": true,
+	"BulkWrite": true,
+}
+
 // Every write of an Organization's records is a method of LockedOrganization
 // that first asks whether it holds the Organization. A new write anywhere else
 // in this package is one that overlaps with the others.
@@ -46,6 +56,11 @@ func TestOnlyAHeldOrganizationIsWritten(t *testing.T) {
 			}
 			if receiver(fn) != "LockedOrganization" || !calls(fn, asksForTheHeld) {
 				t.Errorf("%s: %s writes without asking for the held Organization", e.Name(), fn.Name.Name)
+				continue
+			}
+			if writesTheRecord(fn) && !calls(fn, map[string]bool{"change": true}) {
+				t.Errorf("%s: %s writes the Organization's record without a claim: another process does not wait for it",
+					e.Name(), fn.Name.Name)
 				continue
 			}
 			held++
@@ -75,6 +90,26 @@ func calls(fn *ast.FuncDecl, names map[string]bool) bool {
 	found := false
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		if sel, ok := n.(*ast.SelectorExpr); ok && names[sel.Sel.Name] {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// writesTheRecord finds tenants().<a write of a record that is there>.
+func writesTheRecord(fn *ast.FuncDecl) bool {
+	found := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok || !recordWrites[sel.Sel.Name] {
+			return !found
+		}
+		of, ok := sel.X.(*ast.CallExpr)
+		if !ok {
+			return !found
+		}
+		if on, ok := of.Fun.(*ast.SelectorExpr); ok && on.Sel.Name == "tenants" {
 			found = true
 		}
 		return !found

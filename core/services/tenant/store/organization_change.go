@@ -61,15 +61,25 @@ func (c fencedChange) raise(update bson.D) bson.D {
 	return withField(update, "$set", "version", c.version)
 }
 
-// withField adds one field to the operator op of an update.
+// withField returns the update with one field added to its operator op. The
+// update itself stays as it is: a change that has to read again raises it once
+// more.
 func withField(update bson.D, op, key string, value any) bson.D {
-	for i := range update {
-		if fields, ok := update[i].Value.(bson.D); ok && update[i].Key == op {
-			update[i].Value = append(fields, bson.E{Key: key, Value: value})
-			return update
+	with := append(bson.D{}, update...)
+	for i := range with {
+		if fields, ok := with[i].Value.(bson.D); ok && with[i].Key == op {
+			with[i].Value = append(append(bson.D{}, fields...), bson.E{Key: key, Value: value})
+			return with
 		}
 	}
-	return append(update, bson.E{Key: op, Value: bson.D{{Key: key, Value: value}}})
+	return append(with, bson.E{Key: op, Value: bson.D{{Key: key, Value: value}}})
+}
+
+// detached gives a write its own time limit in place of its caller's: a caller
+// who hangs up releases the lock, and a write that then still runs overlaps
+// with the next change.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), writeLimit)
 }
 
 // change runs write for the record that fulfils filter, as the only change of
@@ -115,7 +125,7 @@ func (o *LockedOrganization) claimAndWrite(ctx context.Context, c fencedChange,
 	if err := o.holds(o.id); err != nil {
 		return false, err
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeLimit)
+	ctx, cancel := detached(ctx)
 	defer cancel()
 	_, err := o.store.changes().InsertOne(ctx, claim{
 		ID:       fmt.Sprintf("%s|%d", o.id, c.version),

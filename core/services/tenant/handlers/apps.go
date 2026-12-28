@@ -143,7 +143,9 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	}
 	// Read the record again: the payload, the event and the answer carry the
 	// app list and the app states as they are stored.
-	fresh, err := h.Store.GetTenant(r.Context(), tenantID)
+	after, cancel := afterTheWrite(r.Context())
+	defer cancel()
+	fresh, err := h.Store.GetTenant(after, tenantID)
 	if err == nil && fresh != nil {
 		tenant = fresh
 	}
@@ -178,12 +180,14 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	installEvent := func() (*events.Event, error) {
 		return events.NewEvent("tenant.app_install_requested", "tenant-service", tenantID, payload)
 	}
-	if err := h.queueDayTwo(r.Context(), installEvent, "/provisioning/apps/install", r.Header.Get("Authorization"), tenantID, payload); err != nil {
+	if err := h.queueDayTwo(after, installEvent, "/provisioning/apps/install", r.Header.Get("Authorization"), tenantID, payload); err != nil {
 		slog.Error("install: the change is not queued", "error", err, "tenant_id", tenantID)
 		// Nothing carries the change: undo the mark, so the retry the 503
 		// asks for is not answered "already_installed" without an event.
+		undoing, cancel := afterTheWrite(r.Context())
+		defer cancel()
 		for _, id := range toDeploy {
-			if undoErr := org.RemoveAppFromTenant(context.Background(), tenantID, id); undoErr != nil {
+			if undoErr := org.RemoveAppFromTenant(undoing, tenantID, id); undoErr != nil {
 				slog.Error("install: undo the installing mark", "error", undoErr, "tenant_id", tenantID, "app_id", id)
 			}
 		}
@@ -309,12 +313,16 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	uninstallEvent := func() (*events.Event, error) {
 		return events.NewEvent("tenant.app_uninstall_requested", "tenant-service", tenantID, payload)
 	}
-	if err := h.queueDayTwo(r.Context(), uninstallEvent, "/provisioning/apps/uninstall", r.Header.Get("Authorization"), tenantID, payload); err != nil {
+	after, cancel := afterTheWrite(r.Context())
+	defer cancel()
+	if err := h.queueDayTwo(after, uninstallEvent, "/provisioning/apps/uninstall", r.Header.Get("Authorization"), tenantID, payload); err != nil {
 		slog.Error("uninstall: the change is not queued", "error", err, "tenant_id", tenantID)
 		// Nothing carries the change: put the state back as it was read.
-		undo := org.ClearAppState(context.Background(), tenantID, target.ID)
+		undoing, cancel := afterTheWrite(r.Context())
+		defer cancel()
+		undo := org.ClearAppState(undoing, tenantID, target.ID)
 		if prev := tenant.AppStates[target.ID]; prev != "" {
-			undo = org.SetAppState(context.Background(), tenantID, target.ID, prev)
+			undo = org.SetAppState(undoing, tenantID, target.ID, prev)
 		}
 		if undo != nil {
 			slog.Error("uninstall: undo the uninstalling mark", "error", undo, "tenant_id", tenantID, "app_id", target.ID)
@@ -324,6 +332,12 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respond.OK(w, map[string]any{"status": "queued", "apps": tenant.Apps, "app_states": tenant.AppStates})
+}
+
+// afterTheWrite is the context of what has to follow a change that is written:
+// a caller who hangs up does not end it, its own time limit does.
+func afterTheWrite(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 }
 
 // queueDayTwo hands a day-2 change to provisioning. The event is the change's

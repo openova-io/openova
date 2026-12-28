@@ -118,6 +118,12 @@ func (o *LockedOrganization) update(ctx context.Context, filter bson.D, with fun
 	})
 }
 
+// updateRecord is update for the record of the Organization, whatever it holds.
+// false: there is none.
+func (o *LockedOrganization) updateRecord(ctx context.Context, update bson.D) (bool, error) {
+	return o.update(ctx, bson.D{{Key: "_id", Value: o.id}}, func(*Tenant) bson.D { return update })
+}
+
 // updateAndRead is update, and returns the record as that write left it; nil
 // when no record fulfils the filter.
 func (o *LockedOrganization) updateAndRead(ctx context.Context, filter bson.D, with func(cur *Tenant) bson.D) (*Tenant, error) {
