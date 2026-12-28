@@ -67,6 +67,7 @@ on:
       - 'tools/chart-upgrade/**'
       - 'scripts/ci-runner/**'
       - 'tests/record-overlap/**'
+      - '.github/actions/sign-and-attest/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
       - '**/go.mod'
@@ -101,6 +102,7 @@ on:
       - 'tools/chart-upgrade/**'
       - 'scripts/ci-runner/**'
       - 'tests/record-overlap/**'
+      - '.github/actions/sign-and-attest/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
       - '**/go.mod'
@@ -269,6 +271,20 @@ jobs:
       - name: test-run-push.sh
         run: OWNCI_BIN="$RUNNER_TEMP/bin/ownci" sh scripts/ci-runner/test-run-push.sh
 
+  # The queue of one check machine (queue.sh) and the choice of the machine for a host workflow
+  # (pick-host.sh, host-run.sh), the real scripts on scratch folders that stand in for the
+  # machines. Together about three minutes, most of it the waits the scripts themselves make.
+  runner-queue:
+    name: sh test — scripts/ci-runner (queue and host place)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: test-queue.sh
+        run: sh scripts/ci-runner/test-queue.sh
+      - name: test-host-place.sh
+        run: sh scripts/ci-runner/test-host-place.sh
+
   # The runner's tool as its deploy builds it. deploy-runner.sh takes scripts/ci-runner of the
   # commit alone (git archive into /opt/ownci/releases/<commit>.stage/src) and runs go vet, go test
   # and go build in src/ownci; the go-modules entry above tests the same module inside the whole
@@ -312,6 +328,19 @@ jobs:
           "$RUNNER_TEMP/bin/ownci" publishes -repo .
           -list scripts/ci-runner/push-run.txt -secrets scripts/ci-runner/push-secrets.txt
           -not-run scripts/ci-runner/not-run.txt -job-drop scripts/ci-runner/job-drop-push.txt
+
+  # The signing step of every image build and chart release, run with stand-in cosign and Syft
+  # commands, and the comparison with the runner's copy of the action. No key and no registry.
+  signing-step:
+    name: sh test — .github/actions/sign-and-attest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PyYAML
+        run: python3 -m pip install --quiet pyyaml
+      - name: Sign, attest and verify, against a registry that serves writes late
+        run: bash .github/actions/sign-and-attest/test-sign.sh
 
   pool-domain-manager:
     name: go test — core/pool-domain-manager (+ Postgres reservation integration)

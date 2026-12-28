@@ -38,7 +38,10 @@ func runRestate(args []string) error {
 	if err != nil {
 		return err
 	}
-	p := newPoster(*repo, *sha, *tokenFile, *dry)
+	p := newPoster(*repo, *sha, *tokenFile, *dry).withLedger()
+	if restateNewest(p, all, *results) {
+		return nil
+	}
 	names := make([]string, 0, len(states))
 	for n := range states {
 		names = append(names, n)
@@ -50,6 +53,44 @@ func runRestate(args []string) error {
 		}
 	}
 	return nil
+}
+
+// restateNewest records every result of the run in the commit's ledger (a watcher on a machine
+// that does not reach the ledger could not) and posts from it the contexts this run may have left
+// wrong: the shared ones, and those of which another run of the head has the newer result.
+func restateNewest(p *poster, all []selJob, results string) bool {
+	if p.led == nil {
+		return false
+	}
+	rs, err := latestResults(results)
+	if err != nil {
+		return false
+	}
+	shared := sharedContexts(all)
+	own := map[string]int64{}
+	var mine []share
+	for _, r := range rs {
+		if r.Start == 0 {
+			continue
+		}
+		mine = append(mine, share{r.Context, r.Workflow, r.Start, r.State, ""})
+		own[r.Context+"\t"+r.Workflow] = r.Start
+	}
+	others := func(c string) map[string]string {
+		out := map[string]string{}
+		for _, f := range shared[c] {
+			out[f] = ""
+		}
+		return out
+	}
+	return p.postNewest(mine, others, func(c string, parts []share) bool {
+		for _, e := range parts {
+			if s, ok := own[c+"\t"+e.Workflow]; !ok || e.Start != s {
+				return true
+			}
+		}
+		return len(shared[c]) > 0
+	})
 }
 
 // restated is the state and description of every shared context, from the latest try of each of

@@ -82,10 +82,7 @@ async function request<T>(path: string, opts?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, { ...opts, headers });
   if (res.status === 401 && token && path !== '/auth/refresh') {
     // Try to refresh the token once, then retry the original request.
-    if (!refreshing) {
-      refreshing = tryRefresh().finally(() => { refreshing = null; });
-    }
-    await refreshing;
+    await refreshSession();
     const newToken = localStorage.getItem('org-token');
     if (newToken && newToken !== token) {
       const retryHeaders: Record<string, string> = {
@@ -251,6 +248,18 @@ function clearAuthTokens(): void {
   localStorage.removeItem('org-token');
   localStorage.removeItem('org-refresh-token');
   notifyAuthChanged();
+}
+
+/**
+ * Renew the session with the stored refresh token; callers at the same time
+ * share one renewal, because the server spends the refresh token on use. Never
+ * throws: read `org-token` afterwards.
+ */
+export function refreshSession(): Promise<void> {
+  if (!refreshing) {
+    refreshing = tryRefresh().finally(() => { refreshing = null; });
+  }
+  return refreshing;
 }
 
 async function tryRefresh(): Promise<void> {

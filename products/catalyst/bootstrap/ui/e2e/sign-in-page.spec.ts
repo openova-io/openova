@@ -1,0 +1,92 @@
+/**
+ * The sign-in page as a visitor meets it, on a desk screen and on a phone.
+ * No backend: the one request of the page is answered here, and every other
+ * host is cut off and must not have been asked.
+ */
+import { expect, test, type Page } from '@playwright/test'
+
+const ISSUE = '**/api/v1/auth/pin/issue'
+const FROM_APPLICATION = 'After you sign in, you continue to the application you opened.'
+
+async function openSignIn(page: Page, query = ''): Promise<string[]> {
+  const outside: string[] = []
+  const own = new URL(process.env.PLAYWRIGHT_HOST ?? 'http://localhost:5173').host
+  await page.route(
+    (url) => /^https?:$/.test(url.protocol) && url.host !== own,
+    (route) => {
+      outside.push(route.request().url())
+      return route.abort()
+    },
+  )
+  await page.goto(`login${query}`)
+  await expect(page.getByTestId('login-email')).toBeVisible()
+  return outside
+}
+
+async function askForCode(page: Page) {
+  await page.getByTestId('login-email').fill('person@example.test')
+  await page.getByTestId('login-submit').click()
+}
+
+for (const width of [1280, 390]) {
+  test.describe(`sign-in page at ${width} px`, () => {
+    test.use({ viewport: { width, height: 844 } })
+
+    test('names the console, fits, and asks no outside host', async ({ page }) => {
+      const outside = await openSignIn(page)
+      await expect(page).toHaveTitle('Catalyst console')
+      await expect(
+        page.getByRole('heading', { name: 'Sign in to the Catalyst console' }),
+      ).toBeVisible()
+      await expect(page.getByText('OpenOva Sovereign').filter({ visible: true })).toHaveCount(1)
+      await expect(page.getByTestId('login-from-application')).toHaveCount(0)
+
+      await expect(page.getByTestId('login-submit')).toBeDisabled()
+      await expect(page.getByText('Type your email address to turn on the button.')).toBeVisible()
+
+      const size = await page
+        .getByTestId('login-email')
+        .evaluate((field) => parseFloat(getComputedStyle(field).fontSize))
+      expect(size).toBeGreaterThanOrEqual(16)
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      )
+      expect(overflow).toBe(0)
+
+      await page.waitForLoadState('networkidle')
+      expect(outside).toEqual([])
+    })
+
+    test('says that an application sent the visitor and shows nothing of the link', async ({
+      page,
+    }) => {
+      const next = '/oidc/auth?client_id=call-this-number&state=made-up-state'
+      await openSignIn(page, `?next=${encodeURIComponent(next)}`)
+      await expect(page.getByTestId('login-from-application')).toHaveText(FROM_APPLICATION)
+      const text = await page.locator('body').innerText()
+      expect(text).not.toMatch(/call-this-number|made-up-state|oidc/)
+    })
+
+    test('tells a failed connection and a server fault in its own words', async ({ page }) => {
+      await openSignIn(page)
+      await page.route(ISSUE, (route) => route.abort('connectionrefused'))
+      await askForCode(page)
+      await expect(page.getByRole('alert')).toHaveText(
+        'We could not reach the sign-in service. Check your connection and try again.',
+      )
+
+      await page.unroute(ISSUE)
+      await page.route(ISSUE, (route) =>
+        route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'pin-generation-failed', detail: 'server words' }),
+        }),
+      )
+      await page.getByTestId('login-submit').click()
+      await expect(page.getByRole('alert')).toHaveText(
+        'Sign-in is not working right now. Try again in a few minutes. If it goes on, tell your administrator.',
+      )
+    })
+  })
+}

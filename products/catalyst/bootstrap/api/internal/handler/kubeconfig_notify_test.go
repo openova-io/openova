@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -129,6 +130,57 @@ func TestKubeconfigPutRegistersEachRegion(t *testing.T) {
 	}
 	if got, want := registered(t, seen[len(seen)-1]), "primary="+id+".yaml region-b-1="+id+"-region-b-1.yaml"; got != want {
 		t.Errorf("last registration %q, want %q", got, want)
+	}
+}
+
+// TestSecondaryKubeconfigRenewsTheRegistration: a further region hands its
+// kubeconfig in through a handler of its own, long after the first region's
+// registration is done. It renews it, and a kubeconfig sent again does too.
+func TestSecondaryKubeconfigRenewsTheRegistration(t *testing.T) {
+	stub := startNoticeStub(t, noticeAnswer(http.StatusNoContent, ""))
+	h, _, id, bearer := makePutFixture(t, "phase1-watching")
+	setRegions(t, h, id, "region-a", "region-b")
+	h.k8sCache = newK8sCacheForUnreachableClusters(t)
+	t.Setenv("SOVEREIGN_FQDN", "")
+	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", h.kubeconfigsDir)
+	withNotifySeams(t, nil)
+
+	putKubeconfigOK(t, h, id, bearer, "")
+	waitForRegistrations(t)
+	seen := stub.requests()
+	if len(seen) != 1 {
+		t.Fatalf("%d registrations after the first region, want 1", len(seen))
+	}
+	if got, want := registered(t, seen[0]), "primary="+id+".yaml"; got != want {
+		t.Fatalf("first registration %q, want %q", got, want)
+	}
+
+	// The machine's own address: the cache's first look at the cluster ends at once.
+	local, _ := rewriteKubeconfigServerHost(secondaryKubeconfigFixture, "127.0.0.1")
+	for _, arrival := range []string{"second region", "second region again"} {
+		before := len(stub.requests())
+		body, err := json.Marshal(map[string]string{
+			"deploymentId": id, "regionKey": "region-b-1", "kubeconfigYaml": local,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/sovereign/secondary-kubeconfig", bytes.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+bearer)
+		w := httptest.NewRecorder()
+		h.HandleSovereignSecondaryKubeconfig(w, r)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("%s: %d %s", arrival, w.Code, w.Body.String())
+		}
+		waitForRegistrations(t)
+
+		seen = stub.requests()
+		if len(seen) != before+1 {
+			t.Fatalf("%s: %d registrations, want %d", arrival, len(seen), before+1)
+		}
+		if got, want := registered(t, seen[before]), "primary="+id+".yaml region-b-1="+id+"-region-b-1.yaml"; got != want {
+			t.Errorf("%s: registration %q, want %q", arrival, got, want)
+		}
 	}
 }
 

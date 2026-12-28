@@ -17,9 +17,13 @@
   // existing secure `/auth/org-handover` endpoint. The handover token is
   // carried THROUGH unchanged and handed to the server at the end of the
   // wait, preserving the #4182/#4186 contract (token → HttpOnly cookie
-  // server-side; never logged; refresh token never in a URL). On timeout the
-  // customer sees an honest "still provisioning" state with a manual retry —
-  // never a raw browser DNS error.
+  // server-side; never logged; refresh token never in a URL).
+  //
+  // BSS-610: the wait has no end of its own. The page used to stop asking
+  // after five minutes, while the console answered 6 to 8 minutes after the
+  // order (its certificate comes last), so no customer was ever forwarded. It
+  // now asks until the console answers, however long that takes, and forwards
+  // by itself. Only a failed provision ends the wait.
   //
   // #5205 — the readiness probe used to `fetch(console.<slug>.<sov>/healthz,
   // {mode:'no-cors'})` DIRECTLY from the browser. A no-cors cross-origin
@@ -38,11 +42,13 @@
   // restriction in the way at all.
 
   import { API_BASE } from '../lib/config';
+  import { refreshSession } from '../lib/api';
+  import { handoverToken } from '../lib/handoverToken';
   import { latest, openOrgStream } from '../lib/orgStream';
   import ProvisioningTimeline from './ProvisioningTimeline.svelte';
   import type { ProvisionStep } from '../lib/api';
 
-  type Phase = 'provisioning' | 'forwarding' | 'timeout' | 'error' | 'failed';
+  type Phase = 'provisioning' | 'forwarding' | 'error' | 'failed';
   let phase = $state<Phase>('provisioning');
   let elapsedMs = $state(0);
 
@@ -56,9 +62,8 @@
   // instead of a bare, indefinite spinner. Host-readiness stays the forward
   // trigger (the host's async DNS/TLS/HTTPRoute can still be landing after the
   // workflow itself completes — #4273/#5205); the timeline is the honest
-  // progress surface during that wait. A TERMINAL backend failure short-
-  // circuits the wait and shows WHICH stage failed rather than spinning out
-  // the full timeout.
+  // progress surface during that wait. A TERMINAL backend failure ends the
+  // wait and shows WHICH stage failed.
   let stages = $state<ProvisionStep[]>([]);
   let provisionStatus = $state<string>('');
   // CTL-710 — the status is read again when the state stream of the
@@ -70,12 +75,24 @@
 
   const failedStage = $derived(stages.find((s) => s.status === 'failed') ?? null);
 
-  // Polling schedule — fast at first (route often lands inside ~20-40s) then
-  // backs off. Bounded by TIMEOUT_MS so a genuinely stuck provision surfaces a
-  // retry rather than spinning forever.
+  // The provisioning workflow does not wait for the console's certificate, so
+  // all its stages can be done while the console does not answer yet. This last
+  // stage is the page's own: it says what the customer still waits for, and it
+  // is completed only when the readiness probe has seen the console answer.
+  const shownStages = $derived.by<ProvisionStep[]>(() => {
+    if (stages.length === 0) return stages;
+    const backendDone = provisionStatus === 'completed' || stages.every((s) => s.status === 'completed');
+    const status = phase === 'forwarding' ? 'completed' : backendDone ? 'running' : 'pending';
+    return [...stages, { name: "Securing your console's address", status }];
+  });
+
+  // Polling schedule: fast at first, then backs off to one probe per
+  // MAX_INTERVAL_MS, and goes on until the console answers.
   const MIN_INTERVAL_MS = 1500;
   const MAX_INTERVAL_MS = 8000;
-  const TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes (issue #4273 bound)
+  // The measured time from the order to the console's answer is 6 to 8 minutes
+  // (BSS-610). After the upper end the page says that it takes longer.
+  const EXPECTED_MS = 8 * 60 * 1000;
   // Per-probe network timeout so a hung TLS handshake / slow DNS doesn't stall
   // the whole schedule.
   const PROBE_TIMEOUT_MS = 5000;
@@ -84,8 +101,8 @@
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let tickTimer: ReturnType<typeof setInterval> | null = null;
   let cancelled = false;
-  // Terminal-failure flag. Kept as a PLAIN (non-reactive) let — NOT $state —
-  // deliberately: the poll guards below run synchronously inside start(),
+  // The wait is over: the provision failed, or the page forwards. Kept as a
+  // PLAIN (non-reactive) let — NOT $state — deliberately: the poll guards below run synchronously inside start(),
   // which the mount $effect invokes. Reading a $state (e.g. `phase`) there
   // would make the effect re-subscribe and re-run whenever that state changed,
   // resetting the whole interstitial in a loop. `terminated` mirrors
@@ -158,7 +175,7 @@
   // the actual cross-host GET /healthz server-side and reports back a REAL
   // `{ready: boolean}`. ANY failure (this request's own network error, a
   // non-OK response, or an upstream ready:false) is treated as "still
-  // provisioning" and swallowed — we keep polling until ready or timeout,
+  // provisioning" and swallowed — we keep polling until ready,
   // preserving the original probe's tolerant contract.
   async function probeReady(host: string): Promise<boolean> {
     const ctrl = new AbortController();
@@ -204,7 +221,7 @@
         const data = (await res.json().catch(() => null)) as
           | { status?: string; steps?: ProvisionStep[] }
           | null;
-        if (!current()) return;
+        if (!current() || cancelled || terminated) return;
         if (data && Array.isArray(data.steps)) stages = data.steps;
         if (data && typeof data.status === 'string') provisionStatus = data.status;
         if (data?.status === 'failed') {
@@ -231,30 +248,44 @@
     return p.token || null;
   }
 
-  function forward(p: LaunchParams) {
+  async function forward(p: LaunchParams) {
+    // A probe or a status read still under way must not start the wait again.
+    terminated = true;
     phase = 'forwarding';
     cleanup();
+    const token = await handoverToken(p.token, () => localStorage.getItem('org-token'), renewSession)
+      .catch(() => null);
+    if (cancelled) return;
+    if (!token) {
+      // The session ended during the wait and cannot be renewed: an expired
+      // token would only meet a refusal, so the console asks for a sign-in.
+      window.location.replace(`${p.host}/login`);
+      return;
+    }
     // Hand the token to the secure server-side handoff. catalyst-api validates
     // it, mints the HttpOnly catalyst_session cookie, and 302s to `next`.
     // consoleHandoffHref is built from the SAME validated host (slug derivation
     // is bypassed by passing the host through the already-validated origin).
-    const url = `${p.host}/auth/org-handover?token=${encodeURIComponent(p.token)}`;
+    const url = `${p.host}/auth/org-handover?token=${encodeURIComponent(token)}`;
     window.location.replace(url);
+  }
+
+  // The renewal, bounded so that a request that hangs does not hold the forward.
+  function renewSession(): Promise<void> {
+    return new Promise((done) => {
+      const t = setTimeout(done, PROBE_TIMEOUT_MS);
+      void refreshSession().finally(() => { clearTimeout(t); done(); });
+    });
   }
 
   async function pollOnce(p: LaunchParams) {
     if (cancelled || terminated) return;
-    if (Date.now() - startedAt >= TIMEOUT_MS) {
-      phase = 'timeout';
-      cleanup();
-      return;
-    }
     const ready = await probeReady(p.host);
     // A terminal provisioning failure (surfaced by readStatus) wins over a
     // late host-ready — never forward into a dead provision.
     if (cancelled || terminated) return;
     if (ready) {
-      forward(p);
+      void forward(p);
       return;
     }
     // Linear-ish backoff toward MAX_INTERVAL_MS as elapsed time grows.
@@ -304,9 +335,10 @@
   }
 
   // Manual "open anyway" — for the rare case the host is up but the probe is
-  // blocked (corp proxy stripping no-cors). Forwards to the handoff directly.
+  // blocked. Offered only after the expected time. Forwards to the handoff
+  // directly.
   function openAnyway() {
-    if (params) forward(params);
+    if (params) void forward(params);
   }
 
   $effect(() => {
@@ -334,12 +366,28 @@
         {phase === 'forwarding' ? 'Opening your console…' : 'Setting up your console…'}
       </h1>
       <p class="mt-2 text-sm text-[var(--color-text-dim)]">
-        We're provisioning your Organization's secure address. This usually
-        takes under a minute — you'll be redirected automatically.
+        This usually takes 6 to 8 minutes. You don't need to do anything: keep
+        this page open and your console opens by itself as soon as it's ready.
       </p>
       {#if stages.length > 0}
         <div class="mt-6 text-left">
-          <ProvisioningTimeline steps={stages} status={provisionStatus} />
+          <ProvisioningTimeline steps={shownStages} status={provisionStatus} />
+        </div>
+      {/if}
+      {#if phase === 'provisioning' && elapsedMs > EXPECTED_MS}
+        <div class="mt-6 rounded-xl border border-[var(--color-border)] p-4" role="status" data-testid="launching-longer">
+          <p class="text-sm text-[var(--color-text)]">
+            This is taking longer than usual. We keep checking, and your console
+            still opens by itself the moment it answers.
+          </p>
+          <button
+            type="button"
+            onclick={openAnyway}
+            data-testid="launching-open-anyway"
+            class="mt-3 inline-flex items-center justify-center rounded-xl border border-[var(--color-border)] px-5 py-2.5 text-sm font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface-hover)]"
+          >
+            Open console anyway
+          </button>
         </div>
       {/if}
       {#if phase === 'provisioning' && elapsedMs >= 5000}
@@ -383,35 +431,6 @@
           class="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)]"
         >
           Check again
-        </button>
-      </div>
-    {:else if phase === 'timeout'}
-      <div class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--color-warn)]/15">
-        <svg class="h-7 w-7 text-[var(--color-warn)]" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6l4 2M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
-        </svg>
-      </div>
-      <h1 class="text-xl font-bold text-[var(--color-text-strong)]">Your Organization is still provisioning</h1>
-      <p class="mt-2 text-sm text-[var(--color-text-dim)]">
-        This is taking longer than usual. Your console is being prepared and
-        we'll email you the link the moment it's ready. You can keep waiting
-        or try again now.
-      </p>
-      <div class="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
-        <button
-          type="button"
-          onclick={retry}
-          data-testid="launching-retry"
-          class="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)]"
-        >
-          Keep waiting
-        </button>
-        <button
-          type="button"
-          onclick={openAnyway}
-          class="inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--color-border)] px-5 py-2.5 text-sm font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface-hover)]"
-        >
-          Open console anyway
         </button>
       </div>
     {:else}

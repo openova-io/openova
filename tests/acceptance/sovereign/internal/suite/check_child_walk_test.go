@@ -581,8 +581,9 @@ func TestChildWalkKeepsTheOrgEmailOfTheBody(t *testing.T) {
 	}
 }
 
-// The gate's workflow names the committed request body, and the walk passes
-// with it: a byo request with a label and no FQDN, so the child is named
+// The gate's workflow names the committed request body only in a run that asks
+// for the walk (the input child_walk, off by default: the walk creates a
+// Sovereign and outlasts a bounded run), and the walk passes with it: a byo request with a label and no FQDN, so the child is named
 // inside the parent's own zone (<label>.<the parent's test Sovereign name of
 // the domains canon of docs/DOD.md>) and no pool manager is asked; two
 // regions, no company address, and the e-mail of the owner's session.
@@ -592,13 +593,17 @@ func TestChildWalkRequestOfTheGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`(?m)^[ \t]+`+childWalkRequest+`:[ \t]*(\S+)[ \t]*$`).FindAllSubmatch(wf, -1)
+	m := regexp.MustCompile(`(?m)^[ \t]+`+childWalkRequest+`:[ \t]*(\S.*?)[ \t]*$`).FindAllSubmatch(wf, -1)
 	if len(m) != 1 {
 		t.Fatalf("foundation-gate.yaml sets %s %d times, want once", childWalkRequest, len(m))
 	}
-	at := string(m[0][1])
-	if at != "tests/acceptance/sovereign/fixtures/child-request.json" {
-		t.Fatalf("foundation-gate.yaml sets %s to %q", childWalkRequest, at)
+	const at = "tests/acceptance/sovereign/fixtures/child-request.json"
+	if got, want := string(m[0][1]), "${{ inputs.child_walk == true && '"+at+"' || '' }}"; got != want {
+		t.Fatalf("foundation-gate.yaml sets %s to %q, want %q", childWalkRequest, got, want)
+	}
+	// Both triggers have the input, a boolean that is off.
+	if n := len(regexp.MustCompile(`(?m)^      child_walk:\n(?:        description: .*\n)?        type: boolean\n        default: false$`).FindAll(wf, -1)); n != 2 {
+		t.Errorf("foundation-gate.yaml has %d boolean inputs child_walk that are off by default, want two (dispatch and call)", n)
 	}
 	raw, err := os.ReadFile(filepath.Clean(filepath.Join(root, at)))
 	if err != nil {

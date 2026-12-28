@@ -35,7 +35,7 @@ func init() {
 	fakeAnswers["peer-ports"] = map[string]string{"a nodes": nodesA, "b nodes": nodesB}
 	fakeAnswers["peer-ports-no-address"] = map[string]string{
 		"a nodes": nodesA,
-		"b nodes": kubeList(peerNode("b-cp1", "control-plane", "InternalIP", "10.30.0.5")),
+		"b nodes": kubeList(peerNode("b-cp1", "control-plane", "InternalIP", "10.30.0.5")), "b configmaps": kubeList(),
 	}
 	fakeAnswers["peer-ports-region-b-unreachable"] = map[string]string{"a nodes": nodesA}
 }
