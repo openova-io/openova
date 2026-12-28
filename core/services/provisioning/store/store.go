@@ -513,18 +513,24 @@ func (s *Store) UpdateJob(ctx context.Context, id string, j *Job) error {
 	return nil
 }
 
+// RefusedJobPrefix begins the idempotency key of a Job that records a refusal
+// for good. It holds no regular-expression character.
+const RefusedJobPrefix = "order-refused-"
+
 // ForgetJobs deletes the Jobs that ended and were last written before the given
-// time. A Job whose event still waits stays.
-func (s *Store) ForgetJobs(ctx context.Context, before time.Time) error {
-	_, err := s.jobs().DeleteMany(ctx, bson.D{
+// time, and returns how many. A Job whose event still waits stays, and so does
+// the record of a refusal: nothing else says that the product was refused.
+func (s *Store) ForgetJobs(ctx context.Context, before time.Time) (int64, error) {
+	res, err := s.jobs().DeleteMany(ctx, bson.D{
 		{Key: "status", Value: bson.D{{Key: "$in", Value: bson.A{"succeeded", "failed"}}}},
 		{Key: "updated_at", Value: bson.D{{Key: "$lt", Value: before}}},
 		{Key: string(JobOutgoing), Value: bson.D{{Key: "$exists", Value: false}}},
+		{Key: "idempotency_key", Value: bson.D{{Key: "$not", Value: bson.Regex{Pattern: "^" + RefusedJobPrefix}}}},
 	})
 	if err != nil {
-		return fmt.Errorf("store: forget jobs: %w", err)
+		return 0, fmt.Errorf("store: forget jobs: %w", err)
 	}
-	return nil
+	return res.DeletedCount, nil
 }
 
 // UpdateJobStep updates a single step within a Job record by index.

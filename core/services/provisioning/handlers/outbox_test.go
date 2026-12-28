@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -151,16 +152,18 @@ func (m *memOutbox) ReceivedFor(_ context.Context, org, eventType string) (bool,
 	return false, nil
 }
 
-func (m *memOutbox) ForgetJobs(_ context.Context, before time.Time) error {
+func (m *memOutbox) ForgetJobs(_ context.Context, before time.Time) (removed int64, _ error) {
 	jobs := m.memJobs()
 	jobs.mu.Lock()
 	defer jobs.mu.Unlock()
 	for key, j := range jobs.byKey {
-		if (j.Status == "succeeded" || j.Status == "failed") && j.UpdatedAt.Before(before) && j.Outgoing == nil {
+		if (j.Status == "succeeded" || j.Status == "failed") && j.UpdatedAt.Before(before) && j.Outgoing == nil &&
+			!strings.HasPrefix(j.IdempotencyKey, store.RefusedJobPrefix) {
 			delete(jobs.byKey, key)
+			removed++
 		}
 	}
-	return nil
+	return removed, nil
 }
 
 func (m *memOutbox) ForgetIncoming(_ context.Context, before time.Time) error {

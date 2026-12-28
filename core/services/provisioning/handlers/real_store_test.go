@@ -737,6 +737,53 @@ func TestStored_AFinishedJobGoesAfterItsTimeUnlessItsEventWaits(t *testing.T) {
 	})
 }
 
+// TestStored_ARefusalForGoodIsKnownAfterOldJobsAreRemoved — a later order of the
+// same Organization asks for it, and without it waits for the product and fails
+// as a whole. Any other old failed Job goes, one without a key too.
+func TestStored_ARefusalForGoodIsKnownAfterOldJobsAreRemoved(t *testing.T) {
+	eachStore(t, func(t *testing.T, s testStore) {
+		ctx := context.Background()
+		h := s.process(&refusingPublisher{})
+		answer := map[string]any{"applications": map[string]any{"refused": []any{
+			map[string]any{"name": "stalwart-tenant", "reason": "placement-mode-not-allowed: not allowed"},
+		}}}
+		if err := h.recordRefusedApplications(ctx, tenantCreatedPayload{ID: "t-1", Slug: "acme"}, answer); err != nil {
+			t.Fatal(err)
+		}
+		create := h.jobs().CreateJobIfAbsent
+		if h.Store != nil {
+			create = h.Store.CreateJob // CreateJobIfAbsent takes no Job without a key
+		}
+		for id, key := range map[string]string{"failed": "order-1", "no-key": ""} {
+			job := day2Fresh(key)
+			job.ID, job.Status = id, "failed"
+			if err := create(ctx, job); err != nil {
+				t.Fatal(err)
+			}
+		}
+		jobs, err := h.jobs().ListJobsByTenant(ctx, "t-1", 10)
+		if err != nil || len(jobs) != 3 {
+			t.Fatalf("jobs before: %d, %v, want 3", len(jobs), err)
+		}
+		for _, j := range jobs {
+			s.backdateJob(t, j.ID, keepJobs+time.Hour)
+		}
+
+		if err := h.forgetJobs(ctx); err != nil {
+			t.Fatal(err)
+		}
+		waiting, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		sentence, err := h.waitForOrderedApp(waiting, "t-1", "acme", "stalwart-mail", time.Millisecond)
+		if err != nil || !strings.Contains(sentence, "cannot be installed") {
+			t.Errorf("a later order is told %q, %v; want the sentence of the refusal", sentence, err)
+		}
+		if jobs, err = h.jobs().ListJobsByTenant(ctx, "t-1", 10); err != nil || len(jobs) != 1 {
+			t.Errorf("jobs after: %d, %v, want only the refusal", len(jobs), err)
+		}
+	})
+}
+
 // TestStored_EveryStoredEventIsListedUntilItLeft — an event that is stored
 // without its mark would never be sent, and a mark that stays behind its event
 // would be read at every pass.

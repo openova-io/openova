@@ -48,8 +48,11 @@ const (
 	// senderIdle is the pause of RunSender while nothing waits.
 	senderIdle = time.Minute
 	// keepJobs is how long a Job is kept after its end. Its idempotency key
-	// makes a repeated request do nothing, so it must outlive every repetition:
-	// the broker brings an event again for RedeliverFor at most.
+	// makes a repeated request do nothing, so it must outlive the repetitions:
+	// the broker brings an event again for RedeliverFor at most, and resumeOpen
+	// goes on with one that is still open after that. The record of a refusal
+	// for good is kept without end (store.RefusedJobPrefix): a later order asks
+	// for it at any time.
 	keepJobs = 90 * 24 * time.Hour
 	// forgetJobsEvery is the pause between two removals of old Jobs: each reads
 	// all of them.
@@ -85,7 +88,7 @@ type outboxStore interface {
 	OpenIncoming(ctx context.Context, before time.Time) ([]store.Incoming, error)
 	ReceivedFor(ctx context.Context, org, eventType string) (bool, error)
 	ForgetIncoming(ctx context.Context, before time.Time) error
-	ForgetJobs(ctx context.Context, before time.Time) error
+	ForgetJobs(ctx context.Context, before time.Time) (int64, error)
 }
 
 func (h *Handler) outboxStore() outboxStore {
@@ -311,13 +314,18 @@ func (h *Handler) RunSender(ctx context.Context) {
 	repeat(ctx, senderIdle, h.outbox.wakeup(), h.sendAll)
 }
 
-// forgetJobs removes the Jobs that ended longer than keepJobs ago.
+// forgetJobs removes the Jobs that ended longer than keepJobs ago, but never
+// the record of a refusal for good.
 func (h *Handler) forgetJobs(ctx context.Context) error {
-	err := h.outboxStore().ForgetJobs(ctx, time.Now().Add(-keepJobs))
+	removed, err := h.outboxStore().ForgetJobs(ctx, time.Now().Add(-keepJobs))
 	if err != nil {
 		slog.Warn("the jobs that ended long ago are not removed yet", "error", err)
+		return err
 	}
-	return err
+	if removed > 0 {
+		slog.Info("jobs that ended long ago are removed", "count", removed)
+	}
+	return nil
 }
 
 // repeat runs pass until ctx ends: after idle, soon after a wake, and after a
