@@ -23,9 +23,7 @@
 #       Recreate, service account machine-controller-inventory, one container
 #       with the given image, the command
 #       /usr/local/bin/machine-controller --controllers=inventory, liveness on
-#       /healthz and readiness on /readyz, both on container port 8081. The
-#       Service of the same name is a ClusterIP with the one port 8082, which
-#       reaches that Deployment's pods at a container port 8082.
+#       /healthz and readiness on /readyz, both on container port 8081.
 #   R5  No rule of a ClusterRole or Role names the resource secrets, the
 #       resource * or the verb *: the controller has no verb on Secrets.
 #   R6  The ClusterRole and the Role grant exactly the rules of CLUSTER_RULES
@@ -95,8 +93,13 @@
 #       the two objects catalyst-infra/nodes stay; with
 #       defaults.nodeScan.enabled=false both stay. R18 then takes the two
 #       objects out of the renders, and R3 to R15 judge the rest.
+#   R19 Switched on, judged with jq before R1 to R15: the Service
+#       machine-controller-inventory is rendered once, a ClusterIP with the one
+#       port 8082 and no node port, which reaches the pods of the Deployment of
+#       the same name, and of no other, at a container port 8082. R19 then takes
+#       the Service out of the render, and R3 to R15 judge the rest.
 #
-# Tools: bash, helm, yq, python3 with PyYAML. Exit 0 = pass, 1 = a rule failed.
+# Tools: bash, helm, yq, jq, python3 with PyYAML. Exit 0 = pass, 1 = a rule failed.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -262,6 +265,50 @@ for f in on nosource nodefaults db; do
 done
 echo "R18: the scan of the virtual machines and its switch hold"
 
+# R19
+r19() { # $1: a render switched on; prints a line per difference and fails on one
+  local got
+  got="$(yq -o=json -I=0 '.' "$1" | jq -rs --arg ns "$ns" --arg name machine-controller-inventory '
+    def named($kind): map(select(. != null and .kind == $kind and .metadata.namespace == $ns and .metadata.name == $name));
+    named("Service") as $svc | named("Deployment") as $dep
+    | if ($svc | length) != 1 or ($dep | length) != 1
+      then "\($svc | length) Services and \($dep | length) Deployments \($name), want one of each"
+      else $svc[0].spec as $s | $dep[0].spec.template as $pod | ($pod.metadata.labels // {}) as $labels
+      | ($s.selector // {}) as $chosen
+      | [$pod.spec.containers[].ports[]? | select(.name != null)] as $named
+      | [$s.ports[]? | . as $p | [.port, ($named | map(select(.name == $p.targetPort)) | last | .containerPort), .nodePort]] as $ports
+      | (select(($s.type // "ClusterIP") != "ClusterIP" or $ports != [[8082, 8082, null]])
+          | "the Service is \($s.type) with [port, container port, node port] \($ports), want ClusterIP with [[8082,8082,null]]"),
+        (select($chosen["app.kubernetes.io/component"] != "inventory" or ($chosen | to_entries | any(.value != $labels[.key])))
+          | "the Service selects \($chosen), not the pods of the inventory controller alone")
+      end')" || { echo "FAIL R19: the render cannot be read"; return 1; }
+  [ -n "$got" ] || return 0
+  sed 's/^/FAIL R19: /' <<< "$got"
+  return 1
+}
+r19 "$tmp/on.yaml" || exit 1
+if [ "$mode" = self-test ]; then
+  bad=0
+  case19() { # $1: the case, $2: the words of its failure, $3: a yq edit of the render switched on
+    yq "$3" "$tmp/on.yaml" > "$tmp/case.yaml"
+    if r19 "$tmp/case.yaml" > "$tmp/case.out"; then echo "FAIL R19: did not fail when $1"; bad=1
+    elif ! grep -q -F "$2" "$tmp/case.out"; then echo "FAIL R19: another failure when $1: $(cat "$tmp/case.out")"; bad=1
+    else echo "ok   R19: fails when $1"; fi
+  }
+  case19 "the Service reaches the health port" "[[8082,8081,null]]" \
+    '(select(.kind == "Service") | .spec.ports[0].targetPort) = "health"'
+  case19 "the Service has a node port" "[[8082,8082,30082]]" '(select(.kind == "Service") | .spec.ports[0].nodePort) = 30082'
+  case19 "the Service is a LoadBalancer" "the Service is LoadBalancer" '(select(.kind == "Service") | .spec.type) = "LoadBalancer"'
+  case19 "the Service selects both controllers" "the Service selects" \
+    'del(select(.kind == "Service") | .spec.selector["app.kubernetes.io/component"])'
+  case19 "the Service selects a label the pods do not carry" "the Service selects" \
+    '(select(.kind == "Service") | .spec.selector["app.kubernetes.io/instance"]) = "another"'
+  case19 "the Service is missing" "0 Services" 'select(.kind != "Service")'
+  [ "$bad" = 0 ] || exit 1
+fi
+yq -i 'select((.kind == "Service" and .metadata.name == "machine-controller-inventory") | not)' "$tmp/on.yaml"
+echo "R19: the Service of the inventory controller holds"
+
 python3 - "$mode" "$tmp" "$noimage_rc" "$ns" "$image" "$runner" <<'PY'
 import copy, os, sys
 import yaml
@@ -275,7 +322,6 @@ ROLE = NAME + "-leader-election"
 
 EXPECTED = {
     ("Deployment", NS, NAME),
-    ("Service", NS, NAME),
     ("ServiceAccount", NS, NAME),
     ("ClusterRole", None, NAME),
     ("ClusterRoleBinding", None, NAME),
@@ -441,18 +487,6 @@ def check(r):
                 fails.append(f"R4: liveness probe is {port_of(c, 'livenessProbe')}, want ('/healthz', 8081)")
             if port_of(c, "readinessProbe") != ("/readyz", 8081):
                 fails.append(f"R4: readiness probe is {port_of(c, 'readinessProbe')}, want ('/readyz', 8081)")
-    svc = find(on, ("Service", NS, NAME))
-    if dep and svc:
-        spec = svc.get("spec") or {}
-        tpl = dep["spec"]["template"]
-        labels = tpl["metadata"].get("labels") or {}
-        named = {p.get("name"): p.get("containerPort") for c in tpl["spec"]["containers"] for p in c.get("ports") or []}
-        ports = [(p.get("port"), named.get(p.get("targetPort")), p.get("nodePort")) for p in spec.get("ports") or []]
-        chosen = spec.get("selector") or {}
-        if spec.get("type", "ClusterIP") != "ClusterIP" or ports != [(8082, 8082, None)]:
-            fails.append(f"R4: the Service is {spec.get('type')} with (port, container port, node port) {ports}, want ClusterIP with [(8082, 8082, None)]")
-        if chosen.get("app.kubernetes.io/component") != "inventory" or any(labels.get(k) != v for k, v in chosen.items()):
-            fails.append(f"R4: the Service selects {chosen}, not the pods of the inventory controller alone")
     # R5
     for d in on:
         if d.get("kind") not in ("ClusterRole", "Role"):
@@ -569,7 +603,6 @@ def self_test(r):
         return changed(on=docs)
 
     dep = ("Deployment", NS, NAME)
-    svc = ("Service", NS, NAME)
     crole = ("ClusterRole", None, NAME)
     role = ("Role", NS, ROLE)
     crb = ("ClusterRoleBinding", None, NAME)
@@ -589,8 +622,6 @@ def self_test(r):
         ("R4", "the strategy is RollingUpdate", edit(dep, lambda d: d["spec"].update(strategy={"type": "RollingUpdate"}))),
         ("R4", "the command runs the API", edit(dep, lambda d: container(d).update(command=["/catalyst-api"]))),
         ("R4", "the readiness probe uses /healthz", edit(dep, lambda d: container(d)["readinessProbe"]["httpGet"].update(path="/healthz"))),
-        ("R4", "the Service reaches a port the controller does not name", edit(svc, lambda d: d["spec"]["ports"][0].update(targetPort="health"))),
-        ("R4", "the Service selects both controllers", edit(svc, lambda d: d["spec"]["selector"].pop("app.kubernetes.io/component"))),
         ("R5", "the ClusterRole reads Secrets", edit(crole, lambda d: d["rules"].append({"apiGroups": [""], "resources": ["secrets"], "verbs": ["get"]}))),
         ("R5", "the Role grants every verb", edit(role, lambda d: d["rules"].append({"apiGroups": [""], "resources": ["configmaps"], "verbs": ["*"]}))),
         ("R6", "the ClusterRole may delete a MachineSource", edit(crole, lambda d: d["rules"].append({"apiGroups": ["machines.openova.io"], "resources": ["machinesources"], "verbs": ["delete"]}))),
