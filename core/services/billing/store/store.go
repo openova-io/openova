@@ -1296,7 +1296,7 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *Check
 		if err := findCheckoutTx(ctx, tx, order.CustomerID, order.TenantID, key); err != nil {
 			return 0, err
 		}
-		if err := refuseSamePurchase(ctx, tx, order, key.BesidesOrder); err != nil {
+		if err := refuseSamePurchase(ctx, tx, order, key.BesidesOrder, key.Gone); err != nil {
 			return 0, err
 		}
 	}

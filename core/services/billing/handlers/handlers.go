@@ -391,6 +391,17 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	// so no order, no debit, and the voucher is not redeemed. The balance
 	// never goes below zero.
 	order := req.order(cust.ID, topology, priced)
+	// Asked before the transaction, so that no request to another service runs
+	// under the customer's row lock.
+	if key.Gone, err = h.goneOrganizations(ctx, order); err != nil {
+		slog.Error("checkout: look for the same purchase", "error", err, "tenant_id", req.TenantID)
+		if errors.Is(err, errTenantUnavailable) {
+			respond.Error(w, http.StatusBadGateway, msgTenantUnavailable)
+			return
+		}
+		respond.Error(w, http.StatusInternalServerError, "failed to look up your orders")
+		return
+	}
 	// credit_balance is the whole-OMR view of what is left after the debit,
 	// read under the customer lock, rounded down.
 	var answer []byte

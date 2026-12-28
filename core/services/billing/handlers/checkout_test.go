@@ -299,6 +299,7 @@ func expectRedeem(mock sqlmock.Sqlmock, custID, code string, credit int) {
 // expectLockThenRedeem opens the checkout transaction with a voucher: BEGIN,
 // the customer row lock, then the five voucher statements.
 func expectLockThenRedeem(mock sqlmock.Sqlmock, custID, code string, credit int) {
+	expectNoOrders(mock)
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM customers WHERE id = $1 FOR UPDATE")).
 		WithArgs(custID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(custID))
@@ -471,6 +472,7 @@ func TestCheckout_UsedUpVoucher_400WritesNothing(t *testing.T) {
 	h := &Handler{Store: store.New(db), Packages: offerClient(t, readOfferTree(t))}
 
 	expectCustomer(mock, "user-used", "cust-used", "tenant-cust-used")
+	expectNoOrders(mock)
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM customers WHERE id = $1 FOR UPDATE")).
 		WithArgs("cust-used").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust-used"))

@@ -37,7 +37,9 @@ import (
 //     storage was cleared do not know the key of the first sending. 409 with the
 //     code already-ordered, the newest order whose Organization is not deleted
 //     and that Organization, and the older ones; nothing written. A customer who
-//     wants one more sends besides_order with the order named here
+//     wants one more sends besides_order with the order named here. Whether an
+//     Organization that was reported as deleted still is, the tenant service
+//     says (goneOrganizations); while it cannot, 502 and nothing written
 //   - a question (asks_only) without an Organization: 409 as above when the
 //     caller already ordered this purchase, else 200 {"already_ordered":false}.
 //     A client asks it before it creates an Organization that the order would
@@ -187,11 +189,18 @@ func (h *Handler) answerWhetherOrdered(w http.ResponseWriter, r *http.Request, r
 	}
 	cust, err := h.Store.GetCustomerByUserID(ctx, userID)
 	if err == nil && cust != nil {
-		err = h.Store.FindSamePurchase(ctx, req.order(cust.ID, topology, priced), req.BesidesOrder)
+		order := req.order(cust.ID, topology, priced)
+		var gone []string
+		if gone, err = h.goneOrganizations(ctx, order); err == nil {
+			err = h.Store.FindSamePurchase(ctx, order, req.BesidesOrder, gone)
+		}
 	}
 	switch {
 	case err == nil:
 		respond.JSON(w, http.StatusOK, map[string]bool{"already_ordered": false})
+	case errors.Is(err, errTenantUnavailable):
+		slog.Error("checkout: look for the same purchase", "error", err)
+		respond.Error(w, http.StatusBadGateway, msgTenantUnavailable)
 	case !answerRepeatedCheckout(w, err):
 		slog.Error("checkout: look for the same purchase", "error", err)
 		respond.Error(w, http.StatusInternalServerError, "failed to look up your orders")

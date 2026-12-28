@@ -45,6 +45,9 @@ type CheckoutKey struct {
 	// BesidesOrder is the order the customer was shown and wants one more of
 	// (refuseSamePurchase).
 	BesidesOrder string
+	// Gone holds the Organizations that the tenant service confirmed as deleted
+	// for this request (refuseSamePurchase).
+	Gone []string
 	// Answer builds the response of the paid order. It runs inside the
 	// transaction; its bytes are kept with the key.
 	Answer func(orderID string, balanceAfterMicro int64) ([]byte, error)

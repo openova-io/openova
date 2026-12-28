@@ -1449,10 +1449,12 @@ func (h *Handler) AdminDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
-// InternalGetSubdomain returns the tenant's subdomain by ID. No auth — this
+// InternalGetSubdomain returns the tenant's subdomain and status by ID; billing
+// also asks it whether an Organization it heard was deleted still is, before a
+// customer pays the same purchase again. No auth — this
 // route is only registered at the cluster-internal service IP and is used
 // by billing to enrich order.placed events with the subdomain that
-// store.Order doesn't carry. Returning just id+subdomain (no other
+// store.Order doesn't carry. Returning just id+subdomain+status (no other
 // sensitive fields) keeps the blast radius small even if the path were
 // ever exposed at a gateway by accident. Issue #105.
 func (h *Handler) InternalGetSubdomain(w http.ResponseWriter, r *http.Request) {
@@ -1473,6 +1475,7 @@ func (h *Handler) InternalGetSubdomain(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(w, http.StatusOK, map[string]string{
 		"id":        t.ID,
 		"subdomain": t.Subdomain,
+		"status":    t.Status,
 	})
 }
 
