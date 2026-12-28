@@ -45,7 +45,11 @@ Date: 2026-12-27
    it is never removed, never taken over, and never stays in a member group. One that holds the address of an owner is
    switched off, its link to the realm `sovereign` is removed and its sessions are ended, the offline ones too, at every
    pass: Keycloak would otherwise lead the owner's sign-in into it, and its holder would go on using it. The Organization
-   settles whose account it is. The realm itself carries the same mark. In a
+   settles whose account it is. After the first sign-in Keycloak goes by the link alone, whatever address either side has by
+   then. So every pass also looks for the link of each owner's identity, not for the address only: it stands on the owner's
+   own account or nowhere, and the owner's account is linked to nobody else. A wrong one is removed and the sessions of that
+   account are ended; the account stays on, because it does not hold the owner's address, or is the owner's.
+   The realm itself carries the same mark. In a
    realm without it nothing tells a member from a customer, a member group least of all, because the earlier path put every
    new account into the viewers' group. There the controller marks only the accounts it makes, changes no other, reports how
    many it cannot judge, and is not Ready until a sovereign-admin has settled the realm: a wrong removal cannot be undone.
@@ -118,7 +122,8 @@ workload. Consistency before availability: while Keycloak cannot be read, the la
 - An account that was switched off this way stays off when the address leaves the list of owners, and nothing reports it:
   the controller does not record that it was the one. A person switches it on again (`docs/RUNBOOKS.md` 2.13).
 - Until the first pass that sees both, an owner with a proven address who signs in lands in the customer's account that holds
-  this address. The same is true while Keycloak refuses to switch the account off, because it breaks the realm's user
+  this address. What the owner sets there, a password for example, outlives the parting, so the Organization resets the
+  account's credentials before it switches it on. The same is true while Keycloak refuses to switch the account off, because it breaks the realm's user
   profile; the condition says so.
 - A changed e-mail address in the `sovereign` realm makes the old account in the Organization's realm go and a new one come
   once `spec.owners` names the new address.

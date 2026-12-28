@@ -28,6 +28,7 @@ type simAccount struct {
 	mark     string
 	groups   []string
 	links    []string // identity providers
+	person   string   // whom the link to the Sovereign's realm names
 	offline  []string // offline sessions, all of the client "app"
 }
 
@@ -35,6 +36,8 @@ type simAccount struct {
 type simRealm struct {
 	mu         sync.Mutex
 	accounts   map[string]*simAccount // by id
+	people     map[string]string      // the Sovereign's realm: ids by address
+	doubted    string                 // the address there that nobody proved
 	attributes map[string]string      // the realm's own
 	refuse     string                 // "METHOD path" answered with 403
 	wrote      []string
@@ -44,6 +47,14 @@ type simRealm struct {
 func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if r.URL.Path == "/admin/realms/sovereign/users" && r.Method == http.MethodGet {
+		out, email := []kcUser{}, r.URL.Query().Get("email")
+		if id := s.people[email]; id != "" {
+			out = append(out, kcUser{ID: id, Email: email, EmailVerified: email != s.doubted, Enabled: true})
+		}
+		_ = json.NewEncoder(w).Encode(out)
+		return
+	}
 	path := strings.TrimPrefix(r.URL.Path, "/admin/realms/bank")
 	if r.Method != http.MethodGet {
 		s.wrote = append(s.wrote, r.Method+" "+path)
@@ -79,6 +90,9 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.list(w, func(a *simAccount) bool {
 			if q.Has("email") {
 				return a.email == q.Get("email")
+			}
+			if q.Has("idpUserId") {
+				return slices.Contains(a.links, q.Get("idpAlias")) && a.person == q.Get("idpUserId")
 			}
 			return q.Get("q") == organizationAttribute+":"+a.mark
 		})
@@ -119,7 +133,11 @@ func (s *simRealm) signIns(w http.ResponseWriter, method string, a *simAccount, 
 	switch what := strings.Join(part, "/"); {
 	case what == "federated-identity":
 		for _, alias := range a.links {
-			out = append(out, map[string]any{"identityProvider": alias})
+			link := map[string]any{"identityProvider": alias, "userId": "elsewhere"}
+			if alias == brokerAlias {
+				link["userId"] = a.person
+			}
+			out = append(out, link)
 		}
 	case part[0] == "federated-identity" && method == http.MethodDelete:
 		a.links = slices.DeleteFunc(a.links, func(alias string) bool { return alias == part[1] })
@@ -183,8 +201,10 @@ func (s *simRealm) pass(t *testing.T, marked bool, roster ...RealmMember) error 
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
 	p := &realmPass{
-		LiveOrganizationRealms: &LiveOrganizationRealms{master: NewLiveKeycloak(srv.URL, "master", "it", "it")},
-		base:                   "bank", masterTok: "t", marked: marked,
+		LiveOrganizationRealms: &LiveOrganizationRealms{
+			master: NewLiveKeycloak(srv.URL, "master", "it", "it"), sovereign: NewLiveKeycloak(srv.URL, "sovereign", "it", "it"),
+		},
+		base: "bank", masterTok: "t", sovereignTok: "s", marked: marked,
 		realmAttributes: map[string]any{"kept": "yes"},
 		groupIDs:        map[string]string{realmGroupAdmins: "admins", realmGroupOps: "ops", realmGroupViewers: "viewers"},
 		want:            OrganizationRealm{Slug: "bank", Members: roster},
@@ -251,7 +271,7 @@ func TestACustomersAccountNeverBecomesAMembers(t *testing.T) {
 		if !off {
 			want = append([]string{"PUT /users/c1"}, parted...)
 		}
-		c1.off, c1.links, c1.offline = off, []string{"elsewhere", brokerAlias}, []string{"one", "two"}
+		c1.off, c1.links, c1.person, c1.offline = off, []string{"elsewhere", brokerAlias}, "p1", []string{"one", "two"}
 		refused()
 		if !slices.Equal(s.wrote, want) || !slices.Equal(c1.links, []string{"elsewhere"}) || c1.mark != "somebody-else" {
 			t.Errorf("an account that was off = %v: %+v, written %v, want %v", off, c1, s.wrote, want)
@@ -285,7 +305,7 @@ func TestAHeldAddressSaysWhatIsLeftToDo(t *testing.T) {
 		"DELETE /sessions/one":                               {linked, " off"},
 	} {
 		s := &simRealm{refuse: refuse, accounts: map[string]*simAccount{
-			"c1": {email: "owner@bank.example", links: []string{brokerAlias}, offline: []string{"one"}},
+			"c1": {email: "owner@bank.example", links: []string{brokerAlias}, person: "p1", offline: []string{"one"}},
 		}}
 		err := s.pass(t, true, RealmMember{Email: "owner@bank.example", Group: realmGroupAdmins})
 		if !errors.Is(err, errAddressTaken) {
@@ -300,6 +320,91 @@ func TestAHeldAddressSaysWhatIsLeftToDo(t *testing.T) {
 			t.Errorf("refused %q: more than one line: %v", refuse, err)
 		}
 		s.holds(t, map[string]string{"owner@bank.example": want.holds})
+	}
+}
+
+// After the first sign-in Keycloak goes by the link and not by the address. The
+// link of an owner's identity stands on the owner's own account or nowhere, and
+// that account is linked to nobody else, whichever side's address has moved.
+func TestALinkFollowsTheAddress(t *testing.T) {
+	const owner, second = "owner@bank.example", "second@bank.example"
+	roster := []RealmMember{{Email: owner, Group: realmGroupAdmins}, {Email: second, Group: realmGroupOps}}
+	broker := func() []string { return []string{brokerAlias} }
+	member := func(email, group, person string) *simAccount {
+		a := &simAccount{email: email, mark: "bank", groups: []string{group}, person: person, offline: []string{"of-" + email}}
+		if person != "" {
+			a.links = broker()
+		}
+		return a
+	}
+	customer := func(person string) *simAccount {
+		return &simAccount{email: "customer@mail.example", links: append(broker(), "elsewhere"), person: person, offline: []string{"one"}}
+	}
+	for name, tc := range map[string]struct {
+		accounts map[string]*simAccount
+		held     bool
+		doubted  string
+		parted   []string // the accounts that lose the link and the sessions
+	}{
+		"each has the own":                      {accounts: map[string]*simAccount{"a": member(owner, "admins", "p1"), "b": member(second, "ops", "p2")}},
+		"nobody signed in yet":                  {accounts: map[string]*simAccount{"a": member(owner, "admins", ""), "b": member(second, "ops", "")}},
+		"a customer's account has the owner's":  {accounts: map[string]*simAccount{"c": customer("p1"), "b": member(second, "ops", "p2")}, parted: []string{"c"}},
+		"beside the owner's own account":        {accounts: map[string]*simAccount{"c": customer("p1"), "a": member(owner, "admins", ""), "b": member(second, "ops", "")}, parted: []string{"c"}},
+		"a customer who is no owner":            {accounts: map[string]*simAccount{"c": customer("p9"), "a": member(owner, "admins", "p1"), "b": member(second, "ops", "")}},
+		"the address went to another person":    {accounts: map[string]*simAccount{"a": member(owner, "admins", "p9"), "b": member(second, "ops", "p2")}, parted: []string{"a"}},
+		"two owners changed their addresses":    {accounts: map[string]*simAccount{"a": member(owner, "admins", "p2"), "b": member(second, "ops", "p1")}, parted: []string{"a", "b"}},
+		"the Sovereign has not answered for it": {accounts: map[string]*simAccount{"c": customer("p1"), "a": member(owner, "admins", "p9"), "b": member(second, "ops", "")}, held: true},
+		"nobody proved the address there":       {accounts: map[string]*simAccount{"c": customer("p1"), "a": member(owner, "admins", "p9"), "b": member(second, "ops", "")}, doubted: owner},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &simRealm{accounts: tc.accounts, people: map[string]string{owner: "p1", second: "p2"}, doubted: tc.doubted}
+			on := slices.Clone(roster)
+			on[0].Held = tc.held
+			was := map[string]simAccount{}
+			for id, a := range s.accounts {
+				was[id] = simAccount{links: slices.Clone(a.links), offline: slices.Clone(a.offline)}
+			}
+			if err := s.pass(t, true, on...); err != nil {
+				t.Errorf("refused: %v", err)
+			}
+			for id, before := range was {
+				a := s.accounts[id]
+				if slices.Contains(tc.parted, id) {
+					before.links = slices.DeleteFunc(before.links, func(alias string) bool { return alias == brokerAlias })
+					before.offline = nil
+				}
+				if a == nil || a.off || !slices.Equal(a.links, before.links) || !slices.Equal(a.offline, before.offline) {
+					t.Errorf("account %s is %+v, want it on with the links %v and the sessions %v", id, a, before.links, before.offline)
+				}
+			}
+			s.wrote = nil
+			if err := s.pass(t, true, on...); err != nil || len(s.wrote) > 0 && s.created == 0 {
+				t.Errorf("the next pass: refused %v, written %v", err, s.wrote)
+			}
+		})
+	}
+}
+
+// Without the link no later pass finds the account. So the link stays until the
+// sessions have ended, and what is refused is reported and done by a later pass.
+func TestALinkStaysUntilTheSessionsHaveEnded(t *testing.T) {
+	c := &simAccount{email: "customer@mail.example", links: []string{brokerAlias}, person: "p1", offline: []string{"one"}}
+	s := &simRealm{accounts: map[string]*simAccount{"c": c}, people: map[string]string{"owner@bank.example": "p1"}}
+	owner := RealmMember{Email: "owner@bank.example", Group: realmGroupAdmins}
+	for _, refuse := range []string{"POST /users/c/logout", "GET /users/c/consents", "DELETE /sessions/one", "DELETE /users/c/federated-identity/" + brokerAlias} {
+		s.refuse = refuse
+		err := s.pass(t, true, owner)
+		var one *accountError
+		if !errors.As(err, &one) || one.Email != owner.Email || strings.Contains(err.Error(), "\n") {
+			t.Errorf("refused %q: %v, want one line that names the owner", refuse, err)
+		}
+		if !slices.Equal(c.links, []string{brokerAlias}) {
+			t.Errorf("refused %q: the link is gone and nothing finds the account again", refuse)
+		}
+	}
+	s.refuse = ""
+	if err := s.pass(t, true, owner); err != nil || len(c.links)+len(c.offline) > 0 || c.off {
+		t.Errorf("the next pass: %v, the account %+v", err, c)
 	}
 }
 

@@ -626,3 +626,112 @@ func TestIntegrationAMemberWhoseAddressChanged(t *testing.T) {
 	}
 	e.settled(want)
 }
+
+// TestIntegrationALinkUnderAnotherAddress: the person signed in once through the
+// Sovereign and became an owner later. Between the two an address moved, so the
+// account Keycloak leads the person to is not the one with the owner's address.
+// The pass parts them all the same: the owner gets the own account and the
+// customer keeps theirs, with its address and switched on.
+func TestIntegrationALinkUnderAnotherAddress(t *testing.T) {
+	const moved = "moved@marks.example"
+	for name, tc := range map[string]struct {
+		username string // of the customer's account
+		owner    string // the address the roster names
+		customer string // the address the customer's account has by then
+	}{
+		"the customer's account has another address": {username: "customer", owner: itOwner, customer: itCustomer},
+		"the person has another address":             {username: "customer", owner: moved, customer: itOwner},
+		"the customer is named by the address":       {username: itOwner, owner: itOwner, customer: itCustomer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newOrgRealmIT(t)
+			const slug = "it-linkmoved"
+			e.drop(slug)
+			dev := RealmMember{Email: itDev, Group: realmGroupOps}
+			e.ensure(OrganizationRealm{Slug: slug, Members: []RealmMember{dev}})
+			e.blog(t, slug)
+			a := e.in(slug)
+			a.raw(http.MethodPost, "users", e.personOf(tc.username, itOwner, false))
+			customer := e.account(t, slug, itOwner)
+			e.person(itOwner, itPassword)
+			if claims, _ := e.signIn(t, slug, "blog", "blog-test", itOwner, itPassword); claims["sub"] != customer.ID {
+				t.Fatalf("precondition: the person signed in as %v, the customer's account is %s", claims["sub"], customer.ID)
+			}
+			_, got := e.tokenAnswer(t, slug, url.Values{
+				"grant_type": {"password"}, "scope": {"openid offline_access"}, "username": {tc.username}, "password": {itPassword},
+			})
+			session := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {text(got["refresh_token"])}}
+			if code, _ := e.tokenAnswer(t, slug, session); code != http.StatusOK {
+				t.Fatalf("precondition: an offline session of the customer's account answers %d", code)
+			}
+			if tc.owner != itOwner {
+				e.in(e.sovereign).edit("users/"+mustUser(t, e, itOwner).ID, func(u map[string]any) { u["email"] = tc.owner })
+			}
+			a.edit("users/"+customer.ID, func(u map[string]any) { u["email"], u["emailVerified"] = tc.customer, false })
+
+			want := OrganizationRealm{Slug: slug, Members: []RealmMember{dev, {Email: tc.owner, Group: realmGroupAdmins}}}
+			_, err := e.realms.EnsureRealm(e.ctx, want)
+			if named := tc.username == itOwner; named != errors.Is(err, errNameTaken) || !named && err != nil {
+				t.Errorf("the pass: %v", err)
+			}
+			if links := e.linksOf(slug, customer.ID); links != "[]" {
+				t.Errorf("the customer's account is linked still: %s", links)
+			}
+			if code, _ := e.tokenAnswer(t, slug, session); code != http.StatusBadRequest {
+				t.Errorf("an offline session from before the pass answers %d", code)
+			}
+			// The person's user name at the Sovereign is the first address.
+			claims, _ := e.signIn(t, slug, "blog", "blog-test", itOwner, itPassword)
+			if claims["sub"] == customer.ID {
+				t.Error("the owner landed in the customer's account")
+			}
+			if now := e.account(t, slug, tc.customer); now.ID != customer.ID || !now.Enabled || now.EmailVerified {
+				t.Errorf("the customer's account: %+v, was %+v", now, customer)
+			}
+			if code := e.passwordAnswer(t, slug, tc.username); code != http.StatusOK {
+				t.Errorf("the customer's password answers %d", code)
+			}
+			if tc.username == itOwner {
+				// The Organization does what the sentence says.
+				a.raw(http.MethodDelete, "users/"+customer.ID, nil)
+				e.ensure(want)
+			}
+			if groups, in := e.signsIn(t, slug, itOwner, itPassword); !in || !sameGroups(groups, realmGroupAdmins) {
+				t.Errorf("the owner signed in %v with %v", in, groups)
+			}
+			e.settled(want)
+		})
+	}
+}
+
+// TestIntegrationAnOwnersAddressGoesToAnotherPerson: a sovereign-admin gives an
+// owner's address to another person. The Organization's roster names the address
+// as before, and the owner's account is linked to the first person still. The
+// pass parts them: the first person has no way in, the second has.
+func TestIntegrationAnOwnersAddressGoesToAnotherPerson(t *testing.T) {
+	e := newOrgRealmIT(t)
+	const slug = "it-handedon"
+	e.drop(slug)
+	want := OrganizationRealm{Slug: slug, Members: []RealmMember{{Email: itDev, Group: realmGroupOps}, {Email: itOwner, Group: realmGroupAdmins}}}
+	e.ensure(want)
+	e.blog(t, slug)
+	// Not named by the address: Keycloak would refuse the address to another person.
+	e.in(e.sovereign).raw(http.MethodPost, "users", e.personOf("first", itOwner, true))
+	account := e.account(t, slug, itOwner)
+	if claims, _ := e.signIn(t, slug, "blog", "blog-test", "first", itPassword); claims["sub"] != account.ID {
+		t.Fatalf("precondition: the owner signed in as %v, the account is %s", claims["sub"], account.ID)
+	}
+	e.settled(want)
+	e.in(e.sovereign).edit("users/"+mustUser(t, e, itOwner).ID, func(u map[string]any) { u["email"] = "moved@marks.example" })
+	e.in(e.sovereign).raw(http.MethodPost, "users", e.personOf("successor", itOwner, true))
+
+	e.ensure(want)
+	if claims, _ := e.signIn(t, slug, "blog", "blog-test", "first", itPassword); claims != nil {
+		t.Errorf("the first person signed in as %v with %v", claims["sub"], claims["groups"])
+	}
+	claims, page := e.signIn(t, slug, "blog", "blog-test", "successor", itPassword)
+	if claims["email"] != itOwner || !sameGroups(claims["groups"], realmGroupAdmins) {
+		t.Errorf("the second person signed in as %v with %v: %.300s", claims["email"], claims["groups"], page)
+	}
+	e.settled(want)
+}

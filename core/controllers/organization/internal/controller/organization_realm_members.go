@@ -7,7 +7,8 @@ package controller
 // Everybody else is an application's own user, a bank's customer for example:
 // the application made that account and answers for it, and nothing here
 // deletes it or gives it a member group. One that holds an owner's address is
-// switched off and parted from the owner's sign-in (switchOff).
+// switched off and parted from the owner's sign-in (switchOff). A link to an
+// owner that stands on any account but the owner's own goes too (links).
 //
 // The mark tells them apart: the attribute organizationAttribute, set in the
 // request that creates the account. The realm's user profile lets only an
@@ -117,6 +118,9 @@ func (p *realmPass) members(ctx context.Context) error {
 		return err
 	}
 
+	if p.marked {
+		p.links(ctx, want, accounts)
+	}
 	settled := map[string]bool{} // the addresses that need no new account
 	var stay, left []kcUser
 	for _, id := range slices.Sorted(maps.Keys(accounts)) {
@@ -169,6 +173,92 @@ func (p *realmPass) members(ctx context.Context) error {
 		return nil
 	}
 	return p.markRealm(ctx, standing)
+}
+
+// links makes the links to the Sovereign's realm agree with the addresses. After
+// the first sign-in Keycloak goes by the link alone, whatever address either side
+// has by then, and the roster goes by the address. So the link of an owner's
+// identity stands on the owner's own account or nowhere, and the owner's account
+// is linked to nobody else. An address can move on both sides: an application
+// gives its customer another one, a sovereign-admin gives one to another person.
+//
+// An account parted here is left on: it does not hold the owner's address, or it
+// is the owner's. One that holds it and is a customer's is addMember's to judge.
+func (p *realmPass) links(ctx context.Context, want map[string]RealmMember, accounts map[string]kcUser) {
+	own := map[string]kcUser{}
+	for _, u := range accounts {
+		if p.made(u) {
+			own[u.address()] = u
+		}
+	}
+	for _, email := range slices.Sorted(maps.Keys(want)) {
+		if m := want[email]; m.Held || m.Unproven {
+			continue
+		}
+		if err := p.linksOf(ctx, email, own[email]); err != nil {
+			p.refuse(email, fmt.Errorf("the links to the Sovereign's sign-in could not be compared with this owner's address, every pass tries again: %w", err))
+		}
+	}
+}
+
+// linksOf does it for one owner. own is the owner's account, empty when there is
+// none yet.
+func (p *realmPass) linksOf(ctx context.Context, email string, own kcUser) error {
+	person, err := p.sovereign.userIDByEmail(ctx, p.sovereignTok, url.PathEscape(p.sovereign.realm), email)
+	if errors.Is(err, errAddressNotProven) {
+		// Whose address it is nobody has shown, so there is nothing to compare
+		// with. The groups' step reports it, and the provider lets nobody in.
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var look []kcUser
+	if person != "" {
+		if err := p.get(ctx, "/users?idpAlias="+brokerAlias+"&idpUserId="+url.QueryEscape(person), &look); err != nil {
+			return err
+		}
+		look = slices.DeleteFunc(look, func(u kcUser) bool { return u.address() == email })
+	}
+	if own.ID != "" {
+		look = append(look, own)
+	}
+	for _, u := range look {
+		path := "/users/" + url.PathEscape(u.ID)
+		linked, err := p.linkedTo(ctx, path)
+		if err != nil {
+			return err
+		}
+		if linked == "" || (linked == person) == (u.ID == own.ID) {
+			continue
+		}
+		// The sessions go before the link too: without the link no later pass
+		// finds the account, so a refusal here has to leave it.
+		if err := p.endSessions(ctx, path); err != nil {
+			return err
+		}
+		if err := p.part(ctx, path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// linkedTo is the id of the person of the Sovereign's realm the account is
+// linked to, or "".
+func (p *realmPass) linkedTo(ctx context.Context, path string) (string, error) {
+	var links []struct {
+		IdentityProvider string `json:"identityProvider"`
+		UserID           string `json:"userId"`
+	}
+	if err := p.get(ctx, path+"/federated-identity", &links); err != nil {
+		return "", err
+	}
+	for _, link := range links {
+		if link.IdentityProvider == brokerAlias {
+			return link.UserID, nil
+		}
+	}
+	return "", nil
 }
 
 // markRealm marks a realm that holds only the standing accounts of the members.
@@ -314,20 +404,20 @@ func (p *realmPass) switchOff(ctx context.Context, u kcUser) error {
 // address it has by then, and a session from before would live again as soon as
 // the account is on.
 func (p *realmPass) part(ctx context.Context, path string) error {
-	var links []struct {
-		IdentityProvider string `json:"identityProvider"`
-	}
-	if err := p.get(ctx, path+"/federated-identity", &links); err != nil {
+	linked, err := p.linkedTo(ctx, path)
+	if err != nil {
 		return err
 	}
-	for _, link := range links {
-		if link.IdentityProvider != brokerAlias {
-			continue
-		}
+	if linked != "" {
 		if err := p.write(ctx, http.MethodDelete, path+"/federated-identity/"+brokerAlias, nil); err != nil && !hasStatus(err, http.StatusNotFound) {
 			return err
 		}
 	}
+	return p.endSessions(ctx, path)
+}
+
+// endSessions ends the account's sessions, the offline ones too.
+func (p *realmPass) endSessions(ctx context.Context, path string) error {
 	if err := p.write(ctx, http.MethodPost, path+"/logout", nil); err != nil {
 		return err
 	}
