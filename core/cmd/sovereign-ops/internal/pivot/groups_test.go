@@ -213,6 +213,22 @@ func TestAnOlderPivotTakesOverTheSecondCloudNow(t *testing.T) {
 	}
 }
 
+// A later run looks at the second cloud's state in the bucket again: one that is
+// gone is pushed again, though the status says the step is done.
+func TestALostStateOfTheSecondCloudIsPushedAgain(t *testing.T) {
+	for _, key := range []string{awsKeyName, awsUnitKey} {
+		w := twoClouds(t)
+		_, err := w.run()
+		must(t, err)
+		delete(w.buckets, key)
+		ev, err := w.run()
+		must(t, err)
+		if w.buckets[key] == nil || !strings.Contains(strings.Join(ev, "\n"), key+" holds no state; it runs again") {
+			t.Errorf("%s was not pushed again: %q", key, ev)
+		}
+	}
+}
+
 func TestCloudGroups(t *testing.T) {
 	ids := []string{"a", "b", "c", "d"}
 	for _, c := range []struct {
