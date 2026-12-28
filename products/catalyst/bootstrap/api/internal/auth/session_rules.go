@@ -47,9 +47,22 @@ type stamp struct {
 	IssuedAt int64           `json:"iat"`
 	Expires  int64           `json:"exp"`
 
+	// ID names the token, RealmSession the sign-in server's session of a
+	// realm token: what the record of ended sessions knows a session by.
+	ID           string `json:"jti"`
+	RealmSession string `json:"sid"`
+	Subject      string `json:"sub"`
+
 	Email       string      `json:"email"`
 	Tier        string      `json:"tier"`
 	RealmAccess RealmAccess `json:"realm_access"`
+
+	// Whom the session was given to; see Person.
+	CodeUser      string `json:"pin_uid"`
+	HandoverUser  string `json:"keycloak_uid"`
+	SovereignTier string `json:"sovereign_tier"`
+	Support       bool   `json:"support_session"`
+	InitiatedBy   string `json:"initiated_by"`
 }
 
 // readStamp reads the stamp of a compact JWT. It verifies no signature.

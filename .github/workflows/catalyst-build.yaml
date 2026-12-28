@@ -12,6 +12,7 @@ on:
       - 'core/console/**'
       - 'core/admin/**'
       - 'core/marketplace/**'
+      - 'core/services/shared/endedsessions/**'
       - 'products/catalyst/bootstrap/**'
       - 'products/catalyst/chart/**'
       - 'infra/providers/**'

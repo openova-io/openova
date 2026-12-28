@@ -12,6 +12,7 @@ import {
   type Voucher,
   type VoucherProblem,
 } from './checkoutPaymentGate';
+import { endBothSessions } from './signOut';
 
 const API_BASE = '/api';
 
@@ -351,19 +352,9 @@ export const refreshToken = (token: string) =>
     body: JSON.stringify({ refresh_token: token }),
   });
 
+/** Ends both sessions on the server; throws, and keeps the tokens, when one was not ended. */
 export async function logout(): Promise<void> {
-  const rt = localStorage.getItem('org-refresh-token');
-  try {
-    if (rt) {
-      await fetch(`${API_BASE}/auth/logout`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: rt }),
-      });
-    }
-  } catch {
-    // Server call is best-effort — clear local state regardless.
-  }
+  await endBothSessions(API_BASE, localStorage.getItem('org-token'), localStorage.getItem('org-refresh-token'));
   localStorage.removeItem('org-token');
   localStorage.removeItem('org-refresh-token');
   localStorage.removeItem('org-active-org');

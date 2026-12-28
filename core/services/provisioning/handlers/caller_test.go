@@ -8,6 +8,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,8 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/endedsessions/endedsessionstest"
 	"github.com/openova-io/openova/core/services/shared/orgroutes"
 )
 
@@ -98,7 +101,7 @@ func TestDay2Change_CallerOwnsTheOrganization(t *testing.T) {
 			req.Header.Set("Authorization", bearerOf(t, c.bearer))
 		}
 		rec := httptest.NewRecorder()
-		Serve(h.Routes(), []byte(callerTestSecret)).ServeHTTP(rec, req)
+		Serve(h.Routes(), []byte(callerTestSecret), nil).ServeHTTP(rec, req)
 		if rec.Code != c.status {
 			t.Errorf("%s: answered %d %s, want %d", c.name, rec.Code, rec.Body.String(), c.status)
 			continue
@@ -121,6 +124,49 @@ func TestDay2Change_CallerOwnsTheOrganization(t *testing.T) {
 				t.Errorf("%s: catalyst-api asked at %s, want the caller's Organization acme", c.name, call.path)
 			}
 		}
+	}
+}
+
+// TestServe_RefusesAnEndedSignIn — through the handler main.go mounts (Serve):
+// the owner's token changes the Organization until its sign-in has ended; then
+// the same token, still in its lifetime, answers 401 and runs nothing.
+func TestServe_RefusesAnEndedSignIn(t *testing.T) {
+	const signIn = "sign-in-1"
+	expires := time.Now().Add(time.Hour)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": "u-owner", "sid": signIn, "iat": time.Now().Unix(), "exp": expires.Unix(),
+	}).SignedString([]byte(callerTestSecret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, api := sequenceClient(t, answer{http.StatusCreated, `{}`})
+	h := &Handler{OrganizationAPI: a, Jobs: newMemJobs(), Producer: &recordingPublisher{}, TenantURL: tenantFake(t).URL}
+	record := endedsessions.New(endedsessionstest.NewMemory())
+	served := Serve(h.Routes(), []byte(callerTestSecret), record)
+	install := func(key string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{"tenant_id": "org-a", "app_slug": "wordpress", "idempotency_key": key})
+		req := httptest.NewRequest(http.MethodPost, "/provisioning/apps/install", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		served.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := install("before"); rec.Code != http.StatusAccepted {
+		t.Fatalf("before the sign-out: answered %d %s, want 202", rec.Code, rec.Body.String())
+	}
+	for deadline := time.Now().Add(5 * time.Second); len(api.calls()) < 1 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := record.End(context.Background(), endedsessions.Session{ID: endedsessions.SignIn(signIn), Expires: expires}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := install("after"); rec.Code != http.StatusUnauthorized {
+		t.Errorf("after the sign-out: answered %d %s, want 401", rec.Code, rec.Body.String())
+	}
+	time.Sleep(50 * time.Millisecond)
+	if calls := api.calls(); len(calls) != 1 {
+		t.Errorf("%d calls to catalyst-api, want only the one before the sign-out", len(calls))
 	}
 }
 

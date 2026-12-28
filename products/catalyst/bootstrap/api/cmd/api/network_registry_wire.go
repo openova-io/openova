@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync"
 
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
@@ -86,11 +87,12 @@ func newNetworkRegistry(log *slog.Logger, h *handler.Handler) *lifecycle.Network
 // and does the same for the Organization routes and the live Organizations
 // with the same intent dependencies (CTL-180). With them it starts the
 // writer of the Environment files (CTL-182), and it does the same for the
-// access routes and the live grants (CTL-210), whose dependencies also
+// access routes and the live grants (CTL-210), which end the sessions of the
+// person whose grant changes (record ended) and whose dependencies also
 // commit the owner's grant at start (runBakeTimeOwnerSeed). Last, it commits
 // the console sidebar a sovereign-admin saved in the cluster before its route
 // committed to Git (CTL-222).
-func setK8sCache(log *slog.Logger, h *handler.Handler, f *k8scache.Factory, sar *k8scache.SARCache, userHeader string) {
+func setK8sCache(log *slog.Logger, h *handler.Handler, ended *endedsessions.Record, f *k8scache.Factory, sar *k8scache.SARCache, userHeader string) {
 	h.SetK8sCache(f, sar, userHeader)
 	go newNetworkRegistry(log, h).ReconcileReady(context.Background())
 	apps := newApplicationIntent(log, f, os.Getenv)
@@ -105,7 +107,7 @@ func setK8sCache(log *slog.Logger, h *handler.Handler, f *k8scache.Factory, sar 
 	orgIntakeIntent.set(orgs.get)
 	go orgs.start(context.Background())
 	go newEnvironmentIntent(log, f, apps.deps, handler.ControlPlaneIntent, os.Getenv("CLOUD_PROVIDER")).start(context.Background())
-	access := newAccessIntent(log, f, apps.deps)
+	access := newAccessIntent(log, f, endingSessions(log, apps.deps, ended))
 	h.SetAccessIntent(access.get)
 	go access.start(context.Background())
 	go runBakeTimeOwnerSeed(context.Background(), log, access.get)

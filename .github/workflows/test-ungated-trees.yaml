@@ -45,6 +45,10 @@ name: Test — trees with no PR-time gate (#5741)
 # `PDM_TEST_DSN` so they execute — and treats any remaining skip as fatal,
 # not merely a warning, because "no Postgres reachable" would defeat the
 # entire point of that job.
+#
+# ACC-625 — core/services/billing/** and core/services/provisioning/** run in the
+# matrix entry of core/services/shared: its middleware tests read how the main of
+# each service is wired to the record of ended sessions.
 
 on:
   pull_request:
@@ -52,11 +56,13 @@ on:
       - 'core/pool-domain-manager/**'
       - 'core/services/alert-relay/**'
       - 'core/services/auth/**'
+      - 'core/services/billing/**'
       - 'core/services/catalog/**'
       - 'core/services/domain/**'
       - 'core/services/gateway/**'
       - 'core/services/model-meter/**'
       - 'core/services/notification/**'
+      - 'core/services/provisioning/**'
       - 'core/services/rule-loader/**'
       - 'core/services/shared/**'
       - 'core/services/tenant/**'
@@ -84,11 +90,13 @@ on:
       - 'core/pool-domain-manager/**'
       - 'core/services/alert-relay/**'
       - 'core/services/auth/**'
+      - 'core/services/billing/**'
       - 'core/services/catalog/**'
       - 'core/services/domain/**'
       - 'core/services/gateway/**'
       - 'core/services/model-meter/**'
       - 'core/services/notification/**'
+      - 'core/services/provisioning/**'
       - 'core/services/rule-loader/**'
       - 'core/services/shared/**'
       - 'core/services/tenant/**'

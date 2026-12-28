@@ -47,12 +47,12 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/mailaddr"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/realmclient"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/userstanding"
 )
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -133,11 +133,6 @@ const pinSessionAdminTier = "admin"
 // /sovereign-admins receives — read-only viewer. Never owner.
 const pinSessionDefaultTier = "viewer"
 
-// pinSovereignAdminsGroupPath is the canonical KC group whose
-// membership confers console admin (mirrors the realm import's
-// /sovereign-admins group + every app's groups-claim JMESPath).
-const pinSovereignAdminsGroupPath = "/sovereign-admins"
-
 // userGroupReader is the optional capability the concrete Keycloak
 // client (*keycloak.Client) satisfies via UserGroupPaths. The narrow
 // keycloakClient interface (EnsureUser/ImpersonateToken) is preserved
@@ -146,17 +141,6 @@ const pinSovereignAdminsGroupPath = "/sovereign-admins"
 // OPERATOR_EMAIL fallback rather than failing to compile or panicking.
 type userGroupReader interface {
 	UserGroupPaths(ctx context.Context, email string) ([]string, error)
-}
-
-// isConfiguredOperatorEmail reports whether `email` (already lowercased +
-// trimmed) is the exactly-configured Sovereign owner (OPERATOR_EMAIL /
-// orgEmail). This is the ONE identity that is admin-by-ownership: their
-// mailbox proved control of the Sovereign's mail domain at PIN-issue, and
-// they are the franchise owner the deployment was provisioned for. Anything
-// else returns false — a NON-owner is NEVER elevated by this check.
-func isConfiguredOperatorEmail(email string) bool {
-	opEmail := strings.ToLower(strings.TrimSpace(os.Getenv("OPERATOR_EMAIL")))
-	return opEmail != "" && opEmail == email
 }
 
 // pinSessionAuthority resolves the (tier, realmRoles) a PIN-authenticated
@@ -206,16 +190,14 @@ func (h *Handler) pinSessionAuthority(ctx context.Context, email string) (tier s
 			h.log.Warn("pin/verify: KC group lookup failed; using operator-email fallback",
 				"email", email, "err", err)
 		} else {
-			for _, p := range paths {
-				if strings.EqualFold(strings.TrimSpace(p), pinSovereignAdminsGroupPath) {
-					return pinSessionAdminTier, []string{"catalyst-admin"}
-				}
+			if userstanding.InSovereignAdmins(paths) {
+				return pinSessionAdminTier, []string{"catalyst-admin"}
 			}
 			// KC answered authoritatively: not in /sovereign-admins. The
 			// configured Sovereign owner is admin-by-ownership even so — the
 			// realm seed may not have converged (#4280); a non-owner stays
 			// viewer.
-			if isConfiguredOperatorEmail(email) {
+			if userstanding.IsConfiguredOwner(email) {
 				h.log.Info("pin/verify: owner not yet in /sovereign-admins; granting admin by OPERATOR_EMAIL ownership (#4280)",
 					"email", email)
 				return pinSessionAdminTier, []string{"catalyst-admin"}
@@ -224,7 +206,7 @@ func (h *Handler) pinSessionAuthority(ctx context.Context, email string) (tier s
 		}
 	}
 	// Fallback: KC unavailable or capability absent.
-	if isConfiguredOperatorEmail(email) {
+	if userstanding.IsConfiguredOwner(email) {
 		return pinSessionAdminTier, []string{"catalyst-admin"}
 	}
 	return pinSessionDefaultTier, nil
@@ -241,51 +223,17 @@ const pinSessionTTL = 8 * time.Hour
 // Resolution order:
 //  1. h.openovaKC (injected by main.go or tests)
 //  2. Built lazily from CATALYST_OPENOVA_KC_* env vars
-//  3. nil and the error of OpenovaKCClientSecret when it finds no client
+//  3. nil and the error of realmclient.Code when it finds no client
 //     secret (CI); the 503 of the PIN endpoints says that error
 func (h *Handler) openovaKCClient() (keycloakClient, error) {
 	if h.openovaKC != nil {
 		return h.openovaKC, nil
 	}
-	addr := os.Getenv("CATALYST_OPENOVA_KC_ADDR")
-	if addr == "" {
-		// Fall back to the shared KC addr env (Catalyst-Zero uses the same KC
-		// instance but a different realm + service-account client).
-		addr = os.Getenv("CATALYST_KC_ADDR")
-	}
-	if addr == "" {
-		addr = "http://keycloak-zero.keycloak-zero.svc.cluster.local"
-	}
-	realm := os.Getenv("CATALYST_OPENOVA_KC_REALM")
-	if realm == "" {
-		realm = "openova"
-	}
-	clientID := os.Getenv("CATALYST_OPENOVA_KC_SA_CLIENT_ID")
-	if clientID == "" {
-		clientID = "catalyst-zero-server"
-	}
-	secret, err := OpenovaKCClientSecret()
+	kc, err := realmclient.Code()
 	if err != nil {
 		return nil, err // unconfigured — endpoint returns 503 with err
 	}
-	return keycloak.New(addr, realm, clientID, secret), nil
-}
-
-// OpenovaKCClientSecret returns the client secret of the PIN-login Keycloak
-// client. A mothership names its own client in CATALYST_OPENOVA_KC_SA_CLIENT_SECRET.
-// A Sovereign's PIN login uses the realm's catalyst-api-server client, whose
-// secret the store generates and the chart mounts as a file (SEC-224); the
-// Secret the chart renders carries no client secret any more. When neither is
-// there it returns the read error of the file, which says what failed.
-func OpenovaKCClientSecret() (string, error) {
-	if v := os.Getenv("CATALYST_OPENOVA_KC_SA_CLIENT_SECRET"); v != "" {
-		return v, nil
-	}
-	v, err := secretfile.ServerClientSecret()
-	if err != nil {
-		return "", fmt.Errorf("CATALYST_OPENOVA_KC_SA_CLIENT_SECRET is not set and the catalyst-api-server client secret is not readable: %w", err)
-	}
-	return v, nil
+	return kc, nil
 }
 
 // requestHost returns the originating host of a request, preferring the
@@ -913,7 +861,8 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if _, err := kcv.EnsureUser(r.Context(), email, "openova-users"); err != nil {
+	userID, err := kcv.EnsureUser(r.Context(), email, "openova-users")
+	if err != nil {
 		h.log.Error("pin/verify: EnsureUser failed", "email", email, "err", err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{
 			"error":  "user-provisioning-failed",
@@ -1000,6 +949,9 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 		"exp": time.Now().Add(pinSessionTTL).Unix(),
 		"jti": uuid.NewString(),
 		"typ": "session",
+		// The user this session stands on: once deleted or disabled, it is
+		// refused (userstanding.Check).
+		"pin_uid": userID,
 	}
 	// Stamp the Org slug only for an Org-scoped session — both wire tags
 	// (`org` legacy + `org_id` Wave-1b) so auth.Claims.UnmarshalJSON picks
@@ -1154,66 +1106,45 @@ func buildKCBrokerURL(r *http.Request) string {
 
 // HandleAuthLogout handles DELETE /api/v1/auth/session.
 //
-// Clears the session cookie AND returns a JSON body containing the
-// Keycloak end_session_endpoint URL so the UI can hard-navigate there
-// to also drop the upstream KC SSO session. Without that second hop,
-// the OIDC PKCE auth-guard on next page load silently re-authenticates
-// against the still-active KC session and the operator ends up
-// logged in as the same identity — the "sign-out is broken" symptom
-// caught live 2026-05-04.
+// It ends the session on the server, so that a copy of the cookie is refused
+// by every replica (auth.Config.EndSessions), clears the browser's cookies,
+// and answers the sign-in server's end-session address: without that second
+// hop its own session signs the person in again without a word. The address
+// returns only to a console of this installation (auth.ReturnHost).
 //
-// Cookie-clear MUST mirror the EXACT same Path / Domain / Secure /
-// SameSite the cookie was set with. Browsers require an exact-match
-// Set-Cookie to delete; a mismatched Domain creates a NEW empty cookie
-// scoped to the current host while the original cookie scoped to the
-// shared parent domain stays alive (and continues to authenticate
-// every request via Cookie ordering).
+// When the record of ended sessions cannot be reached, the answer is 503 with
+// sessionEnded=false: the browser is signed out, but a copy of the cookie is
+// not. The body still carries the address, so the console finishes there.
 func (h *Handler) HandleAuthLogout(w http.ResponseWriter, r *http.Request) {
-	// Mirror the exact attributes used at PIN-verify SetCookie above
-	// (Path=/, Domain from CATALYST_SESSION_COOKIE_DOMAIN, Secure derived
-	// from request scheme, SameSite=Lax) — browsers require an exact
-	// attribute match to actually delete the cookie that was set on
-	// login. SameSite=Lax (not Strict) is required because the KC
-	// post-logout redirect back to this origin is a cross-site
-	// navigation; Strict would block the clear-cookie from being
-	// honoured on that hop.
-	//
-	// We do NOT call cfg.ClearSessionCookie here: that helper emits a
-	// Strict-SameSite Set-Cookie which doesn't match the Lax attribute
-	// the cookie was set with at /pin/verify, so the browser keeps the
-	// original Lax cookie alive (cookies are keyed by name+domain+path
-	// only — but a Strict clear-cookie creates a Strict-domain cookie
-	// shadow, leaving the Lax one untouched).
-	//
-	// Set-Cookie is written through w.Header().Add directly rather than
-	// via http.SetCookie(&http.Cookie{MaxAge: -1}) because Go's net/http
-	// renders any Cookie with negative MaxAge as the literal token
-	// `Max-Age=0`. The cookie-deletion contract requires the literal
-	// token `Max-Age=-1` to appear in the wire response so test fixtures
-	// (and any downstream cookie auditor) can assert that the server
-	// explicitly negative-aged the cookie. Browsers honour both `=-1`
-	// and `=0` per RFC 6265bis (any non-positive value = immediate
-	// expiry), so this is a wire-shape choice, not a semantic one.
-	// The clear carries the Domain the sign-in used: browsers require an exact
-	// match to delete.
+	endErr := h.authConfig.EndSessions(r)
+
+	// The clear carries the Path, Domain, Secure and SameSite=Lax of the
+	// sign-in: a browser deletes only an exact match. The header is written
+	// as text because http.SetCookie renders a negative age as Max-Age=0,
+	// and the wire shape is fixed at Max-Age=-1. cfg.ClearSessionCookie is
+	// not used: it writes SameSite=Strict.
 	cookieDomain := sessionCookieDomain()
 	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 	w.Header().Add("Set-Cookie", buildClearSessionCookie(auth.SessionCookieName, cookieDomain, secure))
 	w.Header().Add("Set-Cookie", buildClearSessionCookie("catalyst_refresh", cookieDomain, secure))
 	expireWideSessionCookies(w, r, secure)
-	// #5940: the hint must die with the session. A hint that outlives
-	// sign-out bounces a signed-OUT visitor to a console that immediately
-	// asks them to sign in, with no way back to the storefront.
+	// #5940: the hint must die with the session, or it bounces a signed-out
+	// visitor to a console that only asks them to sign in.
 	w.Header().Add("Set-Cookie", buildClearSessionHintCookie(sessionHintDomain(r), secure, "Max-Age=-1"))
 
-	// Build the Keycloak end_session_endpoint URL. Returns "" when KC
-	// is not wired (CATALYST_KC_ADDR unset, e.g. CI / contabo bring-up).
-	// In that case the UI just clears local state and stays on /login.
-	logoutURL := auth.LogoutURL(r, requestHost(r))
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                true,
-		"keycloakLogoutURL": logoutURL,
-	})
+	// The address is "" when Keycloak is not wired (CATALYST_KC_ADDR unset).
+	_, organization := h.resolveOrgScope(r)
+	body := map[string]any{
+		"ok":                endErr == nil,
+		"keycloakLogoutURL": auth.LogoutURL(r, auth.ReturnHost(r, requestHost(r), organization)),
+	}
+	if endErr != nil {
+		h.log.Error("sign-out: the session was not ended on the server", "err", endErr)
+		body["error"], body["sessionEnded"] = "session-check-unavailable", false
+		writeJSON(w, http.StatusServiceUnavailable, body)
+		return
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // buildClearSessionCookie returns a Set-Cookie header value that
@@ -1501,6 +1432,7 @@ func whoamiInjectTierRoles(ra *whoamiRealmAccess, tier string) {
 // auth_logout_test.go's TestHandleAuthSessionLogout_PostWireShape (qa-loop iter-4
 // auth-session-logout-405 fix; restored 2026-05-10 after a cherry-pick lost it).
 func (h *Handler) HandleAuthSessionLogout(w http.ResponseWriter, r *http.Request) {
+	endErr := h.authConfig.EndSessions(r)
 	domain := sessionCookieDomain()
 	secure := strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 	for _, name := range []string{"catalyst_session", "catalyst_refresh"} {
@@ -1522,6 +1454,11 @@ func (h *Handler) HandleAuthSessionLogout(w http.ResponseWriter, r *http.Request
 	// DELETE path.
 	w.Header().Add("Set-Cookie", buildClearSessionHintCookie(sessionHintDomain(r), secure, "Max-Age=0"))
 	w.Header().Set("Content-Type", "application/json")
+	if endErr != nil {
+		h.log.Error("sign-out: the session was not ended on the server", "err", endErr)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "session-check-unavailable", "sessionEnded": false})
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, `{"ok":true,"loggedOut":true}`+"\n")
 }

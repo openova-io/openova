@@ -57,6 +57,14 @@ spec:
                 configMapKeyRef:
                   name: org-services-config
                   key: TENANT_URL
+            # The record of ended sessions (ACC-625): a request whose session
+            # ended is refused, and none is served without the record.
+            - name: VALKEY_ADDR
+              valueFrom:
+                configMapKeyRef:
+                  name: org-services-config
+                  key: VALKEY_ADDR
+            {{- include "catalyst.orgValkeyPasswordEnv" . }}
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:

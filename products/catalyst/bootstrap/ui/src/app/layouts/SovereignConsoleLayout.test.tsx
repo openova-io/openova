@@ -52,13 +52,15 @@ const initiateLoginSpy = vi.fn<(fqdn: string, opts?: { prompt?: string }) => Pro
 const initiateLogoutSpy = vi.fn<(fqdn: string) => void>()
 const silentRefreshSpy = vi.fn<(fqdn: string) => Promise<unknown>>()
 const loadTokensSpy = vi.fn<() => unknown>()
+const clearTokensSpy = vi.fn<() => void>()
 initiateLoginSpy.mockResolvedValue(undefined)
 initiateLogoutSpy.mockReturnValue(undefined)
 silentRefreshSpy.mockResolvedValue(null)
 loadTokensSpy.mockReturnValue(null)
 vi.mock('@/shared/lib/oidc', () => ({
+  clearTokens: () => clearTokensSpy(),
   loadTokens: () => loadTokensSpy(),
-  isTokenExpired: () => true,
+  isTokenExpired: (t: { expiresAt: number }) => t.expiresAt < Date.now(),
   silentRefresh: (fqdn: string) => silentRefreshSpy(fqdn),
   initiateLogin: (fqdn: string, opts?: { prompt?: string }) => initiateLoginSpy(fqdn, opts),
   initiateLogout: (fqdn: string) => initiateLogoutSpy(fqdn),
@@ -132,6 +134,7 @@ beforeEach(() => {
   initiateLoginSpy.mockClear()
   initiateLogoutSpy.mockClear()
   silentRefreshSpy.mockClear()
+  clearTokensSpy.mockClear()
   loadTokensSpy.mockClear()
   loadTokensSpy.mockReturnValue(null)
   // jsdom hands every test in this file the SAME window, so sessionStorage
@@ -301,6 +304,55 @@ describe('SovereignConsoleLayout — #1089 anon redirect to OpenOva /login', () 
     const target = replaceSpy.mock.calls[0]![0]
     expect(target).toContain('/login?next=')
     expect(initiateLoginSpy).not.toHaveBeenCalled()
+  })
+})
+
+/* ── An ended session never draws the signed-in frame ──────────────── */
+
+describe('SovereignConsoleLayout — a session that was ended', () => {
+  function whoamiAnswers(...statuses: number[]) {
+    vi.spyOn(global, 'fetch').mockImplementation(async () => {
+      const status = statuses.length > 1 ? statuses.shift()! : statuses[0]!
+      return new Response('{}', { status })
+    })
+  }
+
+  it('on /whoami 401 with a realm token that has not expired, drops the token and goes to /login', async () => {
+    const replaceSpy = stubLocation('/dashboard')
+    whoamiAnswers(401)
+    loadTokensSpy.mockReturnValue({ idToken: 'i', accessToken: 'a', expiresAt: Date.now() + 3_600_000 })
+
+    render(<SovereignConsoleLayout />)
+
+    await waitFor(() => expect(replaceSpy).toHaveBeenCalled())
+    expect(replaceSpy.mock.calls[0]![0]).toBe('/login?next=' + encodeURIComponent('/dashboard'))
+    expect(clearTokensSpy).toHaveBeenCalled()
+    expect(screen.queryByTestId('sov-outlet-stub')).toBeNull()
+  })
+
+  it('a renewed token that is refused as well does not draw the frame either', async () => {
+    const replaceSpy = stubLocation('/dashboard')
+    whoamiAnswers(401)
+    loadTokensSpy.mockReturnValue({ idToken: 'i', accessToken: 'a', expiresAt: 0 })
+    silentRefreshSpy.mockResolvedValueOnce({ idToken: 'j', accessToken: 'b', expiresAt: Date.now() + 3_600_000 })
+
+    render(<SovereignConsoleLayout />)
+
+    await waitFor(() => expect(replaceSpy).toHaveBeenCalled())
+    expect(clearTokensSpy).toHaveBeenCalled()
+    expect(screen.queryByTestId('sov-outlet-stub')).toBeNull()
+  })
+
+  it('a renewed token that is accepted draws the frame', async () => {
+    const replaceSpy = stubLocation('/dashboard')
+    whoamiAnswers(401, 200)
+    loadTokensSpy.mockReturnValue({ idToken: 'i', accessToken: 'a', expiresAt: 0 })
+    silentRefreshSpy.mockResolvedValueOnce({ idToken: 'j', accessToken: 'b', expiresAt: Date.now() + 3_600_000 })
+
+    render(<SovereignConsoleLayout />)
+
+    await screen.findByTestId('sov-outlet-stub')
+    expect(replaceSpy).not.toHaveBeenCalled()
   })
 })
 

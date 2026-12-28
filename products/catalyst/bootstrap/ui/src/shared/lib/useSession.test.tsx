@@ -13,6 +13,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, waitFor, act } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { loadTokens, saveTokens } from './oidc'
 import { useSession } from './useSession'
 
 function wrapper(qc: QueryClient) {
@@ -95,5 +96,59 @@ describe('useSession', () => {
 
     // After signOut the cached query is null → signedIn flips to false.
     await waitFor(() => expect(result.current.signedIn).toBe(false))
+  })
+  describe('signOut() leaves nothing of the session in the tab', () => {
+    const ended = 'https://auth.sovereign.example/realms/sovereign/protocol/openid-connect/logout?client_id=catalyst-ui'
+
+    async function signOutWith(answer: () => Response) {
+      const replace = vi.fn<(url: string) => void>()
+      vi.stubGlobal('location', { ...window.location, origin: 'https://console.sovereign.example', replace })
+      vi.spyOn(global, 'fetch').mockImplementation(async (_input, init) =>
+        init?.method === 'DELETE' ? answer() : new Response('{"email":"ada@example.com"}', { status: 200 }),
+      )
+      sessionStorage.setItem('catalyst:authed', '1')
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const { result } = renderHook(() => useSession(), { wrapper: wrapper(qc) })
+      await waitFor(() => expect(result.current.signedIn).toBe(true))
+      qc.setQueryData(['figures'], { nodes: 3 })
+      await act(async () => {
+        await result.current.signOut()
+      })
+      expect(qc.getQueryData(['figures'])).toBeUndefined()
+      expect(loadTokens()).toBeNull()
+      expect(sessionStorage.getItem('catalyst:authed')).toBeNull()
+      expect(replace).toHaveBeenCalledTimes(1)
+      return new URL(replace.mock.calls[0]![0], 'https://console.sovereign.example')
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      sessionStorage.clear()
+    })
+
+    it('names the session to the sign-in server with the id token, when the tab holds one', async () => {
+      saveTokens({ idToken: 'the-id-token', accessToken: 'a', refreshToken: 'r', expiresAt: Date.now() + 60_000 })
+      const to = await signOutWith(() => Response.json({ ok: true, keycloakLogoutURL: ended }))
+      expect(to.host).toBe('auth.sovereign.example')
+      expect(to.searchParams.get('client_id')).toBe('catalyst-ui')
+      expect(to.searchParams.get('id_token_hint')).toBe('the-id-token')
+    })
+
+    it('goes there without a hint after a sign-in by code', async () => {
+      const to = await signOutWith(() => Response.json({ ok: true, keycloakLogoutURL: ended }))
+      expect(to.toString()).toBe(ended)
+    })
+
+    it('goes there also when the server could not record the end (503)', async () => {
+      const to = await signOutWith(() => Response.json({ ok: false, keycloakLogoutURL: ended }, { status: 503 }))
+      expect(to.toString()).toBe(ended)
+    })
+
+    it('goes to the sign-in page when the server cannot be asked', async () => {
+      const to = await signOutWith(() => {
+        throw new TypeError('network')
+      })
+      expect(to.pathname).toMatch(/\/login$/)
+    })
   })
 })

@@ -6,6 +6,7 @@ import { runMothershipTokenRedirect } from './shared/lib/mothershipTokenRedirect
 import { router } from './app/router'
 import { bootstrapOrgConsole } from './shared/lib/orgConsoleDiscover'
 import { installFetchAuthInterceptor } from './shared/lib/authedFetch'
+import { reloadWhenRestored } from './shared/lib/restoredPage'
 import './app/globals.css'
 
 /**
@@ -32,6 +33,7 @@ import './app/globals.css'
  */
 if (!runMothershipTokenRedirect()) {
   installFetchAuthInterceptor()
+  reloadWhenRestored()
 
   const queryClient = new QueryClient({
     defaultOptions: {

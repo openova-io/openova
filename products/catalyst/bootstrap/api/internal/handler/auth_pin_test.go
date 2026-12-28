@@ -1066,3 +1066,29 @@ func TestPinIssuer_FallbackToHardcode_2940(t *testing.T) {
 		t.Errorf("env-set: pinIssuer()=%q, want %q", got, sov)
 	}
 }
+
+// TestPinVerify_NamesTheUser: without the user's id in the session a deleted
+// user cannot be told from one who never existed.
+func TestPinVerify_NamesTheUser(t *testing.T) {
+	h := testPinSetup(t)
+	h.openovaKC = &stubKeycloakClient{ensureUserID: "u-1"}
+	h.pinStore.put("ada@example.com", "123456", "req-1")
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/pin/verify",
+		strings.NewReader(`{"email":"ada@example.com","pin":"123456","requestId":"req-1"}`))
+	w := httptest.NewRecorder()
+	h.HandlePinVerify(w, req)
+	cookie := findCookie(w.Result().Cookies(), auth.SessionCookieName)
+	if cookie == nil {
+		t.Fatalf("no session: %d %s", w.Code, w.Body)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.Split(cookie.Value, ".")[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims struct {
+		User string `json:"pin_uid"`
+	}
+	if err := json.Unmarshal(raw, &claims); err != nil || claims.User != "u-1" {
+		t.Errorf("pin_uid = %q, %v; want u-1", claims.User, err)
+	}
+}

@@ -157,3 +157,55 @@ func TestEnterOrgUsesStoredParentDomain(t *testing.T) {
 		t.Errorf("sovereign_fqdn claim = %v, want demo.omani.homes", got)
 	}
 }
+
+// TestEnterOrgKeepsTheInitiator: the token names the sovereign-admin who opened
+// the support session, also when it is opened from another support session.
+func TestEnterOrgKeepsTheInitiator(t *testing.T) {
+	st, err := store.NewOrganizationProvisionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Put(store.OrganizationProvisionRecord{OrganizationID: "org-demo", Subdomain: "demo",
+		DomainMode: store.OrganizationDomainFreeSubdomain, ParentDomain: "example.com", OTECHFQDN: "example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	private, _, err := handoverjwt.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := handoverjwt.New(private, "https://console.example.org", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{log: slog.New(slog.DiscardHandler), handoverSigner: signer,
+		authHandoverSovereignFQDN: "example.org", orgTenantDeps: OrganizationDeps{Store: st}}
+
+	for name, session := range map[string]string{
+		"the admin's own session":   `{"email":"ada@example.org","tier":"owner"}`,
+		"a support session of hers": `{"email":"support@example.com","tier":"owner","support_session":true,"initiated_by":"ada@example.org"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var claims auth.Claims
+			if err := json.Unmarshal([]byte(session), &claims); err != nil {
+				t.Fatal(err)
+			}
+			r := chi.NewRouter()
+			r.Post("/{slug}/enter", h.HandleEnterOrg)
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/demo/enter", nil)
+			r.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &claims)))
+			var resp EnterOrgResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || rec.Code != http.StatusOK {
+				t.Fatalf("status %d, %v: %s", rec.Code, err, rec.Body.String())
+			}
+			_, raw, _ := strings.Cut(resp.HandoverURL, "?token=")
+			token := jwt.MapClaims{}
+			if _, _, err := jwt.NewParser().ParseUnverified(raw, token); err != nil {
+				t.Fatal(err)
+			}
+			if token["initiated_by"] != "ada@example.org" {
+				t.Errorf("initiated_by = %v; want the sovereign-admin", token["initiated_by"])
+			}
+		})
+	}
+}

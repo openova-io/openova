@@ -23,7 +23,9 @@
 
 import { useCallback } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { clearAuthed } from '@/app/auth-gate'
 import { API_BASE, path as basePath } from '@/shared/config/urls'
+import { clearTokens, loadTokens } from '@/shared/lib/oidc'
 
 export interface SessionState {
   signedIn: boolean
@@ -95,53 +97,65 @@ export function useSession(): SessionState {
   }, [qc])
 
   const signOut = useCallback(async () => {
-    // Two-hop sign-out (caught live 2026-05-04: clearing only local
+    // Two-hop sign-out (caught live 2026-05-04: ending only the local
     // cookies left the operator silently re-authenticated as the same
     // identity on next page load because the Keycloak SSO session was
     // still alive and the OIDC PKCE auth-guard re-fetched a session
     // for it).
     //
-    //   Hop 1 — DELETE /api/v1/auth/session: server clears the
+    //   Hop 1 — DELETE /api/v1/auth/session: server records the
+    //           session as ended (the old cookie is refused from then
+    //           on), clears the
     //           catalyst_session + catalyst_refresh cookies (with the
     //           EXACT same Domain/Path/SameSite they were set with —
     //           a Domain mismatch silently no-ops the clear) and
     //           returns the Keycloak end_session_endpoint URL.
     //
-    //   Hop 2 — window.location.href = keycloakLogoutURL: hard-
+    //   Hop 2 — window.location.replace(keycloakLogoutURL): hard-
     //           navigate to KC so it drops its SSO session, then KC
     //           redirects back to /login. Hard navigation (not the
     //           SPA router) is required because we need the browser
     //           to send the freshly-cleared cookie state on the next
     //           page load and to bypass any in-flight TanStack Query
     //           cache.
-    let keycloakLogoutURL = ''
+    // The id token names the session to the sign-in server; without it
+    // that server asks "Do you want to log out?" on a page of its own.
+    const idToken = loadTokens()?.idToken
+    let next = basePath('login')
     try {
       const res = await fetch(`${API_BASE}/v1/auth/session`, {
         method: 'DELETE',
         credentials: 'include',
       })
-      if (res.ok) {
-        const body = (await res.json().catch(() => ({}))) as {
-          keycloakLogoutURL?: string
-        }
-        keycloakLogoutURL = body.keycloakLogoutURL ?? ''
+      // Read on a refusal too: a 503 says that the session could not be
+      // recorded as ended, and still names the sign-in server's address.
+      const body = (await res.json().catch(() => ({}))) as {
+        keycloakLogoutURL?: string
+      }
+      if (body.keycloakLogoutURL) {
+        const url = new URL(body.keycloakLogoutURL, window.location.origin)
+        if (idToken) url.searchParams.set('id_token_hint', idToken)
+        next = url.toString()
       }
     } catch {
       // Network errors don't block client-side sign-out — fall through
       // to the local clear + hard navigate to /login.
     }
+    // Nothing of the session stays in the tab: the realm tokens, the marker
+    // that lets the route gate skip its check, and every cached answer.
+    clearTokens()
+    clearAuthed()
     qc.setQueryData(SESSION_QUERY_KEY, null)
     qc.clear()
-    if (keycloakLogoutURL) {
-      window.location.href = keycloakLogoutURL
-    } else {
-      // Issue #3086: bare `/login` dropped the `/sovereign` basepath on
-      // Catalyst-Zero (nginx serves the SPA only under `/sovereign/*`) →
-      // 404 instead of the login screen. basePath('login') resolves to
-      // `/sovereign/login` on Catalyst-Zero and `/login` on Sovereign
-      // clusters — same basepath-aware target the route guard uses.
-      window.location.href = basePath('login')
-    }
+    // Issue #3086: bare `/login` dropped the `/sovereign` basepath on
+    // Catalyst-Zero (nginx serves the SPA only under `/sovereign/*`) →
+    // 404 instead of the login screen. basePath('login') resolves to
+    // `/sovereign/login` on Catalyst-Zero and `/login` on Sovereign
+    // clusters — same basepath-aware target the route guard uses.
+    //
+    // replace, not href: the page that was signed in is not an entry the
+    // Back button returns to.
+    window.location.replace(next)
   }, [qc])
 
   const data = q.data ?? null

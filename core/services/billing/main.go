@@ -12,6 +12,7 @@ import (
 	"github.com/openova-io/openova/core/services/billing/handlers"
 	"github.com/openova-io/openova/core/services/billing/packages"
 	"github.com/openova-io/openova/core/services/billing/store"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/events"
@@ -193,7 +194,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health.Handler())
 
-	mux.Handle("/billing/", billingHandler(h.Routes(), middleware.JWTAuth(jwtSecret)))
+	mux.Handle("/billing/", billingHandler(h.Routes(), middleware.JWTAuth(jwtSecret, endedsessions.ForServices(slog.Default()))))
 
 	handler := middleware.Chain(
 		mux,

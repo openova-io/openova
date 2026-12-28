@@ -12,6 +12,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/provisioning/handlers"
 	"github.com/openova-io/openova/core/services/provisioning/store"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
@@ -187,7 +188,7 @@ func main() {
 
 	// Provisioning routes: the admin, start and day-2 change endpoints require
 	// a JWT; status and tenant lookups are public (handlers.Serve).
-	mux.Handle("/provisioning/", handlers.Serve(h.Routes(), jwtSecret))
+	mux.Handle("/provisioning/", handlers.Serve(h.Routes(), jwtSecret, endedsessions.ForServices(slog.Default())))
 
 	// Apply global middleware chain.
 	handler := middleware.Chain(
