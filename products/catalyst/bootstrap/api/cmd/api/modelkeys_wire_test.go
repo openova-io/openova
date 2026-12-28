@@ -96,3 +96,18 @@ func TestIntentOnceRefusesAStampedIDTheCacheLacks(t *testing.T) {
 		t.Fatalf("a stamped id the cache lacks: %+v, %v, kept %v", d, err, o.deps)
 	}
 }
+
+// TestIntentOnceNeverTakesAChildsCluster: on a Sovereign that is itself a parent the cache holds
+// a child's cluster too; an intent is written for the parent's own one.
+func TestIntentOnceNeverTakesAChildsCluster(t *testing.T) {
+	f, _, _ := intentTestFactory(t)
+	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.gitea.svc:3000", "CATALYST_OPENBAO_ADDR": "http://openbao.openbao.svc:8200",
+		"SOVEREIGN_FQDN": "t1.example.invalid"}
+	for child, own := range map[string]string{"c1": "c2", "c2": "c1"} {
+		f.SetChildren(func() []string { return []string{child} })
+		o := &intentOnce{factory: func() *k8scache.Factory { return f }, getenv: func(k string) string { return env[k] }}
+		if d, err := o.get(); err != nil || d.ClusterID != own {
+			t.Errorf("the child is %s: %q, %v; want %s", child, d.ClusterID, err, own)
+		}
+	}
+}
