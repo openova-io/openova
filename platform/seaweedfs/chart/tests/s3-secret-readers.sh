@@ -10,7 +10,8 @@
 #   R1  the source allows copies and names the namespaces that may ask
 #   R2  each chart that asks finds the login from the namespace it runs in
 #       (an Organization's namespace is its slug)
-#   R3  a namespace of the platform that does not ask is refused
+#   R3  a namespace of the platform that does not ask is refused (the guard
+#       scripts/check-reflector-scope.sh judges every namespace of the kit)
 #   R4  a chart that asks for the login and has no case here fails
 #   R5  the judgement can fail: with another list each reader is refused
 #
@@ -21,99 +22,71 @@ CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 REPO="$(cd "$CHART_DIR/../../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+MARK=reflector.v1.k8s.emberstack.com
+
+fails=0
+judge() { # <text> <command...>
+  local text="$1"
+  shift
+  if "$@"; then echo "  PASS  $text"; else echo "  FAIL  $text"; fails=$((fails + 1)); fi
+}
+
+# The value of an annotation of the Secrets of a render that carry it.
+annotation() { # <render> <annotation>
+  KEY="$MARK/$2" yq -N 'select(.kind == "Secret" and (.metadata.annotations | has(strenv(KEY)))) | .metadata.annotations[strenv(KEY)]' "$1"
+}
+
+allows() { # <list> <namespace>
+  local entry entries=()
+  IFS=, read -r -a entries <<< "$1"
+  [ "${#entries[@]}" -gt 0 ] || return 0
+  for entry in "${entries[@]}"; do
+    if grep -qxP -- "$entry" <<< "$2"; then return 0; fi
+  done
+  return 1
+}
+refuses() { ! allows "$@"; }
 
 # A reader's own template, helpers and values, in a chart without dependencies:
 # nothing is downloaded, and nothing else of that chart is judged here.
-reader() { # <blueprint folder> <template> <release namespace> [helm args]
-  local from="$REPO/$1/chart" template="$2" ns="$3" to="$TMP/$1"
-  shift 3
+reader() { # <template> <release namespace> [helm args]
+  local template="$1" ns="$2" chart="${1%%/templates/*}"
+  local from="$REPO/$chart" to="$TMP/$chart"
+  shift 2
   mkdir -p "$to/templates"
   printf 'apiVersion: v2\nname: reader\nversion: 0.0.0\n' > "$to/Chart.yaml"
   cp "$from/values.yaml" "$to/values.yaml"
   find "$from/templates" "$REPO/platform/topology-lib/chart/templates" -maxdepth 1 -name '_*.tpl' -exec cp {} "$to/templates/" \;
-  cp "$from/templates/$template" "$to/templates/"
-  helm template reader "$to" --namespace "$ns" "$@"
+  cp "$REPO/$template" "$to/templates/"
+  helm template reader "$to" --namespace "$ns" "$@" > "$TMP/reader.yaml"
+  judge "R2 $chart in $ns asks for the login" [ "$(annotation "$TMP/reader.yaml" reflects)" = seaweedfs/seaweedfs-s3-secret ]
+  judge "R2 a reader in the namespace $ns finds the login" allows "$list" "$ns"
+  judge "R5 with another list the reader in $ns is refused" refuses nobody "$ns"
 }
 
-cat > "$TMP/closed-values.yaml" <<'EOF'
-seaweedfs:
-  s3:
-    secretAnnotations:
-      reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: nobody
-EOF
 helm template seaweedfs "$CHART_DIR" --namespace seaweedfs > "$TMP/source.yaml"
-helm template seaweedfs "$CHART_DIR" --namespace seaweedfs -f "$TMP/closed-values.yaml" > "$TMP/closed.yaml"
+list="$(annotation "$TMP/source.yaml" reflection-allowed-namespaces)"
+judge "R1 the source allows copies" [ "$(annotation "$TMP/source.yaml" reflection-allowed)" = true ]
+judge "R1 the source names who may ask" [ -n "$list" ]
 
-mkdir "$TMP/readers"
-reader platform/gitea objectstorage-secret.yaml gitea --set objectStorage.enabled=true > "$TMP/readers/gitea.yaml"
+reader platform/gitea/chart/templates/objectstorage-secret.yaml gitea --set objectStorage.enabled=true
 for slug in acme a1-b2 org-0a1b2c3d-4e5f-6789-abcd-ef0123456789 gitea-team; do
-  reader platform/wordpress-tenant media-s3-secret.yaml "$slug" > "$TMP/readers/$slug.yaml"
+  reader platform/wordpress-tenant/chart/templates/media-s3-secret.yaml "$slug"
+done
+
+for ns in catalyst-system default harbor kube-system openbao; do
+  judge "R3 the platform's namespace $ns may not ask" refuses "$list" "$ns"
 done
 
 # The Blueprints whose chart asks the reflector for a copy and names the login.
-(cd "$REPO" && for chart in platform/*/chart products/*/chart; do
+asking=""
+for chart in "$REPO"/platform/*/chart "$REPO"/products/*/chart; do
   if grep -rqE '^[^#]*emberstack\.com/reflects' "$chart/templates" 2>/dev/null &&
      grep -rqE '^[^#]*seaweedfs-s3-secret' "$chart/templates" "$chart/values.yaml" 2>/dev/null; then
-    dirname "$chart"
+    asking="$asking $(basename "$(dirname "$chart")")"
   fi
-done) > "$TMP/asking.txt"
+done
+judge "R4 the charts that ask are the ones judged here:$asking" [ "$asking" = " gitea wordpress-tenant" ]
 
-cat > "$TMP/judge.py" <<'EOF'
-import glob, os, re, sys, yaml
-
-tmp, repo = sys.argv[1:]
-MARK = "reflector.v1.k8s.emberstack.com/"
-CASES = ["platform/gitea", "platform/wordpress-tenant"]
-fails = []
-
-
-def say(ok, text):
-    print("  %s  %s" % ("PASS" if ok else "FAIL", text))
-    if not ok:
-        fails.append(text)
-
-
-def secrets(path):
-    with open(path) as f:
-        return [d for d in yaml.safe_load_all(f) if d and d["kind"] == "Secret"]
-
-
-def source(name):
-    found = [s for s in secrets(os.path.join(tmp, name)) if s["metadata"]["name"] == "seaweedfs-s3-secret"]
-    if len(found) != 1:
-        sys.exit("FAIL %s: %d Secrets seaweedfs-s3-secret, want 1" % (name, len(found)))
-    return found[0]["metadata"]["annotations"]
-
-
-def allows(marks, ns):
-    entries = [e.strip() for e in marks.get(MARK + "reflection-allowed-namespaces", "").split(",") if e.strip()]
-    hits = [re.search(e, ns) for e in entries]
-    return marks.get(MARK + "reflection-allowed") == "true" and (
-        not entries or any(h and len(h.group()) == len(ns) for h in hits))
-
-
-now, closed = source("source.yaml"), source("closed.yaml")
-say(now.get(MARK + "reflection-allowed") == "true" and now.get(MARK + "reflection-allowed-namespaces", "").strip() != "",
-    "R1 the source allows copies and names who may ask")
-
-files = sorted(glob.glob(os.path.join(tmp, "readers", "*.yaml")))
-for path in files:
-    ns = os.path.basename(path)[:-len(".yaml")]
-    asks = [s for s in secrets(path)
-            if s["metadata"].get("annotations", {}).get(MARK + "reflects") == "seaweedfs/seaweedfs-s3-secret"]
-    say(len(asks) == 1 and allows(now, ns), "R2 a reader in the namespace %s finds the login" % ns)
-    say(not allows(closed, ns), "R5 with another list the reader in %s is refused" % ns)
-say(len(files) == 5, "R2 every reader was rendered")
-
-with open(os.path.join(repo, "clusters/_template/bootstrap-kit/placement.yaml")) as f:
-    kit = {s["namespace"] for s in yaml.safe_load(f)["spec"]["slots"]} - {"gitea"}
-open_to = sorted(n for n in kit | {"default", "kube-public", "kube-node-lease"} if allows(now, n))
-say(len(kit) > 20 and not open_to, "R3 no other namespace of the platform may ask: %s" % (open_to or "none"))
-
-with open(os.path.join(tmp, "asking.txt")) as f:
-    asking = f.read().split()
-say(asking == CASES, "R4 the charts that ask are the ones judged here: %s" % " ".join(asking))
-sys.exit(1 if fails else 0)
-EOF
-python3 "$TMP/judge.py" "$TMP" "$REPO"
+[ "$fails" -eq 0 ] || { echo "s3-secret-readers: $fails case(s) failed"; exit 1; }
 echo "s3-secret-readers: all cases passed"
