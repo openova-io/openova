@@ -62,7 +62,7 @@ func checkAuditRecordRules(data []byte) error {
 
 func readAuditRecordFile(t *testing.T, path string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(obsRepo, path))
+	data, err := os.ReadFile(filepath.Clean(filepath.Join(obsRepo, path)))
 	if err != nil {
 		t.Fatal(err)
 	}

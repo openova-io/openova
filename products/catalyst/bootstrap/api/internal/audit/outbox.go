@@ -85,7 +85,7 @@ func openOutbox(dir string, log *slog.Logger) *outbox {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		raw, err := os.ReadFile(path)
+		raw, err := os.ReadFile(filepath.Clean(path))
 		var ev Event
 		if err == nil {
 			err = json.Unmarshal(raw, &ev)
@@ -141,7 +141,7 @@ func (o *outbox) store(ev Event) error {
 		return err
 	}
 	path := o.path(ev.ID)
-	f, err := os.OpenFile(path+partSuffix, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(filepath.Clean(path+partSuffix), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
