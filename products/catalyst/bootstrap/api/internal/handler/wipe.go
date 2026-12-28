@@ -351,9 +351,9 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	// wipe on a stranded record now simply resumes/re-runs the destroy
 	// — idempotent, per the doc comment at the top of this file.
 	dep.mu.Lock()
-	if dep.wipeInFlight {
+	if dep.wipeInFlight || !holdsRecord(h, dep) { // or the record was deleted meanwhile
 		dep.mu.Unlock()
-		http.Error(w, "wipe already in progress for this deployment", http.StatusConflict)
+		http.Error(w, "wipe already in progress for this deployment, or its record was just removed", http.StatusConflict)
 		return
 	}
 	prevStatus := dep.Status

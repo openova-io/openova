@@ -61,6 +61,17 @@ interface DeleteResponse {
   note?: string
 }
 
+/** The sentence of a refused request: the server's note, else its raw text. */
+function refusal(status: number, text: string): string {
+  try {
+    const { note } = JSON.parse(text) as { note?: unknown }
+    if (typeof note === 'string' && note) return `Nothing was removed (HTTP ${status}): ${note}`
+  } catch {
+    // Not JSON: a plain-text refusal.
+  }
+  return `HTTP ${status}: ${text.slice(0, 400)}`
+}
+
 function RecordReportView({ report, name }: { report: DeleteResponse; name: string }) {
   const machines = report.machines ?? []
   const remains = report.remains ?? []
@@ -168,7 +179,7 @@ export function DeleteDeploymentModal({
         )
         const text = await res.text()
         if (!res.ok) {
-          setError(`HTTP ${res.status}: ${text.slice(0, 400)}`)
+          setError(refusal(res.status, text))
           setBusy(false)
           return
         }

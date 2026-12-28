@@ -18,13 +18,13 @@ func seedRecordFile(t *testing.T, path, body string) {
 }
 
 // Without a state nobody knows whether machines stand. The note says so for
-// every record that did not end wiped or failed.
+// every record that did not end wiped.
 func TestRemoveRecordFiles_NoStateIsSaid(t *testing.T) {
 	p := Places{Tofu: filepath.Join(t.TempDir(), "absent"), Kubeconfigs: []string{t.TempDir()}}
-	if out, note := RemoveRecordFiles(p, "dep-1", false); !out.LocalCleaned || !strings.Contains(note, "is not known") {
+	if out, note := RemoveRecordFiles(p, "dep-1", false, nil); !out.LocalCleaned || !strings.Contains(note, "is not known") {
 		t.Errorf("live record without a state: %+v, note %q", out, note)
 	}
-	if out, note := RemoveRecordFiles(p, "dep-1", true); !out.LocalCleaned || note != "" {
+	if out, note := RemoveRecordFiles(p, "dep-1", true, nil); !out.LocalCleaned || note != "" {
 		t.Errorf("wiped record without a state: %+v, note %q", out, note)
 	}
 }
@@ -33,7 +33,7 @@ func TestRemoveRecordFiles_NoStateIsSaid(t *testing.T) {
 func TestRemoveRecordFiles_UnreadableStateIsSaid(t *testing.T) {
 	p := Places{Tofu: t.TempDir()}
 	seedRecordFile(t, filepath.Join(p.Tofu, "dep-1~r1", "terraform.tfstate"), "{cut")
-	out, note := RemoveRecordFiles(p, "dep-1", true)
+	out, note := RemoveRecordFiles(p, "dep-1", true, nil)
 	if !out.LocalCleaned || !strings.Contains(note, "dep-1~r1") || !strings.Contains(note, "is not known") {
 		t.Errorf("got %+v, note %q", out, note)
 	}
@@ -43,7 +43,7 @@ func TestRemoveRecordFiles_UnreadableStateIsSaid(t *testing.T) {
 func TestRemoveRecordFiles_UnreadablePlaceStays(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "a-file")
 	seedRecordFile(t, file, "")
-	out, _ := RemoveRecordFiles(Places{Tofu: file, Kubeconfigs: []string{file}}, "dep-1", true)
+	out, _ := RemoveRecordFiles(Places{Tofu: file, Kubeconfigs: []string{file}}, "dep-1", true, nil)
 	if out.LocalCleaned || len(out.Remains) != 2 {
 		t.Fatalf("got %+v, want both places named", out)
 	}

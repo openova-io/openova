@@ -119,19 +119,27 @@ func reason(err error) string {
 
 // RemoveRecordFiles removes the access files and the work folders of
 // deployment id and reads both places again. It returns what it found and one
-// note for the person who removes the record. destroyed says that the record
-// itself ended wiped or failed: without a state it then promises no machines.
+// note for the person who removes the record. wiped says that the record ended
+// wiped: only then does a missing state mean that no machine stands.
+//
+// recordErr is the fault that kept the record itself on disk, or nil. Such a
+// record is read again at the next start, and its wipe destroys from these
+// files: without them it would find nothing to destroy. So all of them are
+// kept and named.
 //
 // The states are read before the folders go: they alone name the machines. A
 // folder is not kept because machines stand, since the janitor removes every
 // folder that has no record at its next pass.
-func RemoveRecordFiles(p Places, id string, destroyed bool) (RecordFiles, string) {
+func RemoveRecordFiles(p Places, id string, wiped bool, recordErr error) (RecordFiles, string) {
 	var (
 		out    RecordFiles
 		notes  []string
 		others int
 		read   bool
 	)
+	if recordErr != nil {
+		notes = append(notes, "The record itself could not be removed ("+reason(recordErr)+"): it is listed again after the next start of the server, and its files were kept for it.")
+	}
 	why := map[string]string{}
 	stays := func(what, reason string) {
 		r := RemainingFile{What: what, Why: reason}
@@ -143,7 +151,9 @@ func RemoveRecordFiles(p Places, id string, destroyed bool) (RecordFiles, string
 	sweep := func(dir, place string, list func(dir, id string) ([]string, error), remove func(path string) error) {
 		names, err := list(dir, id)
 		for _, n := range names {
-			if err := remove(filepath.Join(dir, n)); err != nil {
+			if recordErr != nil {
+				why[n] = "kept, because the record itself could not be removed"
+			} else if err := remove(filepath.Join(dir, n)); err != nil {
 				why[n] = reason(err)
 			}
 		}
@@ -160,16 +170,17 @@ func RemoveRecordFiles(p Places, id string, destroyed bool) (RecordFiles, string
 	}
 
 	if strings.TrimSpace(p.Tofu) != "" {
-		sweep(p.Tofu, "the work folders", workFolders, func(path string) error {
-			machines, n, err := standing(path)
+		folders, _ := workFolders(p.Tofu, id) // the sweep names the fault
+		for _, name := range folders {
+			machines, n, err := standing(filepath.Join(p.Tofu, name))
 			if err != nil {
-				notes = append(notes, "The state in "+filepath.Base(path)+" could not be read ("+reason(err)+"): whether its machines still exist is not known.")
+				notes = append(notes, "The state in "+name+" could not be read ("+reason(err)+"): whether its machines still exist is not known.")
 			}
 			out.Machines = append(out.Machines, machines...)
 			others += n
 			read = read || err != nil || len(machines) > 0 || n > 0
-			return os.RemoveAll(path)
-		})
+		}
+		sweep(p.Tofu, "the work folders", workFolders, os.RemoveAll)
 	}
 	for _, dir := range kubeconfigDirs(p) {
 		sweep(dir, "the access files", childNames, os.Remove)
@@ -178,7 +189,7 @@ func RemoveRecordFiles(p Places, id string, destroyed bool) (RecordFiles, string
 	if len(out.Machines) > 0 || others > 0 {
 		notes = append(notes, fmt.Sprintf("The state named %d machine(s) and %d other cloud resource(s) when the record was removed. None of them was destroyed.", len(out.Machines), others))
 	}
-	if !read && !destroyed {
+	if !read && !wiped {
 		notes = append(notes, "No state of this installation was found here: whether its machines still exist is not known.")
 	}
 	out.LocalCleaned = len(out.Remains) == 0

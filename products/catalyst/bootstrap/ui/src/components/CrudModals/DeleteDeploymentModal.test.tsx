@@ -12,14 +12,14 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function deleteRecord(answer: object): Promise<string> {
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(answer), { status: 200 }))
+async function deleteRecord(answer: object, status = 200, shown = 'delete-deployment-files'): Promise<string> {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(answer), { status }))
   render(
     <DeleteDeploymentModal open deploymentId="dep-a" sovereignFQDN="sov.example" onClose={() => {}} onDeleted={() => {}} />,
   )
   fireEvent.change(screen.getByTestId('delete-deployment-confirm-text'), { target: { value: 'sov.example' } })
   fireEvent.click(screen.getByRole('button', { name: 'Delete record only' }))
-  return (await screen.findByTestId('delete-deployment-files')).textContent ?? ''
+  return (await screen.findByTestId(shown)).textContent ?? ''
 }
 
 const done = { deploymentId: 'dep-a', mode: 'record-only', storeDeleted: true }
@@ -52,8 +52,22 @@ describe('DeleteDeploymentModal, record only', () => {
   })
 
   it('says when the record file itself could not be removed', async () => {
-    const files = await deleteRecord({ ...done, storeDeleted: false, localCleaned: true, note: 'store delete: busy' })
+    const files = await deleteRecord({
+      ...done,
+      storeDeleted: false,
+      localCleaned: false,
+      remains: [{ what: 'dep-a', why: 'kept, because the record itself could not be removed' }],
+    })
     expect(files).toContain('could not be removed')
     expect(files).not.toContain('record was removed')
+    expect(files).not.toContain('are gone')
+  })
+
+  it('shows the reason of a refusal as a sentence', async () => {
+    const note = 'a wipe of this deployment is running and needs its files'
+    const error = await deleteRecord({ ...done, storeDeleted: false, localCleaned: false, note }, 409, 'delete-deployment-error')
+    expect(error).toContain(`Nothing was removed (HTTP 409): ${note}`)
+    expect(error).not.toContain('{')
+    expect(screen.queryByTestId('delete-deployment-files')).toBeNull()
   })
 })
