@@ -2,10 +2,10 @@
 # verify-sovereign-convergence.sh <deployment-id> — one-command post-convergence
 # battery for a (multi-region) Sovereign, run from the bastion.
 #
-# Codifies the hw125 forensic playbook (2026-06-10) so a converged prov is
+# Codifies a forensic playbook (2026-06-10) so a converged prov is
 # verified in seconds, identically every time, by any operator/agent:
 #   1. Pull region kubeconfigs off the mothership catalyst-api PVC
-#      (/var/lib/catalyst/kubeconfigs/<id>[.region].yaml — no SSH on kom4dc).
+#      (/var/lib/catalyst/kubeconfigs/<id>[.region].yaml — no SSH to a node).
 #   2. Region-A: all bp-* HelmReleases Ready (the convergence gate).
 #   3. Region-B (if present): nodes Ready + cilium DS rolled out (the #3232
 #      IPv6-CNI class) + clustermesh-apiserver present.
@@ -133,7 +133,7 @@ fi
 # single-region Sovereign has the same exposure on its one control-plane node.
 # `cilium-config` saying encrypt-node=true is not evidence — the agent applies
 # a per-node opt-out from `--node-encryption-opt-out-labels` (upstream default
-# `node-role.kubernetes.io/control-plane`), so on hw292 both control-plane
+# `node-role.kubernetes.io/control-plane`), so on one installation both control-plane
 # agents reported NodeEncryption=OptedOut behind a ConfigMap that read clean.
 # The guard asserts every agent's state is the one its node's labels imply and
 # fails closed on anything else. See docs/SECURITY.md §2.1.
