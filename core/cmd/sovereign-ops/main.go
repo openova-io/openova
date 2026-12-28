@@ -18,6 +18,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bundle"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/capools"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/etcdsnapshotkey"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/firstboot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
@@ -53,6 +54,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"postgres-client-ca": capools.PostgresClientCAMain,
 	"closure-copy":       closure.Main,
 	"decommission":       restore.DecommissionMain,
+	"etcd-snapshot-key":  etcdsnapshotkey.Main,
 	"file-place":         fileplace.Main,
 	"firstboot":          firstboot.Main,
 	"independence-begin": proof.BeginMain,
