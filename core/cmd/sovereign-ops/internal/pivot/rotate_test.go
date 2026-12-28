@@ -20,8 +20,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
 )
 
-// newKeyFix is the key a rotation brings: the cloud mints it in mode minted,
-// the owner writes it in mode supplied.
+// newKeyFix is the key a rotation brings, which the cloud mints.
 var newKeyFix = map[string]string{"access_key": "NEWAK7Q2M4X9ROTATED01", "secret_key": "new-sk/Rotated+Value=0009", "project_id": ownKeyFix["project_id"]}
 
 // key3Fix is the key a later rotation mints, see mint3.
@@ -143,6 +142,7 @@ func newRotWorld(t *testing.T, mode string) (*world, *rotIdentity, *syncClock) {
 	t.Helper()
 	w := newWorld(t, "huawei", mode)
 	w.status()["pivot.base-commit"] = "done"
+	w.status()["cutoverComplete"], w.status()["custodyHolder"] = "true", "self"
 	rec := map[string]interface{}{"credentials": ownKeyFix, "mode": mode}
 	if mode == "minted" {
 		rec["keyId"] = "key-1"
@@ -228,6 +228,28 @@ func (s *faultStore) put(ctx context.Context, path string, data map[string]inter
 		return errors.New("OpenBao POST secret/data/" + path + ": HTTP 503 sealed")
 	}
 	return s.world.put(ctx, path, data)
+}
+
+func (s *faultStore) getVersion(ctx context.Context, path string) (map[string]interface{}, int, error) {
+	if s.failGet != nil && s.failGet(path) {
+		return nil, 0, errors.New("OpenBao GET secret/data/" + path + ": HTTP 503 sealed")
+	}
+	return s.world.getVersion(ctx, path)
+}
+
+func (s *faultStore) putVersion(ctx context.Context, path string, data map[string]interface{}, version int) error {
+	if s.failPut != nil && s.failPut(path, data) {
+		return errors.New("OpenBao POST secret/data/" + path + ": HTTP 503 sealed")
+	}
+	return s.world.putVersion(ctx, path, data, version)
+}
+
+// remove fails where a write of nothing is told to fail.
+func (s *faultStore) remove(ctx context.Context, path string) error {
+	if s.failPut != nil && s.failPut(path, nil) {
+		return errors.New("OpenBao DELETE secret/metadata/" + path + ": HTTP 403 permission denied")
+	}
+	return s.world.remove(ctx, path)
 }
 
 // rotate runs rotate-credential once and fails the test when a key, old or
@@ -726,32 +748,6 @@ func TestLeaseAPI(t *testing.T) {
 	}
 }
 
-// TestRotateSuppliedModeWaits: in mode supplied the run waits, transient, until
-// the owner writes a new key; then it goes on without a revoke, which is the
-// owner's, and empties the path the owner wrote to.
-func TestRotateSuppliedModeWaits(t *testing.T) {
-	w, id, clock := newRotWorld(t, "supplied")
-	next := w.ownPath() + "-next"
-	for _, rec := range []map[string]interface{}{nil, {"credentials": ownKeyFix}, {"credentials": map[string]string{"access_key": newKeyFix["access_key"]}}} {
-		if rec != nil {
-			must(t, w.put(context.Background(), next, rec))
-		}
-		if _, code, err := w.rotate(id, clock, "credential-rotation-a"); code != 75 || !strings.Contains(err.Error(), "CredentialRequired") || len(id.calls) != 0 {
-			t.Fatalf("with %s at the next path: exit code %d, %v, calls %v", w.creds(next), code, err, id.calls)
-		}
-		if !strings.Contains(w.status()[keyRotationError], "CredentialRequired") || w.creds(w.ownPath()) != jsonOf(ownKeyFix) {
-			t.Fatalf("the status is %v", w.status())
-		}
-	}
-	must(t, w.put(context.Background(), next, map[string]interface{}{"credentials": newKeyFix}))
-	if ev, code, err := w.rotate(id, clock, "credential-rotation-a"); code != 0 || strings.Join(id.calls, " ") != "probe" {
-		t.Fatalf("with the new key: %v, %v, calls %v", ev, err, id.calls)
-	}
-	if w.creds(w.ownPath()) != jsonOf(newKeyFix) || w.kv[next]["consumedBy"] != "credential-rotation-a" || w.kv[next]["credentials"] != nil || w.status()[keyRotationError] != "" || w.kv[w.ownPath()+"-minted"] != nil {
-		t.Fatalf("the own key is %s and the next path %v", w.creds(w.ownPath()), w.kv[next])
-	}
-}
-
 // TestRotateMain: the flags; the nonce none asks for nothing and never reaches
 // the cluster.
 func TestRotateMain(t *testing.T) {
@@ -766,6 +762,7 @@ func TestRotateMain(t *testing.T) {
 		{[]string{"--nonce=none", "--request-id=j", "extra"}, "", rotateUsage},
 		{[]string{"--nonce=none", "--request-id=j", "--no-such-flag"}, "", rotateUsage},
 		{[]string{"--nonce=none", "--request-id=../x"}, "", rotateUsage},
+		{[]string{"--first", "--nonce=scheduled", "--request-id=j"}, "", rotateUsage},
 		{[]string{"--nonce=none", "--request-id=j"}, "no rotation requested: the nonce is none", ""},
 	} {
 		ev, err := RotateMain(context.Background(), c.args, io.Discard)
