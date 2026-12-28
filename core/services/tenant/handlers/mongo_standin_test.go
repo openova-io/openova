@@ -148,11 +148,29 @@ func toM(d any) bson.M {
 
 func matches(doc bson.M, filter any) bool {
 	for _, e := range filter.(bson.D) {
-		if !reflect.DeepEqual(doc[e.Key], e.Value) {
+		if !meets(doc[e.Key], e.Value) {
 			return false
 		}
 	}
 	return true
+}
+
+// meets compares one field with a value or with one of the operators $in, $ne.
+func meets(have, want any) bool {
+	if op, ok := want.(bson.D); ok && len(op) == 1 {
+		switch op[0].Key {
+		case "$ne":
+			return !reflect.DeepEqual(have, op[0].Value)
+		case "$in":
+			for _, v := range op[0].Value.(bson.A) {
+				if reflect.DeepEqual(have, v) {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return reflect.DeepEqual(have, want)
 }
 
 func (m *mongoStandIn) answer(command bson.D) bson.M {
@@ -207,6 +225,20 @@ func (m *mongoStandIn) answer(command bson.D) bson.M {
 			}
 		}
 		return bson.M{"ok": 1, "n": n, "nModified": n}
+	case "delete": // DeleteMany
+		n := 0
+		for _, d := range get(command, "deletes").(bson.A) {
+			var kept []bson.M
+			for _, doc := range m.docs[collection] {
+				if matches(doc, get(d.(bson.D), "q")) {
+					n++
+				} else {
+					kept = append(kept, doc)
+				}
+			}
+			m.docs[collection] = kept
+		}
+		return bson.M{"ok": 1, "n": n}
 	case "ping", "endSessions":
 		return bson.M{"ok": 1}
 	}

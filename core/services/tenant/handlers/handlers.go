@@ -1360,7 +1360,8 @@ func (h *Handler) AdminGetTenant(w http.ResponseWriter, r *http.Request) {
 	respond.OK(w, tenant)
 }
 
-// AdminUpdateStatus changes a tenant's status (superadmin only).
+// AdminUpdateStatus changes a tenant's status (superadmin only). Any status but
+// deleted restores a deleted Organization, and its owner gets it back.
 func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	if !requireSuperadmin(r) {
 		respond.Error(w, http.StatusForbidden, "superadmin role required")
@@ -1397,7 +1398,31 @@ func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusInternalServerError, "failed to update tenant status")
 		return
 	}
+	if body.Status != "deleted" {
+		if err := h.restoreOwner(r.Context(), tenant); err != nil {
+			slog.Error("failed to restore the owner as member", "tenant_id", id, "error", err)
+			respond.Error(w, http.StatusInternalServerError, "the status is set, but the owner has no access yet; send the request again")
+			return
+		}
+	}
 	respond.OK(w, tenant)
+}
+
+// restoreOwner makes the owner a member again when no member is left. Only the
+// deletion empties the list (members_consumer.go), and without a membership the
+// restored Organization is missing from its owner's list. The other members are
+// gone with the purge; the owner invites them again.
+func (h *Handler) restoreOwner(ctx context.Context, tenant *store.Tenant) error {
+	if tenant.OwnerID == "" {
+		return nil
+	}
+	members, err := h.Store.ListMembers(ctx, tenant.ID)
+	if err != nil || len(members) > 0 {
+		return err
+	}
+	return h.Store.AddMember(ctx, &store.Member{
+		TenantID: tenant.ID, UserID: tenant.OwnerID, Email: tenant.OwnerEmail, Role: "owner",
+	})
 }
 
 // AdminDeleteTenant soft-deletes any tenant and publishes tenant.deleted

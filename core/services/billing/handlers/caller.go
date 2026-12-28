@@ -133,24 +133,26 @@ var errTenantUnavailable = errors.New("the tenant service cannot answer")
 // twice; so the owner of that state is asked when the answer decides whether the
 // customer pays again. Without an answer the order is refused: an Organization
 // taken for deleted that lives would let him pay twice without a question.
-func (h *Handler) goneOrganizations(ctx context.Context, order *store.Order) ([]string, error) {
+// living are the reported ones that exist after all.
+func (h *Handler) goneOrganizations(ctx context.Context, order *store.Order) (gone, living []string, err error) {
 	reported, err := h.Store.ReportedDeleted(ctx, order)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	var gone []string
 	for _, id := range reported {
 		deleted, err := isDeleted(ctx, h.tenantBase()+"/tenant/internal/tenants/"+url.PathEscape(id)+"/subdomain")
 		if err != nil {
-			return nil, fmt.Errorf("%w: organization %s: %w", errTenantUnavailable, id, err)
+			return nil, nil, fmt.Errorf("%w: organization %s: %w", errTenantUnavailable, id, err)
 		}
 		if deleted {
 			gone = append(gone, id)
+		} else {
+			living = append(living, id)
 		}
 	}
-	return gone, nil
+	return gone, living, nil
 }
 
 // isDeleted reads one Organization from the tenant service's internal route:

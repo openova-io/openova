@@ -39,7 +39,9 @@ import (
 //     and that Organization, and the older ones; nothing written. A customer who
 //     wants one more sends besides_order with the order named here. Whether an
 //     Organization that was reported as deleted still is, the tenant service
-//     says (goneOrganizations); while it cannot, 502 and nothing written
+//     says (goneOrganizations); while it cannot, 502 and nothing written. The
+//     answer names in living the reported ones that exist after all, so that a
+//     client whose own list misses one does not take it for deleted
 //   - a question (asks_only) without an Organization: 409 as above when the
 //     caller already ordered this purchase, else 200 {"already_ordered":false}.
 //     A client asks it before it creates an Organization that the order would
@@ -103,8 +105,9 @@ func (req checkoutRequest) checkoutKey(sent, topology string) (*store.CheckoutKe
 // answerRepeatedCheckout answers a request whose key already paid an order or
 // was closed without one, and reports whether err was one of these. The first
 // request published the order and started the Organization, so a repeat does
-// neither.
-func answerRepeatedCheckout(w http.ResponseWriter, err error) bool {
+// neither. living are the Organizations of this purchase that were reported
+// deleted and exist.
+func answerRepeatedCheckout(w http.ResponseWriter, err error, living ...string) bool {
 	var repeated *store.RepeatedCheckoutError
 	var ordered *store.AlreadyOrderedError
 	switch {
@@ -133,6 +136,9 @@ func answerRepeatedCheckout(w http.ResponseWriter, err error) bool {
 		}
 		if len(ordered.Older) > 0 {
 			body["older"] = ordered.Older
+		}
+		if len(living) > 0 {
+			body["living"] = living
 		}
 		respond.JSON(w, http.StatusConflict, body)
 	default:
@@ -188,10 +194,10 @@ func (h *Handler) answerWhetherOrdered(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 	cust, err := h.Store.GetCustomerByUserID(ctx, userID)
+	var gone, living []string
 	if err == nil && cust != nil {
 		order := req.order(cust.ID, topology, priced)
-		var gone []string
-		if gone, err = h.goneOrganizations(ctx, order); err == nil {
+		if gone, living, err = h.goneOrganizations(ctx, order); err == nil {
 			err = h.Store.FindSamePurchase(ctx, order, req.BesidesOrder, gone)
 		}
 	}
@@ -201,7 +207,7 @@ func (h *Handler) answerWhetherOrdered(w http.ResponseWriter, r *http.Request, r
 	case errors.Is(err, errTenantUnavailable):
 		slog.Error("checkout: look for the same purchase", "error", err)
 		respond.Error(w, http.StatusBadGateway, msgTenantUnavailable)
-	case !answerRepeatedCheckout(w, err):
+	case !answerRepeatedCheckout(w, err, living...):
 		slog.Error("checkout: look for the same purchase", "error", err)
 		respond.Error(w, http.StatusInternalServerError, "failed to look up your orders")
 	}

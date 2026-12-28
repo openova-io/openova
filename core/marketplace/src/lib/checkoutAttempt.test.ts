@@ -72,9 +72,10 @@ describe('the order that was sent and has no answer', () => {
   });
 
   it.each([
-    [409, '{"error":"x","code":"already-ordered","order_id":"o-1","tenant_id":"t-1"}', { orderId: 'o-1', tenantId: 't-1', olderTenantIds: [] }],
+    [409, '{"error":"x","code":"already-ordered","order_id":"o-1","tenant_id":"t-1"}', { orderId: 'o-1', tenantId: 't-1', olderTenantIds: [], livingTenantIds: [] }],
+    [409, '{"code":"already-ordered","order_id":"o-1","tenant_id":"t-1","living":["t-1"]}', { orderId: 'o-1', tenantId: 't-1', olderTenantIds: [], livingTenantIds: ['t-1'] }],
     [409, '{"code":"already-ordered","order_id":"o-3","tenant_id":"t-3","older":[{"order_id":"o-2","tenant_id":"t-2"},{"order_id":"o-1","tenant_id":"t-1"}]}',
-      { orderId: 'o-3', tenantId: 't-3', olderTenantIds: ['t-2', 't-1'] }],
+      { orderId: 'o-3', tenantId: 't-3', olderTenantIds: ['t-2', 't-1'], livingTenantIds: [] }],
     [409, '{"error":"x","code":"order-not-placed"}', null], [409, '<html>', null], [409, undefined, null],
     [400, '{"code":"already-ordered","order_id":"o-1","tenant_id":"t-1"}', null],
   ])('%i with %s names the order of the same purchase: %j', (status, body, order) => {

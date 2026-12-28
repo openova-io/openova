@@ -393,7 +393,8 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	order := req.order(cust.ID, topology, priced)
 	// Asked before the transaction, so that no request to another service runs
 	// under the customer's row lock.
-	if key.Gone, err = h.goneOrganizations(ctx, order); err != nil {
+	var living []string
+	if key.Gone, living, err = h.goneOrganizations(ctx, order); err != nil {
 		slog.Error("checkout: look for the same purchase", "error", err, "tenant_id", req.TenantID)
 		if errors.Is(err, errTenantUnavailable) {
 			respond.Error(w, http.StatusBadGateway, msgTenantUnavailable)
@@ -416,7 +417,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	}
 	balanceAfter, err := h.Store.CreditOnlyCheckout(ctx, order, key)
 	if err != nil {
-		if answerRepeatedCheckout(w, err) {
+		if answerRepeatedCheckout(w, err, living...) {
 			return
 		}
 		var invalid *store.PromoCodeError

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -268,6 +269,21 @@ func TestSamePurchase_ListsTheOlderOrders(t *testing.T) {
 	if len(body.Older) != 1 || body.Older[0].OrderID != first || body.Older[0].TenantID != "org-a" {
 		t.Errorf("older = %+v, want the one order %s of org-a", body.Older, first)
 	}
+	// Nobody was asked about an Organization that was never reported deleted.
+	if living := livingIn(t, rec); len(living) != 0 {
+		t.Errorf("living = %q, want none", living)
+	}
+}
+
+func livingIn(t *testing.T, rec *httptest.ResponseRecorder) []string {
+	t.Helper()
+	var body struct {
+		Living []string `json:"living"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Living
 }
 
 // An Organization that was deleted and set back to active still has its order: a
@@ -282,7 +298,15 @@ func TestSamePurchase_OfARestoredOrganizationIsNotPaidAgain(t *testing.T) {
 	repeat := s.post("k2", xlFor("org-b"))
 	s.paid(1)
 	seen := s.saysOrdered(repeat, "org-a")
-	s.saysOrdered(s.post("", asked("")), "org-a")
+	question := s.post("", asked(""))
+	s.saysOrdered(question, "org-a")
+	// The storefront orders one more by itself for an Organization its own list
+	// misses, unless this answer says that it exists.
+	for name, rec := range map[string]*httptest.ResponseRecorder{"order": repeat, "question": question} {
+		if living := livingIn(t, rec); !slices.Equal(living, []string{"org-a"}) {
+			t.Errorf("%s: living = %q, want org-a", name, living)
+		}
+	}
 
 	s.reportedDeleted("org-a")
 	s.saysOrdered(s.post("k3", xlFor("org-b")), "org-a")
