@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // issueAttempts bounds the commits Issue and Revoke try when the registry
@@ -74,7 +75,7 @@ func (r *Route) child(childFQDN, deploymentID string) (request, error) {
 	}
 	deps, err := r.deps()
 	if err != nil {
-		return q, fmt.Errorf("no registry of virtual keys can be written: %w", err)
+		return q, fmt.Errorf("%w: %w", provisioner.ErrNoModelKeyRegistry, err)
 	}
 	q.deps, q.scope, q.path = deps, gitwrite.FleetIntent(deps.FQDN), RegistryPath(deps.FQDN, q.org)
 	return q, nil

@@ -17,12 +17,17 @@ import (
 // failed revoke is stated in the wipe's outcome and the wipe goes on.
 func TestWipeRevokesTheModelKey(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		err  error
-	}{{"revoked", nil}, {"the revoke fails", errors.New("the gateway answered 503")}} {
+		name, address string
+		err           error
+	}{
+		{"revoked", "https://models.t1.example.org", nil},
+		{"the revoke fails", "https://models.t1.example.org", errors.New("the gateway answered 503")},
+		{"the offer went off before the wipe", "", nil},
+		{"the offer went off and the revoke fails", "", errors.New("the registry moved")},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
-			t.Setenv("CATALYST_MODEL_GATEWAY_URL", "https://models.t1.example.org")
+			t.Setenv("CATALYST_MODEL_GATEWAY_URL", tc.address)
 			var mu sync.Mutex
 			var revoked []string
 			provisioner.SetModelKeyRevoker(func(_ context.Context, fqdn, deploymentID string) error {

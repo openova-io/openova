@@ -92,21 +92,23 @@ fi
 FQDN=t1.example.org
 REGION=region-a
 # slot_values <slot file> <secondary> [<MODEL_PLANE_EMBEDDINGS> [<MODEL_PLANE_TRANSCRIPTION>
-#   [<ORIGIN_PARENT_MODEL_URL> [<ORIGIN_PARENT_MODEL_UPSTREAM>]]]]:
+#   [<ORIGIN_PARENT_MODEL_URL> [<ORIGIN_PARENT_MODEL_UPSTREAM> [<MODEL_PLANE_OFFER>]]]]]:
 # the values of the slot's HelmRelease as Flux substitutes them in a region
 # (SECONDARY_HR_SUSPEND, SOVEREIGN_FQDN, SOVEREIGN_REGION_KEY, the kit keys
 # of slot 42, which switches the task back ends embedding and rerank, and of
-# slot 85, which switches transcription, and the parent's model endpoint of the
-# variables document, which switches the back end upstream; each key unset by
+# slot 85, which switches transcription, the parent's model endpoint of the
+# variables document, which switches the back end upstream, and the offer to the
+# own children, which switches the route publish; each key unset by
 # default so that its default, false or empty, applies). A variable this test
 # does not set fails it.
 slot_values() {
-  local e="${3:-}" t="${4:-}" u="${5:-}" up="${6:-}"
+  local e="${3:-}" t="${4:-}" u="${5:-}" up="${6:-}" o="${7:-}"
   yq ea 'select(.kind == "HelmRelease") | .spec.values' "$1" \
     | sed -e "s|\${SECONDARY_HR_SUSPEND:=false}|$2|g" -e "s|\${SOVEREIGN_FQDN}|$FQDN|g" \
           -e "s|\${SOVEREIGN_REGION_KEY:-}|$REGION|g" -e "s|\${MODEL_PLANE_EMBEDDINGS:=false}|${e:-false}|g" \
           -e "s|\${MODEL_PLANE_TRANSCRIPTION:=false}|${t:-false}|g" \
           -e "s|\${ORIGIN_PARENT_MODEL_URL:=}|$u|g" -e "s|\${ORIGIN_PARENT_MODEL_UPSTREAM:=false}|${up:-false}|g" \
+          -e "s|\${MODEL_PLANE_OFFER:=false}|${o:-false}|g" \
           -e "s|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g"
 }
 slot_values "$SLOT" false > "$TMP/v-primary.yaml"
@@ -530,6 +532,8 @@ is "slot 81 with those keys unset: upstream empty and off" \
   "$(yq '"[" + .backends.upstream.url + "] " + (.backends.upstream.enabled | tostring)' "$V")" "[] false"
 is "slot 81 keeps the route that publishes the gateway to the children off, on the host models.<sovereign-fqdn>" \
   "$(yq '(.publish.enabled | tostring) + " " + .publish.hostname' "$V")" "false models.$FQDN"
+is "slot 81 with MODEL_PLANE_OFFER true (ADR-0055): the route is on, as a boolean the chart accepts, on the same host" \
+  "$(slot_values "$SLOT" false "" "" "" "" true | yq '(.publish.enabled | tag) + " " + (.publish.enabled | tostring) + " " + .publish.hostname' -)" "!!bool true models.$FQDN"
 
 echo "[bp-model-gateway] R12: the ServiceMonitor only where its kind is served"
 is "no ServiceMonitor without the kind" "$(count "$G" ServiceMonitor)" "0"
@@ -908,8 +912,20 @@ if cmp -s "$TMP/gw-rest.yaml" "$TMP/pub-rest.yaml"; then
 else
   fail "the route changes more than the route and the fence: $(diff "$TMP/gw-rest.yaml" "$TMP/pub-rest.yaml" | sed -n '1,5p')"
 fi
-is "publish on, every other region: the Service model-gateway alone" \
-  "$(render model-gateway -f "$TMP/v-secondary.yaml" --set publish.enabled=true | yq -N '.kind + "/" + .metadata.name' | grep -v -x null | tr '\n' ' ')" "Service/model-gateway "
+# A request to models.<sovereign-fqdn> may enter at the edge of any region (AIP-623): every
+# other region renders the same route, onto the listener children of the primary region's
+# gateway through the global Service.
+PS="$TMP/publish-sec.yaml"
+render model-gateway -f "$TMP/v-secondary.yaml" --set publish.enabled=true --set "publish.hostname=models.$FQDN" > "$PS"
+is "publish on, every other region: the Service model-gateway and the route, nothing else" \
+  "$(yq -N '.kind + "/" + .metadata.name' "$PS" | grep -v -x null | sort | tr '\n' ' ')" "HTTPRoute/model-gateway Service/model-gateway "
+is "publish on, every other region: the route is the primary region's" \
+  "$(doc "$PS" HTTPRoute model-gateway | yq -o json -I0 '.')" "$(doc "$P" HTTPRoute model-gateway | yq -o json -I0 '.')"
+is "publish on, every other region: the global Service carries llm on 8080 and children on 8081, ClusterIP" \
+  "$(doc "$PS" Service model-gateway | yq '([.spec.ports[] | .name + ":" + (.port | tostring) + ":" + (.targetPort | tostring)] | join(" ")) + " " + .metadata.annotations["service.cilium.io/global"] + " " + (.spec.type // "ClusterIP")')" \
+  "llm:8080:8080 children:8081:8081 true ClusterIP"
+is "publish off, every other region: the global Service carries port 8080 alone" \
+  "$(doc "$TMP/sec.yaml" Service model-gateway | yq '[.spec.ports[].port] | join(" ")')" "8080"
 
 # The table of an alias's back end against the back ends upstream and simulation. The other
 # aliases of simulation are dropped so that only agent-default varies; a cell that is not
