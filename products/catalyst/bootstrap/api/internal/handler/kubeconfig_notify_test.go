@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -234,6 +235,57 @@ func TestACallerOfItsParentRegistersNobody(t *testing.T) {
 	waitForRegistrations(t)
 	if seen := stub.requests(); len(seen) != 0 {
 		t.Errorf("called %s %s", seen[0].method, seen[0].path)
+	}
+}
+
+// TestRegistrationIsCompletedWhenARegionAnswersLate: the second region hands its
+// kubeconfig in and its API then stays silent for longer than all the tries at
+// the short pauses. The route names it, and once it answers both clusters are
+// registered with no new login.
+func TestRegistrationIsCompletedWhenARegionAnswersLate(t *testing.T) {
+	stub := startNoticeStub(t, noticeAnswer(http.StatusNoContent, ""))
+	h, _, id, bearer := makePutFixture(t, "phase1-watching")
+	setRegions(t, h, id, "region-a", "region-b")
+	var asked atomic.Int64
+	var answers atomic.Bool
+	withNotifySeams(t, func(path string) ([]byte, error) {
+		if strings.Contains(path, "region-b-1") {
+			asked.Add(1)
+			if !answers.Load() {
+				return nil, errors.New("no answer")
+			}
+		}
+		return keyDocument(path), nil
+	})
+	t.Cleanup(func() { answers.Store(true) }) // a failed test ends its loop too
+
+	putKubeconfigOK(t, h, id, bearer, "")
+	waitForRegistrations(t)
+	w := registerCaller(h, id, true)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"missing":["region-b-1"]`) {
+		t.Errorf("before the second region's login: %d %s, want it named as missing", w.Code, w.Body.String())
+	}
+
+	putKubeconfigOK(t, h, id, bearer, "region-b-1")
+	waitForNotify(t, "the second region is asked more than 60 times", func() bool { return asked.Load() > 62 })
+	w = registerCaller(h, id, true)
+	if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), `"missing":["region-b-1"]`) {
+		t.Errorf("while the second region is silent: %d %s, want it named as missing", w.Code, w.Body.String())
+	}
+	for _, r := range stub.requests() {
+		if got, want := registered(t, r), "primary="+id+".yaml"; got != want {
+			t.Fatalf("registered %q while the second region is silent, want %q", got, want)
+		}
+	}
+
+	answers.Store(true)
+	waitForRegistrations(t)
+	seen := stub.requests()
+	if got, want := registered(t, seen[len(seen)-1]), "primary="+id+".yaml region-b-1="+id+"-region-b-1.yaml"; got != want {
+		t.Errorf("last registration %q, want %q", got, want)
+	}
+	if w = registerCaller(h, id, true); !strings.Contains(w.Body.String(), `"clusters":["primary","region-b-1"],"id":"`+id+`","missing":[]`) {
+		t.Errorf("complete registration: %s", w.Body.String())
 	}
 }
 

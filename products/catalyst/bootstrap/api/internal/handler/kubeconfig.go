@@ -762,7 +762,7 @@ func notifyRegistrar(h *Handler) notifycallers.Registrar {
 // notifyChild shows dep to the registrar: whether it is gone, and the stored
 // kubeconfig of each region (the recorded ones and those a restart left on disk).
 func notifyChild(h *Handler, dep *Deployment) notifycallers.Child {
-	return notifycallers.Child{ID: dep.ID, FQDN: dep.Request.SovereignFQDN, MailMode: dep.Request.MailMode,
+	return notifycallers.Child{ID: dep.ID, FQDN: dep.Request.SovereignFQDN, MailMode: dep.Request.MailMode, Regions: dep.Request.Regions,
 		Gone: func() bool {
 			// dep may be out of date: a release puts another record in its place.
 			val, ok := h.deployments.Load(dep.ID)
