@@ -489,16 +489,49 @@ grep -q 'name: shared-pg-mesh-rw' "$TMP/preflip-primary.yaml" \
 grep -q 'name: shared-pg-mesh' "$TMP/preflip-primary.yaml" || fail "#4460 pre-flip primary missing the -mesh read alias"
 grep -q 'service.cilium.io/global: "true"' "$TMP/preflip-primary.yaml" || fail "#4460 pre-flip primary -mesh alias missing the global annotation"
 grep -qE '^        - selectorType: rw$' "$TMP/preflip-primary.yaml" || fail "#4460 pre-flip primary -mesh-rw not selectorType rw (real backends)"
-# Secondary side (pre-flip): renders the singleton Cluster locally (side gate is
-# $ahs-false → not the replica follower) BUT the -mesh/-mesh-rw STUB owns the
-# global names (zero-backend cross-mesh), NOT the local managed Services — so the
-# secondary's writes cross the mesh to region-A, never to its own pre-flip DB.
+# Secondary side (pre-flip): renders NO Cluster of its own (SOV-649) and the
+# -mesh/-mesh-rw STUB owns the global names (zero-backend cross-mesh), so the
+# secondary's writes cross the mesh to region-A, never to a database here.
 helm template shared-pg . -f "$TMP/preflip.values.yaml" --namespace shared-data \
   --set topology.side=secondary \
   --api-versions postgresql.cnpg.io/v1 > "$TMP/preflip-secondary.yaml" 2>&1 || fail "#4460 pre-flip secondary render errored"
 grep -q 'name: shared-pg-mesh-rw' "$TMP/preflip-secondary.yaml" \
   || fail "#4460 pre-flip SECONDARY MISSING the -mesh-rw stub (root-cause NXDOMAIN: keycloak/gitea/harbor host baked to -mesh-rw resolves nothing)"
 grep -q 'name: shared-pg-mesh' "$TMP/preflip-secondary.yaml" || fail "#4460 pre-flip secondary missing the -mesh stub"
+# SOV-649: the secondary renders no ordinary Cluster before the flip, nor any
+# object that needs one: CNPG would issue it an authority `shared-pg-ca`, the
+# very name the primary region's authority is copied to for the replica. Every
+# switch that adds such an object is on here; the primary with the same switches
+# is the control, and the flipped secondary renders the replica Cluster alone.
+cat > "$TMP/sov649.values.yaml" <<'YAML'
+backup:
+  region: region-a
+  objectStore: { bucket: sov-bucket, endpoint: "https://s3.example.test" }
+bootstrapOwned: { enabled: true }
+databaseCredentials:
+  dynamic:
+    - { serviceAccount: app, database: registry, mode: ro }
+YAML
+sov649_kinds() { # <values of topology...>: the Cluster-bound objects, kind/name
+  helm template shared-pg . -f "$TMP/preflip.values.yaml" -f "$TMP/sov649.values.yaml" --namespace shared-data \
+    --api-versions postgresql.cnpg.io/v1 --api-versions apps.openova.io/v1 "$@" > "$TMP/sov649.yaml" 2> "$TMP/sov649.err" \
+    || fail "SOV-649 render errored ($*): $(tail -n 3 "$TMP/sov649.err")"
+  yq -N 'select(.kind != null) | .kind + "/" + .metadata.name' "$TMP/sov649.yaml" > "$TMP/sov649.objects" \
+    || fail "SOV-649: yq could not read the render"
+  sed -nE 's#^(Cluster|Database|ScheduledBackup|Application)/.*#\1#p
+    s#^Job/openbao-db-bind-.*#binder#p
+    s#^NetworkPolicy/shared-pg-allow-cnpg-operator-probe$#probe#p' "$TMP/sov649.objects" | LC_ALL=C sort -u | paste -sd' ' -
+}
+got="$(sov649_kinds)"
+[ "$got" = "Application Cluster Database ScheduledBackup binder probe" ] \
+  || fail "SOV-649 CONTROL: the pre-flip primary renders '$got', so an empty secondary proves nothing"
+got="$(sov649_kinds --set topology.side=secondary)"
+[ -z "$got" ] \
+  || fail "SOV-649: the pre-flip SECONDARY renders '$got': an ordinary Cluster here is issued an authority the flip replaces under running instances, and the operator then trusts none of them"
+got="$(sov649_kinds --set topology.side=secondary --set topology.mode=active-hot-standby --set topology.crossRegion=true --set secretRegions.selfRegion=rb --set-string 'secretRegions.regions=["ra"\,"rb"]')"
+case " $got " in *" Cluster "*) ;; *) fail "SOV-649: the flipped secondary renders no Cluster ('$got')" ;; esac
+[ "$(yq ea '[select(.kind == "Cluster") | .metadata.name] | join(",")' "$TMP/sov649.yaml")" = shared-pg-replica ] \
+  || fail "SOV-649: the flipped secondary does not render exactly the Cluster shared-pg-replica"
 grep -q 'catalyst.openova.io/role: write-endpoint' "$TMP/preflip-secondary.yaml" || fail "#4460 pre-flip secondary -mesh-rw stub missing write-endpoint label"
 # The secondary's -mesh-rw must be the zero-backend STUB, NOT a managed Service
 # under the local Cluster's managed.services.additional (which would bind local
@@ -583,8 +616,8 @@ fi
 # THE CONTRADICTION (#6016, chart 0.2.18): cluster.yaml's
 # `bootstrap.initdb.secret.name` resolves to bp-postgres.roleSecretName, whose
 # ONLY producer is role-secrets.yaml — gated `not isReplicaSide`. On the
-# pre-flip secondary (side=secondary AND activeHotStandby=false, the window in
-# which renderReplicaHalf is still false so this template DOES render) the
+# pre-flip secondary (side=secondary AND activeHotStandby=false, where this
+# template rendered a placeholder Cluster until SOV-649) the
 # reference was emitted and the Secret was not. CNPG projects that name into
 # the initdb Job as `APP_USERNAME <- secretKeyRef{key: username}` with
 # `optional: false`, so the Pod cannot be configured — a POD-FATAL dangle,
@@ -628,10 +661,10 @@ PY
 
 read -r pf_clusters pf_refs pf_dangling < <(sharedpg_dangle_report "$TMP/preflip-secondary.yaml") \
   || fail "#6016: dangle report failed on the pre-flip secondary render"
-# Non-vacuity: the fixture must actually contain the placeholder Cluster. If the
-# render ever stops emitting one here, this case would pass on nothing.
-[ "${pf_clusters:-0}" -ge 1 ] \
-  || fail "#6016 VACUOUS: pre-flip secondary rendered ZERO Clusters — the fixture no longer exercises this template"
+# SOV-649: no Cluster renders here at all, so there is no initdb Job to wedge.
+# The primary control below keeps the extractor honest.
+[ "${pf_clusters:-1}" -eq 0 ] \
+  || fail "SOV-649: pre-flip secondary rendered $pf_clusters Cluster(s) — it must render none before the pair is switched on"
 [ "${pf_dangling:-0}" -eq 0 ] \
   || fail "#6016: pre-flip SECONDARY references $pf_dangling role Secret(s) it never renders — CNPG projects these into the initdb Job with optional:false, so the Pod wedges in CreateContainerConfigError (hw293 region-B, 139m, 8 HelmReleases behind it)"
 
@@ -1671,8 +1704,9 @@ fi
   || fail "#6114 CONTROL VACUOUS: the primary fixture minted no hub Secret, so 'sentinel absent here' proves nothing"
 
 # 21f — the gate is isReplicaSide, NOT renderReplicaHalf. The hw293 wedge lived
-# in the PRE-FLIP window (side=secondary AND activeHotStandby=false), where the
-# placeholder singleton Cluster renders and renderReplicaHalf is still false.
+# in the PRE-FLIP window (side=secondary AND activeHotStandby=false), where
+# renderReplicaHalf is still false and a region of an older chart still runs
+# the placeholder Cluster.
 # A sentinel gated on the flip would not exist during the outage it reports.
 grep -qE '^  name: "shared-pg-replica-hub-sentinel"$' "$TMP/preflip-secondary.yaml" \
   || fail "#6114 the sentinel is ABSENT from the pre-flip secondary render — that is precisely the window the initdb wedge lives in (#4460 placeholder)"
@@ -2105,12 +2139,12 @@ def matches(sel, labels):
 
 fails = []
 
-# (0) VACUITY — the fixture really is the window: the pre-flip secondary renders
-#     exactly the placeholder singleton Cluster `shared-pg` (and no -replica).
+# (0) The pre-flip secondary renders no Cluster (SOV-649). (1) still judges the
+#     selectors against the Pod labels of a placeholder an older chart left.
 sd = load(preflip_sec)
 names = [d["metadata"]["name"] for d in sd if d.get("kind") == "Cluster"]
-if names != ["shared-pg"]:
-    fails.append(f"VACUOUS: expected exactly the placeholder Cluster ['shared-pg'] on the pre-flip secondary, got {names}")
+if names:
+    fails.append(f"expected no Cluster on the pre-flip secondary, got {names}")
 
 # (1) THE FIX — neither stub selector is satisfiable by the placeholder primary Pod.
 for nm in ("shared-pg-mesh", "shared-pg-mesh-rw"):

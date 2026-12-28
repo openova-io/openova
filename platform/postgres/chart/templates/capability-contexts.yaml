@@ -39,7 +39,7 @@ the release's own may not exist yet when the hook runs.
 {{- if ne (toString .Values.enabled) "false" }}
 {{- $contexts := include "bp-postgres.capabilityContexts" . | fromJsonArray }}
 {{- $contract := eq (include "bp-postgres.contractActive" .) "true" }}
-{{- $writer := and (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (not (include "bp-postgres.renderReplicaHalf" .)) (not (include "bp-postgres.primaryDemoted" .)) (or (not $contract) (eq (include "bp-postgres.contractIsPrimary" .) "true")) }}
+{{- $writer := and (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (not (include "bp-postgres.isReplicaSide" .)) (not (include "bp-postgres.primaryDemoted" .)) (or (not $contract) (eq (include "bp-postgres.contractIsPrimary" .) "true")) }}
 {{- $b := .Values.capabilityBinding | default dict }}
 {{- if and $contexts (not (toString (dig "image" "tag" "" $b))) }}
 {{- fail "bp-postgres: databases[] lists capability Contexts but capabilityBinding.image.tag is empty: the capability-probe build pins it" }}
