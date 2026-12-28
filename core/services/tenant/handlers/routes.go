@@ -82,7 +82,6 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /tenant/orgs/{id}/apps", deprecatedAlias("/api/organizations/{id}/apps", h.InstallApp))
 	mux.HandleFunc("DELETE /tenant/orgs/{id}/apps/{slug}", deprecatedAlias("/api/organizations/{id}/apps/{slug}", h.UninstallApp))
 	mux.HandleFunc("GET /tenant/orgs/{id}/apps/{slug}/uninstall-preview", deprecatedAlias("/api/organizations/{id}/apps/{slug}/uninstall-preview", h.UninstallPreview))
-	mux.HandleFunc("GET /tenant/orgs/{id}/backing-services", deprecatedAlias("/api/organizations/{id}/backing-services", h.ListBackingServices))
 
 	// Billing asks it with the customer's token before it debits an order.
 	mux.HandleFunc("POST /tenant/orgs/{id}/order-check", h.OrderCheck)
