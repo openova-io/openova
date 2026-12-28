@@ -151,6 +151,18 @@ func (m *memOutbox) ReceivedFor(_ context.Context, org, eventType string) (bool,
 	return false, nil
 }
 
+func (m *memOutbox) ForgetJobs(_ context.Context, before time.Time) error {
+	jobs := m.memJobs()
+	jobs.mu.Lock()
+	defer jobs.mu.Unlock()
+	for key, j := range jobs.byKey {
+		if (j.Status == "succeeded" || j.Status == "failed") && j.UpdatedAt.Before(before) && j.Outgoing == nil {
+			delete(jobs.byKey, key)
+		}
+	}
+	return nil
+}
+
 func (m *memOutbox) ForgetIncoming(_ context.Context, before time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

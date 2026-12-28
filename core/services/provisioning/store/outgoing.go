@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -22,7 +23,9 @@ import (
 // could not promise that.
 //
 // Each place an event can wait in is a field of its own and not an entry of a
-// map or list: "does this field exist" is then one plain query.
+// map or list. Beside it, and only while an event waits there, stands its mark
+// (waits), written and removed in the same write as the event: ListOutgoing
+// finds the waiting events by the index of the mark.
 type Outgoing struct {
 	// ID is the event's own id. The broker drops a second copy by it, and a
 	// send clears only the event it sent.
@@ -52,6 +55,23 @@ const (
 	IncomingAnswer Slot = "answer"
 )
 
+var slots = []Slot{ProvisionOutgoingStart, ProvisionOutgoingEnd, JobOutgoing, IncomingAnswer}
+
+// waits is the value of every mark. "The mark is waits" is true in any store.
+// The installed one, however, reads every document of the collection for
+// "$exists", for a field inside another one, and for an ordinary value: it asks
+// its database by an index only for a whole number above 2^53-1.
+const waits int64 = math.MaxInt64
+
+func (slot Slot) mark() string { return string(slot) + "_waits" }
+
+func markOf(out *Outgoing) int64 {
+	if out == nil {
+		return 0
+	}
+	return waits
+}
+
 // Pending is one event that still waits, with the record it waits in.
 type Pending struct {
 	RecordID string
@@ -67,14 +87,42 @@ var ErrNoRecord = errors.New("store: the record does not exist")
 // since been sent, and writing it back would send it again.
 func (j *Job) withoutOutgoing() *Job {
 	c := *j
-	c.Outgoing = nil
+	c.Outgoing, c.OutgoingWaits = nil, 0
+	return &c
+}
+
+// marked is what an insert or an end writes: the mark follows the slot.
+func (j *Job) marked() *Job {
+	c := *j
+	c.OutgoingWaits = markOf(c.Outgoing)
 	return &c
 }
 
 func (p *Provision) withoutOutgoing() *Provision {
 	c := *p
-	c.OutgoingStart, c.OutgoingEnd = nil, nil
+	c.OutgoingStart, c.OutgoingStartWaits = nil, 0
+	c.OutgoingEnd, c.OutgoingEndWaits = nil, 0
 	return &c
+}
+
+func (p *Provision) marked() *Provision {
+	c := *p
+	c.OutgoingStartWaits, c.OutgoingEndWaits = markOf(c.OutgoingStart), markOf(c.OutgoingEnd)
+	return &c
+}
+
+// EnsureOutgoingIndexes creates the index of every mark. Safe to call at every
+// start.
+func (s *Store) EnsureOutgoingIndexes(ctx context.Context) error {
+	for _, slot := range slots {
+		if _, err := s.slotCollection(slot).Indexes().CreateOne(ctx, mongo.IndexModel{
+			Keys:    bson.D{{Key: slot.mark(), Value: 1}},
+			Options: options.Index().SetName(slot.mark()),
+		}); err != nil {
+			return fmt.Errorf("store: ensure the index of the waiting %s events: %w", slot, err)
+		}
+	}
+	return nil
 }
 
 // NextSequence gives the next number of the Organization's outgoing events.
@@ -127,7 +175,7 @@ func (s *Store) EndJob(ctx context.Context, id string, j *Job, out Outgoing) err
 	c.Outgoing, c.Announced = &out, out.ID
 	c.UpdatedAt = nowUTC()
 	j.UpdatedAt = c.UpdatedAt
-	return endOnce(ctx, s.jobs(), id, out.ID, c)
+	return endOnce(ctx, s.jobs(), id, out.ID, c.marked())
 }
 
 // EndProvision is EndJob for a Provision.
@@ -136,7 +184,7 @@ func (s *Store) EndProvision(ctx context.Context, id string, p *Provision, out O
 	c.OutgoingEnd, c.Announced = &out, out.ID
 	c.UpdatedAt = nowUTC()
 	p.UpdatedAt = c.UpdatedAt
-	return endOnce(ctx, s.provisions(), id, out.ID, c)
+	return endOnce(ctx, s.provisions(), id, out.ID, c.marked())
 }
 
 func endOnce(ctx context.Context, col *mongo.Collection, id, eventID string, doc any) error {
@@ -176,7 +224,7 @@ func (s *Store) slotCollection(slot Slot) *mongo.Collection {
 func (s *Store) ClearOutgoing(ctx context.Context, p Pending) error {
 	_, err := s.slotCollection(p.Slot).UpdateOne(ctx,
 		bson.D{{Key: "_id", Value: p.RecordID}, {Key: string(p.Slot) + ".id", Value: p.Event.ID}},
-		bson.D{{Key: "$unset", Value: bson.D{{Key: string(p.Slot), Value: ""}}}},
+		bson.D{{Key: "$unset", Value: bson.D{{Key: string(p.Slot), Value: ""}, {Key: p.Slot.mark(), Value: ""}}}},
 	)
 	if err != nil {
 		return fmt.Errorf("store: clear outgoing event %s of %s: %w", p.Event.ID, p.RecordID, err)
@@ -186,13 +234,14 @@ func (s *Store) ClearOutgoing(ctx context.Context, p Pending) error {
 
 // ListOutgoing returns the events of the Organization that still wait, oldest
 // first; an empty org returns those of every Organization. An entry that
-// cannot be read is logged and left out: it must not hold back the others.
+// cannot be read is logged and left out: it must not hold back the others. The
+// time it takes follows the number of waiting events, not of the records.
 func (s *Store) ListOutgoing(ctx context.Context, org string) ([]Pending, error) {
 	var pending []Pending
-	for _, slot := range []Slot{ProvisionOutgoingStart, ProvisionOutgoingEnd, JobOutgoing, IncomingAnswer} {
-		filter := bson.D{{Key: string(slot), Value: bson.D{{Key: "$exists", Value: true}}}}
+	for _, slot := range slots {
+		filter := bson.D{{Key: slot.mark(), Value: waits}}
 		if org != "" {
-			filter = bson.D{{Key: string(slot) + ".org", Value: org}}
+			filter = append(filter, bson.E{Key: string(slot) + ".org", Value: org})
 		}
 		cursor, err := s.slotCollection(slot).Find(ctx, filter,
 			options.Find().SetProjection(bson.D{{Key: string(slot), Value: 1}}))

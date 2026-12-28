@@ -107,6 +107,12 @@ func main() {
 		slog.Error("failed to create provision indexes", "error", err)
 		os.Exit(1)
 	}
+	// Without these indexes the list of the waiting events reads every record.
+	if err := provisionStore.EnsureOutgoingIndexes(idxCtx); err != nil {
+		idxCancel()
+		slog.Error("failed to create the indexes of the outgoing events", "error", err)
+		os.Exit(1)
+	}
 	idxCancel()
 	slog.Info("provisioning job + provision indexes ensured")
 

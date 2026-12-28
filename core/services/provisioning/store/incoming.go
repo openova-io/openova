@@ -57,7 +57,7 @@ func (s *Store) TakeIncoming(ctx context.Context, in Incoming) (Incoming, error)
 func (s *Store) EndIncoming(ctx context.Context, id string, answer *Outgoing) error {
 	set := bson.D{{Key: "done", Value: true}, {Key: "done_at", Value: nowUTC()}}
 	if answer != nil {
-		set = append(set, bson.E{Key: string(IncomingAnswer), Value: answer})
+		set = append(set, bson.E{Key: string(IncomingAnswer), Value: answer}, bson.E{Key: IncomingAnswer.mark(), Value: markOf(answer)})
 	}
 	_, err := s.incoming().UpdateOne(ctx,
 		bson.D{{Key: "_id", Value: id}, {Key: "done", Value: false}},

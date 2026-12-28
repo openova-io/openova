@@ -47,6 +47,13 @@ const (
 	resendLast     = 5 * time.Minute
 	// senderIdle is the pause of RunSender while nothing waits.
 	senderIdle = time.Minute
+	// keepJobs is how long a Job is kept after its end. Its idempotency key
+	// makes a repeated request do nothing, so it must outlive every repetition:
+	// the broker brings an event again for RedeliverFor at most.
+	keepJobs = 90 * 24 * time.Hour
+	// forgetJobsEvery is the pause between two removals of old Jobs: each reads
+	// all of them.
+	forgetJobsEvery = 24 * time.Hour
 	// sendersAtOnce bounds how many Organizations RunSender serves at a time.
 	sendersAtOnce = 16
 )
@@ -78,6 +85,7 @@ type outboxStore interface {
 	OpenIncoming(ctx context.Context, before time.Time) ([]store.Incoming, error)
 	ReceivedFor(ctx context.Context, org, eventType string) (bool, error)
 	ForgetIncoming(ctx context.Context, before time.Time) error
+	ForgetJobs(ctx context.Context, before time.Time) error
 }
 
 func (h *Handler) outboxStore() outboxStore {
@@ -295,16 +303,26 @@ func (h *Handler) sendOne(ctx context.Context, p store.Pending, event *events.Ev
 }
 
 // RunSender sends what is stored and not sent until ctx ends, and beside it
-// goes on with the incoming events the broker no longer brings (resumeOpen).
-// main starts it.
+// goes on with the incoming events the broker no longer brings (resumeOpen) and
+// removes the Jobs that ended long ago. main starts it.
 func (h *Handler) RunSender(ctx context.Context) {
-	go repeat(ctx, nil, h.resumeOpen)
-	repeat(ctx, h.outbox.wakeup(), h.sendAll)
+	go repeat(ctx, senderIdle, nil, h.resumeOpen)
+	go repeat(ctx, forgetJobsEvery, nil, h.forgetJobs)
+	repeat(ctx, senderIdle, h.outbox.wakeup(), h.sendAll)
 }
 
-// repeat runs pass until ctx ends: after senderIdle, soon after a wake, and
-// after a growing pause as long as pass fails.
-func repeat(ctx context.Context, wake <-chan struct{}, pass func(context.Context) error) {
+// forgetJobs removes the Jobs that ended longer than keepJobs ago.
+func (h *Handler) forgetJobs(ctx context.Context) error {
+	err := h.outboxStore().ForgetJobs(ctx, time.Now().Add(-keepJobs))
+	if err != nil {
+		slog.Warn("the jobs that ended long ago are not removed yet", "error", err)
+	}
+	return err
+}
+
+// repeat runs pass until ctx ends: after idle, soon after a wake, and after a
+// growing pause as long as pass fails.
+func repeat(ctx context.Context, idle time.Duration, wake <-chan struct{}, pass func(context.Context) error) {
 	pause := func(d time.Duration, wake <-chan struct{}) {
 		select {
 		case <-ctx.Done():
@@ -320,7 +338,7 @@ func repeat(ctx context.Context, wake <-chan struct{}, pass func(context.Context
 	for ctx.Err() == nil {
 		if pass(ctx) == nil {
 			wait = resendFirst
-			pause(senderIdle, wake)
+			pause(idle, wake)
 			continue
 		}
 		pause(wait, nil)

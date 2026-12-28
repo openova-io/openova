@@ -34,9 +34,12 @@ type Provision struct {
 	CreatedAt time.Time       `bson:"created_at" json:"created_at"`
 	UpdatedAt time.Time       `bson:"updated_at" json:"updated_at"`
 	// OutgoingStart and OutgoingEnd are the events this record still owes the
-	// broker (see Outgoing).
-	OutgoingStart *Outgoing `bson:"outgoing_start,omitempty" json:"-"`
-	OutgoingEnd   *Outgoing `bson:"outgoing_end,omitempty" json:"-"`
+	// broker (see Outgoing); beside each stands its mark, which only this
+	// package writes.
+	OutgoingStart      *Outgoing `bson:"outgoing_start,omitempty" json:"-"`
+	OutgoingStartWaits int64     `bson:"outgoing_start_waits,omitempty" json:"-"`
+	OutgoingEnd        *Outgoing `bson:"outgoing_end,omitempty" json:"-"`
+	OutgoingEndWaits   int64     `bson:"outgoing_end_waits,omitempty" json:"-"`
 	// Announced is the id of the last end that was stored, also after its event
 	// left the slot: the same end is not stored twice.
 	Announced string `bson:"announced,omitempty" json:"-"`
@@ -62,7 +65,7 @@ func (s *Store) CreateProvision(ctx context.Context, p *Provision) error {
 	now := time.Now().UTC()
 	p.CreatedAt = now
 	p.UpdatedAt = now
-	_, err := s.provisions().InsertOne(ctx, p)
+	_, err := s.provisions().InsertOne(ctx, p.marked())
 	if err != nil {
 		return fmt.Errorf("store: create provision: %w", err)
 	}
@@ -167,7 +170,7 @@ func (s *Store) CreateProvisionIfAbsent(ctx context.Context, p *Provision) error
 	now := time.Now().UTC()
 	p.CreatedAt = now
 	p.UpdatedAt = now
-	_, err := s.provisions().InsertOne(ctx, p)
+	_, err := s.provisions().InsertOne(ctx, p.marked())
 	if err != nil {
 		// Belt-and-suspenders: if a future deployment re-adds a unique index (or
 		// runs against real Mongo with one), still translate a duplicate-key
@@ -381,8 +384,10 @@ type Job struct {
 	RetainedServices []string  `bson:"retained_services,omitempty" json:"retained_services,omitempty"`
 	CreatedAt        time.Time `bson:"created_at" json:"created_at"`
 	UpdatedAt        time.Time `bson:"updated_at" json:"updated_at"`
-	// Outgoing is the event this record still owes the broker (see Outgoing).
-	Outgoing *Outgoing `bson:"outgoing,omitempty" json:"-"`
+	// Outgoing is the event this record still owes the broker (see Outgoing);
+	// beside it stands its mark, which only this package writes.
+	Outgoing      *Outgoing `bson:"outgoing,omitempty" json:"-"`
+	OutgoingWaits int64     `bson:"outgoing_waits,omitempty" json:"-"`
 	// Announced is the id of the last end that was stored, also after its event
 	// left the slot: the same end is not stored twice.
 	Announced string `bson:"announced,omitempty" json:"-"`
@@ -417,7 +422,7 @@ func (s *Store) CreateJob(ctx context.Context, j *Job) error {
 	if j.Steps == nil {
 		j.Steps = []JobStep{}
 	}
-	_, err := s.jobs().InsertOne(ctx, j)
+	_, err := s.jobs().InsertOne(ctx, j.marked())
 	if err != nil {
 		return fmt.Errorf("store: create job: %w", err)
 	}
@@ -450,7 +455,7 @@ func (s *Store) CreateJobIfAbsent(ctx context.Context, j *Job) error {
 	if j.Steps == nil {
 		j.Steps = []JobStep{}
 	}
-	_, err := s.jobs().InsertOne(ctx, j)
+	_, err := s.jobs().InsertOne(ctx, j.marked())
 	if err != nil {
 		if mongo.IsDuplicateKeyError(err) {
 			return ErrJobExists
@@ -504,6 +509,20 @@ func (s *Store) UpdateJob(ctx context.Context, id string, j *Job) error {
 	}
 	if res.MatchedCount == 0 {
 		return fmt.Errorf("store: job %s not found", id)
+	}
+	return nil
+}
+
+// ForgetJobs deletes the Jobs that ended and were last written before the given
+// time. A Job whose event still waits stays.
+func (s *Store) ForgetJobs(ctx context.Context, before time.Time) error {
+	_, err := s.jobs().DeleteMany(ctx, bson.D{
+		{Key: "status", Value: bson.D{{Key: "$in", Value: bson.A{"succeeded", "failed"}}}},
+		{Key: "updated_at", Value: bson.D{{Key: "$lt", Value: before}}},
+		{Key: string(JobOutgoing), Value: bson.D{{Key: "$exists", Value: false}}},
+	})
+	if err != nil {
+		return fmt.Errorf("store: forget jobs: %w", err)
 	}
 	return nil
 }

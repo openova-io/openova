@@ -37,9 +37,10 @@ const (
 
 // testStore is one store that several processes (Handlers) share.
 type testStore struct {
-	process  func(pub *refusingPublisher) *Handler
-	backdate func(t *testing.T, eventID string, by time.Duration)
-	database string // of the document store; empty in memory
+	process     func(pub *refusingPublisher) *Handler
+	backdate    func(t *testing.T, eventID string, by time.Duration)
+	backdateJob func(t *testing.T, id string, by time.Duration)
+	database    string // of the document store; empty in memory
 }
 
 func documentStore(t *testing.T, name string) (*store.Store, *mongo.Database) {
@@ -50,7 +51,8 @@ func documentStore(t *testing.T, name string) (*store.Store, *mongo.Database) {
 	}
 	t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
 	s := store.New(client, name)
-	if err := errors.Join(s.EnsureProvisionIndexes(context.Background()), s.EnsureJobIndexes(context.Background())); err != nil {
+	if err := errors.Join(s.EnsureProvisionIndexes(context.Background()), s.EnsureJobIndexes(context.Background()),
+		s.EnsureOutgoingIndexes(context.Background())); err != nil {
 		t.Fatal(err)
 	}
 	return s, client.Database(name)
@@ -68,6 +70,11 @@ func eachStore(t *testing.T, test func(t *testing.T, s testStore)) {
 				out.mu.Lock()
 				defer out.mu.Unlock()
 				out.incoming[id].ReceivedAt = time.Now().Add(-by)
+			},
+			backdateJob: func(_ *testing.T, id string, by time.Duration) {
+				jobs.mu.Lock()
+				defer jobs.mu.Unlock()
+				jobs.find(id).UpdatedAt = time.Now().Add(-by)
 			},
 		})
 	})
@@ -88,6 +95,14 @@ func eachStore(t *testing.T, test func(t *testing.T, s testStore)) {
 					bson.D{{Key: "$set", Value: bson.D{{Key: "received_at", Value: time.Now().Add(-by).UTC()}}}})
 				if err != nil || r.MatchedCount != 1 {
 					t.Fatalf("backdate %s: %v %+v", id, err, r)
+				}
+			},
+			backdateJob: func(t *testing.T, id string, by time.Duration) {
+				t.Helper()
+				r, err := db.Collection("jobs").UpdateByID(context.Background(), id,
+					bson.D{{Key: "$set", Value: bson.D{{Key: "updated_at", Value: time.Now().Add(-by).UTC()}}}})
+				if err != nil || r.MatchedCount != 1 {
+					t.Fatalf("backdate the job %s: %v %+v", id, err, r)
 				}
 			},
 		})
@@ -671,6 +686,176 @@ func TestStored_TheNextProcessGoesOnWithWhatIsLeft(t *testing.T) {
 		}
 		if got := api.holder("globex"); got != "" {
 			t.Errorf("globex still belongs to %q", got)
+		}
+	})
+}
+
+// TestStored_AFinishedJobGoesAfterItsTimeUnlessItsEventWaits — a Job that is
+// young or has not ended stays too.
+func TestStored_AFinishedJobGoesAfterItsTimeUnlessItsEventWaits(t *testing.T) {
+	eachStore(t, func(t *testing.T, s testStore) {
+		ctx := context.Background()
+		sent := s.process(&refusingPublisher{})
+		endAJob(t, sent, "old", "provision.app_ready")
+		endAJob(t, sent, "young", "provision.app_ready")
+		open := day2Fresh("open")
+		open.ID = "open"
+		if err := sent.jobs().CreateJobIfAbsent(ctx, open); err != nil {
+			t.Fatal(err)
+		}
+		pub := &refusingPublisher{refusals: 1 << 20}
+		refused := s.process(pub)
+		endAJob(t, refused, "waiting", "provision.app_ready")
+		for _, id := range []string{"old", "open", "waiting"} {
+			s.backdateJob(t, id, keepJobs+time.Hour)
+		}
+		s.backdateJob(t, "young", keepJobs-time.Hour)
+
+		left := func() (ids []string) {
+			if err := sent.forgetJobs(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"old", "open", "waiting", "young"} {
+				if j, err := sent.jobs().GetJobByIdempotencyKey(ctx, id); err != nil {
+					t.Fatal(err)
+				} else if j != nil {
+					ids = append(ids, id)
+				}
+			}
+			return ids
+		}
+		if got, want := left(), []string{"open", "waiting", "young"}; !slices.Equal(got, want) {
+			t.Fatalf("the jobs that stay: %v, want %v", got, want)
+		}
+		// Once its event has left, nothing holds the job any more.
+		if err := sent.sendAll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := left(), []string{"open", "young"}; !slices.Equal(got, want) {
+			t.Errorf("the jobs that stay after the event left: %v, want %v", got, want)
+		}
+	})
+}
+
+// TestStored_EveryStoredEventIsListedUntilItLeft — an event that is stored
+// without its mark would never be sent, and a mark that stays behind its event
+// would be read at every pass.
+func TestStored_EveryStoredEventIsListedUntilItLeft(t *testing.T) {
+	t.Run("documents", func(t *testing.T) {
+		if os.Getenv(testMongoURI) == "" {
+			t.Skip(testMongoURI + " names no document store")
+		}
+		ctx := context.Background()
+		s, db := documentStore(t, fmt.Sprintf("test_%d", time.Now().UnixNano()))
+		seq := int64(0)
+		event := func(id string) *store.Outgoing {
+			seq++
+			return &store.Outgoing{ID: id, Org: "org-1", Seq: seq, Body: []byte("{}")}
+		}
+		provision := func(id string) *store.Provision {
+			return &store.Provision{ID: id, TenantID: id, OrderID: id, Status: "provisioning", OutgoingStart: event(id + "-start")}
+		}
+		job := func(id string) *store.Job {
+			j := day2Fresh(id)
+			j.ID, j.TenantID, j.Outgoing = id, id, event(id+"-insert")
+			return j
+		}
+		first, second := provision("p-1"), provision("p-2")
+		ended := day2Fresh("j-3")
+		ended.ID, ended.TenantID = "j-3", "j-3"
+		_, taken := s.TakeIncoming(ctx, store.Incoming{ID: "in-1", Org: "org-1", Type: "tenant.deleted"})
+		if err := errors.Join(taken,
+			s.CreateProvision(ctx, first), s.CreateProvisionIfAbsent(ctx, second),
+			s.EndProvision(ctx, first.ID, first, *event("p-1-end")),
+			s.CreateJob(ctx, job("j-1")), s.CreateJobIfAbsent(ctx, job("j-2")),
+			s.CreateJobIfAbsent(ctx, ended), s.EndJob(ctx, ended.ID, ended, *event("j-3-end")),
+			s.EndIncoming(ctx, "in-1", event("in-1-answer")),
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		waiting, err := s.ListOutgoing(ctx, "org-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, p := range waiting {
+			ids = append(ids, p.Event.ID)
+			if err := s.ClearOutgoing(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		slices.Sort(ids)
+		if want := []string{"in-1-answer", "j-1-insert", "j-2-insert", "j-3-end", "p-1-end", "p-1-start", "p-2-start"}; !slices.Equal(ids, want) {
+			t.Errorf("the events that wait: %v, want %v", ids, want)
+		}
+		for _, name := range []string{"provisions", "jobs", "incoming_events"} {
+			cursor, err := db.Collection(name).Find(ctx, bson.D{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var records []bson.M
+			if err := cursor.All(ctx, &records); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range records {
+				for field := range r {
+					if strings.HasSuffix(field, "_waits") {
+						t.Errorf("%s %v still has the mark %s", name, r["_id"], field)
+					}
+				}
+			}
+		}
+	})
+}
+
+// TestStored_FinishedJobsDoNotSlowTheListOfWaitingEvents — measured on the
+// document store with few and with many finished Jobs. Only the size of the
+// step matters: reading every Job takes a hundred times as long with many.
+func TestStored_FinishedJobsDoNotSlowTheListOfWaitingEvents(t *testing.T) {
+	t.Run("documents", func(t *testing.T) {
+		if os.Getenv(testMongoURI) == "" {
+			t.Skip(testMongoURI + " names no document store")
+		}
+		ctx := context.Background()
+		s, db := documentStore(t, fmt.Sprintf("test_%d", time.Now().UnixNano()))
+		pub := &refusingPublisher{refusals: 1 << 20}
+		endAJob(t, &Handler{Store: s, Producer: pub}, "waiting", "provision.app_ready")
+
+		finished := 0
+		finish := func(upTo int) {
+			for finished < upTo {
+				var some []any
+				for ; finished < upTo && len(some) < 1000; finished++ {
+					j := day2Fresh(fmt.Sprintf("finished-%d", finished))
+					j.ID, j.Status, j.UpdatedAt = j.IdempotencyKey, "succeeded", time.Now().UTC()
+					some = append(some, j)
+				}
+				if _, err := db.Collection("jobs").InsertMany(ctx, some); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		// The fastest of 20 passes: what else runs on the machine only adds.
+		measure := func() time.Duration {
+			best := time.Hour
+			for range 20 {
+				start := time.Now()
+				waiting, err := s.ListOutgoing(ctx, "")
+				best = min(best, time.Since(start))
+				if err != nil || len(waiting) != 1 {
+					t.Fatalf("%d events wait, want 1 (%v)", len(waiting), err)
+				}
+			}
+			return best
+		}
+		finish(200)
+		few := measure()
+		finish(20000)
+		many := measure()
+		t.Logf("the list takes %v with 200 finished jobs and %v with 20000", few, many)
+		if many > 5*few+20*time.Millisecond {
+			t.Errorf("the list takes %v with 200 finished jobs and %v with 20000", few, many)
 		}
 	})
 }
