@@ -93,6 +93,51 @@ func TestAgentCeiling_FiguresPerPlan(t *testing.T) {
 	}
 }
 
+// TestAgentCeiling_RequestsThatReachTheCount holds what docs/ARCHITECTURE.md
+// says about the size of an agent: the Pod count is an upper bound, reached
+// with 41m / 170Mi of requests and 250m / 512Mi of limits. A Pod that requests
+// 250m has no room on S and M whatever its memory, and one that requests
+// 500m / 4Gi has room under no plan.
+func TestAgentCeiling_RequestsThatReachTheCount(t *testing.T) {
+	t.Parallel()
+	// fits is how many Pods of these figures the ceiling admits.
+	fits := func(q corev1.ResourceQuota, pod corev1.ResourceList) int64 {
+		pods := q.Spec.Hard["pods"]
+		n := pods.Value()
+		for k, each := range pod {
+			hard := q.Spec.Hard[k]
+			n = min(n, hard.MilliValue()/each.MilliValue())
+		}
+		return n
+	}
+	small := corev1.ResourceList{
+		"requests.cpu": resource.MustParse("41m"), "requests.memory": resource.MustParse("170Mi"),
+		"limits.cpu": resource.MustParse("250m"), "limits.memory": resource.MustParse("512Mi"),
+	}
+	quarterCPU := corev1.ResourceList{"requests.cpu": resource.MustParse("250m")}
+	large := corev1.ResourceList{"requests.cpu": resource.MustParse("500m"), "requests.memory": resource.MustParse("4Gi")}
+
+	want := map[string][3]int64{"s": {2, 0, 0}, "m": {4, 0, 0}, "l": {8, 1, 0}, "xl": {16, 2, 0}}
+	if len(want) != len(planQuotaTable) {
+		t.Fatalf("the offer has %d packages, this table %d", len(planQuotaTable), len(want))
+	}
+	for slug, w := range want {
+		_, q := parseAgentCeiling(t, renderPlan(t, slug))
+		if got := [3]int64{fits(q, small), fits(q, quarterCPU), fits(q, large)}; got != w {
+			t.Errorf("%s: agents that fit (41m/170Mi, 250m, 500m/4Gi) = %v, want %v: correct docs/ARCHITECTURE.md too", slug, got, w)
+		}
+	}
+	// One step more on either request and the count is not reached on S.
+	_, s := parseAgentCeiling(t, renderPlan(t, "s"))
+	for key, more := range map[corev1.ResourceName]string{"requests.cpu": "42m", "requests.memory": "171Mi"} {
+		pod := small.DeepCopy()
+		pod[key] = resource.MustParse(more)
+		if got := fits(s, pod); got != 1 {
+			t.Errorf("s: %d agents fit with %s = %s, want 1", got, key, more)
+		}
+	}
+}
+
 // TestAgentCeiling_LeavesThePlanToTheApplications: an agent Pod counts in the
 // plan and in the ceiling, a Pod of the customer's in the plan alone; and with
 // the ceiling full, plan-quota still has half of the plan's own term on every

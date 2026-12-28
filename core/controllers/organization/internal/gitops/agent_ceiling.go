@@ -25,8 +25,13 @@ import (
 //     without exactly this class, so none stands outside the ceiling. A Pod
 //     synced out of the vCluster may not carry it (org-platform-scope-synced-pods).
 //   - A Pod over the ceiling is refused at creation with "exceeded quota:
-//     agent-quota" and the figures; its starter tries again. A smaller plan
-//     ends no running agent; the next one waits until there is room again.
+//     agent-quota" and the figures. Nothing queues in the cluster: to wait for
+//     room and to try again is a requirement on the program that starts agents,
+//     and the present one (Agenity) calls once and ends the run. A smaller plan
+//     ends no running agent; a new one is admitted once there is room again.
+//   - The Pod count is an upper bound. Agents reach it only with small
+//     requests: 41m and 170Mi each, with limits of 250m and 512Mi, on every
+//     plan of the default offer (TestAgentCeiling_RequestsThatReachTheCount).
 //
 // The figures follow from the package's shape and are no field of the offer:
 // so every package, also one a sovereign-admin sells, has a ceiling inside its
