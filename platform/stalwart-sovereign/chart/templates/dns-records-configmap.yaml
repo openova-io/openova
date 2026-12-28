@@ -44,8 +44,8 @@ data:
 {{ if include "bp-stalwart-sovereign.publishEnabled" . }}
     The control-plane API publishes these records in the Sovereign's own name
     server and keeps them equal to this list. The log of the setup Job says
-    whether they are published, or what is missing; the log of the API also
-    names a value of another hand that was replaced.
+    whether they are published, or what is missing, and names each value of
+    another hand that was replaced.
 {{- else }}
     Publish these records in the zone of `{{ $fqdn }}`: this release does not do
     it (dns.publish.enabled is false).

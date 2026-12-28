@@ -74,6 +74,8 @@
 #   R31 The Job is not green while the control-plane API published nothing, waits for something
 #       or published older records, and it prints the reason. The wait is bounded. Without
 #       dns.publish there is no such step and no network path to that API.
+#   R32 The Job's log names every record of another hand that the API replaced, one per line, also
+#       while the API waits; without one it says nothing about it.
 #   R30 The Job has a ServiceAccount of its own, the one subject of every RoleBinding of the
 #       chart; the server's pod runs under another one.
 # Exit 0 when every rule holds, 1 when one fails.
@@ -455,6 +457,24 @@ EOF
   if [ "$rc" != "0" ] || ! grep -q 'are published' "$w/out"; then
     echo "FAIL R31: with published records the run ends with exit $rc: $(tail -1 "$w/out")"; fail=1
   fi
+  if grep -q 'another hand' "$w/out"; then
+    echo "FAIL R32: the Job names a replaced record and the API reported none"; fail=1
+  fi
+
+  # R32: both values, whole and once each, whether the run ends green or not.
+  local lost='render-test.example.test: v=spf1 ip4:192.0.2.1 -all\n_dmarc.render-test.example.test: v=DMARC1; p=none'
+  while IFS='|' read -r want status; do
+    fresh "$w"; printf '200 {"observedResourceVersion":"7","reason":"","replaced":"%s","state":"%s"}\n' "$lost" "$status" > "$w/fake/status"
+    rc="$(run_job "$w")"
+    if [ "$rc" != "$want" ] || [ "$(grep -c 'another hand' "$w/out" || true)" != "2" ] \
+       || ! grep -q 'another hand.*: render-test\.example\.test: v=spf1 ip4:192\.0\.2\.1 -all$' "$w/out" \
+       || ! grep -q 'another hand.*: _dmarc\.render-test\.example\.test: v=DMARC1; p=none$' "$w/out"; then
+      echo "FAIL R32: the API reports $status and two replaced records, the run ends with exit $rc and names $(grep -c 'another hand' "$w/out" || true)"; fail=1
+    fi
+  done <<'EOF'
+0|Published
+1|Waiting
+EOF
 
   rm -rf "$w"
   return "$fail"
@@ -756,6 +776,8 @@ PY
   mutate R31 mail-domain.yaml $'if [ "${published}" != "1" ]; then\n' $'if false; then\n'
   mutate R31 mail-domain.yaml '!= "${wanted}" ]' '= "never" ]'
   mutate R31 mail-domain.yaml 'for i in $(seq 1 20); do' 'for i in $(seq 1 60); do'
+  mutate R32 mail-domain.yaml 'if [ -n "${replaced}" ]; then' 'if false; then'
+  mutate R32 mail-domain.yaml $'if [ -n "${replaced}" ]; then' $'if [ "${published}${replaced:+1}" = "11" ]; then'
   mutate R31 networkpolicy.yaml 'app.kubernetes.io/name: catalyst-api' 'app.kubernetes.io/name: other'
   mutate R30 setup-job.yaml 'include "bp-stalwart-sovereign.setupServiceAccountName"' 'include "bp-stalwart-sovereign.serviceAccountName"'
   return "$rc"

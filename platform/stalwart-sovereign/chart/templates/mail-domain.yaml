@@ -32,7 +32,8 @@ The API says how far it is at dns.publish.statusURL: state, reason, zone,
 observedResourceVersion and replaced (a value of another hand it took away). It
 answers the ServiceAccount of the setup Job alone. Step 9 asks it and ends the
 run with exit 1 until it says Published for the version of the records ConfigMap
-that is there now.
+that is there now. It also prints the values of replaced: DNS records are
+public, and the API drops the list at the next replacement or restart.
 
 A failure of step 7 or 9 ends the run with exit 1: a green Job means a domain
 that is signed and whose records are published. MX is not published: with the mail
@@ -190,6 +191,7 @@ value() { # <key>: its string value in /tmp/answer.json
   grep -oE "\"$1\": *\"([^\"\\\\]|\\\\.)*\"" /tmp/answer.json | head -1 | sed 's/^"[^"]*": *"//; s/"$//'
 }
 published=0
+replaced=""
 why="the control-plane API has reported nothing yet"
 for i in $(seq 1 20); do
   look "${RECORDS}"
@@ -199,6 +201,7 @@ for i in $(seq 1 20); do
   else
     look {{ .Values.dns.publish.statusURL | squote }}
     state="$(value state)"
+    if [ "${code}" = "200" ]; then replaced="$(value replaced)"; fi
     if [ "${code}" != "200" ]; then
       why="the control-plane API does not say how far it is (HTTP ${code})"
     elif [ -z "${state}" ]; then
@@ -215,6 +218,12 @@ for i in $(seq 1 20); do
   sleep 5
 done
 rm -f /tmp/answer.json
+# One "<name>: <value>" per line; the JSON text separates them with \n.
+if [ -n "${replaced}" ]; then
+  printf '%s\n' "${replaced}" | sed 's/\\n/\n/g' | while IFS= read -r record; do
+    log "a DNS record of another hand was replaced since the last start of the control-plane API: ${record}"
+  done
+fi
 if [ "${published}" != "1" ]; then
   log "the DNS records of ${SOVEREIGN_FQDN} are not published: ${why}; the Job retries"
   exit 1
