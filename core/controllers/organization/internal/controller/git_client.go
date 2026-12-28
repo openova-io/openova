@@ -34,9 +34,11 @@
 //   - wrong: refused with an Event on the ConfigMap that names the reason; what
 //     an earlier, correct declaration registered stays.
 //
-// The Git server keeps no scopes with an application: the product asks for its
-// declared scopes at the consent, and a declaration that names one outside the
-// closed list is refused here.
+// Scopes are a declaration, not a limit: the Git server keeps none with an
+// application, and the version the platform ships (1.22.3) does not enforce the
+// ones a product asks for at the consent. A token of this flow carries the whole
+// right of the person who gave the consent. What is held here is only the
+// declaration: one that names a scope outside the closed list is refused.
 package controller
 
 import (
@@ -80,8 +82,9 @@ const (
 	GitClientRefused = "GitClientRefused"
 )
 
-// gitClientScopes is the closed list of what a product may ask for. No scope
-// of administration and none of the whole account.
+// gitClientScopes is the closed list of what a product may declare. It names no
+// scope of administration, but it does not narrow a token: until the Git server
+// enforces scopes, each consent gives the person's whole right (see above).
 var gitClientScopes = []string{
 	"openid", "profile", "email",
 	"read:user", "read:organization",

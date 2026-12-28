@@ -129,6 +129,34 @@ func TestGitClientPeerWatch(t *testing.T) {
 	}
 }
 
+// TestGitClientPeerWatch_OneBadPeerKeepsNoOtherWaiting: every peer that cannot
+// be watched is named in one pass, and the one that can is watched in that pass.
+func TestGitClientPeerWatch_OneBadPeerKeepsNoOtherWaiting(t *testing.T) {
+	good := newPeerAPI(t)
+	w := newGitClientPeerWatch()
+	ctx, stop := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	go func() { ended <- w.Start(ctx) }()
+
+	err := w.follow([]consoleRegionTarget{
+		{Region: "b", Kubeconfig: []byte("{")},
+		{Region: "c", Kubeconfig: good.kubeconfig},
+		{Region: "d", Kubeconfig: []byte("{")},
+	})
+	for _, region := range []string{`region "b"`, `region "d"`} {
+		if err == nil || !strings.Contains(err.Error(), region) {
+			t.Errorf("the error does not name %s: %v", region, err)
+		}
+	}
+	if _, watched := w.regions["c"]; !watched {
+		t.Error("the readable peer waits for the others")
+	} else {
+		within(t, "the watch of the readable peer", good.opened)
+	}
+	stop()
+	within(t, "the end with the manager", ended)
+}
+
 // TestGitClient_APassWatchesThePeers: the region discovery hands over what a
 // watch needs, and each pass brings the watches to the regions it found.
 func TestGitClient_APassWatchesThePeers(t *testing.T) {

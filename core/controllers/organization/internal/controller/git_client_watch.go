@@ -7,6 +7,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -49,7 +50,8 @@ func (w *gitClientPeerWatch) Start(ctx context.Context) error {
 }
 
 // follow makes the watched regions equal to the peers of targets: a new peer
-// gets a watch, one with a new kubeconfig a new watch, one that is gone none.
+// gets a watch, one with a new kubeconfig a new watch, one that is gone none. A
+// peer that cannot be watched is named in the error and keeps no other waiting.
 func (w *gitClientPeerWatch) follow(targets []consoleRegionTarget) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -68,22 +70,25 @@ func (w *gitClientPeerWatch) follow(targets []consoleRegionTarget) error {
 			delete(w.regions, region)
 		}
 	}
+	var errs []error
 	for region, kubeconfig := range peers {
 		if _, watched := w.regions[region]; watched {
 			continue
 		}
 		inf, err := newGitClientInformer(kubeconfig)
 		if err != nil {
-			return fmt.Errorf("watch the declarations of region %q: %w", region, err)
+			errs = append(errs, fmt.Errorf("watch the declarations of region %q: %w", region, err))
+			continue
 		}
 		if _, err := inf.AddEventHandler(w.events.handler()); err != nil {
-			return fmt.Errorf("watch the declarations of region %q: %w", region, err)
+			errs = append(errs, fmt.Errorf("watch the declarations of region %q: %w", region, err))
+			continue
 		}
 		ctx, stop := context.WithCancel(context.Background())
 		go inf.Run(ctx.Done())
 		w.regions[region] = gitClientPeer{kubeconfig: bytes.Clone(kubeconfig), stop: stop}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // newGitClientInformer has its own connection: the region clients carry a
