@@ -119,8 +119,14 @@
 #       valid true for a/x's signature over the record and valid false over
 #       another input; b/x's peer token, of another namespace, logs in to B
 #       and is refused a/x's public key.
+#   L15 a pass that lasts longer than its login's token (a role with a token
+#       life of 5 s, three ops that each wait about 3 s for their probe)
+#       converges: every op is applied and none is refused.
+#   L16 a login that the store itself ends inside a pass (a token of four uses:
+#       two listings and two ops): the third op is sent once more with a new
+#       login and the pass converges.
 #
-# The ONLY stand-ins (L1 to L10, L12 to L14): the reconciler and the B-side ESO log in through a
+# The ONLY stand-ins (L1 to L10, L12 to L16): the reconciler and the B-side ESO log in through a
 # `jwt` mount (`login-jwt`) instead of Kubernetes TokenReview (there is no
 # apiserver here; the login request shape is identical). For L8, L9, L13 and L14 a
 # stand-in role per generic role carries the same policies and maps the token's
@@ -404,6 +410,54 @@ got = call("sys/policies/acl/accessor-test")["data"]["policy"]
 want = 'path "secret/data/{{identity.entity.aliases.%s.metadata.service_account_namespace}}/*" { capabilities = ["read"] }' % acc
 assert acc and got == want, (got, want)
 PYEOF
+
+# ── L15 a pass longer than the life of its token, on A ──
+config_role_life() {  # $1 token_ttl $2 token_max_ttl $3 token_num_uses (0 = no limit)
+  BAO_TOKEN=root timeout 20 bao write auth/login-jwt/role/openbao-config-admin role_type=jwt user_claim=sub \
+    bound_audiences=openbao-live bound_subject=system:serviceaccount:openbao:openbao-config \
+    token_policies=openbao-config-admin token_ttl="$1" token_max_ttl="$2" token_num_uses="${3:-0}" >/dev/null
+}
+python3 -c '
+import http.server, time
+class Slow(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self): time.sleep(3); self.send_response(204); self.end_headers()
+s = http.server.HTTPServer(("127.0.0.1", 0), Slow); print(s.server_address[1], flush=True); s.serve_forever()' > "$TMP/slow.port" & PIDS+=($!)
+for _ in $(seq 50); do [ -s "$TMP/slow.port" ] && break; sleep 0.1; done
+mkdir "$TMP/desired-long"
+for i in 1 2 3; do
+  echo "write sys/policies/acl/long-pass-$i http://127.0.0.1:$(cat "$TMP/slow.port")/$i" >> "$TMP/desired-long/manifest"
+  echo '{"policy":"path \"secret/data/long-pass\" { capabilities = [\"read\"] }"}' > "$TMP/desired-long/sys.policies.acl.long-pass-$i.json"
+done
+config_role_life 5s 5s
+long_from=$(( $(wc -l < "$TMP/reconcile-$PA.log") + 1 ))
+if run_reconciler "$PA" "$TMP/desired-long"; then long_rc=0; else long_rc=1; fi
+config_role_life 1h 0
+tail -n "+$long_from" "$TMP/reconcile-$PA.log" > "$TMP/long.log"
+long_have="$(BAO_TOKEN=root timeout 20 bao policy list | grep -c '^long-pass-' || true)"
+if [ "$long_rc" = 0 ] && [ "$long_have" = 3 ] && ! grep -q 'permission denied' "$TMP/long.log"; then
+  pass "L15 a pass longer than the life of its token keeps its login to its end"
+else
+  fail "L15 a pass longer than the life of its token: $long_have of 3 ops applied"; tail -n 5 "$TMP/long.log"
+fi
+
+# ── L16 a login ended by the store inside a pass, on A ──
+mkdir "$TMP/desired-ended"
+for i in 1 2 3; do
+  echo "write sys/policies/acl/ended-pass-$i" >> "$TMP/desired-ended/manifest"
+  cp "$TMP/desired-long/sys.policies.acl.long-pass-$i.json" "$TMP/desired-ended/sys.policies.acl.ended-pass-$i.json"
+done
+config_role_life 1h 0 4
+ended_from=$(( $(wc -l < "$TMP/reconcile-$PA.log") + 1 ))
+if run_reconciler "$PA" "$TMP/desired-ended"; then ended_rc=0; else ended_rc=1; fi
+config_role_life 1h 0
+tail -n "+$ended_from" "$TMP/reconcile-$PA.log" > "$TMP/ended.log"
+ended_have="$(BAO_TOKEN=root timeout 20 bao policy list | grep -c '^ended-pass-' || true)"
+if [ "$ended_rc" = 0 ] && [ "$ended_have" = 3 ] && ! grep -q WARN "$TMP/ended.log"; then
+  pass "L16 a login that the store ends inside a pass is replaced and the refused op sent once more"
+else
+  fail "L16 a login that the store ends inside a pass: $ended_have of 3 ops applied"; tail -n 5 "$TMP/ended.log"
+fi
 
 # ── L6 peer trust: a B-minted token writes into A ──
 export BAO_ADDR="http://127.0.0.1:$PB" BAO_TOKEN=root

@@ -33,7 +33,13 @@
 #       for all its ops, and the tick applies everything else;
 #   I11 a second region whose authority nobody signed yet: role cert-manager-pki
 #       alone waits (cert-manager's login is refused, so its requests wait) and
-#       every other op is applied; the first tick after the signing writes it.
+#       every other op is applied; the first tick after the signing writes it;
+#   I12 a token with less than two minutes left is not used for the next op: the
+#       tick logs in again before it; one with more left is reused (I2, 15 min);
+#   I13 a token the store ends in the middle of a tick: the refused op is sent
+#       once more with a new login, every op is applied once and none reported;
+#   I14 an op refused for another reason (HTTP 403 while the login stands) is
+#       sent once, reported with its cause, and asks for no new login.
 #
 set -euo pipefail
 
@@ -55,11 +61,12 @@ helm template openbao . --namespace openbao -f "$TMP/v.json" --set pki.enabled=t
 cat > "$TMP/fake.py" <<'PYEOF'
 import json, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-CTL = {"login_ok": True, "fail": set(), "authority": False}
+CTL = {"login_ok": True, "fail": set(), "authority": False, "lease": 900, "deny": set(), "ends_after": 0, "live": False}
 K8S = {"kubernetes/": {"accessor": "auth_kubernetes_f00d", "type": "kubernetes"}}
 BASE_SMOUNTS = {"cubbyhole/": {"type": "cubbyhole"}, "identity/": {"type": "identity"}, "sys/": {"type": "system"}}
 STATE, MOUNTS, SMOUNTS, LOG = {}, dict(K8S), dict(BASE_SMOUNTS), []
 class H(BaseHTTPRequestHandler):
+    def _known(self): return CTL["live"] and self.headers.get("X-Vault-Token") == "t1"
     def log_message(self, *a): pass
     def _send(self, code, body=None):
         b = json.dumps(body, separators=(",", ":")).encode() if body is not None else b""
@@ -71,12 +78,12 @@ class H(BaseHTTPRequestHandler):
         if p.startswith(("/peer-up/", "/peer-hang/")): return self._send(200, {"issuer": "x"}) if "up" in p else (LOG.append(("hang", "")), time.sleep(30))
         if p == "/v1/pki/issuer/default/pem": return self._send(200, {}) if CTL["authority"] else self._send(500, {"errors": ["no default issuer currently configured"]})
         if p == "/v1/auth/token/lookup-self":
-            return self._send(200, {"data": {}}) if self.headers.get("X-Vault-Token") == "t1" else self._send(403, {"errors": ["denied"]})
+            return self._send(200, {"data": {}}) if self._known() else self._send(403, {"errors": ["denied"]})
         if p == "/v1/sys/auth":
-            if self.headers.get("X-Vault-Token") != "t1": return self._send(403, {"errors": ["denied"]})
+            if not self._known(): return self._send(403, {"errors": ["denied"]})
             return self._send(200, dict(MOUNTS))
         if p == "/v1/sys/mounts":
-            if self.headers.get("X-Vault-Token") != "t1": return self._send(403, {"errors": ["denied"]})
+            if not self._known(): return self._send(403, {"errors": ["denied"]})
             return self._send(200, dict(SMOUNTS))
         self._send(404, {"errors": ["nf"]})
     def do_POST(self):
@@ -84,7 +91,8 @@ class H(BaseHTTPRequestHandler):
         body = self.rfile.read(n).decode()
         p = self.path
         if p.startswith("/ctl/"):
-            c = json.loads(body); CTL["login_ok"] = c.get("login_ok", True); CTL["fail"] = set(c.get("fail", [])); CTL["authority"] = c.get("authority", False)
+            c = json.loads(body); CTL["login_ok"] = c.get("login_ok", True); CTL["fail"] = set(c.get("fail", [])); CTL["authority"] = c.get("authority", False); CTL["lease"] = c.get("lease", 900)
+            CTL["deny"] = set(c.get("deny", [])); CTL["ends_after"] = c.get("ends_after", 0); CTL["live"] = False
             STATE.clear(); LOG.clear(); MOUNTS.clear(); SMOUNTS.clear(); SMOUNTS.update(BASE_SMOUNTS)
             if not c.get("no_k8s"): MOUNTS.update(K8S)
             return self._send(204)
@@ -92,11 +100,15 @@ class H(BaseHTTPRequestHandler):
             LOG.append(("login", ""))
             j = json.loads(body)
             if CTL["login_ok"] and j.get("role") == "openbao-config-admin" and j.get("jwt") == "sa-jwt":
-                return self._send(200, {"auth": {"client_token": "t1"}})
+                CTL["live"] = True
+                return self._send(200, {"lease_duration": 0, "auth": {"client_token": "t1", "lease_duration": CTL["lease"], "renewable": True}})
             return self._send(400, {"errors": ["role not found"]})
-        if self.headers.get("X-Vault-Token") != "t1": return self._send(403, {"errors": ["denied"]})
+        if not self._known(): return self._send(403, {"errors": ["denied"]})
         api = p[len("/v1/"):]
         json.loads(body)  # every payload must be valid JSON
+        if api in CTL["deny"]: LOG.append(("deny", api)); return self._send(403, {"errors": ["1 error occurred: permission denied"]})
+        if CTL["ends_after"] and sum(1 for l in LOG if l[0] != "login") == CTL["ends_after"]:
+            CTL["ends_after"] = 0; CTL["live"] = False; return self._send(403, {"errors": ["permission denied"]})
         if api in CTL["fail"]: LOG.append(("fail", api)); return self._send(500, {"errors": ["boom"]})
         if api.startswith("sys/auth/"):
             m = api[len("sys/auth/"):] + "/"
@@ -186,6 +198,34 @@ assert sum(1 for l in s2["log"] if l[0] == "write") == 2 * sum(1 for l in s1["lo
 PYEOF
   then pass "I2 tick 2 is idempotent (same state, no auth or secrets re-mount, one login)"; else bad "I2 second tick was not idempotent"; fi
 else bad "I2 two ticks did not converge"; fi
+
+# I12
+ctl '{"lease": 119}'
+if run "$TMP/desired-up" 1 && [ "$(state | python3 -c 'import json,sys; print(sum(1 for l in json.load(sys.stdin)["log"] if l[0] == "login"))')" = "$((OPS + 1))" ]; then
+  pass "I12 a token with less than two minutes left: a new login before each op"
+else bad "I12 an op was sent with a token that has less than two minutes left"; fi
+
+# I13
+ctl '{"ends_after": 5}'
+if run "$TMP/desired-up" 1 && state > "$TMP/i13.json" && ! grep -q WARN "$TMP/run.log" && python3 - "$TMP/s1.json" "$TMP/i13.json" <<'PYEOF'
+import json, sys
+s1, s13 = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+assert s13["state"] == s1["state"] and s13["mounts"] == s1["mounts"] and s13["smounts"] == s1["smounts"]
+assert [l for l in s13["log"] if l[0] != "login"] == [l for l in s1["log"] if l[0] != "login"], "an op was lost or applied twice"
+assert sum(1 for l in s13["log"] if l[0] == "login") == 2, s13["log"]
+PYEOF
+then pass "I13 a login that the store ends inside a tick: one new login, every op applied once"
+else bad "I13 a login that the store ends inside a tick loses an op"; fi
+
+# I14
+ctl '{"deny": ["auth/kubernetes/role/external-secrets"]}'
+if run "$TMP/desired-up" 1; then bad "I14 a refused op must leave the tick pending"
+elif grep -qF 'WARN: write auth/kubernetes/role/external-secrets failed: HTTP 403: "1 error occurred: permission denied"' "$TMP/run.log" && state | python3 -c '
+import json,sys
+log=json.load(sys.stdin)["log"]
+assert sum(1 for l in log if l[0] == "deny") == 1 and sum(1 for l in log if l[0] == "login") == 1, log
+'; then pass "I14 an op refused for another reason is sent once and reported with its cause"
+else bad "I14 an op refused for another reason was hidden or sent again"; fi
 
 # I3
 ctl '{}'
