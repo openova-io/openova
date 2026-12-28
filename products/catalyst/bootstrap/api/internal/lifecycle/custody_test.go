@@ -1153,3 +1153,46 @@ func TestReleaseTokenMintAndMatch(t *testing.T) {
 		}
 	}
 }
+
+// TestRemoveKubeconfigs: every kubeconfig of the deployment, its side files and
+// the files a cut-off write of them left go from every
+// directory, and no file of another one.
+func TestRemoveKubeconfigs(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	// The first-boot logs outlive the record, and so does a kind of file that
+	// the function does not know.
+	stay := []string{".d1-cloudinit.log.1.tmp", ".d2.yaml.1.tmp", "d1-cloudinit-node.yaml.log", "d1-cloudinit.log", "d1-report.json", "d1-region-b", "d10.yaml", "d2-d1.yaml"}
+	slices.Sort(stay)
+	for _, dir := range []string{a, b} {
+		for _, n := range append([]string{"d1.yaml", "d1-region-b.yaml", "d1-region-b.yml", "d1.kubeconfig", "d1-region-b.peer", "d1-region-b.nodeip",
+			".d1.yaml.1.tmp", ".d1-region-b.peer.22.tmp"}, stay...) {
+			if err := os.WriteFile(filepath.Join(dir, n), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := RemoveKubeconfigs(" ", a); err == nil {
+		t.Error("an empty id is accepted")
+	}
+	for range 2 { // the second time nothing is there, which is no error
+		if err := RemoveKubeconfigs("d1", a, "", b, a, filepath.Join(a, "absent")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{a, b} {
+		var left []string
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			left = append(left, e.Name())
+		}
+		if !slices.Equal(left, stay) {
+			t.Errorf("left: %v, want %v", left, stay)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(a, "d1.yaml", "full"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveKubeconfigs("d1", a); err == nil {
+		t.Error("a file that stays is not reported")
+	}
+}

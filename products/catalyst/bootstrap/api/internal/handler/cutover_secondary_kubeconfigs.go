@@ -81,9 +81,11 @@ package handler
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -94,6 +96,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/kubeconfig"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 )
 
@@ -120,35 +123,34 @@ func cutoverSecondaryKubeconfigsSecretName() string {
 // chroot, and a chroot serves exactly one deployment (#5131
 // chrootServesDeployment discriminator — reused verbatim).
 //
-// #5488 — prefer a record with a NON-EMPTY ID. chrootServesDeployment
-// discriminates on SovereignFQDN alone, so a degraded record synthesized
-// with an empty ID (the historical chrootEnsureDeployment("") mint, now
-// guarded at the source) matches exactly as well as the real imported
-// record. sync.Map.Range order is nondeterministic, so before this
-// preference the pre-flight sometimes resolved the empty-ID record and
-// could not derive its own on-disk kubeconfig paths, as
-// measured on one installation. A fully-populated match now always wins; the
-// empty-ID record is returned only when it is the ONLY match, and every
-// caller that builds paths from the record diagnoses that state
-// explicitly instead of concatenating a blank.
+// #5488 — chrootServesDeployment discriminates on SovereignFQDN alone, so a
+// record chrootEnsureDeployment made up (under any id a page asked for, or
+// historically an empty one) matches as well as the real imported record, and
+// sync.Map.Range order is nondeterministic. So the real record always wins: it
+// has an ID and the time it was created, which a made-up one lacks. Then comes
+// a made-up record with an ID, and one without only when it is the ONLY match;
+// every caller that builds paths from the record diagnoses that state.
 func (h *Handler) resolveCutoverDeployment() *Deployment {
 	var found *Deployment
+	best := 0
 	h.deployments.Range(func(_, value any) bool {
 		dep, ok := value.(*Deployment)
 		if !ok || dep == nil || !h.chrootServesDeployment(dep) {
 			return true
 		}
 		dep.mu.Lock()
-		id := strings.TrimSpace(dep.ID)
+		rank := 1
+		if strings.TrimSpace(dep.ID) != "" {
+			rank = 2
+			if !dep.StartedAt.IsZero() {
+				rank = 3
+			}
+		}
 		dep.mu.Unlock()
-		if id != "" {
-			found = dep
-			return false // fully-populated match — stop scanning.
+		if rank > best {
+			found, best = dep, rank
 		}
-		if found == nil {
-			found = dep // degraded (empty-ID) match — keep scanning for better.
-		}
-		return true
+		return best < 3
 	})
 	return found
 }
@@ -229,7 +231,9 @@ func (r secondaryKubeconfigResolution) specAuthoritative() bool {
 // (`hw-ab-east-1-b-rtz-prod`) while the kubeconfig files are keyed by the
 // secondary CP's own regionKey (`ab-east-1-b-1`), so the KEYS still come
 // from disk — the count says how many must be found, the disk says which.
-func secondaryKubeconfigsForCutover(dep *Deployment) secondaryKubeconfigResolution {
+// children are the ids of this Sovereign's child deployments (childDeployments):
+// their files lie in the same folder and are never taken for its own.
+func secondaryKubeconfigsForCutover(dep *Deployment, children ...string) secondaryKubeconfigResolution {
 	envDeclared := len(regionsFromEnv())
 	expected, regionsDeclared, depID := 0, envDeclared, ""
 	paths := map[string]string{}
@@ -244,10 +248,7 @@ func secondaryKubeconfigsForCutover(dep *Deployment) secondaryKubeconfigResoluti
 		if n := len(dep.Request.Regions); n > regionsDeclared {
 			regionsDeclared = n
 		}
-		paths = make(map[string]string, len(dep.secondaryKubeconfigPaths))
-		for k, v := range dep.secondaryKubeconfigPaths {
-			paths[k] = v
-		}
+		maps.Copy(paths, dep.secondaryKubeconfigPaths)
 		depID = strings.TrimSpace(dep.ID)
 		dep.mu.Unlock()
 	}
@@ -263,6 +264,7 @@ func secondaryKubeconfigsForCutover(dep *Deployment) secondaryKubeconfigResoluti
 	prefix := depID
 	if depID == "" {
 		candidates := onDiskSecondaryKubeconfigPrefixes(dir)
+		maps.DeleteFunc(candidates, func(p string, _ []string) bool { return k8scache.BelongsTo(children, p) })
 		switch len(candidates) {
 		case 0:
 			return res // nothing derivable — caller diagnoses.
@@ -272,10 +274,7 @@ func secondaryKubeconfigsForCutover(dep *Deployment) secondaryKubeconfigResoluti
 			}
 			res.derivedPrefix = prefix
 		default:
-			for p := range candidates {
-				res.ambiguousPrefixes = append(res.ambiguousPrefixes, p)
-			}
-			sort.Strings(res.ambiguousPrefixes)
+			res.ambiguousPrefixes = slices.Sorted(maps.Keys(candidates))
 			return res // refuse to guess — caller diagnoses.
 		}
 	}
@@ -381,7 +380,7 @@ func (h *Handler) materializeSecondaryKubeconfigsSecret(ctx context.Context, dep
 	// NEITHER speaks, specAuthoritative is false below and nothing is touched.
 	dep := h.resolveCutoverDeployment()
 
-	res := secondaryKubeconfigsForCutover(dep)
+	res := secondaryKubeconfigsForCutover(dep, childDeployments(h)...)
 	paths, expected := res.paths, res.expected
 
 	// annotationDepID identifies which deployment the Secret was materialized
@@ -785,7 +784,7 @@ func (h *Handler) reapSecondaryCutoverEgressPolicies(ctx context.Context) {
 	if dep == nil {
 		return
 	}
-	paths := secondaryKubeconfigsForCutover(dep).paths
+	paths := secondaryKubeconfigsForCutover(dep, childDeployments(h)...).paths
 	for key, path := range paths {
 		cs, err := h.clientsetFromKubeconfigPath(path)
 		if err != nil {

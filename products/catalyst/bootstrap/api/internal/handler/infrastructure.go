@@ -345,7 +345,7 @@ func (h *Handler) loaderInputFor(dep *Deployment) infrastructure.LoaderInput {
 	// client. Nil-tolerant — tests without k8sCache fall through to
 	// the single-cluster DynamicClient path.
 	if h.k8sCache != nil {
-		in.K8sCache = h.k8sCache
+		in.K8sCache = h.k8sCache.Scope(dep.ID)
 	}
 	return in
 }
