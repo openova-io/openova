@@ -16,9 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"os/exec"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -42,37 +40,11 @@ type natsServer struct {
 // With stream set it creates CATALYST_ORG as the chart declares it.
 func startNATS(t *testing.T, stream bool) *natsServer {
 	t.Helper()
-	bin := natstest.Binary(t)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	srv := natstest.Start(t, t.TempDir())
+	s := &natsServer{URL: srv.URL, stop: srv.Kill}
+	nc, err := nats.Connect(s.URL)
 	if err != nil {
 		t.Fatal(err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	_ = l.Close()
-	var logs bytes.Buffer
-	cmd := &exec.Cmd{Path: bin, Args: []string{bin, "-js", "-a", "127.0.0.1", "-p", fmt.Sprint(port), "-sd", t.TempDir()},
-		Stdout: &logs, Stderr: &logs}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start %s: %v", bin, err)
-	}
-	var once sync.Once
-	s := &natsServer{URL: fmt.Sprintf("nats://127.0.0.1:%d", port)}
-	s.stop = func() {
-		once.Do(func() {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		})
-	}
-	t.Cleanup(s.stop)
-
-	var nc *nats.Conn
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if nc, err = nats.Connect(s.URL, nats.Timeout(time.Second)); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the NATS server did not accept a connection: %v\n%s", err, logs.String())
-		}
 	}
 	defer nc.Close()
 	if stream {
