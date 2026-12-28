@@ -247,23 +247,25 @@ runcmd:
   # bastion :5000 harbor mirror + robot creds, so no inline --creds needed).
   - |
     nohup sh -c '
-      log=/var/lib/catalyst/prepull-cnpg.log
       mkdir -p /var/lib/catalyst
-      echo "[prepull-cnpg] $(date -u +%FT%TZ) waiting for crictl + k3s-agent" >> "$log" 2>&1
+      # One redirect for the whole block: the image name with its digest is longer, and first
+      # boot may not grow.
+      exec >>/var/lib/catalyst/prepull-cnpg.log 2>&1
+      echo "[prepull-cnpg] $(date -u +%FT%TZ) waiting for crictl + k3s-agent"
       CRICTL="$(command -v crictl || echo /var/lib/rancher/k3s/data/current/bin/crictl)"
       for i in $(seq 1 120); do
         if systemctl is-active k3s-agent >/dev/null 2>&1 && [ -x "$CRICTL" ]; then break; fi
         # crictl may live under the k3s data dir once the agent unpacks.
-        CRICTL="$(command -v crictl || ls /var/lib/rancher/k3s/data/*/bin/crictl 2>/dev/null | head -1 || echo "")"
+        CRICTL="$(command -v crictl || ls /var/lib/rancher/k3s/data/*/bin/crictl 2>/dev/null | head -1)"
         sleep 5
       done
       IMG="harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a"
-      echo "[prepull-cnpg] $(date -u +%FT%TZ) pulling $IMG via $CRICTL" >> "$log" 2>&1
-      if [ -n "$CRICTL" ] && [ -x "$CRICTL" ]; then
-        "$CRICTL" pull "$IMG" >> "$log" 2>&1 || echo "[prepull-cnpg] pull failed (non-fatal; kubelet will pull on demand)" >> "$log" 2>&1
+      echo "[prepull-cnpg] $(date -u +%FT%TZ) pulling $IMG via $CRICTL"
+      if [ -x "$CRICTL" ]; then
+        "$CRICTL" pull "$IMG" || echo "[prepull-cnpg] pull failed (non-fatal; kubelet will pull on demand)"
       else
-        echo "[prepull-cnpg] crictl not found; skipping (non-fatal)" >> "$log" 2>&1
+        echo "[prepull-cnpg] crictl not found; skipping (non-fatal)"
       fi
-      echo "[prepull-cnpg] $(date -u +%FT%TZ) done" >> "$log" 2>&1
+      echo "[prepull-cnpg] $(date -u +%FT%TZ) done"
     ' >/dev/null 2>&1 &
 
