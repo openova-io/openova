@@ -175,6 +175,18 @@ func (e *Evaluator) RunAt(ctx context.Context, now time.Time) (Report, error) {
 		}
 		// Escalation: once, at the configured overdue age.
 		if settings.EscalationDays > 0 && days >= settings.EscalationDays {
+			// It happens once, so it is not spent on a record whose
+			// Organization cannot be suspended before the answer.
+			if settings.EscalationAction == store.EscalationSuspend && e.Enforcer != nil {
+				c, err := e.Store.GetCustomer(ctx, store.OperatorScope, inv.CustomerID)
+				if err != nil {
+					rep.Errors++
+					continue
+				}
+				if waitsForAnswer(c) {
+					continue
+				}
+			}
 			inserted, err := e.Store.RecordReminder(ctx, inv.StatementID, "escalation", settings.EscalationDays, nil)
 			if err != nil {
 				rep.Errors++

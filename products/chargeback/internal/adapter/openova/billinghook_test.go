@@ -126,6 +126,18 @@ func engineAsk(ctx context.Context, hook *BillingHook, req settle.Request) (sett
 	return hook.RequestSettlement(ctx, req)
 }
 
+// An undecided record debits nobody's wallet.
+func TestWalletLeavesAnUndecidedRecordAlone(t *testing.T) {
+	c := walletCustomer()
+	if !applies(c) {
+		t.Fatal("the wallet serves a billed Organization")
+	}
+	c.OrgCandidateUID = "uid-2"
+	if applies(c) {
+		t.Fatal("the wallet of the live Organization would pay for a record that may be another's")
+	}
+}
+
 // TestWalletAttemptIsAskedAsWritten: once the attempt exists the hook sends
 // its fields as written and answers nothing locally: a missing order, a
 // foreign currency or no positive amount is an error (no answer), and the

@@ -41,12 +41,19 @@ const (
 
 // CompareOrganization decides whether the record is l's.
 //
+// The uid is asked first: it names one object, so an equal uid is the same
+// Organization whatever its tenant-id label was corrected to. The label
+// decides between two objects, for a restore and a failover give a new uid.
+//
 // A record without an identity is from before this version. It takes l's when
 // l already existed as the record was made, or when no Organization was ever
 // metered on it (an API or import row waiting for its Organization). An l
 // younger than the record is a successor or a restored object: undecided.
 func (c Customer) CompareOrganization(l OrganizationIdentity) IdentityVerdict {
 	if l.UID == "" {
+		return IdentitySame
+	}
+	if c.OrgUID == l.UID {
 		return IdentitySame
 	}
 	if c.OrgTenantID == "" && c.OrgUID == "" {
@@ -61,10 +68,7 @@ func (c Customer) CompareOrganization(l OrganizationIdentity) IdentityVerdict {
 		}
 		return IdentityOther
 	}
-	switch {
-	case c.OrgUID == l.UID:
-		return IdentitySame
-	case c.OrgDeletedAt != nil:
+	if c.OrgDeletedAt != nil {
 		return IdentityOther
 	}
 	return IdentityUndecided
@@ -126,7 +130,9 @@ func (s *Store) MarkOrganizationDeleted(ctx context.Context, c Customer, l Organ
 
 // CloseOrganizationCustomer ends the record of an earlier Organization and
 // frees its name, in one transaction. The record keeps its usage, prices,
-// invoices and people under a slug no Organization has.
+// invoices and people under a slug no Organization has. A record made by an
+// import is closed likewise once it took an Organization's identity; one that
+// never belonged to an Organization is not (ErrNotFound).
 func (s *Store) CloseOrganizationCustomer(ctx context.Context, id string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -155,7 +161,8 @@ func closeOrganizationCustomer(ctx context.Context, tx *sql.Tx, id string) error
 		return err
 	}
 	var slug string
-	if err := tx.QueryRowContext(ctx, `SELECT slug FROM customers WHERE id = $1 AND kind = 'organization' AND org_closed_at IS NULL FOR UPDATE`, id).Scan(&slug); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT slug FROM customers WHERE id = $1 AND org_closed_at IS NULL
+		AND (kind = 'organization' OR org_tenant_id <> '' OR org_uid <> '' OR org_candidate_uid <> '') FOR UPDATE`, id).Scan(&slug); err != nil {
 		return mapErr(err)
 	}
 	// Kind external, like RetireOrganizationCustomer: nothing that acts on an

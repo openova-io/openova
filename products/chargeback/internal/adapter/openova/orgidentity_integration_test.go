@@ -187,6 +187,84 @@ func TestIntegrationAnUndecidedRecordWaitsForTheSovereignAdmin(t *testing.T) {
 	}
 }
 
+// An API or CSV import row (no kind) takes the identity of its Organization
+// like any other record, so it is closed like any other when the name is reused.
+func TestIntegrationAnImportedRecordIsClosedWhenItsNameIsReused(t *testing.T) {
+	e := newMuEnv(t)
+	at := time.Now().Add(-3 * time.Hour)
+	imported, err := e.st.CreateCustomer(e.ctx, store.CustomerInput{Slug: "acme", Name: "Acme", AdminEmail: "a@acme.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := e.sync("acme", "uid-1", "tenant-1", at)
+	if old.ID != imported.ID || old.Kind == "organization" || old.OrgUID != "uid-1" {
+		t.Fatalf("the imported record = %+v, want it to take the Organization's identity", old)
+	}
+	earlier, err := e.st.ListSources(e.ctx, store.OperatorScope, old.ID)
+	if err != nil || len(earlier) != 1 {
+		t.Fatalf("sources = %+v err=%v", earlier, err)
+	}
+	e.deleted("acme", "uid-1", "tenant-1", at)
+	created := time.Now().Add(-time.Hour)
+	fresh := e.sync("acme", "uid-2", "tenant-2", created)
+	if fresh.ID == old.ID || fresh.OrgUID != "uid-2" {
+		t.Fatalf("the new Organization's record = %+v, the earlier one was %s", fresh, old.ID)
+	}
+	if again := e.sync("acme", "uid-2", "tenant-2", created); again.ID != fresh.ID {
+		t.Fatalf("a second sync made another record: %s, want %s", again.ID, fresh.ID)
+	}
+	pc := &PlatformCollector{Repo: e.st, Metrics: metrics.New(), Now: time.Now}
+	pc.ObserveNamespace(orgNamespace("acme"))
+	pc.ObservePod(testPod("acme", "web-0", "pod-2", created.Add(time.Minute), "500m", "1Gi"))
+	if n, err := pc.EmitOrg(e.ctx, "acme"); err != nil || n == 0 {
+		t.Fatalf("metered %d rows (%v)", n, err)
+	}
+	if n, err := e.st.UsageCount(e.ctx, earlier[0].ID); err != nil || n != 0 {
+		t.Fatalf("%d rows of the new Organization on the earlier record (%v)", n, err)
+	}
+}
+
+func TestIntegrationAnUndecidedImportedRecordCanBeClosed(t *testing.T) {
+	e := newMuEnv(t)
+	at := time.Now().Add(-3 * time.Hour)
+	if _, err := e.st.CreateCustomer(e.ctx, store.CustomerInput{Slug: "acme", Name: "Acme", AdminEmail: "a@acme.example"}); err != nil {
+		t.Fatal(err)
+	}
+	e.sync("acme", "uid-1", "", at)
+	c := e.sync("acme", "uid-2", "", at.Add(time.Hour))
+	if c.OrgCandidateUID != "uid-2" {
+		t.Fatalf("record = %+v, want it undecided", c)
+	}
+	if _, err := e.st.DecideOrganizationIdentity(e.ctx, c.ID, store.OrgIdentityClose, "uid-2"); err != nil {
+		t.Fatalf("the answer \"a new Organization\": %v", err)
+	}
+	if fresh := e.sync("acme", "uid-2", "", at.Add(time.Hour)); fresh.ID == c.ID {
+		t.Fatal("the new Organization is still on the earlier record")
+	}
+}
+
+// A row that never was an Organization's has no Organization to close.
+func TestIntegrationARecordWithoutAnOrganizationIsNotClosed(t *testing.T) {
+	e := newMuEnv(t)
+	c, err := e.st.CreateCustomer(e.ctx, store.CustomerInput{Slug: "acme", Name: "Acme", AdminEmail: "a@acme.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.CloseOrganizationCustomer(e.ctx, c.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("closed an external customer: %v", err)
+	}
+}
+
+func TestIntegrationACorrectedLabelKeepsTheRecord(t *testing.T) {
+	e := newMuEnv(t)
+	at := time.Now().Add(-3 * time.Hour)
+	c := e.sync("acme", "uid-1", "tenant-wrong", at)
+	d := e.sync("acme", "uid-1", "tenant-right", at)
+	if d.ID != c.ID || d.OrgTenantID != "tenant-right" || d.OrgClosedAt != nil {
+		t.Fatalf("the same object after its label was corrected: %+v, want record %s", d, c.ID)
+	}
+}
+
 func TestCompareOrganization(t *testing.T) {
 	made := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
 	gone := made.Add(time.Hour)
@@ -203,6 +281,7 @@ func TestCompareOrganization(t *testing.T) {
 		"from before, younger":              {store.Customer{CreatedAt: made, PlatformSourceCount: 1}, id("t", "a", gone), store.IdentityUndecided},
 		"from before, never metered":        {store.Customer{CreatedAt: made}, id("t", "a", gone), store.IdentitySame},
 		"same tenant, other uid":            {store.Customer{OrgTenantID: "t", OrgUID: "a"}, id("t", "b", gone), store.IdentitySame},
+		"same uid, corrected label":         {store.Customer{OrgTenantID: "t", OrgUID: "a"}, id("u", "a", made), store.IdentitySame},
 		"other tenant, deletion never seen": {store.Customer{OrgTenantID: "t", OrgUID: "a"}, id("u", "b", gone), store.IdentityOther},
 		"no label, same uid":                {store.Customer{OrgUID: "a"}, id("", "a", made), store.IdentitySame},
 		"label came later":                  {store.Customer{OrgUID: "a"}, id("t", "a", made), store.IdentitySame},
