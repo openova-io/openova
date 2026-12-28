@@ -48,6 +48,7 @@ let refuseLookup: number | null = null; // the question before a new order is re
 let refuseQuestions: number | null = null; // ... and every question (0: no answer at all)
 let hideAnswer: number | null = null; // the next checkout does its work, but the browser gets this status
 let oldBilling = false; // billing is the release that knows neither the key nor the question
+let keysOnly = false; // billing answers a question from its keys alone, not from the payment
 let launchDown = false; // ... and could not start the Organization it was paid for
 let ledgerDown = false; // billing cannot read the ledger, and says so with an empty one
 let hadCredit = false; // the ledger has an entry, also when no credit is left
@@ -174,6 +175,10 @@ function server(path: string, method: string, body: any, key: string | null): { 
     // A question is about the customer's own key: no Organization is touched.
     if (notOwner && !body.asks_only) return { status: 403, body: { error: 'not your Organization' } };
     const notPlaced = { status: 409, body: { error: 'the order was not placed', code: 'order-not-placed' } };
+    // His paid order for this Organization that no key answers for, asked about
+    // (findUnkeyedOrderTx in core/services/billing).
+    const unkeyed = body.asks_only && !keysOnly && orders.find((o) => o.key === null && !o.by && o.tenant === body.tenant_id);
+    if (unkeyed) return { status: 409, body: { error: 'already ordered', code: 'already-ordered', order_id: unkeyed.id, tenant_id: unkeyed.tenant } };
     if (closed.has(key)) return notPlaced;
     const known = orders.find((o) => o.key === key && o.tenant === body.tenant_id && serverNow - o.at < 365 * 24);
     if (known && (reused || known.body !== JSON.stringify(body))) {
@@ -250,7 +255,7 @@ beforeEach(() => {
   questions = []; refuseLookup = null;
   plansOffered = ['s', 'm', 'l', 'xl']; refuseRepeats = null; refuseQuestions = null;
   answers = new Map(); ended = []; endedUnanswered = [];
-  hideAnswer = null; otherTab = null; starts = []; oldBilling = false; launchDown = false;
+  hideAnswer = null; otherTab = null; starts = []; oldBilling = false; launchDown = false; keysOnly = false;
   ledgerDown = false; hadCredit = false;
   watchKeptOrders();
   closed = new Set(); unheard = new Set(); stall = false; late = null; notOwner = false; sessionOver = false;
@@ -864,7 +869,8 @@ describe('checkout — an order whose answer was lost is paid once', () => {
         expect(ordered()?.textContent).toContain('demo-co-2');
       });
 
-      it.each([['at once', false], ['after a list that could not be read', true]])('a voucher order it paid, signed out, asked about on the new release: its Organization opens %s', async (_name, unread) => {
+      it.each([['at once', false], ['after a list that could not be read', true]])('a voucher order it paid, signed out, asked about on a release that looks at its keys alone: its Organization opens %s', async (_name, unread) => {
+        keysOnly = true;
         vouchers = { GIFT: { omr: 5, left: 1 } };
         balance = 0;
         loseCheckoutAnswer = true;
@@ -888,6 +894,33 @@ describe('checkout — an order whose answer was lost is paid once', () => {
         expect(error()).toBe('');
         expect(opened()).toBe('tenant-1');
         expect(unansweredCheckout('user-1')).toBeNull();
+      });
+
+      it('a voucher order it paid, not started, signed out, asked about on the new release: it is shown as placed', async () => {
+        vouchers = { GIFT: { omr: 20, left: 5 } }; // what is left of it would pay three more
+        balance = 0;
+        launchDown = true;
+        loseCheckoutAnswer = true;
+        await load();
+        await type('GIFT');
+        await press();
+        loseCheckoutAnswer = false;
+        await logout();
+        localStorage.setItem('org-token', 'tok-1');
+        localStorage.setItem('org-cart', JSON.stringify(CART));
+        oldBilling = false;
+        await load();
+        await press();
+        expect(orgs).toMatchObject([{ id: 'tenant-1', status: 'pending_payment' }]);
+        expect(orders).toHaveLength(1);
+        expect(balance).toBe(20_000 - TOTAL);
+        expect(error()).toBe('');
+        expect(opened()).toBe('tenant-1');
+        expect(unansweredCheckout('user-1')).toBeNull();
+        // The cart is spent: nothing is left to pay again.
+        expect(JSON.parse(localStorage.getItem('org-cart') ?? '{}').plan ?? null).toBeNull();
+        await load();
+        expect(button()?.disabled ?? true).toBe(true);
       });
 
       it('still on its way: not sent again, and it opens when it arrived', async () => {

@@ -28,7 +28,9 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
 - **Same key, other content:** 422 with the code `idempotency-key-reused`,
   nothing is written. This answer means that the key has paid an order.
 - **A question** (`"asks_only": true` in the body, with the key): never pays. 422
-  as above when the key has paid. Otherwise the key is closed and the answer is
+  as above when the key has paid. An order of the caller for this Organization that
+  no key answers for was paid by a billing that kept no keys: 409 `already-ordered`
+  with that order. Otherwise the key is closed and the answer is
   409 with the code `order-not-placed`, and every later request under it gets
   the same, also the first one when it arrives late. A question that comes
   while the first request runs waits for it under the customer's row lock. So

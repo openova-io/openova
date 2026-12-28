@@ -503,6 +503,101 @@ func TestCheckoutKey_QuestionAboutAnOrganizationThatIsGone(t *testing.T) {
 	}
 }
 
+// olderBilling pays a checkout as a release of billing that knows no keys: as a
+// new order that no key answers for. The start of the Organization failed, so it
+// still waits.
+func (s *keyShop) olderBilling(req checkoutRequest) {
+	s.Helper()
+	ctx := context.Background()
+	priced, err := s.h.priceOrder(ctx, req.pricing("single-region"))
+	if err != nil {
+		s.Fatal(err)
+	}
+	cust, err := s.h.Store.GetCustomerByUserID(ctx, s.user)
+	if err != nil || cust == nil {
+		s.Fatalf("customer: %v, %v", cust, err)
+	}
+	if _, err := s.h.Store.CreditOnlyCheckout(ctx, req.order(cust.ID, "single-region", priced), nil); err != nil {
+		s.Fatal(err)
+	}
+}
+
+// paidByOlder asserts how many orders and debits there are, and that this
+// release placed none of them: it started and published nothing.
+func (s *keyShop) paidByOlder(orders int) {
+	s.Helper()
+	var gotOrders, debits int
+	s.scan(&gotOrders, `SELECT count(*) FROM orders`)
+	s.scan(&debits, `SELECT count(*) FROM credit_ledger WHERE reason = 'order-payment'`)
+	if gotOrders != orders || debits != orders || len(s.prod.types()) != 0 || s.launches.Load() != 0 {
+		s.Errorf("orders %d, debits %d, events %v, launches %d; want %d, %d, none, 0",
+			gotOrders, debits, s.prod.types(), s.launches.Load(), orders, orders)
+	}
+}
+
+// An earlier release of billing paid the order and kept no key, and its
+// Organization has not started. Then billing is replaced, and after it the
+// storefront: the older one repeats without a key, the new one asks. Both find
+// the payment, and no later request for this Organization pays.
+func TestCheckoutKey_QuestionAboutAnOrderOfAnOlderBilling_IsPlaced(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	s.olderBilling(xlFor("org-a"))
+	var order string
+	s.scan(&order, `SELECT id FROM orders`)
+	s.saysOrdered(s.post("", xlFor("org-a")), "org-a")
+	for range 2 {
+		if got := s.saysOrdered(s.post("attempt-1", question()), "org-a"); got != order {
+			t.Errorf("order %s is named, want %s", got, order)
+		}
+	}
+	s.saysOrdered(s.post("attempt-1", xlFor("org-a")), "org-a")
+	s.saysOrdered(s.post("attempt-2", xlFor("org-a")), "org-a")
+	s.paidByOlder(1)
+}
+
+// Billing is being replaced, and the older and the new release answer in turn:
+// the new one finds nothing and closes the key, then the first request arrives
+// late at the older one, which knows of no closed key. The payment counts.
+func TestCheckoutKey_OlderAndNewBillingInTurn_ThePaymentCounts(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	s.saysNotPlaced(s.post("attempt-1", question()))
+	s.olderBilling(xlFor("org-a"))
+	s.saysOrdered(s.post("attempt-1", question()), "org-a")
+	s.saysOrdered(s.post("attempt-2", xlFor("org-a")), "org-a")
+	s.paidByOlder(1)
+}
+
+// Only a paid order of the caller for this Organization answers his question:
+// not one for another Organization, not one still open, not a colleague's.
+func TestCheckoutKey_QuestionBesideOtherOrdersOfAnOlderBilling_IsNotPlaced(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	s.olderBilling(xlFor("org-b"))
+	s.saysNotPlaced(s.post("attempt-1", question()))
+
+	s.exec(`UPDATE orders SET tenant_id = 'org-a', status = 'pending'`)
+	s.saysNotPlaced(s.post("attempt-2", question()))
+
+	s.exec(`UPDATE orders SET status = 'completed'`)
+	rec := httptest.NewRecorder()
+	s.h.Checkout(rec, s.request("attempt-3", s.stranger, question()))
+	s.saysNotPlaced(rec)
+	s.paidByOlder(1)
+}
+
+// A key that is past its time answers for nothing any more: its order is found
+// as one without a key.
+func TestCheckoutKey_QuestionAfterTheKeysTime_IsPlaced(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	s.post("attempt-1", xlFor("org-a"))
+	s.exec(`UPDATE checkout_keys SET expires_at = now() - interval '1 second'`)
+	s.saysOrdered(s.post("attempt-1", question()), "org-a")
+	s.paid(1)
+}
+
 // Nobody learns anything about another customer's key, also not by its name.
 func TestCheckoutKey_QuestionAboutAnotherCustomersKey(t *testing.T) {
 	noCheckoutLimit(t)
