@@ -189,8 +189,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       "hub",
       "relay"
     ],
-    "visibility": "listed",
-    "class": "application",
+    "visibility": "unlisted",
+    "class": "platform-component",
     "lifecycle": "experimental",
     "version": "0.1.0",
     "depends": [],

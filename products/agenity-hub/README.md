@@ -1,8 +1,12 @@
 # Agenity hub
 
 The hub lets agent workspaces that run in different places work in one project.
-It is an Application Blueprint (`bp-agenity-hub`): a sovereign-admin installs it
-from the catalog. It is not part of the bootstrap kit and is off until installed.
+It is a platform component (`bp-agenity-hub`, `class: platform-component`): only
+a sovereign-admin installs it from the catalog or changes its values, because
+they decide on a public address and on the load balancer's annotations. A session
+of an Organization is refused. The catalog keeps every platform component
+unlisted: turn on "Show unlisted" on the Catalog page to find it. It is not part
+of the bootstrap kit and is off until installed.
 Its place in the model: [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md); the
 workspace itself is [`products/agenity`](../agenity/README.md). The hub has a
 folder of its own because the catalog, the release and the guards read one
@@ -26,6 +30,8 @@ without a way to the internet needs them copied there first.
 | `relay.serviceAnnotations` | what makes this Sovereign's load balancer take that address |
 | `relay.minPort`, `relay.maxPort` | the relay's UDP range, 40 ports by default, at most 100; a cloud may allow fewer ports on one load balancer |
 | `forwardedAddress.enabled` | off by default, see below |
+| `global.imageRegistry` | the Sovereign's own registry; empty pulls from the public ones |
+| `generatedSecrets.turn-secret.epoch` | 1 by default; a higher number gives the relay a new secret |
 
 With one of the two required values and not the other, the chart does not render
 and names the missing one. With neither it renders its ServiceAccount alone.
@@ -49,7 +55,7 @@ STRIDE, for the public UDP way in:
 | Spoofing, elevation | the relay serves only who holds a short-lived login, made with the relay's secret for a member of a room; without an invitation there is none |
 | Tampering, disclosure | the relay carries what the two workspaces encrypted between them; it cannot read or change it |
 | Repudiation | the hub logs to standard output |
-| Denial of service | limits per member and in all in the program; memory and processor limits on the Pod; a hub that is down stops no workspace, only what they say to each other |
+| Denial of service | limits per member and in all in the program; memory and processor limits on the Pod; while `forwardedAddress` is off, callers behind the gateway may share one limit; a hub that is down stops no workspace, only what they say to each other |
 | Reaching inward | the program and the network policy both refuse private ranges |
 
 ## The secret

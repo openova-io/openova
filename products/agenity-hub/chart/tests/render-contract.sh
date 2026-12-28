@@ -3,7 +3,8 @@
 #   1. the plain defaults render the ServiceAccount alone, half an answer or a
 #      wrong one is refused with the name of the missing value
 #   2. no Secret object, no value of one, and the hub's own secret only as a
-#      file from the secret store
+#      file from the secret store, by the role of its own account; a higher
+#      epoch is a new path
 #   3. without that file the hub does not start: the mount is required and the
 #      start command ends with 78 before it reaches the program
 #   4. no port on the nodes, and the load balancer carries each relay port
@@ -57,11 +58,16 @@ same "the secret as a literal" "$(yq -N "$HUB | [.env[] | select(.name == \"CHEP
 SA="$(yq -N ".spec.template.spec.serviceAccountName" "$D")"
 OBJECTS="$(yq -N 'select(.kind == "SecretProviderClass") | .spec.parameters.objects' "$R")"
 grep -qxF "  secretPath: mounted/data/acme/sa/$SA/turn-secret/e1" <<<"$OBJECTS" || fail "the secret is not at the path of the hub's own account $SA"
+same "the store's role" "$(yq -N 'select(.kind == "SecretProviderClass") | .spec.parameters.roleName' "$R")" "workload"
+render "${ON[@]}" --set generatedSecrets.turn-secret.epoch=2 >"$TMP/epoch.yaml"
+OBJECTS="$(yq -N 'select(.kind == "SecretProviderClass") | .spec.parameters.objects' "$TMP/epoch.yaml")"
+grep -qxF "  secretPath: mounted/data/acme/sa/$SA/turn-secret/e2" <<<"$OBJECTS" || fail "epoch 2 does not give the hub a new secret"
 echo "ok: no Secret and no value of one"
 
 # 3
 same "CSI volume" "$(yq -N ".spec.template.spec.volumes[] | select(.name == \"secrets\") | .csi.driver" "$D")" "secrets-store.csi.k8s.io"
 same "mount" "$(yq -N "$HUB | .volumeMounts[] | select(.name == \"secrets\") | .mountPath" "$D")" "/var/run/secrets/openova"
+same "runAsNonRoot" "$(yq -N ".spec.template.spec.securityContext.runAsNonRoot" "$D")" "true"
 same "command" "$(yq -N "$HUB | .command | join(\" \")" "$D")" "/bin/sh -c"
 yq -N "$HUB | .args[0]" "$D" >"$TMP/start.raw"
 # The same text with the folder and the program moved into this test's folder.
@@ -80,6 +86,7 @@ echo "ok: no start without the secret's file"
 if grep -qi 'type: *NodePort' "$R"; then fail "a Service of type NodePort"; fi
 same "node ports that are not 0" "$(yq -N 'select(.kind == "Service") | .spec.ports[] | select((.nodePort // 0) != 0) | .name' "$R" | xargs)" ""
 same "allocateLoadBalancerNodePorts" "$(yq -N ".spec.allocateLoadBalancerNodePorts" "$L")" "false"
+same "externalTrafficPolicy" "$(yq -N ".spec.externalTrafficPolicy" "$L")" "Local"
 same "relay ports without nodePort 0" "$(yq -N "[.spec.ports[] | select(has(\"nodePort\") | not)] | length" "$L")" "0"
 same "relay ports" "$(yq -N ".spec.ports[].port" "$L" | xargs)" "3478 $(seq -s ' ' 49160 49199)"
 same "protocols" "$(yq -N ".spec.ports[].protocol" "$L" | sort -u)" "UDP"

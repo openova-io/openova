@@ -4,10 +4,10 @@ metadata:
   name: bp-agenity-hub
 spec:
   version: 0.1.0
-  class: application
+  class: platform-component
   # Becomes `supported` once an installation has proven it (README, "Proof").
   lifecycle: experimental
-  visibility: listed
+  visibility: unlisted
   card:
     title: Agenity hub
     summary: One project for agent workspaces that run in different places. The workspaces meet here, by invitation, and talk over its relay when they cannot reach each other.
@@ -83,5 +83,26 @@ spec:
             type: boolean
             default: false
             description: Read the caller's address from X-Forwarded-For. Only where the proxy in front sets that header itself and sees the caller's real address.
+      global:
+        type: object
+        additionalProperties: false
+        properties:
+          imageRegistry:
+            type: string
+            default: ""
+            description: The Sovereign's own registry, from which both images are pulled. Empty pulls each image from its public registry.
+      generatedSecrets:
+        type: object
+        additionalProperties: false
+        properties:
+          turn-secret:
+            type: object
+            additionalProperties: false
+            properties:
+              epoch:
+                type: integer
+                minimum: 1
+                default: 1
+                description: A higher number gives the relay a new shared secret. Calls that run at that moment ask for new credentials.
   manifests:
     chart: bp-agenity-hub

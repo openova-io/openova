@@ -485,6 +485,10 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	if !h.platformComponentChangeAllowed(w, r, cur, &body) {
+		return
+	}
+
 	// If the caller is changing the blueprintRef.version OR parameters,
 	// re-validate against the target Blueprint's configSchema. The
 	// catalog is the source-of-truth for both.
@@ -1204,4 +1208,50 @@ func stringsFromAnySlice(in []interface{}) []string {
 		}
 	}
 	return out
+}
+
+// platformComponentChangeAllowed keeps the version and the values of a
+// platform component to the sovereign-admin, also where the component runs in
+// an Organization's own namespace: the Organization's route accepts its
+// session for its own objects without a tier. It answers the request itself
+// when it returns false. The class is read from the Blueprint that the live
+// object names; a catalog that does not answer refuses the change, a Blueprint
+// that has left the catalog has no class to hold against it.
+func (h *Handler) platformComponentChangeAllowed(w http.ResponseWriter, r *http.Request, cur *unstructured.Unstructured, body *applicationUpdateRequest) bool {
+	version := ""
+	if body.BlueprintRef != nil {
+		version = strings.TrimSpace(body.BlueprintRef.Version)
+	}
+	if version == "" && body.Parameters == nil {
+		return true
+	}
+	ctx := r.Context()
+	if h.catalogClient == nil || !auth.OrgConfined(ctx) || mayInstallPlatformComponent(auth.ClaimsFromContext(ctx)) {
+		return true
+	}
+	name, _, _ := unstructured.NestedString(cur.Object, "spec", "blueprintRef", "name")
+	if name == "" && body.BlueprintRef != nil {
+		name = body.BlueprintRef.Name
+	}
+	if version == "" {
+		version, _, _ = unstructured.NestedString(cur.Object, "spec", "blueprintRef", "version")
+	}
+	token := applicationSessionToken(r)
+	bp, err := h.catalogClient.GetVersion(ctx, name, version, token)
+	if errors.Is(err, ErrBlueprintNotFound) {
+		bp, err = h.catalogClient.Get(ctx, name, token)
+	}
+	if errors.Is(err, ErrBlueprintNotFound) {
+		return true
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "catalog-upstream", "detail": err.Error()})
+		return false
+	}
+	class, _ := blueprintClassLifecycle(bp)
+	if ref := instances.ClassLifecycleRefusal(name, class, "", false); ref != nil {
+		writeJSON(w, ref.Status, map[string]string{"error": ref.Code, "detail": ref.Message})
+		return false
+	}
+	return true
 }

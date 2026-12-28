@@ -37,7 +37,8 @@
 //     duplicated CR-write logic),
 //   - applies NO applicationInstallCallerAuthorized tier gate: reaching this
 //     route already proves an Org-scoped session confined to its own Org by
-//     resolveOrganization's binding — that IS the authz boundary.
+//     resolveOrganization's binding — that IS the authz boundary. The core
+//     still refuses such a session a platform component (spec.class).
 //
 // The Sovereign surface stays sealed: `/api/v1/sovereigns/{id}/applications`
 // is unchanged and still 403s org sessions. Only the dedicated
@@ -158,7 +159,8 @@ func (h *Handler) HandleOrgApplicationInstall(w http.ResponseWriter, r *http.Req
 
 	// No applicationInstallCallerAuthorized tier gate: reaching this
 	// OrgScopeGuard-allowlisted, own-org-bound route IS the authz boundary
-	// for an Org-scoped session (it can only ever touch its own Org).
+	// for an Org-scoped session (it can only ever touch its own Org). A
+	// platform component is refused to it by the core.
 	h.installApplicationCore(w, r, dep, depID, body)
 }
 

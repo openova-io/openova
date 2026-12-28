@@ -395,9 +395,12 @@ func (h *Handler) HandleApplicationInstall(w http.ResponseWriter, r *http.Reques
 // (HandleOrgApplicationInstall, addressed by the OrgScopeGuard-allowlisted
 // `/api/v1/org/applications` route). The caller is responsible for resolving
 // `dep`, decoding+normalizing+validating `body`, and applying the right
-// authz BEFORE calling this — the core reimplements NO authz so the two
+// authz BEFORE calling this — the core reimplements NO tier gate so the two
 // callers can apply their own (tier-admin for the sovereign path; own-org
-// binding for the org path). `body.OrganizationRef` MUST already be the
+// binding for the org path). What the Blueprint itself reserves is decided
+// here, for both: a platform component is refused to a session of an
+// Organization, a deprecated Blueprint to everyone (contract C1, the same
+// rule as the instance route). `body.OrganizationRef` MUST already be the
 // resolved Org identity (the org path forces it to the tenant's real
 // namespace before calling).
 func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request, dep *Deployment, depID string, body applicationInstallRequest) {
@@ -426,6 +429,12 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 		h.log.Warn("application install: catalog fetch failed",
 			"depId", depID, "blueprint", body.BlueprintRef.Name, "version", body.BlueprintRef.Version, "err", err)
 		writeApplicationInstallSoftError(w, "catalog-upstream", http.StatusBadGateway, err.Error())
+		return
+	}
+
+	class, lifecycle := blueprintClassLifecycle(bp)
+	if ref := instances.ClassLifecycleRefusal(body.BlueprintRef.Name, class, lifecycle, mayInstallPlatformComponent(auth.ClaimsFromContext(r.Context()))); ref != nil {
+		writeApplicationInstallSoftError(w, ref.Code, ref.Status, ref.Message)
 		return
 	}
 
@@ -940,6 +949,13 @@ func validateApplicationInstallRequest(req applicationInstallRequest) (string, b
 	return "", true
 }
 
+// mayInstallPlatformComponent reports whether the caller may install a
+// platform component or change its values: a sovereign-admin, never a session
+// that is confined to an Organization.
+func mayInstallPlatformComponent(claims *auth.Claims) bool {
+	return applicationInstallCallerAuthorized(claims) && !auth.ClaimsAreOrgScoped(claims)
+}
+
 // applicationInstallCallerAuthorized — same authorization shape as
 // rbacAssignCallerAuthorized + policyModeCallerAuthorized: realm-role
 // check OR custom `tier` claim. Conservative-by-default: any
@@ -1166,6 +1182,18 @@ func blueprintConfigSchema(bp *CatalogBlueprint) interface{} {
 		return nil
 	}
 	return spec["configSchema"]
+}
+
+// blueprintClassLifecycle reads spec.class and spec.lifecycle (contract C1);
+// a Blueprint that declares none gives empty strings.
+func blueprintClassLifecycle(bp *CatalogBlueprint) (class, lifecycle string) {
+	if bp == nil || bp.Raw == nil {
+		return "", ""
+	}
+	spec, _ := bp.Raw["spec"].(map[string]interface{})
+	class, _ = spec["class"].(string)
+	lifecycle, _ = spec["lifecycle"].(string)
+	return class, lifecycle
 }
 
 // applicationSessionToken extracts the catalyst-api session token from
