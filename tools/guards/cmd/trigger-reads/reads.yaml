@@ -273,6 +273,11 @@ accepted:
     path: scripts/standing-gate.py
     reason: not changed in 30 days; owed (read by scripts/gate-parent-job.sh:832)
   - workflow: .github/workflows/foundation-gate.yaml
+    path: products/catalyst/bootstrap/ui
+    reason: a folder of the release under test, copied from its Job image into
+      the browser image; the pull request's check reads only its lock file and
+      e2e/, which start the workflow (named by scripts/gate-parent-job.sh)
+  - workflow: .github/workflows/foundation-gate.yaml
     path: scripts/playwright-chromium-install.sh
     reason: not changed in 30 days; owed (read by
       .github/workflows/foundation-gate.yaml:307)
