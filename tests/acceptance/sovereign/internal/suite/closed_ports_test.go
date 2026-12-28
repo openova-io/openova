@@ -2,9 +2,9 @@ package suite
 
 import (
 	"encoding/json"
+	"io/fs"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -54,34 +54,27 @@ func TestGatePolicyAdmitsEveryProbedPort(t *testing.T) {
 	// WAF-4 takes its ports from the listeners of the Gateways: the ports every
 	// pack sets, and the defaults of the bootstrap kit for a pack that sets none.
 	gatewayPort := regexp.MustCompile(`(\w+_GATEWAY_HTTPS?_PORT)(?:: "|:=)(\d+)`)
-	var packs []string
+	template := os.DirFS(root + "clusters/_template")
 	for _, pattern := range []string{"providers/*/variables/provider-variables.yaml", "bootstrap-kit/*.yaml"} {
-		files, err := filepath.Glob(root + "clusters/_template/" + pattern)
+		files, err := fs.Glob(template, pattern)
 		if err != nil {
 			t.Fatal(err)
 		}
 		ports := 0
 		for _, file := range files {
-			text, err := os.ReadFile(file)
+			text, err := fs.ReadFile(template, file)
 			if err != nil {
 				t.Fatal(err)
 			}
-			ports += len(gatewayPort.FindAll(text, -1))
+			for _, m := range gatewayPort.FindAllStringSubmatch(string(text), -1) {
+				ports++
+				if port, _ := strconv.Atoi(m[2]); !slices.Contains(admitted["TCP"], port) {
+					t.Errorf("WAF-4 probes TCP %d (%s of %s), which the policy of the gate's Job does not admit", port, m[1], file)
+				}
+			}
 		}
 		if ports == 0 {
 			t.Fatalf("%s: no port of a Gateway was found in %d files", pattern, len(files))
-		}
-		packs = append(packs, files...)
-	}
-	for _, pack := range packs {
-		text, err := os.ReadFile(pack)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, m := range gatewayPort.FindAllStringSubmatch(string(text), -1) {
-			if port, _ := strconv.Atoi(m[2]); !slices.Contains(admitted["TCP"], port) {
-				t.Errorf("WAF-4 probes TCP %d (%s of %s), which the policy of the gate's Job does not admit", port, m[1], pack)
-			}
 		}
 	}
 
