@@ -1276,14 +1276,10 @@ data:
             fi
             # tofu-pre-hold END
             {{- /*
-             SOV-679 — what the hold leaves open to the cloud a region runs ON:
-             the cloud's API (the disk driver creates and attaches disks for
-             every pod that (re)schedules during the hold, #4596) and the
-             region's object storage (the databases archive there). The step
-             knows no cloud: cloud-opening reads each region's own variables
-             and writes one list of egress rules per region. A region whose
-             variables name no cloud API fails here, by its name, before any
-             region is under the hold.
+             SOV-679 — the hold leaves open the cloud a region runs ON: its API
+             (disks for pods that (re)schedule, #4596) and its object storage.
+             cloud-opening reads them from each region's own variables; a region
+             that names none fails here, before any region is under the hold.
             */}}
             # cloud-opening BEGIN
             if [ "${ENFORCE_CIDR_BLOCK}" = "true" ] && [ "${DEFAULT_DENY_EGRESS}" = "true" ]; then
@@ -1431,10 +1427,7 @@ data:
                  applies whichever branch emitted it.
                 */}}
               fi
-              {{- /*
-               SOV-679 — the manifest without a cloud is the base of every
-               region; region-A's own cloud opening goes into region-A's.
-              */}}
+              {{- /* SOV-679 — the base of every region, then region-A's own opening. */}}
               # cloud-opening-primary BEGIN
               [ ! -f /work/egress-deny.yaml ] || cp /work/egress-deny.yaml /work/egress-deny-common.yaml
               if [ "${DEFAULT_DENY_EGRESS}" = "true" ]; then

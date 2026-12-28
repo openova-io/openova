@@ -48,7 +48,7 @@ var packs = map[string]region{
 		// Another region, the names of machines and balancers anybody rents
 		// there, and the same hosts on another port.
 		shut: []string{
-			"ec2.us-east-1.amazonaws.com:443", "s3.us-east-1.amazonaws.com:443", "a-host.compute.eu-west-1.amazonaws.com:443",
+			"ec2.us-east-1.amazonaws.com:443", "s3.us-east-1.amazonaws.com:443", "a-host.eu-west-1.compute.amazonaws.com:443",
 			"a-balancer.elb.eu-west-1.amazonaws.com:443", "ec2.eu-west-1.amazonaws.com:80", "169.254.169.254:443",
 		},
 	},
@@ -290,8 +290,9 @@ func TestOpeningRefuses(t *testing.T) {
 		{keyEndpoints, `["api.example.test"]`, "is no http or https address"},
 		{keyEndpoints, `["https://api.example.test:99999"]`, "names no port"},
 		{keyStorage, "obs.example.test", "is no http or https address"},
+		{keyStorage, "", "is no http or https address"},
 	} {
-		vars := map[string]string{keyRanges: `["198.51.100.0/24"]`, keyEndpoints: "[]"}
+		vars := map[string]string{keyRanges: `["198.51.100.0/24"]`, keyEndpoints: "[]", keyStorage: "https://obs.example.test"}
 		vars[c.key] = c.value
 		if o, err := Opening(vars); err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), c.key) {
 			t.Errorf("%s=%s: %v, want an error with %q\n%s", c.key, c.value, err, c.want, o)

@@ -19,9 +19,9 @@
 //   - OBJECT_STORAGE_ENDPOINT: the region's object storage, opened by the same
 //     rule. One inside the cluster needs no opening.
 //
-// A region that names neither ranges nor endpoints is an error with the
-// region's name, found before the hold begins: without them its disks and its
-// archives stop for as long as the hold lasts.
+// A region that names neither ranges nor endpoints, or no object storage, is an
+// error with the region's name, found before the hold begins: without them its
+// disks and its archives stop for as long as the hold lasts.
 package cloudopening
 
 import (
@@ -134,13 +134,11 @@ func Opening(vars map[string]string) (string, error) {
 		}
 		rules = append(rules, r...)
 	}
-	if s := strings.TrimSpace(vars[keyStorage]); s != "" {
-		r, err := endpoint(s)
-		if err != nil {
-			return "", fmt.Errorf("%s: %w", keyStorage, err)
-		}
-		rules = append(rules, r...)
+	r, err := endpoint(strings.TrimSpace(vars[keyStorage]))
+	if err != nil {
+		return "", fmt.Errorf("its object storage, %s: %w", keyStorage, err)
 	}
+	rules = append(rules, r...)
 	if slices.ContainsFunc(rules, func(r rule) bool { return len(r.ToFQDNs) > 0 }) {
 		rules = append([]rule{lookups}, rules...)
 	}
