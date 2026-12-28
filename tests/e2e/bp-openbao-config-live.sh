@@ -678,10 +678,14 @@ HR="$BAO_ADDR/v1/secret/data/openova/apps/machine-ops"
   && [ "$(code "${O[@]}" -X POST -d '{"data":{"password":"x"}}' "$HR/other/e1")" = 403 ] \
   && pass "L10 sovereign-ops writes the reader path machine-ops/cloud-credential/e1 of handoverReaders and is refused machine-ops/other/e1" \
   || fail "L10 sovereign-ops could not write machine-ops/cloud-credential/e1, or wrote machine-ops/other/e1"
-for p in catalyst/tofu-phase0-archive catalyst/other/x sso/x; do "${CURL[@]}" "${RT[@]}" -X POST -o /dev/null -d '{"data":{"bundle":"b"}}' "$BAO_ADDR/v1/secret/data/$p"; done
+for p in catalyst/tofu-phase0-archive catalyst/tofu-phase0-archive/0a/000 catalyst/other/x sso/x; do "${CURL[@]}" "${RT[@]}" -X POST -o /dev/null -d '{"data":{"bundle":"b"}}' "$BAO_ADDR/v1/secret/data/$p"; done
 has "$("${CURL[@]}" "${O[@]}" "$AR")" '"data":{"bundle":"b"}' && [ "$(code "${O[@]}" -X POST -d '{"data":{"bundle":"x"}}' "$AR")" = 403 ] \
   && [ "$(code "${O[@]}" "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive")" = 200 ] \
   && pass "L10 sovereign-ops reads the hand-over archive and its metadata and cannot rewrite it" || fail "L10 sovereign-ops archive read, or it rewrote the archive"
+# SOV-655: the parts of the archive lie below its index.
+has "$("${CURL[@]}" "${O[@]}" "$AR/0a/000")" '"data":{"bundle":"b"}' && [ "$(code "${O[@]}" -X POST -d '{"data":{"bundle":"x"}}' "$AR/0a/000")" = 403 ] \
+  && [ "$(code "${O[@]}" -X LIST "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive/0a")" = 200 ] \
+  && pass "L10 sovereign-ops reads and lists the parts of the hand-over archive and cannot rewrite one" || fail "L10 sovereign-ops archive part read or list, or it rewrote a part"
 [ "$(code "${O[@]}" "$BAO_ADDR/v1/secret/data/catalyst/other/x")" = 403 ] && [ "$(code "${O[@]}" -X POST -d '{"data":{"k":"v"}}' "$BAO_ADDR/v1/secret/data/catalyst/other/x")" = 403 ] \
   && [ "$(code "${O[@]}" -X POST -d '{"data":{"k":"v"}}' "$BAO_ADDR/v1/secret/data/catalyst/mothership/cloud/p1")" = 403 ] && [ "$(code "${O[@]}" "$BAO_ADDR/v1/secret/data/sso/x")" = 403 ] \
   && [ "$(code "${O[@]}" -X LIST "$BAO_ADDR/v1/secret/metadata/catalyst")" = 403 ] && [ "$(code "${O[@]}" -X DELETE "$BAO_ADDR/v1/secret/metadata/catalyst/tofu/sovereign-base-inputs")" = 403 ] \
@@ -691,7 +695,8 @@ CT2="$("${CURL[@]}" "${O[@]}" -X POST -d '{}' "$BAO_ADDR/v1/transit/datakey/plai
 [ -n "$CT2" ] && [ "$(code "${O[@]}" -X POST -d "{\"ciphertext\":\"$CT2\"}" "$BAO_ADDR/v1/transit/decrypt/tofu-state")" = 200 ] \
   && pass "L10 sovereign-ops encrypts and decrypts with the state key" || fail "L10 sovereign-ops could not use the state key"
 [ "$(code "${O[@]}" -X DELETE "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive")" = 204 ] && [ "$(code "${RT[@]}" "$AR")" = 404 ] \
-  && pass "L10 sovereign-ops deletes the hand-over archive, every version" || fail "L10 sovereign-ops could not delete the hand-over archive"
+  && [ "$(code "${RT[@]}" "$AR/0a/000")" = 200 ] && [ "$(code "${O[@]}" -X DELETE "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive/0a/000")" = 204 ] && [ "$(code "${RT[@]}" "$AR/0a/000")" = 404 ] \
+  && pass "L10 sovereign-ops deletes the hand-over archive and its parts, every version" || fail "L10 sovereign-ops could not delete the hand-over archive"
 
 # ── L14 PRD-607: a workload signs with its own transit keys and reads their
 # public keys in every region (on A and B, before L11 rewrites the accessor) ──

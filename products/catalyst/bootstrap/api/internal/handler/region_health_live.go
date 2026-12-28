@@ -264,7 +264,7 @@ func (h *Handler) refreshLiveRegionCensus(ctx context.Context, dep *Deployment) 
 	// in-memory loss a catalyst-api restart causes (#4000/#5488), which
 	// matters here because the post-handover chroot is exactly the process
 	// that restarts most often.
-	res := secondaryKubeconfigsForCutover(dep)
+	res := secondaryKubeconfigsForCutover(dep, childDeployments(h)...)
 	if res.expected > len(res.paths) {
 		h.log.Debug("region census: live re-derivation skipped — fewer secondary kubeconfigs resolvable than the spec declares (#5600)",
 			"id", dep.ID, "expected", res.expected, "resolved", len(res.paths))
@@ -287,7 +287,7 @@ func (h *Handler) refreshLiveRegionCensus(ctx context.Context, dep *Deployment) 
 
 	// #6815 — decorate with the node-side census. HRReady/HRTotal count
 	// HelmReleases, so a region that converged on FEWER machines than the spec
-	// asked for reads perfectly healthy; hw307 ran 12+ hours with one ACTIVE
+	// asked for reads perfectly healthy; one installation ran 12+ hours with one ACTIVE
 	// worker that never joined k3s and nothing reported it. A region we cannot
 	// list is OMITTED from the census rather than recorded as 0 — see
 	// WithNodeCensus.

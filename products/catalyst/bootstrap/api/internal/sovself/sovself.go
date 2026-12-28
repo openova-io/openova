@@ -177,7 +177,12 @@ type Route struct {
 
 // New returns the route. It reads the cluster only when a request comes.
 func New(resolve Resolver, log *slog.Logger) *Route {
-	return newRoute(resolve, log, inCluster, os.Getenv, time.Now)
+	return NewWithClient(resolve, log, inCluster)
+}
+
+// NewWithClient is New with the source of the Kubernetes client it reads with.
+func NewWithClient(resolve Resolver, log *slog.Logger, newClient func() (kubernetes.Interface, error)) *Route {
+	return newRoute(resolve, log, newClient, os.Getenv, time.Now)
 }
 
 func newRoute(resolve Resolver, log *slog.Logger, newClient func() (kubernetes.Interface, error), env func(string) string, now func() time.Time) *Route {
@@ -248,12 +253,18 @@ func (rt *Route) Serve(w http.ResponseWriter, r *http.Request) {
 // answers, read and kept the same way.
 func (rt *Route) MothershipOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if rt.current().mode != ModeMothership {
+		if !rt.Mothership() {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "not-in-mothership-mode"})
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// Mothership tells whether this process serves a parent. A mode that cannot
+// be read on a Sovereign counts as no.
+func (rt *Route) Mothership() bool {
+	return rt.current().mode == ModeMothership
 }
 
 // current returns the kept answer while it is younger than CacheTTL, and
