@@ -781,13 +781,11 @@ data:
      Each region runs bp-harbor and its HelmRepositories point at its own, so it
      must hold the release's closure (#5359). Per follower, through its admin
      kubeconfig (/secondary-kubeconfigs, optional: empty on a single region, a
-     no-op): (1) a coredns-custom pin of registry.<fqdn> to THAT region's gateway
-     (its load balancer address); (2) its ghcr-pull dockerconfig copied into the harbor ns (a
-     secretKeyRef cannot cross namespaces) and its harbor-admin converged; (3) the
-     shared script, the release key, the version and the addresses that region's own
-     document reads from as a region-local ConfigMap
-     and the rendered Job (default SA in the harbor ns, the follower runs no
-     cutover release), whose closure-copy copies and verifies the same release.
+     no-op): (1) a coredns-custom pin of registry.<fqdn> to THAT region's gateway;
+     (2) its ghcr-pull dockerconfig in the harbor ns and its harbor-admin converged;
+     (3) a region-local ConfigMap (the shared script, the release key, the version,
+     the region's own addresses) and the rendered Job (default SA in the harbor ns,
+     no cutover release there), whose closure-copy copies and verifies the release.
     */}}
     echo "[harbor-prewarm] #6764 secondary-region Harbor prewarm leg (prewarmSecondaryHarbor=true)"
     sec_any="false"
@@ -799,17 +797,14 @@ data:
       echo "[harbor-prewarm] #6764 secondary region ${region}: prewarming its OWN local Harbor (ns ${SECONDARY_HARBOR_NAMESPACE})"
 
       {{- /*
-       (1) region-local CoreDNS pin — registry.<fqdn> -> THIS region's gateway,
-       by the same function as the primary's, through the region admin
-       kubeconfig; the in-region Job's readiness probe blocks until CoreDNS
-       serves the addresses it left in _pin_ips.
+       (1) region-local CoreDNS pin by the same function as the primary's; the
+       in-region Job's readiness probe blocks until CoreDNS serves _pin_ips.
       */}}
       install_coredns_registry_pin "${skc}" "#6764 secondary region ${region}"
 
       {{- /*
-       (2) copy THIS region's OWN ghcr dockerconfig into the harbor ns so the
-       in-region Job can secretKeyRef it (cross-namespace secretKeyRef forbidden).
-       Strip server-managed metadata; keep .type + .data.
+       (2) copy THIS region's OWN ghcr dockerconfig into the harbor ns (a
+       secretKeyRef cannot cross namespaces) without its server-managed metadata.
       */}}
       if ! kubectl --kubeconfig "${skc}" -n "${SECONDARY_GHCR_SOURCE_NAMESPACE}" get secret "${SECONDARY_GHCR_SOURCE_SECRET}" -o json 2>/dev/null \
         | jq --arg n "${SECONDARY_GHCR_DEST_SECRET}" --arg ns "${SECONDARY_HARBOR_NAMESPACE}" \
@@ -821,14 +816,11 @@ data:
 
       {{- /*
        (2b) The Sovereign has ONE Harbor admin password (SEC-234), also where
-       each region's registry keeps its own database (ADR-0048). bp-harbor in the
-       secondary region generates its OWN random harbor-admin Secret on first
-       install, which a Harbor on a shared database rejects (401): on hw307 (2026-11-06)
-       all 70 secondary-region pushes failed with "unauthorized". Converge the
-       secondary's harbor-admin Secret on the primary's password (this Job
-       already holds it as HARBOR_PASSWORD); bp-harbor's lookup re-emits the
-       stored bytes on every reconcile and reflector mirrors the Secret into
-       catalyst, so the fix is durable.
+       each region's registry keeps its own database (ADR-0048). The secondary's
+       bp-harbor generates its OWN random harbor-admin on first install, which a
+       Harbor on a shared database rejects (401; hw307, 2026-11-06: all 70 pushes).
+       Converge it on the primary's (HARBOR_PASSWORD); bp-harbor's lookup re-emits
+       the stored bytes and reflector mirrors them into catalyst, so it is durable.
       */}}
       if [ -n "${HARBOR_PASSWORD:-}" ]; then
         _sec_pw_b64=$(printf '%s' "${HARBOR_PASSWORD}" | base64 | tr -d '\n')
@@ -845,26 +837,21 @@ data:
       fi
 
       {{- /*
-       (2c) SOV-660: where THIS region reads. The endpoints of the other
-       registries and the address of a candidate's kit depend on the region's
-       cloud, so in a pair of two clouds they are not the primary's; the
-       network rules of the region (slot 26) admit those of its own document,
-       the one its slots are substituted from.
+       (2c) SOV-660: the endpoints of the other registries and the address of a
+       candidate's kit depend on the region's cloud, so they come from the region's
+       own document, the one its slots, and so its network rules, are rendered from.
       */}}
       if ! kubectl --kubeconfig "${skc}" -n flux-system get configmap sovereign-variables -o json >/tmp/sec-variables.json; then
         echo "[harbor-prewarm] FATAL: #6764 secondary region ${region}: its ConfigMap flux-system/sovereign-variables cannot be read, so the addresses this region pulls from are not known and its copy is not started" >&2
         exit 1
       fi
       sec_endpoints=$(jq -r '.data.ORIGIN_PROXY_ENDPOINTS_JSON // ""' /tmp/sec-variables.json)
-      sec_kit=""
-      if [ -n "${RELEASE_CANDIDATE}" ]; then sec_kit=$(jq -r '.data.CATALOG_URL // ""' /tmp/sec-variables.json); fi
+      sec_kit=$([ -z "${RELEASE_CANDIDATE}" ] || jq -r '.data.CATALOG_URL // ""' /tmp/sec-variables.json)
 
       {{- /*
-       (3) distribute the shared script, the release key, the version the
-       primary copied and the region's own addresses (2c) into a region-local
-       ConfigMap, then (re)create the Job (delete a prior attempt first — a Job
-       pod template is immutable). Only __REGION__ and __REGISTRY_PIN_IP__ are
-       substituted.
+       (3) the region-local ConfigMap, then the Job anew (delete a prior attempt
+       first: a Job pod template is immutable). Only __REGION__ and
+       __REGISTRY_PIN_IP__ are substituted.
       */}}
       echo "[harbor-prewarm] #7938 secondary region ${region}: also mirrors the pins of ${UPSTREAM_BRANCH} — closure-copy of release ${_cc_version} into this region's registry"
       kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" create configmap cutover-secondary-harbor-prewarm \

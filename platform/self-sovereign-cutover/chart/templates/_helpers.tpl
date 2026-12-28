@@ -245,8 +245,7 @@ affinity:
 {{/*
 closureCopyEnv: where sovereign-ops closure-copy reads and writes, one env entry per
 key of closureCopy (values.yaml), the same for step 03 and the follower's copy.
-Not here: originProxyEndpointsJSON and candidateKit, which differ per region when
-the regions lie in two clouds; the follower's come from its own document.
+Not here: originProxyEndpointsJSON and candidateKit, which depend on the region's cloud.
 */}}
 {{- define "bp-self-sovereign-cutover.closureCopyEnv" -}}
 {{- range $name, $key := dict "ORIGIN_REGISTRY_HOST" "originHost" "ORIGIN_REGISTRY_SCHEME" "originScheme" "ORIGIN_REGISTRY_CA_B64" "originCAB64"
