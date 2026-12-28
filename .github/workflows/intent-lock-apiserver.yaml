@@ -45,6 +45,8 @@ on:
       - 'clusters/_template/**'
       - 'core/controllers/access/**'
       - 'core/cmd/sovereign-ops/internal/firstboot/derive.go'
+      - 'docs/RUNBOOKS.md'
+      - 'docs/adr/0033-access-plane.md'
       - 'core/cmd/sovereign-ops/internal/firstboot/testdata/*-2-primary/flux-bootstrap.yaml'
       - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
       - 'infra/providers/*/day2/objectbucket/variables.tf'
