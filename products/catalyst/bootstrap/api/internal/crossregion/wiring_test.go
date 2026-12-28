@@ -166,7 +166,7 @@ func TestWriteWiringAsksEveryKustomizationToReconcile(t *testing.T) {
 		name, body := patchOf(t, a)
 		meta, _ := body["metadata"].(map[string]any)
 		annotations, _ := meta["annotations"].(map[string]any)
-		if annotations[reconcileRequestedAt] == nil || len(annotations) != 1 || len(meta) != 1 || len(body) != 1 {
+		if annotations[reconcileRequestedAt] == nil || annotations[wiringRequested] == nil || len(annotations) != 2 || len(meta) != 1 || len(body) != 1 {
 			t.Errorf("patch of %s is more than the request to reconcile: %v", name, body)
 		}
 		asked = append(asked, name)
@@ -177,8 +177,9 @@ func TestWriteWiringAsksEveryKustomizationToReconcile(t *testing.T) {
 
 	// One refusal does not keep the next one from being asked.
 	cs, dyn = wiringRig(t, currentRelease())
+	refuse := true
 	dyn.PrependReactor("patch", "kustomizations", func(a k8stesting.Action) (bool, runtime.Object, error) {
-		if a.(k8stesting.PatchAction).GetName() == "sovereign-tls" {
+		if refuse && a.(k8stesting.PatchAction).GetName() == "sovereign-tls" {
 			return true, nil, errors.New("refused")
 		}
 		return false, nil, nil
@@ -190,13 +191,121 @@ func TestWriteWiringAsksEveryKustomizationToReconcile(t *testing.T) {
 	if n := len(writes(dyn.Actions())); n != 2 {
 		t.Errorf("%d Kustomizations asked, want 2", n)
 	}
+
+	// The refused request is repeated on every pass until it is accepted, also
+	// though every value is in force by now; the accepted one is not.
+	for pass, want := range [][]string{{"sovereign-tls"}, {"sovereign-tls"}, nil} {
+		refuse = pass == 0
+		dyn.ClearActions()
+		changed, err := WriteWiring(context.Background(), cs, dyn, both, map[string]string{pairSwitch: "true"}, testTimeout, nil)
+		if changed || (err != nil) != refuse {
+			t.Errorf("repeat %d: changed=%v err=%v", pass, changed, err)
+		}
+		var asked []string
+		for _, a := range writes(dyn.Actions()) {
+			name, _ := patchOf(t, a)
+			asked = append(asked, name)
+		}
+		if !reflect.DeepEqual(asked, want) {
+			t.Errorf("repeat %d: asked %v, want %v", pass, asked, want)
+		}
+	}
+}
+
+// regionRepository is the source of the region's folder in the Sovereign's Git.
+func regionRepository() *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": helmwatch.GitRepositoryGVR.Group + "/" + helmwatch.GitRepositoryGVR.Version, "kind": "GitRepository",
+		"metadata": map[string]any{"name": regionSource, "namespace": helmwatch.FluxNamespace},
+	}}
+}
+
+// asksOfGit counts the requests to fetch the region's folder.
+func asksOfGit(actions []k8stesting.Action) int {
+	n := 0
+	for _, a := range writes(actions) {
+		if a.GetResource() == helmwatch.GitRepositoryGVR {
+			n++
+		}
+	}
+	return n
+}
+
+// A value in force in the cluster is no proof that Git holds it: Git is asked
+// too, wherever Git holds the region. At the first boot it does not yet.
+func TestWriteWiringGivesGitAValueThatIsInForceAlready(t *testing.T) {
+	values := map[string]string{pairSwitch: "true"}
+	fromGit := listed(kitKustomization, nil)
+	fromGit.SetLabels(map[string]string{fluxOwnerLabel: regionSource})
+	for name, c := range map[string]struct {
+		owner map[string]string
+		kit   *unstructured.Unstructured
+		calls int
+	}{
+		"Flux owns the ConfigMap":                      {map[string]string{fluxOwnerLabel: regionSource}, fromGit, 1},
+		"Git holds the region but not yet its wiring":  {nil, fromGit, 1},
+		"first boot, no folder of the region in a Git": {nil, listed(kitKustomization, nil), 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cs, dyn := wiringRig(t, []*unstructured.Unstructured{c.kit, regionRepository()}, configMap(WiringConfigMap, c.owner, values))
+			git := &recordedGit{}
+			changed, err := WriteWiring(context.Background(), cs, dyn, []string{kitKustomization}, values, testTimeout, git)
+			if err != nil || changed != (c.calls == 1) {
+				t.Fatalf("changed=%v err=%v", changed, err)
+			}
+			if len(git.calls) != c.calls || c.calls == 1 && !reflect.DeepEqual(git.calls[0], values) {
+				t.Errorf("Git got %v, want %d calls with every value", git.calls, c.calls)
+			}
+			if n := asksOfGit(dyn.Actions()); n != c.calls {
+				t.Errorf("the repository was asked %d times, want %d", n, c.calls)
+			}
+			if n := len(writes(cs.Actions())); n != 0 {
+				t.Errorf("%d writes of a ConfigMap that holds the value", n)
+			}
+		})
+	}
+}
+
+// heldGit holds every value already: nothing is left to commit.
+type heldGit struct{}
+
+func (heldGit) SetWiring(context.Context, kubernetes.Interface, map[string]string) (bool, error) {
+	return false, nil
+}
+
+func TestWriteWiringRepeatsTheRequestAfterACommit(t *testing.T) {
+	owner := map[string]string{fluxOwnerLabel: regionSource}
+	values := map[string]string{pairSwitch: "true"}
+	kustomizations := []*unstructured.Unstructured{listed(kitKustomization, nil), regionRepository()}
+	cs, dyn := wiringRig(t, kustomizations, configMap(WiringConfigMap, owner, map[string]string{pairSwitch: "false"}))
+	refuse := true
+	dyn.PrependReactor("patch", "gitrepositories", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return refuse, nil, errors.New("refused")
+	})
+	write := func(git GitWiring) (bool, error) {
+		dyn.ClearActions()
+		return WriteWiring(context.Background(), cs, dyn, []string{kitKustomization}, values, testTimeout, git)
+	}
+	if changed, err := write(&recordedGit{}); !changed || err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Errorf("changed=%v err=%v, want the commit and the refusal", changed, err)
+	}
+	// Committed, but the cluster does not hold the value yet: asked again.
+	refuse = false
+	if changed, err := write(heldGit{}); changed || err != nil || asksOfGit(dyn.Actions()) != 1 {
+		t.Errorf("changed=%v err=%v asked=%d, want one more request", changed, err, asksOfGit(dyn.Actions()))
+	}
+	// Flux applied the file: nothing is left to ask of the repository.
+	cs = k8sfake.NewSimpleClientset(configMap(WiringConfigMap, owner, values), configMap("sovereign-variables", nil, nil))
+	if changed, err := write(heldGit{}); changed || err != nil || asksOfGit(dyn.Actions()) != 0 {
+		t.Errorf("changed=%v err=%v asked=%d, want nothing", changed, err, asksOfGit(dyn.Actions()))
+	}
 }
 
 func TestWriteWiringHandsAFluxOwnedMapToGit(t *testing.T) {
 	owned := configMap(WiringConfigMap, map[string]string{fluxOwnerLabel: "sovereign-root"}, map[string]string{pairSwitch: "false"})
 	values := map[string]string{pairSwitch: "true", peerNames: "region-b"}
 
-	cs, dyn := wiringRig(t, currentRelease(), owned)
+	cs, dyn := wiringRig(t, append(currentRelease(), regionRepository()), owned)
 	git := &recordedGit{}
 	changed, err := WriteWiring(context.Background(), cs, dyn, both, values, testTimeout, git)
 	if err != nil || !changed {
@@ -205,6 +314,11 @@ func TestWriteWiringHandsAFluxOwnedMapToGit(t *testing.T) {
 	if len(git.calls) != 1 || !reflect.DeepEqual(git.calls[0], values) {
 		t.Errorf("Git got %v, want one call with %v", git.calls, values)
 	}
+	if n := len(writes(cs.Actions())); n != 0 {
+		t.Errorf("%d writes of a ConfigMap Flux owns", n)
+	}
+	cs.ClearActions()
+	dyn.ClearActions()
 
 	// The installing side has no Git writer: an error that says so, and the
 	// process-level writer turns it into a log line and no change.
