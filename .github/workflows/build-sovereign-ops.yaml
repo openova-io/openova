@@ -21,6 +21,7 @@ on:
       - 'core/cmd/sovereign-ops/**'
       - 'core/controllers/go.mod'
       - 'core/controllers/go.sum'
+      - 'core/controllers/pkg/custodybundle/**'
       - 'core/controllers/pkg/gitea/**'
       - 'core/controllers/pkg/gitwrite/**'
       - 'core/controllers/pkg/upstream/**'
@@ -42,6 +43,7 @@ on:
       - 'core/cmd/sovereign-ops/**'
       - 'core/controllers/go.mod'
       - 'core/controllers/go.sum'
+      - 'core/controllers/pkg/custodybundle/**'
       - 'core/controllers/pkg/gitea/**'
       - 'core/controllers/pkg/gitwrite/**'
       - 'core/controllers/pkg/upstream/**'
@@ -89,6 +91,9 @@ on:
       - 'platform/secrets-lib/chart/**'
       - 'platform/site-tunnel/chart/**'
       - 'tests/hermetic/handover/fixtures/ownership-pivot-job.yaml'
+      # read by the releasebuild package's test of the pull-request check of a
+      # changed chart (chartcheck_test.go).
+      - '.github/workflows/chart-tests-pr.yaml'
       # The guard that renders the first-boot documents the firstboot
       # package's test real_document_test.go reads, and what it reads.
       - 'tools/guards/cmd/first-boot-size/**'

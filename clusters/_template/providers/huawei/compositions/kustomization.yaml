@@ -1,0 +1,14 @@
+# The Compositions of the Huawei provider pack (contract C6), each named
+# <contract>-<implementation> as its file. The Flux Kustomization
+# provider-compositions (clusters/_template/root/base-primary) applies this
+# folder in every region once Crossplane's kinds are there (SOV-643).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - nodepool-native.yaml
+  - virtualmachine-native.yaml
+  - virtualmachinesnapshot-native.yaml
+  - objectbucket-native.yaml
+  - postgresinstance-native.yaml
+  - waf-coraza.yaml
+  - waf-native.yaml

@@ -258,8 +258,7 @@ func TestNameServersCheck(t *testing.T) {
 	t.Run("a region without an external address fails as not measured", func(t *testing.T) {
 		fakeNameServers(t, nil)
 		r := runCheck(t, "name-servers-no-address", nameServersCheck{}, &CheckContext{}, discovered()...)
-		want := []string{"no control-plane node of region region-b has an ExternalIP address: not measured"}
-		if got := failedSteps(r); !reflect.DeepEqual(got, want) || r.run.Checks[0].Status != Fail {
+		if got := failedSteps(r); len(got) != 1 || !strings.Contains(got[0], outsideNowhere) || r.run.Checks[0].Status != Fail {
 			t.Errorf("want only region b failed as not measured, got %q (%+v)", got, r.run.Checks[0])
 		}
 	})
@@ -353,7 +352,7 @@ func TestNameServersCheck(t *testing.T) {
 
 	t.Run("the switch on with no edge address for a region fails as not measured", func(t *testing.T) {
 		edgeFails(t, "name-servers-edge-one", edgesAnswer(nil),
-			"POWERDNS_DNSDIST_EDGE_ONLY is true and the network registry lists no edge address for region region-b: not measured")
+			"the name servers of region region-b are reached at its edge address (POWERDNS_DNSDIST_EDGE_ONLY is true) and the network registry lists no edge address for it: not measured")
 	})
 
 	t.Run("a switch neither true nor false fails", func(t *testing.T) {
@@ -390,7 +389,6 @@ func nameServersScenarios() {
 			peerNode("b-cp2", "control-plane", "InternalIP", "10.30.0.7", "ExternalIP", "203.0.113.2"),
 		),
 	}
-	noAddressB := kubeList(peerNode("b-cp1", "control-plane", "InternalIP", "10.30.0.5"))
 	maps := func(value string, edges ...string) string {
 		data := obj{}
 		if value != "" {
@@ -405,15 +403,14 @@ func nameServersScenarios() {
 				"data": obj{"NETWORK_REGISTRY_JSON": `{"regions":[` + strings.Join(regions, ",") + `]}`}})
 	}
 	with := func(b, configMaps string) map[string]string {
-		return map[string]string{"a nodes": base["a nodes"], "b nodes": b, "a configmaps flux-system": configMaps}
+		return map[string]string{"a nodes": base["a nodes"], "b nodes": b, "* configmaps flux-system": configMaps}
 	}
 	fakeAnswers["name-servers"] = with(base["b nodes"], maps("false", efEdgeA, efEdgeB))
 	fakeAnswers["name-servers-no-switch"] = with(base["b nodes"], maps("", efEdgeA, efEdgeB))
 	fakeAnswers["name-servers-edge"] = with(base["b nodes"], maps("true", efEdgeA, efEdgeB))
 	fakeAnswers["name-servers-edge-one"] = with(base["b nodes"], maps("true", efEdgeA))
 	fakeAnswers["name-servers-bad-switch"] = with(base["b nodes"], maps("yes", efEdgeA, efEdgeB))
-	fakeAnswers["name-servers-no-address"] = with(noAddressB, maps("", efEdgeA, efEdgeB))
-	fakeAnswers["name-servers-region-b-unreachable"] = map[string]string{"a nodes": base["a nodes"], "a configmaps flux-system": maps("false")}
+	fakeAnswers["name-servers-region-b-unreachable"] = map[string]string{"a nodes": base["a nodes"], "* configmaps flux-system": maps("false")}
 }
 
 // TestDNSQueryMessage: the query is the RFC 1035 wire form, and a reply is

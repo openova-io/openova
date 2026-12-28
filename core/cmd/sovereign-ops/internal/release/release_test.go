@@ -382,6 +382,7 @@ type fixture struct {
 	store     *fakeStore
 	identity  *fakeIdentity
 	calls     int
+	query     string // the query of the last call to the parent
 	answer    int
 	reply     string
 	cfg       config
@@ -435,6 +436,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 	f := &fixture{own: newCluster(), peer: newCluster(), identity: &fakeIdentity{}, answer: http.StatusOK, reply: released}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls++
+		f.query = r.URL.RawQuery
 		var body map[string]interface{}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if r.URL.Path != "/api/v1/handover/finalise/dep-1" || r.Header.Get("Authorization") != "Bearer rel-tok" ||
@@ -984,6 +986,43 @@ func TestParentAddressMustBeHTTPS(t *testing.T) {
 		}
 		if plain != 0 || logins != 0 || f.calls != 0 || len(f.identity.calls) != 0 {
 			t.Fatalf("%s: plain calls %d, logins %d, parent calls %d, provider-identity %v", addr, plain, logins, f.calls, f.identity.calls)
+		}
+	}
+}
+
+// The release tells the parent which mail service the Sovereign uses from then
+// on. The address of the parent's service alone does not say so: the create
+// gives it to a child in every mail mode. The parent's service is used in the
+// mode parent, and in the mode local (the kit's default) by a Sovereign that
+// offers no service itself (ADR-0045).
+func TestReleaseTellsTheMailService(t *testing.T) {
+	const absent, addr, offer = "absent", "https://notification.parent.example.net", "mail.child.example.net"
+	for _, tc := range []struct{ addr, mode, offer, want string }{
+		{absent, absent, absent, "own"},
+		{"", "local", "", "own"},
+		{" ", "local", "", "own"},
+		{"", "parent", "", "own"},
+		{addr, absent, absent, "parent"},
+		{addr, "", "", "parent"},
+		{addr, "local", "", "parent"},
+		{addr, "parent", "", "parent"},
+		{addr, "parent", offer, "parent"},
+		{addr, "relay", "", "own"},
+		{addr, "none", "", "own"},
+		{addr, "local", offer, "own"},
+		{addr, absent, offer, "own"},
+	} {
+		f := newFixture(t, "supplied")
+		f.identity.revoked = true
+		vars := f.own.cms["flux-system/sovereign-variables"]
+		for key, v := range map[string]string{"ORIGIN_PARENT_NOTIFY_URL": tc.addr, "MAIL_MODE": tc.mode, "NOTIFY_OFFER_DOMAIN": tc.offer} {
+			delete(vars, key)
+			if v != absent {
+				vars[key] = v
+			}
+		}
+		if _, err := run(context.Background(), f.cfg, f.d); err != nil || f.calls != 1 || f.query != "mailService="+tc.want {
+			t.Errorf("address %q, mode %q, offer %q: query %q, want %q (calls %d, err %v)", tc.addr, tc.mode, tc.offer, f.query, tc.want, f.calls, err)
 		}
 	}
 }

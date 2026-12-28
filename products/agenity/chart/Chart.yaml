@@ -305,7 +305,7 @@ type: application
 # the substituted value back. A 0s interval is floored to 1s at runtime, loudly.
 # New suite tests/credential-wait-falsy-default-6374.sh renders the zero case
 # FIRST. appVersion (image) unchanged.
-version: 0.5.47
+version: 0.5.48
 # 0.5.22 (#5617): the per-Org oidc-gate companion gains its EGRESS
 # CiliumNetworkPolicy (templates/oidc-gate.yaml `oidc-gate-<cid>-egress`).
 # The gate shipped an ingress-only gateway CNP into a DEFAULT-DENY per-Org
@@ -401,7 +401,11 @@ version: 0.5.47
 # restart of the Pod. Agents can commit and push in a repository that the workspace
 # cloned, a tab shows what they changed, and the page says when a Claude sign-in has
 # ended or the limit of the plan is reached.
-appVersion: "0.9.18"
+# 0.9.19: the agenity source is agenity 0.15.0. A person gives one agent a goal, and it decides
+# which others it needs. The image has OpenCode for models other than Claude's. /exit in the terminal of an agent stops it and no longer removes it, one agent is
+# readable on two screens of different size, and a page whose sign-in has ended has a
+# button to sign in again.
+appVersion: "0.9.19"
 keywords:
   - agenity
   - agent-runtime

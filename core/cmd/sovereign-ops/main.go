@@ -18,6 +18,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bundle"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/capools"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudopening"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/firstboot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
@@ -39,7 +40,8 @@ import (
 
 // subcommands is the dispatcher's table. A subcommand is one entry here and
 // one package under internal/; release-refs is the kit reader of
-// release-build alone, so it lives in that package, and bundle-make and
+// release-build alone and release-chart is release-build over one chart of
+// the tree, so both live in that package, and bundle-make and
 // bundle-load are the two ends of one offline bundle. decommission shares
 // the scratch OpenBao of restore-drill and runs on the owner's machine,
 // never in a Pod.
@@ -51,6 +53,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"ca-pools":           capools.Main,
 	"postgres-client-ca": capools.PostgresClientCAMain,
 	"closure-copy":       closure.Main,
+	"cloud-opening":      cloudopening.Main,
 	"decommission":       restore.DecommissionMain,
 	"file-place":         fileplace.Main,
 	"firstboot":          firstboot.Main,
@@ -65,6 +68,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"pack-push":          closure.PackMain,
 	"parent-release":     release.Main,
 	"release-build":      releasebuild.Main,
+	"release-chart":      releasebuild.ChartCheck,
 	"release-login":      releaselogin.Main,
 	"release-refs":       releasebuild.KitRefs,
 	"release-sync":       releasesync.Main,

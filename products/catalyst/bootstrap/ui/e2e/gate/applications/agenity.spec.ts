@@ -127,7 +127,15 @@ test('219 The user provisions chepherd as an Application: it converges (Helm dep
   const hosts = (await list('a', 'httproutes.gateway.networking.k8s.io', w.ns)).flatMap((r) => arr(r, 'spec.hostnames').map(String)).filter((h) => h.startsWith('agenity.'))
   expect(hosts.length, 'the workspace host').toBeGreaterThan(0)
   const r = await request.get(`https://${hosts[0]}/`, { maxRedirects: 0 })
-  expect(r.status(), `https://${hosts[0]}/ answers`).toBeLessThan(400)
+  // The bare address leads to the workspace page with its sign-in marker, never
+  // straight to the sign-in: after that the user would land on the product's
+  // marketing page. The page itself stays closed without a session.
+  expect(r.status(), `https://${hosts[0]}/ redirects`).toBe(302)
+  const to = new URL(r.headers()['location'] ?? '', `https://${hosts[0]}/`)
+  expect(`${to.host}${to.pathname}`, 'the bare address leads to the workspace page').toBe(`${hosts[0]}/app/`)
+  expect(to.searchParams.get('token'), 'the marker that spares the user a token').toBeTruthy()
+  const page = await request.get(to.href, { maxRedirects: 0 })
+  expect([302, 401, 403], 'the workspace page is closed without a session').toContain(page.status())
 })
 
 test.describe.serial('the agent creates an Application', () => {

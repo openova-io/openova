@@ -103,7 +103,7 @@ spec:
   #   restarts (`Policy denied DROPPED` on :5432) and region-B SSO was dead for
   #   every app. Unconditional on the replica side; singleton + primary renders
   #   byte-identical.
-  version: 0.2.53
+  version: 0.2.54
   card:
     title: PostgreSQL
     summary: A reusable, shareable PostgreSQL data-instance. Each install is ONE CNPG Cluster — the engine — and a first-class App card. Consumers SHARE it via isolated databases + per-consumer roles (ADR-0010).
@@ -181,8 +181,8 @@ spec:
             description: Per-instance PVC size (k8s resource quantity).
           pgVersion:
             type: string
-            default: "16"
-            description: PostgreSQL major version (CNPG image tag).
+            default: "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a"
+            description: PostgreSQL version (CNPG image tag, with its digest). One version, never a major number alone.
       topology:
         type: object
         properties:

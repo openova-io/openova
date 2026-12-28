@@ -6,7 +6,8 @@
 //
 //   - "Delete record only" — calls DELETE /api/v1/deployments/{id} (this
 //     file). Removes the deployment from the in-memory map + on-disk
-//     store + the kubeconfig file on the catalyst-api Pod. Does NOT
+//     store + the kubeconfig of every region on the catalyst-api Pod, and
+//     its clusters from the informer cache. Does NOT
 //     touch Hetzner. The Sovereign that was provisioned by this
 //     deployment KEEPS RUNNING in Hetzner — the operator has chosen to
 //     orphan it. Useful when the customer Sovereign has been handed
@@ -40,12 +41,12 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 )
 
@@ -150,11 +151,26 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// First the in-memory row: background work that still holds it reads
-	// that it is gone and writes no file again after Step 1.
+	// that it is gone and writes no file again after Step 2.
 	h.deployments.Delete(id)
 	h.loops.Wake(id) // its standing loops end now
+	notifyRegistrar(h).Remove(id)
 
-	// Step 1 — on-disk record delete. Best-effort; surface a "note" but
+	// Step 1 — the kubeconfigs of ALL its regions, then its cached clusters (the
+	// cache reads the folder again). They go BEFORE the record: without one they
+	// count as this Sovereign's own (childDeployments). First-boot logs stay.
+	if err := lifecycle.RemoveKubeconfigs(id, h.kubeconfigsDir, secondaryKubeconfigsDir()); err != nil {
+		h.log.Warn("delete-deployment: kubeconfig delete failed", "id", id, "err", err)
+		out.Note = noteAppend(out.Note, "kubeconfig delete: "+err.Error())
+	} else {
+		out.LocalCleaned = true
+	}
+	if h.k8sCache != nil {
+		h.k8sCache.RemoveDeployment(id)
+		h.k8sCache.UnquarantineDeployment(id)
+	}
+
+	// Step 2 — on-disk record delete. Best-effort; surface a "note" but
 	// don't fail the response if the underlying file is already missing.
 	if h.store != nil {
 		if err := h.store.Delete(id); err != nil {
@@ -165,7 +181,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 			if !os.IsNotExist(err) {
 				h.log.Warn("delete-deployment: store delete failed",
 					"id", id, "err", err)
-				out.Note = "store delete: " + err.Error()
+				out.Note = noteAppend(out.Note, "store delete: "+err.Error())
 			} else {
 				out.StoreDeleted = true
 			}
@@ -174,20 +190,6 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		out.StoreDeleted = true
-	}
-
-	// Step 2 — kubeconfig file on disk. Same mode-0600 file the wipe
-	// path removes. Best-effort; absence is success.
-	if h.kubeconfigsDir != "" {
-		kcPath := filepath.Join(h.kubeconfigsDir, id+".yaml")
-		if err := os.Remove(kcPath); err != nil && !os.IsNotExist(err) {
-			h.log.Warn("delete-deployment: kubeconfig delete failed",
-				"id", id, "path", kcPath, "err", err)
-		} else {
-			out.LocalCleaned = true
-		}
-	} else {
-		out.LocalCleaned = true
 	}
 
 	// Step 2b (Refs #3728) — release the pool subdomain ONLY when the

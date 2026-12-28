@@ -38,9 +38,9 @@ env:
   # Chart repos carry ONLY charts; images live at their own plain name.
   IMAGE: ghcr.io/openova-io/agenity
   # The commit of the public agenity source that the Containerfile builds, never
-  # a branch. This one is agenity 0.13.0 (tag v0.13.0); chart/Chart.yaml says at
+  # a branch. This one is agenity 0.15.0 (tag v0.15.0); chart/Chart.yaml says at
   # appVersion what it brings. Overridable via the workflow_dispatch input.
-  AGENITY_REF: 096f3cfd7509fcf82681efa21a5332a716cfc1d0
+  AGENITY_REF: 5d91d7d443199b541254005e6a5490946a03dc07
 
 permissions:
   contents: read
@@ -121,7 +121,7 @@ jobs:
       #       original #4118 cache-miss shipped an agent-less image GREEN;
       #   (b) the dashboard bundle is the NEW build — the /app/ SPA entry must
       #       reference a hashed Dashboard.*.js AND the dist must carry the
-      #       #745-era preview routes (v0.9.4 + v09-stage4-preview), which the
+      #       #745-era dashboard route (v0.9.4), which the
       #       OLD (pre-#745) dashboard did NOT have. A cache-served archaic
       #       /app bundle fails here instead of reaching a live Sovereign.
       - name: Smoke-gate the built image (#4118)
@@ -158,8 +158,8 @@ jobs:
           # archaic) dashboard did NOT have. A cache-served old web layer fails
           # HERE, before push.
           docker run --rm --entrypoint sh "$IMG" \
-            -c 'test -d /app/web/dist/v09-stage4-preview && test -d /app/web/dist/v0.9.4' \
-            || { echo "FAIL: built /app dist is missing the #745 dashboard routes (v0.9.4 / v09-stage4-preview) — a cache-served ARCHAIC dashboard layer shipped"; exit 1; }
+            -c 'test -d /app/web/dist/v0.9.4' \
+            || { echo "FAIL: built /app dist is missing the #745 dashboard route (v0.9.4) — a cache-served ARCHAIC dashboard layer shipped"; exit 1; }
           echo "::endgroup::"
           echo "smoke gate PASSED — agent runtime present, /app serves the workspaces dashboard"
 

@@ -130,7 +130,7 @@ helm template shared-pg . --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$T
 
 echo "[capability-contexts] Case 5: a member that is not the writer lists the Context and runs no Job"
 R="--set topology.mode=active-hot-standby --set topology.primary.region=ha --set topology.replica.region=hb"
-for args in "$R --set topology.side=replica" "$R --set topology.demoted=true" "--set enabled=true"; do
+for args in "--set topology.side=replica --set topology.primary.region=ha --set topology.replica.region=hb" "$R --set topology.side=replica" "$R --set topology.demoted=true" "--set enabled=true"; do
   extra=("${API[@]}")
   [ "$args" = "--set enabled=true" ] && extra=()
   # shellcheck disable=SC2086

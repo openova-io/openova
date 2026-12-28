@@ -130,7 +130,7 @@ spec:
       # 0.1.8 (#2737, 2026-06-11): full kyverno-Enforce compliance re-cut.
       # Whole-chart audit vs the live baseline policies confirms every
       # container the chart ships already passes harbor-proxy-pull (proxy
-      # glob), image-tag-pinned (0.4.2 / postgresql:16), probes-present
+      # glob), image-tag-pinned (0.4.2 / postgresql:16.15-202608310817-system-bullseye), probes-present
       # (both probes on the app container) and cilium-l7-mtls (enforced
       # label, 0.1.7). Re-cut publishes the corrected chart so the FIX
       # propagates past the stale pre-0.1.7 artifact that test Sovereign first admitted.
@@ -163,7 +163,7 @@ spec:
       # pda-sso-oidc-credentials is populated, so `envFrom` is never empty at
       # first serve and /oidc/login deterministically 302s to KC from t=0.
       # 0.1.17: #3852 — SQLALCHEMY_ENGINE_OPTIONS pool_pre_ping survives CNPG SSL recycling.
-      version: 0.1.32
+      version: 0.1.33
       sourceRef:
         kind: HelmRepository
         name: bp-powerdns-admin

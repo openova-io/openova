@@ -214,7 +214,7 @@ func Tombstone(rec store.Record, releasedAt time.Time, serial int64, lineage str
 		AdoptedAt:  adopted,
 		OwnerEmail: rec.OwnerEmail,
 		Custody: store.Custody{CloudAccount: rec.Custody.CloudAccount, ReleasedAt: &at,
-			StateSerial: &serial, StateLineage: lineage},
+			StateSerial: &serial, StateLineage: lineage, MailService: rec.Custody.MailService},
 	}
 }
 
@@ -268,7 +268,8 @@ type CustodyStore interface {
 	// redaction marker in place of its credential in memory.
 	Forget(id string)
 	// Release saves tomb as the child's record and holds it in memory in
-	// place of the full record.
+	// place of the full record. A child that chose its own mail service
+	// (tomb.Custody.MailService) then loses its right to send notices here.
 	Release(id string, tomb store.Record) error
 }
 
@@ -396,6 +397,47 @@ func kubeconfigDirs(p Places) []string {
 		}
 	}
 	return out
+}
+
+// kubeconfigKinds are the kinds of file RemoveKubeconfigs may remove: what the
+// cluster cache reads as a cluster (k8scache.LoadClustersFromDir), the peer
+// credential and the node address of a region.
+var kubeconfigKinds = []string{".yaml", ".yml", ".kubeconfig", ".peer", ".nodeip"}
+
+// isKubeconfigFile reports whether the name is of one of kubeconfigKinds, or
+// is the temporary file of one, .<name>.<random>.tmp, that a write which was
+// cut off left with the credential in it.
+func isKubeconfigFile(name string) bool {
+	if n, ok := strings.CutSuffix(name, ".tmp"); ok && strings.HasPrefix(n, ".") {
+		name = strings.TrimSuffix(n, filepath.Ext(n))
+	}
+	return slices.Contains(kubeconfigKinds, filepath.Ext(name))
+}
+
+// RemoveKubeconfigs removes the kubeconfigs of deployment id from the
+// directories dirs: the document of each region, with its peer credential and
+// its address. Every other file stays, above all the first-boot logs in the
+// same directory: they are kept to be read after the record is gone, and can
+// be all that tells why an install failed. A file or a directory that is not
+// there is no error.
+func RemoveKubeconfigs(id string, dirs ...string) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("no deployment id: no kubeconfig is removed")
+	}
+	var errs []error
+	for _, dir := range kubeconfigDirs(Places{Kubeconfigs: dirs}) {
+		names, err := childNames(dir, id)
+		errs = append(errs, err)
+		for _, n := range names {
+			if !isKubeconfigFile(n) {
+				continue
+			}
+			if err := os.Remove(filepath.Join(dir, n)); !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func kindOf(name string) string {
@@ -624,6 +666,15 @@ func (c *Custody) child(id string) (Child, bool) {
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
+// The mail service a child chooses at its release (ADR-0044 N9). It travels as
+// the query parameter mailService: a parent of an older release refuses an
+// unknown field of the body, but reads past an unknown parameter.
+const (
+	MailServiceParam  = "mailService"
+	MailServiceOwn    = "own"
+	MailServiceParent = "parent"
+)
+
 // finaliseBody is the body of a release: the serial and lineage of the
 // OpenTofu state the child holds, and that the child revoked the parent's
 // bootstrap access and cloud credential.
@@ -688,6 +739,8 @@ func stateRefusal(tofu, id string, serial int64, lineage string) string {
 //	409 not-handed-over  the hand-over of the child is not complete
 //	400 bad-body         not {"stateSerial":int>=0,"stateLineage":"<uuid>",
 //	                     "bootstrapAccessRevoked":bool,"cloudCredentialRevoked":bool}
+//	400 bad-mail-service mailService is given and neither own nor parent; a
+//	                     child of an older release does not give it
 //	409 flag-not-true    a flag of the body is false (detail names it)
 //	409 state-not-held   the parent's OpenTofu state of the child is not the
 //	                     one the body names (lineage), or newer (serial)
@@ -727,6 +780,11 @@ func (c *Custody) Finalise(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "bad-body", err.Error())
 		return
 	}
+	mailService := r.URL.Query().Get(MailServiceParam)
+	if mailService != "" && mailService != MailServiceOwn && mailService != MailServiceParent {
+		refuse(w, http.StatusBadRequest, "bad-mail-service", MailServiceParam+" must be "+MailServiceOwn+" or "+MailServiceParent)
+		return
+	}
 	for _, f := range []struct {
 		name string
 		val  bool
@@ -750,6 +808,7 @@ func (c *Custody) Finalise(w http.ResponseWriter, r *http.Request) {
 		c.incomplete(w, id, rep, failed, left)
 		return
 	}
+	child.Record.Custody.MailService = mailService
 	tomb := Tombstone(child.Record, c.now(), *body.StateSerial, *body.StateLineage)
 	if err := c.Store.Release(id, tomb); err != nil {
 		c.log().Warn("custody: the release is not complete: the tombstone was not saved", "id", id, "err", err.Error())

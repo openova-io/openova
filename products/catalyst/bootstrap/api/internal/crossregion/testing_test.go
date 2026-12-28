@@ -22,16 +22,19 @@ import (
 
 const testTimeout = 5 * time.Second
 
-func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+func quietLog() *slog.Logger { return textLog(io.Discard) }
 
-// fakeRegion is a fake cluster that knows HelmReleases, Kustomizations and
-// ExternalSecrets (v1 and v1beta1). An ExternalSecret is seeded into its own
+func textLog(w io.Writer) *slog.Logger { return slog.New(slog.NewTextHandler(w, nil)) }
+
+// fakeRegion is a fake cluster that knows HelmReleases, Kustomizations,
+// GitRepositories and ExternalSecrets (v1 and v1beta1). An ExternalSecret is seeded into its own
 // namespace, every other object into the Flux namespace.
 func fakeRegion(t *testing.T, objs ...*unstructured.Unstructured) *dynamicfake.FakeDynamicClient {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	for _, gvk := range []schema.GroupVersionKind{
 		{Group: kustomizationGVR.Group, Version: kustomizationGVR.Version, Kind: "Kustomization"},
+		{Group: helmwatch.GitRepositoryGVR.Group, Version: helmwatch.GitRepositoryGVR.Version, Kind: "GitRepository"},
 		{Group: helmwatch.HelmReleaseGVR.Group, Version: helmwatch.HelmReleaseGVR.Version, Kind: "HelmRelease"},
 		{Group: helmwatch.ExternalSecretGVR.Group, Version: helmwatch.ExternalSecretGVR.Version, Kind: "ExternalSecret"},
 		{Group: helmwatch.ExternalSecretGVRBeta.Group, Version: helmwatch.ExternalSecretGVRBeta.Version, Kind: "ExternalSecret"},
@@ -43,6 +46,7 @@ func fakeRegion(t *testing.T, objs ...*unstructured.Unstructured) *dynamicfake.F
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
 		kustomizationGVR:                "KustomizationList",
+		helmwatch.GitRepositoryGVR:      "GitRepositoryList",
 		helmwatch.HelmReleaseGVR:        "HelmReleaseList",
 		helmwatch.ExternalSecretGVR:     "ExternalSecretList",
 		helmwatch.ExternalSecretGVRBeta: "ExternalSecretList",
@@ -52,6 +56,8 @@ func fakeRegion(t *testing.T, objs ...*unstructured.Unstructured) *dynamicfake.F
 		switch {
 		case o.GetKind() == "Kustomization":
 			res = kustomizationGVR
+		case o.GetKind() == "GitRepository":
+			res = helmwatch.GitRepositoryGVR
 		case o.GetKind() == "ExternalSecret" && o.GetAPIVersion() == helmwatch.ExternalSecretGVRBeta.GroupVersion().String():
 			res, ns = helmwatch.ExternalSecretGVRBeta, o.GetNamespace()
 		case o.GetKind() == "ExternalSecret":

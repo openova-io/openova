@@ -57,7 +57,11 @@ func jsonMap(vars map[string]string, key string) (map[string]string, error) {
 // upstream host, the local registry, the origin registry when the
 // Sovereign consumes from it, and "*" pull through the local registry; the
 // origin's proxy hosts get the pull login. The document is one JSON line,
-// the form the packs' jsonencode wrote.
+// the form the packs' jsonencode wrote. While the Sovereign consumes from the
+// origin, the origin comes first and the local registry last: containerd asks
+// the addresses in list order for each request and waits its dial time on one
+// that does not answer, and the local registry runs only once its Blueprint is
+// installed (SOV-654). The cutover moves the nodes to the local registry.
 func renderRegistries(v Values) (string, error) {
 	vars := v.Vars()
 	local := coalesce(v.Str("registry_host"), vars["LOCAL_REGISTRY_HOST"])
@@ -92,7 +96,7 @@ func renderRegistries(v Values) (string, error) {
 		origin := coalesce(endpoints[n], originHost)
 		list := []string{localURL}
 		if originOn {
-			list = append(list, origin)
+			list = []string{origin, localURL}
 		}
 		m := map[string]any{"endpoint": list}
 		if rw, ok := hosted[n]; ok {
@@ -111,7 +115,7 @@ func renderRegistries(v Values) (string, error) {
 	}
 	mirrors[local] = map[string]any{"endpoint": []string{localURL}}
 	if _, proxied := projects[vars["ORIGIN_REGISTRY_HOST"]]; originOn && !proxied {
-		mirrors[vars["ORIGIN_REGISTRY_HOST"]] = map[string]any{"endpoint": []string{localURL, originHost}}
+		mirrors[vars["ORIGIN_REGISTRY_HOST"]] = map[string]any{"endpoint": []string{originHost, localURL}}
 	}
 	mirrors["*"] = map[string]any{"endpoint": []string{localURL}}
 	out, err := json.Marshal(map[string]any{"mirrors": mirrors, "configs": configs})

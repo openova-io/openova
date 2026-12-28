@@ -19,19 +19,14 @@ import (
 // lists the artifact and the OpenTofu providers of its tofu-providers.txt.
 // Each source of the pack's spec.tofuProviders must have its line there.
 func providerPacks(tree string, v map[string]string, version string, lay *layout, note map[string]string) ([]release.Artifact, error) {
-	packs, err := filepath.Glob(filepath.Join(tree, "infra", "providers", "*", "pack.yaml"))
+	packs, err := providerPackDirs(tree)
 	if err != nil {
 		return nil, err
 	}
-	sort.Strings(packs)
 	var out []release.Artifact
-	for _, p := range packs {
-		dir := filepath.Dir(p)
+	for _, dir := range packs {
 		name := filepath.Base(dir)
-		if strings.HasPrefix(name, "_") {
-			continue
-		}
-		raw, err := os.ReadFile(p) // #nosec G304 -- a pack.yaml of the extracted source tree
+		raw, err := os.ReadFile(filepath.Join(dir, "pack.yaml")) // #nosec G304 -- a pack.yaml of the extracted source tree
 		if err != nil {
 			return nil, err
 		}
@@ -68,15 +63,38 @@ func providerPacks(tree string, v map[string]string, version string, lay *layout
 	return out, nil
 }
 
-// tofuProviders reads the lines "<source> <version> <digest>" of a pack's
-// tofu-providers.txt, keyed by source.
+// providerPackDirs returns the folder of every provider pack of the tree,
+// infra/providers/<name> with a pack.yaml, sorted; a name starting with _ is
+// no pack.
+func providerPackDirs(tree string) ([]string, error) {
+	files, err := filepath.Glob(filepath.Join(tree, "infra", "providers", "*", "pack.yaml"))
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(files)
+	var out []string
+	for _, f := range files {
+		if dir := filepath.Dir(f); !strings.HasPrefix(filepath.Base(dir), "_") {
+			out = append(out, dir)
+		}
+	}
+	return out, nil
+}
+
+// tofuProviders reads a pack's tofu-providers.txt (tofuProviderLines).
 func tofuProviders(file, base string) (map[string]release.Artifact, error) {
 	raw, err := os.ReadFile(file) // #nosec G304 -- a list of the extracted source tree
 	if err != nil {
 		return nil, err
 	}
+	return tofuProviderLines(string(raw), base)
+}
+
+// tofuProviderLines reads the lines "<source> <version> <digest>" of a list of
+// OpenTofu provider packages, keyed by source.
+func tofuProviderLines(text, base string) (map[string]release.Artifact, error) {
 	out := map[string]release.Artifact{}
-	for _, line := range strings.Split(string(raw), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
