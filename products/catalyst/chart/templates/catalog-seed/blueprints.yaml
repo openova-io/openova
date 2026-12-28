@@ -42,6 +42,10 @@ spec:
   configSchema:
     type: object
     properties:
+      agentPods:
+        type: object
+        maxProperties: 0
+        x-catalyst-ui-hint: hidden
       networkPolicy:
         type: object
         title: Network

@@ -727,6 +727,10 @@ run "each_control_plane_reads_only_its_own_document" {
 
   # A day-2 pool reads the same objects with the same identity.
   assert {
+    condition     = output.day2_facts.control_plane_public_ips_json == jsonencode(output.control_plane_ips_per_region) && length(output.control_plane_ips_per_region) == 2
+    error_message = "control_plane_public_ips_json must map each region code to the public address of its control-plane node, as control_plane_ips_per_region does."
+  }
+  assert {
     condition = jsondecode(output.day2_facts.node_label_files_json) == { for code, o in aws_s3_object.worker_label : code => {
       url              = "https://node-boot-0001.s3.cloud-region-1.amazonaws.com/${o.key}"
       sha256           = sha256(o.content)

@@ -385,12 +385,14 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		})
 		return
 	}
+	// The stored file changes the child's set of clusters, also when AddCluster fails below:
+	// renew its right to send notices, whose keys are read through every region's kubeconfig.
+	if owner != nil {
+		registerNotifyCaller(h, owner)
+	}
 
-	// #3991 — persist the private node IP as a sidecar so the mothership's
-	// handover forward (exportSecondaryKubeconfigsToChild) can replay it to
-	// the chroot, which is the consumer that must rewrite EIP→private-IP.
-	// Best-effort: a missing sidecar simply means the chroot keeps the EIP
-	// (the pre-#3991 behaviour), so a write failure must not fail the POST.
+	// #3991 — keep the private node IP as a sidecar: the handover forward (exportSecondaryKubeconfigsToChild)
+	// replays it to the chroot, which rewrites EIP→private-IP. Best-effort: without it the chroot keeps the EIP.
 	if nodeIP != "" {
 		sidecar := lifecycle.NodeIPPath(dir, clusterID)
 		if werr := os.WriteFile(sidecar, []byte(nodeIP), 0o600); werr != nil {
@@ -418,12 +420,10 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 	)
 
 	// #6027 — a delivered file is not yet a usable credential. The controllers
-	// that write per-region surfaces (organization-controller's per-Org console
-	// listener pair, and the cutover step Jobs) read the peer region's
-	// kubeconfig from an in-cluster Secret, never from this PVC. Ask the
-	// level-triggered materializer for an immediate pass so the two converge in
-	// about a second rather than on its next tick. Non-blocking, and a no-op
-	// when no loop is running (mothership), so the response path is unchanged.
+	// that write per-region surfaces (organization-controller's per-Org console listener pair, and the
+	// cutover step Jobs) read the peer region's kubeconfig from an in-cluster Secret, never from this PVC.
+	// Ask the level-triggered materializer for an immediate pass so the two converge in about a second
+	// rather than on its next tick. Non-blocking, and a no-op when no loop is running (mothership).
 	h.kickSecondaryKubeconfigSecret()
 	writeJSON(w, http.StatusCreated, map[string]string{
 		"status":    "registered",
