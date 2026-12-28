@@ -115,20 +115,26 @@ cloudnative-pg:
   # where the region has two machines (CNPG_OPERATOR_REPLICAS).
   replicaCount: 1
   # A second replica on the acting one's machine would be lost with it, so
-  # two never share a machine. pod-template-hash counts each revision on its
-  # own: an upgrade is not held by the Pods it replaces.
+  # two never share a machine. minDomains 2 holds that while only one machine
+  # is known, as in the first minutes of an installation: without it the
+  # scheduler puts both there and nothing moves them later. The second replica
+  # waits for the second machine. pod-template-hash counts each revision on
+  # its own: an upgrade is not held by the Pods it replaces.
   topologySpreadConstraints:
     - maxSkew: 1
       topologyKey: kubernetes.io/hostname
       whenUnsatisfiable: DoNotSchedule
+      minDomains: 2
       labelSelector:
         matchLabels:
           app.kubernetes.io/name: cloudnative-pg
       matchLabelKeys:
         - pod-template-hash
-  # One ready replica of two serves the webhook and holds the lease, so it is
-  # enough for the wait of the install: a second machine that joins late does
-  # not hold the first boot. With one replica 50% rounds down to none.
+  # An upgrade may take one of two replicas away, so it goes on while the
+  # other one waits for its machine. With one replica 50% rounds down to none.
+  # This does not shorten the wait of an install: the helm-controller waits
+  # for every replica unless the release says otherwise, and kit slot 16 does
+  # (healthCheckExprs: one available replica of the new revision).
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:
