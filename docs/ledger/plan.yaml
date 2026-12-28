@@ -66,7 +66,7 @@ locks:
   - products/chargeback/internal/**
   - products/chargeback/docrender/**
 bootstrap: [FND-021, FND-022]
-adr_next: 58
+adr_next: 60
 record_files:
 - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
 - scripts/secret-guard-baselines/check-no-derived-credentials.txt
@@ -24798,7 +24798,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [NET-165]
-  after: [NET-055, FND-011]
+  after: [NET-055, FND-011, NET-627]
   touches:
   - .github/workflows/chart-tests-pr.yaml
   - .github/workflows/intent-lock-apiserver.yaml
@@ -32309,6 +32309,7 @@ packages:
   - .github/workflows/intent-lock-apiserver.yaml
   - docs/contracts/C4-git-layout-and-commit-library.md
   - products/catalyst/bootstrap/api/cmd/api/**
+  - products/catalyst/bootstrap/api/internal/handler/application_intent_sim_test.go
   - products/catalyst/bootstrap/api/internal/handler/application_organizationref_seed_row15_test.go
   - products/catalyst/bootstrap/api/internal/handler/applications.go
   - products/catalyst/bootstrap/api/internal/handler/applications_placement_*.go
@@ -32322,6 +32323,7 @@ packages:
   - scripts/baselines/api-structure.json
   - scripts/baselines/direct-cluster-writes.json
   - scripts/baselines/polling.json
+  - tools/guards/cmd/installation-literals/baseline.yaml
   resources: []
   flips: []
   implements: []
@@ -32349,7 +32351,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The Sovereign itself registers its spine Applications as files of its fleet repository that Flux applies, and their update and delete routes commit too, so that no program writes a platform Application to the cluster.
 - id: CTL-651
@@ -47972,6 +47974,9 @@ packages:
   touches:
   - products/catalyst/bootstrap/api/internal/machines/routes/kill.go
   - products/catalyst/bootstrap/api/internal/machines/routes/kill_test.go
+  - products/catalyst/bootstrap/api/internal/machines/routes/intent.go
+  - products/catalyst/bootstrap/api/internal/machines/routes/intent_test.go
+  - .github/workflows/foundation-gate.yaml
   - products/catalyst/bootstrap/api/internal/machines/operations/test.go
   - products/catalyst/bootstrap/api/internal/machines/operations/test_test.go
   - products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1/test_types.go
@@ -48008,10 +48013,10 @@ packages:
   adr: null
   due: null
   budget:
-    files: 20
+    files: 24
     lines: 1700
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: A sovereign-admin kills every test run of a TestScope through an audited catalyst-api route that writes the kill time into the status subresource, so no role outside Flux holds a write verb on a kind of stage machine-ops of the intent lock; every kind of that stage has a CRD and an object or a sample for gate check CTL-G04; the acceptance check INF-G07 proves on a Sovereign that a killed scope stops its runs and holds new ones, that a test pod cannot leave its scope, and that a re-armed scope takes runs again.
 - id: INF-520
@@ -61783,7 +61788,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: []
-  after: []
+  after: [ACC-649, AIP-629]
   touches: []
   resources: []
   flips: []
@@ -65335,3 +65340,553 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A developer who reads the code beside the cutover finds the same steps as in the guide. FND-620 corrects the guide and its own places. Some places remain that name an older number or order of the steps: comments in the organization controller, in the catalog package of the control-plane API, in the values of the Gitea chart and in a few scripts, and one line of docs/STATUS.md. Now each names the step by its name and not by its number, and where an acceptance command of the plan holds a line as it is, that line stays. Proof: a search for the older numbers finds nothing outside decision records, archives and the lines the plan holds, and no program changes."
+- id: SVC-653
+  title: "The check round runs every document-store test of the provisioning service"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SVC-646]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A change that breaks how provisioning keeps its jobs is stopped before it is merged. Before, the tests of the document store were skipped in the check round, because no store ran there. Now the check round of the provisioning service starts a FerretDB on PostgreSQL and runs every document-store subtest on it, none skipped. Proof: the check fails when one of these tests is skipped, and a change that breaks a store function turns it red."
+- id: SVC-654
+  title: "Two orders of one Organization never get the same number"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [SVC-646, SVC-653]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Every order of an Organization has a number of its own, also when two copies of the service work at once. Now two provisioning processes that take an order number for the same Organization at the same time never get the same number; the store decides it and not the process. Proof: a test with two processes on one store takes many numbers at once and finds each only once; it is red before."
+- id: SVC-655
+  title: "Finished provisioning jobs do not slow the sending of events"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [SVC-646, SVC-653]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Provisioning stays as quick in its third year as on its first day. Now listing the events that wait to be sent takes the same short time however many finished jobs exist, and finished jobs are removed after a stated time; a job with an event that has not left is never removed. Proof: a test measures the list with few and with many finished jobs, and one shows that a job with a waiting event stays."
+- id: SVC-656
+  title: "One Organization's refused event does not hold back the others"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [SVC-646, SVC-653]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An Organization never waits for the fault of another one. Now an Organization's stored event is sent within one minute of the broker taking events again, also while another Organization's event is refused. The order of the events of one Organization stays. Proof: a test refuses one Organization's event for good, lets the broker come back and finds the other one's event sent within the minute."
+- id: NET-627
+  title: "The allow rule of the secret store names the agent platform"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: [AIP-611]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The agent platform still reaches the secret store on the day the network rules are enforced there. Now the allow rule for the secret store in the chart of network policies names the agent platform's namespace among its callers, as the older chart of plane isolation does. It changes nothing today, because the rule is not enforced yet; NET-166, which removes the older chart, comes after it. Proof: the render test holds that every caller the older chart names is named by the new one."
+- id: INF-628
+  title: "A first boot says when its report did not reach the parent"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: SUBSTRATE
+  depends_on: []
+  after: [INF-625]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever looks into a failed installation sees at once whether the report was refused or never arrived. Before, the first boot threw the answer of its sender away. Now it writes one line into its own log when the parent refused the report or could not be reached, with the kind of the failure and without any credential. The user data stays below its size limit. Proof: a test lets a stand-in parent refuse, and one lets it be away, and each finds its line."
+- id: INF-629
+  title: "The parent's public address is checked from outside before an installation"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: SUBSTRATE
+  depends_on: []
+  after: [INF-625]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An installation does not start when its first report could not arrive. Now the checks before a create read the parent's public address once from outside, over a connection whose certificate is checked, and stop with a plain sentence when that fails. Proof: a test with a certificate no public authority signed stops the create; the run before a real installation shows the pass. The second part needs an installation."
+- id: CTL-834
+  title: "The writer of a database is judged by who holds the lease now"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: [CTL-624]
+  after: [CTL-832]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The shared databases accept writes again after the loss of a region, also when the Git writer had been moved before. This is needed before a promotion without a person is switched on; the kit does not switch it on today. Now the rule asks which region holds the writer's lease at that moment and not which region was the first one, and a release is written also when only the link between the regions is cut. When the members of a group change, the time a copy was behind is still counted from its true beginning. Proof: a test for each of the three cases, and on an installation with two regions the loss of a region after the Git writer was moved. The second part needs an installation."
+- id: ACC-648
+  title: "An installation shows that a recording can be removed once its lock has ended"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: [ACC-643]
+  after: [ACC-637]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The promise to remove a recording after its keeping time is measured and not assumed. ACC-643 removes a recording when its time has ended, and nobody has yet shown that the object store allows this once a compliance lock is over. Now an acceptance check stores an object with a very short lock, finds that it cannot be removed before the end and that this version is gone from the store after it. ACC-637 and ACC-643 leave in the same release. Proof: the check is green on an installation made from that release; it cannot be shown without one."
+- id: BSS-628
+  title: "One launch of an order wins, whatever the clocks say"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: [BSS-618]
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A customer never gets two launches for one order, also when the outcome of a write is unknown. Before, only a time limit protected the claim of a launch in that case, so it relied on clocks that agree. Now the write itself carries a value that grows with each claim, and the store refuses a write with an older one. Proof: a test gives two processes clocks that differ by more than the limit, lets a write arrive late and finds one launch; it is red before."
+- id: BSS-629
+  title: "A paid order that cannot be launched is paid back"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [BSS-618, BSS-614]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A customer who paid and gets nothing gets the money back. Before, no code did that. Now an operator pays an order back whose launch has failed for good: the money goes back the way it came, a voucher's credit returns to the voucher, the order shows it to the customer, and the same order can neither be paid back twice nor be launched afterwards. The change says who may do it and what is written into the record. Proof: tests for a payment, for a voucher and for a second try, against a stand-in of the payment service."
+- id: SOV-640
+  title: "The recovery of a stuck release frees it on an installation"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: [SOV-651]
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A release that got stuck is tried again without a person. The job that does this cannot read the time of a stuck release with the tools of its own image, so on an installation it frees none. Now it reads the time with what its image holds, and its test runs in that same image. The part of the job that writes a state into the status of an object is judged first and removed when it reports a success nobody has measured. A release that a person has suspended on purpose is left alone. Proof: the tests in the job's image; on an installation a stuck release is tried again and a suspended one is not. The second part needs an installation."
+- id: SOV-641
+  title: "The checks see every way of changing a release's spec by hand"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: [SOV-651, SOV-640]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Nobody brings back by mistake what SOV-651 removed. Now the test of the recovery job judges what the job does to a stand-in of the API and not how the line is written, so each form of a change of the spec fails it. The comment in the values of the Flux chart describes the present way. Proof: each known form of such a change turns the test red."
+- id: SVC-657
+  title: "Decision record: a product registers the text of its own notices"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTRACTS
+  depends_on: []
+  after: [SVC-612]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: 58
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever reads the decisions finds what the notification service does. Decision record 0058 replaces point N11 of record 0044, which keeps every notice in the code of the service, by what SVC-612 built: a product registers its notice types with their text and the schema of their values. It says what a product may put into a text, who answers for it and what the service still refuses. The code names the new record. Proof: the record is in the index, and no comment cites N11 as the reason any more."
+- id: SVC-658
+  title: "The notices of a deleted Organization go with it"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: [SVC-612]
+  after: [BSS-623]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A new Organization never inherits anything from an older one of the same name. Now the notification service removes the notice types, the caller names and the counters of an Organization when that is deleted, and it answers the request of the common path that BSS-623 builds. Proof: a test deletes an Organization, makes one of the same name and finds nothing registered; it is red before."
+- id: AIP-628
+  title: "The files of the agent workspace's runtime belong to root"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: [AIP-626]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An agent that is misled cannot change the program that runs it. Before, the unpacked runtime kept the owner number of its archive. Now the build gives these files to root, and the gate of the image holds that no file of the runtime belongs to another user. Proof: the gate is red on the image of before and green on the new one."
+- id: CTL-835
+  title: "Decision record: a Git mirror asks before it pushes"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTRACTS
+  depends_on: []
+  after: [CTL-615]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: 59
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The rule for a lost region says what the mirror between the regions now does. Decision record 0059 adds to record 0027 what CTL-615 built: before a push the follower is read, a follower that is ahead is left as it is and named as a fault. It settles who decides then which of the two copies is right, and what the installation shows until that is done. Proof: the record is in the index, record 0027 itself is unchanged, and the code names the new one."
+- id: SEC-638
+  title: "Removing a support user ends every sign-in of that user"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [ACC-629]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "When an administrator's access is taken away, what was opened with it ends too. Now such a removal ends the support user's sessions at the sign-in service as well; the first step is the test that measures it. Proof: a test with a real sign-in service removes the administrator and finds no session left."
+- id: CTL-836
+  title: "A site tunnel that stays down writes one line and not one at each pass"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: [CTL-622]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The record of an installation keeps room for what matters. Now the line about a site tunnel that is down carries the time of the last contact and not its age, so it stays the same until something changes and is written once. A test also holds the order in which the clean-up removes a record. Proof: many passes over a tunnel that is down leave one line, and the clean-up in the old order turns a test red."
+- id: ACC-649
+  title: "An Organization never takes a name the platform keeps for its own sign-in"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The sign-in of the platform's own people and that of its customers stay apart by name. Now the names `sovereign` and `master`, and every other name of a sign-in realm the platform itself owns, are refused when an Organization is made and when it is renamed, in the storefront, in the console and in the definition of an Organization alike, with a sentence that says the name is taken. The guard that compares the lists holds these names too. This is on main before ACC-628 is released. Proof: a test per name for the making and one for the renaming."
+- id: AIP-629
+  title: "What the members of an Organization read in the document search is for its members only"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A document shared with the members of an Organization is read by its members and by nobody else. Now the document search decides who is a member by the three member groups of that Organization; everybody else sees what is shared with him by name. This is on main before ACC-628 is released. Proof: a test per member group that finds the document, and one for a person outside the Organization, who does not."
+- id: CTL-837
+  title: "Every region of an installation may send its notices through the parent"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The sign-in code still reaches people by mail after the first region is lost. Now the login of every region renews the installation's registration at the parent's notification service, the second region's as well as the first one's, so that both clusters are named in it without a hand call. Proof: a test lets the second region's login arrive and finds both clusters registered; it is red before. On a pair created from a release, the parent's record shows the registration with two clusters and nobody has called it by hand. The second part needs an installation."
