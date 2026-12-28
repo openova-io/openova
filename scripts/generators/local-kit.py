@@ -23,8 +23,8 @@ The rules:
   - a release named in the exclusion list is left out with its slot file, and the walk does
     not go through it; a release that stays and depends on an excluded release is an error;
   - every root and every name in the exclusion list is defined in a listed slot
-    file, every name in spec.dependsOn is defined in a listed slot file, and no name is
-    defined twice;
+    file, every name in spec.dependsOn is defined in a listed slot file (but ${NAME}, which the
+    pack fills with a release of its own files: they are always in), and no name is defined twice;
   - the slot files are listed in the order of the shared kit, by a path relative to the
     output folder, then the pack's own files (every *.yaml of the output folder except
     kustomization.yaml) by name.
@@ -142,7 +142,7 @@ def generate(root):
         if name in keep:
             continue
         keep.add(name)
-        for need in known[name][1]:
+        for need in (n for n in known[name][1] if not n.startswith("${")):
             if need not in known:
                 raise InputError("%s/%s: %s depends on %s, which no listed slot file defines" % (KIT, known[name][0], name, need))
             if need in leave_out:
