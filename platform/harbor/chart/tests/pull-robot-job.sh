@@ -80,6 +80,7 @@ assert env["HARBOR_CORE_URL"] == "http://harbor-core.harbor.svc.cluster.local", 
 vols = {v["name"]: v for v in pod["volumes"]}
 assert vols["harbor-admin"]["csi"]["volumeAttributes"]["secretProviderClass"] == spc["metadata"]["name"] == "harbor-pull-robot-admin", vols["harbor-admin"]
 open(sys.argv[2], "w").write(c["args"][0])
+assert env["SOVEREIGN_CONSUME"] in ("origin", "local") and env["HOSTED_IMAGES"] == "ghcr.io/openova-io/openova", env
 print("%s | %s | %s | %s/%s" % (job["metadata"]["name"], env["ROBOT_NAME"], env["LOCAL_REGISTRY_HOST"], ns, name))
 PY
 }
@@ -108,6 +109,13 @@ render --set pullRobot.host=$HOST --set pullRobot.originHost=ghcr.io --set pullR
 r4="$(inspect "$TMP/4.yaml" "$TMP/4.sh")"
 [ "${r4#* | }" = "local-pull-hw-me-east-1 | $HOST | flux-system/kit-pull" ] || fail "with a region key: $r4"
 [ "${r4%% | *}" != "${r2%% | *}" ] || fail "the Job name did not change with its inputs"
+
+echo "[pull-robot] Case 4b: the switch to the own registry runs the Job again (SOV-677)"
+render --set pullRobot.host=$HOST --set pullRobot.consume=local > "$TMP/4b.yaml"
+r4b="$(inspect "$TMP/4b.yaml" "$TMP/4b.sh")"
+[ "${r4b%% | *}" != "${r2%% | *}" ] || fail "consume=local renders the same Job name, so the finished Job never runs again"
+consume_of() { yq -N 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "SOVEREIGN_CONSUME") | .value' "$1"; }
+[ "$(consume_of "$TMP/4b.yaml")" = local ] && [ "$(consume_of "$TMP/2.yaml")" = origin ] || fail "the Job's SOVEREIGN_CONSUME is not pullRobot.consume"
 
 echo "[pull-robot] Case 5: enabled=false"
 nothing "$TMP/5.yaml" --set pullRobot.host=$HOST --set pullRobot.enabled=false \
@@ -150,6 +158,8 @@ done
 render -f "$TMP/6-full-values.yaml" > "$TMP/6-full.yaml"
 r6="$(inspect "$TMP/6-full.yaml" "$TMP/6.sh")"
 [ "${r6#* | }" = "local-pull-region-a | $HOST | flux-system/ghcr-pull" ] || fail "slot 19 with the full values: $r6"
+grep -q -F 'consume: "${SOVEREIGN_CONSUME:=origin}"' "$REPO/clusters/_template/bootstrap-kit/19-harbor.yaml" \
+  || fail "slot 19 does not hand SOVEREIGN_CONSUME to pullRobot.consume"
 for set in kit kit-null; do
   nothing "$TMP/6-$set.yaml" -f "$TMP/6-$set-values.yaml" \
     || fail "slot 19 with the kit keys only (no LOCAL_REGISTRY_HOST), set $set, rendered a Job, or the chart did not render: $(tail -5 "$TMP/6-$set.yaml")"
@@ -301,28 +311,32 @@ put_secret() {
   jq -n -c --argjson a "$1" --arg c "$(jq -n -c --argjson a "$1" '{auths: $a}' | base64 -w0)" \
     '{metadata: {name: "ghcr-pull", namespace: "flux-system"}, data: {".dockerconfigjson": $c}}' > "$ST/secret.json"
 }
+IMAGES=ghcr.io/openova-io/openova
 harbor() { jq -n -c --argjson r "$1" '{robots: $r, next_id: 10}' > "$ST/harbor.json"; }
 auths() { jq -r '.data[".dockerconfigjson"]' "$ST/secret.json" | base64 -d; }
 run() {
   : > "$ST/calls.log"
   env -i PATH="$BIN:$PATH" ST="$ST" ADMIN_FILE="$ADMIN_FILE" \
     HARBOR_CORE_URL=http://harbor-core.harbor.svc.cluster.local LOCAL_REGISTRY_HOST=$HOST \
+    SOVEREIGN_CONSUME="${CONSUME:-origin}" HOSTED_IMAGES="$IMAGES" \
     ROBOT_NAME=local-pull PULL_CONFIG_NAME=ghcr-pull PULL_CONFIG_NAMESPACE=flux-system \
     sh "$TMP/run.sh" > "$ST/out.log" 2>&1
 }
 count() { grep -c -x -F "$1" "$ST/calls.log" || true; }
 check_entry() {
-  python3 - "$ST" "$HOST" "$GHCR" <<'PY'
+  python3 - "$ST" "$HOST" "$GHCR" "$@" <<'PY'
 import base64, json, sys
 st, host, ghcr = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+own = [host] + sys.argv[4:]  # every key that holds the robot's login
 s = json.load(open(st + "/secret.json"))
 auths = json.loads(base64.b64decode(s["data"][".dockerconfigjson"]))["auths"]
 (robot,) = [r for r in json.load(open(st + "/harbor.json"))["robots"] if r["name"] == "robot$local-pull"]
 want = {"username": robot["name"], "password": robot["secret"],
         "auth": base64.b64encode((robot["name"] + ":" + robot["secret"]).encode()).decode()}
-assert auths[host] == want, (auths[host], want)
+for key in own:
+    assert auths.get(key) == want, (key, auths.get(key), want)
 assert auths["ghcr.io"] == ghcr, "the ghcr.io entry changed"
-assert sorted(auths) == sorted(["ghcr.io", host]), sorted(auths)
+assert sorted(auths) == sorted(["ghcr.io"] + own), sorted(auths)
 PY
 }
 
@@ -363,6 +377,21 @@ jq -c '(.robots[] | select(.name == "robot$local-pull")).disable = true' "$ST/ha
 run || fail "disabled robot: $(cat "$ST/out.log")"
 [ "$(count 'POST /api/v2.0/robots')" = 1 ] || fail "disabled robot: $(cat "$ST/calls.log")"
 check_entry || fail "disabled robot: the pull Secret is wrong: $(auths)"
+
+echo "[pull-robot] Case 7h: once the region consumes its own registry, the first-party images' name has the login too (SOV-677)"
+CONSUME=local
+run || fail "consume local: $(cat "$ST/out.log")"
+[ "$(count 'POST /api/v2.0/robots')" = 0 ] || fail "consume local: the working robot was created again"
+check_entry "$IMAGES" || fail "consume local: the pull Secret is wrong: $(auths | jq -c '.auths | keys')"
+cp "$ST/secret.json" "$ST/secret-before.json"
+run || fail "consume local, second run: $(cat "$ST/out.log")"
+grep -q 'nothing to do' "$ST/out.log" && cmp -s "$ST/secret.json" "$ST/secret-before.json" || fail "consume local: a second run changed the Secret"
+jq -c '(.robots[] | select(.name == "robot$local-pull")).secret = "Changed2x"' "$ST/harbor.json" > "$ST/h.json" && mv "$ST/h.json" "$ST/harbor.json"
+run || fail "consume local, lost secret: $(cat "$ST/out.log")"
+check_entry "$IMAGES" || fail "consume local, lost secret: the two entries do not hold the new login"
+CONSUME=origin
+run || fail "back to the origin: $(cat "$ST/out.log")"
+check_entry || fail "back to the origin: the login would be sent to the origin for the first-party images: $(auths | jq -c '.auths | keys')"
 
 echo "[pull-robot] Case 7f: no pull Secret fails before Harbor is changed"
 harbor '[]'; rm -f "$ST/secret.json"

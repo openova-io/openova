@@ -270,10 +270,23 @@ func TestMainWritesTheFileFromTheVariablesDocument(t *testing.T) {
 	if string(got) != string(want) {
 		t.Errorf("wrote\n%s\nwant\n%s", got, want)
 	}
-	if len(evidence) != 1 || !strings.Contains(evidence[0], "flux-system/sovereign-variables") {
+	if len(evidence) != 2 || !strings.Contains(evidence[0], "flux-system/sovereign-variables") || !strings.Contains(evidence[1], "ghcr.io.hosts.toml") {
 		t.Errorf("evidence %v", evidence)
 	}
-	left, _ := filepath.Glob(filepath.Join(filepath.Dir(to), ".registries.yaml.*"))
+	// Beside it, for the pivot's hosts.toml, the same rules as a block of the local registry.
+	block := filepath.Join(filepath.Dir(to), "ghcr.io.hosts.toml")
+	toml, err := os.ReadFile(filepath.Clean(block))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(toml), "[host.\"https://registry.alpha.example.org/v2\"]\n") ||
+		!strings.Contains(string(toml), "\n    \"^openova-io/openova/(.*)\" = \"openova-io/openova/$1\"\n") {
+		t.Errorf("the block of ghcr.io:\n%s", toml)
+	}
+	if info, err := os.Stat(block); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("mode of the block %v, %v; want 0644", info, err)
+	}
+	left, _ := filepath.Glob(filepath.Join(filepath.Dir(to), ".*"))
 	if len(left) != 0 {
 		t.Errorf("temporary files left: %v", left)
 	}

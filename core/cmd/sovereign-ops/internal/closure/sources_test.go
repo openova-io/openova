@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -415,5 +416,19 @@ func TestRefusesAWrongSourceFlag(t *testing.T) {
 		if _, err := parse(append(slices.Clone(base), more...), io.Discard); err == nil {
 			t.Errorf("%q was taken", more)
 		}
+	}
+}
+
+// The pull Secret may hold a login for a path of a host, the Sovereign's own
+// for the first-party images' public name: it is never the host's login.
+func TestLoginsOfLeavesOutTheLoginOfAPath(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config.json")
+	body := `{"auths":{"ghcr.io":{"auth":"aG9zdA=="},"ghcr.io/openova-io/openova":{"auth":"cGF0aA=="},"https://index.example.invalid/v1/":{"auth":"djE="},"only.example.invalid/a/b":{"auth":"eA=="}}}`
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loginsOf([]string{file})
+	if want := map[string]string{"ghcr.io": "aG9zdA==", "index.example.invalid": "djE="}; err != nil || !maps.Equal(got, want) {
+		t.Errorf("logins %v, %v; want %v", got, err, want)
 	}
 }

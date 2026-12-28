@@ -592,7 +592,9 @@ func refSep(ref string) string {
 }
 
 // loginsOf reads the logins of Docker configuration files (the key auths,
-// or the user name and password of each entry), by host.
+// or the user name and password of each entry), by host. An entry for a path
+// of a host (ghcr.io/<owner>/<project>) is the login of those images alone and
+// is left out; the API paths /v1 and /v2 stand for the host.
 func loginsOf(files []string) (map[string]string, error) {
 	out := map[string]string{}
 	for _, f := range files {
@@ -612,7 +614,10 @@ func loginsOf(files []string) (map[string]string, error) {
 		}
 		for k, v := range cfg.Auths {
 			host := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(k, "https://"), "http://"), "/")
-			host, _, _ = strings.Cut(host, "/")
+			host, path, _ := strings.Cut(host, "/")
+			if path != "" && path != "v1" && path != "v2" {
+				continue
+			}
 			a := v.Auth
 			if a == "" && v.Username != "" {
 				a = base64.StdEncoding.EncodeToString([]byte(v.Username + ":" + v.Password))

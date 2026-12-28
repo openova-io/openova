@@ -509,6 +509,37 @@ func TestRegistriesYAMLTwoEndpointsThenOne(t *testing.T) {
 	}
 }
 
+// The block of a running node's hosts.toml carries the rules RegistriesYAML
+// writes for the same name, in the form k3s writes them, and no origin.
+func TestHostedHostsCarriesTheRulesOfRegistriesYAML(t *testing.T) {
+	v := mustFromMap(t, example())
+	hosted := []byte(`{"ghcr.io":{"^openova-io/openova/(.*)":"openova-io/openova/$1","^([^o]\\.).*":"proxy-ghcr/$0"}}`)
+	got, err := v.HostedHosts(hosted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `[host."https://registry.alpha.example.org/v2"]
+  capabilities = ["pull", "resolve"]
+  skip_verify = true
+  [host."https://registry.alpha.example.org/v2".rewrite]
+    "^([^o]\\.).*" = "proxy-ghcr/$0"
+    "^openova-io/openova/(.*)" = "openova-io/openova/$1"
+`
+	if len(got) != 1 || string(got["ghcr.io"]) != want {
+		t.Errorf("blocks %q, want one for ghcr.io:\n%s", got, want)
+	}
+	if got, err := v.HostedHosts(nil); err != nil || len(got) != 0 {
+		t.Errorf("without hosted rewrites: %q, %v", got, err)
+	}
+	if _, err := v.HostedHosts([]byte(`{"not-a-proxied-name.example":{"a":"b"}}`)); err == nil {
+		t.Error("a hosted rewrite for an unknown name must fail")
+	}
+	v.LocalRegistryHost = ""
+	if _, err := v.HostedHosts(hosted); err == nil {
+		t.Error("no local registry must fail")
+	}
+}
+
 func TestLoad(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {

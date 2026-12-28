@@ -42,7 +42,10 @@ stamps the wait.
 WHAT IT DOES on registriesYamlActive=v2 (pivot.sh below), on its node: (1) containerd certs.d
 entries that send each upstream host of the offline-mirror map to the nodes' shared mirror first
 (SOV-137), then to the local registry (#4975), never to the origin, with registry.<fqdn> pinned in the
-node's /etc/hosts to its region's gateway (#5007). containerd re-reads certs.d per pull: no node
+node's /etc/hosts to its region's gateway (#5007). For a name of `registryPivot.hostedRewrites`
+the entry of the local registry with those rules, which `sovereign-ops node-registries` renders in the
+init container, comes before the entry of the proxy project (SOV-677): the hosted project is asked
+for a first-party image, and a refused login still finds what the proxy project serves. containerd re-reads certs.d per pull: no node
 restarts. It acks v2 only once the registry answers. v1 is the reverse. It touches only the certs.d
 files it wrote itself (SOV-132): the files k3s writes from registries.yaml are the node's whole
 registry configuration.

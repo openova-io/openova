@@ -553,11 +553,18 @@ registryProjects:
 # of docs/contracts/c5-upstream-variables.schema.json, and regionKey from the
 # kit key SOVEREIGN_REGION_KEY. Nothing renders while host is empty or equals
 # originHost.
+# Once consume (SOVEREIGN_CONSUME) is local the nodes send a pull of a
+# first-party image named hostedImages/<name> to this registry's hosted project,
+# which is private. The kubelet picks a login by the image's name, so the Job
+# then writes the same login under the key hostedImages as well (SOV-677); while
+# consume is origin it does not, so that login never goes to the origin.
 pullRobot:
   enabled: true
   image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4"
   host: ""
   originHost: ""
+  consume: origin
+  hostedImages: ghcr.io/openova-io/openova
   secretName: ghcr-pull
   secretNamespace: flux-system
   # The robot is named <name>-<regionKey>: regionKey in lower case, each run
