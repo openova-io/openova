@@ -114,7 +114,12 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		if !ok {
 			return []string{"no log target in the values"}, nil
 		}
-		pushLoop(ctx, pushClient(), t, filepath.Join(*root, nodeLog), *interval, *times, stderr)
+		lines := stderr
+		if f, err := nodeLogWriter(filepath.Join(*root, nodeLog)); err == nil {
+			defer func() { _ = f.Close() }()
+			lines = f
+		}
+		pushLoop(ctx, logClient(v), t, filepath.Join(*root, nodeLog), *interval, *times, lines)
 		return []string{"log pushed"}, nil
 	case "retry-apply":
 		if *file == "" {
@@ -185,7 +190,7 @@ func runBoot(ctx context.Context, b *boot, want string) ([]string, error) {
 	target, push := newLogTarget(v, host)
 	pushNow := func() {
 		if push {
-			if err := pushLog(ctx, pushClient(), target, b.path(nodeLog)); err != nil {
+			if err := pushLog(ctx, logClient(v), target, b.path(nodeLog)); err != nil {
 				b.logf("log push: %v", err)
 			}
 		}
@@ -219,10 +224,10 @@ func runBoot(ctx context.Context, b *boot, want string) ([]string, error) {
 			b.logf("log push not started: %v", err)
 		}
 	}
+	// The whole log goes once more at the end, also after a success: the
+	// uploader started above stops after a fixed time, whatever the boot takes.
 	evidence, err := b.runSteps(ctx)
-	if err != nil {
-		pushNow()
-	}
+	pushNow()
 	return evidence, err
 }
 
