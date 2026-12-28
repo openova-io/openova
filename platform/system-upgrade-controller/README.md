@@ -28,6 +28,27 @@ the window below). The measurements behind the choice are in
     `prepare` step waits for `k3s-server`).
   The chart refuses a version that is not a k3s release (`v1.31.4+k3s1`), a
   concurrency below one and a window without a day.
+- The Plan `etcd-snapshot-key` (`etcdSnapshotKey.enabled`, off by default), for
+  a Sovereign whose object storage signs with a credential of the cloud
+  (ADR-0060, decision 3). When sovereign-ops publishes another version of that
+  key pair, `sovereign-ops etcd-snapshot-key` runs on every control-plane node,
+  one after the other: it reads the pair from the region's OpenBao, rewrites
+  `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml`, takes one snapshot, and finds
+  that snapshot in the bucket by its name. If it does not arrive, the old file
+  is back and the Plan stands at that node; its Job tries again for six hours,
+  and after that when another version is published or the Plan itself changes.
+  It restarts neither k3s nor the
+  node: `k3s etcd-snapshot` reads the file at each call, and a systemd timer on
+  the node (`etcd-snapshot-key.timer`, half an hour after the schedule of k3s)
+  uploads a snapshot with the new pair for as long as the running k3s still
+  holds the old one.
+  Two annotations of the Node tell the state. `catalyst.openova.io/etcd-snapshot-key`
+  is the fingerprint of the pair in the file, proved by an upload, or `changing`
+  while no pair is proved; `catalyst.openova.io/etcd-snapshot-key-loaded` is the
+  fingerprint of the pair the running k3s was started with.
+  The provider pack's values document
+  (`clusters/_template/providers/<pack>/values/provider-values-bp-system-upgrade-controller.yaml`)
+  switches it on.
 - The version is a setting of the sovereign-admin. Kit slot 04a reads it from
   the key `K3S_VERSION` of the ConfigMap `flux-system/sovereign-variables`;
   `PUT /api/v1/sovereign/kubernetes/version` writes that key for every region

@@ -20,7 +20,8 @@
 //     health is proven again; only then the mark is the pair's fingerprint.
 //
 // When 5 fails the same process puts the old file back and leaves the mark.
-// A process that dies in between leaves the mark too, and the next Job goes on.
+// A process that dies in between leaves the mark too, and the Job's next Pod
+// goes on.
 //
 // `k3s etcd-snapshot` reads the files at every call and sends the pair with its
 // request, so a changed file is in use at the next call. The schedule of the
@@ -78,8 +79,8 @@ const (
 // Replaced by the tests.
 var (
 	pause = 5 * time.Second
-	// A run ends by itself before the deadline of its Job (900 s), so that a
-	// slow upload ends with the old file in place.
+	// A run ends by itself, long before the deadline of its Job, so that a slow
+	// upload ends with the old file in place.
 	runLimit     = 12 * time.Minute
 	healthWait   = time.Minute
 	arrivalWait  = 2 * time.Minute
