@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -298,6 +299,92 @@ func TestWriteWiringRepeatsTheRequestAfterACommit(t *testing.T) {
 	cs = k8sfake.NewSimpleClientset(configMap(WiringConfigMap, owner, values), configMap("sovereign-variables", nil, nil))
 	if changed, err := write(heldGit{}); changed || err != nil || asksOfGit(dyn.Actions()) != 0 {
 		t.Errorf("changed=%v err=%v asked=%d, want nothing", changed, err, asksOfGit(dyn.Actions()))
+	}
+}
+
+// silentGit does not answer: a call ends only when its context does.
+type silentGit struct{ calls int }
+
+func (g *silentGit) SetWiring(ctx context.Context, _ kubernetes.Interface, _ map[string]string) (bool, error) {
+	g.calls++
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+// With every value in force, what is left (Git, a reconcile request) is one
+// line in the log and comes again on the next pass; it never fails the caller.
+// With a value that is not in force the caller gets the error.
+func TestWriteWithEveryValueInForceOutlivesARefusal(t *testing.T) {
+	owner := map[string]string{fluxOwnerLabel: regionSource}
+	values := map[string]string{pairSwitch: "true"}
+	for name, c := range map[string]struct {
+		owner    map[string]string
+		inForce  string
+		git      GitWiring
+		refuse   string // resource whose patches are refused
+		wantFail bool
+	}{
+		"Git does not answer":                       {owner, "true", &silentGit{}, "", false},
+		"a Kustomization refuses the request":       {owner, "true", heldGit{}, "kustomizations", false},
+		"the repository refuses the request":        {nil, "true", heldGit{}, "gitrepositories", false},
+		"Git does not answer, a value is not there": {owner, "false", &silentGit{}, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kit := listed(kitKustomization, nil)
+			kit.SetLabels(owner)
+			cs, dyn := wiringRig(t, []*unstructured.Unstructured{kit, regionRepository()},
+				configMap(WiringConfigMap, c.owner, map[string]string{pairSwitch: c.inForce}))
+			refused := 0
+			dyn.PrependReactor("patch", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+				if a.GetResource().Resource != c.refuse {
+					return false, nil, nil
+				}
+				refused++
+				return true, nil, errors.New("refused")
+			})
+			var log strings.Builder
+			w := Wiring{Git: c.git, CallTimeout: 50 * time.Millisecond, Log: textLog(&log)}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			for pass := 1; pass <= 2; pass++ {
+				if _, err := w.Write(ctx, cs, dyn, []string{kitKustomization}, values); (err != nil) != c.wantFail {
+					t.Fatalf("pass %d: err=%v, want an error: %v", pass, err, c.wantFail)
+				}
+				if c.wantFail {
+					return
+				}
+				tries := refused
+				if g, ok := c.git.(*silentGit); ok {
+					tries = g.calls
+				}
+				if lines := strings.Count(log.String(), "every value is in force"); tries != pass || lines != pass {
+					t.Fatalf("pass %d: %d tries and %d log lines, want one of each per pass: %s", pass, tries, lines, log.String())
+				}
+			}
+		})
+	}
+}
+
+// Git and the ConfigMap hold the value, a later source has another one: no
+// fetch of the repository can help, so the error names the cause.
+func TestWriteWiringNamesALaterSourceThatOverridesGit(t *testing.T) {
+	values := map[string]string{pairSwitch: "true"}
+	kit := listed(kitKustomization, nil)
+	if err := unstructured.SetNestedSlice(kit.Object, []any{
+		map[string]any{"kind": "ConfigMap", "name": WiringConfigMap, "optional": true},
+		map[string]any{"kind": "ConfigMap", "name": "later"},
+	}, "spec", "postBuild", "substituteFrom"); err != nil {
+		t.Fatal(err)
+	}
+	cs, dyn := wiringRig(t, []*unstructured.Unstructured{kit, regionRepository()},
+		configMap(WiringConfigMap, map[string]string{fluxOwnerLabel: regionSource}, values),
+		configMap("later", nil, map[string]string{pairSwitch: "false"}))
+	_, err := WriteWiring(context.Background(), cs, dyn, []string{kitKustomization}, values, testTimeout, heldGit{})
+	if err == nil || !strings.Contains(err.Error(), "later substituteFrom source overrides") {
+		t.Errorf("err = %v, want the overriding source", err)
+	}
+	if n := asksOfGit(dyn.Actions()); n != 0 {
+		t.Errorf("the repository was asked %d times, want 0", n)
 	}
 }
 

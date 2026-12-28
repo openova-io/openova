@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
 	kfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -604,6 +605,44 @@ func TestRun_KeyLifecycle(t *testing.T) {
 	}
 	if got := e.tunnel(t, "mesh-a").Peers; len(got) != 1 || got[0].PublicKey != pubB2 {
 		t.Fatalf("peers of mesh-a = %+v, want the key written before", got)
+	}
+}
+
+// deadGit is a crossregion.GitWiring whose server refuses every call.
+type deadGit struct{ calls int }
+
+func (g *deadGit) SetWiring(context.Context, kubernetes.Interface, map[string]string) (bool, error) {
+	g.calls++
+	return false, errors.New("the Git server does not answer")
+}
+
+// A working tunnel is reported as working while the Sovereign's Git is down.
+func TestRun_AnsweringTunnelOutlivesAGitOutage(t *testing.T) {
+	e := newEnv(t, []Entry{entryA(), entryB()}, answering())
+	if err := e.w.Run(context.Background()); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	for _, name := range e.names {
+		cms := e.core[name].CoreV1().ConfigMaps(FluxNamespace)
+		cm, err := cms.Get(context.Background(), crossregion.WiringConfigMap, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cm.Labels = map[string]string{"kustomize.toolkit.fluxcd.io/name": "sovereign-region"}
+		if _, err := cms.Update(context.Background(), cm, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := &deadGit{}
+	e.w.Budget = 200 * time.Millisecond
+	e.w.Write = func(ctx context.Context, c Cluster, dyn dynamic.Interface, kustomizations []string, values map[string]string) (bool, error) {
+		return crossregion.Wiring{Git: git, CallTimeout: time.Second}.Write(ctx, c.Core, dyn, kustomizations, values)
+	}
+	if err := e.w.Run(context.Background()); err != nil {
+		t.Errorf("run while Git is down: %v", err)
+	}
+	if git.calls == 0 {
+		t.Error("Git was never tried, so this proves nothing about its outage")
 	}
 }
 

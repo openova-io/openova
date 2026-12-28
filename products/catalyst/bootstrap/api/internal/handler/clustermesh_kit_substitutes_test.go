@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"strings"
@@ -333,6 +334,65 @@ func TestPatchSecondaryCrossRegionHosts_GivesGitTheValuesInForce(t *testing.T) {
 
 	if len(git.got) != 1 || !maps.Equal(git.got[0], want) {
 		t.Errorf("Git got %v, want one call with %v", git.got, want)
+	}
+}
+
+// deadGit is a crossregion.GitWiring whose server refuses every call.
+type deadGit struct{ calls int }
+
+func (g *deadGit) SetWiring(context.Context, kubernetes.Interface, map[string]string) (bool, error) {
+	g.calls++
+	return false, errors.New("the Git server does not answer")
+}
+
+// TestAutoEstablishClusterMesh_HealsReplicaSecretsWhileGitIsDown: the pair is
+// converged and Flux owns the wiring. Git is down and the follower lost its
+// replication Secrets: the next pass copies them again (SOV-628).
+func TestAutoEstablishClusterMesh_HealsReplicaSecretsWhileGitIsDown(t *testing.T) {
+	fx := newTestFixture(t, []bool{true, true})
+	useVariablesConfigMapInFixture(t, fx, nil)
+	defer installClusterMeshClientFactory(fx.clients)()
+	defer installClusterMeshDynamicClientFactory(fx.dynClients)()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, ok, err := fx.handler.autoEstablishClusterMesh(ctx, fx.dep); err != nil || !ok {
+		t.Fatalf("first pass: converged=%v err=%v", ok, err)
+	}
+	for _, cs := range fx.clients {
+		cms := cs.CoreV1().ConfigMaps(fluxSystemNamespace)
+		cm, err := cms.Get(ctx, crossregion.WiringConfigMap, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cm.Labels = map[string]string{"kustomize.toolkit.fluxcd.io/name": "sovereign-region"}
+		if _, err := cms.Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replica := fx.clients[fx.secondaryKubeconfigPath].CoreV1().Secrets("cnpg")
+	copied, err := replica.List(ctx, metav1.ListOptions{})
+	if err != nil || len(copied.Items) == 0 {
+		t.Fatalf("no copied Secret: %v", err)
+	}
+	for _, s := range copied.Items {
+		if err := replica.Delete(ctx, s.Name, metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := &deadGit{}
+	fx.handler.WiringGit = git
+	t.Setenv("SOVEREIGN_FQDN", fx.dep.Request.SovereignFQDN)
+
+	_, converged, err := fx.handler.autoEstablishClusterMesh(ctx, fx.dep)
+	if err != nil || !converged {
+		t.Errorf("converged=%v err=%v, want a converged pair", converged, err)
+	}
+	healed, err := replica.List(ctx, metav1.ListOptions{})
+	if err != nil || len(healed.Items) != len(copied.Items) {
+		t.Errorf("%d of %d Secrets healed, err=%v", len(healed.Items), len(copied.Items), err)
+	}
+	if git.calls == 0 {
+		t.Error("Git was never tried, so this proves nothing about its outage")
 	}
 }
 

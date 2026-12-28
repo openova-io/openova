@@ -13,7 +13,9 @@ package crossregion
 //
 // Every pass compares three places, so that nothing is asked for only once
 // (SOV-628): the values in force, the values in Git, and the wiring each
-// Kustomization was last asked to reconcile for.
+// Kustomization was last asked to reconcile for. Only the first of them decides
+// whether the caller may go on: a pair whose values are all in force does not
+// need Git, so a Git outage is logged and tried again, never a stopped heal.
 
 import (
 	"context"
@@ -64,6 +66,11 @@ const (
 // write the Sovereign's Git repository, so it changes nothing.
 var ErrHeldByGit = errors.New("the wiring values are held by Git")
 
+// ErrInForce says that every value is in force in the cluster and only the
+// rest failed: the write to Git or a request to reconcile. The next pass tries
+// it again.
+var ErrInForce = errors.New("wiring: every value is in force, but Git or a reconcile request failed")
+
 // GitWiring writes wiring values into the Sovereign's Git repository. cs is
 // the client of the region the values belong to; the region names itself.
 type GitWiring interface {
@@ -78,9 +85,10 @@ type Wiring struct {
 	Log         *slog.Logger
 }
 
-// Write writes the values. Values held by Git without a Git writer are not a
-// failure of the caller: its part ends here and the Sovereign's own loop goes
-// on, so it is one line in the log.
+// Write writes the values. Two outcomes are not a failure of the caller, so
+// each is one line in the log: values held by Git without a Git writer (the
+// Sovereign's own loop goes on), and values in force of which Git or Flux could
+// not be told (the next pass tells them).
 func (w Wiring) Write(ctx context.Context, cs kubernetes.Interface, dyn dynamic.Interface, kustomizations []string, values map[string]string) (bool, error) {
 	changed, err := WriteWiring(ctx, cs, dyn, kustomizations, values, w.CallTimeout, w.Git)
 	if errors.Is(err, ErrHeldByGit) {
@@ -88,6 +96,12 @@ func (w Wiring) Write(ctx context.Context, cs kubernetes.Interface, dyn dynamic.
 			w.Log.Info("wiring: held by Git, nothing written", "configMap", WiringConfigMap, "kustomizations", kustomizations)
 		}
 		return false, nil
+	}
+	if errors.Is(err, ErrInForce) {
+		if w.Log != nil {
+			w.Log.Warn("wiring: not finished, the next pass tries again", "configMap", WiringConfigMap, "kustomizations", kustomizations, "err", err)
+		}
+		return changed, nil
 	}
 	return changed, err
 }
@@ -162,15 +176,37 @@ func WriteWiring(ctx context.Context, cs kubernetes.Interface, dyn dynamic.Inter
 		errs = append(errs, w.askKustomizations(ctx, objs, cm.Data))
 	}
 	if git != nil && (owned || appliedFromGit(objs)) {
-		committed, err := git.SetWiring(ctx, cs, values)
+		committed, err := w.commit(ctx, git, len(differing) == 0)
 		changed = changed || committed
-		errs = append(errs, err)
-		// Asked on every pass until Flux has applied the file.
-		if err == nil && (committed || !owned || len(differing) > 0) {
+		switch {
+		case err != nil:
+			errs = append(errs, err)
+		case owned && !committed && len(differing) > 0 && len(lacking(cm, differing)) == 0:
+			errs = append(errs, errOverridden)
+		case committed || !owned || len(differing) > 0:
+			// Asked on every pass until Flux has applied the file.
 			errs = append(errs, w.askGitRepository(ctx))
 		}
 	}
-	return changed, errors.Join(errs...)
+	err = errors.Join(errs...)
+	if err != nil && len(differing) == 0 {
+		err = fmt.Errorf("%w: %w", ErrInForce, err)
+	}
+	return changed, err
+}
+
+// errOverridden: writing the value again, to the cluster or to Git, cannot help.
+var errOverridden = fmt.Errorf("wiring: ConfigMap %s holds the values, but a later substituteFrom source overrides them", WiringConfigMap)
+
+// lacking returns the values the ConfigMap does not hold.
+func lacking(cm *corev1.ConfigMap, values map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range values {
+		if have, ok := cm.Data[k]; !ok || have != v {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // appliedFromGit says whether the region's folder in the Sovereign's Git holds
@@ -223,6 +259,18 @@ func (w wiringWrite) kustomization(ctx context.Context, name string) (*unstructu
 	return ks, nil
 }
 
+// commit gives Git every value. When all of them are in force the caller has
+// other work to do, so a Git server that does not answer costs it no more than
+// one call to the cluster would.
+func (w wiringWrite) commit(ctx context.Context, git GitWiring, inForce bool) (bool, error) {
+	if inForce {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, w.timeout)
+		defer cancel()
+	}
+	return git.SetWiring(ctx, w.cs, w.values)
+}
+
 // create writes the ConfigMap with the values no other source holds yet.
 func (w wiringWrite) create(ctx context.Context, differing map[string]string) (*corev1.ConfigMap, error) {
 	ctx, cancel := context.WithTimeout(ctx, w.timeout)
@@ -243,14 +291,9 @@ func (w wiringWrite) create(ctx context.Context, differing map[string]string) (*
 // Flux takes the ConfigMap over in between, the patch is refused and the next
 // pass sees the new owner.
 func (w wiringWrite) patch(ctx context.Context, cm *corev1.ConfigMap, differing map[string]string) (*corev1.ConfigMap, error) {
-	data := map[string]string{}
-	for k, v := range differing {
-		if have, ok := cm.Data[k]; !ok || have != v {
-			data[k] = v
-		}
-	}
+	data := lacking(cm, differing)
 	if len(data) == 0 {
-		return nil, fmt.Errorf("wiring: ConfigMap %s holds the values, but a later substituteFrom source overrides them", WiringConfigMap)
+		return nil, errOverridden
 	}
 	body := map[string]any{"data": data}
 	if cm.ResourceVersion != "" {
