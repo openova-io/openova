@@ -39,6 +39,12 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("GET /billing/admin/settings", h.GetAdminSettings)
 	mux.HandleFunc("PUT /billing/admin/settings", h.UpdateAdminSettings)
 
+	// Admin: the erasure of a customer, its report and the keeping time.
+	mux.HandleFunc("GET /billing/admin/erasure-settings", h.GetErasureSettings)
+	mux.HandleFunc("PUT /billing/admin/erasure-settings", h.PutErasureSettings)
+	mux.HandleFunc("POST /billing/admin/erasures", h.RequestErasure)
+	mux.HandleFunc("GET /billing/admin/erasures/{id}", h.GetErasure)
+
 	// Admin — promo codes (legacy URL surface; kept for the existing
 	// admin UI until it migrates to the /billing/vouchers/... namespace
 	// added by #117).

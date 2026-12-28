@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "catalyst.erasure.requested.v1",
+  "description": "A customer is to be erased. Every service that holds rows about the person erases its own and answers with catalyst.erasure.answered.v1. The payload never carries the mail address. A repeated request with the same erasureId changes nothing.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["erasureId", "userId", "addressDigest", "keepMonths"],
+  "properties": {
+    "erasureId": {"type": "string", "format": "uuid", "description": "The identifier of the erasure; the key of every answer."},
+    "userId": {"type": "string", "minLength": 1, "description": "The identifier of the user who is erased."},
+    "addressDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Hex SHA-256 of '<erasureId>:<mail address, trimmed, in lower case>', for a service that knows the person by the address only. A pseudonym, to be treated as personal data."},
+    "keepMonths": {"type": "integer", "minimum": 1, "maximum": 600, "description": "How many months this Sovereign keeps the records of a purchase, counted from the record's date."}
+  }
+}

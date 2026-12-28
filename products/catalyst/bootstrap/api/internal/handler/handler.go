@@ -539,7 +539,7 @@ type Handler struct {
 	// from the `org-services` namespace into catalyst-system by
 	// emberstack/reflector — see the annotation block on
 	// products/catalyst/chart/templates/org-services/org-services-secrets.yaml).
-	// Used by org_billing_vouchers.go's proxyOrgVoucher() (and any
+	// Used by org_billing_vouchers.go's ProxyOrgBilling() (and any
 	// future /api/v1/org/* proxy) to mint a short-lived HS256 token
 	// the Organization gateway (core/services/gateway/proxy.go) and downstream
 	// services (billing / catalog / tenant) will accept — they reject

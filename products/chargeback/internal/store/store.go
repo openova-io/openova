@@ -681,6 +681,8 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// reported (federation.go). Appended at the very END: migrations are
 	// positional. Located by content as MigrationUplink.
 	uplinkMigrationSQL,
+	// BSS-623: the answered erasures. Located by content as MigrationErasure.
+	erasureMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

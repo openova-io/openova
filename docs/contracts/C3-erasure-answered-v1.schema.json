@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "catalyst.erasure.answered.v1",
+  "description": "One service's result of catalyst.erasure.requested.v1: what it removed, and what it keeps, why and until when. It leaves through the service's outbox in the transaction that erased the rows. It carries no user identifier and no address. A service sends it only when its own part is done; the first answer of a service is the one the report shows.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["erasureId", "service", "removed", "kept"],
+  "properties": {
+    "erasureId": {"type": "string", "format": "uuid", "description": "The identifier of the erasure from the request."},
+    "service": {"type": "string", "enum": ["auth", "billing", "chargeback", "organization"], "description": "The service that answers."},
+    "removed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["what", "count"],
+        "properties": {
+          "what": {"type": "string", "minLength": 1, "description": "The kind of record, in plain words."},
+          "count": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "kept": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["what", "count", "reason", "until"],
+        "properties": {
+          "what": {"type": "string", "minLength": 1, "description": "The kind of record, in plain words."},
+          "count": {"type": "integer", "minimum": 0},
+          "reason": {"type": "string", "minLength": 1, "description": "Why it is kept, in plain words."},
+          "until": {"type": ["string", "null"], "format": "date", "description": "The day the reason ends; null when no end is known."}
+        }
+      }
+    }
+  }
+}

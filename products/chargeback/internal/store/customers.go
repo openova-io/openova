@@ -446,6 +446,20 @@ func (s *Store) SetCustomerStatus(ctx context.Context, id, status string) error 
 	return err
 }
 
+// CloseCustomer suspends the customer of a deleted Organization and records
+// when it closed. A second call keeps the first date.
+func (s *Store) CloseCustomer(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE customers SET status = 'suspended', closed_at = COALESCE(closed_at, now()), updated_at = now()
+		WHERE id = $1 AND (closed_at IS NULL OR status <> 'suspended')`, id)
+	return mapErr(err)
+}
+
+// ReopenCustomer clears the closing date: the Organization exists again.
+func (s *Store) ReopenCustomer(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE customers SET closed_at = NULL, updated_at = now() WHERE id = $1 AND closed_at IS NOT NULL`, id)
+	return mapErr(err)
+}
+
 // The customer's users (ListCustomerUsers, UpsertCustomerUser,
 // DeleteCustomerUser, RoleForEmail) live in access.go: they are the
 // customer-scoped view of role_bindings (DESIGN.md §10). The admin_email's

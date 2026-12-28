@@ -49,8 +49,11 @@ func TestBusConsumers_AdapterOn(t *testing.T) {
 	st := store.New(nil)
 	got := busConsumers(true, st, settle.NewRegistry(), commercial.NewSelector(st, nil),
 		func() (dynamic.Interface, error) { return emptyOrganizations(), nil })
-	if len(got) != 2 {
-		t.Fatalf("consumers %d, want the model usage and the wallet credit consumers", len(got))
+	if len(got) != 3 {
+		t.Fatalf("consumers %d, want the model usage, the wallet credit and the erasure consumers", len(got))
+	}
+	if e := got[2]; e.subject != openova.ErasureRequestedSubject || e.durable != openova.ErasureRequestedDurable {
+		t.Errorf("third consumer on subject %q durable %q, want the erasure request", e.subject, e.durable)
 	}
 	if got[0].subject != openova.ModelUsageSubject {
 		t.Errorf("first consumer on %q, want the model usage subject", got[0].subject)

@@ -441,6 +441,30 @@ func (s *Store) AtomicRemoveApp(ctx context.Context, id, appID, appState string)
 	return nil
 }
 
+// ownedOrganizationsFilter matches the Organizations the user owns and that
+// are not deleted. An Organization of any other state counts: one that is
+// being provisioned or is suspended still has an owner.
+func ownedOrganizationsFilter(userID string) bson.D {
+	return bson.D{
+		{Key: "owner_id", Value: userID},
+		{Key: "status", Value: bson.D{{Key: "$ne", Value: "deleted"}}},
+	}
+}
+
+// ListOwnedOrganizations returns the Organizations whose owner is the user.
+// ListTenantsByOwner lists by membership instead.
+func (s *Store) ListOwnedOrganizations(ctx context.Context, userID string) ([]Tenant, error) {
+	cursor, err := s.tenants().Find(ctx, ownedOrganizationsFilter(userID))
+	if err != nil {
+		return nil, fmt.Errorf("store: list Organizations owned by %s: %w", userID, err)
+	}
+	var owned []Tenant
+	if err := cursor.All(ctx, &owned); err != nil {
+		return nil, fmt.Errorf("store: decode Organizations owned by %s: %w", userID, err)
+	}
+	return owned, nil
+}
+
 // ListTenantsByOwner returns all tenants where the given user is a member.
 func (s *Store) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenant, error) {
 	// First, find all tenant IDs where this user is a member.
