@@ -230,7 +230,7 @@ func main() {
 
 	// Keycloak auth config (issue #608), wired when CATALYST_KC_ADDR is set;
 	// without it (CI) RequireSession lets every request through.
-	ended, standing := endedsessions.FromEnvironment(log), auth.NewStanding(userstanding.FromEnvironment().Refusal)
+	ended, standing := endedsessions.FromEnvironment(log), auth.NewStanding(userstanding.FromEnvironment().Refusal, endSupportSessions)
 	if kcAddr := os.Getenv("CATALYST_KC_ADDR"); kcAddr != "" {
 		realm := env("CATALYST_KC_REALM", "openova")
 		jwksURL := kcAddr + "/realms/" + realm + "/protocol/openid-connect/certs"
