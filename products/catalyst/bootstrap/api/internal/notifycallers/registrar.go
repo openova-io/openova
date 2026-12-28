@@ -12,6 +12,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 )
 
 // PrimaryCluster names the first region's cluster in a registration; another
@@ -65,10 +67,17 @@ type Child struct {
 	// child that calls (subject).
 	MailMode string
 	// Gone reports whether the child is wiped, being wiped or released, or its
-	// record is deleted. It says so before Remove is called.
+	// record is deleted. It says so before Remove is called, and it reads the
+	// record as it is now: a release puts another one in its place.
 	Gone func() bool
 	// Kubeconfigs gives the kubeconfig file of each cluster that is stored now.
 	Kubeconfigs func() map[string]string
+}
+
+// Ended reports whether a deployment of this status has no right to send
+// notices through this Sovereign.
+func Ended(status string) bool {
+	return status == "wiping" || status == "wiped" || status == lifecycle.StatusReleased
 }
 
 // subject is the account of the child that calls this service: its notification
@@ -271,6 +280,35 @@ func (r Registrar) Remove(id string) {
 			Pause(ctx, try)
 		}
 	}()
+}
+
+// Released ends the registration of a released child that chose its own mail
+// service and keeps it for one that stays with the parent (ADR-0044 N9). A
+// child that did not say keeps it too: its sign-in codes may still go through
+// this parent (ADR-0045).
+func (r Registrar) Released(id, mailService string) {
+	switch mailService {
+	case lifecycle.MailServiceOwn:
+		r.Remove(id)
+	case "":
+		r.Log.Warn("the released child did not say which mail service it uses: its notification caller stays; remove it with DELETE /v1/callers/{id} of the notification service when it has its own", "id", id)
+	}
+}
+
+// Refused answers a request to register a child that is not a sovereign-admin's
+// or names no deployment, and reports whether it did.
+func Refused(w http.ResponseWriter, sovereignAdmin, found bool) bool {
+	switch {
+	case !sovereignAdmin:
+		answer(w, http.StatusForbidden, map[string]any{"error": "forbidden", "message": "only a sovereign-admin registers a notification caller",
+			"status": http.StatusForbidden, "code": "403"})
+	case !found:
+		answer(w, http.StatusNotFound, map[string]any{"error": "not-found", "message": "no such deployment",
+			"status": http.StatusNotFound, "code": "404"})
+	default:
+		return false
+	}
+	return true
 }
 
 // Serve answers a request to register the child now: it reads the keys of every
