@@ -56,6 +56,8 @@ on:
       - 'platform/system-upgrade-controller/chart/templates/node-ssh-trust.yaml'
       - '.github/workflows/build-sovereign-ops.yaml'
       - 'clusters/_template/**'
+      # read by the fluxfirst package's test of the way by hand (fluxfirst_test.go).
+      - 'docs/RUNBOOKS.md'
       # read by the firstboot package's test of every consumer of the
       # composed registry login (consumers_test.go).
       - 'tests/acceptance/sovereign/internal/suite/check_parent_release_test.go'
