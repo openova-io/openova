@@ -521,6 +521,13 @@ spec:
         enabled: ${KEYCLOAK_OPEN_BANKING:=false}
       postgresql:
         enabled: ${SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER:=true}
+        # SOV-635: no disruption budget for the one Pod of this database. The
+        # chart's budget lets one Pod be away, so it protects nothing, and it
+        # offers no unhealthyPodEvictionPolicy: a Pod that is not Ready would
+        # hold the drain of its node.
+        primary:
+          pdb:
+            create: false
       externalDatabase:
         # #3629: host is a substitution var (the SAME pattern bp-gitea slot 10
         # `${SOVEREIGN_GITEA_PG_HOST:=…}` + bp-harbor slot 19
