@@ -162,7 +162,7 @@ echo "  PASS: stuckThreshold operator override flows through"
 # Ready=True into the status itself; neither the write nor the right to it
 # may come back.
 echo "[leader-election-925] Case 7: SOV-640 recovery writes no status and has no right to"
-for forbidden in '--subresource' 'helmreleases/status' 'auto-corrected'; do
+for forbidden in '--subresource' 'helmreleases/status' 'helmreleases/*' 'auto-corrected'; do
   if grep -nF -- "$forbidden" <(grep -vE '^[[:space:]]*#' "$TMP/render.yaml") >&2; then
     echo "FAIL: the render holds '$forbidden': the recovery may not write the status of a HelmRelease." >&2
     exit 1
@@ -186,7 +186,7 @@ echo 5m > "$run_dir/stuck-threshold"
 
 # One row per release, in the order of the fields the script itself reads.
 read -ra fields <<<"$(sed -n "s/.*while IFS='|' read -r \(.*\); do\$/\1/p" "$run_dir/recover.sh")"
-hr_row() { # name, suspended, Ready, since when
+hr_row() { # name, suspended, Ready, since when, Secret of spec.kubeConfig
   local field row=""
   for field in "${fields[@]}"; do
     case "$field" in
@@ -195,6 +195,7 @@ hr_row() { # name, suspended, Ready, since when
       SUSPENDED) row+="$2" ;;
       READY_STATUS) row+="$3" ;;
       READY_TRANSITION) row+="$4" ;;
+      KUBE_CONFIG) row+="${5:-}" ;;
     esac
     row+="|"
   done
@@ -209,17 +210,21 @@ just_now=$(date -u -d '1 minute ago' +%Y-%m-%dT%H:%M:%SZ)
   hr_row ready "" True "$long_ago"
   hr_row in-flight "" Unknown "$long_ago"
   hr_row bad-time "" Unknown "not-a-time"
+  hr_row other-cluster "" Unknown "$long_ago" vc-org-a
   hr_row resumed false Unknown "$long_ago"
 } > "$run_dir/releases"
 # The stand-in answers the two reads and notes every other call. The newest
-# revision is 10, listed before 9, as the API server sorts them by name.
+# revision is 10, listed before 9, as the API server sorts them by name. The
+# release that goes into another cluster has its Helm secret there, not here.
 cat > "$run_dir/bin/kubectl" <<EOF
 #!/usr/bin/env bash
 case "\$1 \$2 \$*" in
   "get hr "*) cat "$run_dir/releases" ;;
-  "get secret "*name=in-flight*) printf '10|pending-upgrade\n9|deployed\n' ;;
-  "get secret "*) printf '10|deployed\n9|superseded\n' ;;
-  *) echo "\$*" >> "$run_dir/writes" ;;
+  "get secret "*" -l owner=helm,name=other-cluster "*) ;;
+  "get secret "*" -l owner=helm,name=in-flight "*) printf '10|pending-upgrade\n9|deployed\n' ;;
+  "get secret "*" -l owner=helm,name="*) printf '10|deployed\n9|superseded\n' ;;
+  *) echo "\$*" >> "$run_dir/writes"
+    [ -z "\${REFUSE:-}" ] || [ "\$5" != "\$REFUSE" ] ;;
 esac
 EOF
 chmod +x "$run_dir/bin/kubectl"
@@ -242,14 +247,15 @@ check_recovery() { # label, PATH, command...
   fi
   local line
   for line in 'skip org-a/suspended: suspended' 'skip org-a/bad-time: cannot read the time not-a-time' \
-    'skip org-a/in-flight: helm revision 10 is pending-upgrade'; do
+    'skip org-a/in-flight: helm revision 10 is pending-upgrade' \
+    'skip org-a/other-cluster: it installs through spec.kubeConfig, this job does not see its Helm storage'; do
     if ! grep -qF "$line" "$run_dir/out"; then
       echo "FAIL: with $label recover.sh does not say '$line':" >&2
       cat "$run_dir/out" >&2
       exit 1
     fi
   done
-  echo "  PASS: with $label the two stuck releases are asked for, the other five are left alone"
+  echo "  PASS: with $label the two stuck releases are asked for, the other six are left alone"
 }
 if busybox_bin=$(command -v busybox); then
   for tool in sh date sort tail cat; do
@@ -260,6 +266,40 @@ else
   echo "  NOT RUN: no busybox here; flux-stuck-recovery.yaml runs the job in its own image"
 fi
 check_recovery "this machine's tools" "$run_dir/bin:$PATH" sh
+# One refused request does not keep the others from theirs, and the run ends red.
+: > "$run_dir/writes"
+if REFUSE=stuck PATH="$run_dir/bin:$PATH" sh "$run_dir/recover.sh" > "$run_dir/out" 2>&1; then
+  echo "FAIL: recover.sh ends green although a request was refused:" >&2
+  cat "$run_dir/out" >&2
+  exit 1
+fi
+if ! grep -q '^patch hr -n org-a resumed ' "$run_dir/writes" || ! grep -qF 'REFUSED org-a/stuck' "$run_dir/out"; then
+  echo "FAIL: after a refused request recover.sh must name it and still ask for 'resumed':" >&2
+  cat "$run_dir/writes" "$run_dir/out" >&2
+  exit 1
+fi
+echo "  PASS: a refused request is named, the next release is still asked for"
+# The stand-in answers no jsonpath, so its fields are compared here, in the
+# order in which the script reads them.
+want=""
+for field in "${fields[@]}"; do
+  case "$field" in
+    NS) want+='{.metadata.namespace}' ;;
+    NAME) want+='{.metadata.name}' ;;
+    STORAGE_NS) want+='{.spec.storageNamespace}' ;;
+    RELEASE_NAME) want+='{.spec.releaseName}' ;;
+    KUBE_CONFIG) want+='{.spec.kubeConfig.secretRef.name}{.spec.kubeConfig.configMapRef.name}' ;;
+    SUSPENDED) want+='{.spec.suspend}' ;;
+    READY_STATUS) want+='{range .status.conditions[?(@.type=="Ready")]}{.status}' ;;
+    READY_TRANSITION) want+='{.lastTransitionTime}{end}' ;;
+  esac
+  want+="|"
+done
+if ! grep -qF "{range .items[*]}${want%|}{\"\\n\"}{end}" "$run_dir/recover.sh"; then
+  echo "FAIL: the list of recover.sh does not hold, in the order it is read: ${want%|}" >&2
+  exit 1
+fi
+echo "  PASS: the list holds the fields in the order in which they are read"
 
 # ── Case 9 — SOV-651: the recovery asks for a retry, never writes a spec ──
 # The spec of a HelmRelease has one writer; the intent lock refuses any

@@ -44,6 +44,13 @@ This CronJob is the recovery safety net: every 2 minutes it scans every
 HelmRelease in the cluster. A release that a person suspended is left
 alone.
 
+LIMIT: a release with spec.kubeConfig (an Application that goes into a
+vCluster) keeps its Helm storage in that other cluster, which this job
+cannot read. It is skipped, and the log says why. The history in its status
+is no evidence instead: during an upgrade it still names the old revision,
+and a request at every run would clear the failure count of a release that
+is really failing.
+
 WHY A CRONJOB AND NOT A WEBHOOK / OPERATOR
 ------------------------------------------
 A webhook would need to watch HRs and Helm secrets cluster-wide and run
@@ -165,14 +172,16 @@ data:
     # Algorithm:
     #   1. List every HelmRelease cluster-wide.
     #   2. Skip it if Ready is not Unknown, if it became Unknown within the
-    #      threshold (it may be a real install), or if it is suspended.
+    #      threshold (it may be a real install), if it is suspended, or if
+    #      it installs into another cluster (spec.kubeConfig), where this
+    #      job cannot read its Helm storage.
     #   3. Read the newest Helm release secret in the HR's storageNamespace.
     #      Ask for the retry if its status is deployed; any other status
     #      means that Helm is still at work or that the install failed.
     #
-    # Guardrail: if more than 10 HRs would be acted on in a single run,
-    # log and exit non-zero — that signals a cluster-wide problem (real
-    # outage) where touching everything would mask the cause.
+    # Guardrail: after 10 HRs in a single run, stop, log and exit non-zero:
+    # more than that signals a cluster-wide problem (real outage) where
+    # touching everything would mask the cause.
     set -eu
     THRESHOLD_HUMAN="$(cat /config/stuck-threshold)"
     # Convert "5m" / "30s" / "1h" to seconds for date math.
@@ -187,11 +196,11 @@ data:
     SCANNED=0
 
     # Build a list of
-    # "ns|name|storageNs|releaseName|suspended|readyStatus|readyTransition"
+    # "ns|name|storageNs|releaseName|kubeConfig|suspended|readyStatus|readyTransition"
     # in a single kubectl call.
-    HRS="$(kubectl get hr -A -o jsonpath='{range .items[*]}{.metadata.namespace}|{.metadata.name}|{.spec.storageNamespace}|{.spec.releaseName}|{.spec.suspend}|{range .status.conditions[?(@.type=="Ready")]}{.status}|{.lastTransitionTime}{end}{"\n"}{end}')" || HRS=""
+    HRS="$(kubectl get hr -A -o jsonpath='{range .items[*]}{.metadata.namespace}|{.metadata.name}|{.spec.storageNamespace}|{.spec.releaseName}|{.spec.kubeConfig.secretRef.name}{.spec.kubeConfig.configMapRef.name}|{.spec.suspend}|{range .status.conditions[?(@.type=="Ready")]}{.status}|{.lastTransitionTime}{end}{"\n"}{end}')" || HRS=""
 
-    echo "$HRS" | while IFS='|' read -r NS NAME STORAGE_NS RELEASE_NAME SUSPENDED READY_STATUS READY_TRANSITION; do
+    echo "$HRS" | { REFUSED=0; while IFS='|' read -r NS NAME STORAGE_NS RELEASE_NAME KUBE_CONFIG SUSPENDED READY_STATUS READY_TRANSITION; do
       [ -z "$NAME" ] && continue
       SCANNED=$((SCANNED+1))
       # Only act on Ready=Unknown.
@@ -213,6 +222,10 @@ data:
       # helm-controller would not act on the request anyway.
       [ "$SUSPENDED" != "true" ] || { echo "skip $NS/$NAME: suspended"; continue; }
 
+      # This release goes into another cluster, and so does its Helm
+      # storage: an empty answer here would say nothing about it.
+      [ -z "$KUBE_CONFIG" ] || { echo "skip $NS/$NAME: it installs through spec.kubeConfig, this job does not see its Helm storage"; continue; }
+
       # Is an install or upgrade of this release still running? Helm says
       # so in its newest release secret, and only "deployed" is no. The
       # newest one is the one with the highest revision, compared as a
@@ -225,7 +238,7 @@ data:
 
       ACTED=$((ACTED+1))
       if [ "$ACTED" -gt 10 ]; then
-        echo "GUARDRAIL: more than 10 stuck HRs detected — refusing to mass-recover. Investigate cluster-wide outage."
+        echo "GUARDRAIL: more than 10 stuck HRs detected — 10 were asked for, stopping here. Investigate cluster-wide outage."
         exit 1
       fi
 
@@ -233,9 +246,13 @@ data:
       # helm-controller honours resetAt only when it carries the same
       # token as requestedAt, so both are set in one patch.
       RETRY_TOKEN="$(date -u +%s)-$NAME"
-      kubectl patch hr -n "$NS" "$NAME" --field-manager=catalyst-helm-release-stuck-recovery --type=merge -p '{"metadata":{"annotations":{"reconcile.fluxcd.io/requestedAt":"'"$RETRY_TOKEN"'","reconcile.fluxcd.io/resetAt":"'"$RETRY_TOKEN"'"}}}' >/dev/null
+      kubectl patch hr -n "$NS" "$NAME" --field-manager=catalyst-helm-release-stuck-recovery --type=merge -p '{"metadata":{"annotations":{"reconcile.fluxcd.io/requestedAt":"'"$RETRY_TOKEN"'","reconcile.fluxcd.io/resetAt":"'"$RETRY_TOKEN"'"}}}' >/dev/null || {
+        echo "REFUSED $NS/$NAME: helm-controller was not asked for a retry"
+        REFUSED=1
+        continue
+      }
       echo "RETRY REQUESTED $NS/$NAME token=$RETRY_TOKEN"
-    done
+    done; [ "$REFUSED" -eq 0 ]; }
 
     echo "scan complete: scanned=$SCANNED acted=$ACTED threshold=${THRESHOLD_SEC}s"
 ---

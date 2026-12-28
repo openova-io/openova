@@ -1,6 +1,7 @@
 name: Flux stuck-release recovery (live proof)
 
 # Proves against the real helm-controller that the recovery job of bp-flux
+# (its script is recover.sh)
 # frees a HelmRelease that stands at Ready=Unknown although its Helm release
 # is deployed, and that it does so without a write on the release's spec
 # (SOV-651). The intent lock admits an update that leaves the spec as it is.
@@ -147,7 +148,7 @@ jobs:
           echo "lost-write: the history says $kept"
           [ "$kept" = deployed ]
 
-      - name: Control, the releases stay stuck without a request
+      - name: Control, the release stays stuck without a request
         run: |
           sleep 60
           for name in $STUCK $HELD; do
