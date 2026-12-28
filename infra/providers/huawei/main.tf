@@ -1198,10 +1198,19 @@ locals {
   # post-back, which run inside cloud-init, always find it. After
   # cloud-init-complete it sends once more and stops; the 30 s let the last
   # call of the mark helper finish.
+  #
+  # INF-628 — the one sender of both is the file push, which holds no token. It
+  # prints a line when the report did not arrive: "log push: HTTP 401" when the
+  # parent answered with anything but a 2xx, "log push: curl: (7) ..." when it
+  # could not be reached. The mark helper runs inside cloud-init, so the line
+  # stands in this node's log. The uploader has no output of its own: it appends
+  # the line, and only when it differs from the last one (curl's " after N ms"
+  # is cut off for that).
   provider_prelude_huawei = <<-EOT
     - |
       if [ -n "${var.deployment_id}" ] && [ -n "${var.kubeconfig_bearer_token}" ] && [ -n "${var.catalyst_api_url}" ]; then
         (umask 077; printf 'Authorization: Bearer %s\n' '${var.kubeconfig_bearer_token}' >/var/lib/catalyst/push.header)
+        printf '%s\n' 'curl -4 -sS -X PUT -H @/var/lib/catalyst/push.header -H "Content-Type: text/plain" --data-binary @/var/log/cloud-init-output.log --max-time 20 "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/cloudinit-log?node=$(hostname)" -o /dev/null -w "HTTP %%{http_code}\n" 2>&1 | sed "/^HTTP 2/d;s/ after .*//;s/^/log push: /;q"' >/var/lib/catalyst/push
         nohup sh -c '
           n=0
           # #5042: -4 forces IPv4. This loop runs in the prelude BEFORE the
@@ -1212,12 +1221,9 @@ locals {
           # a slow 2-region bootstrap.
           while [ "$${n}" -lt 60 ]; do
             [ ! -e /var/lib/catalyst/cloud-init-complete ] || n=60
-            curl -4 -s -X PUT \
-              -H @/var/lib/catalyst/push.header \
-              -H "Content-Type: text/plain" \
-              --data-binary @/var/log/cloud-init-output.log \
-              --max-time 20 \
-              "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/cloudinit-log?node=$(hostname)" >/dev/null 2>&1 || true
+            e=$(sh /var/lib/catalyst/push)
+            [ "$e" = "$p" ] || [ -z "$e" ] || echo "$e" >>/var/log/cloud-init-output.log
+            p=$e
             n=$((n+1))
             sleep 30
           done
@@ -1228,7 +1234,7 @@ locals {
       fi
     - |
       install -m 700 /dev/null /var/lib/catalyst/mark
-      printf '%s\n' 'touch "/var/lib/catalyst/$1"' 'echo "CLOUDINIT-SENTINEL: $1"'%{if var.deployment_id != "" && var.kubeconfig_bearer_token != "" && var.catalyst_api_url != ""} 'sleep 1' 'curl -4 -s -X PUT -H @/var/lib/catalyst/push.header -H "Content-Type: text/plain" --data-binary @/var/log/cloud-init-output.log --max-time 20 "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/cloudinit-log?node=$(hostname)" >/dev/null 2>&1'%{endif} >/var/lib/catalyst/mark
+      printf '%s\n' 'touch "/var/lib/catalyst/$1"' 'echo "CLOUDINIT-SENTINEL: $1"'%{if var.deployment_id != "" && var.kubeconfig_bearer_token != "" && var.catalyst_api_url != ""} 'sleep 1' 'sh /var/lib/catalyst/push'%{endif} >/var/lib/catalyst/mark
   EOT
 
   # HCS-specific k3s flags. NO OIDC (HCS Sovereigns don't wire kubectl-SSO at

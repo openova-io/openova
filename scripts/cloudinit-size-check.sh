@@ -395,15 +395,14 @@ fixture_cp_huawei() {
       - |
         if [ -n "test-dep-0001" ] && [ -n "kubeconfigTESTbearer0001" ]; then
           (umask 077; printf 'Authorization: Bearer %s\n' 'kubeconfigTESTbearer0001' >/var/lib/catalyst/push.header)
+          printf '%s\n' 'curl -4 -sS -X PUT -H @/var/lib/catalyst/push.header -H "Content-Type: text/plain" --data-binary @/var/log/cloud-init-output.log --max-time 20 "https://console.openova.io/sovereign/api/v1/deployments/test-dep-0001/cloudinit-log?node=$(hostname)" -o /dev/null -w "HTTP %%{http_code}\n" 2>&1 | sed "/^HTTP 2/d;s/ after .*//;s/^/log push: /;q"' >/var/lib/catalyst/push
           nohup sh -c '
             n=0
             while [ "$n" -lt 60 ]; do
               [ ! -e /var/lib/catalyst/cloud-init-complete ] || n=60
-              curl -4 -s -X PUT \
-                -H @/var/lib/catalyst/push.header \
-                --data-binary @/var/log/cloud-init-output.log \
-                --max-time 20 \
-                "https://console.openova.io/sovereign/api/v1/deployments/test-dep-0001/cloudinit-log" >/dev/null 2>&1 || true
+              e=$(sh /var/lib/catalyst/push)
+              [ "$e" = "$p" ] || [ -z "$e" ] || echo "$e" >>/var/log/cloud-init-output.log
+              p=$e
               n=$((n+1))
               sleep 30
             done
@@ -414,7 +413,7 @@ fixture_cp_huawei() {
         fi
       - |
         install -m 700 /dev/null /var/lib/catalyst/mark
-        printf '%s\n' 'touch "/var/lib/catalyst/$1"' 'echo "CLOUDINIT-SENTINEL: $1"' 'sleep 1' 'curl -4 -s -X PUT -H @/var/lib/catalyst/push.header -H "Content-Type: text/plain" --data-binary @/var/log/cloud-init-output.log --max-time 20 "https://console.openova.io/sovereign/api/v1/deployments/test-dep-0001/cloudinit-log?node=$(hostname)" >/dev/null 2>&1' >/var/lib/catalyst/mark
+        printf '%s\n' 'touch "/var/lib/catalyst/$1"' 'echo "CLOUDINIT-SENTINEL: $1"' 'sleep 1' 'sh /var/lib/catalyst/push' >/var/lib/catalyst/mark
     PRE
     # #6339 — MIRRORS the real primary-region block in
     # infra/providers/huawei/main.tf (the `%{ if idx == 0 }` arm). The previous

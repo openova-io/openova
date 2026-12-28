@@ -119,6 +119,94 @@ func TestCloudShellChecksTheCertificateAndHidesTheToken(t *testing.T) {
 	}
 }
 
+// Both log senders of the shell form run here as the node runs them, against a
+// parent that takes the log, one that refuses it and one that is away. The
+// node's own log says once why a report did not arrive, never with the token.
+func TestCloudShellSaysWhyTheLogDidNotArrive(t *testing.T) {
+	files, err := filepath.Glob("testdata/huawei-*/values.json")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no recorded values: %v", err)
+	}
+	const token = "SECRET-BEARER"
+	parent := regexp.MustCompile(`https://[^"]*/api/v1/`)
+	for _, c := range []struct {
+		name, want string
+		status     int
+	}{
+		{"taken", "", http.StatusOK},
+		{"refused", "log push: HTTP 401", http.StatusUnauthorized},
+		{"turned away", "log push: HTTP 302", http.StatusFound},
+		{"away", "log push: curl: (7) ", 0},
+	} {
+		for _, f := range files {
+			t.Run(c.name+" "+filepath.Base(filepath.Dir(f)), func(t *testing.T) {
+				v, err := LoadValues(f)
+				if err != nil {
+					t.Fatal(err)
+				}
+				srv := newLogServer(t, c.status)
+				if c.status == 0 {
+					srv.Close()
+				}
+				root := t.TempDir()
+				bin := filepath.Join(root, "bin")
+				state := filepath.Join(root, "var/lib/catalyst")
+				logFile := filepath.Join(root, nodeLog)
+				put(t, root, nodeLog, "line one\n")
+				put(t, root, "var/lib/catalyst/x", "")
+				// The first wait of the loop ends the first boot, so the loop sends twice.
+				put(t, root, "bin/sleep", "#!/bin/sh\n: >"+state+"/cloud-init-complete\n")
+				put(t, root, "bin/cloud-init", "#!/bin/sh\n")
+				for _, p := range []string{"sleep", "cloud-init"} {
+					err := os.Chmod(filepath.Join(bin, p), 0o700) // #nosec G302 -- a stand-in command
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				text := strings.ReplaceAll(v.Str("provider_prelude"), v.Str("kubeconfig_bearer_token"), token)
+				text = parent.ReplaceAllString(text, srv.URL+"/api/v1/")
+				text = strings.ReplaceAll(text, "/var/l", root+"/var/l")
+				items := strings.Split("\n"+text, "\n- |\n")
+				if len(items) != 3 {
+					t.Fatalf("%d commands, want the uploader and the mark helper", len(items)-1)
+				}
+				run := func(script string) string {
+					sh := exec.Command("sh") // #nosec G204 -- the recorded shell
+					sh.Stdin = strings.NewReader(script)
+					sh.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+					out, err := sh.CombinedOutput()
+					if err != nil {
+						t.Fatalf("%v: %s", err, out)
+					}
+					return string(out)
+				}
+				run(items[1] + "\nwait\n")
+				raw, err := os.ReadFile(logFile) // #nosec G304 -- the test's own file
+				if err != nil {
+					t.Fatal(err)
+				}
+				put(t, root, "var/lib/catalyst/push.header", "Authorization: Bearer "+token+"\n")
+				mark := run(items[2] + "\nsh " + state + "/mark some-FAILED\n")
+				if n := len(srv.reqs); c.status != 0 && n != 3 {
+					t.Errorf("%d sends, want two of the uploader and one of the mark", n)
+				}
+				for sender, got := range map[string]string{"uploader": string(raw), "mark": mark} {
+					want := 1
+					if c.want == "" {
+						want = 0
+					}
+					if n := strings.Count(got, "log push:"); n != want || !strings.Contains(got, c.want) {
+						t.Errorf("%s: %d lines, want %d with %q:\n%s", sender, n, want, c.want, got)
+					}
+					if strings.Contains(got, token) || strings.Count(got, "\n") != 1+want {
+						t.Errorf("%s: the token or more than the one line stands in the log:\n%s", sender, got)
+					}
+				}
+			})
+		}
+	}
+}
+
 // The detached uploader has no output, so its failure goes into the node's log,
 // once while it stays the same.
 func TestDetachedUploaderSaysWhyItFailed(t *testing.T) {
