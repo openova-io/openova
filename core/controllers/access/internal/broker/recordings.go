@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 
@@ -275,6 +276,16 @@ func (b *Broker) verified(w http.ResponseWriter, r *http.Request, id Identity) (
 			fail(w, http.StatusConflict, "integrity-failed", "the recording does not verify, so it is not replayed: "+missing)
 		}
 	}
+	// The manifest goes last when a recording is removed, so without it the
+	// entry that stays says what became of the recording.
+	if indexOf(recording.ManifestKey) < 0 && !sealing {
+		if removed, err := b.removed(w, r, id, prefix); err != nil {
+			refuseRead(w, r, err)
+			return nil, "", false
+		} else if removed {
+			return nil, "", false
+		}
+	}
 	if len(objs) == 0 {
 		fail(w, http.StatusNotFound, "not-found", "no recording of the session "+strconv.Quote(r.PathValue("uid")))
 		return nil, "", false
@@ -292,6 +303,12 @@ func (b *Broker) verified(w http.ResponseWriter, r *http.Request, id Identity) (
 	if !mayReplay(w, id, m.Subject, m.ReviewerGroups) {
 		return nil, "", false
 	}
+	// From the end of its keeping time on a recording is not replayed, also
+	// while the store still holds it: its removal takes the chunks first.
+	if until, err := time.Parse(time.RFC3339, m.RetainUntil); err == nil && !until.After(b.Now()) {
+		fail(w, http.StatusGone, "retention-ended", "the recording was kept until "+m.RetainUntil+"; its keeping time has ended, so it is no longer replayed")
+		return nil, "", false
+	}
 	// A manifest with no signature is never verified.
 	if indexOf(recording.SignatureKey) < 0 {
 		unsealed("it has a manifest and no signature")
@@ -302,6 +319,30 @@ func (b *Broker) verified(w http.ResponseWriter, r *http.Request, id Identity) (
 		return nil, "", false
 	}
 	return m, prefix, mayReplay(w, id, m.Subject, m.ReviewerGroups)
+}
+
+// removed answers for a recording that the controller removed, or is removing,
+// once its keeping time had ended (ACC-643), and is false when no entry says
+// so. The entry names no person, so a reviewer who was the subject reads the
+// same sentence, which has nothing of the recording in it.
+func (b *Broker) removed(w http.ResponseWriter, r *http.Request, id Identity, prefix string) (bool, error) {
+	for _, key := range []string{recording.RemovedKey(prefix), recording.BeganKey(prefix)} {
+		var e recording.Removal
+		if found, err := recording.ReadJSON(r.Context(), b.Store, key, &e); err != nil {
+			return false, err
+		} else if !found {
+			continue
+		}
+		if mayReplay(w, id, "", e.ReviewerGroups) {
+			says := "the recording is being removed"
+			if e.RemovedAt != "" {
+				says = "the recording was removed on " + e.RemovedAt
+			}
+			fail(w, http.StatusGone, "retention-ended", says+", because its keeping time ended on "+e.RetainUntil)
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 func (b *Broker) readManifest(ctx context.Context, o recording.Object, m *recording.Manifest) error {

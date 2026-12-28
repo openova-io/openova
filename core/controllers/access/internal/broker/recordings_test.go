@@ -91,6 +91,31 @@ func unseal(w *watched) {
 	w.Remove(recPrefix + recording.SignatureKey)
 }
 
+// keepingEnded is the end of the keeping time of the rig's recording.
+var keepingEnded = time.Date(2027, 11, 20, 15, 0, 0, 0, time.UTC)
+
+// at sets the broker's clock alone: the caller's token is judged by the rig's.
+func (g *rig) at(now time.Time) { g.b.Now = func() time.Time { return now } }
+
+// removal leaves of the recording what its removal leaves: the entry, and
+// while it is under way one chunk; the session is long gone.
+func removal(ended bool) func(g *rig, w *watched) {
+	return func(g *rig, w *watched) {
+		_ = g.c.Delete(context.Background(), sealedSession())
+		for _, k := range w.Keys() {
+			if ended || !strings.HasSuffix(k, "screen-0/00000001.chunk") {
+				w.Remove(k)
+			}
+		}
+		e := recording.Removal{Reminder: recording.Reminder{Prefix: recPrefix, SessionUID: recUID, ReviewerGroups: []string{admins}},
+			RetainUntil: "2027-11-20T15:00:00Z", BeganAt: "2027-11-21T14:00:00Z"}
+		_ = recording.PutJSON(context.Background(), w.Store, recording.BeganKey(recPrefix), e, keepingEnded)
+		if e.RemovedAt = "2027-11-21T14:00:30Z"; ended {
+			_ = recording.PutJSON(context.Background(), w.Store, recording.RemovedKey(recPrefix), e, keepingEnded)
+		}
+	}
+}
+
 // copyTo stores the first version of key of the recording again at prefix.
 func copyTo(w *watched, prefix, key string) {
 	v := w.Versions(recPrefix + key)[0]
@@ -293,6 +318,16 @@ func TestReplay_EveryCaller(t *testing.T) {
 			status: 503, code: "unavailable"},
 		"the sessions not readable, by its prefix": {path: stream + "?prefix=" + recPrefix, who: omar, groups: admins,
 			edit: func(g *rig, _ *watched) { g.b.Reader = listFails{g.c, unavailable} }, status: 200, body: "hello world", events: 1},
+		"the keeping time ended, the recording still in the store": {path: stream, who: omar, groups: admins, edit: func(g *rig, _ *watched) { g.at(keepingEnded) },
+			status: 410, code: "retention-ended", says: "the recording was kept until 2027-11-20T15:00:00Z"},
+		"one second before the keeping time ends": {path: stream, who: omar, groups: admins, edit: func(g *rig, _ *watched) { g.at(keepingEnded.Add(-time.Second)) },
+			status: 200, body: "hello world", events: 1},
+		"a viewer, the keeping time ended": {path: stream, who: omar, groups: viewers, edit: func(g *rig, _ *watched) { g.at(keepingEnded) }, status: 403, code: "not-reviewer"},
+		"a recording being removed": {path: manifestRoute + "?prefix=" + recPrefix, who: omar, groups: admins, edit: removal(false),
+			status: 410, code: "retention-ended", says: "the recording is being removed, because its keeping time ended on 2027-11-20T15:00:00Z"},
+		"a removed recording, by its old link": {path: stream + "?prefix=" + recPrefix, who: omar, groups: admins, edit: removal(true),
+			status: 410, code: "retention-ended", says: "the recording was removed on 2027-11-21T14:00:30Z, because its keeping time ended on 2027-11-20T15:00:00Z"},
+		"a viewer, the recording removed":      {path: stream + "?prefix=" + recPrefix, who: omar, groups: viewers, edit: removal(true), status: 403, code: "not-reviewer"},
 		"no group":                             {path: stream, who: omar, status: 403, code: "not-reviewer"},
 		"a group named like the reviewers one": {path: stream, who: omar, groups: admins + "-x", status: 403, code: "not-reviewer"},
 		"another session's prefix": {path: stream + "?prefix=org/acme/2026/11/20/0d6b1f1f-0000-4c58-9d0c-5b0f6f0e3a11/", who: omar, groups: admins,
@@ -416,6 +451,9 @@ func TestReplay_EveryCaller(t *testing.T) {
 			if c.code == "own-session" || c.code == "not-reviewer" {
 				g.set(func() { // refused on the session, the bucket is not read; on the manifest as stored, no chunk is
 					chunk := func(call string) bool { return strings.HasPrefix(call, "get ") && strings.HasSuffix(call, ".chunk") }
+					if slices.ContainsFunc(g.log, func(call string) bool { return strings.HasPrefix(call, "get "+recording.RemovalRoot) }) {
+						return // refused on the entry of a removed recording, the one thing read
+					}
 					if c.stored != slices.Contains(g.log, "get "+recording.ManifestKey) || !c.stored && len(g.log) != 0 || slices.ContainsFunc(g.log, chunk) {
 						t.Errorf("a refused caller: the calls %q", g.log)
 					}

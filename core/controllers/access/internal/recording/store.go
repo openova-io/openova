@@ -110,7 +110,8 @@ func (s S3) List(ctx context.Context, prefix string) ([]Object, error) {
 }
 
 // ListVersions lists every version under prefix, delete markers too, in the
-// store's order. With Delete it serves the subcommand probe-locks alone.
+// store's order. With Delete it serves the controller's Remover and the
+// subcommand probe-locks.
 func (s S3) ListVersions(ctx context.Context, prefix string) ([]Object, error) {
 	c, bucket, err := s.open()
 	if err != nil {

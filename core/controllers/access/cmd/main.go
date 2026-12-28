@@ -155,6 +155,7 @@ func main() {
 	fatal((&controller.TargetReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SessionNamespace: sessionNS,
 		DeniedNamespaces: deniedList, Roles: rec.client()}).SetupWithManager(mgr), "set up the target reconciler", 1)
 	sessions.Events, sessions.Source, sessions.Sovereign, sessions.Region = pub, source, fqdn, region
+	sessions.Remover.Events, sessions.Remover.Source = pub, source
 	handler, err := setupBroker(mgr, sessions, "https://guacamole."+fqdn, regionalHosts, breakGlassGroup, maxPerGrant, idleMinutes, tok, rf)
 	fatal(err, "set up the broker", 1)
 	fatal(mgr.Add(httpServer{srv: &http.Server{Addr: httpAddr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}}), "add the HTTP server", 1)
@@ -218,8 +219,12 @@ func setupSessions(mgr ctrl.Manager, sessionNS, internalAddr, recordingLimit, pr
 			"dbProxy": getenv("ACCESS_IMAGE_DB_PROXY"), "toolPsql": getenv("ACCESS_IMAGE_TOOL_PSQL"), "browser": getenv("ACCESS_IMAGE_BROWSER"),
 			"toolDbDesktop": getenv("ACCESS_IMAGE_TOOL_DB_DESKTOP")},
 		Ingest: "http://access-controller." + sessionNS + ".svc.cluster.local:8081"}
+	remover := &controller.Remover{Store: store, Now: time.Now}
+	if err := mgr.Add(remover); err != nil {
+		return nil, err
+	}
 	r := &controller.SessionReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Env: env, ProxyCAFile: proxyCAFile, Signals: signals, Internal: internal,
-		TTL: time.Duration(ttlDays) * 24 * time.Hour, Now: time.Now, Ingest: ingest, Store: store, Signer: signer, KeyVersion: rec.keyVersion, Tokens: rec.client()}
+		TTL: time.Duration(ttlDays) * 24 * time.Hour, Now: time.Now, Ingest: ingest, Store: store, Remover: remover, Signer: signer, KeyVersion: rec.keyVersion, Tokens: rec.client()}
 	return r, r.SetupWithManager(mgr)
 }
 

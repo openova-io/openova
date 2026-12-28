@@ -1439,8 +1439,9 @@ func TestSessionRecording_SealedOnClose(t *testing.T) {
 	}
 
 	chunkLock, sealLock := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC), time.Date(2026, 12, 20, 14, 5, 0, 0, time.UTC)
+	dueLock := time.Date(2027, 11, 21, 14, 0, 0, 0, time.UTC) // stored as the session began, with the retention of that time
 	locks := map[string]time.Time{"typescript-0/00000001.chunk": chunkLock, "typescript-0/00000002.chunk": chunkLock, "typescript-timing-0/00000001.chunk": chunkLock,
-		recording.ManifestKey: sealLock, recording.SignatureKey: sealLock}
+		recording.ManifestKey: sealLock, recording.SignatureKey: sealLock, "due/20271121T140000Z/" + prefix + "due.json": dueLock}
 	keys := rig.st.Keys()
 	for _, k := range keys {
 		if v := rig.st.Versions(k); len(v) != 1 || !v[0].RetainUntil.Equal(locks[strings.TrimPrefix(k, prefix)]) {

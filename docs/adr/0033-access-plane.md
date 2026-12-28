@@ -2,6 +2,7 @@
 
 Status: Accepted
 Date: 2026-11-13
+Added to by: [ADR-0055](0055-a-recording-is-removed-when-its-keeping-time-has-ended.md): decision A12, what follows when a recording's keeping time has ended, and how the right to erasure is met
 
 Written by work package ACC-060. It records how a person reaches a target inside a Sovereign: who may ask, who approves, how the credential reaches the session, how the session is recorded, and how it is reviewed. A target is a set of pods, a machine over SSH or a database; web consoles and Windows desktops follow later.
 

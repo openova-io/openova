@@ -71,6 +71,7 @@ type SessionReconciler struct {
 	// manifest.
 	Ingest            *broker.Ingest
 	Store             recording.Store
+	Remover           *Remover // told of each recording that begins (ACC-643)
 	Signer            recording.SignVerifier
 	KeyVersion        int
 	Sovereign, Region string
@@ -347,6 +348,15 @@ func (r *SessionReconciler) start(ctx context.Context, s *accessv1.AccessSession
 				}
 				return err
 			}
+			// Its removal is stored before the recording can begin: whatever
+			// becomes of the session, the recording ends (ACC-643).
+			days, groups := s.Retention()
+			due := recording.ChunkLock(s.CreationTimestamp.Time, days)
+			if err := recording.Remind(ctx, r.Store, due, recording.Reminder{Prefix: prefix, SessionUID: string(s.UID), Namespace: s.Namespace, Session: s.Name,
+				Organization: recording.Organization(prefix), Target: s.Spec.TargetRef.Name, ReviewerGroups: groups, KeepDays: days}); err != nil {
+				return fmt.Errorf("session %s: the removal of its recording is not stored: %w", client.ObjectKeyFromObject(s), err)
+			}
+			r.Remover.Expect(due)
 			s.Status.Recording = &accessv1.RecordingStatus{State: accessv1.RecordingStreaming, Prefix: prefix}
 		}
 		if needPod && s.Status.TargetPod == nil {
