@@ -199,6 +199,9 @@ type Custody struct {
 	ReleasedAt   *time.Time `json:"releasedAt,omitempty"`
 	StateSerial  *int64     `json:"stateSerial,omitempty"`
 	StateLineage string     `json:"stateLineage,omitempty"`
+	// MailService is the mail service the child chose at its release: "own",
+	// "parent", or "" when it did not say (ADR-0044 N9).
+	MailService string `json:"mailService,omitempty"`
 }
 
 // RetryCall is one accepted retry call of a deployment.
