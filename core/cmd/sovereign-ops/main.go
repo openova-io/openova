@@ -50,6 +50,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"actor-pools":        capools.ActorPoolsMain,
 	"ca-pools":           capools.Main,
 	"postgres-client-ca": capools.PostgresClientCAMain,
+	"capability-images":  releasesync.CapabilityImagesMain,
 	"closure-copy":       closure.Main,
 	"decommission":       restore.DecommissionMain,
 	"file-place":         fileplace.Main,

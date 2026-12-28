@@ -428,7 +428,7 @@ func TestMainWiring(t *testing.T) {
 // hands each of them on, the flags of the variables to every call.
 func TestRunWiring(t *testing.T) {
 	ptr := func(f any) uintptr { return reflect.ValueOf(f).Pointer() }
-	if ptr(production.getenv) != ptr(os.Getenv) || ptr(production.cluster) != ptr(regionCluster) ||
+	if ptr(production.getenv) != ptr(os.Getenv) || ptr(production.environ) != ptr(os.Environ) || ptr(production.cluster) != ptr(regionCluster) ||
 		ptr(production.read) != ptr(closure.ReadRelease) || ptr(production.copy) != ptr(closure.Main) ||
 		ptr(production.tags) != ptr(closure.ReleaseTags) || production.auth != AuthFile || production.chainFile != ChainFile {
 		t.Fatalf("the production wiring is not the CronJob's: %+v", production)
@@ -445,6 +445,7 @@ func TestRunWiring(t *testing.T) {
 	var reads, copies, lists [][]string
 	nodes := cluster()
 	w := wiring{getenv: func(k string) string { return env[k] },
+		environ: func() []string { return []string{"B_ON=true", "A_ON=x=y", "OFF=false", "EMPTY="} },
 		cluster: func() (Cluster, error) { return nodes, nil },
 		read: func(_ context.Context, args []string, _ io.Writer) (*release.Release, error) {
 			reads = append(reads, args)
@@ -472,13 +473,14 @@ func TestRunWiring(t *testing.T) {
 	}
 	origin := []string{"--from", "registry.origin.example", "--from-scheme", "https"}
 	local := []string{"--to", "harbor.region.example", "--release-path", "openova-io/release", "--auth-file", "/mounted/config.json"}
+	on := []string{"--switched-on", "A_ON,B_ON"} // names alone, never a value
 	with := func(lead []string, sets ...[]string) []string {
 		return slices.Concat(append([][]string{lead}, sets...)...)
 	}
 	if want := [][]string{with([]string{"--channel", "stable"}, origin, local), with([]string{"--verify-only", "--channel", "stable"}, local)}; !reflect.DeepEqual(reads, want) {
 		t.Fatalf("reads %q", reads)
 	}
-	if want := [][]string{with([]string{"--version", "0.0.2"}, origin, local), with([]string{"--version", "0.0.2", "--set-channel", "stable"}, origin, local)}; !reflect.DeepEqual(copies, want) {
+	if want := [][]string{with([]string{"--version", "0.0.2"}, origin, local, on), with([]string{"--version", "0.0.2", "--set-channel", "stable"}, origin, local, on)}; !reflect.DeepEqual(copies, want) {
 		t.Fatalf("copies %q", copies)
 	}
 	if nodes.reads != 1 || lists != nil {
@@ -502,7 +504,7 @@ func TestRunWiring(t *testing.T) {
 		t.Fatalf("offline reads %q", reads)
 	}
 	self := []string{"--from", "harbor.region.example", "--from-scheme", "https"}
-	if want := [][]string{with([]string{"--verify-only", "--version", "0.0.2"}, local), with([]string{"--version", "0.0.2", "--set-channel", "stable"}, self, local)}; !reflect.DeepEqual(copies, want) {
+	if want := [][]string{with([]string{"--verify-only", "--version", "0.0.2"}, local, on), with([]string{"--version", "0.0.2", "--set-channel", "stable"}, self, local, on)}; !reflect.DeepEqual(copies, want) {
 		t.Fatalf("offline copies %q", copies)
 	}
 	w.cluster = func() (Cluster, error) { return nil, errors.New("no cluster") }

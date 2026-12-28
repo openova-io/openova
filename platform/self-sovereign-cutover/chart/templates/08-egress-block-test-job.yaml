@@ -485,7 +485,8 @@ data:
              PRE-HOLD CLOSURE CHECK. `sovereign-ops closure-copy --verify-only`
              reads the signed release on the Sovereign's own registry and checks
              that every artifact of its closure is there and readable; it writes
-             nothing. Step 1 (harbor-prewarm) copied that same release, so an
+             nothing. Step 1 (harbor-prewarm) copied that same release
+             (the images of a capability that is off apart: SOV-627). An
              artifact missing here is a tether the hold would only surface later
              as an ImagePullBackOff: it fails the proof now, before the hold, and
              closure-copy names the artifacts. The release is the delivery's
@@ -510,8 +511,13 @@ data:
               export RELEASE_PUBLIC_KEY_B64
               _cv_version="${CANDIDATE:-${RELEASE_VERSION:-}}"
               if [ -z "${_cv_version}" ]; then echo "[egress-block-test] no release version (closureCopy.version is empty): the closure to check is unknown"; return 1; fi
+              if ! _cv_on="$(kubectl -n flux-system get configmap sovereign-variables -o go-template='{{ `{{range $k, $v := .data}}{{if and $v (ne $v "false")}}{{$k}},{{end}}{{end}}` }}')"; then
+                echo "[egress-block-test] flux-system/sovereign-variables cannot be read: the capabilities that are switched on, whose images must be here, are unknown"
+                return 1
+              fi
               set -- --verify-only --to "${LOCAL_REGISTRY_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
                 --release-path "${REGISTRY_PATH_RELEASE}" --to-login-dir /work/login --version "${_cv_version}"
+              if [ -n "${_cv_on}" ]; then set -- "$@" --switched-on "${_cv_on}"; fi
               if [ -n "${LOCAL_REGISTRY_CA_B64:-}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /work/to-ca.pem; set -- "$@" --to-ca /work/to-ca.pem; fi
               echo "[egress-block-test] PRE-HOLD closure check: release ${_cv_version} on ${LOCAL_REGISTRY_HOST}"
               /ops/sovereign-ops closure-copy "$@"

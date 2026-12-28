@@ -87,6 +87,7 @@ sleep() { echo "$1" >>"${D}/sleeps"; }
 kubectl() {
   echo "kubectl $*" >>"${D}/kubectl.log"
   case "$*" in
+    "-n flux-system get configmap sovereign-variables -o go-template="*) [ ! -e "${D}/no_variables" ] && printf 'A_ON,B_ON,' ;;
     "get deployments -A -o jsonpath="*) cat "${D}/workloads" ;;
     "get daemonsets -A -o jsonpath="*|"get statefulsets -A -o jsonpath="*) ;;
     "get nodes -o jsonpath="*) echo me-east-215-a ;;
@@ -169,8 +170,9 @@ echo "── Case 4: a complete closure passes and the step goes on ──"
 mkdir -p "${TMP}/4"; echo 0 >"${TMP}/4/ops_rc"
 run 4 closure
 if [ "$(cat "${TMP}/4/rc")" = 0 ] && has 4 "closure check PASS" && has 4 "STEP WENT ON" \
-    && [ "$(grep -c . "${TMP}/4/copies")" = 1 ] && ! grep -q 'lastError' "${TMP}/4/patches"; then
-  pass "one verify, PASS, no failure recorded"
+    && [ "$(grep -c . "${TMP}/4/copies")" = 1 ] && ! grep -q 'lastError' "${TMP}/4/patches" \
+    && grep -q -- '--switched-on A_ON,B_ON,' "${TMP}/4/copies"; then
+  pass "one verify of what is switched on, PASS, no failure recorded"
 else fail "case 4"; show 4; fi
 
 mkdir -p "${TMP}/4v"; echo 0 >"${TMP}/4v/ops_rc"
@@ -180,6 +182,12 @@ sed -i "s/^export RELEASE_VERSION=.*/export RELEASE_VERSION='1.2.3'/" "${TMP}/en
 if [ "$(cat "${TMP}/4v/rc")" != 0 ] && ! has 4v "STEP WENT ON" && has 4v "no release version" && [ ! -s "${TMP}/4v/copies" ]; then
   pass "no release version: no verify, the step fails"
 else fail "case 4, no version"; show 4v; fi
+
+mkdir -p "${TMP}/4u"; echo 0 >"${TMP}/4u/ops_rc"; : >"${TMP}/4u/no_variables"
+run 4u closure
+if [ "$(cat "${TMP}/4u/rc")" != 0 ] && ! has 4u "STEP WENT ON" && has 4u "sovereign-variables cannot be read" && [ ! -s "${TMP}/4u/copies" ]; then
+  pass "what is switched on cannot be read: no verify, the step fails"
+else fail "case 4, no variables"; show 4u; fi
 
 echo "── Case 5: no release key anywhere: the step fails and sovereign-ops never runs ──"
 mkdir -p "${TMP}/5"; echo 0 >"${TMP}/5/ops_rc"

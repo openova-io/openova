@@ -184,13 +184,21 @@ for example behind the parent's proxy: the bill, the kit and the packs are then 
 from that registry and everything else from the origin. Step 11 verifies the same
 `closureCopy.version`.
 
+The copy holds the platform and the images of the capabilities that are switched
+on. The release's own list says which capability an image belongs to; steps 3 and
+11 read the names of the variables of `flux-system/sovereign-variables` that are
+neither empty nor `false` and hand them to the command, which names every image it
+leaves out. An image without a capability is always copied, and an unreadable
+ConfigMap stops the step. The slot `capability-images` of the bootstrap-kit fetches
+the images of a capability that is switched on later before its workload starts.
+
 No channel is read. Before it copies anything, and so before a node or a Flux source
 changes, step 3 stops when `closureCopy.version` is empty or is not the
 `RELEASE_RUNNING_VERSION` that `flux-system/sovereign-release` holds at that moment.
 Only a delivery names another release, its own (`CANDIDATE`).
 
 Before it copies anything, step 3 checks that its image carries the command
-(`sovereign-ops closure-copy --help` lists `-candidate-kit`). An image that
+(`sovereign-ops closure-copy --help` lists `-switched-on`). An image that
 predates it stops the step with one sentence naming the image and
 what it lacks; nothing is copied or deleted, and the cutover stops at step 3.
 
