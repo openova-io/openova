@@ -165,8 +165,8 @@
 # --fill (SOV-639): the same walk before any installation exists, run by the job
 # fill of release-train.yaml. Asking the cache for a layer is what fills it, so a
 # release that was walked once lies ready for the first create. The address is the
-# one the tree of --root gives a new installation (projectRegistry of its Huawei
-# adapter); the variables document is the one of the module's test with that
+# one the tree of --root gives a new installation (projectRegistry of its
+# provider's adapter); the variables document is the one of the module's test with that
 # address in it. A name without a proxy at the parent keeps its own registry.
 # Exit: 0 every image resolved whole; 1 at least one failed; 2 nothing could be
 #       judged (no credential, no variables document, a source without image
@@ -184,7 +184,7 @@ PROBE_FILL_EVERY="${PROBE_FILL_EVERY:-20s}"
 PROBE_FILL_MAX_BYTES="${PROBE_FILL_MAX_BYTES:-16777216}"
 MIRROR_TF="${MIRROR_TF:-${REPO_ROOT}/infra/providers/huawei/main.tf}"
 MODULE_REL="$(dirname "${MIRROR_TF#"${REPO_ROOT}"/}")"   # the module folder, under the repository root
-CACHE_SOURCE="products/catalyst/bootstrap/api/internal/providers/huawei/origin_registry.go"
+CACHE_SOURCE="products/catalyst/bootstrap/api/internal/providers/$(basename "$(dirname "$MIRROR_TF")")/origin_registry.go"
 FIRST_PARTY_RE='^(ghcr\.io|[a-z0-9.-]+/proxy-ghcr)/openova-io/'
 # An image reference: [host[:port]/]path[:tag][@sha256:digest]. Each part of the
 # path starts and ends with a letter or a digit, so a YAML document separator,
@@ -578,7 +578,7 @@ if [ "$MODE" = "self-test" ]; then
   expect "  an image that the origin lacks is refused and named" 1 "$rc" "^IMAGE-PATH FAIL 1/2: ghcr.io/openova-io/openova/gone:1 (MISSING AT THE ORIGIN)$" "$out"
   expect "  a name without a proxy at the parent keeps its own registry" 0 0 "^https://xpkg.upbound.io http://c.example.test$" \
     "$(fill_document "$HWDOC" http://c.example.test | jq -r '.ORIGIN_PROXY_ENDPOINTS_JSON | fromjson | .["xpkg.upbound.io"] + " " + .["quay.io"]')"
-  echo "package huawei" > "$fr/$CACHE_SOURCE"
+  echo "package fixture" > "$fr/$CACHE_SOURCE"
   out="$(fill ghcr.io/healthy/app:16)"; rc=$?
   expect "  a tree that names no cache -> exit 2, no pass" 2 "$rc" "^IMAGE-PATH FAIL 0/0: no address of the cache" "$out"
   out="$(PROBE_FILL_WAIT=2s pr ghcr.io/neverfill/app:1)"; rc=$?
