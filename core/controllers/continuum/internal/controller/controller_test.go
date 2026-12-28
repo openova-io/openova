@@ -74,6 +74,8 @@ type sim struct {
 	stream *transition.StandbyStream
 	// declares: the chart renders the peer rule and says so.
 	declares bool
+	// unpinned: the chart's change did not reach the Cluster (a failed upgrade).
+	unpinned bool
 }
 
 func (s *sim) fields(region string) regionfile.TransitionFields {
@@ -121,7 +123,7 @@ func (s *sim) status(region string) transition.MemberStatus {
 	var stream *transition.StandbyStream
 	if db.primary && s.stream != nil {
 		one := *s.stream
-		one.Pinned = s.declares && s.fields(region).PeerStandby
+		one.Pinned = s.declares && !s.unpinned && s.fields(region).PeerStandby
 		stream = &one
 	}
 	return transition.MemberStatus{

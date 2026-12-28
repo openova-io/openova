@@ -2,6 +2,7 @@ package transition
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -18,7 +19,7 @@ import (
 //   - on a member whose chart declares that it knows the field
 //     (DBStatus.PeerRule); every other member is planned without this file;
 //   - while the request could still be taken back with the peer's region gone
-//     (Policy.releasable);
+//     (Policy.notReleasable);
 //   - after StandbyHold of readings in which the peer was caught up.
 //
 // "Follows" is read from the present primary's own list of connections
@@ -33,6 +34,10 @@ import (
 // above this keeps the field from flapping. A reading that says nothing
 // (StandbyStream.Streams Unknown) counts for neither. Whatever makes the writer
 // wait and is not released is said on the record (writesWait).
+//
+// Taking it back is part of every evaluation, also of a group that is Blocked
+// or whose move hangs (withStandbys): what holds a group up may belong to
+// somebody else and may last, and the writer would wait as long.
 //
 // Only the holder of the writer lease commits, and no other region is promoted
 // while the lease is held, so the requirement is never dropped by a writer that
@@ -205,6 +210,8 @@ func (p Policy) notReleasable(sr string) string {
 		return ""
 	case p.GitRegion == "":
 		return "Continuum was not told in which region its Git server lies, so it cannot promise to stop waiting for the standby in " + sr + " once that region is gone"
+	case len(p.SovereignRegions) > 0 && !slices.Contains(p.SovereignRegions, p.GitRegion):
+		return "the region Continuum was told its Git server lies in, " + p.GitRegion + ", is none of this Sovereign's (" + strings.Join(p.SovereignRegions, ", ") + "), so it cannot promise to stop waiting for the standby in " + sr + " once that region is gone"
 	case p.GitRegion == sr:
 		return "the Git server that Continuum writes to lies in " + sr + ", so with that region gone nobody could tell the writer to stop waiting for its standby there; no write waits for it"
 	}
@@ -261,23 +268,35 @@ func (e evaluator) releasePromoted(to string) *Commit {
 	return nil
 }
 
-// standbyFence keeps peerStandby of the writer's files true to what the standby
-// does while nothing moves. It returns the next commit, or nil.
-func standbyFence(g Group, writer string, v View, p Policy) *Commit {
+// askStanding is the next commit that makes a writer in region writer wait for
+// a standby that follows it and has caught up, or nil. It is asked for only
+// while nothing moves.
+func askStanding(g Group, writer string, v View, p Policy) *Commit {
 	for _, m := range g.Members {
 		f := v.Files[m.Key()][writer]
 		sr := standbyRegion(m, writer)
-		if !m.Stateful || !f.Exists || sr == "" || notCovered(m, writer, v) {
-			continue
+		if m.Stateful && f.Exists && sr != "" && !f.Fields.PeerStandby && declared(m, writer, v) && waitsFor(m, writer, sr, v, p) == "" {
+			return fenceCommit(m, writer, f, true, fmt.Sprintf("the standby in %s follows the writer and has caught up", sr))
 		}
-		if !f.Fields.PeerStandby {
-			if declared(m, writer, v) && waitsFor(m, writer, sr, v, p) == "" {
-				return fenceCommit(m, writer, f, true, fmt.Sprintf("the standby in %s follows the writer and has caught up", sr))
+	}
+	return nil
+}
+
+// releaseStanding is the next commit that makes a writer stop waiting for a
+// standby that is gone, or nil. Every member is judged on its own writer, the
+// region whose file names itself: members that disagree, a move that hangs or a
+// neighbour that cannot be planned stop a move, and none of them brings the
+// standby back.
+func releaseStanding(g Group, v View, p Policy) *Commit {
+	for _, m := range g.Members {
+		for _, r := range m.Regions {
+			f, sr := v.Files[m.Key()][r], standbyRegion(m, r)
+			if !m.Stateful || !f.Exists || f.Fields.Primary != r || !f.Fields.PeerStandby || sr == "" || notCovered(m, r, v) {
+				continue
 			}
-			continue
-		}
-		if why, gone := standbyGone(m, writer, sr, v, p); gone {
-			return fenceCommit(m, writer, f, false, why)
+			if why, gone := standbyGone(m, r, sr, v, p); gone {
+				return fenceCommit(m, r, f, false, why)
+			}
 		}
 	}
 	return nil
@@ -320,6 +339,13 @@ func waitsFor(m Member, writer, sr string, v View, p Policy) string {
 	return ""
 }
 
+// notApplying reports that the writer's file asks for its standby and the
+// writer's Cluster does not name it (the change is on its way, or it failed):
+// no write waits for the peer yet.
+func (s *StandbyStream) notApplying(asked bool) bool {
+	return asked && s != nil && !s.Pinned
+}
+
 // standbyReleased names every writer that does not wait for its peer, with what
 // is missing before it does.
 func standbyReleased(g Group, v View, p Policy) string {
@@ -327,9 +353,13 @@ func standbyReleased(g Group, v View, p Policy) string {
 	for _, m := range g.Members {
 		for _, r := range m.Regions {
 			f := v.Files[m.Key()][r].Fields
-			if sr := standbyRegion(m, r); m.Stateful && sr != "" && f.Primary == r && !f.PeerStandby && declared(m, r, v) {
+			unpinned := stream(m, r, v).notApplying(f.PeerStandby)
+			if sr := standbyRegion(m, r); m.Stateful && sr != "" && f.Primary == r && (!f.PeerStandby || unpinned) && declared(m, r, v) {
 				why := waitsFor(m, r, sr, v, p)
-				if why == "" {
+				switch {
+				case unpinned:
+					why = "the writer's file asks for the standby in " + sr + " and the writer's Cluster does not name it yet"
+				case why == "":
 					why = "the standby in " + sr + " has caught up"
 				}
 				out = append(out, fmt.Sprintf("%s: not yet protected against the loss of region %s, a write confirmed there may not be in %s: %s", m.App, r, sr, why))

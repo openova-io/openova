@@ -163,9 +163,13 @@ type Policy struct {
 	RebootWait time.Duration
 	// GitRegion is the region whose Git server Continuum commits to ("" = not
 	// known); GitWriterMoves says that the commits go to a surviving region
-	// once that one is lost (the writer lease has a witness).
-	GitRegion      string
-	GitWriterMoves bool
+	// by themselves once that one is lost: the writer lease has a witness and
+	// promotes automatically. A witness alone is not enough, it then waits for
+	// a person. SovereignRegions are the regions GitRegion may name (empty =
+	// not known, any).
+	GitRegion        string
+	GitWriterMoves   bool
+	SovereignRegions []string
 }
 
 // mayMoveOnLoss reports whether the loss of region lost may move a group off

@@ -31,6 +31,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -112,6 +113,10 @@ type Controller struct {
 	// GitRegion is the region whose Git server the Store writes to while no
 	// writer lease moves it ("" = not known, transition.Policy.GitRegion).
 	GitRegion string
+	// GitWriterMoves says that the commits go to a surviving region by
+	// themselves once the writer's region is lost
+	// (transition.Policy.GitWriterMoves).
+	GitWriterMoves bool
 
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
@@ -255,19 +260,19 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		governed = append(governed, pm.m)
 	}
 	groups, gerrs := transition.Groups(governed)
+	var errs []string
 	for _, ge := range gerrs {
-		for _, m := range ge.Members {
-			c.writeStatus(ctx, byKey[m.Namespace+"/"+m.Name], groupStatus{outcome: transition.OutcomeBlocked, message: ge.Error()})
+		if err := c.reconcileSingly(ctx, ge, byKey); err != nil {
+			errs = append(errs, err.Error())
 		}
 	}
-	var errs []string
 	if len(gerrs) > 0 {
 		// A member that forms no group may be in the middle of a move whose
 		// record was not read: leave the hold as it is.
 		c.noteHold(groupStatus{})
 	}
 	for _, g := range groups {
-		if err := c.reconcileGroup(ctx, g, byKey); err != nil {
+		if err := c.reconcileGroup(ctx, g, byKey, ""); err != nil {
 			// A group that failed (a lease write refused, say) may not have
 			// said what it needs of the reboot agent: leave the hold as it
 			// is, neither renewed nor released, so it lapses at its TTL if
@@ -355,8 +360,12 @@ type groupStatus struct {
 	desired   string
 	lease     transition.LeaseFile
 	record    *transition.Record
-	// known — the group's lease and record were read this tick.
+	// known — the group's lease and record were read this tick, and nothing
+	// outside the group keeps it from moving.
 	known bool
+	// judged — the synchronous standbys of the group's writers were judged this
+	// tick.
+	judged bool
 	// interruption is the named reason outside the transition that holds it
 	// up (the Interrupted condition).
 	interruption *transition.Interruption
@@ -372,7 +381,45 @@ type groupStatus struct {
 	standbyWaiting string
 }
 
-func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byKey map[string]member) error {
+// reconcileSingly evaluates each member of a group that cannot be ordered by
+// itself: none of them moves, and each one's own writer still stops waiting for
+// a standby that is gone.
+func (c *Controller) reconcileSingly(ctx context.Context, ge transition.GroupError, byKey map[string]member) error {
+	var errs []error
+	for _, m := range ge.Members {
+		g := transition.Group{ID: m.Namespace + "--" + m.Name, Members: []transition.Member{m}}
+		errs = append(errs, c.reconcileGroup(ctx, g, byKey, ge.Error()))
+	}
+	return errors.Join(errs...)
+}
+
+// reconcileByRepo evaluates a group that spans repositories, one repository
+// after the other: nothing moves, and what one Organization's repository holds
+// (or that it cannot be read) does not keep the writers of another one waiting
+// for a standby that is gone.
+func (c *Controller) reconcileByRepo(ctx context.Context, g transition.Group, byKey map[string]member, why string) error {
+	var repos []Repo
+	of := map[Repo][]transition.Member{}
+	for _, m := range g.Members {
+		r := byKey[m.Namespace+"/"+m.Name].repo
+		if len(of[r]) == 0 {
+			repos = append(repos, r)
+		}
+		of[r] = append(of[r], m)
+	}
+	var errs []error
+	for _, r := range repos {
+		groups, _ := transition.Groups(of[r]) // a part of an ordered group is ordered
+		for _, sub := range groups {
+			errs = append(errs, c.reconcileGroup(ctx, sub, byKey, why))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// reconcileGroup evaluates one group. blocked is what keeps it from moving and
+// lies outside its own files ("" = nothing).
+func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byKey map[string]member, blocked string) error {
 	now := c.now()
 	members := make([]member, 0, len(g.Members))
 	for _, m := range g.Members {
@@ -383,8 +430,8 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 	policy := members[0].policy
 	for _, pm := range members[1:] {
 		if pm.repo != repo {
-			return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked,
-				message: fmt.Sprintf("group spans repositories (%s/%s and %s/%s); a group's region files and lease must live in one repository", repo.Owner, repo.Name, pm.repo.Owner, pm.repo.Name)})
+			return c.reconcileByRepo(ctx, g, byKey,
+				fmt.Sprintf("group spans repositories (%s/%s and %s/%s); a group's region files and lease must live in one repository", repo.Owner, repo.Name, pm.repo.Owner, pm.repo.Name))
 		}
 		// The strictest policy of the group applies.
 		policy.AutoPromoteOnRegionLoss = policy.AutoPromoteOnRegionLoss && pm.policy.AutoPromoteOnRegionLoss
@@ -396,7 +443,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		}
 	}
 	policy.RebootWait = c.RebootWait
-	policy.GitRegion, policy.GitWriterMoves = c.GitRegion, c.PromotedFrom != nil
+	policy.GitRegion, policy.GitWriterMoves, policy.SovereignRegions = c.GitRegion, c.GitWriterMoves, c.Regions
 	if c.PromotedFrom != nil {
 		policy.PromotedFrom = c.PromotedFrom()
 	}
@@ -415,18 +462,13 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 				return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked,
 					message: fmt.Sprintf("read %s from the writer Gitea: %v", layout.AppPath(r, m.App), err)})
 			}
-			fv := transition.FileView{Exists: found}
+			fv := transition.FileView{}
 			if found {
-				objs, perr := regionfile.Parse(data)
-				if perr != nil {
-					return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked, message: perr.Error()})
+				if fv, err = fileView(data, m.Name); err != nil && blocked == "" {
+					// This file cannot be judged, so nothing moves; the
+					// group's other files can.
+					blocked = err.Error()
 				}
-				f, _, ferr := regionfile.ReadTransitionFields(objs)
-				if ferr != nil {
-					return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked, message: ferr.Error()})
-				}
-				fv.Fields = f
-				fv.Desired = desiredIn(objs, m.Name)
 			}
 			view.Files[m.Key()][r] = fv
 			raw[m.Key()][r] = fileState{data: data, sha: sha}
@@ -465,8 +507,11 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 	}
 
 	res := transition.Plan(g, lease.Transition, view, policy)
+	if blocked != "" {
+		res = transition.PlanBlocked(g, lease.Transition, view, policy, blocked)
+	}
 	st := groupStatus{group: g.ID, outcome: res.Outcome, message: res.Message, committed: res.Committed, desired: res.Desired, lease: lease, record: lease.Transition,
-		known: true, interruption: res.Interruption, standbyReleased: res.StandbyReleased, standbyWaiting: res.StandbyWaiting}
+		known: blocked == "", judged: true, interruption: res.Interruption, standbyReleased: res.StandbyReleased, standbyWaiting: res.StandbyWaiting}
 
 	changed := res.Record != nil && !reflect.DeepEqual(normalize(res.Record), normalize(lease.Transition))
 	gaps, promotions, gapped := c.nextGaps(g, lease, res, view)
@@ -482,7 +527,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 	}
 	if !lease.MayAct(c.Region, now) {
 		// Another region holds the lease: it acts; this region mirrors.
-		if lease.Transition != nil {
+		if lease.Transition != nil && blocked == "" {
 			st.outcome, st.message = lease.Transition.Outcome, lease.Transition.Message
 			st.interruption = lease.Transition.Interruption
 		}
@@ -530,6 +575,20 @@ func leaseAge(l transition.LeaseFile, now time.Time) time.Duration {
 		return time.Duration(1<<62 - 1)
 	}
 	return now.Sub(t)
+}
+
+// fileView is what a region file says of the member name. A file that does not
+// parse is an error and counts as absent.
+func fileView(data []byte, name string) (transition.FileView, error) {
+	objs, err := regionfile.Parse(data)
+	if err != nil {
+		return transition.FileView{}, err
+	}
+	f, _, err := regionfile.ReadTransitionFields(objs)
+	if err != nil {
+		return transition.FileView{}, err
+	}
+	return transition.FileView{Exists: true, Fields: f, Desired: desiredIn(objs, name)}, nil
 }
 
 // desiredIn reads spec.desiredPrimaryRegion of the member's own Continuum
@@ -728,6 +787,17 @@ func memberActivity(rec *transition.Record, m transition.Member) []interface{} {
 	return out
 }
 
+func conditionsByType(conditions interface{}) map[string]map[string]interface{} {
+	out := map[string]map[string]interface{}{}
+	list, _ := conditions.([]interface{})
+	for _, x := range list {
+		if cm, ok := x.(map[string]interface{}); ok {
+			out[fmt.Sprint(cm["type"])] = cm
+		}
+	}
+	return out
+}
+
 func (c *Controller) writeStatus(ctx context.Context, pm member, st groupStatus) {
 	if pm.cr == nil {
 		return
@@ -784,13 +854,13 @@ func (c *Controller) writeStatus(ctx context.Context, pm member, st groupStatus)
 			"type": conditionWaiting, "status": "True", "reason": "StandbyDoesNotConfirm", "message": st.standbyWaiting, "lastTransitionTime": since(conditionWaiting, "True", "StandbyDoesNotConfirm"),
 		})
 	}
-	// A tick that could not read Git judged none of the three: what the last
-	// one said stays.
-	if old, ok := cur["conditions"].([]interface{}); ok && !st.known {
-		for _, x := range old {
-			if cm, ok := x.(map[string]interface{}); ok && (cm["type"] == conditionUnprotected || cm["type"] == conditionPromoted || cm["type"] == conditionWaiting) {
-				conditions = append(conditions, cm)
-			}
+	// A tick that judged no standby (it could not read Git) says nothing new:
+	// what the last one said stays. A member evaluated without its group may
+	// have its promotion on the group's record: that condition stays too.
+	before, now := conditionsByType(cur["conditions"]), conditionsByType(conditions)
+	for _, typ := range []string{conditionUnprotected, conditionPromoted, conditionWaiting} {
+		if old := before[typ]; old != nil && now[typ] == nil && (!st.judged || typ == conditionPromoted && !st.known) {
+			conditions = append(conditions, old)
 		}
 	}
 	// RebootAgentHeld — present while a transition of this region is in
@@ -842,6 +912,13 @@ func (c *Controller) writeStatus(ctx context.Context, pm member, st groupStatus)
 		body, _ := json.Marshal(map[string]interface{}{"status": status})
 		if _, err := c.Dyn.Resource(ContinuumGVR).Namespace(pm.cr.GetNamespace()).Patch(ctx, pm.cr.GetName(), types.MergePatchType, body, metav1.PatchOptions{}, "status"); err != nil {
 			c.log().Warn("patch Continuum status", "name", pm.cr.GetName(), "err", err)
+		} else if c.Events != nil {
+			// One event when a condition appears, once it is on the status.
+			for _, typ := range []string{conditionUnprotected, conditionWaiting} {
+				if cm := now[typ]; cm != nil && before[typ] == nil {
+					c.Events.Event(pm.cr, corev1.EventTypeWarning, typ, fmt.Sprint(cm["message"]))
+				}
+			}
 		}
 	}
 	c.writeApplicationActivity(ctx, pm, status["activity"].([]interface{}))

@@ -320,7 +320,7 @@ func main() {
 		c.Reboot = agent
 	}
 	if promoter != nil {
-		c.PromotedFrom = promoter.PromotedFrom
+		c.PromotedFrom, c.GitWriterMoves = promoter.PromotedFrom, promoter.Auto
 		if err := mgr.Add(manager.RunnableFunc(promoter.Run)); err != nil {
 			fmt.Fprintf(os.Stderr, "add writer lease: %v\n", err)
 			os.Exit(1)

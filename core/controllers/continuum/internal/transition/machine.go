@@ -94,7 +94,25 @@ func lost(v View, region string, p Policy) (bool, time.Duration) {
 // Plan evaluates one group. rec is the persisted record of the group's
 // current or last transition (nil when none was ever started).
 func Plan(g Group, rec *Record, v View, p Policy) Result {
-	res := plan(g, rec, v, p)
+	return withStandbys(plan(g, rec, v, p), g, v, p)
+}
+
+// PlanBlocked evaluates a group that must not move because of why, which lies
+// outside its own files (a neighbour, a file that does not parse): its record
+// stands, and the writers' synchronous standbys are judged as in Plan.
+func PlanBlocked(g Group, rec *Record, v View, p Policy, why string) Result {
+	return withStandbys(Result{Outcome: OutcomeBlocked, Message: why, Record: paused(rec, v, p)}, g, v, p)
+}
+
+// withStandbys adds what holds in every state of a group: a writer stops waiting
+// for a standby that is gone, and the conditions say what is not protected. A
+// commit of the plan itself goes first; the release then follows it.
+func withStandbys(res Result, g Group, v View, p Policy) Result {
+	if res.Commit == nil {
+		if res.Commit = releaseStanding(g, v, p); res.Commit != nil {
+			res.Message += "; " + res.Commit.Reason
+		}
+	}
 	res.StandbyReleased, res.StandbyWaiting = standbyReleased(g, v, p), standbyWaiting(g, v)
 	return res
 }
@@ -181,7 +199,7 @@ func plan(g Group, rec *Record, v View, p Policy) Result {
 			rec = &Record{ID: fmt.Sprintf("%s-to-%s-%d", desired, survivor, v.Now.Unix()), From: desired, To: survivor, StartedAt: ts(v.Now), LossMode: true}
 		} else {
 			res.Outcome, res.Message, res.Record = OutcomeConverged, "every region file names "+desired, paused(rec, v, p)
-			if res.Commit = standbyFence(g, desired, v, p); res.Commit != nil {
+			if res.Commit = askStanding(g, desired, v, p); res.Commit != nil {
 				res.Message += "; " + res.Commit.Reason
 			}
 			return res
@@ -210,7 +228,7 @@ func plan(g Group, rec *Record, v View, p Policy) Result {
 		if why := targetNotFollowing(g, from, desired, v); why != "" {
 			res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
 			res.Message = fmt.Sprintf("the move from %s to %s is not begun: %s", from, desired, why)
-			if res.Commit = standbyFence(g, from, v, p); res.Commit != nil {
+			if res.Commit = askStanding(g, from, v, p); res.Commit != nil {
 				res.Message += "; " + res.Commit.Reason
 			}
 			return res

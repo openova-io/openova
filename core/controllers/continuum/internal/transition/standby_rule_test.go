@@ -11,19 +11,22 @@ import (
 // region of the Git server.
 func TestStandbyRule_NoWaitThatNobodyCouldEnd(t *testing.T) {
 	for name, c := range map[string]struct {
-		git   string
-		moves bool
-		wait  bool
-		why   string
+		git     string
+		moves   bool
+		wait    bool
+		why     string
+		regions []string
 	}{
-		"the peer is the Git region": {"b", false, false, "the Git server that Continuum writes to lies in b"},
-		"the Git region is unknown":  {"", false, false, "was not told in which region its Git server lies"},
-		"the writer's own region":    {"a", false, true, ""},
-		"a third region":             {"c", false, true, ""},
-		"the commits move along":     {"b", true, true, ""},
+		"the peer is the Git region": {"b", false, false, "the Git server that Continuum writes to lies in b", nil},
+		"the Git region is unknown":  {"", false, false, "was not told in which region its Git server lies", nil},
+		"the writer's own region":    {"a", false, true, "", nil},
+		"a third region":             {"c", false, true, "", nil},
+		"a third region it knows":    {"c", false, true, "", []string{"a", "b", "c"}},
+		"a region nobody knows":      {"a-1", false, false, "lies in, a-1, is none of this Sovereign's (a, b)", []string{"a", "b"}},
+		"the commits move along":     {"b", true, true, "", []string{"a", "b"}},
 	} {
 		p := policy
-		p.GitRegion, p.GitWriterMoves = c.git, c.moves
+		p.GitRegion, p.GitWriterMoves, p.SovereignRegions = c.git, c.moves, c.regions
 		w, g, key := standbyWorld(t, "a", "a", "b")
 		w.asks(key, "a", false)
 		for i := 0; i < 60; i++ {

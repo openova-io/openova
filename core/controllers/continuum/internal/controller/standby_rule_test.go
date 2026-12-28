@@ -186,7 +186,7 @@ func TestStandbyRule_APromotionOfAPeerThatWasBehindStaysOnTheRecord(t *testing.T
 	promoted := ""
 	mk := func(region string) *Controller {
 		return &Controller{Dyn: newDyn(), Events: record.NewFakeRecorder(100), Store: s.store, Local: simLocal{s, region}, Peers: simPeers{s}, Region: region, GitRegion: regionA,
-			Now: func() time.Time { return clock }, PromotedFrom: func() string { return promoted }}
+			Now: func() time.Time { return clock }, PromotedFrom: func() string { return promoted }, GitWriterMoves: true}
 	}
 	run := func(c *Controller, d time.Duration) {
 		t.Helper()

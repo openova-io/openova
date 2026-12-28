@@ -99,6 +99,9 @@ func NextGaps(gaps map[string]StandbyGap, promotions []StandbyGap, g Group, rec 
 		}
 		asked := v.Files[k][w].Fields.PeerStandby
 		why := "writes were not yet waiting for it"
+		if s.notApplying(asked) {
+			asked, why = false, "the writer's Cluster does not name the standby its file asks for"
+		}
 		if c != nil && c.Member == k && c.Region == w && c.Fields.Primary == w && !c.Fields.PeerStandby {
 			asked, why = false, c.Reason
 		}
@@ -106,7 +109,7 @@ func NextGaps(gaps map[string]StandbyGap, promotions []StandbyGap, g Group, rec 
 		case !asked && !open:
 			gap = StandbyGap{Member: k, Writer: w, Peer: sr, ReleasedAt: ts(v.Now), Why: why}
 			open, changed = true, true
-		case open && asked && s.CaughtUp() && s.Pinned:
+		case open && asked && s.CaughtUp():
 			delete(next, k)
 			open, changed = false, true
 		}

@@ -60,13 +60,26 @@ reading of its standbys and gets none of the conditions below.
 
 *No requirement that nobody could release.* The release is a commit to the writer
 Git server. If that server lies in the peer region (the writer was moved away from
-it) and no witness can move the Git writer, the loss of that region would take the
+it) and does not move by itself, the loss of that region would take the
 release with it and writes would stop for good. So the value is set only while
-the Git server lies outside the peer region or can move (`git.writerRegionID`,
-`writer.witnessURL`), an unknown region counts as "not possible", and a value that
+the Git server lies outside the peer region (`git.writerRegionID`) or moves by
+itself. It does so only with a witness (`writer.witnessURL`) AND automatic
+promotion: a witness alone waits for a person. No region, or one that is not in the
+Sovereign's region registry, counts as "not possible", and a value that
 stands is removed as soon as this no longer holds. Until then the condition
 `RegionLossUnprotected` says that the loss of the region could lose the newest
 writes, and why.
+
+*Released in every evaluation.* The release does not depend on the health of the
+group. It is judged for every member's own writer also while the members or the
+region files disagree, while a move hangs, and while the group cannot be moved at
+all: it spans repositories, its `dependsOn` has a cycle, or a neighbour's region file
+does not parse. Such a group is `Blocked`, and is evaluated per repository for its
+clocks, its lease file, its conditions and the release alone, so nobody else's
+Application can keep a shared database waiting. A commit of the plan itself goes
+first, the release follows at the next evaluation. Git that cannot be read, a lease
+file or a member's own region file that does not parse still stop it, because
+there is nothing safe to commit to.
 
 *What counts as following.* A Ready replica Cluster proves only that its
 PostgreSQL runs: one whose WAL receiver fails for ever is Ready too. So the
@@ -101,6 +114,11 @@ confirmed were lost together. Continuum then neither moves the writer nor touche
 the peer, and the condition says "the peer region holds writes the local region
 lacks". What a sovereign-admin chooses is in `platform/postgres/README.md`.
 
+*In Git is not applied yet.* While `peerStandby` stands in Git and the writer's
+Cluster does not name the peer (Flux has not come to it, or the upgrade failed)
+no write waits for the peer. `RegionLossUnprotected` says so and the gap below
+stays open until the Cluster names it.
+
 *The record of a gap.* From the moment a writer does not wait for its peer the
 group's lease file keeps, per member, `gaps`: the writer, since when, and the last
 known distance of the peer in bytes (the exporter gives distances, not absolute
@@ -111,6 +129,10 @@ while the entry stands, it moves to `promotions`, which Continuum never removes:
 condition `PromotedWhileBehind` is written from it, and one event at the
 promotion. A planned move begins only at a peer that follows, so it makes no such
 entry.
+
+*What a person sees.* `RegionLossUnprotected`, `StandbyWaiting` and
+`PromotedWhileBehind` are conditions of the Continuum resource, and one event is
+written when one of them appears.
 
 *The local instance* is chosen by the database operator, not by Continuum: it
 names a Ready one and another when that one is no longer Ready. A drained or

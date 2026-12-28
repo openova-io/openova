@@ -72,11 +72,15 @@ Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
   only where Continuum could also take the value back with the peer's region
   gone. Without it an instance has the synchronous standby inside its own region,
   as in one region, and the Continuum's condition `RegionLossUnprotected` says
-  why a loss of the region could lose the newest writes. That is so:
+  why a loss of the region could lose the newest writes. It stands too while the
+  value is in the region file but the Cluster does not name the peer yet (a
+  suspended or failed upgrade). That is so:
   - on a first install, until the peer has its copy;
   - while the peer's region is the one that holds the Git server Continuum
-    commits to (the writer was moved away from it): with that region lost
-    nobody could commit the release, and writes would stop with no end;
+    commits to (the writer was moved away from it), or where that server lies in
+    a region the Sovereign's registry does not know: with the region lost
+    nobody could commit the release, and writes would stop with no end. Only a
+    writer lease with a witness AND automatic promotion lifts this;
   - for `topology.haInstances: 2`, whose only local standby would stop every
     write each time it restarts, and for a `sync.numSync` other than 1. The
     chart then does not declare the rule (annotation
@@ -94,7 +98,11 @@ Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
   availability). Once it is lost, or its database does not follow the writer, for
   longer than `regionLossSeconds` (default 300), Continuum removes the value and
   writes go on with the standby inside the region. A peer that is there for a
-  moment within every such span is never released. When writes may be waiting and
+  moment within every such span is never released. A group that is held up (its
+  members or region files disagree, a move hangs, an Application of another
+  repository depends on the instance) does not stop the release. Only a Git
+  server that cannot be read, or an unreadable file of the instance itself, does:
+  mend that first. When writes may be waiting and
   nothing is released, the condition `StandbyWaiting` names the reason.
   Continuum reads the writer's metrics port
   (`topology.networkPolicy.continuumNamespace`). A client that cancels a waiting
@@ -122,6 +130,10 @@ Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
   waited, and by how many bytes the peer was last known to be behind; the
   condition stays, also after a restart and after the writer has moved back. Do
   not delete the lost region's volumes before those writes have been looked for.
+- **Going back.** Never set back the Continuum controller ALONE while a region
+  file carries `peerStandby`: the older one does not know the value and nobody
+  would release it when the peer is lost. Remove the value from the region files
+  first, or go back with the whole release (the older chart ignores it).
 - **Blast radius.** A shared engine is one StatefulSet / PVC / failover unit.
   Use a `private` instance for consumers that need isolation; `shared` is opt-in
   for the consumer that declares `instanceRef`.
