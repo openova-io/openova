@@ -43,12 +43,20 @@ var (
 	s5Mu    sync.Mutex
 	s5Seen  []s5Call
 	s5Fails = map[string]bool{}
+	s5Hooks = map[string]func(){} // run at the start of a provider's wipe
 )
+
+func s5During(provider string, hook func()) {
+	s5Mu.Lock()
+	defer s5Mu.Unlock()
+	s5Hooks[provider] = hook
+}
 
 func s5Reset(fail ...string) {
 	s5Mu.Lock()
 	defer s5Mu.Unlock()
 	s5Seen = nil
+	s5Hooks = map[string]func(){}
 	s5Fails = map[string]bool{}
 	for _, f := range fail {
 		s5Fails[f] = true
@@ -111,6 +119,12 @@ type s5Fake struct{ name string }
 func (p s5Fake) Name() string { return p.name }
 
 func (p s5Fake) Wipe(_ context.Context, spec providers.WipeSpec, _ func(msg string)) (*providers.WipeResult, error) {
+	s5Mu.Lock()
+	hook := s5Hooks[p.name]
+	s5Mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	if s5Record("wipe", p.name, spec.DeploymentID, spec.Creds.Raw, spec.Recorded) {
 		return &providers.WipeResult{ProviderPurge: map[string][]string{}, Errors: []string{p.name + " destroy failed"}}, nil
 	}
@@ -252,6 +266,56 @@ func TestProviderGroupsWipe_SecondGroupFails_FirstGroupUntouched(t *testing.T) {
 	}
 }
 
+// TestProviderGroupsWipe_FoldersGoTogether: the second group is destroyed and
+// checked, the first fails. Both folders stay with their states, the repeated
+// wipe runs through both groups and ends clean, and only then both are gone.
+func TestProviderGroupsWipe_FoldersGoTogether(t *testing.T) {
+	s5Reset(s5A)
+	root := t.TempDir()
+	t.Setenv("CATALYST_TOFU_WORKDIR", root)
+	dep := s5Dep("dep-s5-together", true)
+	dirs := []string{filepath.Join(root, dep.ID), filepath.Join(root, dep.ID+"~r1")}
+	for _, dir := range dirs {
+		s5Seed(t, dir, `{"of":"`+filepath.Base(dir)+`"}`)
+	}
+	s5Wipe(t, dep)
+
+	report := dep.lastWipeReport
+	if len(report.Groups) != 2 || report.Groups[0].TofuDestroyed || !report.Groups[1].TofuDestroyed || !report.Groups[1].VerifiedZeroOrphans || !report.RecordRetained {
+		t.Fatalf("report = %+v, want the first group failed, the second destroyed and checked, the record kept", report)
+	}
+	for i, dir := range dirs {
+		raw, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "terraform.tfstate")))
+		if want := `{"of":"` + filepath.Base(dir) + `"}`; err != nil || string(raw) != want {
+			t.Errorf("state of group %d after the wipe that did not end = %q, %v, want %q", i, raw, err, want)
+		}
+		if !report.Groups[i].WorkdirRetained {
+			t.Errorf("group %d: the report does not say that its folder stayed", i)
+		}
+	}
+
+	s5Reset()
+	s5Wipe(t, dep)
+	if got := s5Providers(s5Calls("wipe")); !reflect.DeepEqual(got, []string{s5B, s5A}) {
+		t.Errorf("repeated wipe ran %v, want both groups", got)
+	}
+	// The fixture has no cluster, so the report itself names the record sets it could not list.
+	r := dep.lastWipeReport
+	if !r.TofuDestroyed || !r.VerifiedZeroOrphans || r.RecordRetained || !r.LocalCleaned || len(r.Groups) != 2 {
+		t.Fatalf("repeated wipe did not end clean: %+v", r)
+	}
+	for i, g := range r.Groups {
+		if len(g.Errors) != 0 || g.WorkdirRetained {
+			t.Errorf("repeated wipe, group %d: errors %v, folder retained %v, want neither", i, g.Errors, g.WorkdirRetained)
+		}
+	}
+	for i, dir := range dirs {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("folder of group %d still stands after the clean wipe: %v", i, err)
+		}
+	}
+}
+
 // TestProviderGroupsJanitor_PerProvider: the probe and the destroy ask each
 // provider with its own credentials; the destroy runs in reverse and stops at
 // the first failure; the sweep resolves a provider's own credentials.
@@ -307,7 +371,7 @@ func TestProviderGroupsJanitor_PerProvider(t *testing.T) {
 		t.Error("DeploymentIDOfWorkdir")
 	}
 
-	calls := providergroup.Calls(dep.ID, dep.Request, root, map[string]string{"hcloud_token": "fake-hetzner-token"}, providergroup.CallCredentials)
+	calls := providergroup.Calls(dep.ID, dep.Request, root, []map[string]string{{"hcloud_token": "fake-hetzner-token"}}, providergroup.CallCredentials)
 	if len(calls) != 2 || calls[1].Dir != filepath.Join(root, dep.ID+"~r1") ||
 		len(calls[1].Request.Regions) != 1 || calls[1].Request.Regions[0].CloudRegion != "rb" ||
 		calls[1].Creds["token"] != "b-secret" || calls[1].Creds["hcloud_token"] != "" {
@@ -426,7 +490,7 @@ func TestProviderGroupsOneGroup_SamePathAsBase(t *testing.T) {
 	body := map[string]string{"hcloud_token": "fake-hetzner-token"}
 	cp := s5Fake{name: s5A}
 
-	calls := providergroup.Calls(dep.ID, dep.Request, root, body, providergroup.CallCredentials)
+	calls := providergroup.Calls(dep.ID, dep.Request, root, []map[string]string{body}, providergroup.CallCredentials)
 	baseCreds, baseErr := providergroup.CallCredentials(cp, s5A, body, dep.Request, dir)
 	if len(calls) != 1 || calls[0].Dir != dir || !reflect.DeepEqual(calls[0].Request, dep.Request) ||
 		!reflect.DeepEqual(calls[0].Creds, baseCreds) || (calls[0].Err == nil) != (baseErr == nil) {
@@ -506,7 +570,7 @@ func TestProviderGroupsWipe_HomeGroupDrainsOnceBeforeItsWipe(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("CATALYST_TOFU_WORKDIR", root)
 			dep := s5Dep("dep-s5-drain", tc.two)
-			calls := providergroup.Calls(dep.ID, dep.Request, root, map[string]string{"hcloud_token": "fake-hetzner-token"}, providergroup.CallCredentials)
+			calls := providergroup.Calls(dep.ID, dep.Request, root, []map[string]string{{"hcloud_token": "fake-hetzner-token"}}, providergroup.CallCredentials)
 			in := providergroup.WipeInput{
 				DeploymentID: dep.ID,
 				FQDN:         dep.Request.SovereignFQDN,

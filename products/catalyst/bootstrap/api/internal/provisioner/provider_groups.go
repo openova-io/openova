@@ -496,6 +496,26 @@ func foldCredentialsByProvider(r *Request) error {
 	return nil
 }
 
+// CredentialsPerGroup splits the credentials of a request about the existing
+// deployment r, in the form of a create (credentials for the home provider,
+// credentialsByProvider for each provider), into one map per provider group,
+// in the order of ProviderGroups. It refuses what a create refuses: a provider
+// named twice, and one no region uses. A group the request names nothing for
+// gets nil. The credentials r itself holds play no part.
+func (r Request) CredentialsPerGroup(creds map[string]string, byProvider map[string]map[string]string) ([]map[string]string, error) {
+	r.Credentials, r.CredentialsByProvider = creds, byProvider
+	if err := foldCredentialsByProvider(&r); err != nil {
+		return nil, err
+	}
+	groups := ProviderGroups(&r)
+	out := make([]map[string]string, len(groups))
+	out[0] = r.Credentials
+	for k := 1; k < len(groups); k++ {
+		out[k], _ = r.credentialsByProviderEntry(groups[k].Provider)
+	}
+	return out, nil
+}
+
 // groupRequest is the request group g of r builds: a copy of r with the
 // regions of g, the provider of g and the credentials of g (CredentialsFor).
 // The installation applies to the home provider only; any other group reads

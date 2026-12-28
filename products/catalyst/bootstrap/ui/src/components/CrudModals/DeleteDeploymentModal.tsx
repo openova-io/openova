@@ -5,8 +5,10 @@
  * via a radio group:
  *
  *   1. record-only — calls DELETE /api/v1/deployments/{id}. Removes the
- *      catalyst-api state (in-memory map + on-disk store + kubeconfig)
- *      but LEAVES THE SOVEREIGN RUNNING IN ITS CLOUD. Useful when the
+ *      catalyst-api state (in-memory map + on-disk store + the access
+ *      files of every region + the work folders of every provider) but
+ *      LEAVES THE SOVEREIGN RUNNING IN ITS CLOUD. The answer names each
+ *      machine it left and each file that stays. Useful when the
  *      Sovereign is fine but the breadcrumb row is no longer wanted.
  *
  *   2. deep — calls POST /api/v1/deployments/{id}/wipe (which destroys
@@ -50,8 +52,64 @@ interface DeleteResponse {
   sovereignFQDN?: string
   mode: string
   storeDeleted: boolean
+  /** True only when the server read its files again and found none. */
   localCleaned: boolean
+  /** Each file or folder that stays on the server, and why. */
+  remains?: { what: string; why: string }[]
+  /** The machines the state named; the removal destroyed none of them. */
+  machines?: { name: string; id?: string; type: string }[]
   note?: string
+}
+
+/** The sentence of a refused request: the server's note, else its raw text. */
+function refusal(status: number, text: string): string {
+  try {
+    const { note } = JSON.parse(text) as { note?: unknown }
+    if (typeof note === 'string' && note) return `Nothing was removed (HTTP ${status}): ${note}`
+  } catch {
+    // Not JSON: a plain-text refusal.
+  }
+  return `HTTP ${status}: ${text.slice(0, 400)}`
+}
+
+function RecordReportView({ report, name }: { report: DeleteResponse; name: string }) {
+  const machines = report.machines ?? []
+  const remains = report.remains ?? []
+  return (
+    <div style={{ fontSize: 12, color: 'var(--color-text-dim)' }}>
+      <p style={{ marginTop: 0 }} data-testid="delete-deployment-files">
+        {report.storeDeleted
+          ? 'The deployment record was removed.'
+          : 'The deployment left the list, but its record file could not be removed.'}{' '}
+        {report.localCleaned
+          ? 'Its access files and work folders are gone.'
+          : 'Not everything that belongs to it is gone. This stays on the server:'}
+      </p>
+      {remains.length > 0 ? (
+        <ul data-testid="delete-deployment-remains">
+          {remains.map((r) => (
+            <li key={`${r.what} ${r.why}`}><code>{r.what}</code>: {r.why}</li>
+          ))}
+        </ul>
+      ) : null}
+      <p>
+        No cloud resource of <code>{name}</code> was destroyed.
+        {machines.length > 0
+          ? ' These machines were part of it. Destroy them from the cloud\u2019s console if you want to release them:'
+          : ' Whatever still runs in its cloud keeps running.'}
+      </p>
+      {machines.length > 0 ? (
+        <ul data-testid="delete-deployment-machines">
+          {machines.map((m, i) => (
+            <li key={`${m.type} ${m.id ?? ''} ${i}`}>
+              <code>{m.name}</code> ({m.type}{m.id ? `, ${m.id}` : ''})
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {report.note ? <p data-testid="delete-deployment-note">{report.note}</p> : null}
+    </div>
+  )
 }
 
 export function DeleteDeploymentModal({
@@ -121,7 +179,7 @@ export function DeleteDeploymentModal({
         )
         const text = await res.text()
         if (!res.ok) {
-          setError(`HTTP ${res.status}: ${text.slice(0, 400)}`)
+          setError(refusal(res.status, text))
           setBusy(false)
           return
         }
@@ -154,14 +212,9 @@ export function DeleteDeploymentModal({
       >
         {isDeep && wipeReport ? (
           <WipeReportView report={wipeReport} testIdPrefix="delete-deployment" />
-        ) : (
-          <p style={{ marginTop: 0, fontSize: 12, color: 'var(--color-text-dim)' }}>
-            Deployment record removed from catalyst-api. The Sovereign
-            cluster at <code>{requiredText}</code> is still running in
-            its cloud — destroy it from the cloud's console if you want
-            to release the cloud resources too.
-          </p>
-        )}
+        ) : recordReport ? (
+          <RecordReportView report={recordReport} name={requiredText} />
+        ) : null}
       </ModalShell>
     )
   }
@@ -213,8 +266,9 @@ export function DeleteDeploymentModal({
               Delete record only (mother)
             </strong>
             <span style={{ fontSize: 11, color: 'var(--color-text-dim)' }}>
-              Removes the deployment from catalyst-api (in-memory + on-disk
-              store + kubeconfig). The Sovereign cluster KEEPS RUNNING in
+              Removes the deployment from catalyst-api (its record, the
+              access files of every region and the work folders of every
+              provider). The Sovereign cluster KEEPS RUNNING in
               its cloud — you'll need to destroy it from the cloud's console
               separately if you want to release the cloud resources.
             </span>

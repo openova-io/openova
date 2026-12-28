@@ -127,14 +127,11 @@ func Dir(root, id string, req provisioner.Request, g provisioner.ProviderGroup) 
 
 // CallFor resolves group k of the groups of req, deployment id, for the
 // adapter cp: the group's request, its directory under root and the
-// credentials of its provider (resolve). The body's credentials belong to
-// group 0's provider, as Request.Credentials does; no other group reads them.
+// credentials of its provider (resolve). body is what the request brought for
+// this group's provider and for no other (Bodies).
 func CallFor(id string, req provisioner.Request, groups []provisioner.ProviderGroup, k int, root string, body map[string]string, cp providers.CloudProvider, resolve Resolve) Call {
 	g := groups[k]
 	c := Call{Group: g, Request: RequestOf(req, groups, k), Dir: Dir(root, id, req, g)}
-	if k > 0 {
-		body = nil
-	}
 	if len(groups) > 1 {
 		c.Total = len(req.Regions)
 	}
@@ -144,14 +141,19 @@ func CallFor(id string, req provisioner.Request, groups []provisioner.ProviderGr
 
 // Calls resolves every provider group of req, deployment id, in the order of
 // provisioner.ProviderGroups, each with its own provider's adapter (nil when
-// none is registered).
-func Calls(id string, req provisioner.Request, root string, body map[string]string, resolve Resolve) []Call {
+// none is registered) and its own entry of bodies (Bodies; nil when the caller
+// brings no credentials).
+func Calls(id string, req provisioner.Request, root string, bodies []map[string]string, resolve Resolve) []Call {
 	groups := provisioner.ProviderGroups(&req)
 	calls := make([]Call, 0, len(groups))
 	for k, g := range groups {
 		cp, err := providers.Get(g.Provider)
 		if err != nil {
 			cp = nil
+		}
+		var body map[string]string
+		if k < len(bodies) {
+			body = bodies[k]
 		}
 		calls = append(calls, CallFor(id, req, groups, k, root, body, cp, resolve))
 	}
