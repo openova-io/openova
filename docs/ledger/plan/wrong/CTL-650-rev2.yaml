@@ -1,0 +1,22 @@
+schema: openova.io/plan-wrong/v1
+id: CTL-650
+ticket_rev: 2
+base_commit: c07820f680b0d1cc9a5415f88b551eb705846ef3
+stage: step
+ref: law 14
+command: |
+    python3 scripts/check-no-direct-cluster-write.py
+expected: |
+    Law 14: the function that sends the patch of metadata.managedFields lies in internal/intent and cmd/api only calls it, so the script asks for no entry and none is added; when it does ask, stop and write a wrong report.
+actual: |
+    With a function in internal/intent that sends that one patch through the dynamic client, exit 1:
+    K=88
+    R=0
+    check-no-direct-cluster-write: FAIL K: products/catalyst/bootstrap/api/internal/intent/platform_release.go has 1, the baseline allows 0 (match lines: 21); a new direct cluster write is not allowed
+    Without that function, exit 0, K=87.
+    The script counts every write call in the whole API module, internal/intent included; only the place of the call was assumed to be free.
+    Built and tested without it: ReleaseFieldManagers in internal/intent makes the patch. Nothing sends it.
+    The amendment the ticket needs, one of two:
+    a. Law 14 allows one allow entry in scripts/baselines/direct-cluster-writes.json (already in field 14): metric K, count 1, for the file in internal/intent that sends the patch, with its reason. A5 stays as it is.
+    b. The release leaves this story and gets its own, which sends the patch from a place the ticket names.
+reported_at: 2026-12-28T03:49:40Z
