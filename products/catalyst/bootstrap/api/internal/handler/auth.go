@@ -45,10 +45,10 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
+	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/mailaddr"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
@@ -573,11 +573,8 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if !mailaddr.IsBare(email) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error":  "email-invalid",
-			"detail": "email must be one address such as name@example.com",
-		})
+	if refusal := orgname.CheckAddress(email); refusal != "" {
+		writeBadRequest(w, "email-invalid", refusal)
 		return
 	}
 

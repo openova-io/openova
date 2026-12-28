@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import AppsPage from '../../../console/src/components/AppsPage.svelte';
 import JobsPage from '../../../console/src/components/JobsPage.svelte';
+import { ownerEmailCorrected } from '../lib/api';
 import LaunchingStep from './LaunchingStep.svelte';
 
 class Source {
@@ -32,6 +33,7 @@ const POD = { cluster: 'c1', kind: 'pod', type: 'MODIFIED', object: { metadata: 
 const PROVISION = { cluster: 'c1', kind: 'provision', type: 'MODIFIED', object: null, at: '2026-12-07T10:00:02Z' };
 const MIN = 60_000;
 const PROV = '/api/provisioning/tenant/t-1';
+const ORG = '/api/tenant/orgs/t-1';
 const STATUSES = '/api/organizations/t-1/app-statuses';
 
 // answers: path → the body of a 200, or a function that gives it later;
@@ -76,6 +78,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   localStorage.clear();
@@ -87,6 +90,109 @@ describe('LaunchingStep', () => {
   beforeEach(() => {
     window.history.replaceState({}, '', '/launching/?host=https%3A%2F%2Fconsole.acme.omani.homes&token=tok-hand&tenant=t-1');
     answers = { '/api/provisioning/console-ready': { ready: false }, [PROV]: { status: 'provisioning', steps: [{ name: 'Creating Organization', status: 'running' }] } };
+  });
+
+  const PROBLEM = 'Your order cannot be finished with the address a@b.example. Please enter another address of yours.';
+  const form = () => document.querySelector('[data-testid="correct-address"]') as HTMLFormElement | null;
+
+  // the two steps of the form: the address, and the code mailed to it
+  async function fill(value: string) {
+    const field = form()!.querySelector('input')!;
+    field.value = value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    form()!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+  }
+  async function correct(address: string) {
+    answers['/api/auth/magic-link'] = { message: 'sent' };
+    answers['/api/auth/verify'] = { token: 'tok-new', refresh_token: 'ref-new' };
+    await fill(address);
+    await fill('123456');
+  }
+
+  it('shows an order that waits for another address, and follows it again after the correction', async () => {
+    answers[ORG] = { id: 't-1', status: 'provisioning', owner_email_problem: PROBLEM };
+    const page = mount(LaunchingStep, { target: document.body });
+    await settle();
+    expect(document.querySelector('[data-testid="correct-address-problem"]')?.textContent).toBe(PROBLEM);
+    const probes = count('/api/provisioning/console-ready');
+    await wait(MIN);
+    expect(count('/api/provisioning/console-ready')).toBe(probes);
+
+    answers[ORG] = { id: 't-1', status: 'provisioning' };
+    await correct('new@example.com');
+    expect(form() === null).toBe(true);
+    expect(text()).toContain('Setting up your console');
+    expect(count('/api/provisioning/console-ready')).toBe(probes + 1);
+    // the session still names the old address: the console asks for a sign-in
+    expect(ownerEmailCorrected('t-1')).toBe(true);
+    unmount(page);
+  });
+
+  const FAILED = { status: 'failed', steps: [{ name: 'Provisioning vCluster', status: 'failed' }] };
+
+  it.each([true, false])('does not show the failure of the first attempt after a correction, storage open: %s', async (open) => {
+    if (!open) vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    answers[ORG] = { id: 't-1', status: 'failed', owner_email_problem: PROBLEM };
+    answers[PROV] = FAILED;
+    const page = mount(LaunchingStep, { target: document.body });
+    await settle();
+    answers[ORG] = { id: 't-1', status: 'provisioning' };
+    await correct('new@example.com');
+    const stream = Source.all[Source.all.length - 1];
+    stream.send(READY);
+    await settle();
+    expect(text()).not.toContain("Provisioning didn't finish");
+    expect(text()).toContain('Setting up your console');
+
+    // the end of the new attempt is told
+    answers[PROV] = { ...FAILED, corrected_by: 'e-1' };
+    stream.send(PROVISION);
+    await wait(500);
+    expect(text()).toContain("Provisioning didn't finish");
+    unmount(page);
+  });
+
+  it.each([
+    ['sent-again', false],
+    ['before-payment', true],
+  ])('opened after a correction at the checkout (%s), tells a failure without a correction: %s', async (mark, told) => {
+    localStorage.setItem('org-owner-corrected:t-1', mark);
+    answers[PROV] = FAILED;
+    const page = mount(LaunchingStep, { target: document.body });
+    await settle();
+    Source.all[0].send(READY);
+    await settle();
+    expect(text().includes("Provisioning didn't finish")).toBe(told);
+    unmount(page);
+  });
+
+  it('asks once more when the order failed and the first answer was not read', async () => {
+    const page = mount(LaunchingStep, { target: document.body });
+    await settle();
+    answers[ORG] = { id: 't-1', status: 'failed', owner_email_problem: PROBLEM };
+    answers[PROV] = { status: 'failed', steps: [] };
+    Source.all[0].send(READY);
+    await settle();
+    expect(form() === null).toBe(false);
+    unmount(page);
+  });
+
+  it.each([
+    [false, 'https://console.acme.omani.homes/auth/org-handover?token=tok-hand'],
+    [true, 'https://console.acme.omani.homes'],
+  ])('opens the console, corrected before: %s', async (corrected, url) => {
+    if (corrected) localStorage.setItem('org-owner-corrected:t-1', 'sent-again');
+    answers['/api/provisioning/console-ready'] = { ready: true };
+    const replace = vi.fn();
+    vi.stubGlobal('window', new Proxy(window, {
+      get: (w, key) => (key === 'location' ? { search: w.location.search, replace } : Reflect.get(w, key, w)),
+    }));
+    const page = mount(LaunchingStep, { target: document.body });
+    await settle();
+    expect(replace.mock.calls).toEqual([[url]]);
+    unmount(page);
   });
 
   it('reads on the ready frame, once per change frame, and never while connected without one', async () => {

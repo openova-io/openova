@@ -15,6 +15,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/core/services/shared/respond"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -86,6 +87,9 @@ type Handler struct {
 	// why the legacy Redpanda-only Producer was insufficient on
 	// Sovereigns (no Redpanda exists there).
 	Producer events.BrokerPublisher
+	// JWTSecret checks the session token that proves a corrected address
+	// (owner_correction.go). Empty: nothing is proven, and no address changes.
+	JWTSecret []byte
 	// Catalog is optional; when unset the day-2 app install/uninstall
 	// endpoints return 501. Provisioning-time creation does not need it
 	// because the marketplace already validated capacity at checkout.
@@ -329,6 +333,20 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusUnprocessableEntity, "slug is reserved")
 		return
 	}
+	if msg := orgname.Check(body.Name); msg != "" {
+		respond.Error(w, http.StatusBadRequest, msg)
+		return
+	}
+	// Owner email is derived from the caller's JWT claim and persisted on the
+	// tenant so the DEFERRED-launch path (#4956) can emit tenant.created with a
+	// non-empty owner_email once billing settles — the launch is triggered
+	// server-to-server by billing, long after these request claims are gone.
+	claims, _ := middleware.ClaimsFromContext(r.Context())
+	ownerEmail, _ := claims["email"].(string)
+	if msg := orgname.CheckAddress(ownerEmail); ownerEmail != "" && msg != "" {
+		respond.Error(w, http.StatusBadRequest, msg)
+		return
+	}
 	// Slug becomes a DNS subdomain AND a filesystem path component in
 	// clusters/.../tenants/<slug>/ — it MUST match a tight regex or we
 	// open a path-traversal vector (slug="../etc/passwd" would have the
@@ -374,13 +392,6 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 			"funnel_parent_domain", funnelParentDomain,
 			"resolved_parent_domain", parentDomain)
 	}
-
-	// Owner email is derived from the caller's JWT claim and persisted on the
-	// tenant so the DEFERRED-launch path (#4956) can emit tenant.created with a
-	// non-empty owner_email once billing settles — the launch is triggered
-	// server-to-server by billing, long after these request claims are gone.
-	claims, _ := middleware.ClaimsFromContext(r.Context())
-	ownerEmail, _ := claims["email"].(string)
 
 	// #4956 — a deferred (funnel) Org is parked at `pending_payment`; the
 	// provisioning triggers only fire once billing settlement calls the internal
@@ -456,10 +467,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 	// client field is unchanged and add `console_host` as a sibling. When the
 	// caller omitted parent_domain (single-domain Sovereign back-compat),
 	// console_host is empty and the client keeps its host-splice fallback.
-	respond.JSON(w, http.StatusCreated, tenantWithConsoleHost{
-		Tenant:      tenant,
-		ConsoleHost: deriveTenantConsoleHost(tenant),
-	})
+	respond.JSON(w, http.StatusCreated, newOrgView(tenant))
 }
 
 // dispatchFunnelCartInstall renders the customer's selected cart apps into the
@@ -482,6 +490,13 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 // (capacity was validated at checkout, the consumer resolves slugs itself) the
 // helper still dispatches the raw cart slugs so provisioning can render them.
 func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant) {
+	h.dispatchCart(ctx, t, ":cart:")
+}
+
+// dispatchCart sends the cart's installs. The key of an install is the tenant,
+// the given word and the app: an order that is sent again after a correction
+// uses its own word, because provisioning drops a key whose job has ended.
+func (h *Handler) dispatchCart(ctx context.Context, t *store.Tenant, word string) {
 	if t == nil || len(t.Apps) == 0 {
 		return
 	}
@@ -542,7 +557,7 @@ func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant
 
 		// Mirror InstallApp's dispatch shape exactly so the provisioning service
 		// dedups + renders identically across the funnel and day-2 doors.
-		idempotencyKey := t.ID + ":cart:" + slug
+		idempotencyKey := t.ID + word + slug
 		payload := map[string]any{
 			"tenant_id":       t.ID,
 			"tenant_slug":     t.Subdomain,
@@ -594,6 +609,19 @@ func (h *Handler) launchTenant(ctx context.Context, t *store.Tenant) {
 	if t == nil {
 		return
 	}
+	if err := h.publishTenantCreated(t, false); err != nil {
+		slog.Error("failed to publish tenant.created event", "tenant_id", t.ID, "error", err)
+	}
+
+	// Funnel cart-placement (#4360): render each deployable cart app into the
+	// per-Org gitops tree. Absent here, the customer's purchased apps never land
+	// (the vcluster/apps tree carried only networkpolicy.yaml).
+	h.dispatchFunnelCartInstall(ctx, t)
+}
+
+// publishTenantCreated publishes the order as tenant.created. corrected marks a
+// stored order that is sent again with a corrected owner's address.
+func (h *Handler) publishTenantCreated(t *store.Tenant, corrected bool) error {
 	// #3687 (fold #3690/#3673): emit the ONE canonical
 	// events.TenantCreatedPayload — the same struct the provisioning consumer
 	// decodes into and the bootstrap-API funnel maps onto. Tier / BillingMode
@@ -625,18 +653,14 @@ func (h *Handler) launchTenant(ctx context.Context, t *store.Tenant) {
 			SpendLimitMonth: t.SpendLimitMonth,
 			PrepaidAmount:   t.PrepaidAmount,
 		})
-	if evt, err := events.NewEvent("tenant.created", "tenant-service", t.ID, tenantCreatedPayload); err == nil {
-		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
-			slog.Error("failed to publish tenant.created event", "tenant_id", t.ID, "error", pubErr)
-		}
-		pubCancel()
+	tenantCreatedPayload.Corrected = corrected
+	evt, err := events.NewEvent("tenant.created", "tenant-service", t.ID, tenantCreatedPayload)
+	if err != nil {
+		return err
 	}
-
-	// Funnel cart-placement (#4360): render each deployable cart app into the
-	// per-Org gitops tree. Absent here, the customer's purchased apps never land
-	// (the vcluster/apps tree carried only networkpolicy.yaml).
-	h.dispatchFunnelCartInstall(ctx, t)
+	pubCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return h.Producer.Publish(pubCtx, "org.tenant.events", evt)
 }
 
 // InternalLaunchTenant transitions a DEFERRED (pending_payment) Org to
@@ -701,6 +725,14 @@ func (h *Handler) InternalLaunchTenant(w http.ResponseWriter, r *http.Request) {
 			"id": id, "launched": false, "status": t.Status,
 		})
 		return
+	}
+
+	// The owner may have corrected the address since the read above. From here
+	// on the status keeps a correction out, so this read holds the last one.
+	if fresh, err := h.Store.GetTenant(r.Context(), id); err != nil {
+		slog.Error("internal launch: reading the order again failed", "tenant_id", id, "error", err)
+	} else if fresh != nil {
+		t = fresh
 	}
 
 	// Stamp the order's purchase onto the record first, so the launch below
@@ -914,10 +946,21 @@ func (h *Handler) ListOrgs(w http.ResponseWriter, r *http.Request) {
 
 // tenantWithConsoleHost embeds a Tenant and adds the server-authoritative
 // `console_host` sibling field (empty for legacy / single-domain Orgs).
-// #4176/#4179.
+// #4176/#4179. OwnerEmailProblem is the sentence of an order that waits for a
+// corrected address (PUT with owner_email).
 type tenantWithConsoleHost struct {
 	*store.Tenant
-	ConsoleHost string `json:"console_host,omitempty"`
+	ConsoleHost       string `json:"console_host,omitempty"`
+	OwnerEmailProblem string `json:"owner_email_problem,omitempty"`
+}
+
+// newOrgView is t as every route answers it.
+func newOrgView(t *store.Tenant) tenantWithConsoleHost {
+	return tenantWithConsoleHost{
+		Tenant:            t,
+		ConsoleHost:       deriveTenantConsoleHost(t),
+		OwnerEmailProblem: ownerEmailProblem(t),
+	}
 }
 
 // withConsoleHost wraps a slice of Tenants, attaching each Org's derived
@@ -926,7 +969,7 @@ func withConsoleHost(tenants []store.Tenant) []tenantWithConsoleHost {
 	out := make([]tenantWithConsoleHost, 0, len(tenants))
 	for i := range tenants {
 		t := tenants[i]
-		out = append(out, tenantWithConsoleHost{Tenant: &t, ConsoleHost: deriveTenantConsoleHost(&t)})
+		out = append(out, newOrgView(&t))
 	}
 	return out
 }
@@ -948,13 +991,14 @@ func (h *Handler) GetOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// #4176/#4179: same console_host enrichment as ListOrgs/CreateOrg.
-	respond.OK(w, tenantWithConsoleHost{Tenant: tenant, ConsoleHost: deriveTenantConsoleHost(tenant)})
+	respond.OK(w, newOrgView(tenant))
 }
 
 // UpdateOrg updates an organization (owner/admin only).
 func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, ok := h.requireOwnerOrAdmin(w, r, id); !ok {
+	role, ok := h.requireOwnerOrAdmin(w, r, id)
+	if !ok {
 		return
 	}
 
@@ -971,6 +1015,10 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 	var body orgUpdate
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if body.OwnerEmail != nil {
+		h.correctOwner(r.Context(), w, h.Store, role, existing, body)
 		return
 	}
 
@@ -996,6 +1044,12 @@ type orgUpdate struct {
 	AddOns        []string `json:"addons"`
 	Subdomain     *string  `json:"subdomain"`
 	CustomDomains []string `json:"custom_domains"`
+	// OwnerEmail corrects an address the identity server refuses: only by the
+	// owner, alone in its body, and only while the order is unfinished.
+	OwnerEmail *string `json:"owner_email"`
+	// OwnerEmailProof is a session token of the corrected address: whoever
+	// sends it has read the code in that mailbox.
+	OwnerEmailProof *string `json:"owner_email_proof"`
 }
 
 // applyOrgUpdate applies body to t, the record UpdateOrg writes, and returns
@@ -1010,6 +1064,14 @@ type orgUpdate struct {
 // This is the way to give a plan to a row that holds an old catalog id and no
 // package_sku (the 409 plan-unknown of an install names it).
 func (h *Handler) applyOrgUpdate(ctx context.Context, w http.ResponseWriter, t *store.Tenant, body orgUpdate) bool {
+	// Only a new name is judged: an Organization that has carried its name since
+	// before the check keeps it, and its other fields stay editable.
+	if body.Name != nil && *body.Name != t.Name {
+		if msg := orgname.Check(*body.Name); msg != "" {
+			respond.Error(w, http.StatusBadRequest, msg)
+			return false
+		}
+	}
 	planID := t.PlanID
 	if body.PlanID != nil {
 		planID = planSlug(*body.PlanID)

@@ -591,6 +591,13 @@ func appConfigsKeys(m map[string]map[string]any) []string {
 // startProvisioning creates the provision record and kicks off the workflow
 // goroutine. Steps are laid out up front so the UI knows what to render.
 func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, planID string, apps []string, subdomain string) (*store.Provision, error) {
+	return h.startProvision(ctx, store.Provision{TenantID: tenantID, OrderID: orderID, PlanID: planID, Apps: apps, Subdomain: subdomain})
+}
+
+// startProvision starts the progress of order, which names the order and
+// nothing of its progress.
+func (h *Handler) startProvision(ctx context.Context, order store.Provision) (*store.Provision, error) {
+	tenantID, planID, apps, subdomain := order.TenantID, order.PlanID, order.Apps, order.Subdomain
 	appNames := h.resolveAppNames(ctx)
 	appSlugs := h.resolveAppSlugs(ctx, apps)
 
@@ -611,16 +618,8 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 
 	steps := buildProvisionSteps(depSlugs, apps, appNames)
 
-	provision := &store.Provision{
-		TenantID:  tenantID,
-		OrderID:   orderID,
-		PlanID:    planID,
-		Apps:      apps,
-		Subdomain: subdomain,
-		Status:    "provisioning",
-		Steps:     steps,
-		Progress:  0,
-	}
+	provision := &order
+	provision.Status, provision.Steps, provision.Progress = "provisioning", steps, 0
 
 	// #3744 — dedup the provision-create entrypoint. A credit-covered
 	// marketplace checkout fires this path twice (NATS order.placed event +
@@ -1005,7 +1004,10 @@ func (h *Handler) failProvision(ctx context.Context, provisionID, tenantID strin
 		return
 	}
 
-	markProvisionFailed(p, stepIndex, message)
+	if !markProvisionFailed(p, stepIndex, message) {
+		slog.Info("provision has already ended, its workflow gives up quietly", "provision_id", provisionID, "status", p.Status, "error", message)
+		return
+	}
 	if err := h.Store.UpdateProvision(ctx, provisionID, p); err != nil {
 		slog.Error("failed to mark provision as failed", "error", err)
 	}
@@ -1108,7 +1110,14 @@ func buildProvisionSteps(depSlugs, apps []string, appNames map[string]string) []
 // invariant directly instead of standing up a fake Mongo and event bus.
 //
 // The invariant the funnel UI relies on: progress == 100 ⟺ status == completed.
-func markProvisionFailed(p *store.Provision, stepIndex int, message string) {
+//
+// false: the provision has already ended and stays as it is. A corrected order
+// (corrected_order.go) ends the record of its first attempt while that
+// attempt's workflow still runs.
+func markProvisionFailed(p *store.Provision, stepIndex int, message string) bool {
+	if p.Status == "failed" || p.Status == "completed" {
+		return false
+	}
 	if stepIndex < len(p.Steps) && p.Steps[stepIndex].Status != "failed" {
 		p.Steps[stepIndex].Status = "failed"
 		// #5646 — same customer-facing field as failStep. Several callers wrap a
@@ -1127,4 +1136,5 @@ func markProvisionFailed(p *store.Provision, stepIndex int, message string) {
 	// completed — the failed / still-pending steps are excluded, so on a failed
 	// run this is always < 100.
 	p.Progress = completedStepProgress(p.Steps)
+	return true
 }

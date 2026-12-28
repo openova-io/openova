@@ -92,6 +92,7 @@ func main() {
 	tenantStore := store.New(client, mongoDBName)
 	catalogClient := catalog.New(catalogURL)
 	h := &handlers.Handler{
+		JWTSecret:        jwtSecret,
 		Store:            tenantStore,
 		Producer:         producer,
 		Catalog:          catalogClient,

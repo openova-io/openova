@@ -145,6 +145,16 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 	if h.OrganizationAPI == nil {
 		return fmt.Errorf("tenant.created %s: the catalyst-api client is not configured", slug)
 	}
+	// The first attempt of a corrected order ends before catalyst-api is asked,
+	// however long that takes: until then its record says "failed", or its
+	// workflow could still fail the order that is on its way again.
+	orders, started := h.correctedOrders(), false
+	if data.Corrected {
+		var err error
+		if started, err = orders.follow(ctx, data.ID, eventID, false); err != nil {
+			return err
+		}
+	}
 	status, answer, err := h.OrganizationAPI.create(ctx, body)
 	if err != nil {
 		slog.Error("tenant.created consumer: catalyst-api not reached — the order is sent again", "slug", slug, "tenant_id", data.ID, "error", err)
@@ -157,6 +167,13 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 		if err := h.recordRefusedApplications(ctx, data, answer); err != nil {
 			return err
 		}
+		if data.Corrected && !started {
+			// Followed since an earlier delivery: that progress has waited for
+			// catalyst-api and may have given up. It gets its full time now.
+			if _, err := orders.follow(ctx, data.ID, eventID, true); err != nil {
+				return err
+			}
+		}
 		h.publishEvent(ctx, "provision.org_created", data.ID, map[string]string{
 			"slug":          slug,
 			"tier":          body.Tier,
@@ -168,6 +185,11 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 		})
 		return nil
 	case http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		if data.Corrected {
+			if err := orders.end(ctx, data.ID); err != nil {
+				return err
+			}
+		}
 		return h.failOrgCreate(ctx, data.ID, slug, fmt.Sprintf("catalyst-api refused the Organization (%d %v): %v", status, answer["error"], answer["detail"]))
 	default:
 		slog.Warn("tenant.created consumer: the Organization is not complete — the order is sent again", "slug", slug, "status", status, "answer", answer)

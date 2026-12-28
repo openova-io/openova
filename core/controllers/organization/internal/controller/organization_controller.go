@@ -29,6 +29,8 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1717,13 +1719,28 @@ func (r *Reconciler) ownerGrantsCondition(ctx context.Context, org *orgapi.Organ
 // sanitizeEmail converts an email into a DNS-label-safe leaf. The
 // transformation is reversible by an operator reading the CR name
 // (the leaf is informational; the authoritative email is on
-// spec.user.keycloakSubject).
+// spec.user.keycloakSubject). An address with any other sign gets a "-" for it
+// and ten digits of the address's SHA-256 at the end. catalyst-api's
+// ownerNameLeaf (internal/intent) is the same and writes the grant.
 func sanitizeEmail(email string) string {
 	out := strings.ToLower(email)
 	out = strings.ReplaceAll(out, "@", "-at-")
 	out = strings.ReplaceAll(out, ".", "-")
 	out = strings.ReplaceAll(out, "+", "-plus-")
 	out = strings.ReplaceAll(out, "_", "-")
+	plain := strings.Map(func(r rune) rune {
+		if r == '-' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '-'
+	}, out)
+	if plain != out {
+		sum := sha256.Sum256([]byte(strings.ToLower(email)))
+		if len(plain) > 189 {
+			plain = plain[:189]
+		}
+		return strings.Trim(plain, "-") + "-" + hex.EncodeToString(sum[:5])
+	}
 	// Trim to leave room for the "{slug}-" prefix in a 253-char DNS
 	// name. 200 is comfortably under the bound.
 	if len(out) > 200 {

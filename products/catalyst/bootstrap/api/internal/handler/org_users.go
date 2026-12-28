@@ -52,6 +52,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
@@ -279,8 +280,8 @@ func (h *Handler) HandleCreateOrgUser(w http.ResponseWriter, r *http.Request) {
 		writeBadRequest(w, "email-required", "email is required")
 		return
 	}
-	if !strings.Contains(email, "@") {
-		writeBadRequest(w, "email-invalid", "email must contain @")
+	if refusal := orgname.CheckAddress(email); refusal != "" {
+		writeBadRequest(w, "email-invalid", refusal)
 		return
 	}
 

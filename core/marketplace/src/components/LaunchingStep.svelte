@@ -40,9 +40,11 @@
   import { API_BASE } from '../lib/config';
   import { latest, openOrgStream } from '../lib/orgStream';
   import ProvisioningTimeline from './ProvisioningTimeline.svelte';
-  import type { ProvisionStep } from '../lib/api';
+  import CorrectAddress from './CorrectAddress.svelte';
+  import { getOrg, orderSentAgain, ownerEmailCorrected, type ProvisionStep, type Tenant } from '../lib/api';
 
-  type Phase = 'provisioning' | 'forwarding' | 'timeout' | 'error' | 'failed';
+  // 'address': the order waits for another address of its owner.
+  type Phase = 'provisioning' | 'forwarding' | 'timeout' | 'error' | 'failed' | 'address';
   let phase = $state<Phase>('provisioning');
   let elapsedMs = $state(0);
 
@@ -67,6 +69,7 @@
   const STREAM_KINDS = ['organization', 'application', 'helmrelease', 'pod'];
   let closeStream: (() => void) | null = null;
   let orgId: string | null = null;
+  let addressProblem = $state('');
 
   const failedStage = $derived(stages.find((s) => s.status === 'failed') ?? null);
 
@@ -91,6 +94,8 @@
   // resetting the whole interstitial in a loop. `terminated` mirrors
   // `cancelled` (also plain) so the guards never re-trigger the effect.
   let terminated = false;
+  // Plain for the same reason: the browser is on its way to the console.
+  let forwarded = false;
 
   interface LaunchParams {
     host: string;   // full origin, e.g. https://console.abc.omani.trade
@@ -191,6 +196,10 @@
   // A terminal `failed` stops the wait and surfaces which stage broke;
   // `completed` does NOT forward here — the console host's DNS/TLS/HTTPRoute
   // can still be landing, so forwarding stays gated on the readiness probe.
+  // An order sent again with a corrected address starts a new record, which
+  // names the correction (`corrected_by`). Until it is there, the read gives
+  // the record of the first attempt: usually failed, and never this one's end.
+  let sentAgain = false;
   const statusRead = latest();
   async function readStatus(id: string) {
     if (cancelled || terminated) return;
@@ -202,21 +211,39 @@
       );
       if (res.ok) {
         const data = (await res.json().catch(() => null)) as
-          | { status?: string; steps?: ProvisionStep[] }
+          | { status?: string; steps?: ProvisionStep[]; corrected_by?: string }
           | null;
         if (!current()) return;
+        if ((sentAgain || orderSentAgain(id)) && !data?.corrected_by) return;
         if (data && Array.isArray(data.steps)) stages = data.steps;
         if (data && typeof data.status === 'string') provisionStatus = data.status;
         if (data?.status === 'failed') {
           terminated = true;
           phase = 'failed';
           cleanup();
+          void checkAddress(id);
           return;
         }
       }
     } catch {
       // Swallow — keep last-known stages and read again on the next change.
     }
+  }
+
+  // Asks whether the order waits for another address of its owner, which no
+  // waiting and no retry would finish. The stored order knows it from the
+  // start, so it is read once at the start, and once more where the wait ends
+  // without a console, in case the first read failed. An answer that cannot be
+  // read changes nothing.
+  const addressRead = latest();
+  async function checkAddress(id: string) {
+    const current = addressRead();
+    const org = await getOrg(id).catch(() => null);
+    if (cancelled || forwarded || !current() || !org?.owner_email_problem) return;
+    terminated = true;
+    addressProblem = org.owner_email_problem;
+    phase = 'address';
+    cleanup();
   }
 
   // The stream's token: the session the storefront holds, else the one this
@@ -233,7 +260,14 @@
 
   function forward(p: LaunchParams) {
     phase = 'forwarding';
+    forwarded = true;
     cleanup();
+    // After a correction the session names the old address, which is not in the
+    // Organization: the console's own sign-in proves the new one.
+    if (orgId && ownerEmailCorrected(orgId)) {
+      window.location.replace(p.host);
+      return;
+    }
     // Hand the token to the secure server-side handoff. catalyst-api validates
     // it, mints the HttpOnly catalyst_session cookie, and 302s to `next`.
     // consoleHandoffHref is built from the SAME validated host (slug derivation
@@ -247,6 +281,7 @@
     if (Date.now() - startedAt >= TIMEOUT_MS) {
       phase = 'timeout';
       cleanup();
+      if (orgId) void checkAddress(orgId);
       return;
     }
     const ready = await probeReady(p.host);
@@ -275,6 +310,7 @@
     if (!p) { phase = 'error'; return; }
     cancelled = false;
     terminated = false;
+    forwarded = false;
     phase = 'provisioning';
     startedAt = Date.now();
     elapsedMs = 0;
@@ -288,6 +324,7 @@
     // which Org to read.
     if (orgId) {
       const id = orgId;
+      void checkAddress(id);
       closeStream = openOrgStream({
         apiBase: API_BASE,
         orgId: id,
@@ -301,6 +338,11 @@
   function retry() {
     cleanup();
     start();
+  }
+
+  function followCorrected(org: Tenant) {
+    sentAgain = org.status !== 'pending_payment';
+    retry();
   }
 
   // Manual "open anyway" — for the rare case the host is up but the probe is
@@ -347,6 +389,9 @@
           Still working… ({elapsedLabel})
         </p>
       {/if}
+    {:else if phase === 'address' && orgId}
+      <h1 class="mb-2 text-xl font-bold text-[var(--color-text-strong)]">Your order needs another address</h1>
+      <CorrectAddress {orgId} problem={addressProblem} onCorrected={followCorrected} />
     {:else if phase === 'failed'}
       <!-- Terminal backend failure (#3860). Show WHICH stage failed and STOP —
            never a premature success, never an indefinite spinner on a dead

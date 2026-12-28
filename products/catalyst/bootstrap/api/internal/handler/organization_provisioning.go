@@ -700,10 +700,6 @@ func deriveConsoleHost(rec store.OrganizationProvisionRecord) string {
 	}
 }
 
-// validSubdomain matches RFC 1123 label rules: 1-63 chars, lowercase
-// alphanumerics + hyphens, can't start/end with hyphen.
-var validSubdomain = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
-
 // validBYODomain is intentionally lax — the orchestrator accepts any
 // shape that smells like a hostname so the operator can experiment.
 // CNAME validation runs at the DNS step and reports structured errors.
@@ -746,17 +742,8 @@ func (h *Handler) HandleCreateOrganization(w http.ResponseWriter, r *http.Reques
 	byo := strings.ToLower(strings.TrimSpace(body.BYODomain))
 	parent := strings.ToLower(strings.TrimSpace(body.ParentDomain))
 
-	if subdomain == "" {
-		writeBadRequest(w, "subdomain-required", "subdomain is required")
-		return
-	}
-	if !validSubdomain.MatchString(subdomain) {
-		writeBadRequest(w, "subdomain-invalid",
-			"subdomain must match RFC 1123 label rules (lowercase, alphanumerics + hyphens, 1-63 chars)")
-		return
-	}
-	if email == "" || !strings.Contains(email, "@") {
-		writeBadRequest(w, "admin-email-invalid", "admin_email must be a valid email")
+	if code, detail := orgintake.CheckCreateFields(subdomain, email, body.CompanyName); code != "" {
+		writeBadRequest(w, code, detail)
 		return
 	}
 

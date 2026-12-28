@@ -50,6 +50,10 @@ type Handler struct {
 	// again.
 	OrganizationAPI *OrganizationAPI
 
+	// corrected follows an order that was sent again with a corrected owner's
+	// address (corrected_order.go). nil: on Store.
+	corrected *correctedOrders
+
 	// Jobs keeps the day-2 Jobs (jobs.go). nil: Store.
 	Jobs jobStore
 

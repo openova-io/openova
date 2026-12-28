@@ -33,6 +33,9 @@ type Provision struct {
 	Progress  int             `bson:"progress" json:"progress"` // 0-100
 	CreatedAt time.Time       `bson:"created_at" json:"created_at"`
 	UpdatedAt time.Time       `bson:"updated_at" json:"updated_at"`
+	// CorrectedBy is the event of the corrected order this record was started
+	// by, "" for every other record.
+	CorrectedBy string `bson:"corrected_by,omitempty" json:"corrected_by,omitempty"`
 }
 
 // Store provides CRUD operations against a FerretDB (MongoDB wire protocol) database.
@@ -89,7 +92,7 @@ var inFlightProvisionStatuses = []string{"pending", "provisioning", "running"}
 // main.go) — does NOT implement partialFilterExpression, so creating that index
 // hard-fails store init ("Index option \"partialFilterExpression\" is not
 // implemented yet") and CrashLoops the whole provisioning service → /provisioning/*
-// 502 → zero Organizations provisioned (caught live on hw173).
+// 502 → zero Organizations provisioned.
 //
 // A plain unique+sparse index on tenant_id (the EnsureJobIndexes shape) does
 // NOT substitute here: every provision row has a tenant_id, so a sparse-unique
@@ -268,10 +271,12 @@ func (s *Store) GetProvision(ctx context.Context, id string) (*Provision, error)
 	return &p, nil
 }
 
-// GetProvisionByTenant returns the provision record for a given tenant.
+// GetProvisionByTenant returns the newest provision record of a tenant. An
+// order that was sent again has more than one.
 func (s *Store) GetProvisionByTenant(ctx context.Context, tenantID string) (*Provision, error) {
 	var p Provision
-	err := s.provisions().FindOne(ctx, bson.D{{Key: "tenant_id", Value: tenantID}}).Decode(&p)
+	err := s.provisions().FindOne(ctx, bson.D{{Key: "tenant_id", Value: tenantID}},
+		options.FindOne().SetSort(bson.D{{Key: "created_at", Value: -1}})).Decode(&p)
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, nil

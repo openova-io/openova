@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -2035,5 +2036,25 @@ func TestReconcile_DeleteCascadesTenantNetworking(t *testing.T) {
 	gone.SetGroupVersionKind(httpRouteGVK)
 	if err := r.Get(ctx, routeKey, &gone); !apierrors.IsNotFound(err) {
 		t.Errorf("per-Org HTTPRoute should be cascade-deleted on Org delete, get err = %v (want NotFound)", err)
+	}
+}
+
+// Every address of the table gives a valid name; the same table stands in catalyst-api's internal/intent.
+func TestSanitizeEmailGivesAValidName(t *testing.T) {
+	for address, want := range map[string]string{
+		"CEO@Acme.com":              "ceo-at-acme-com",
+		"\u00f6@acme.example":       "at-acme-example-d8f24b6f01",
+		"\u00e4@acme.example":       "at-acme-example-e48186d3f3",
+		"a&b'c=d{e}@acme.example":   "a-b-c-d-e--at-acme-example-880f6a3a14",
+		"owner@b\u00fccher.example": "owner-at-b-cher-example-88b0d83d00",
+		"!@acme.example":            "at-acme-example-b5bd653ab2",
+	} {
+		got := sanitizeEmail(address)
+		if got != want {
+			t.Errorf("sanitizeEmail(%q) = %q, want %q", address, got, want)
+		}
+		if errs := validation.IsDNS1123Subdomain("acme-" + got); len(errs) > 0 {
+			t.Errorf("%q is no object name: %v", got, errs)
+		}
 	}
 }

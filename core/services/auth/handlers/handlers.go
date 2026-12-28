@@ -25,6 +25,7 @@ import (
 	"github.com/openova-io/openova/core/services/auth/store"
 	"github.com/openova-io/openova/core/services/shared/mailsettings"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
 
@@ -160,6 +161,25 @@ const (
 // from drifting apart again.
 func magicCodeExpiresInSec() int { return int(magicCodeTTL.Seconds()) }
 
+// addressRefusal is the sentence for an address the identity server would not
+// take, so that a customer reads it at the first step and not after the
+// payment. Somebody who has signed in with such an address before still gets a
+// code: that is how the person reaches the order and corrects its address.
+func addressRefusal(ctx context.Context, email string, lookup func(context.Context, string) (*store.User, error)) (string, error) {
+	refusal := orgname.CheckAddress(email)
+	if refusal == "" {
+		return "", nil
+	}
+	user, err := lookup(ctx, email)
+	if err != nil {
+		return "", err
+	}
+	if user != nil {
+		return "", nil
+	}
+	return refusal, nil
+}
+
 // SendMagicLink generates a 6-digit code, stores it in Valkey, and emails it.
 func (h *Handler) SendMagicLink(w http.ResponseWriter, r *http.Request) {
 	var req magicLinkRequest
@@ -178,6 +198,17 @@ func (h *Handler) SendMagicLink(w http.ResponseWriter, r *http.Request) {
 	// the verify allowance the customer needs immediately afterwards.
 	if err := h.checkMagicRateLimit(r.Context(), "issue", clientIP(r), magicIssueRateMax); err != nil {
 		respond.Error(w, http.StatusTooManyRequests, "too many code requests, please try again in a minute")
+		return
+	}
+
+	refusal, err := addressRefusal(r.Context(), req.Email, h.Store.GetUserByEmail)
+	if err != nil {
+		slog.Error("failed to look up the person of an address", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if refusal != "" {
+		respond.JSON(w, http.StatusBadRequest, map[string]string{"error": "email-invalid", "detail": refusal})
 		return
 	}
 
