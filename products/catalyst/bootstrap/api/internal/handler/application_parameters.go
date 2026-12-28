@@ -3,6 +3,7 @@ package handler
 import (
 	"strings"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/workspacegate"
 )
@@ -123,7 +124,7 @@ func defaultedParameters(blueprint, topology, sovereignFQDN, orgRef, orgConsoleH
 	// keeps them, and we do not start declaring a mode where we previously
 	// declared none (that would silently promote the backing-service postgres
 	// from singleton to the cross-region pair shape).
-	if isPostgresBlueprint(blueprint) && len(out) == 0 {
+	if instances.IsPostgres(blueprint) && len(out) == 0 {
 		out["topology"] = map[string]interface{}{
 			"mode": postgresConfigSchemaMode(topology),
 		}
@@ -145,7 +146,7 @@ func defaultedParameters(blueprint, topology, sovereignFQDN, orgRef, orgConsoleH
 	// REPLACES the Blueprint's whole topology object rather than merging into
 	// it. Mode and region therefore have to travel together or one of them is
 	// dropped on the way to HelmRelease.spec.values.
-	if isPostgresBlueprint(blueprint) {
+	if instances.IsPostgres(blueprint) {
 		stampPostgresPrimaryRegion(out)
 	}
 	return out
@@ -577,14 +578,6 @@ func leadingDNSLabel(ref string) string {
 // (with or without the `bp-` prefix).
 func isAgenityBlueprint(blueprint string) bool {
 	return workspacegate.IsWorkspace(blueprint)
-}
-
-// isPostgresBlueprint reports whether the blueprint id refers to
-// bp-postgres (with or without the `bp-` prefix).
-func isPostgresBlueprint(blueprint string) bool {
-	b := strings.TrimSpace(strings.ToLower(blueprint))
-	b = strings.TrimPrefix(b, "bp-")
-	return b == "postgres"
 }
 
 // isOpenovaMCPBlueprint reports whether the blueprint id refers to

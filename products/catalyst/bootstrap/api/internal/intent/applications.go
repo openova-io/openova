@@ -804,8 +804,17 @@ func Refusal(err error) (int, map[string]any) {
 	return status, body
 }
 
-// WriteRefusal writes the answer Refusal gives for err.
+// WriteRefusal writes the answer Refusal gives for err; an err that has an answer of its own (a refusal of
+// package binding) writes that.
 func WriteRefusal(w http.ResponseWriter, err error) {
+	var own interface {
+		error
+		Write(http.ResponseWriter)
+	}
+	if errors.As(err, &own) {
+		own.Write(w)
+		return
+	}
 	status, body := Refusal(err)
 	writeJSON(w, status, body)
 }

@@ -348,7 +348,7 @@ render . "$TMP/move.yaml" -f "$TMP/move.values.yaml"
 [ "$(jobs_of "$TMP/move.yaml" "$JOB")" = "$(printf '%s\n' "$OWNJOB" "$SHAREDJOB" | sort)" ] || fail "move: binding Jobs $(jobs_of "$TMP/move.yaml" "$JOB")"
 [ "$(roles_of "$TMP/move.yaml")" = "$ROLESBOTH" ] || fail "move: managed roles $(roles_of "$TMP/move.yaml")"
 [ "$(dbs_of "$TMP/move.yaml")" = "$RES:$ROLE:$ROLE" ] || fail "move: Databases $(dbs_of "$TMP/move.yaml")"
-yq ea "$JOB | .metadata.name" "$TMP/move.yaml" | grep -q -x -F -- "$N1" || fail "move: the Job of the running login got a new name, so its binding is written again"
+grep -q -x -F -- "$N1" <<<"$(yq ea "$JOB | .metadata.name" "$TMP/move.yaml")" || fail "move: the Job of the running login got a new name, so its binding is written again"
 list_as_previous() { { echo previousContexts:; yq ea "$CM | .data" "$1" | sed 's/^/  /'; } > "$2"; }
 list_as_previous "$TMP/ctx.yaml" "$TMP/prev-shared.yaml"
 list_as_previous "$TMP/move.yaml" "$TMP/prev-move.yaml"

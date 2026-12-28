@@ -1,15 +1,22 @@
 package binding
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
 	"strings"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
@@ -47,6 +54,62 @@ func Unfinished(consumer *unstructured.Unstructured, apps []unstructured.Unstruc
 		}
 	}
 	return false
+}
+
+// PlanUpdate reads what PlanMoves needs from the cluster for an update of the Application cur (kind
+// applications) to the Blueprint version target, and returns its plan. A nil target was not read. An
+// Application without a binding reads nothing.
+func PlanUpdate(ctx context.Context, client dynamic.Interface, applications schema.GroupVersionResource, cur *unstructured.Unstructured, target map[string]interface{}) (Moves, error) {
+	if held, _, _ := unstructured.NestedMap(cur.Object, "spec", "parameters", "bindings"); len(held) == 0 {
+		return Moves{}, nil
+	}
+	unread := func(err error) (Moves, error) {
+		return Moves{}, &Refusal{Status: http.StatusBadGateway, Code: "bindings-unreadable", Message: err.Error()}
+	}
+	var requires []capability.Requirement
+	if target != nil {
+		requires = []capability.Requirement{}
+		spec, _ := target["spec"].(map[string]interface{})
+		b, err := json.Marshal(spec["requires"])
+		if err == nil && spec["requires"] != nil {
+			err = json.Unmarshal(b, &requires)
+		}
+		if err != nil {
+			return unread(fmt.Errorf("spec.requires of the Blueprint: %w", err))
+		}
+	}
+	apps, err := client.Resource(applications).Namespace(cur.GetNamespace()).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return unread(err)
+	}
+	var releases []unstructured.Unstructured
+	if Unfinished(cur, apps.Items) {
+		list, err := client.Resource(helmwatch.HelmReleaseGVR).Namespace(cur.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: LabelApplication + "=" + cur.GetName()})
+		if err != nil {
+			return unread(err)
+		}
+		releases = list.Items
+	}
+	moves, refusal := PlanMoves(cur, requires, apps.Items, releases)
+	if refusal != nil { // never a nil *Refusal in an error
+		return Moves{}, refusal
+	}
+	return moves, nil
+}
+
+// Keep returns next, the parameters that replace those of the Application cur, with the bindings cur has: they
+// are the platform's, so an edit that leaves them out, or echoes an older copy, changes none.
+func Keep(cur *unstructured.Unstructured, next map[string]interface{}) map[string]interface{} {
+	bindings, bound, _ := unstructured.NestedFieldCopy(cur.Object, "spec", "parameters", "bindings")
+	if !bound {
+		return next
+	}
+	out := maps.Clone(next)
+	if out == nil {
+		out = map[string]interface{}{}
+	}
+	out["bindings"] = bindings
+	return out
 }
 
 // PlanMoves compares where the bindings of consumer lie with the accounts requires names and returns the

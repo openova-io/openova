@@ -1,12 +1,18 @@
 package binding
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
 )
@@ -205,5 +211,43 @@ func TestABindingForOneServiceAccount(t *testing.T) {
 	r.ServiceAccount = ""
 	if _, there := ContextEntry(r, "bp-wiki", "wiki", "acme", "PostgresDatabase")["consumer"].(map[string]interface{})["serviceAccount"]; there {
 		t.Error("a shared binding names a service account")
+	}
+}
+
+// TestPlanUpdateReadsOnlyForABinding — an Application without a binding reads nothing; one with a binding whose
+// cluster or Blueprint cannot be read is refused, never updated as if nothing had to move.
+func TestPlanUpdateReadsOnlyForABinding(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: "apps.openova.io", Version: "v1", Resource: "applications"}
+	client := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "ApplicationList"})
+	client.PrependReactor("list", "*", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("down") })
+	bare := &unstructured.Unstructured{Object: map[string]interface{}{"spec": map[string]interface{}{}}}
+	if m, err := PlanUpdate(context.Background(), client, gvr, bare, nil); err != nil || len(m.Live()) != 0 {
+		t.Errorf("without a binding: %+v %v", m, err)
+	}
+	wiki := moveWiki(sharedE3)
+	for name, target := range map[string]map[string]interface{}{
+		"cluster":   {"spec": map[string]interface{}{}},
+		"Blueprint": {"spec": map[string]interface{}{"requires": "postgres"}},
+	} {
+		var r *Refusal
+		if _, err := PlanUpdate(context.Background(), client, gvr, &wiki, target); !errors.As(err, &r) || r.Code != "bindings-unreadable" {
+			t.Errorf("%s unreadable: %v", name, err)
+		}
+	}
+}
+
+// TestKeep — an edit of the parameters neither drops nor changes a binding, and adds none.
+func TestKeep(t *testing.T) {
+	wiki := moveWiki(sharedE3)
+	held, _, _ := unstructured.NestedMap(wiki.Object, "spec", "parameters", "bindings")
+	edit := map[string]interface{}{"title": "x", "bindings": map[string]interface{}{"sql": "older"}}
+	if got := Keep(&wiki, edit); got["title"] != "x" || !reflect.DeepEqual(got["bindings"], held) {
+		t.Errorf("kept %v", got)
+	}
+	if got := Keep(&wiki, nil); !reflect.DeepEqual(got["bindings"], held) {
+		t.Errorf("an empty edit dropped the bindings: %v", got)
+	}
+	if got := Keep(&unstructured.Unstructured{Object: map[string]interface{}{}}, edit); !reflect.DeepEqual(got, edit) {
+		t.Errorf("changed without a binding: %v", got)
 	}
 }

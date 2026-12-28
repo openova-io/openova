@@ -1143,10 +1143,10 @@ hashed ones too.
 {{- end -}}
 {{- range $app := without ($apps | uniq) "" -}}
 {{- if le (len $app) 63 }}{{ $out = append $out $app }}{{ end -}}
-{{- range $token := list "rtz-A" "rtz-B" "mgmt-A" "mgmt-B" "dmz-A" "dmz-B" -}}
-{{- $name := printf "%s-%s" $app $token | lower -}}
+{{- range $cluster := list "rtz-A" "rtz-B" "mgmt-A" "mgmt-B" "dmz-A" "dmz-B" -}}
+{{- $name := printf "%s-%s" $app $cluster | lower -}}
 {{- if gt (len $name) 63 -}}
-{{- $name = printf "%s-%s" (regexReplaceAll "-+$" (trunc 57 $name) "") (printf "%s\x00%s" $app $token | sha256sum | trunc 5) -}}
+{{- $name = printf "%s-%s" (regexReplaceAll "-+$" (trunc 57 $name) "") (printf "%s\x00%s" $app $cluster | sha256sum | trunc 5) -}}
 {{- end -}}
 {{- if gt (len $name) 53 }}{{ $name = printf "%s-%s" (trunc 40 $name) (sha256sum $name | trunc 12) }}{{ end -}}
 {{- $out = append $out $name -}}

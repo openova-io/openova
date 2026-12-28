@@ -21,7 +21,7 @@ const serverNameMax = 42
 // The name is part of the desired state from the first commit on. An Application ordered before carries none,
 // nothing adds one later, and its server keeps the chart's default name: a new name is a new, empty server.
 func NameServer(blueprint, app string, params map[string]interface{}) map[string]interface{} {
-	if !postgresBlueprint(blueprint) || serverName(params) != "" {
+	if !IsPostgres(blueprint) || serverName(params) != "" {
 		return params
 	}
 	return withServerName(params, defaultServerName(app))
@@ -34,13 +34,14 @@ func KeepServerName(cur *unstructured.Unstructured, next map[string]interface{})
 	blueprint, _, _ := unstructured.NestedString(cur.Object, "spec", "blueprintRef", "name")
 	params, _, _ := unstructured.NestedMap(cur.Object, "spec", "parameters")
 	name := serverName(params)
-	if !postgresBlueprint(blueprint) || name == "" || serverName(next) != "" {
+	if !IsPostgres(blueprint) || name == "" || serverName(next) != "" {
 		return next
 	}
 	return withServerName(next, name)
 }
 
-func postgresBlueprint(name string) bool {
+// IsPostgres reports whether the blueprint id refers to bp-postgres (with or without the `bp-` prefix).
+func IsPostgres(name string) bool {
 	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(name)), "bp-") == "postgres"
 }
 
