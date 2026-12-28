@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, createCheckout, getQuote, startProvisioning, checkSlug, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type User, type QuoteResponse } from '../lib/api';
+  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, checkSlug, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type User, type QuoteResponse } from '../lib/api';
   import { readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
   import { formatOMR } from '../lib/currency';
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
-  import { ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt } from '../lib/checkoutAttempt';
+  import { alreadyOrdered, ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt } from '../lib/checkoutAttempt';
   import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
   import PinInput6 from './PinInput6.svelte';
@@ -86,7 +86,13 @@
   // one, the page offers only to ask for its answer: any other order now could
   // be a second payment for the same purchase.
   let unanswered = $state.raw<CheckoutAttempt | null>(null);
-  $effect(() => { unanswered = user ? unansweredCheckout(user.id) : null; });
+  // The order of this same purchase that billing found: the customer opens its
+  // Organization, or says that he wants one more.
+  let ordered = $state.raw<{ orderId: string; tenant: CheckoutAttempt['tenant'] } | null>(null);
+  $effect(() => {
+    unanswered = user ? unansweredCheckout(user.id) : null;
+    ordered = null;
+  });
   let tenantId = $state('');
   let orgName = $state(cart.orgName || '');
   // Subdomain is validated in AddonsStep and persisted to cart there. Trust
@@ -332,7 +338,7 @@
     authLoading = false;
   }
 
-  async function createTenantWithRetry(baseSlug: string, name: string, order: { packageSku: string; planId: string }): Promise<{ id: string; slug: string; console_host?: string }> {
+  async function createTenantWithRetry(baseSlug: string, name: string, order: { packageSku: string; planId: string }, content: PurchaseContent): Promise<{ id: string; slug: string; console_host?: string }> {
     // Try the requested slug first, then -2, -3, ... up to -6 on 409.
     let lastErr: any;
     for (let i = 0; i < 6; i++) {
@@ -381,11 +387,25 @@
       } catch (e: any) {
         lastErr = e;
         const msg = String(e?.message || '');
-        if (msg.startsWith('409') && msg.includes('slug is already taken')) continue;
-        throw e;
+        if (!(msg.startsWith('409') && msg.includes('slug is already taken'))) throw e;
+        // The name may be taken by this very purchase, paid in another tab
+        // since it was asked for.
+        if (i === 0) await refuseWhenOrdered(content);
       }
     }
     throw lastErr || new Error('Organization name is taken — please choose a different subdomain');
+  }
+
+  // Throws billing's refusal when this customer already ordered this purchase.
+  // Asked before an Organization is created, so that none is left over. Without
+  // an answer nothing is created: it could be the second one.
+  async function refuseWhenOrdered(content: PurchaseContent) {
+    try {
+      await askWhetherOrdered(content);
+    } catch (e: any) {
+      const status = e?.status ?? 0;
+      throw e instanceof RateLimitError || (status >= 400 && status < 500) ? e : new Error(ATTEMPT_STRINGS.ordersUnread);
+    }
   }
 
   // A repeat that is refused for its content says nothing about the first
@@ -395,7 +415,7 @@
     try {
       return await createCheckout(attempt.purchase, attempt.key);
     } catch (e: any) {
-      if (attempt.asksOnly || !refusesRepeat(e)) throw e;
+      if (attempt.asksOnly || !refusesRepeat(e) || alreadyOrdered(e)?.tenantId === attempt.tenant.id) throw e;
       return await createCheckout(questionAbout(attempt).purchase, attempt.key);
     }
   }
@@ -408,7 +428,8 @@
     try {
       billing = repeated ? await sendAgain(attempt) : await createCheckout(attempt.purchase, attempt.key);
     } catch (e: any) {
-      const paid = saysAlreadyPaid(e);
+      // An Organization is ordered once: whoever ordered this one paid for it.
+      const paid = saysAlreadyPaid(e) || (repeated && alreadyOrdered(e)?.tenantId === attempt.tenant.id);
       if (!paid && !(repeated ? saysNotPlaced(e) : provesNoOrder(e?.status ?? 0))) {
         // As it is stored: a session that ended meanwhile took the code out.
         unanswered = unansweredCheckout(userId) ?? attempt;
@@ -483,6 +504,22 @@
     }
   }
 
+  // Billing found the same purchase: show it. An Organization that no longer
+  // exists is no reason to refuse a new one, so then the order goes on by itself.
+  async function showOrdered(earlier: { orderId: string; tenantId: string }) {
+    let tenant;
+    try {
+      tenant = (await readMyOrgs()).find((o) => o.id === earlier.tenantId && o.status !== 'deleted');
+    } catch (e: any) {
+      provisionError = e.message;
+      checkoutLoading = false;
+      return;
+    }
+    checkoutLoading = false;
+    if (tenant) ordered = { orderId: earlier.orderId, tenant: { id: tenant.id, slug: tenant.slug, console_host: tenant.console_host } };
+    else await handleCheckout(earlier.orderId);
+  }
+
   async function readMyOrgs() {
     try {
       return await getMyOrgs();
@@ -526,13 +563,15 @@
     checkoutLoading = false;
   }
 
-  async function handleCheckout() {
+  // "besides" is the earlier order of this purchase that this one comes on top of.
+  async function handleCheckout(besides?: string) {
     if (!user) return;
     // The second press of a double click arrives before the button is redrawn
     // as disabled: the first one is already ordering.
     if (checkoutLoading) return;
     provisionError = '';
     if (changedElsewhere(user.id)) return;
+    ordered = null;
     // The cart is read again at the moment of ordering (another tab, the back
     // button or a cart stored before the storefront read the offer may have
     // changed it) and is never sent without an offer package.
@@ -553,11 +592,28 @@
     checkoutLoading = true;
     let sent: CheckoutAttempt | null = null;
     try {
+      const content: PurchaseContent = {
+        plan_id: order.planId,
+        apps: cart.apps,
+        addons: cart.addons,
+        // #6971 — same sku as the Organization create below, so the order row
+        // records the package beside the plan.
+        package_sku: order.packageSku,
+        // #5104 facet B — the topology must reach billing explicitly; it
+        // used to travel only inside the tenant-create app_configs, so the
+        // order billed the plan alone while the Org got hot-standby free.
+        topology: topologyFor(cart),
+        // #6971 — the grow choice, the same fields the quote priced.
+        ...overageFieldsFor(cart),
+        ...(besides ? { besides_order: besides } : {}),
+      };
       // Step 1: Create the tenant (workspace). Re-use a previously created
       // tenant for this cart — but only after verifying it still exists on the
       // backend. Stale localStorage from a wiped DB otherwise silently ships a
       // phantom tenant_id to billing and produces an orphan provision.
       const cartKey = tenantCacheKey(user.id, order.planId, derivedSlug());
+      // One more order is for another Organization, never the one ordered before.
+      if (besides) localStorage.removeItem(cartKey);
       const cachedTenantId = localStorage.getItem(cartKey);
       let tenant: { id: string; slug: string; console_host?: string } | null = null;
       if (cachedTenantId) {
@@ -571,11 +627,13 @@
         }
       }
       if (!tenant) {
+        await refuseWhenOrdered(content);
         const baseSlug = derivedSlug();
         tenant = await createTenantWithRetry(
           baseSlug,
           orgName || user.email.split('@')[0] + "'s Organization",
           order,
+          content,
         );
         localStorage.setItem(cartKey, tenant.id);
       }
@@ -587,22 +645,7 @@
       // the code if the user entered one, as billing stores it when the
       // preview told us.
       const trimmedPromo = voucher?.kind === 'usable' ? voucher.code : promoCode.trim();
-      const purchase: CheckoutRequest = {
-        plan_id: order.planId,
-        apps: cart.apps,
-        addons: cart.addons,
-        // #6971 — same sku as the Organization create above, so the order row
-        // records the package beside the plan.
-        package_sku: order.packageSku,
-        // #5104 facet B — the topology must reach billing explicitly; it
-        // used to travel only inside the tenant-create app_configs, so the
-        // order billed the plan alone while the Org got hot-standby free.
-        topology: topologyFor(cart),
-        // #6971 — the grow choice, the same fields the quote priced.
-        ...overageFieldsFor(cart),
-        tenant_id: tenant.id,
-        promo_code: trimmedPromo || undefined,
-      };
+      const purchase: CheckoutRequest = { ...content, tenant_id: tenant.id, promo_code: trimmedPromo || undefined };
       // Another tab may have ordered while this one read and created.
       if (changedElsewhere(user.id)) {
         checkoutLoading = false;
@@ -611,6 +654,11 @@
       sent = keepCheckoutAttempt(user.id, purchase, tenant);
       await sendAttempt(user.id, sent, false);
     } catch (e: any) {
+      const earlier = alreadyOrdered(e);
+      if (earlier && earlier.orderId !== besides) {
+        await showOrdered(earlier);
+        return;
+      }
       // The panel of the unanswered order says what happened and what to do.
       const kept = sent !== null && unanswered?.key === sent.key;
       provisionError = kept && !(e instanceof RateLimitError) ? '' : e.message || 'Failed to create Organization';
@@ -768,6 +816,13 @@
             <p class="mt-2 text-xs text-[var(--color-text-dim)]">{unanswered.asksOnly ? ATTEMPT_STRINGS.signedOut : ATTEMPT_STRINGS.detail}</p>
           </div>
         {:else}
+        {#if ordered}
+          <div class="mb-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-4" role="status" data-testid="checkout-ordered">
+            <p class="text-sm font-medium text-[var(--color-text-strong)]">{ATTEMPT_STRINGS.orderedTitle}</p>
+            <p class="mt-2 text-sm text-[var(--color-text)]">Organization: <span class="font-medium">{ordered.tenant.slug}</span></p>
+            <p class="mt-2 text-xs text-[var(--color-text-dim)]">{ATTEMPT_STRINGS.orderedDetail}</p>
+          </div>
+        {/if}
         <!-- Workspace details — single source of truth for subdomain is AddonsStep.
              We show a compact read-only summary here with a link back to edit, so
              the user never re-enters what they already chose. Availability was
@@ -937,9 +992,23 @@
         >
           {checkoutLoading ? 'Processing…' : ATTEMPT_STRINGS.button}
         </button>
+        {:else if ordered}
+        <button
+          onclick={() => ordered && openOrganization(ordered.tenant)}
+          class="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-6 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)]"
+        >
+          {ATTEMPT_STRINGS.openOrdered}
+        </button>
+        <button
+          onclick={() => handleCheckout(ordered?.orderId)}
+          disabled={!quote || creditReading || problem !== null}
+          class="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--color-border)] px-6 py-3.5 text-sm font-semibold text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg)] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {ATTEMPT_STRINGS.orderOneMore} · {formatOMR(totalCost)}
+        </button>
         {:else}
         <button
-          onclick={handleCheckout}
+          onclick={() => handleCheckout()}
           disabled={checkoutLoading || !cart.packageSku || cart.apps.length === 0 || !quote || creditReading || problem !== null}
           class="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-6 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
         >

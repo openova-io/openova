@@ -424,6 +424,15 @@ export const createCheckout = async (data: CheckoutRequest, idempotencyKey?: str
   });
 };
 
+// Asks whether this customer already ordered this purchase, from any tab or
+// device, and writes nothing. "Yes" rejects like the order itself would
+// (alreadyOrdered in lib/checkoutAttempt.ts).
+export const askWhetherOrdered = (purchase: PurchaseContent) =>
+  request<{ already_ordered: false }>('/billing/checkout', {
+    method: 'POST',
+    body: JSON.stringify({ ...purchase, asks_only: true }),
+  });
+
 // #6971 — price a cart WITHOUT creating an order. Public (no session): the
 // /review and /checkout pages render every figure in their totals from this
 // answer — the same pricing seam `POST /billing/checkout` bills through — so
@@ -731,7 +740,13 @@ export interface CheckoutRequest {
   spend_limit_month?: string;
   // Asks what became of the Idempotency-Key and never pays.
   asks_only?: boolean;
+  // The customer's own order of this same purchase that he was shown and wants
+  // one more beside. Without it billing refuses the purchase as already ordered.
+  besides_order?: string;
 }
+
+/** What is bought, without the Organization it is bought for. */
+export type PurchaseContent = Omit<CheckoutRequest, 'tenant_id' | 'promo_code'>;
 
 /** A grow ceiling on the wire: each ≥ the package's allowance, ≤ its grow ceiling. */
 export interface GrowCeilingBody {

@@ -36,13 +36,31 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   question is about the caller's own key, so it is answered also when the
   Organization is gone. The storefront asks it whenever a repeat is refused.
 - **A refused or failed attempt** leaves no key: the same key may run again.
-- **Two keys** are two orders, also for one Organization. So a client keeps what
-  it sent, with its key, and repeats exactly that until it has an answer; it
-  never builds the order again. The storefront does so, also over a reload
+- **Another key, the same purchase:** a second tab, a second device or a browser
+  whose storage was cleared has a key of its own, so the key alone does not
+  recognise the repeat. Under the same customer row lock billing compares the
+  request with the customer's paid orders (`store/same_purchase.go`). The same
+  plan, package, applications, add-ons, topology and overage answer is the same
+  purchase, whatever the Organization, the order of the lists or the voucher;
+  and one Organization is ordered once. The answer is 409 with the code
+  `already-ordered`, `order_id` and `tenant_id` of the newest such order, and
+  nothing is written.
+- **One more on purpose:** the customer who was shown that order and wants another
+  one sends its id as `besides_order`. Only the newest order counts, so two such
+  requests at once are one order more, not two. It is an order for another
+  Organization: one that has its order gets no second one, also not this way.
+- **Ask before creating:** `asks_only` without `tenant_id` asks whether the caller
+  already ordered this purchase: 409 `already-ordered` as above, or 200
+  `{"already_ordered": false}`. It needs no key, writes nothing and does not count
+  as a checkout attempt. The storefront asks it before it creates an
+  Organization, so a repeat from a second device leaves no unpaid one behind.
+- A client keeps what it sent, with its key, and repeats exactly that until it
+  has an answer; it never builds the order again. The storefront does so, also over a reload
   and a sign-out. At sign-out it drops the content of a voucher order, because a
   code is a bearer value, and sends a question instead.
 - **Scope:** a key belongs to one customer and one Organization; the ownership
-  check runs first, also for a repeat.
+  check runs first, also for a repeat. The comparison of purchases covers all
+  orders of the customer and holds for a checkout without a key too.
 - **What a row holds:** the customer id, the Organization id, the key, the
   fingerprint, the order id and the answer (the priced purchase and the credit
   left). No mail address and no voucher code.

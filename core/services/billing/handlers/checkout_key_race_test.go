@@ -75,11 +75,21 @@ func TestCheckoutKey_TwentyAtOnce_NewCustomerWithVoucher(t *testing.T) {
 	}
 }
 
-// 20 different keys, credit for 7 (100 / 13.990): never below zero.
+// 20 different purchases, credit for 7 (100 / 13.990): never below zero.
 func TestCheckoutKey_TwentyKeysNeverOverdraw(t *testing.T) {
 	noCheckoutLimit(t)
 	s := newKeyShop(t)
-	recs := s.atOnce(20, func(i int) *http.Request { return s.request(fmt.Sprintf("k%d", i), s.user, xlFor("org-a")) })
+	owned := map[string]map[string]string{}
+	for i := 0; i < 20; i++ {
+		owned[fmt.Sprintf("org-%d", i)] = map[string]string{s.user: "owner"}
+	}
+	srv, launches := tenantStandIn(t, owned)
+	s.h.TenantURL, s.launches = srv.URL, launches
+	recs := s.atOnce(20, func(i int) *http.Request {
+		req := xlFor(fmt.Sprintf("org-%d", i))
+		req.Apps = []string{fmt.Sprintf("app-%d", i)}
+		return s.request(fmt.Sprintf("k%d", i), s.user, req)
+	})
 	paid := 0
 	for _, r := range recs {
 		switch r.Code {
@@ -119,10 +129,9 @@ func TestCheckoutKey_SameKeyTwoContentsAtOnce(t *testing.T) {
 	s.paid(1)
 }
 
-// Billing cannot know that a repeat under a new key, here without its used-up
-// voucher, is the same purchase: it is a second order. So a client keeps what it
-// sent and repeats exactly that (core/marketplace/src/lib/checkoutAttempt.ts).
-func TestCheckoutKey_ANewKeyIsANewOrder(t *testing.T) {
+// A repeat under a new key, here without its used-up voucher, is the same
+// purchase: it pays nothing.
+func TestCheckoutKey_ANewKeyIsTheSamePurchase(t *testing.T) {
 	s := newKeyShop(t)
 	s.exec(`INSERT INTO promo_codes (code, credit_omr, active, max_redemptions) VALUES ('ONCE', 50, true, 1)`)
 	req := xlFor("org-a")
@@ -130,8 +139,6 @@ func TestCheckoutKey_ANewKeyIsANewOrder(t *testing.T) {
 	first := s.post("key-1", req)
 	s.sameAnswer(first, s.post("key-1", req))
 	s.paid(1)
-	if second := s.post("key-2", xlFor("org-a")); second.Code != http.StatusOK {
-		t.Fatalf("status %d %s", second.Code, second.Body)
-	}
-	s.paid(2)
+	s.saysOrdered(s.post("key-2", xlFor("org-a")), "org-a")
+	s.paid(1)
 }

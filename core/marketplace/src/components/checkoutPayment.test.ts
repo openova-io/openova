@@ -149,6 +149,10 @@ beforeEach(() => {
   tokenExpired = false;
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = new URL(input, 'https://x').pathname;
+    // The question whether the purchase was ordered before: no.
+    if (path === '/api/billing/checkout' && JSON.parse(String(init?.body)).asks_only) {
+      return new Response('{"already_ordered":false}', { status: 200 });
+    }
     calls.push(path);
     if (init?.body) bodies[path] = JSON.parse(String(init.body));
     if (path === '/api/billing/checkout') {

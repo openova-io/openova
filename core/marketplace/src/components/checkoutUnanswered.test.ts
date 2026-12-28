@@ -33,6 +33,8 @@ let reused = false; // billing reads the content of a stored key differently
 let loseCreateAnswer = false;
 let holdCheckout: Promise<void> | null = null;
 let sent: { key: string | null; body: any }[] = [];
+let created = 0; // Organizations ever made: an id is never given twice
+let questions: any[] = []; // "did I order this before?", which names no Organization
 let closed = new Set<string | null>(); // keys a question closed
 let stall = false; // the next checkout is on its way for longer than the browser waits
 let late: (() => unknown) | null = null; // ... and this lets it arrive
@@ -40,6 +42,7 @@ let notOwner = false;
 let sessionOver = false;
 let plansOffered = ['s', 'm', 'l', 'xl'];
 let refuseRepeats: number | null = null; // every order is refused with this, before billing looks at its key
+let refuseLookup: number | null = null; // the question before a new order is refused with this
 let refuseQuestions: number | null = null; // ... and every question (0: no answer at all)
 let hideAnswer: number | null = null; // the next checkout does its work, but the browser gets this status
 let otherTab: (() => void) | null = null; // what another tab does while this one creates its Organization
@@ -51,7 +54,7 @@ let ended: string[] = [];
 let endedUnanswered: string[] = [];
 function answered(key: string): boolean {
   const all = answers.get(key) ?? [];
-  return all.some((a) => a.body?.paid_by_credit === true || a.body?.code === 'idempotency-key-reused' || a.body?.code === 'order-not-placed')
+  return all.some((a) => a.body?.paid_by_credit === true || a.body?.code === 'idempotency-key-reused' || a.body?.code === 'order-not-placed' || a.body?.code === 'already-ordered')
     // Each sending was refused after a look at the key: none is on its way.
     || (all.length > 0 && all.every((a) => [400, 402, 409, 422].includes(a.status)));
 }
@@ -76,6 +79,21 @@ function watchKeptOrders() {
   });
 }
 
+// The customer's newest order of the same purchase, or any for the same
+// Organization (refuseSamePurchase in core/services/billing).
+const content = (b: any) => JSON.stringify([b.plan_id, b.package_sku, [...b.apps].sort(), [...b.addons].sort(), b.topology ?? 'single-region']);
+function earlier(body: any) {
+  let consented = false;
+  for (const o of [...orders].reverse()) {
+    if (o.tenant !== body.tenant_id) {
+      if (consented || content(JSON.parse(o.body)) !== content(body)) continue;
+      if (o.id === body.besides_order) { consented = true; continue; }
+    }
+    return { status: 409, body: { error: 'already ordered', code: 'already-ordered', order_id: o.id, tenant_id: o.tenant } };
+  }
+  return null;
+}
+
 function server(path: string, method: string, body: any, key: string | null): { status: number; body: unknown } {
   const ok = (b: unknown) => ({ status: 200, body: b });
   if (sessionOver) return { status: 401, body: { error: 'the session is over' } };
@@ -95,13 +113,21 @@ function server(path: string, method: string, body: any, key: string | null): { 
   }
   if (path.startsWith('/api/tenant/check-slug/')) return ok({ available: !orgs.some((o) => path.endsWith('/' + o.slug)) });
   if (path === '/api/tenant/orgs' && method === 'POST') {
-    if (orgs.some((o) => o.slug === body.slug)) return { status: 409, body: { error: 'slug is already taken' } };
-    const o = { id: `tenant-${orgs.length + 1}`, slug: body.slug, status: 'pending_payment' };
+    const taken = orgs.find((o) => o.slug === body.slug);
+    // The customer's own Organization that nobody paid is his to order.
+    if (taken?.status === 'pending_payment') return { status: 201, body: taken };
+    if (taken) return { status: 409, body: { error: 'slug is already taken' } };
+    const o = { id: `tenant-${++created}`, slug: body.slug, status: 'pending_payment' };
     orgs.push(o);
     return { status: 201, body: o };
   }
   if (path === '/api/tenant/orgs' && orgsFailOnce) { orgsFailOnce = false; return { status: 503, body: { error: 'x' } }; }
   if (path === '/api/tenant/orgs') return ok(orgs);
+  if (path === '/api/billing/checkout' && body.asks_only && !body.tenant_id) {
+    questions.push(body);
+    if (refuseLookup) return { status: refuseLookup, body: { error: 'x' } };
+    return earlier(body) ?? ok({ already_ordered: false });
+  }
   if (path === '/api/billing/checkout') {
     sent.push({ key, body });
     if (refuseNext) { const status = refuseNext; refuseNext = null; return { status, body: { error: 'x' } }; }
@@ -117,6 +143,8 @@ function server(path: string, method: string, body: any, key: string | null): { 
     }
     if (known) return ok({ paid_by_credit: true, order_id: known.id });
     if (body.asks_only) { closed.add(key); return notPlaced; }
+    const same = earlier(body);
+    if (same) return same;
     if (!plansOffered.includes(body.plan_id)) return { status: 400, body: { error: 'the package is not on offer' } };
     // overage_mode is capped when absent (checkOverage in core/services/billing).
     if (body.spend_limit_month && body.overage_mode !== 'grow') return { status: 400, body: { error: 'spend_limit_month applies only in grow mode' } };
@@ -129,6 +157,8 @@ function server(path: string, method: string, body: any, key: string | null): { 
     if (body.promo_code) { redeemed.add(body.promo_code); vouchers[body.promo_code].left -= 1; }
     balance = b - TOTAL;
     orders.push({ id: `order-${orders.length + 1}`, key, tenant: body.tenant_id, promo: body.promo_code, body: JSON.stringify(body), at: serverNow });
+    const org = orgs.find((o) => o.id === body.tenant_id);
+    if (org) org.status = 'active';
     return ok({ paid_by_credit: true, order_id: orders[orders.length - 1].id });
   }
   if (path === '/api/provisioning/start') { starts.push(body); return ok({ id: 'prov-1' }); }
@@ -177,8 +207,9 @@ async function lost() {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  orgs = []; orders = []; balance = 0; vouchers = {}; redeemed = new Set();
+  orgs = []; created = 0; orders = []; balance = 0; vouchers = {}; redeemed = new Set();
   loseCheckoutAnswer = false; networkDown = false; orgsFailOnce = false; refuseNext = null; sent = [];
+  questions = []; refuseLookup = null;
   plansOffered = ['s', 'm', 'l', 'xl']; refuseRepeats = null; refuseQuestions = null;
   answers = new Map(); ended = []; endedUnanswered = [];
   hideAnswer = null; otherTab = null; starts = [];
@@ -193,6 +224,10 @@ beforeEach(() => {
     };
     const failed = () => { came({ status: 0 }); return new TypeError('Failed to fetch'); };
     if (networkDown) throw failed();
+    if (path === '/api/billing/checkout' && !JSON.parse(String(init?.body)).tenant_id) {
+      const a = server(path, 'POST', JSON.parse(String(init?.body)), key);
+      return new Response(JSON.stringify(a.body), { status: a.status });
+    }
     if (path === '/api/billing/checkout' && raw200 !== null) {
       const text = raw200;
       raw200 = null;
@@ -492,25 +527,152 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     expect(starts).toEqual([]);
   });
 
-  // A known fault: the other tab orders and hears "paid" while this one still
-  // creates its Organization. This turns red the day BSS-621 repairs it: then
-  // make it a plain test. A set-up that breaks turns it red as well.
-  it.fails('BSS-621: two tabs order at the same time: one order, one debit', async () => {
-    let theirs = 0;
-    balance = 20_000;
-    await load();
-    otherTab = () => {
-      const kept = keepCheckoutAttempt('user-1', { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: 'tenant-x' },
-        { id: 'tenant-x', slug: 'x' });
-      const a = server('/api/billing/checkout', 'POST', kept.purchase, kept.key);
-      answers.set(kept.key, [a]);
-      theirs = orders.length;
+  describe('the same purchase from somewhere else', () => {
+    // What the other tab or device does, by itself: its own Organization, its own key.
+    const orderElsewhere = (slug: string) => {
+      const org = server('/api/tenant/orgs', 'POST', { slug }, null).body as { id: string };
+      const purchase = { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: org.id };
+      const kept = keepCheckoutAttempt('user-1', purchase, { id: org.id, slug });
+      answers.set(kept.key, [server('/api/billing/checkout', 'POST', purchase, kept.key)]);
       endCheckoutAttempt('user-1', kept.key);
+      return org.id;
     };
-    button()?.click();
-    await settle();
-    if (theirs !== 1) return;
-    expect(orders).toHaveLength(1);
+    // The browser that paid is gone, or its storage was cleared.
+    const anotherDevice = async (cart = {}) => {
+      localStorage.clear();
+      localStorage.setItem('org-token', 'tok-2');
+      localStorage.setItem('org-cart', JSON.stringify({ ...CART, ...cart }));
+      await load();
+    };
+    const ordered = () => document.querySelector('[data-testid="checkout-ordered"]');
+    const click = async (label: string) => {
+      const b = Array.from(document.querySelectorAll('button')).find((e) => e.textContent?.includes(label))!;
+      expect(b.disabled).toBe(false);
+      b.click();
+      await settle();
+    };
+    const paidOnce = () => {
+      expect(orders).toHaveLength(1);
+      expect(balance).toBe(20_000 - TOTAL);
+    };
+
+    it.each(['demo-co', 'another-name'])('BSS-621: two tabs order at the same time (the other one as %s): one order, one debit', async (slug) => {
+      balance = 20_000;
+      await load();
+      let theirs = '';
+      otherTab = () => { theirs = orderElsewhere(slug); };
+      await press();
+      expect(theirs).not.toBe('');
+      paidOnce();
+      expect(ordered()?.textContent).toContain(slug);
+      await click(ATTEMPT_STRINGS.openOrdered);
+      expect(localStorage.getItem('org-active-org')).toBe(theirs);
+      paidOnce();
+    });
+
+    it('the other tab paid between the question and the creation: one Organization, one order', async () => {
+      balance = 20_000;
+      await load();
+      const push = questions.push.bind(questions);
+      questions.push = (q) => { const n = push(q); if (n === 1) queueMicrotask(() => orderElsewhere('demo-co')); return n; };
+      await press();
+      expect(ordered()?.textContent).toContain('demo-co');
+      expect(questions).toHaveLength(2);
+      expect(orgs).toHaveLength(1);
+      paidOnce();
+    });
+
+    it.each([['the same name', {}], ['another name', { subdomain: 'demo-two' }]])('a second device or a cleared storage, %s: one Organization, one order', async (_name, cart) => {
+      balance = 20_000;
+      await load();
+      await press();
+      await anotherDevice(cart);
+      await press();
+      expect(ordered()?.textContent).toContain(ATTEMPT_STRINGS.orderedTitle);
+      expect(orgs).toHaveLength(1);
+      paidOnce();
+      await click(ATTEMPT_STRINGS.openOrdered);
+      expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+    });
+
+    it('the answer was lost and the storage cleared: one Organization, one order', async () => {
+      await lost();
+      await anotherDevice();
+      await press();
+      expect(ordered()).not.toBeNull();
+      expect(orgs).toHaveLength(1);
+      paidOnce();
+    });
+
+    it('the customer wants one more: a second Organization, a second order', async () => {
+      balance = 20_000;
+      await load();
+      await press();
+      await anotherDevice();
+      await press();
+      await click(ATTEMPT_STRINGS.orderOneMore);
+      expect(orders.map((o) => o.tenant)).toEqual(['tenant-1', 'tenant-2']);
+      expect(orgs.map((o) => o.slug)).toEqual(['demo-co', 'demo-co-2']);
+      expect(balance).toBe(20_000 - 2 * TOTAL);
+      expect(localStorage.getItem('org-active-org')).toBe('tenant-2');
+    });
+
+    it('another purchase is not the same one: it is ordered without a question to the customer', async () => {
+      balance = 20_000;
+      await load();
+      await press();
+      await anotherDevice({ apps: ['1', '2'] });
+      await press();
+      expect(orders).toHaveLength(2);
+    });
+
+    it('the Organization of the earlier order is gone: the new one is ordered at once', async () => {
+      balance = 20_000;
+      await load();
+      await press();
+      orgs[0].status = 'deleted';
+      await anotherDevice({ subdomain: 'demo-two' });
+      await press();
+      expect(orders).toHaveLength(2);
+      expect(sent.at(-1)!.body.besides_order).toBe('order-1');
+    });
+
+    it('the earlier order is found and the Organizations cannot be read: nothing is ordered', async () => {
+      balance = 20_000;
+      await load();
+      await press();
+      await anotherDevice();
+      orgsFailOnce = true;
+      await press();
+      expect(error()).toBe(ATTEMPT_STRINGS.orgsUnread);
+      paidOnce();
+    });
+
+    it('the question gets no answer: nothing is created or sent', async () => {
+      balance = 20_000;
+      await load();
+      refuseLookup = 503;
+      await press();
+      expect(error()).toBe(ATTEMPT_STRINGS.ordersUnread);
+      expect(orgs).toEqual([]);
+      expect(sent).toEqual([]);
+      refuseLookup = null;
+      await press();
+      paidOnce();
+    });
+
+    it('a kept order whose Organization was ordered elsewhere meanwhile: it opens, one order', async () => {
+      balance = 20_000;
+      stall = true;
+      await load();
+      await press();
+      expect(panel()).not.toBeNull();
+      const body = { ...sent[0]?.body, plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: 'tenant-1' };
+      server('/api/billing/checkout', 'POST', body, 'the-key-of-another-device');
+      await press();
+      expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+      paidOnce();
+    });
   });
 
   it('a repeat that billing refuses was never paid: the page says so and takes a new order', async () => {
