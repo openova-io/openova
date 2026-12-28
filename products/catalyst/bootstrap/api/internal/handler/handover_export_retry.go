@@ -1,7 +1,7 @@
 // handover_export_retry.go — shared retry policy for the mother→child
 // handover exports (#3747).
 //
-// ROOT CAUSE (hw158, ab2135d4cf2d01e4, walked live 2026-06-17):
+// ROOT CAUSE (walked live on an installation, 2026-06-17):
 // Each handover export (tofu-archive, deployment-record, jobs,
 // secondary-kubeconfig) was a one-shot fire-and-forget goroutine with a
 // FIXED 5-minute total retry budget. fireHandover (phase1_watch.go) spawns
@@ -23,7 +23,7 @@
 // fireCutoverEngine, handover.go). So a lost export race => cutover never
 // arms => NS5 / Pillar-5 can never be walked zero-touch on a fresh prov.
 //
-// On hw158 the symptom was exactly this: handoverFiredAt=03:38:08 but
+// There the symptom was exactly this: handoverFiredAt=03:38:08 but
 // cutoverStartedAt empty + cutoverComplete=false hours later; a manual
 // POST /mint-handover-token (which re-fires the exports) sealed the archive
 // on attempt 1 and fired the cutover the moment the backend was reachable.
@@ -50,6 +50,8 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
 )
 
 // defaultHandoverExportBudget is the total wall-clock time a handover
@@ -109,9 +111,8 @@ const (
 // handoverExportAttempt is invoked once per HTTP attempt for observability.
 // kind is one of "conn-error", "5xx", "4xx", "ok", "request-error"; status
 // is the HTTP status (0 on a connection/request error); err is the transport
-// error (non-nil only when kind=="conn-error" or "request-error"). Callers
-// use it to emit their existing per-export log lines (so log greppability is
-// preserved verbatim per export).
+// error, or on a 4xx or 5xx what the receiver answered (parentcall.Refusal).
+// Callers use it to emit their existing per-export log lines.
 type handoverExportAttempt func(attempt int, kind string, status int, err error)
 
 // postHandoverExportWithRetry POSTs body to url, retrying connection errors
@@ -162,13 +163,17 @@ func postHandoverExportWithRetry(client *http.Client, url string, body []byte, o
 			continue
 		}
 		status := resp.StatusCode
+		var answer error
+		if status >= 400 {
+			answer = parentcall.Refusal(resp.Body)
+		}
 		resp.Body.Close()
 		if status >= 500 {
 			// 5xx — receiver reachable but not ready (e.g. its OpenBao
 			// k8s-auth login still settling, returns 503 "not handover
 			// target"). Retry, same as a connection error.
 			if onAttempt != nil {
-				onAttempt(attempt, "5xx", status, nil)
+				onAttempt(attempt, "5xx", status, answer)
 			}
 			time.Sleep(backoff)
 			if backoff < maxBackoff {
@@ -181,7 +186,7 @@ func postHandoverExportWithRetry(client *http.Client, url string, body []byte, o
 			// can never help; give up immediately and let the error
 			// surface loudly.
 			if onAttempt != nil {
-				onAttempt(attempt, "4xx", status, nil)
+				onAttempt(attempt, "4xx", status, answer)
 			}
 			return handoverExportGaveUp4xx
 		}

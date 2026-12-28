@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/core/controllers/pkg/custodybundle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
@@ -212,9 +213,10 @@ func markHandedOver(ctx context.Context, deps *cutoverDeps) error {
 // CATALYST_OPENBAO_TOKEN env vars and the in-memory client is non-nil;
 // Catalyst-Zero leaves them unset and returns 503.
 //
-// Path: secret/catalyst/tofu-phase0-archive (KV-v2). The data field
-// contains the marshaled tofuArchiveRequest as a JSON string blob plus
-// {capturedAt, deploymentId, sovereignFqdn} for queryability.
+// Path: secret/catalyst/tofu-phase0-archive (KV-v2). The entry is the index
+// of the bundle: {capturedAt, deploymentId, sovereignFqdn} and where its files
+// lie. They lie in parts below it, because the archive grows with each region
+// and the store takes at most 1 MiB for one entry (package custodybundle).
 func (h *Handler) ReceiveTofuArchive(w http.ResponseWriter, r *http.Request) {
 	client := h.openbao
 	// #3374: the client may now be wired ADDR-ONLY (SSO auth_url path) —
@@ -259,30 +261,17 @@ func (h *Handler) ReceiveTofuArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Marshal the entire body as the OpenBao value blob. KV-v2 accepts
-	// a flat string→any map; we wrap the files map as JSON so the
-	// blob round-trips through the API without per-file Vault writes.
-	filesJSON, err := json.Marshal(body.Files)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, tofuArchiveResponse{
-			OK:    false,
-			Error: "marshal archive: " + err.Error(),
-		})
-		return
-	}
-
 	storedAt := time.Now().UTC().Format(time.RFC3339)
 	sealed := map[string]any{
 		"deploymentId":  body.DeploymentID,
 		"sovereignFqdn": body.SovereignFQDN,
 		"capturedAt":    body.CapturedAt,
 		"storedAt":      storedAt,
-		"files":         string(filesJSON),
 	}
 	if body.ReleaseToken != "" {
 		sealed["releaseToken"] = body.ReleaseToken
 	}
-	if err := client.PutKVv2(r.Context(), "secret", "catalyst/tofu-phase0-archive", sealed); err != nil {
+	if err := custodybundle.Write(r.Context(), openbao.KV{Client: client, Mount: "secret"}, sealed, body.Files); err != nil {
 		h.log.Error("openbao write tofu archive failed",
 			"deploymentId", body.DeploymentID,
 			"sovereignFqdn", body.SovereignFQDN,
@@ -297,7 +286,7 @@ func (h *Handler) ReceiveTofuArchive(w http.ResponseWriter, r *http.Request) {
 	h.log.Info("openbao tofu archive sealed",
 		"deploymentId", body.DeploymentID,
 		"sovereignFqdn", body.SovereignFQDN,
-		"secretPath", "secret/catalyst/tofu-phase0-archive",
+		"secretPath", "secret/"+custodybundle.Path,
 	)
 	// Read before the mark: a repeated archive is sealed again and starts nothing.
 	repeated, _ := h.sovereignHandedOver(r.Context())
@@ -369,6 +358,10 @@ func (h *Handler) ReceiveTofuArchive(w http.ResponseWriter, r *http.Request) {
 // Sovereign side; the operator's recovery procedure is:
 //
 //	bao kv get -mount=secret catalyst/tofu-phase0-archive
+//	bao kv get -mount=secret -field=data catalyst/tofu-phase0-archive/<sha256>/<000...>
+//
+// The first is the index (`parts`, `sha256`), the second each part, base64;
+// joined in order they are the JSON object path -> base64(content).
 //
 // Empty workdir (already cleaned by a prior wipe / dry-run) is not an
 // error — buildTofuArchive returns an empty map, and
