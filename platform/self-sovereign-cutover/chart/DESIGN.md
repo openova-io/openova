@@ -152,12 +152,32 @@ to its reader paths in the store of each region of that provider, skipping a
 path that already holds the value (a pack without that map writes nothing
 there; a region of another provider gets the values
 of its own pack, read from its own Secrets through its kubeconfig of
-`cutover-secondary-kubeconfigs`, the one Secret the step mounts, of its own
+`cutover-secondary-kubeconfigs`, a Secret the step mounts, of its own
 namespace and absent on a Sovereign of one region); `base-commit` commits the
 base Workspace, its facts and its plain inputs to the Sovereign's Gitea. The
 keys of the bootstrap cloud key are those the pack's module writes, read from
 the fetched tree. No value passes through an environment variable, an argument
-or a log.
+or a log. The step's last line is the result line
+`{"command","result","evidence","error"}`; exit 75 means a transient failure,
+and a repeat run skips each sub-step that already holds.
+
+The plan gate runs the pack's bootstrap module, so it installs that module's
+providers. Two folders keep the large apart from the secret:
+
+| Volume | Medium | Holds | Size |
+|---|---|---|---|
+| `tree` (`--tree-dir`) | disk | the pack's tree and the unpacked providers, no credential | 2Gi: 814 MiB of providers for the largest pack (huawei; aws 693, hetzner 718) and a tree of 4 MiB, measured with `tofu init` on the packs' lock files |
+| `work` (`--workdir`) | memory | the states in clear, the logins, the variables, the plan file, OpenTofu's temporary files | 512Mi: the provider archives peak at 178 MiB while `init` unpacks them |
+
+The memory limit of 2Gi holds the full `work` volume and the processes of a
+plan: OpenTofu 270 MiB and four providers of at most 307 MiB each, measured
+with `tofu validate`; a plan against a cloud was not measured. The step runs after
+`upstream-flip`, so the plan gate takes providers only from the Sovereign's own
+registry. The key `.tofurc` of the step's ConfigMap is the kit's
+`opentofu-cli-config` with that registry's host, and the registry's login is the
+mounted pull secret. The command refuses to plan when the configuration is
+missing or names any other source, and a provider the mirror lacks fails the
+step with the mirror's name; it never falls back to the public registry.
 
 Step 3 copies the release's closure with `sovereign-ops closure-copy`: every
 chart and image the release names, read from the release itself. It replaces
