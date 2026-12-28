@@ -72,13 +72,14 @@ output "seal_kind" {
 output "day2_facts" {
   description = "Facts of the unit modules: VPC, private subnet, security group, k3s server address and region label file per region code, the key pair, the machine image and the prefix of resource names."
   value = {
-    network_ids_json        = jsonencode({ for code in local.region_keys : code => aws_vpc.region[code].id })
-    subnet_ids_json         = jsonencode({ for code in local.region_keys : code => aws_subnet.b[code].id })
-    security_group_ids_json = jsonencode({ for code in local.region_keys : code => aws_security_group.region[code].id })
-    keypair_name            = aws_key_pair.main.key_name
-    image_ref               = local.image_id
-    k3s_server_url          = jsonencode({ for code in local.region_keys : code => "https://${local.control_plane_ip[code]}:6443" })
-    name_prefix             = local.name_prefix
+    network_ids_json              = jsonencode({ for code in local.region_keys : code => aws_vpc.region[code].id })
+    subnet_ids_json               = jsonencode({ for code in local.region_keys : code => aws_subnet.b[code].id })
+    security_group_ids_json       = jsonencode({ for code in local.region_keys : code => aws_security_group.region[code].id })
+    keypair_name                  = aws_key_pair.main.key_name
+    image_ref                     = local.image_id
+    control_plane_public_ips_json = jsonencode({ for code in local.region_keys : code => aws_eip.cp[code].public_ip })
+    k3s_server_url                = jsonencode({ for code in local.region_keys : code => "https://${local.control_plane_ip[code]}:6443" })
+    name_prefix                   = local.name_prefix
     node_label_files_json = jsonencode({ for code in local.region_keys : code => {
       url              = local.worker_label_url[code]
       sha256           = sha256(local.worker_label_file[code])

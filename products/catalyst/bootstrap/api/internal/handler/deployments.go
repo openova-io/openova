@@ -42,6 +42,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/latehandover"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
@@ -160,6 +161,8 @@ type Deployment struct {
 	// check skips with a log warning when empty so an in-place upgrade
 	// doesn't lock operators out of pre-existing rows.
 	OwnerEmail string
+
+	installation lifecycle.InstallationState // which regions hold the installation document (lifecycle.InstallationLoop)
 
 	retries retrycall.Log // the retry calls of the deployment, gate check FND-G02 (internal/retrycall)
 
@@ -431,6 +434,7 @@ func (d *Deployment) toRecord() store.Record {
 		RetryCalls:           d.retries.List(),
 		RetryCallsSent:       d.retries.Sent(),
 		Custody:              d.custody,
+		Installation:         d.installation.Get(),
 	}
 }
 
@@ -486,6 +490,7 @@ func fromRecord(rec store.Record) *Deployment {
 		custody:              rec.Custody,
 	}
 	dep.retries.Set(rec.RetryCalls, rec.RetryCallsSent)
+	dep.installation.Set(rec.Installation)
 	// A wipe that stopped halfway before the mark existed left only this text.
 	if dep.wipeAskedAt == nil && strings.HasPrefix(rec.Error, wipeNotComplete) {
 		at := dep.FinishedAt
@@ -884,6 +889,10 @@ func (h *Handler) restoreFromStore() {
 		if lateHandoverDue(h, dep) {
 			h.restored.Go(convergedLateLoop(h, dep).Run)
 		}
+		// A region that does not hold its installation document yet gets it.
+		if installationDue(h, dep) {
+			h.restored.Go(func() { latehandover.ResumeInstallation(installationLoop(h, dep)) })
+		}
 
 		// #4212 — level-triggered spine Application-CR enrollment on startup.
 		// The spine producer (runPostHandoverSpineApplications) is otherwise
@@ -1240,6 +1249,9 @@ func (d *Deployment) State() map[string]any {
 		out["lastWipeReport"] = d.lastWipeReport
 	}
 	out["retryCalls"] = d.retries.List() // null when the record never recorded them: FND-G02 then fails
+	if s := d.installation.Get(); s != nil {
+		out["installationDelivery"] = s
+	}
 	if r := d.Result.Clone(); r != nil {
 		out["result"] = r
 		// Lift the Phase-1 fields to the top level too — the

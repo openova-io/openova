@@ -24,7 +24,7 @@
 # products/openova-mcp + core/services/shared from THIS repo).
 #
 #   docker build -f products/agenity/Containerfile \
-#     --build-arg AGENITY_REF=v0.13.0 \
+#     --build-arg AGENITY_REF=v0.15.0 \
 #     -t ghcr.io/openova-io/bp-agenity:dev .
 
 # AGENITY_REF pins the PUBLIC agenity (chepherd daemon) source ref. It is
@@ -35,7 +35,7 @@
 #
 # The default is the commit that .github/workflows/agenity-build.yaml pins, where
 # the choice is explained; change both together.
-ARG AGENITY_REF=096f3cfd7509fcf82681efa21a5332a716cfc1d0
+ARG AGENITY_REF=5d91d7d443199b541254005e6a5490946a03dc07
 
 # ─── Stage 0: fetch the PUBLIC agenity (chepherd daemon) source ────────────
 # git is the pin mechanism. AGENITY_REF may be a tag, a branch, OR a bare
@@ -142,6 +142,14 @@ RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-l
  # agentcatalog's claude-code row expects the binary at /usr/bin/claude.
  && ln -sf /opt/node/bin/claude /usr/bin/claude \
  && /usr/bin/claude --version
+# OpenCode is the agent for the models of other makers. Its package brings the same program for
+# five kinds of machines, of which this image needs the one that npm linked.
+ARG OPENCODE_VERSION=2.6.7
+RUN npm install -g "@opencode/cli@${OPENCODE_VERSION}" \
+ && rm -rf /opt/node/lib/node_modules/@opencode/cli/node_modules/@opencode/cli-* \
+ && ln -sf /opt/node/bin/opencode /usr/local/bin/opencode \
+ && HOME=/tmp/try opencode --version \
+ && rm -rf /tmp/try
 
 # Non-root user for the chepherd process itself.
 RUN useradd -m -u 1000 -s /bin/bash chepherd \

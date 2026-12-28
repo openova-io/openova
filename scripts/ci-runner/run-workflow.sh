@@ -261,7 +261,9 @@ EOF
 # Light: the 1-minute load under OWNCI_MAX_LOAD (32), more than OWNCI_MIN_FREE_GB (16) GB of
 # memory available, at most OWNCI_MAX_LIGHT (10) light workflows running, and OWNCI_LIGHT_GAP (10) seconds since
 # the last start, so that the load of one start shows before the next. Host (the install
-# check): one at a time, /var/lib/ci/host.lock, and the same memory floor.
+# check): one at a time, /var/lib/ci/host.lock, and the same memory floor. A host workflow that
+# waits here while another machine can start it now ends with 77 before anything of it has run, and
+# host-run.sh places it again: 77 means that and nothing else.
 mkdir -p /var/lib/ci/locks
 QD=/var/lib/ci/queue
 HOST_LOCK=/var/lib/ci/host.lock
@@ -318,6 +320,11 @@ trap 'stopped=1; cleanup; exit 143' TERM INT
 
 . "$here/queue.sh"
 wait_turn
+if [ -n "$moved" ]; then
+  echo "run-workflow: $wf gives up its place in the queue of $(hostname) after ${waited}s: $moved can start it now"
+  cleanup
+  exit 77
+fi
 admitted=1
 metrics_pid=""
 # The install family fetches github.sha from GitHub: when the run tests the runner's own merge
@@ -544,4 +551,5 @@ if [ "$rc" -eq 76 ] && [ "${OWNCI_DISK_REQUEUE:-0}" -lt 3 ]; then
   export OWNCI_DISK_REQUEUE
   exec sh "$0" "$run" "$wf" "$mode" "$port"
 fi
+[ "$rc" -ne 77 ] || rc=1
 exit "$rc"
