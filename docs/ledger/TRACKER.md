@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T03:15:05Z` |
+| Last refreshed | `2026-12-28T03:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -308,9 +308,13 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-28T02:59 | [#11578](https://github.com/openova-io/openova/pull/11578) | #7087 | docs(plan): two finished repairs carry their merge commits |
+| 2026-12-28T03:22 | [#11577](https://github.com/openova-io/openova/pull/11577) | #7087 | docs(adr): an Organization's agents may run as Pods of their |
 | 2026-12-28T02:43 | [#11575](https://github.com/openova-io/openova/pull/11575) | #7087 | docs(plan): rows for a wipe that ends clean, events that alw |
+| 2026-12-28T03:29 | [#11574](https://github.com/openova-io/openova/pull/11574) | #7087 | fix(gate): the dial from outside takes a region's address fr |
+| 2026-12-28T03:22 | [#11557](https://github.com/openova-io/openova/pull/11557) | #7087 | fix(ci-runner): a check round does not land on a busy or ful |
 | 2026-12-28T02:59 | [#11536](https://github.com/openova-io/openova/pull/11536) | #7087 | docs(access): each region runs its own access controller (AC |
 | 2026-12-27T23:41 | [#11532](https://github.com/openova-io/openova/pull/11532) | #7087 | docs(plan): rows for the move of the Organization records, a |
+| 2026-12-28T03:22 | [#11515](https://github.com/openova-io/openova/pull/11515) | #7087 | fix(contracts): the table of the mutating routes names the a |
 | 2026-12-27T23:18 | [#11511](https://github.com/openova-io/openova/pull/11511) | #7087 | docs(plan): rows for the 21 tasks of the gate, access, datab |
 | 2026-12-27T21:37 | [#11501](https://github.com/openova-io/openova/pull/11501) | #7087 | docs(plan): the repair of the gate's checks carries its merg |
 | 2026-12-27T21:26 | [#11493](https://github.com/openova-io/openova/pull/11493) | #7087 | docs(plan): rows for the 19 tasks of ownership checks, check |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-27T09:02 | [#11461](https://github.com/openova-io/openova/pull/11461) | #7087 | docs(plan): seven repairs named by the readers of today's ch |
 | 2026-12-27T11:10 | [#11460](https://github.com/openova-io/openova/pull/11460) | #7087 | fix(order): an order on two regions is not refused and resen |
 | 2026-12-27T12:24 | [#11459](https://github.com/openova-io/openova/pull/11459) | #7087 | fix(bootstrap-kit): a function test that ran before its comp |
-| 2026-12-27T11:06 | [#11458](https://github.com/openova-io/openova/pull/11458) | #7087 | fix(serving): checks from inside the cluster reach the gatew |
-| 2026-12-27T10:16 | [#11457](https://github.com/openova-io/openova/pull/11457) | #7087 | fix(org-services): the storefront's sign-in mail carries the |
-| 2026-12-27T09:42 | [#11456](https://github.com/openova-io/openova/pull/11456) | #7087 | fix(console): an Organization's owner reaches his workspace  |
-| 2026-12-27T11:06 | [#11455](https://github.com/openova-io/openova/pull/11455) | #7087 | fix(stalwart-sovereign): mail of the installation's own doma |
 
 ---
 
