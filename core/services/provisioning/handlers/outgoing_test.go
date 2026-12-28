@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -318,5 +320,90 @@ func TestOutgoing_TheRecordIsGone(t *testing.T) {
 	h.failProvision(context.Background(), "prov-gone", "org-1", 0, "the reason")
 	if lines.with("are not stored yet", store.ErrNoRecord.Error(), "prov-gone") == "" || len(pub.events()) != 0 {
 		t.Error("want an ERROR line that names the record, and no event")
+	}
+}
+
+// oneRefusedForGood refuses the events of one Organization always, and those of
+// the others until accept.
+type oneRefusedForGood struct {
+	recordingPublisher
+	refused string
+	gate    sync.Mutex
+	open    bool
+	others  int // refusals of the other Organizations
+}
+
+func (p *oneRefusedForGood) Publish(ctx context.Context, topic string, e *events.Event) error {
+	p.gate.Lock()
+	refuse := e.TenantID == p.refused || !p.open
+	if refuse && e.TenantID != p.refused {
+		p.others++
+	}
+	p.gate.Unlock()
+	if refuse {
+		return errors.New("the broker refuses")
+	}
+	return p.recordingPublisher.Publish(ctx, topic, e)
+}
+
+func (p *oneRefusedForGood) accept() {
+	p.gate.Lock()
+	defer p.gate.Unlock()
+	p.open = true
+}
+
+func (p *oneRefusedForGood) refusals() int {
+	p.gate.Lock()
+	defer p.gate.Unlock()
+	return p.others
+}
+
+// TestOutgoing_OneOrganizationsRefusedEventHoldsNobodyBack — the event of one
+// Organization is refused for good, so no pass of the sender ends well. The
+// broker is away for more than a minute and comes back right after a pass: the
+// other Organization's events leave within the minute, in their order, and the
+// later event of the first one still waits for the refused one.
+func TestOutgoing_OneOrganizationsRefusedEventHoldsNobodyBack(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits until the sender's pauses have grown")
+	}
+	t.Parallel()
+	jobs := newMemJobs()
+	for _, id := range []string{"refused-1", "refused-2", "other-1", "other-2"} {
+		org, seq := id[:len(id)-2], int64(id[len(id)-1]-'0')
+		e, err := events.NewEvent("provision.app_ready", "provisioning", org, map[string]string{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.ID = id
+		body, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := day2Fresh(id)
+		job.ID, job.TenantID = "job-"+id, org
+		job.Outgoing = &store.Outgoing{ID: id, Org: org, Seq: seq, Body: body}
+		jobs.put(job)
+	}
+	pub := &oneRefusedForGood{refused: "refused"}
+	runSender(t, withOutbox(&Handler{Producer: pub, Provisions: newMemProvisions(), Jobs: jobs}))
+
+	if !eventually(3*time.Minute, func() bool { return pub.refusals() >= 5 }) {
+		t.Fatalf("the sender tried %d times in three minutes, want 5", pub.refusals())
+	}
+	pub.accept()
+	back := time.Now()
+	sent := func() (ids []string) {
+		for _, e := range pub.events() {
+			ids = append(ids, e.ID)
+		}
+		return ids
+	}
+	if !eventually(time.Minute, func() bool { return len(sent()) >= 2 }) {
+		t.Errorf("one minute after the broker takes events again, %v left, want both of the other Organization", sent())
+	}
+	t.Logf("waited %s after the broker takes events again", time.Since(back).Round(time.Second))
+	if got := sent(); !slices.Equal(got, []string{"other-1", "other-2"}) {
+		t.Errorf("sent %v, want other-1 and other-2 in this order and nothing of the refused Organization", got)
 	}
 }

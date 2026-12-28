@@ -45,6 +45,13 @@ const (
 	recordTimeout  = 10 * time.Second
 	resendFirst    = 5 * time.Second
 	resendLast     = 5 * time.Minute
+	// senderLast is the longest pause of RunSender between two passes while some
+	// event does not leave. A refused event looks the same as a broker that is
+	// away, so the event of one Organization that is refused for good keeps
+	// every pass failing. Each pass tries every Organization, so this pause bounds
+	// how long the others wait once the broker takes events again: it stays
+	// well below one minute.
+	senderLast = 30 * time.Second
 	// senderIdle is the pause of RunSender while nothing waits.
 	senderIdle = time.Minute
 	// keepJobs is how long a Job is kept after its end. Its idempotency key
@@ -309,9 +316,9 @@ func (h *Handler) sendOne(ctx context.Context, p store.Pending, event *events.Ev
 // goes on with the incoming events the broker no longer brings (resumeOpen) and
 // removes the Jobs that ended long ago. main starts it.
 func (h *Handler) RunSender(ctx context.Context) {
-	go repeat(ctx, senderIdle, nil, h.resumeOpen)
-	go repeat(ctx, forgetJobsEvery, nil, h.forgetJobs)
-	repeat(ctx, senderIdle, h.outbox.wakeup(), h.sendAll)
+	go repeat(ctx, senderIdle, resendLast, nil, h.resumeOpen)
+	go repeat(ctx, forgetJobsEvery, resendLast, nil, h.forgetJobs)
+	repeat(ctx, senderIdle, senderLast, h.outbox.wakeup(), h.sendAll)
 }
 
 // forgetJobs removes the Jobs that ended longer than keepJobs ago, but never
@@ -329,8 +336,8 @@ func (h *Handler) forgetJobs(ctx context.Context) error {
 }
 
 // repeat runs pass until ctx ends: after idle, soon after a wake, and after a
-// growing pause as long as pass fails.
-func repeat(ctx context.Context, idle time.Duration, wake <-chan struct{}, pass func(context.Context) error) {
+// pause that grows up to longest as long as pass fails.
+func repeat(ctx context.Context, idle, longest time.Duration, wake <-chan struct{}, pass func(context.Context) error) {
 	pause := func(d time.Duration, wake <-chan struct{}) {
 		select {
 		case <-ctx.Done():
@@ -350,7 +357,7 @@ func repeat(ctx context.Context, idle time.Duration, wake <-chan struct{}, pass 
 			continue
 		}
 		pause(wait, nil)
-		wait = min(2*wait, resendLast)
+		wait = min(2*wait, longest)
 	}
 }
 
