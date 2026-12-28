@@ -182,7 +182,7 @@ run "node_registry_file" {
 }
 
 # SOV-677: a node born after the switch. The bootstrap's inputs still say
-# origin, the region says local, and the region wins: every address in the file
+# origin, the region says local, and that is enough: every address in the file
 # is the Sovereign's own registry and no login stands in it, so the login a pod
 # brings for a public name goes to no other registry.
 run "node_registry_file_after_the_switch" {
@@ -221,8 +221,9 @@ run "node_registry_file_after_the_switch" {
 run "node_registry_file_of_inputs_after_the_switch" {
   command = plan
   variables {
-    replicas  = 1
-    variables = { SOVEREIGN_CONSUME = "local", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
+    replicas             = 1
+    registry_mirror_yaml = "mirrors:\n  \"*\":\n    endpoint:\n      - https://registry.parent.example.test"
+    variables            = { SOVEREIGN_CONSUME = "local", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
   }
 
   assert {
@@ -249,9 +250,10 @@ run "after_the_switch_without_an_own_registry_refused" {
 run "node_registry_file_while_the_region_still_says_origin" {
   command = plan
   variables {
-    replicas          = 1
-    sovereign_consume = "origin"
-    variables         = { SOVEREIGN_CONSUME = "local", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
+    replicas             = 1
+    sovereign_consume    = "origin"
+    registry_mirror_yaml = "mirrors:\n  \"*\":\n    endpoint:\n      - https://registry.parent.example.test"
+    variables            = { SOVEREIGN_CONSUME = "local", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
   }
 
   assert {

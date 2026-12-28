@@ -134,7 +134,7 @@ run "second_region" {
 }
 
 # SOV-677: a node born after the switch. The bootstrap's inputs still say
-# origin, the region says local, and the region wins: every address in the file
+# origin, the region says local, and that is enough: every address in the file
 # is the Sovereign's own registry and no login stands in it, so the login a pod
 # brings for a public name goes to no other registry.
 run "node_registry_file_after_the_switch" {
