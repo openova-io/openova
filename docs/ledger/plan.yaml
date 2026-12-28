@@ -65789,7 +65789,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "When an administrator's access is taken away, what was opened with it ends too. Whether a sign-in of a support user can outlive the removal of the administrator who started it is read from the code and not yet measured; the first step is the test that shows it. Now such a removal ends the support user's sessions at the sign-in service as well. Proof: a test with a real sign-in service removes the administrator and finds no session left."
+  delivers: "When an administrator's access is taken away, what was opened with it ends too. Now such a removal ends the support user's sessions at the sign-in service as well; the first step is the test that measures it. Proof: a test with a real sign-in service removes the administrator and finds no session left."
 - id: CTL-836
   title: "A site tunnel that stays down writes one line and not one at each pass"
   area: CTL
@@ -65865,3 +65865,28 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A document shared with the members of an Organization is read by its members and by nobody else. Now the document search decides who is a member by the three member groups of that Organization; everybody else sees what is shared with him by name. This is on main before ACC-628 is released. Proof: a test per member group that finds the document, and one for a person outside the Organization, who does not."
+- id: CTL-837
+  title: "Every region of an installation may send its notices through the parent"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The sign-in code still reaches people by mail after the first region is lost. Now the login of every region renews the installation's registration at the parent's notification service, the second region's as well as the first one's, so that both clusters are named in it without a hand call. Proof: a test lets the second region's login arrive and finds both clusters registered; it is red before. On a pair created from a release, the parent's record shows the registration with two clusters and nobody has called it by hand. The second part needs an installation."
