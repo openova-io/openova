@@ -84,6 +84,19 @@ kustomizations:
     # no shared slot depends on a release of the overlay, so no edge to
     # bootstrap-kit either way. Provider-agnostic (NOT optional).
     depends_on: [bootstrap-secrets]
+  - name: crossplane-kinds
+    # SOV-643 — applies nothing; its health checks (the definition of the kind
+    # Composition, the release bp-crossplane) make it Ready once Crossplane's
+    # kinds can be applied. It waits for no Kustomization: bootstrap-kit is
+    # Ready only when the whole kit is. Provider-agnostic (NOT optional).
+    depends_on: []
+  - name: provider-compositions
+    # SOV-643 — the Compositions of the Sovereign's provider pack
+    # (clusters/_template/providers/<pack>/compositions). Their kind comes with
+    # Crossplane, so they wait for crossplane-kinds and never stand beside the
+    # pack's releases: one unknown kind keeps a whole folder away.
+    # Provider-agnostic (NOT optional).
+    depends_on: [bootstrap-secrets, crossplane-kinds]
   - name: sovereign-tls
     # #3845 — NARROWED off the broad `bootstrap-kit` edge (the #3380 row-D
     # narrowing). The Sovereign's wildcard TLS + Gateway must not be gated on
