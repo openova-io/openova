@@ -1145,8 +1145,8 @@ func storageSources(in LoaderInput) []storageSource {
 			}
 		}
 	case in.K8sCache != nil && len(in.K8sCache.Clusters()) > 0:
-		// Chroot post-cutover path (G14): the on-Sovereign k8sCache
-		// holds only this Sovereign's own clusters.
+		// Chroot post-cutover path (G14): the caller hands in the clusters
+		// of this deployment only (k8scache.Scope).
 		for _, cid := range in.K8sCache.Clusters() {
 			region := ""
 			if strings.HasPrefix(cid, in.DeploymentID+"-") {

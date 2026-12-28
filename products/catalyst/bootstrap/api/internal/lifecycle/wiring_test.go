@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
@@ -143,8 +144,8 @@ func TestWiringFileRefusesARegionThatIsNotSeeded(t *testing.T) {
 }
 
 // Flux owns the ConfigMap and Git holds an older value: the whole path of the
-// wiring ends in one commit of the computed value and writes nothing in the
-// cluster, not even when it runs again.
+// wiring ends in one commit of the computed value and changes no value in the
+// cluster, not even when it runs again: Flux is only asked to reconcile.
 func TestWiringFileCommitsTheComputedValueOverAnOlderOne(t *testing.T) {
 	w, f := wtRig(t, wtOlder)
 	cs := k8sfake.NewSimpleClientset(wtVariables(wtFQDN, "alpha"), &corev1.ConfigMap{
@@ -158,9 +159,14 @@ func TestWiringFileCommitsTheComputedValueOverAnOlderOne(t *testing.T) {
 			map[string]any{"kind": "ConfigMap", "name": "sovereign-wiring", "optional": true},
 		}}},
 	}}
+	source := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
+		"metadata": map[string]any{"name": "sovereign-region", "namespace": "flux-system"},
+	}}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Resource: "kustomizations"}: "KustomizationList",
-	}, kit)
+		{Group: "source.toolkit.fluxcd.io", Version: "v1", Resource: "gitrepositories"}:   "GitRepositoryList",
+	}, kit, source)
 	for pass, want := range []bool{true, false} {
 		wrote, err := crossregion.WriteWiring(context.Background(), cs, dyn, []string{"bootstrap-kit"}, map[string]string{"PEER": "computed"}, time.Second, f)
 		if err != nil || wrote != want {
@@ -171,8 +177,57 @@ func TestWiringFileCommitsTheComputedValueOverAnOlderOne(t *testing.T) {
 		t.Fatalf("data %v after %d commits, want the computed value in one", got, len(w.Commits()))
 	}
 	for _, a := range append(cs.Actions(), dyn.Actions()...) {
-		if a.GetVerb() != "get" {
-			t.Fatalf("a write in the cluster: %s %s", a.GetVerb(), a.GetResource().Resource)
+		p, ok := a.(k8stesting.PatchAction)
+		if a.GetVerb() == "get" || ok && a.GetResource().Resource != "configmaps" && strings.HasPrefix(string(p.GetPatch()), `{"metadata":{"annotations":`) && !strings.Contains(string(p.GetPatch()), `"spec"`) {
+			continue
 		}
+		t.Fatalf("a value written in the cluster: %s %s", a.GetVerb(), a.GetResource().Resource)
+	}
+}
+
+// The value is in force in the cluster but Git does not hold it: it changed
+// between the read of the seed and the hand-over (an older value in the file),
+// or the region was seeded without wiring (no file, and the ConfigMap is still
+// the one the API wrote). The next pass commits it, once.
+func TestWiringInForceButMissingInGitIsCommitted(t *testing.T) {
+	for name, c := range map[string]struct {
+		inGit string
+		owner map[string]string
+	}{
+		"an older value in Git": {wtOlder, map[string]string{"kustomize.toolkit.fluxcd.io/name": "sovereign-region"}},
+		"no file in Git":        {"", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, f := wtRig(t, c.inGit)
+			cs := k8sfake.NewSimpleClientset(wtVariables(wtFQDN, "alpha"), &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: "sovereign-wiring", Namespace: "flux-system", Labels: c.owner},
+				Data:       map[string]string{"PEER": "computed"},
+			})
+			kit := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+				"metadata": map[string]any{"name": "bootstrap-kit", "namespace": "flux-system",
+					"labels": map[string]any{"kustomize.toolkit.fluxcd.io/name": "sovereign-region"}},
+				"spec": map[string]any{"postBuild": map[string]any{"substituteFrom": []any{
+					map[string]any{"kind": "ConfigMap", "name": "sovereign-wiring", "optional": true},
+				}}},
+			}}
+			source := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
+				"metadata": map[string]any{"name": "sovereign-region", "namespace": "flux-system"},
+			}}
+			dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+				{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Resource: "kustomizations"}: "KustomizationList",
+				{Group: "source.toolkit.fluxcd.io", Version: "v1", Resource: "gitrepositories"}:   "GitRepositoryList",
+			}, kit, source)
+			for pass, want := range []bool{true, false} {
+				wrote, err := crossregion.WriteWiring(context.Background(), cs, dyn, []string{"bootstrap-kit"}, map[string]string{"PEER": "computed"}, time.Second, f)
+				if err != nil || wrote != want {
+					t.Fatalf("pass %d: wrote %v, err %v", pass, wrote, err)
+				}
+			}
+			if got := wtData(t, w); got["PEER"] != "computed" || len(w.Commits()) != 1 {
+				t.Fatalf("data %v after %d commits, want the value in force in one", got, len(w.Commits()))
+			}
+		})
 	}
 }

@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T16:00:05Z` |
+| Last refreshed | `2026-12-28T17:45:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -308,12 +308,16 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-28T15:37 | [#11739](https://github.com/openova-io/openova/pull/11739) | #7087 | docs(plan): rows for the replacement of the cloud key, the c |
+| 2026-12-28T17:08 | [#11738](https://github.com/openova-io/openova/pull/11738) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
+| 2026-12-28T16:18 | [#11736](https://github.com/openova-io/openova/pull/11736) | #7087 | fix(catalyst-api): a Sovereign that is a parent takes a chil |
+| 2026-12-28T17:38 | [#11734](https://github.com/openova-io/openova/pull/11734) | #7087 | fix(cutover): each region's egress hold opens that region's  |
 | 2026-12-28T15:57 | [#11733](https://github.com/openova-io/openova/pull/11733) | #7087 | fix(cutover): the plan gate has room for its providers and t |
 | 2026-12-28T14:54 | [#11731](https://github.com/openova-io/openova/pull/11731) | #7087 | fix(cutover): a repeated step proves its nodes again (SOV-67 |
 | 2026-12-28T15:37 | [#11730](https://github.com/openova-io/openova/pull/11730) | #7087 | fix(contract): the variables contract lists the two route ke |
 | 2026-12-28T14:06 | [#11729](https://github.com/openova-io/openova/pull/11729) | #7087 | docs(plan): rows for a cutover that ends by itself and prove |
 | 2026-12-28T12:51 | [#11728](https://github.com/openova-io/openova/pull/11728) | #7087 | fix(nodes): a node asks the origin before the registry that  |
 | 2026-12-28T13:20 | [#11727](https://github.com/openova-io/openova/pull/11727) | #7087 | fix(kit): no release holds a helm-controller place while it  |
+| 2026-12-28T16:31 | [#11726](https://github.com/openova-io/openova/pull/11726) | #7087 | fix(databases): every database archives from its birth, also |
 | 2026-12-28T14:29 | [#11725](https://github.com/openova-io/openova/pull/11725) | #7087 | docs(plan): 14 more tasks merged on 28 December carry their  |
 | 2026-12-28T14:51 | [#11724](https://github.com/openova-io/openova/pull/11724) | #7087 | fix(closure-copy): copy every artifact of a release, each fr |
 | 2026-12-28T11:18 | [#11721](https://github.com/openova-io/openova/pull/11721) | #7087 | fix(openbao): a pass of the store's configuration keeps its  |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-28T06:00 | [#11649](https://github.com/openova-io/openova/pull/11649) | wrong(CTL-650) |  |
 | 2026-12-28T06:44 | [#11648](https://github.com/openova-io/openova/pull/11648) | #7087 | docs(plan): faults of a pair's install, reader rows and CTL- |
 | 2026-12-28T06:46 | [#11633](https://github.com/openova-io/openova/pull/11633) | #7087 | docs(plan): the tasks merged on 28 December carry their merg |
-| 2026-12-28T04:29 | [#11620](https://github.com/openova-io/openova/pull/11620) | #7087 | docs(plan): rows from the install of a pair and from the sec |
-| 2026-12-28T13:00 | [#11611](https://github.com/openova-io/openova/pull/11611) | #7087 | refactor(api): carry the wiring between two regions in a Con |
-| 2026-12-28T09:05 | [#11610](https://github.com/openova-io/openova/pull/11610) | #7087 | feat(agenity): agents can have Pods of their own, off by def |
-| 2026-12-28T08:56 | [#11609](https://github.com/openova-io/openova/pull/11609) | #7087 | fix(api): the second region's kubeconfig renews the child's  |
 
 ---
 
