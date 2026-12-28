@@ -528,11 +528,8 @@ func main() {
 	// The audit Bus: the ring buffer that the audit listings read, the
 	// SSE fan-out of the audit streams, and, when CATALYST_NATS_URL is
 	// set, the publisher of the subject catalyst.audit.recorded.v1. The
-	// ring is filled from the stream at start. See newAuditBusFromEnv. The
-	// sender delivers the records that the stream has not confirmed yet.
-	auditBus := newAuditBusFromEnv(log)
-	h.SetAuditBus(auditBus)
-	go auditBus.RunSender(context.Background())
+	// ring is filled from the stream at start. See newAuditBusFromEnv.
+	h.SetAuditBus(startAuditBus(log))
 
 	// CATALYST_ORG_JWT_SECRET — bridge secret for /api/v1/org/* proxies
 	// (PR #1625 follow-up). The chart's api-deployment.yaml feeds this
@@ -1142,6 +1139,14 @@ func envInt(key string, fallback int) int {
 		return fallback
 	}
 	return out
+}
+
+// startAuditBus returns the audit Bus of the API with its sender running: it
+// delivers the records that the stream has not confirmed yet.
+func startAuditBus(log *slog.Logger) *audit.Bus {
+	bus := newAuditBusFromEnv(log)
+	go bus.RunSender(context.Background())
+	return bus
 }
 
 // newAuditBusFromEnv builds the audit Bus of the API. The capacity of its

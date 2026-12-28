@@ -10,6 +10,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit/audittest"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natstest"
 )
 
 // Each record of a change of rights that this package publishes outlives a
@@ -64,7 +65,17 @@ func TestARecordOfAChangeOfRightsIsNeverLost(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			audittest.OutlivesStopAndRestart(t, c.change(t), func(ev audit.Event) bool { return ev.AuditType == c.auditType })
+			audittest.OutlivesStopAndRestart(t, startNATS(t), c.change(t), func(ev audit.Event) bool { return ev.AuditType == c.auditType })
 		})
 	}
+}
+
+// startNATS starts the message system with the stream of the audit records.
+func startNATS(t *testing.T) *natstest.Server {
+	t.Helper()
+	srv := natstest.StartServer(t)
+	if _, err := srv.JetStream(t).CreateStream(context.Background(), natstest.CatalystOrg); err != nil {
+		t.Fatal(err)
+	}
+	return srv
 }

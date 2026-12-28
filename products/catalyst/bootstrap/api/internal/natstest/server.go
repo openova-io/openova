@@ -2,7 +2,6 @@ package natstest
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"net"
 	"os/exec"
@@ -24,10 +23,21 @@ type Server struct {
 	cmd         *exec.Cmd // nil while it is stopped
 }
 
+// CatalystOrg is the stream CATALYST_ORG as the chart declares it. A test that
+// needs it creates it: the server starts without a stream.
+var CatalystOrg = jetstream.StreamConfig{
+	Name:      natsbus.StreamCatalystOrg,
+	Subjects:  []string{"catalyst.>"},
+	Storage:   jetstream.FileStorage,
+	Retention: jetstream.LimitsPolicy,
+	MaxAge:    336 * time.Hour,
+	Replicas:  1,
+	Discard:   jetstream.DiscardOld,
+}
+
 // StartServer starts a server on a free local port with a store of its own.
-// With stream set it creates CATALYST_ORG as the chart declares it. The server
-// stops with the test.
-func StartServer(t testing.TB, stream bool) *Server {
+// The server stops with the test.
+func StartServer(t testing.TB) *Server {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -38,9 +48,6 @@ func StartServer(t testing.TB, stream bool) *Server {
 	s := &Server{URL: "nats://127.0.0.1:" + port, port: port, store: t.TempDir()}
 	t.Cleanup(s.Stop)
 	s.Start(t)
-	if stream {
-		s.createStream(t)
-	}
 	return s
 }
 
@@ -55,16 +62,18 @@ func (s *Server) Start(t testing.TB) {
 		s.cmd = nil
 		t.Fatalf("start %s: %v", bin, err)
 	}
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		nc, err := nats.Connect(s.URL, nats.Timeout(time.Second))
-		if err == nil {
-			nc.Close()
-			return
-		}
-		if time.Now().After(deadline) {
-			s.Stop() // ends the writes to logs
-			t.Fatalf("the NATS server did not accept a connection: %v\n%s", err, logs.String())
-		}
+	connected := make(chan struct{})
+	nc, err := nats.Connect(s.URL, nats.RetryOnFailedConnect(true), nats.MaxReconnects(-1),
+		nats.ReconnectWait(50*time.Millisecond), nats.ConnectHandler(func(*nats.Conn) { close(connected) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	select {
+	case <-connected:
+	case <-time.After(20 * time.Second):
+		s.Stop() // ends the writes to logs
+		t.Fatalf("the NATS server did not accept a connection: %v\n%s", nc.LastError(), logs.String())
 	}
 }
 
@@ -78,28 +87,17 @@ func (s *Server) Stop() {
 	s.cmd = nil
 }
 
-func (s *Server) createStream(t testing.TB) {
+// JetStream returns a JetStream client of the server. It closes with the test.
+func (s *Server) JetStream(t testing.TB) jetstream.JetStream {
 	t.Helper()
 	nc, err := nats.Connect(s.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer nc.Close()
+	t.Cleanup(nc.Close)
 	js, err := jetstream.New(nc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{
-		Name:      natsbus.StreamCatalystOrg,
-		Subjects:  []string{"catalyst.>"},
-		Storage:   jetstream.FileStorage,
-		Retention: jetstream.LimitsPolicy,
-		MaxAge:    336 * time.Hour,
-		Replicas:  1,
-		Discard:   jetstream.DiscardOld,
-	}); err != nil {
-		t.Fatalf("create stream: %v", err)
-	}
+	return js
 }

@@ -3,8 +3,8 @@
 package audittest
 
 import (
+	"bytes"
 	"context"
-	"io"
 	"log/slog"
 	"testing"
 	"time"
@@ -17,14 +17,30 @@ import (
 // program is the audit part of the API as main.go wires it: the publisher,
 // the Bus with its folder, and the sender.
 type program struct {
-	bus *audit.Bus
-	pub *natspub.AuditPublisher
-	end func()
+	bus  *audit.Bus
+	pub  *natspub.AuditPublisher
+	sent senderLog
+	end  func()
+}
+
+// senderLog takes the log of a program and signals each pass of the sender
+// that delivered a record.
+type senderLog chan struct{}
+
+func (l senderLog) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte("waiting records reached the stream")) {
+		select {
+		case l <- struct{}{}:
+		default:
+		}
+	}
+	return len(line), nil
 }
 
 func start(t *testing.T, url, dir string) *program {
 	t.Helper()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sent := make(senderLog, 1)
+	log := slog.New(slog.NewTextHandler(sent, nil))
 	pub, err := natspub.NewAuditPublisher(url, "catalyst-api/sov.example/region-a", log)
 	if err != nil {
 		t.Fatal(err)
@@ -36,22 +52,23 @@ func start(t *testing.T, url, dir string) *program {
 		defer close(ended)
 		bus.RunSender(ctx)
 	}()
-	return &program{bus: bus, pub: pub, end: func() {
+	return &program{bus: bus, pub: pub, sent: sent, end: func() {
 		cancel()
 		<-ended
 		pub.Close()
 	}}
 }
 
-// OutlivesStopAndRestart runs change on the Bus of a first program. change
+// OutlivesStopAndRestart runs change on the Bus of a first program. nats is
+// the message system and holds the stream natstest.CatalystOrg. change
 // stops the message system with stop and then makes the change, which must
 // record one event that match accepts. The first program ends, a second one
 // starts while the message system is still stopped, and then the message
 // system returns. The record must be listed all the time, and in the end the
 // stream must hold it once and a third program must list it once.
-func OutlivesStopAndRestart(t *testing.T, change func(bus *audit.Bus, stop func()), match func(audit.Event) bool) {
+func OutlivesStopAndRestart(t *testing.T, nats *natstest.Server, change func(bus *audit.Bus, stop func()), match func(audit.Event) bool) {
 	t.Helper()
-	nats, dir := natstest.StartServer(t, true), t.TempDir()
+	dir := t.TempDir()
 
 	first := start(t, nats.URL, dir)
 	change(first.bus, nats.Stop)
@@ -70,8 +87,10 @@ func OutlivesStopAndRestart(t *testing.T, change func(bus *audit.Bus, stop func(
 		t.Errorf("after the restart the listing holds %+v, want the event %s", got, made[0].ID)
 	}
 	nats.Start(t)
-	for deadline := time.Now().Add(time.Minute); second.bus.Waiting() > 0; time.Sleep(50 * time.Millisecond) {
-		if time.Now().After(deadline) {
+	for late := time.After(time.Minute); second.bus.Waiting() > 0; {
+		select {
+		case <-second.sent:
+		case <-late:
 			t.Fatalf("%d records still wait although the message system is back", second.bus.Waiting())
 		}
 	}
