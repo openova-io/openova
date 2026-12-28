@@ -1,11 +1,15 @@
 package releasebuild
 
 import (
+	"context"
+	"maps"
 	"os"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
 
 // TestParseRefAndPath: a reference is read as containerd names it and maps
@@ -45,6 +49,31 @@ func TestParseRefAndPath(t *testing.T) {
 	}
 	if _, err := newMapper(`{}`); err == nil {
 		t.Error("an empty proxy map is accepted")
+	}
+}
+
+// TestResolveAllRecordsTheSource: an image of a registry without a project is
+// listed with the host its path drops, and no other: the closure copy of a
+// Sovereign has no other word for where to read it.
+func TestResolveAllRecordsTheSource(t *testing.T) {
+	m, err := newMapper(`{"quay.io":"proxy-quay","xpkg.upbound.io":""}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := deps{resolve: func(context.Context, ref) (string, error) { return dg("1"), nil }}
+	list := []found{{value: "registry.example.org/team/app:1"}, {value: "mirror.example.org/team/app:2"},
+		{value: "quay.io/cilium/cilium:3"}, {value: "xpkg.upbound.io/upbound/p:v1"}}
+	arts, problems := resolveAll(context.Background(), d, list, m.path, m.source, release.KindImage, nil, nil)
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	got := map[string]string{}
+	for _, a := range dedupe(arts) {
+		got[a.Path] = a.Source
+	}
+	want := map[string]string{"team/app": "mirror.example.org", "proxy-quay/cilium/cilium": "", "upbound/p": ""}
+	if !maps.Equal(got, want) {
+		t.Errorf("sources %v, want %v", got, want)
 	}
 }
 

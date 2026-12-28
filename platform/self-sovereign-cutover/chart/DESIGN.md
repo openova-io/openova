@@ -184,13 +184,31 @@ for example behind the parent's proxy: the bill, the kit and the packs are then 
 from that registry and everything else from the origin. Step 11 verifies the same
 `closureCopy.version`.
 
+Each artifact is read where a node of this Sovereign would pull it before the
+cutover, by the same three keys (`REGISTRY_PROXY_PROJECTS_JSON`,
+`ORIGIN_PROXY_ENDPOINTS_JSON`, `REGISTRY_PATH_XPKG`; slot 06a passes them): what the
+release lists below the project of a registry is read at that registry's endpoint, at
+the path without the project (with an endpoint that is a Sovereign's own registry, below
+the project). The platform's own artifacts, and with an origin that is a Sovereign's
+registry everything without an endpoint, come from the origin. An image of a registry
+without a project is read at the host the release records for it (`source` in
+`release.yaml`). An artifact none of this gives a source is refused by name before a
+request, unless the Sovereign's registry already holds it. The digests of the signed bill
+decide what is accepted, whatever the source. A follower region's copy asks that region's
+own addresses: `ORIGIN_PROXY_ENDPOINTS_JSON` and, for a candidate, `CATALOG_URL` depend on
+the region's cloud, so step 3 reads both from the follower's own
+`flux-system/sovereign-variables` and hands them to its Job. The same document renders the
+network rules of that region (slot 26), so the copy asks only what they admit. A follower
+whose document cannot be read stops the step by its name. The projects it pushes into are those of
+the registry projects Job of `platform/harbor`; a missing one is named.
+
 No channel is read. Before it copies anything, and so before a node or a Flux source
 changes, step 3 stops when `closureCopy.version` is empty or is not the
 `RELEASE_RUNNING_VERSION` that `flux-system/sovereign-release` holds at that moment.
 Only a delivery names another release, its own (`CANDIDATE`).
 
 Before it copies anything, step 3 checks that its image carries the command
-(`sovereign-ops closure-copy --help` lists `-candidate-kit`). An image that
+(`sovereign-ops closure-copy --help` lists `-proxy-projects`). An image that
 predates it stops the step with one sentence naming the image and
 what it lacks; nothing is copied or deleted, and the cutover stops at step 3.
 

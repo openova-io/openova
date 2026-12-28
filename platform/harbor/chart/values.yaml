@@ -526,11 +526,15 @@ registryProjects:
     providerPacks: openova-io/provider-packs
     tofuProviders: tofu-providers
     nodeArtifacts: node-artifacts
-  # REGISTRY_PATH_XPKG. Its project is created here only when
-  # createXpkgProject is true. Until the closure copy fills it, the
-  # self-sovereign-cutover chart creates it as a pull-through project.
+  # REGISTRY_PATH_XPKG. Its first path segment is a public project, which the
+  # closure copy fills with the release's Crossplane packages.
   xpkgPath: proxy-xpkg
-  createXpkgProject: false
+  # The paths of a release that no key above covers: an image of a registry
+  # without an entry in proxyProjectsJSON is listed at its bare repository.
+  # The first path segment of each is a public project. nvidia: the image
+  # nvidia/tritonserver of nvcr.io. The closure copy names a project missing here.
+  releasePaths:
+    - nvidia
   # REGISTRY_PATH_VULN_DB. Its first path segment is a pull-through project
   # to the origin registry: the vulnerability database of the scanner.
   vulnDBPath: proxy-vulndb/aquasecurity/trivy-db

@@ -51,6 +51,7 @@ type fake struct {
 	realm     string                       // when set, the realm of the Bearer challenge
 	uploadAt  string                       // when set, the base of the upload address a POST answers
 	redirect  string                       // when set, a blob read is redirected to this base, unless it carries back (the way back of a chain)
+	projects  []string                     // when set, a path below any other project answers 401 without a challenge, as Harbor does
 	nwrites   int
 	page      int // when set, a tag list answers at most this many tags a page
 }
@@ -114,10 +115,14 @@ func (f *fake) serve(w http.ResponseWriter, req *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reqs = append(f.reqs, req.Method+" "+req.URL.Path)
+	p := strings.TrimPrefix(req.URL.Path, "/v2/")
+	if project, _, below := strings.Cut(p, "/"); below && f.projects != nil && !slices.Contains(f.projects, project) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
 	if f.login != "" && !f.authorized(w, req) {
 		return
 	}
-	p := strings.TrimPrefix(req.URL.Path, "/v2/")
 	if p == "" {
 		w.WriteHeader(http.StatusOK)
 		return
