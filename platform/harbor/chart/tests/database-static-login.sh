@@ -57,7 +57,8 @@ post() {
 }
 core() { yq -o=json 'select(.kind == "Deployment" and .metadata.name == "harbor-core")' "$1"; }
 # jobservice <render>: the class Reloader rolls the job service for ("-" = none, empty = no Deployment).
-jobservice() { yq 'select(.kind == "Deployment" and .metadata.name == "harbor-jobservice") | .metadata.annotations["secretproviderclass.reloader.stakater.com/reload"] // "-"' "$1"; }
+# jq puts in the "-": CI's yq v4.44.3 applies a // default to every document select() drops.
+jobservice() { yq -o=json 'select(.kind == "Deployment" and .metadata.name == "harbor-jobservice")' "$1" | jq -r '.metadata.annotations["secretproviderclass.reloader.stakater.com/reload"] // "-"'; }
 
 echo "[bp-harbor] L1: shared database"
 post false "$tmp/shared.yaml"
