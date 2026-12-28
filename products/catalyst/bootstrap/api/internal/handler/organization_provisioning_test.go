@@ -113,7 +113,7 @@ func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *f
 // in any letter case, and for the realm of this Sovereign, and records nothing.
 func TestCreateOrganization_RefusesASignInRealmOfThePlatform(t *testing.T) {
 	t.Setenv("CATALYST_KC_REALM", "north")
-	for _, slug := range []string{"sovereign", "Master", "catalyst", "north"} {
+	for _, slug := range []string{"sovereign", "Master", "catalyst", "openova", "north"} {
 		t.Run(slug, func(t *testing.T) {
 			h, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations", strings.NewReader(

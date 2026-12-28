@@ -14,8 +14,11 @@ This guard keeps both lists in step with the namespaces of the bootstrap kit, th
 `namespace:` value of every slot in its placement.yaml and in those of the provider packs,
 and with the names of the sign-in realms the platform owns: `master`, which Keycloak makes
 itself; the default name of the Sovereign's realm, in the Keycloak slot of the bootstrap
-kit; and every realm a chart of platform/ or products/ makes (`realmConfig.realm` in its
-values.yaml).
+kit; every realm a chart of platform/ or products/ makes (`realmConfig.realm` in its
+values.yaml); and every realm name written in the Go code of core/ and of catalyst-api: the
+default of an environment variable whose name holds REALM, and a word given to a variable,
+constant or field whose name is realm or ends in Realm. Test files and comment lines are not
+read.
 
 Usage, from anywhere inside the repository:
 
@@ -51,11 +54,14 @@ PLACEMENT = "clusters/_template/bootstrap-kit/placement.yaml"
 PACKS = "clusters/_template/providers/*/placement.yaml"
 KEYCLOAK = "clusters/_template/bootstrap-kit/09-keycloak.yaml"
 CHARTS = ("platform/*/chart/values.yaml", "products/*/chart/values.yaml")
+CODE = ("core", "products/catalyst/bootstrap/api")
 CRD = "products/catalyst/chart/crds/organization.yaml"
 GO = "core/services/tenant/handlers/handlers.go"
 LEAKS = "scripts/check-provider-leaks.py"
 GO_VAR = "var reservedSlugs = func() map[string]bool {"
 REALM_DEFAULT = re.compile(r"^\s*name: \$\{SOVEREIGN_REALM_NAME:=([^}]+)\}", re.M)
+CODE_REALM = re.compile(
+    r"""^(?!\s*//).*?(?:\w*[eE]nv\w*\("\w*REALM\w*",\s*|\b(?:realm|\w*Realm)\s*(?::=|=|:)\s*)"([a-z][a-z0-9-]*)"(?!\s*\+)""", re.M)
 KEYCLOAK_OWN = "master"
 GO_WORDS = re.compile(r"strings\.Fields\(`([^`]*)`\)")
 
@@ -107,6 +113,17 @@ def realm_names(root):
                 made = b.get("realmConfig")
                 if isinstance(made, dict) and made.get("realm"):
                     names.setdefault(str(made["realm"]), rel)
+    code = {}
+    for tree in CODE:
+        for path in sorted(glob.glob(os.path.join(root, tree, "**", "*.go"), recursive=True)):
+            if not path.endswith("_test.go"):
+                rel = os.path.relpath(path, root)
+                for name in CODE_REALM.findall(read(root, rel)):
+                    code.setdefault(name, rel)
+    if not code:
+        raise Unreadable("%s: no Go file names a sign-in realm the way this guard reads it" % " and ".join(CODE))
+    for name, rel in code.items():
+        names.setdefault(name, rel)
     return names
 
 
@@ -194,6 +211,15 @@ KEYCLOAK_OK = """spec:
 """
 CHART = "platform/mesh/chart/values.yaml"
 CHART_OK = "bootstrap:\n  realmConfig:\n    realm: catalyst\n"
+MAIN = "products/catalyst/bootstrap/api/cmd/api/main.go"
+MAIN_OK = """package main
+
+func main() {
+	// realm := env("CATALYST_KC_REALM", "commented")
+	realm := env("CATALYST_KC_REALM", "sovereign")
+	_ = realm
+}
+"""
 CRD_OK = """apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 spec:
@@ -226,12 +252,12 @@ LEAKS_OK = "import re\nTIER1 = re.compile(r'acmecloud', re.IGNORECASE)\nTIER2 = 
 
 
 def self_test():
-    """Each case writes the seven files into a folder of its own and runs the check on it."""
+    """Each case writes the eight files into a folder of its own and runs the check on it."""
     failures = []
 
     def case(name, want, edit=None, drop=None):
         files = {PLACEMENT: PLACEMENT_OK, PACKS.replace("*", "acmecloud"): PACK_OK, KEYCLOAK: KEYCLOAK_OK,
-                 CHART: CHART_OK, CRD: CRD_OK, GO: GO_OK, LEAKS: LEAKS_OK}
+                 CHART: CHART_OK, MAIN: MAIN_OK, CRD: CRD_OK, GO: GO_OK, LEAKS: LEAKS_OK}
         if edit:
             path, old, new = edit
             assert old in files[path], "self-test fixture has no %r" % old
@@ -265,6 +291,13 @@ def self_test():
          (KEYCLOAK, ":=sovereign}", ":=north}"))
     case("realm: a realm a chart makes fails", "realm: the sign-in realm partners (%s)" % CHART,
          (CHART, "realm: catalyst", "realm: partners"))
+    case("realm: another default name in the Go code fails", "realm: the sign-in realm partners (%s)" % MAIN,
+         (MAIN, '"sovereign"', '"partners"'))
+    case("realm: a name given to a realm variable in the Go code fails", "realm: the sign-in realm partners (%s)" % MAIN,
+         (MAIN, "_ = realm", 'realm = "partners"'))
+    case("realm: a prefix a name is built from is no realm name", None,
+         (MAIN, "_ = realm", 'realm = "org-" + slug'))
+    case("unreadable: Go code that names no realm fails", "no Go file names a sign-in realm", drop=MAIN)
     case("go: a realm name missing from reservedSlugs fails", "go: master is in the list",
          (GO, "sovereign master", "sovereign"))
     case("unreadable: a Keycloak slot without the default name fails", "is there 0 times",
@@ -288,9 +321,9 @@ def self_test():
     case("unreadable: a missing placement file fails", "cannot be read", drop=PLACEMENT)
     case("unreadable: a missing provider-leak scanner fails", "cannot be read", drop=LEAKS)
     if failures:
-        print("self-test: %d of 19 cases failed" % len(failures))
+        print("self-test: %d of 23 cases failed" % len(failures))
         return 1
-    print("self-test: ok, 19 cases")
+    print("self-test: ok, 23 cases")
     return 0
 
 

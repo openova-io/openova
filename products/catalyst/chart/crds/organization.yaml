@@ -114,7 +114,7 @@ spec:
                       admin, catalyst-admin, catalyst-developer, catalyst-operator, catalyst-owner, catalyst-viewer,
                       developer, openova-users, operator, org-admin, owner, sovereign-admin, sovereign-admins, sovereign-ops,
                       sovereign-viewers, viewer,
-                      sovereign, master
+                      sovereign, master, openova
                     ]
                 displayName:
                   type: string

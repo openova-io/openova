@@ -75,8 +75,9 @@ func TestValidTenantSlug_RefusesReserved(t *testing.T) {
 }
 
 // signInRealms are the names of the sign-in realms the platform owns: the realm
-// of the Sovereign, Keycloak's own, and the one of the private-network product.
-var signInRealms = []string{"sovereign", "master", "catalyst"}
+// of the Sovereign, Keycloak's own, the one of the private-network product, and
+// the platform's own, which catalyst-api takes when no other is configured.
+var signInRealms = []string{"sovereign", "master", "catalyst", "openova"}
 
 // TestCreateOrg_RefusesASignInRealmOfThePlatform: no Organization is made with
 // the name of a realm the platform owns, in any letter case, nor with the name

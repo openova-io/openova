@@ -30,7 +30,7 @@ func TestOrganizationSampleReservedSlug(t *testing.T) {
 // Organization refuses the name of a sign-in realm the platform owns, and
 // ReservedOrganizationSlug names it, one case per name.
 func TestOrganization_RefusesASignInRealmOfThePlatform(t *testing.T) {
-	for _, slug := range []string{"sovereign", "master", "catalyst"} {
+	for _, slug := range []string{"sovereign", "master", "catalyst", "openova"} {
 		t.Run(slug, func(t *testing.T) {
 			obj := readSample(t, "organization-sample-reserved-slug.yaml")
 			if err := unstructured.SetNestedField(obj.Object, slug, "spec", "slug"); err != nil {

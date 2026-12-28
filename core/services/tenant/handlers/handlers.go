@@ -40,7 +40,7 @@ var tenantSlugRE = regexp.MustCompile(`^[a-z][a-z0-9-]{2,30}$`)
 // a cloud provider: the Organization kind refuses those on its own, and
 // shared code names no provider. scripts/check-reserved-slugs.py keeps both
 // lists in step with clusters/_template/bootstrap-kit/placement.yaml and with
-// the realm names of the charts.
+// the realm names of the charts and of the Go code.
 var reservedSlugs = func() map[string]bool {
 	m := map[string]bool{}
 	for _, s := range strings.Fields(`
@@ -58,7 +58,7 @@ var reservedSlugs = func() map[string]bool {
 		admin catalyst-admin catalyst-developer catalyst-operator catalyst-owner catalyst-viewer
 		developer openova-users operator org-admin owner sovereign-admin sovereign-admins sovereign-ops
 		sovereign-viewers viewer
-		sovereign master
+		sovereign master openova
 	`) {
 		m[s] = true
 	}
