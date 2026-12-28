@@ -93,7 +93,7 @@ func (f *ckCloud) run(_ context.Context, _ string, env []string, stdin []byte, a
 		k.used = w.now.Truncate(time.Minute)
 	}
 	if verb == "probe" {
-		if !taken && !(f.slowEnd && f.gone[ak]) {
+		if !taken && (!f.slowEnd || !f.gone[ak]) {
 			return []byte(`{"accepted":false}`), nil, 3, nil
 		}
 		return []byte(`{"accepted":true}`), nil, 0, nil

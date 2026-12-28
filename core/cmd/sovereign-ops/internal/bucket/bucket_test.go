@@ -111,11 +111,11 @@ func TestClientListsAndReads(t *testing.T) {
 		case r.URL.Path == "/b/away":
 			http.Redirect(w, r, "/b/etcd/r1/a", http.StatusFound)
 		case r.URL.Path != "/b":
-			fmt.Fprint(w, "body of "+r.URL.Path)
+			_, _ = fmt.Fprint(w, "body of "+r.URL.Path)
 		case r.URL.Query().Get("continuation-token") == "":
-			fmt.Fprint(w, `<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>n/2</NextContinuationToken><Contents><Key>etcd/r1/a</Key><Size>5</Size><LastModified>2026-12-06T01:02:03.000Z</LastModified></Contents></ListBucketResult>`)
+			_, _ = fmt.Fprint(w, `<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>n/2</NextContinuationToken><Contents><Key>etcd/r1/a</Key><Size>5</Size><LastModified>2026-12-06T01:02:03.000Z</LastModified></Contents></ListBucketResult>`)
 		default:
-			fmt.Fprint(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>etcd/r1/b</Key><Size>6</Size><LastModified>2026-12-06T01:02:04.000Z</LastModified></Contents></ListBucketResult>`)
+			_, _ = fmt.Fprint(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>etcd/r1/b</Key><Size>6</Size><LastModified>2026-12-06T01:02:04.000Z</LastModified></Contents></ListBucketResult>`)
 		}
 	}))
 	defer srv.Close()

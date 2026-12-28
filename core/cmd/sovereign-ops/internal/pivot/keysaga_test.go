@@ -58,7 +58,7 @@ func TestReplacesItsOwnKey(t *testing.T) {
 	gone := false
 	for _, l := range c.cloud.log[mark:] {
 		gone = gone || l == "delete first by new"
-		if strings.HasSuffix(l, " by first") && !(gone && l == "probe by first") {
+		if strings.HasSuffix(l, " by first") && (!gone || l != "probe by first") {
 			t.Errorf("after every reader moved: %s", l)
 		}
 	}
