@@ -2,14 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -17,6 +22,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifydomain"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 )
 
 // The namespace of the Sovereign's mail server (slot 95). Its chart leaves the
@@ -37,37 +43,144 @@ var mailRecordsClient = func() (kubernetes.Interface, error) {
 	return kubernetes.NewForConfig(cfg)
 }
 
-func readMailRecords(ctx context.Context, name string) (map[string]string, error) {
-	cs, err := mailRecordsClient()
+// mailDNSKeyFile is the mounted key of the Sovereign's own name server. The
+// Secret behind it may arrive after this API has started.
+var mailDNSKeyFile = "/var/run/secrets/org-dns/api-key"
+
+var errNoMailDNSKey = errors.New("the key of the name server is not there yet")
+
+// mailZones is the DNS client of the mail records. It reads the key at each use,
+// so a key that arrives or changes later needs no restart. The parent has no such
+// file and keeps the key of its environment.
+type mailZones struct{}
+
+func (mailZones) client() (*powerdns.Client, error) {
+	raw, err := os.ReadFile(filepath.Clean(mailDNSKeyFile))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	key := strings.TrimSpace(string(raw))
+	if key == "" {
+		key = strings.TrimSpace(os.Getenv("CATALYST_POWERDNS_API_KEY"))
+	}
+	if key == "" {
+		return nil, errNoMailDNSKey
+	}
+	return powerdns.New(
+		env("CATALYST_POWERDNS_API_URL", "http://powerdns.powerdns.svc.cluster.local:8081"),
+		key,
+		env("CATALYST_POWERDNS_SERVER_ID", "localhost"),
+	), nil
+}
+
+func (z mailZones) ZoneExists(ctx context.Context, zone string) (bool, error) {
+	c, err := z.client()
+	if err != nil {
+		return false, err
+	}
+	return c.ZoneExists(ctx, zone)
+}
+
+func (z mailZones) PatchRRSets(ctx context.Context, zone string, sets []powerdns.RRSet) error {
+	c, err := z.client()
+	if err != nil {
+		return err
+	}
+	return c.PatchRRSets(ctx, zone, sets)
+}
+
+func (z mailZones) TXTRecords(ctx context.Context, zone, name string) ([]powerdns.Record, error) {
+	c, err := z.client()
 	if err != nil {
 		return nil, err
 	}
-	cm, err := cs.CoreV1().ConfigMaps(mailRecordsNamespace).Get(ctx, name, metav1.GetOptions{})
+	return c.TXTRecords(ctx, zone, name)
+}
+
+func readMailRecords(ctx context.Context, name string) (map[string]string, error) {
+	cm, err := getMailRecords(ctx, name)
 	if err != nil {
 		return nil, err
 	}
 	return cm.Data, nil
 }
 
-// readOwnMailRecords reads the document of the mail server and the network
-// registry. A cluster without the document has no mail server: no data, no error.
-func readOwnMailRecords(ctx context.Context, name string) (map[string]string, string, error) {
-	data, err := readMailRecords(ctx, name)
-	if apierrors.IsNotFound(err) {
-		return nil, "", nil
-	}
-	if err != nil {
-		return nil, "", err
-	}
+func getMailRecords(ctx context.Context, name string) (*corev1.ConfigMap, error) {
 	cs, err := mailRecordsClient()
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	cm, err := cs.CoreV1().ConfigMaps(lifecycle.NetworkRegistryNamespace).Get(ctx, lifecycle.NetworkRegistryName, metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return nil, "", err
+	return cs.CoreV1().ConfigMaps(mailRecordsNamespace).Get(ctx, name, metav1.GetOptions{})
+}
+
+// readOwnMailRecords reads the document of the mail server and the network
+// registry. A cluster without the document has no mail server: no data, no error.
+func readOwnMailRecords(ctx context.Context, name string) (notifydomain.OwnSources, error) {
+	var src notifydomain.OwnSources
+	doc, err := getMailRecords(ctx, name)
+	if apierrors.IsNotFound(err) {
+		return src, nil
 	}
-	return data, cm.Data[lifecycle.NetworkRegistryKey], nil
+	if err != nil {
+		return src, err
+	}
+	src.Records, src.Version = doc.Data, doc.ResourceVersion
+	cs, err := mailRecordsClient()
+	if err != nil {
+		return src, err
+	}
+	reg, err := cs.CoreV1().ConfigMaps(lifecycle.NetworkRegistryNamespace).Get(ctx, lifecycle.NetworkRegistryName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return src, nil
+	}
+	if err != nil {
+		return src, err
+	}
+	src.Registry = reg.Data[lifecycle.NetworkRegistryKey]
+	return src, nil
+}
+
+// mailRecordsStatus is the suffix of the ConfigMap beside the records document
+// that holds the outcome. The mail server's chart creates it and its setup Job
+// ends green only on state Published for the present version of the document.
+const mailRecordsStatus = "-status"
+
+// reportOwnMailRecords writes the outcome when it differs from the one that is
+// there. A chart that has no such ConfigMap reads none. The last replaced values
+// stay until others are replaced.
+func reportOwnMailRecords(ctx context.Context, records string, s notifydomain.OwnStatus) error {
+	cs, err := mailRecordsClient()
+	if err != nil {
+		return err
+	}
+	cms := cs.CoreV1().ConfigMaps(mailRecordsNamespace)
+	have, err := cms.Get(ctx, records+mailRecordsStatus, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	want := map[string]string{
+		"state": s.State, "reason": s.Reason, "zone": s.Zone, "observedResourceVersion": s.Version,
+	}
+	if len(s.Replaced) > 0 {
+		want["replaced"] = strings.Join(s.Replaced, "\n")
+	}
+	for k, v := range want {
+		if old, ok := have.Data[k]; ok && old == v {
+			delete(want, k)
+		}
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	patch, err := json.Marshal(map[string]any{"data": want})
+	if err != nil {
+		return err
+	}
+	_, err = cms.Patch(ctx, records+mailRecordsStatus, types.MergePatchType, patch, metav1.PatchOptions{})
+	return err
 }
 
 // watchConfigMap signals out, which holds one signal, at every event of one
@@ -98,20 +211,15 @@ func watchConfigMap(ctx context.Context, cs kubernetes.Interface, namespace, nam
 
 // publishOwnMailDomain keeps the SPF, DKIM and DMARC records of this
 // Sovereign's own domain in its own name server equal to what its mail server
-// declares and signs with (SVC-623). The parent has no SOVEREIGN_FQDN and
-// publishes none here.
-func publishOwnMailDomain(ctx context.Context, dns notifydomain.Zones) {
+// declares and signs with (SVC-623), until ctx ends. The parent has no
+// SOVEREIGN_FQDN and publishes none here.
+func publishOwnMailDomain(ctx context.Context, dns notifydomain.OwnZones) {
 	domain := strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN"))
 	records := strings.TrimSpace(os.Getenv("NOTIFY_RECORDS_CONFIGMAP"))
 	if domain == "" || records == "" {
 		return
 	}
 	log := slog.With("domain", domain)
-	zones, ok := dns.(notifydomain.OwnZones)
-	if !ok {
-		log.Error("mail records of the own domain not published: this API has no DNS client")
-		return
-	}
 	cs, err := mailRecordsClient()
 	if err != nil {
 		log.Error("mail records of the own domain not published: no cluster", "err", err)
@@ -126,21 +234,23 @@ func publishOwnMailDomain(ctx context.Context, dns notifydomain.Zones) {
 			log.Error("mail records of the own domain: no watch", "configmap", at[1], "err", err)
 		}
 	}
-	read := func(ctx context.Context) (map[string]string, string, error) { return readOwnMailRecords(ctx, records) }
-	go notifydomain.OwnPublisher{Log: slog.Default(), DNS: zones, Read: read}.Run(ctx, domain, changed)
+	notifydomain.OwnPublisher{
+		Log:  slog.Default(),
+		DNS:  dns,
+		Read: func(ctx context.Context) (notifydomain.OwnSources, error) { return readOwnMailRecords(ctx, records) },
+		Report: func(ctx context.Context, s notifydomain.OwnStatus) error {
+			return reportOwnMailRecords(ctx, records, s)
+		},
+	}.Run(ctx, domain, changed)
 }
 
 // publishNotifyDomain publishes the sender domain this Sovereign offers to its
-// children (NOTIFY_OFFER_DOMAIN, ADR-0044 N12). Without a DNS client
-// or the name of the records document it says so and offers nothing: a repeat
-// cannot change that.
+// children (NOTIFY_OFFER_DOMAIN, ADR-0044 N12). Without the name of
+// the records document it says so and offers nothing: a repeat cannot change that.
+// It works until ctx ends.
 func publishNotifyDomain(ctx context.Context, dns notifydomain.Zones) {
 	domain := strings.TrimSpace(os.Getenv("NOTIFY_OFFER_DOMAIN"))
 	if domain == "" {
-		return
-	}
-	if dns == nil {
-		slog.Error("notification domain not offered: this API has no DNS client", "domain", domain)
 		return
 	}
 	records := strings.TrimSpace(os.Getenv("NOTIFY_RECORDS_CONFIGMAP"))
@@ -156,5 +266,5 @@ func publishNotifyDomain(ctx context.Context, dns notifydomain.Zones) {
 			slog.Error("notification domain: no watch", "configmap", records, "err", err)
 		}
 	}
-	go notifydomain.Publisher{Log: slog.Default(), DNS: dns, Read: read}.Run(ctx, domain, changed)
+	notifydomain.Publisher{Log: slog.Default(), DNS: dns, Read: read}.Run(ctx, domain, changed)
 }

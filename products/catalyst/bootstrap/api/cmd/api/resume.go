@@ -24,6 +24,6 @@ func resumeAfterRestart(ctx context.Context, h *handler.Handler) {
 	handler.StartRestored(h)
 	h.ResumeInterruptedCutover(ctx)
 	handler.StartNotificationCallers(h)
-	publishNotifyDomain(ctx, handler.PowerDNSZones(h))
-	publishOwnMailDomain(ctx, handler.PowerDNSZones(h))
+	go publishNotifyDomain(ctx, mailZones{})
+	go publishOwnMailDomain(ctx, mailZones{})
 }

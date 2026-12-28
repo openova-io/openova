@@ -94,7 +94,8 @@ generatedSecrets:
             reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "cert-manager"
           data:
             api-key: "{{ .password }}"
-      # SOV-330: mounted by the writers of Organization names in catalyst-system.
+      # SOV-330: mounted by the writers of Organization names in catalyst-system,
+      # and always by catalyst-api, which writes the mail records with it (SVC-623).
       - name: powerdns-org-dns-api-key
         template:
           labels:

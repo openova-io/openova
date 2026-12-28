@@ -224,7 +224,9 @@ notifyDomain:
 # server and writes the public halves into the ConfigMap of the records
 # (templates/mail-domain.yaml). The control-plane API publishes the three records
 # below in the Sovereign's own name server and writes them again when an address
-# or a key changes. The private keys never leave the server's data volume.
+# or a key changes. It says how far it is in a second ConfigMap, <records>-status,
+# and the setup Job is green only when the newest records are published. The
+# private keys never leave the server's data volume.
 dns:
   dkim:
     # Selectors of the RSA and the Ed25519 key. They name a key when it is made;
@@ -242,7 +244,8 @@ dns:
     # so no mailbox of its own domain can receive one.
     rua: ""
   publish:
-    # false = no record is published; the ConfigMap below lists them.
+    # false = no record is published and the Job does not wait for one; the
+    # ConfigMap below lists them.
     enabled: true
 
 # ─── Service exposure ────────────────────────────────────────────────────
@@ -285,7 +288,8 @@ dnsRecords:
 # hours were measured to be too short on an installation of two regions. The
 # deadline is therefore 7 days (604800 s), and the retries outlast it, so the
 # deadline is the one bound: a run that waits for the server takes 300 to 420 s
-# (60 tries of 5 s and up to 2 s), a run that fails at once is followed by a
+# (60 tries of 5 s and up to 2 s), one that waits for the published records 100 to
+# 300 s more, a run that fails at once is followed by a
 # pause of 300 s after the first few, and 604800 / 300 = 2016, so 2100. A Job
 # that failed is never run again under the same name. The release never waits
 # for the Job.

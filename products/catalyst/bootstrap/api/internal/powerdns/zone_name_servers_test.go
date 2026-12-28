@@ -44,16 +44,16 @@ func TestZoneNameServersReadsTheEnabledNSSetAtTheApex(t *testing.T) {
 // server that does not filter.
 func TestTXTRecords(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if q := r.URL.Query(); q.Get("rrset_name") != "a.omani.homes." || q.Get("rrset_type") != "TXT" {
+		if q := r.URL.Query(); q.Get("rrset_name") != "a.example.org." || q.Get("rrset_type") != "TXT" {
 			t.Errorf("query %v", q)
 		}
-		_, _ = w.Write([]byte(`{"name":"omani.homes.","rrsets":[
-			{"name":"a.omani.homes.","type":"TXT","records":[{"content":"\"v=spf1 -all\"","disabled":false}]},
-			{"name":"a.omani.homes.","type":"A","records":[{"content":"192.0.2.1","disabled":false}]},
-			{"name":"b.omani.homes.","type":"TXT","records":[{"content":"\"x\"","disabled":false}]}]}`))
+		_, _ = w.Write([]byte(`{"name":"example.org.","rrsets":[
+			{"name":"a.example.org.","type":"TXT","records":[{"content":"\"v=spf1 -all\"","disabled":false}]},
+			{"name":"a.example.org.","type":"A","records":[{"content":"192.0.2.1","disabled":false}]},
+			{"name":"b.example.org.","type":"TXT","records":[{"content":"\"x\"","disabled":false}]}]}`))
 	}))
 	defer srv.Close()
-	got, err := newClient(srv, "k", "").TXTRecords(context.Background(), "omani.homes", "a.omani.homes")
+	got, err := newClient(srv, "k", "").TXTRecords(context.Background(), "example.org", "a.example.org")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,7 +5,8 @@ hook-succeeded would be deleted as soon as it was created, before the Job
 could use it.
 
   - Role in the release namespace: read the submission Secret, patch the
-    dns-records ConfigMap (DKIM public key write-back), read the mail
+    dns-records ConfigMap (DKIM public key write-back), read its status
+    ConfigMap (what the control-plane API published), read the mail
     Service (its cluster address for the pin). With a conformance mailbox
     (conformanceMailbox.user): create its Secret, and read it by name.
     The Job never updates or deletes it.
@@ -35,6 +36,12 @@ rules:
     resources: ["configmaps"]
     resourceNames: [{{ include "bp-stalwart-sovereign.dnsRecordsConfigMapName" . | quote }}]
     verbs: ["get", "patch", "update"]
+  {{- if include "bp-stalwart-sovereign.publishEnabled" . }}
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ printf "%s-status" (include "bp-stalwart-sovereign.dnsRecordsConfigMapName" .) | quote }}]
+    verbs: ["get"]
+  {{- end }}
   - apiGroups: [""]
     resources: ["services"]
     resourceNames: ["{{ include "bp-stalwart-sovereign.fullname" . }}-mail"]

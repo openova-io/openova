@@ -32,6 +32,9 @@ type nameServer struct {
 	sets   map[string][]powerdns.Record
 	writes int
 	deaf   bool // accepts a write and does not keep it
+
+	status  OwnStatus // the last one reported
+	refused error     // the answer to a report
 }
 
 func (n *nameServer) ZoneExists(_ context.Context, name string) (bool, error) {
@@ -66,7 +69,13 @@ func (n *nameServer) values(name string) []string {
 
 func ownPublisher(n *nameServer, data map[string]string, registry *string) OwnPublisher {
 	return OwnPublisher{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), DNS: n,
-		Read: func(context.Context) (map[string]string, string, error) { return data, *registry, nil }}
+		Read: func(context.Context) (OwnSources, error) {
+			return OwnSources{Records: data, Version: "7", Registry: *registry}, nil
+		},
+		Report: func(_ context.Context, s OwnStatus) error {
+			n.status = s
+			return n.refused
+		}}
 }
 
 // TestOwnPublishFollowsItsSources: the records are written once, left alone
@@ -89,6 +98,10 @@ func TestOwnPublishFollowsItsSources(t *testing.T) {
 		}
 	}
 	step("first", 1)
+	if s := n.status; s.State != OwnPublished || s.Version != "7" || s.Zone != "example.org" ||
+		!slices.Equal(s.Replaced, []string{ownDomain + ": v=spf1 ip4:192.0.2.1 -all"}) {
+		t.Errorf("status after the first write %+v", s)
+	}
 	if got := n.values(ownDomain); !slices.Equal(got, []string{"site-verification=1", ownSPFValue}) {
 		t.Errorf("apex TXT %q", got)
 	}
@@ -129,9 +142,6 @@ func TestOwnPublishWritesNothing(t *testing.T) {
 		"another domain":      {own: strings.Replace(ownJSON, ownDomain, "x.example.org", 1), dkim: ownDKIM("b25l"), registry: ownRegistry, want: ErrOwnNotOffered},
 		"no keys yet":         {own: ownJSON, registry: ownRegistry, want: ErrNotReady},
 		"one key only":        {own: ownJSON, dkim: `{"domain":"cloud.example.org","records":[{"selector":"a","value":"v=DKIM1; k=rsa; h=sha256; p=eA=="}]}`, registry: ownRegistry, want: ErrNotReady},
-		"no registry":         {own: ownJSON, dkim: ownDKIM("b25l")},
-		"registry is empty":   {own: ownJSON, dkim: ownDKIM("b25l"), registry: `{"regions":[]}`},
-		"address is no IP":    {own: ownJSON, dkim: ownDKIM("b25l"), registry: `{"regions":[{"egressAddresses":["a +all"]}]}`},
 		"DMARC is not DMARC1": {own: strings.Replace(ownJSON, "v=DMARC1; p=", "p=", 1), dkim: ownDKIM("b25l"), registry: ownRegistry},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -144,7 +154,70 @@ func TestOwnPublishWritesNothing(t *testing.T) {
 			if n.writes != 0 {
 				t.Errorf("%d writes", n.writes)
 			}
+			if s := n.status; s.State == OwnPublished || s.State == "" || s.Reason == "" {
+				t.Errorf("status %+v", s)
+			}
 		})
+	}
+}
+
+// TestOwnPublishWithoutAnAddress: DKIM and DMARC need no network registry and
+// are written without it; SPF stays as it is, and the outcome is a failure.
+func TestOwnPublishWithoutAnAddress(t *testing.T) {
+	for name, registry := range map[string]string{
+		"no registry":       "",
+		"registry is empty": `{"regions":[]}`,
+		"address is no IP":  `{"regions":[{"egressAddresses":["a +all"]}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			const old = "v=spf1 ip4:192.0.2.1 -all"
+			n := &nameServer{sets: map[string][]powerdns.Record{ownDomain: {{Content: `"` + old + `"`}}}}
+			p := ownPublisher(n, map[string]string{KeyOwn: ownJSON, KeyOwnDKIM: ownDKIM("b25l")}, &registry)
+			for range 2 {
+				if _, err := p.Publish(context.Background(), ownDomain); err == nil {
+					t.Error("no error without an address")
+				}
+			}
+			if n.status.State != OwnWaiting || !strings.Contains(n.status.Reason, "registry") {
+				t.Errorf("status %+v", n.status)
+			}
+			if n.writes != 1 || len(n.values("_dmarc."+ownDomain)) != 1 || len(n.values("b._domainkey."+ownDomain)) != 1 {
+				t.Errorf("%d writes, zone %v", n.writes, n.sets)
+			}
+			if got := n.values(ownDomain); !slices.Equal(got, []string{old}) {
+				t.Errorf("apex TXT %q", got)
+			}
+		})
+	}
+}
+
+// TestOwnPublishAloneAtItsNames: beside our DKIM or DMARC value no other one
+// stays, and each value that goes is named.
+func TestOwnPublishAloneAtItsNames(t *testing.T) {
+	n, registry := &nameServer{sets: map[string][]powerdns.Record{
+		"_dmarc." + ownDomain:       {{Content: `"v=DMARC1; p=reject"`}, {Content: `"odd"`}},
+		"a._domainkey." + ownDomain: {{Content: `"k=rsa; p=b2xk"`}},
+	}}, ownRegistry
+	if _, err := ownPublisher(n, map[string]string{KeyOwn: ownJSON, KeyOwnDKIM: ownDKIM("b25l")}, &registry).Publish(context.Background(), ownDomain); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.values("_dmarc." + ownDomain); !slices.Equal(got, []string{"v=DMARC1; p=quarantine"}) {
+		t.Errorf("DMARC %q", got)
+	}
+	if got := n.values("a._domainkey." + ownDomain); len(got) != 1 || !strings.Contains(got[0], rsaKey) {
+		t.Errorf("DKIM %q", got)
+	}
+	want := []string{"_dmarc." + ownDomain + ": v=DMARC1; p=reject", "_dmarc." + ownDomain + ": odd", "a._domainkey." + ownDomain + ": k=rsa; p=b2xk"}
+	if !slices.Equal(n.status.Replaced, want) {
+		t.Errorf("replaced %q", n.status.Replaced)
+	}
+}
+
+// TestOwnPublishReportFails: an outcome that nobody can read is tried again.
+func TestOwnPublishReportFails(t *testing.T) {
+	n, registry := &nameServer{sets: map[string][]powerdns.Record{}, refused: errors.New("refused")}, ownRegistry
+	if _, err := ownPublisher(n, map[string]string{KeyOwn: ownJSON, KeyOwnDKIM: ownDKIM("b25l")}, &registry).Publish(context.Background(), ownDomain); !errors.Is(err, n.refused) {
+		t.Errorf("error %v", err)
 	}
 }
 

@@ -9,6 +9,7 @@ the domain it sends from:
   dmarcRecord         the DMARC record of the domain
   mailDomainEnv       the environment of step 7; refuses values that cannot work
   mailDomainSignStep  step 7 of the setup Job's script
+  mailDomainPublishedStep  step 9 of it, only with publishEnabled
 
 Step 7 makes the two DKIM signatures rsa-<domain> and ed25519-<domain>. The
 server makes the key pairs itself, and its own rule signs the mail of a local
@@ -27,8 +28,13 @@ Sovereign's own name server when they differ, and reads them back. After a
 lost mail volume the next run of the Job makes new keys and writes them into
 the ConfigMap, and the records follow.
 
-A failure of step 7 ends the run with exit 1: a green Job means a domain that is
-signed and whose public keys are handed over. MX is not published: with the mail
+The API says how far it is in the ConfigMap <records>-status: state, reason,
+zone, observedResourceVersion and replaced (a value of another hand it took
+away). Step 9 reads it and ends the run with exit 1 until it says Published for
+the version of the records ConfigMap that is there now.
+
+A failure of step 7 or 9 ends the run with exit 1: a green Job means a domain
+that is signed and whose records are published. MX is not published: with the mail
 Service as a ClusterIP the domain has no path for mail from outside.
 */ -}}
 
@@ -168,4 +174,50 @@ for role in postmaster abuse; do
   fi
 done
 log "addresses postmaster and abuse of ${SOVEREIGN_FQDN} present"
+{{- end -}}
+
+{{- define "bp-stalwart-sovereign.mailDomainPublishedStep" -}}
+{{- if include "bp-stalwart-sovereign.publishEnabled" . }}
+
+# 9. The control-plane API has published the records of the domain. Step 7
+# defines api_login and RECORDS. At most 20 looks of at most 15 s each: with the
+# 420 s of step 1 a run stays below the deadline of the CronJob's runs.
+look() { # <url>: its answer in /tmp/answer.json; sets code
+  code="$(api_login | curl -sS -m 5 -K - --cacert "${CACERT}" -o /tmp/answer.json -w '%{http_code}' "$1")" || code=000
+}
+value() { # <key>: its string value in /tmp/answer.json
+  grep -oE "\"$1\": *\"([^\"\\\\]|\\\\.)*\"" /tmp/answer.json | head -1 | sed 's/^"[^"]*": *"//; s/"$//'
+}
+published=0
+why="the control-plane API has reported nothing yet"
+for i in $(seq 1 20); do
+  look "${RECORDS}"
+  wanted="$(value resourceVersion)"
+  if [ "${code}" != "200" ] || [ -z "${wanted}" ]; then
+    why="the records ConfigMap cannot be read (HTTP ${code})"
+  else
+    look "${RECORDS}-status"
+    state="$(value state)"
+    if [ "${code}" != "200" ]; then
+      why="the ConfigMap ${DNS_RECORDS_CONFIGMAP}-status cannot be read (HTTP ${code})"
+    elif [ -z "${state}" ]; then
+      why="the control-plane API has reported nothing yet"
+    elif [ "${state}" != "Published" ]; then
+      why="the control-plane API reports ${state}: $(value reason)"
+    elif [ "$(value observedResourceVersion)" != "${wanted}" ]; then
+      why="the control-plane API has not published the newest records yet"
+    else
+      published=1
+      break
+    fi
+  fi
+  sleep 5
+done
+rm -f /tmp/answer.json
+if [ "${published}" != "1" ]; then
+  log "the DNS records of ${SOVEREIGN_FQDN} are not published: ${why}; the Job retries"
+  exit 1
+fi
+log "the DNS records of ${SOVEREIGN_FQDN} are published"
+{{- end }}
 {{- end -}}

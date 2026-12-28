@@ -33,14 +33,43 @@ type OwnZones interface {
 	TXTRecords(ctx context.Context, zone, name string) ([]powerdns.Record, error)
 }
 
+// OwnSources is what the publisher reads: the data and the version of the mail
+// server's records ConfigMap (no version: there is none) and the JSON document
+// of the network registry.
+type OwnSources struct {
+	Records  map[string]string
+	Version  string
+	Registry string
+}
+
+// The states of OwnStatus.
+const (
+	OwnPublished  = "Published"
+	OwnWaiting    = "Waiting"
+	OwnNotOffered = "NotOffered"
+)
+
+// OwnStatus is the outcome of one comparison, for a person and for the mail
+// server's setup Job.
+type OwnStatus struct {
+	State  string
+	Reason string
+	Zone   string
+	// Version is the version of the records ConfigMap this outcome belongs to.
+	Version string
+	// Replaced names each value someone else had published and this one took
+	// the place of.
+	Replaced []string
+}
+
 // OwnPublisher keeps the SPF, DKIM and DMARC records of the Sovereign's own
 // mail domain equal to what its mail server declares and signs with.
 type OwnPublisher struct {
-	Log *slog.Logger
-	DNS OwnZones
-	// Read gives the data of the mail server's records ConfigMap and the JSON
-	// document of the network registry.
-	Read func(ctx context.Context) (records map[string]string, registry string, err error)
+	Log  *slog.Logger
+	DNS  OwnZones
+	Read func(ctx context.Context) (OwnSources, error)
+	// Report leaves the outcome where others can read it.
+	Report func(ctx context.Context, s OwnStatus) error
 }
 
 // Run publishes the records now and again after each signal of changed.
@@ -50,62 +79,86 @@ func (p OwnPublisher) Run(ctx context.Context, domain string, changed <-chan str
 	})
 }
 
-// Publish compares the public records once with the declared ones and writes the
-// sets that differ. It names the zone it wrote into, or "" when all were right.
-// While a key or an address is missing it writes nothing: the records that are
-// there stay.
+// Publish compares the public records once with the declared ones, writes the
+// sets that differ and reports the outcome. It names the zone it wrote into, or
+// "" when all were right. While a DKIM key is missing it writes nothing: the
+// records that are there stay. Without an address of the network registry it
+// writes DKIM and DMARC and still fails, so that SPF is tried again.
 func (p OwnPublisher) Publish(ctx context.Context, domain string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
-	defer cancel()
 	domain = strings.TrimSuffix(domain, ".")
-	data, registry, err := p.Read(ctx)
-	if err != nil {
+	bounded, cancel := context.WithTimeout(ctx, publishTimeout)
+	defer cancel()
+	src, err := p.Read(bounded)
+	st := OwnStatus{State: OwnPublished, Version: src.Version}
+	wrote := false
+	if err == nil {
+		st.Zone, wrote, st.Replaced, err = p.publish(bounded, src, domain)
+	}
+	for _, r := range st.Replaced {
+		p.Log.Warn("a mail record of someone else was replaced", "domain", domain, "record", r)
+	}
+	switch {
+	case errors.Is(err, ErrOwnNotOffered):
+		st.State, st.Reason = OwnNotOffered, err.Error()
+	case err != nil:
+		st.State, st.Reason = OwnWaiting, err.Error()
+	}
+	if src.Version != "" {
+		if rerr := p.Report(ctx, st); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("notifydomain: status: %w", rerr))
+		}
+	}
+	if err != nil || !wrote {
 		return "", err
 	}
-	want, err := OwnRecords(data, registry, domain)
-	if err != nil {
-		return "", err
-	}
-	zone, err := closestZone(ctx, p.DNS, domain)
-	if err != nil {
-		return "", err
-	}
-	stale, err := p.stale(ctx, zone, want)
-	if err != nil || len(stale) == 0 {
-		return "", err
-	}
-	if err := p.DNS.PatchRRSets(ctx, zone, stale); err != nil {
-		return "", err
-	}
-	if stale, err = p.stale(ctx, zone, want); err != nil {
-		return "", err
-	}
-	if len(stale) > 0 {
-		return "", fmt.Errorf("the name server does not give %s back as written", stale[0].Name)
-	}
-	return zone, nil
+	return st.Zone, nil
 }
 
-// stale gives the sets of want that the zone does not hold. A value of another
-// kind under the same name stays: only a value of the same version tag (v=spf1,
-// v=DKIM1, v=DMARC1) is replaced.
-func (p OwnPublisher) stale(ctx context.Context, zone string, want []powerdns.RRSet) ([]powerdns.RRSet, error) {
-	var out []powerdns.RRSet
+func (p OwnPublisher) publish(ctx context.Context, src OwnSources, domain string) (zone string, wrote bool, replaced []string, err error) {
+	want, missing := OwnRecords(src.Records, src.Registry, domain)
+	if len(want) == 0 {
+		return "", false, nil, missing
+	}
+	if zone, err = closestZone(ctx, p.DNS, domain); err != nil {
+		return "", false, nil, err
+	}
+	stale, lost, err := p.stale(ctx, zone, domain, want)
+	if err != nil || len(stale) == 0 {
+		return zone, false, nil, errors.Join(err, missing)
+	}
+	if err := p.DNS.PatchRRSets(ctx, zone, stale); err != nil {
+		return zone, false, nil, err
+	}
+	if stale, _, err = p.stale(ctx, zone, domain, want); err == nil && len(stale) > 0 {
+		err = fmt.Errorf("the name server does not give %s back as written", stale[0].Name)
+	}
+	return zone, true, lost, errors.Join(err, missing)
+}
+
+// stale gives the sets of want that the zone does not hold, and the values that
+// writing them removes. At the domain itself a value of another kind stays: only
+// one of the same version tag (v=spf1) is replaced. The names of DKIM and DMARC
+// hold our value alone, because a receiver ignores a name that holds two.
+func (p OwnPublisher) stale(ctx context.Context, zone, domain string, want []powerdns.RRSet) (out []powerdns.RRSet, lost []string, err error) {
 	for _, w := range want {
-		have, err := p.DNS.TXTRecords(ctx, zone, strings.TrimSuffix(w.Name, "."))
+		name := strings.TrimSuffix(w.Name, ".")
+		have, err := p.DNS.TXTRecords(ctx, zone, name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		value := unquote(w.Records[0].Content)
 		merged, right := w.Records, 0
 		for _, r := range have {
 			switch v := unquote(r.Content); {
-			case versionTag(v) != versionTag(value):
+			case name == domain && versionTag(v) != versionTag(value):
 				merged = append(merged, r)
 			case v == value && !r.Disabled:
 				right++
 			default:
-				right = -len(have) // a stale value of ours: write the set
+				right = -len(have) // a stale value: write the set
+				if v != value {
+					lost = append(lost, name+": "+v)
+				}
 			}
 		}
 		if right != 1 {
@@ -113,7 +166,7 @@ func (p OwnPublisher) stale(ctx context.Context, zone string, want []powerdns.RR
 			out = append(out, w)
 		}
 	}
-	return out, nil
+	return out, lost, nil
 }
 
 func versionTag(v string) string {
@@ -138,7 +191,8 @@ type ownDoc struct {
 	} `json:"dmarc"`
 }
 
-// OwnRecords gives the SPF, DMARC and DKIM sets of domain.
+// OwnRecords gives the DMARC, DKIM and SPF sets of domain. Where only the address
+// for SPF is missing it gives the others together with the error.
 func OwnRecords(data map[string]string, registry, domain string) ([]powerdns.RRSet, error) {
 	if strings.TrimSpace(data[KeyOwn]) == "" {
 		return nil, ErrOwnNotOffered
@@ -156,14 +210,7 @@ func OwnRecords(data map[string]string, registry, domain string) ([]powerdns.RRS
 	if !txtValue.MatchString(d.DMARC.Value) || !strings.HasPrefix(d.DMARC.Value, "v=DMARC1; p=") {
 		return nil, fmt.Errorf("notifydomain: %s: dmarc is not a v=DMARC1 record", KeyOwn)
 	}
-	spf, err := ownSPF(d.SPF.Value, registry)
-	if err != nil {
-		return nil, err
-	}
-	sets := []powerdns.RRSet{
-		set(domain, "TXT", quote(spf)),
-		set("_dmarc."+domain, "TXT", quote(d.DMARC.Value)),
-	}
+	sets := []powerdns.RRSet{set("_dmarc."+domain, "TXT", quote(d.DMARC.Value))}
 	if strings.TrimSpace(data[KeyOwnDKIM]) == "" {
 		return nil, ErrNotReady
 	}
@@ -181,7 +228,11 @@ func OwnRecords(data map[string]string, registry, domain string) ([]powerdns.RRS
 		}
 		sets = append(sets, set(r.Selector+"._domainkey."+domain, "TXT", quote(r.Value)))
 	}
-	return sets, nil
+	spf, err := ownSPF(d.SPF.Value, registry)
+	if err != nil {
+		return sets, err
+	}
+	return append(sets, set(domain, "TXT", quote(spf))), nil
 }
 
 // ownSPF gives the SPF value of the document. Where the chart names no address

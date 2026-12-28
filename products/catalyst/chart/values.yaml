@@ -54,7 +54,8 @@ global:
   # decided that this Sovereign's Organization names live in zones its own
   # PowerDNS serves; catalyst-api and the organization controller then write
   # every name there with the key generated in the cluster (the copy
-  # powerdns-org-dns-api-key of bp-powerdns), never to the parent. `central`:
+  # powerdns-org-dns-api-key of bp-powerdns; catalyst-api mounts it in every mode,
+  # for the mail records), never to the parent. `central`:
   # the central write of a Sovereign of two regions or created before.
   orgDNS: central
   # wildcardCertIssuer (WILDCARD_CERT_ISSUER): with orgDNS local, the issuer of
