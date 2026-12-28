@@ -71,7 +71,7 @@ func silentCloud(t *testing.T, without ...string) []byte {
 // packVariables are the names of the variables the repository's pack declares.
 func packVariables(t *testing.T, provider string) []string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(repoRoot, "infra", "providers", provider, "variables.tf"))
+	raw, err := os.ReadFile(filepath.Join(repoRoot, "infra", "providers", provider, "variables.tf")) // #nosec G304 -- a file of this repository
 	must(t, err)
 	var names []string
 	for _, m := range regexp.MustCompile(`(?m)^variable\s+"([^"]+)"`).FindAllSubmatch(raw, -1) {
