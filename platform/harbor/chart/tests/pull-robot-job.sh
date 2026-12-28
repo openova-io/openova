@@ -80,7 +80,6 @@ assert env["HARBOR_CORE_URL"] == "http://harbor-core.harbor.svc.cluster.local", 
 vols = {v["name"]: v for v in pod["volumes"]}
 assert vols["harbor-admin"]["csi"]["volumeAttributes"]["secretProviderClass"] == spc["metadata"]["name"] == "harbor-pull-robot-admin", vols["harbor-admin"]
 open(sys.argv[2], "w").write(c["args"][0])
-assert env["SOVEREIGN_CONSUME"] in ("origin", "local") and env["HOSTED_IMAGES"] == "ghcr.io/openova-io/openova", env
 print("%s | %s | %s | %s/%s" % (job["metadata"]["name"], env["ROBOT_NAME"], env["LOCAL_REGISTRY_HOST"], ns, name))
 PY
 }
@@ -114,8 +113,9 @@ echo "[pull-robot] Case 4b: the switch to the own registry runs the Job again (S
 render --set pullRobot.host=$HOST --set pullRobot.consume=local > "$TMP/4b.yaml"
 r4b="$(inspect "$TMP/4b.yaml" "$TMP/4b.sh")"
 [ "${r4b%% | *}" != "${r2%% | *}" ] || fail "consume=local renders the same Job name, so the finished Job never runs again"
-consume_of() { yq -N 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "SOVEREIGN_CONSUME") | .value' "$1"; }
-[ "$(consume_of "$TMP/4b.yaml")" = local ] && [ "$(consume_of "$TMP/2.yaml")" = origin ] || fail "the Job's SOVEREIGN_CONSUME is not pullRobot.consume"
+env_of() { V="$2" yq -N 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == strenv(V)) | .value' "$1"; }
+[ "$(env_of "$TMP/4b.yaml" SOVEREIGN_CONSUME)" = local ] && [ "$(env_of "$TMP/2.yaml" SOVEREIGN_CONSUME)" = origin ] || fail "the Job's SOVEREIGN_CONSUME is not pullRobot.consume"
+[ "$(env_of "$TMP/4b.yaml" HOSTED_IMAGES)" = ghcr.io/openova-io/openova ] || fail "the Job does not name the first-party images"
 
 echo "[pull-robot] Case 5: enabled=false"
 nothing "$TMP/5.yaml" --set pullRobot.host=$HOST --set pullRobot.enabled=false \
@@ -326,15 +326,13 @@ count() { grep -c -x -F "$1" "$ST/calls.log" || true; }
 check_entry() {
   python3 - "$ST" "$HOST" "$GHCR" "$@" <<'PY'
 import base64, json, sys
-st, host, ghcr = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
-own = [host] + sys.argv[4:]  # every key that holds the robot's login
+st, host, ghcr, own = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), sys.argv[2:3] + sys.argv[4:]
 s = json.load(open(st + "/secret.json"))
 auths = json.loads(base64.b64decode(s["data"][".dockerconfigjson"]))["auths"]
 (robot,) = [r for r in json.load(open(st + "/harbor.json"))["robots"] if r["name"] == "robot$local-pull"]
 want = {"username": robot["name"], "password": robot["secret"],
         "auth": base64.b64encode((robot["name"] + ":" + robot["secret"]).encode()).decode()}
-for key in own:
-    assert auths.get(key) == want, (key, auths.get(key), want)
+assert [auths.get(k) for k in own] == [want] * len(own), (own, auths, want)
 assert auths["ghcr.io"] == ghcr, "the ghcr.io entry changed"
 assert sorted(auths) == sorted(["ghcr.io"] + own), sorted(auths)
 PY
