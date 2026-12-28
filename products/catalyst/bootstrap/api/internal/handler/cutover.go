@@ -2169,8 +2169,9 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 	// the step. This is the seam that survives catalyst-api Pod restarts:
 	//
 	//   1. If a Complete=True Job exists with the cutover.openova.io/step
-	//      label, write success to the durable ConfigMap and return
-	//      WITHOUT creating a new Job (no re-running 10-min holds).
+	//      label, take it over WITHOUT creating a new Job (no re-running
+	//      10-min holds). What the step proves after its Job is proven
+	//      again: an ended Job alone is not the step's success (SOV-671).
 	//   2. If only a Failed Job exists, surface the failure — the
 	//      engine's halt semantics are unchanged from the pre-fix path.
 	//   3. If a non-terminal Job exists, attach the watch to that Job
@@ -2179,6 +2180,7 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 	//
 	// For DaemonSet-wait steps this is a no-op (the chart owns the
 	// DaemonSet lifecycle; we only wait for ready).
+	var ended *batchv1.Job // the step's Job, when an earlier run ended it well
 	if step.mode == cutoverModeJob {
 		// #5437 — the Complete-Job adoption below is a SECOND skip path, and it
 		// would silently undo the engine's re-run decision: a snapshot step
@@ -2213,44 +2215,7 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 		}
 		if job, cond, terminal := findExistingTerminalJobForStep(ctx, deps, step.stepName); terminal {
 			finishedAt := jobCompletionTime(job)
-			if cond == batchv1.JobComplete {
-				// Recover the step's startedAt from the durable ConfigMap
-				// if present, otherwise stamp it with the Job's CreationTimestamp
-				// as a fallback so audit rows remain populated.
-				priorStatus, _ := readCutoverStatus(ctx, deps)
-				startedAt := priorStatus["step."+step.stepName+".startedAt"]
-				if startedAt == "" {
-					if !job.CreationTimestamp.IsZero() {
-						startedAt = job.CreationTimestamp.UTC().Format(time.RFC3339)
-					} else {
-						startedAt = finishedAt.Format(time.RFC3339)
-					}
-				}
-				if err := patchCutoverStatus(ctx, deps, map[string]string{
-					"step." + step.stepName + ".startedAt":  startedAt,
-					"step." + step.stepName + ".finishedAt": finishedAt.Format(time.RFC3339),
-					"step." + step.stepName + ".result":     "success",
-					"step." + step.stepName + ".jobName":    job.Name,
-				}); err != nil {
-					return fmt.Errorf("status patch (resume-success): %w", err)
-				}
-				h.publishCutoverEvent(bus, cutoverEvent{
-					Time:    finishedAt.Format(time.RFC3339),
-					Phase:   cutoverPhaseStepFinished,
-					Level:   "info",
-					Step:    step.stepName,
-					JobName: job.Name,
-					Message: fmt.Sprintf("step %s already completed by prior Job %s; advancing without re-running", step.stepName, job.Name),
-				})
-				// Project the carried-over success onto the Cutover group
-				// so a resumed cutover shows the step succeeded (#3646).
-				h.projectCutoverStepStarted(step,
-					fmt.Sprintf("step %s recovered from prior Job %s", step.stepName, job.Name), finishedAt)
-				h.projectCutoverStepFinished(step, "success",
-					fmt.Sprintf("step %s already completed by prior Job %s", step.stepName, job.Name), finishedAt)
-				return nil
-			}
-			// cond == batchv1.JobFailed.
+			// cond == batchv1.JobFailed (a Complete Job is taken over below).
 			//
 			// #3379: re-run the step (delete the prior Job + fall
 			// through to mint a fresh one) when EITHER:
@@ -2279,7 +2244,9 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 			// Every step's PodSpec is idempotent state-ensure logic, so
 			// re-running is safe (already-pushed images are no-op skopeo
 			// copies; already-pivoted HRs are SKIP patches).
-			if jobFailedTransiently(job) || operatorRetry {
+			if cond == batchv1.JobComplete {
+				ended = job
+			} else if jobFailedTransiently(job) || operatorRetry {
 				reason := "failed transiently (deadline exceeded)"
 				if !jobFailedTransiently(job) {
 					reason = "failed (operator-initiated retry)"
@@ -2327,9 +2294,8 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 				// PRIOR ATTEMPT, so the durable rows it writes have to make
 				// that legible. Two fields did the opposite:
 				//
-				//   startedAt was never patched at all. The JobComplete
-				//   branch directly above carefully recovers it; this one
-				//   left it "". A step whose row reads result=failed +
+				//   startedAt was never patched at all, it was
+				//   left "". A step whose row reads result=failed +
 				//   finishedAt=<set> + startedAt="" is a step that finished
 				//   without ever starting, which is precisely the shape of
 				//   "no Job ran this attempt" — the single most useful fact
@@ -2382,7 +2348,9 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 		// Prefer attaching to a still-running Job from a prior process
 		// lifetime over minting a new one. This avoids the t40 failure
 		// mode where two Jobs ran the SAME 10-min hold back-to-back.
-		attachToExisting = findExistingRunningJobForStep(ctx, deps, step.stepName)
+		if attachToExisting = ended; ended == nil {
+			attachToExisting = findExistingRunningJobForStep(ctx, deps, step.stepName)
+		}
 		if attachToExisting != nil {
 			jobOrDS = attachToExisting.Name
 			// #6288 — the step started when its Job did, not when this
@@ -2399,19 +2367,22 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 	}
 
 	begin := map[string]string{
-		"step." + step.stepName + ".startedAt": startedAt.Format(time.RFC3339),
-		"step." + step.stepName + ".result":    "running",
-		"step." + step.stepName + ".jobName":   jobOrDS,
+		"step." + step.stepName + ".startedAt":  startedAt.Format(time.RFC3339),
+		"step." + step.stepName + ".finishedAt": "", // a repeated step has no end yet
+		"step." + step.stepName + ".result":     "running",
+		"step." + step.stepName + ".jobName":    jobOrDS,
 	}
-	if attachToExisting == nil {
-		begin[cutoverreconcile.OwnerWaitStepKey] = "" // only the new Job says whether it waits
+	if attachToExisting == nil || ended != nil {
+		begin[cutoverreconcile.OwnerWaitStepKey] = "" // only a Job that runs says whether it waits
 	}
 	if err := patchCutoverStatus(ctx, deps, begin); err != nil {
 		return fmt.Errorf("status patch (start): %w", err)
 	}
 
 	startMsg := fmt.Sprintf("step %s started (%s)", step.stepName, step.mode)
-	if attachToExisting != nil {
+	if ended != nil {
+		startMsg = fmt.Sprintf("step %s continues after its Job %s, which ended well on an earlier run and is not run again", step.stepName, ended.Name)
+	} else if attachToExisting != nil {
 		startMsg = fmt.Sprintf("step %s resumed by attaching to in-flight Job %s", step.stepName, attachToExisting.Name)
 	}
 	h.publishCutoverEvent(bus, cutoverEvent{
@@ -2429,6 +2400,9 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 
 	switch step.mode {
 	case cutoverModeJob:
+		if ended != nil {
+			break // nothing to run, to follow or to wait for but the proof below
+		}
 		if attachToExisting == nil {
 			if _, err := createCutoverJob(ctx, deps, step, runEpoch); err != nil {
 				return err
@@ -2452,36 +2426,30 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 		if cond == batchv1.JobFailed {
 			return fmt.Errorf("Job %s/%s reported Failed condition", deps.ns, jobOrDS)
 		}
-		// SOV-250: the commit of SOVEREIGN_CONSUME=local is not the pivot of
-		// the nodes. The step is done when every node lists only the local
-		// registry in its node registry file.
-		if step.stepName == cutoverStepUpstreamFlip {
-			if err := waitForLocalOnlyNodeAcks(ctx, pivotRegions(deps, h.resolveCutoverDeployment, h.coreFactory)); err != nil {
-				return fmt.Errorf("upstream-flip committed but the nodes of DaemonSet %s are not proven local-only in every region: %w",
-					registrypivot.DaemonSetName, err)
-			}
-		}
 	case cutoverModeDaemonSetWait:
 		if err := waitForDaemonSetReady(ctx, deps, jobOrDS); err != nil {
 			return fmt.Errorf("DaemonSet %s/%s did not reach ready in %s: %w",
 				deps.ns, jobOrDS, cutoverDaemonSetTimeout(), err)
 		}
-		// #3671: for the registry-pivot DaemonSet, Ready is necessary but
-		// NOT sufficient — a Ready DS whose loop wrote the v1 (mothership)
-		// file passes the bare ready-wait. Assert every node ACKED the v2
-		// (local-Harbor) swap; fail the step if any node is still on v1. A
-		// re-run after upstream-flip finds the nodes at local-only (SOV-250).
-		if step.stepName == cutoverStepRegistryPivot {
-			if err := waitForRegistryPivotNodeAcks(ctx, deps, jobOrDS, registrypivot.Pivoted()); err != nil {
-				return fmt.Errorf("registry-pivot DaemonSet %s/%s ready but not all nodes acked v2 or local-only in %s: %w",
-					deps.ns, jobOrDS, cutoverDaemonSetTimeout(), err)
-			}
-		}
 	default:
 		return fmt.Errorf("internal error: unknown step mode %q", step.mode)
 	}
 
+	// SOV-671: every run comes through here, also one that took over an ended
+	// Job, so no path writes "success" without the step's proof.
+	proof := cutoverStepProof(h, deps, step.stepName, jobOrDS)
+	if proof != nil {
+		if err := proof(ctx); err != nil {
+			return err
+		}
+	}
+
 	finishedAt := time.Now().UTC()
+	if ended != nil && proof == nil {
+		// The step was done when its Job ended. The time of the takeover would
+		// make an old snapshot look taken in this attempt (#5437).
+		finishedAt = jobCompletionTime(ended)
+	}
 	if err := patchCutoverStatus(ctx, deps, map[string]string{
 		"step." + step.stepName + ".finishedAt": finishedAt.Format(time.RFC3339),
 		"step." + step.stepName + ".result":     "success",
@@ -2502,6 +2470,38 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 	// status up correctly.
 	h.projectCutoverStepFinished(step, "success",
 		fmt.Sprintf("step %s completed", step.stepName), finishedAt)
+	return nil
+}
+
+// cutoverStepProof is the one list of what a step must show after its Job
+// ended or its DaemonSet is ready; nil for a step that is done with that.
+// runCutoverStep asks for it at a first run, at a repetition that finds the Job
+// ended and after another replica stopped in the middle of it. A step that
+// gets such a condition gets its case here, not a check of its own there.
+func cutoverStepProof(h *Handler, deps *cutoverDeps, stepName, dsName string) func(context.Context) error {
+	switch stepName {
+	case cutoverStepRegistryPivot:
+		// #3671: a Ready DaemonSet whose loop wrote the v1 (parent) file is not
+		// a pivot: every node must have ACKED the v2 (local Harbor) file. A
+		// re-run after upstream-flip finds the nodes at local-only (SOV-250).
+		return func(ctx context.Context) error {
+			if err := waitForRegistryPivotNodeAcks(ctx, deps, dsName, registrypivot.Pivoted()); err != nil {
+				return fmt.Errorf("registry-pivot DaemonSet %s/%s ready but not all nodes acked v2 or local-only in %s: %w",
+					deps.ns, dsName, cutoverDaemonSetTimeout(), err)
+			}
+			return nil
+		}
+	case cutoverStepUpstreamFlip:
+		// SOV-250: the commit of SOVEREIGN_CONSUME=local is not the pivot of the
+		// nodes: every node must list only the local registry in its file.
+		return func(ctx context.Context) error {
+			if err := waitForLocalOnlyNodeAcks(ctx, pivotRegions(deps, h.resolveCutoverDeployment, h.coreFactory)); err != nil {
+				return fmt.Errorf("upstream-flip committed but the nodes of DaemonSet %s are not proven local-only in every region: %w",
+					registrypivot.DaemonSetName, err)
+			}
+			return nil
+		}
+	}
 	return nil
 }
 
