@@ -23,21 +23,33 @@
 //
 // The kit's address is the whole place, its scheme and host too: a parent may
 // hand on the kit through a proxy of its own registry, which knows the staged
-// three and not the paths of the rest, so the rest is read from --from as ever.
+// three and not the paths of the rest, so the rest is read where it always is.
 // The kit's registry is trusted no more than --from: the key and the digests
 // judge what either answers.
 //
-// The hosts it dials are --from, --to and the kit's, and the addresses those name:
+// The release lists artifacts of other registries too, by the path the
+// Sovereign's own registry serves them at. An origin that is a Sovereign's
+// registry holds them there; a registry such as ghcr.io does not. With
+// --proxy-projects, --origin-endpoints and --xpkg-path (contract C5:
+// REGISTRY_PROXY_PROJECTS_JSON, ORIGIN_PROXY_ENDPOINTS_JSON, REGISTRY_PATH_XPKG)
+// each is read where a node of the Sovereign pulls it before the cutover: at
+// the endpoint of its registry, at the same path (type sources). An artifact of
+// a registry without a project is read at the host the signed release records
+// for it (release.Artifact.Source), and one whose source nothing names is
+// refused by name, unless --to has it. Without --proxy-projects every artifact
+// but a candidate's three is read from --from at its path.
+//
+// The hosts it dials are --from, --to, the kit's, the endpoints and the
+// recorded sources, and the addresses those name:
 // the token service of a Bearer challenge, the target of a redirect of a
 // read, the upload address of a write; with --pack-repo, that Gitea. No proxy
 // of the environment is used and TLS verification is never turned off: a
-// certificate that neither the system's authorities nor --from-ca (for the
-// kit's registry too) or --to-ca trust is refused at once, without a retry,
+// certificate that neither the system's authorities nor --from-ca (for every
+// registry it reads) or --to-ca trust is refused at once, without a retry,
 // and an https registry is never followed to an address that is not https.
 //
 // Then it copies every artifact release.yaml lists, the kit and, last, the
-// bill itself: <from>/<path>@<digest>, a candidate's three where they are
-// staged, to <to>/<path>@<digest>, never by tag. An artifact whose digest is
+// bill itself: <source>/<path>@<digest> to <to>/<path>@<digest>, never by tag. An artifact whose digest is
 // on --to already is not read again. Every byte read must be of the digest that
 // names it, or the artifact is refused (a tampered artifact is never written).
 // Beside each artifact it
@@ -46,7 +58,8 @@
 // A tag on --to that holds another digest is refused: a tag of a release
 // never moves. Eight artifacts are copied at once; a transient failure (no
 // answer, HTTP 408, 429 or 5xx) is tried three times, then the run fails
-// naming each artifact that was not copied, and the bill is not copied, so a
+// counting the artifacts that were not copied by project and cause and naming
+// each (many of them in the log only), and the bill is not copied, so a
 // registry that holds catalyst-bom:<version> holds the whole release. A run
 // again copies only what is missing and gives the same result.
 //
@@ -90,6 +103,7 @@ type Options struct {
 	Version, Channel string     // the tag of the bill of materials: Version when it is set, else Channel
 	From, To         *registry  // the origin (nil with VerifyOnly) and the Sovereign's registry
 	ReleasePath      string     // REGISTRY_PATH_RELEASE: catalyst-bom lies at <ReleasePath>/catalyst-bom
+	Sources          *sources   // nil: every artifact but a candidate's three is read from From
 	Candidate        *candidate // nil: the release is read below ReleasePath, else its bill, kit and packs where they are staged
 	Key              crypto.PublicKey
 	VerifyOnly       bool
@@ -103,14 +117,14 @@ type Options struct {
 }
 
 // item is one artifact of the closure. src and from: the registry and the
-// repository it is read from, --from and Path but for what a candidate has
-// staged. signed: it must carry a signature that verifies with the release key
-// (the bill and the kit).
+// repository it is read from (closureOf); unknown: why there is none. signed: it
+// must carry a signature that verifies with the release key (the bill and the kit).
 type item struct {
 	release.Artifact
-	src    *registry
-	from   string
-	signed bool
+	src     *registry
+	from    string
+	unknown error
+	signed  bool
 }
 
 func (it item) String() string { return it.Path + "@" + it.Digest }
@@ -220,12 +234,24 @@ func (o Options) billSource() *registry {
 	return o.From
 }
 
-// sources names in one line where the copy reads.
-func (o Options) sources() string {
-	if o.Candidate == nil {
+// readFrom names in one line where the copy reads.
+func (o Options) readFrom(items []item) string {
+	var more, other []string
+	if o.Candidate != nil {
+		more = append(more, fmt.Sprintf("catalyst-bom, catalyst-kit and the provider packs from %s/%s", o.billSource(), o.Candidate.repo))
+	}
+	for _, it := range items {
+		if it.src != nil && it.src != o.From && it.src != o.billSource() {
+			other = append(other, it.src.String())
+		}
+	}
+	if other = uniq(other); len(other) > 0 {
+		more = append(more, "artifacts of other registries from "+strings.Join(other, ", "))
+	}
+	if len(more) == 0 {
 		return o.From.String()
 	}
-	return fmt.Sprintf("%s (catalyst-bom, catalyst-kit and the provider packs from %s/%s)", o.From, o.billSource(), o.Candidate.repo)
+	return fmt.Sprintf("%s (%s)", o.From, strings.Join(more, "; "))
 }
 
 // at is the repository that holds the bill, the kit or the provider pack that a
@@ -313,33 +339,23 @@ func listCharts(rel *release.Release, file string) (int, error) {
 // then the bill of materials last. The kit and the bill carry the version
 // tag and must be signed.
 func (o Options) closureOf(rel *release.Release, bomRepo, bomDigest string) []item {
-	tags, packs := map[string][]string{}, map[string]bool{}
-	var keys []string
-	add := func(a release.Artifact) {
-		k := a.Path + "@" + a.Digest
-		if _, ok := tags[k]; !ok {
-			keys = append(keys, k)
-			tags[k] = nil
-		}
-		tags[k] = append(tags[k], a.Tags...)
-		packs[k] = packs[k] || a.Kind == release.KindProviderPack
-	}
-	for _, a := range rel.Artifacts {
-		add(a)
-	}
-	kitKey := rel.Kit.Path + "@" + rel.Kit.Digest
-	kitTags := append(tags[kitKey], rel.Version)
-	delete(tags, kitKey)
+	kitTags := []string{rel.Version}
 	out := []item{}
-	for _, k := range keys {
-		if t, ok := tags[k]; ok {
-			p, d, _ := strings.Cut(k, "@")
-			src, from := o.From, p
-			if packs[k] {
-				src, from = o.billSource(), o.at(p)
-			}
-			out = append(out, item{Artifact: release.Artifact{Path: p, Digest: d, Tags: uniq(t)}, src: src, from: from})
+	for _, a := range rel.Artifacts { // each path and digest once: release.Validate
+		if a.Path == rel.Kit.Path && a.Digest == rel.Kit.Digest {
+			kitTags = append(kitTags, a.Tags...)
+			continue
 		}
+		it := item{Artifact: a}
+		it.Tags = uniq(a.Tags)
+		switch {
+		case o.VerifyOnly: // nothing is read but on --to
+		case a.Kind == release.KindProviderPack:
+			it.src, it.from = o.billSource(), o.at(a.Path)
+		default:
+			it.src, it.from, it.unknown = o.Sources.of(a, o.From, o.ReleasePath)
+		}
+		out = append(out, it)
 	}
 	return append(out,
 		item{Artifact: release.Artifact{Path: rel.Kit.Path, Digest: rel.Kit.Digest, Tags: uniq(kitTags)}, src: o.billSource(), from: o.at(rel.Kit.Path), signed: true},
@@ -388,7 +404,8 @@ func (o Options) copyAll(ctx context.Context, items []item) (string, error) {
 	var failed []error
 	for i, r := range res {
 		if r.err != nil {
-			failed = append(failed, fmt.Errorf("%s: %w", body[i], r.err))
+			failed = append(failed, missed{body[i].Path, fmt.Errorf("%s: %w", body[i], r.err)})
+			o.logf("closure-copy: not copied: %v", failed[len(failed)-1])
 			continue
 		}
 		if r.copied {
@@ -397,8 +414,8 @@ func (o Options) copyAll(ctx context.Context, items []item) (string, error) {
 		atts += r.atts
 	}
 	if len(failed) > 0 {
-		return fmt.Sprintf("copied %d, failed %d of %d artifacts", copied, len(failed), len(items)), failedArtifacts(
-			fmt.Sprintf("%d of %d artifacts were not copied from %s to %s, so catalyst-bom was not copied", len(failed), len(items), o.sources(), o.To), failed)
+		return fmt.Sprintf("copied %d, failed %d of %d artifacts: %s", copied, len(failed), len(items), grouped(failed)), failedArtifacts(
+			fmt.Sprintf("%d of %d artifacts were not copied from %s to %s, so catalyst-bom was not copied", len(failed), len(items), o.readFrom(items), o.To), failed)
 	}
 	c, a, err := o.tryCopy(ctx, bom)
 	if err != nil {
@@ -409,7 +426,7 @@ func (o Options) copyAll(ctx context.Context, items []item) (string, error) {
 	}
 	atts += a
 	return fmt.Sprintf("from %s to %s: %d artifacts copied by digest, %d were present already, %d signature attachments carried",
-		o.sources(), o.To, copied, len(items)-copied, atts), nil
+		o.readFrom(items), o.To, copied, len(items)-copied, atts), nil
 }
 
 // tryCopy copies one item, tried Attempts times while the failure is
@@ -437,7 +454,12 @@ func (o Options) copyOne(ctx context.Context, it item) (bool, int, error) {
 	if err != nil {
 		return false, 0, err
 	}
-	if !present {
+	if it.unknown != nil {
+		if !present {
+			return false, 0, it.unknown
+		}
+		o.logf("closure-copy: %s is present; its signature attachments are not looked for: %v", it, it.unknown)
+	} else if !present {
 		if err := o.copyManifest(ctx, it.src, it.from, it.Path, it.Digest); err != nil {
 			return false, 0, err
 		}
@@ -445,6 +467,9 @@ func (o Options) copyOne(ctx context.Context, it item) (bool, int, error) {
 	}
 	atts := 0
 	for _, s := range attachmentSuffixes {
+		if it.unknown != nil {
+			break
+		}
 		t := attachmentTag(it.Digest, s)
 		d, err := it.src.headTag(ctx, it.from, t)
 		if err != nil {
@@ -555,25 +580,29 @@ func (o Options) tag(ctx context.Context, repo, t, d string, move bool) error {
 func (o Options) verifyAll(ctx context.Context, items []item) error {
 	var bad []error
 	for _, it := range items {
+		miss := func(err error) {
+			bad = append(bad, missed{it.Path, err})
+			o.logf("closure-copy: not whole on %s: %v", o.To, err)
+		}
 		ok, err := o.To.has(ctx, "manifests", it.Path, it.Digest)
 		if err != nil {
-			bad = append(bad, fmt.Errorf("%s: %w", it, err))
+			miss(fmt.Errorf("%s: %w", it, err))
 			continue
 		}
 		if !ok {
-			bad = append(bad, errors.New(it.String()+" is absent"))
+			miss(&absent{it.String()})
 			continue
 		}
 		for _, t := range it.Tags {
 			if d, err := o.To.tagDigest(ctx, it.Path, t); err != nil {
-				bad = append(bad, fmt.Errorf("%s:%s does not hold %s (holds %q, %w)", it.Path, t, it.Digest, d, err))
+				miss(fmt.Errorf("%s:%s does not hold %s (holds %q, %w)", it.Path, t, it.Digest, d, err))
 			} else if d != it.Digest {
-				bad = append(bad, fmt.Errorf("%s:%s does not hold %s (holds %q, <nil>)", it.Path, t, it.Digest, d))
+				miss(fmt.Errorf("%s:%s does not hold %s (holds %q, <nil>)", it.Path, t, it.Digest, d))
 			}
 		}
 		if it.signed {
 			if err := verifySigned(ctx, o.To, it.Path, it.Digest, o.Key); err != nil {
-				bad = append(bad, err)
+				miss(err)
 			}
 		}
 	}
@@ -586,6 +615,7 @@ func (o Options) verifyAll(ctx context.Context, items []item) error {
 // failedArtifacts is the one rule for a run whose artifacts failed, at the copy or at the check: its
 // text is head, then the refused causes (tampered, unsigned, absent, a certificate not trusted, a login
 // refused), then those without an answer (none, HTTP 408, 429, 5xx), each in the order of the release.
+// Of more than namedFailures causes it counts them by project and cause and names the first alone.
 // Its chain joins the refused causes, or all when none is refused: the run is transient (exit code 75)
 // only when every cause is, else it exits 1.
 func failedArtifacts(head string, causes []error) error {
@@ -601,13 +631,24 @@ func failedArtifacts(head string, causes []error) error {
 	if len(refused) == 0 {
 		f.chain = errors.Join(transient...)
 	}
-	for _, c := range append(refused, transient...) {
+	named := append(refused, transient...)
+	if len(named) > namedFailures {
+		f.text, named = head+": "+grouped(named), named[:1]
+		sep = "; the log names each, the first is "
+	}
+	for _, c := range named {
 		f.text, sep = f.text+sep+c.Error(), "; "
 	}
 	return f
 }
 
-// failure: its text names every failed artifact, its chain holds the causes the run is judged by.
+// absent is an artifact the Sovereign's registry does not hold at the check.
+type absent struct{ what string }
+
+func (e *absent) Error() string { return e.what + " is absent" }
+func (e *absent) Unwrap() error { return errNotFound }
+
+// failure: its text is what failed, its chain holds the causes the run is judged by.
 type failure struct {
 	text  string
 	chain error
