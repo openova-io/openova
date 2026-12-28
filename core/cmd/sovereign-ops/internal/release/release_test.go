@@ -991,15 +991,38 @@ func TestParentAddressMustBeHTTPS(t *testing.T) {
 }
 
 // The release tells the parent which mail service the Sovereign uses from then
-// on: the parent's when its variables hold that service's address (ADR-0045).
+// on. The address of the parent's service alone does not say so: the create
+// gives it to a child in every mail mode. The parent's service is used in the
+// mode parent, and in the mode local (the kit's default) by a Sovereign that
+// offers no service itself (ADR-0045).
 func TestReleaseTellsTheMailService(t *testing.T) {
-	for addr, want := range map[string]string{"": "mailService=own", " ": "mailService=own",
-		"https://notification.parent.example.net": "mailService=parent"} {
+	const absent, addr, offer = "absent", "https://notification.parent.example.net", "mail.child.example.net"
+	for _, tc := range []struct{ addr, mode, offer, want string }{
+		{absent, absent, absent, "own"},
+		{"", "local", "", "own"},
+		{" ", "local", "", "own"},
+		{"", "parent", "", "own"},
+		{addr, absent, absent, "parent"},
+		{addr, "", "", "parent"},
+		{addr, "local", "", "parent"},
+		{addr, "parent", "", "parent"},
+		{addr, "parent", offer, "parent"},
+		{addr, "relay", "", "own"},
+		{addr, "none", "", "own"},
+		{addr, "local", offer, "own"},
+		{addr, absent, offer, "own"},
+	} {
 		f := newFixture(t, "supplied")
 		f.identity.revoked = true
-		f.own.cms["flux-system/sovereign-variables"]["ORIGIN_PARENT_NOTIFY_URL"] = addr
-		if _, err := run(context.Background(), f.cfg, f.d); err != nil || f.calls != 1 || f.query != want {
-			t.Errorf("address %q: query %q, want %q (calls %d, err %v)", addr, f.query, want, f.calls, err)
+		vars := f.own.cms["flux-system/sovereign-variables"]
+		for key, v := range map[string]string{"ORIGIN_PARENT_NOTIFY_URL": tc.addr, "MAIL_MODE": tc.mode, "NOTIFY_OFFER_DOMAIN": tc.offer} {
+			delete(vars, key)
+			if v != absent {
+				vars[key] = v
+			}
+		}
+		if _, err := run(context.Background(), f.cfg, f.d); err != nil || f.calls != 1 || f.query != "mailService="+tc.want {
+			t.Errorf("address %q, mode %q, offer %q: query %q, want %q (calls %d, err %v)", tc.addr, tc.mode, tc.offer, f.query, tc.want, f.calls, err)
 		}
 	}
 }

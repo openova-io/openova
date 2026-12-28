@@ -181,6 +181,27 @@ var (
 	packName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 )
 
+// mailService says whose notification service the Sovereign sends through:
+// parent (also after the release, ADR-0045) or own. The address of the parent's
+// service alone proves nothing, because the create gives it to a child in every
+// MAIL_MODE. The parent's service is used in the mode parent, and in the mode
+// local (the default) while the Sovereign offers no service itself: the
+// condition of api-deployment.yaml in the catalyst chart.
+func mailService(vals map[string]string) string {
+	if strings.TrimSpace(vals["ORIGIN_PARENT_NOTIFY_URL"]) == "" {
+		return "own"
+	}
+	switch strings.TrimSpace(vals["MAIL_MODE"]) {
+	case "parent":
+		return "parent"
+	case "", "local":
+		if strings.TrimSpace(vals["NOTIFY_OFFER_DOMAIN"]) == "" {
+			return "parent"
+		}
+	}
+	return "own"
+}
+
 func readKit(ctx context.Context, c cluster) (kit, error) {
 	vals := map[string]string{}
 	for _, name := range []string{"sovereign-variables", "sovereign-release"} {
@@ -205,12 +226,7 @@ func readKit(ctx context.Context, c cluster) (kit, error) {
 			return kit{}, fmt.Errorf("the Sovereign's variable %s is empty or not a plain value", key)
 		}
 	}
-	// A Sovereign with the address of its parent's notification service sends
-	// through it, also after the release (ADR-0045); without one it has its own.
-	k.mailService = "own"
-	if strings.TrimSpace(vals["ORIGIN_PARENT_NOTIFY_URL"]) != "" {
-		k.mailService = "parent"
-	}
+	k.mailService = mailService(vals)
 	if k.mode != "minted" && k.mode != "supplied" {
 		return kit{}, fmt.Errorf("CLOUD_CREDENTIAL_MODE is %q, neither minted nor supplied", k.mode)
 	}
