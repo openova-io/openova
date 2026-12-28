@@ -5,14 +5,16 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 // result is one line of a run's results.tsv: workflow, context, state, seconds, log and try. The
-// watcher of each try of a workflow writes a line "start" (no context) when it begins and one
-// line for every terminal state of every job, before it posts the status.
+// watcher of each try of a workflow writes a line "start" (no context, no job) when it begins and
+// one line for every terminal state of every job, before it posts the status (a matrix job that
+// was never expanded: no context, its job's id).
 type result struct {
 	Workflow, Context, State string
 	Seconds                  int
@@ -26,11 +28,22 @@ type result struct {
 // for each context of the workflow the state of its line of that try. A context with no line of
 // the latest try is pending: that try has not judged it (it runs, or its watcher ended without a
 // word). An earlier try's line is history; a line written before tries were numbered is try 0.
-// A missing file is no line.
+// A missing file is no line. A matrix job that was never expanded is no row (readResults).
 func latestResults(path string) ([]result, error) {
+	rows, _, err := readResults(path)
+	return rows, err
+}
+
+// readResults is latestResults with, apart from the rows, the matrix jobs whose latest outcome
+// came before their matrix was expanded (act skipped the whole job, or never reached it): they
+// have an outcome and no name of their own, only the template of one ("report ${{ matrix.p }}").
+// The watcher writes such a line without a context, with the job's id; a table written before
+// that has the template in it. An outcome of an earlier try counts no more once the latest try
+// has any line of the job, and is pending until then.
+func readResults(path string) (rows, unexpanded []result, err error) {
 	lines, err := readLines(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+		return nil, nil, err
 	}
 	latest := map[string]int{}
 	contexts := map[string]map[string]bool{}
@@ -54,13 +67,25 @@ func latestResults(path string) ([]result, error) {
 		if len(f) > 6 {
 			r.Job = f[6]
 		}
+		if r.Job != "" && matrixExpr.MatchString(r.Context) {
+			r.Context = ""
+		}
 		if t, ok := latest[r.Workflow]; !ok || r.Try > t {
 			latest[r.Workflow] = r.Try
 		}
 		all = append(all, r)
 	}
+	unnamed := map[string]result{}  // by workflow and job id, the last line wins
+	ranNow := map[string][]string{} // by workflow and job id: the contexts of the latest try
 	for _, r := range all {
+		id := r.Workflow + "\t" + r.Job
+		if r.Job != "" && r.Try == latest[r.Workflow] {
+			ranNow[id] = append(ranNow[id], r.Context)
+		}
 		if r.Context == "" {
+			if r.Job != "" {
+				unnamed[id] = r
+			}
 			continue
 		}
 		if contexts[r.Workflow] == nil {
@@ -71,23 +96,67 @@ func latestResults(path string) ([]result, error) {
 			cur[r.Workflow+"\t"+r.Context] = r
 		}
 	}
-	var out []result
-	for wf, cs := range contexts {
-		for c := range cs {
-			if r, ok := cur[wf+"\t"+c]; ok {
-				out = append(out, r)
-			} else {
-				out = append(out, result{Workflow: wf, Context: c, State: "pending", Try: latest[wf]})
+	// A row under the bare name of a job whose combinations ("<name> (<values>)") the latest try
+	// judged is the same job before it was expanded.
+	bare := map[string]bool{}
+	for _, r := range all {
+		if r.Context == "" || r.Job == "" {
+			continue
+		}
+		for _, c := range ranNow[r.Workflow+"\t"+r.Job] {
+			if strings.HasPrefix(c, r.Context+" (") {
+				bare[r.Workflow+"\t"+r.Context] = true
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Workflow != out[j].Workflow {
-			return out[i].Workflow < out[j].Workflow
+	for wf, cs := range contexts {
+		for c := range cs {
+			if r, ok := cur[wf+"\t"+c]; ok {
+				rows = append(rows, r)
+			} else if !bare[wf+"\t"+c] {
+				rows = append(rows, result{Workflow: wf, Context: c, State: "pending", Try: latest[wf]})
+			}
 		}
-		return out[i].Context < out[j].Context
-	})
-	return out, nil
+	}
+	for id, r := range unnamed {
+		if r.Try != latest[r.Workflow] {
+			if len(ranNow[id]) > 0 {
+				continue
+			}
+			r.State, r.Try = "pending", latest[r.Workflow]
+		}
+		unexpanded = append(unexpanded, r)
+	}
+	for _, rs := range [][]result{rows, unexpanded} {
+		sort.Slice(rs, func(i, j int) bool {
+			a, b := rs[i], rs[j]
+			if a.Workflow != b.Workflow {
+				return a.Workflow < b.Workflow
+			}
+			if a.Context != b.Context {
+				return a.Context < b.Context
+			}
+			return a.Job < b.Job
+		})
+	}
+	return rows, unexpanded, nil
+}
+
+// withoutVerdict names the jobs of workflow wf (or of all) that no row judges: a matrix job that
+// was never expanded and did not pass (act skipped it as a whole: that is a pass), and a selected
+// job with no line of the latest try at all. Neither is a pass, so a caller must not go on.
+func withoutVerdict(rows, unexpanded []result, selected []selJob, wf string) []string {
+	var out []string
+	for _, r := range unexpanded {
+		if (wf == "" || r.Workflow == wf) && !passed(r.State) {
+			out = append(out, fmt.Sprintf("%s: the matrix job %s was not expanded (%s)", r.Workflow, r.Job, r.State))
+		}
+	}
+	judged := append(append([]result{}, rows...), unexpanded...)
+	for _, j := range unjudged(selected, judged, wf) {
+		out = append(out, fmt.Sprintf("%s: the job %s has no result", j.File, j.ID))
+	}
+	return out
 }
 
 // passed is true for a state that is no failure: success (a skip is written success).
@@ -107,7 +176,7 @@ func runResults(args []string) error {
 	if *file == "" {
 		return fmt.Errorf("usage: ownci results -file results.tsv [-workflow W] [-check]")
 	}
-	rs, err := latestResults(*file)
+	rs, unexpanded, err := readResults(*file)
 	if err != nil {
 		return err
 	}
@@ -121,13 +190,15 @@ func runResults(args []string) error {
 			bad++
 		}
 	}
-	if *check && *selPath != "" {
-		all, err := readSelection(*selPath)
-		if err != nil {
-			return err
+	if *check {
+		var selected []selJob
+		if *selPath != "" {
+			if selected, err = readSelection(*selPath); err != nil {
+				return err
+			}
 		}
-		for _, j := range unjudged(all, rs, *wf) {
-			fmt.Printf("%s\t%s\tpending\t0\t-\t-\n", j.File, j.Name)
+		for _, l := range withoutVerdict(rs, unexpanded, selected, *wf) {
+			fmt.Fprintln(os.Stderr, "ownci:", l)
 			bad++
 		}
 	}

@@ -319,6 +319,14 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `@v4` where a workflow names `@v7` (the inputs the repository uses mean the same in both).
 - **Logs.** `/var/lib/ci/push/<commit>/`: one log per job, `results.tsv`, the run folders
   (checkout, event, selection, `out-<workflow>.txt`).
+- **The table.** `results.tsv` is only appended to; every line carries its try, and `ownci results`
+  judges the latest try. A matrix job that was never expanded has a line without a name (its job's
+  id): it is no row, and it does not pass until the job has run.
+- **May a release go on?** `ownci chain-judge -log <log of one chain> -workflow <file.yaml>` reads
+  the chain's log and the table of each run it dispatched. Exit 0: green, go on. 1: red (the chain
+  stopped, did not run the workflow, or a job did not pass; the reasons are printed). 2: wrong
+  usage or an unreadable file. 3: the chain has not ended, ask again. 4: ended, but a job has no
+  result. Only 0 lets a release go on.
 
 ## Install on a fresh machine (Ubuntu 24.04)
 
