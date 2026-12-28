@@ -11,7 +11,8 @@
 // "installed" status that came from the 0.1.67 HelmRelease.
 //
 // The fixture is a listed application: since contract C1 bp-chargeback is a
-// platform component and unlisted, so it has no catalog row of its own.
+// platform component and unlisted, so it has a row only where it runs
+// (sovereign_apps_unlisted_running_test.go).
 package handler
 
 import (

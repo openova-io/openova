@@ -4,8 +4,8 @@
 //
 // Until this file landed, every page in the freshly-handed-over
 // Sovereign Console rendered a "integration pending" placeholder
-// because the only data path was via the mothership at
-// console.openova.io/sovereign/* — useless at handover, since the
+// because the only data path was via the mothership's
+// /sovereign/* routes — useless at handover, since the
 // operator just severed every visual tether to the mothership.
 //
 // Routes:
@@ -527,12 +527,12 @@ type sovereignAppItem struct {
 	// (id, slug, blueprint, status) tuple, so even when a customer Org's
 	// Application CRs were listed there was nothing on the wire for the
 	// grid to attribute or group them by. The walker's exact observation on
-	// hw292 was "no Org grouping, no scope filter" — that half of the row
+	// a pair was "no Org grouping, no scope filter" — that half of the row
 	// was a projection gap, not a listing gap.
 	//
 	// EMITTED FOR EVERY INSTANCE, spine included. The spine's own CRs carry
 	// organizationRef = the Sovereign self-org (spineOrganizationSlug, e.g.
-	// `hw292-omani-works`, labelled `openova.io/scope: platform`), which is
+	// `<sovereign-slug>`, labelled `openova.io/scope: platform`), which is
 	// the truthful answer for them — suppressing it server-side would mean
 	// the wire could not distinguish "belongs to the platform org" from
 	// "attribution unknown". The FE decides what to PAINT: it renders the
@@ -617,7 +617,7 @@ func (h *Handler) sovereignAppsList(ctx context.Context, deps *sovereignDeps, ki
 //     cannot uninstall the spine)
 //   - "available"  — listed catalog entry, no matching HR yet
 func (h *Handler) HandleSovereignApps(w http.ResponseWriter, r *http.Request) {
-	listed, err := catalog.ListedBlueprints()
+	blueprints, err := catalog.AllBlueprints()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{
 			"error":  "catalog-load-failed",
@@ -696,15 +696,15 @@ func (h *Handler) HandleSovereignApps(w http.ResponseWriter, r *http.Request) {
 	if depsErr == nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		catalog.WithCRVersions(listed)(h.sovereignAppsList(ctx, deps, "blueprint", blueprintCRGVR()))
+		catalog.WithCRVersions(blueprints)(h.sovereignAppsList(ctx, deps, "blueprint", blueprintCRGVR()))
 		if hrList, err := h.sovereignAppsList(ctx, deps, "helmrelease", helmReleaseGVR); err == nil {
 			hrItems = hrList
 			for i := range hrList {
 				hr := hrList[i]
 				name := hr.GetName()
 				// ADR-0015 D7 — the grid's slot rows key HRs by NAME, and two
-				// HRs may share one (hw307: flux-system/bp-keycloak Ready,
-				// acmewalk307/bp-keycloak UpgradeFailed). Map iteration used
+				// HRs may share one (seen: flux-system/bp-keycloak Ready,
+				// <org>/bp-keycloak UpgradeFailed). Map iteration used
 				// to let whichever came last win. The bootstrap-kit identity
 				// (flux-system) owns the name; any other namespace only fills
 				// a name flux-system does not hold.
@@ -1002,7 +1002,7 @@ func (h *Handler) HandleSovereignApps(w http.ResponseWriter, r *http.Request) {
 			}
 			// #6249 (UAT rows 19/15) — THE ESTATE IS APPLICATION-KEYED.
 			//
-			// Measured on hw296 2026-08-13: the grid drew 11 estate cards
+			// Measured on a pair 2026-08-13: the grid drew 11 estate cards
 			// against 10 Application CRs, and the console's own
 			// reconciliation lens counted `Application 10/10` on the same
 			// page load. The surplus card was `valkey` — a HelmRelease
@@ -1010,7 +1010,7 @@ func (h *Handler) HandleSovereignApps(w http.ResponseWriter, r *http.Request) {
 			// anywhere. It is this pass that drew it, and the card it drew
 			// was not merely extra: it carried environment "dev" (the
 			// resolveAppEnvironment fallback) while the only Environments on
-			// that Sovereign were hw296-omani-works-cp and -prod. An
+			// that Sovereign were its own -cp and -prod. An
 			// operator counting the estate got a number no other surface
 			// agreed with, and a chip naming an Environment that does not
 			// exist.
@@ -1100,15 +1100,15 @@ func (h *Handler) HandleSovereignApps(w http.ResponseWriter, r *http.Request) {
 		bootstrapList = append(bootstrapList, b.ID)
 	}
 
-	apps := make([]sovereignAppItem, 0, len(listed)+len(bootstrap)+len(instanceRows))
+	apps := make([]sovereignAppItem, 0, len(blueprints)+len(bootstrap)+len(instanceRows))
 
 	// #3370 — instance cards first: one card per RUNNING INSTANCE
 	// (Application CR), of everything. A blueprint with N instances ⇒
 	// exactly N cards.
 	apps = append(apps, instanceRows...)
 
-	// Bootstrap-kit always rendered first as "installed" (unlisted
-	// blueprints don't appear in `listed`). The operator sees them
+	// Bootstrap-kit always rendered first as "installed" (the catalog
+	// loop below skips its ids). The operator sees them
 	// as part of the catalog, marked "bootstrap" so they can't be
 	// uninstalled via UI.
 	for _, b := range bootstrap {
@@ -1134,14 +1134,14 @@ func (h *Handler) HandleSovereignApps(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	for _, b := range listed {
-		// Skip duplicates that already appeared as bootstrap.
-		if bootstrapIDs[b.ID] {
+	for _, b := range blueprints {
+		// Skip duplicates of a bootstrap row, and what has no row here (BSS-605).
+		status, runs := installed[b.ID]
+		if bootstrapIDs[b.ID] || !b.HasRow(runs, adoptedHRs[b.ID]) {
 			continue
 		}
-		status := "available"
-		if s, ok := installed[b.ID]; ok {
-			status = s
+		if !runs {
+			status = "available"
 		}
 		apps = append(apps, sovereignAppItem{
 			ID:           b.ID,
