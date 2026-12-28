@@ -151,12 +151,26 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// First the in-memory row: background work that still holds it reads
-	// that it is gone and writes no file again after Step 1.
+	// that it is gone and writes no file again after Step 2.
 	h.deployments.Delete(id)
 	h.loops.Wake(id) // its standing loops end now
 	notifyRegistrar(h).Remove(id)
 
-	// Step 1 — on-disk record delete. Best-effort; surface a "note" but
+	// Step 1 — the kubeconfigs of ALL its regions, then its cached clusters (the
+	// cache reads the folder again). They go BEFORE the record: without one they
+	// count as this Sovereign's own (childDeployments). First-boot logs stay.
+	if err := lifecycle.RemoveKubeconfigs(id, h.kubeconfigsDir, secondaryKubeconfigsDir()); err != nil {
+		h.log.Warn("delete-deployment: kubeconfig delete failed", "id", id, "err", err)
+		out.Note = noteAppend(out.Note, "kubeconfig delete: "+err.Error())
+	} else {
+		out.LocalCleaned = true
+	}
+	if h.k8sCache != nil {
+		h.k8sCache.RemoveDeployment(id)
+		h.k8sCache.UnquarantineDeployment(id)
+	}
+
+	// Step 2 — on-disk record delete. Best-effort; surface a "note" but
 	// don't fail the response if the underlying file is already missing.
 	if h.store != nil {
 		if err := h.store.Delete(id); err != nil {
@@ -167,7 +181,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 			if !os.IsNotExist(err) {
 				h.log.Warn("delete-deployment: store delete failed",
 					"id", id, "err", err)
-				out.Note = "store delete: " + err.Error()
+				out.Note = noteAppend(out.Note, "store delete: "+err.Error())
 			} else {
 				out.StoreDeleted = true
 			}
@@ -176,20 +190,6 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		out.StoreDeleted = true
-	}
-
-	// Step 2 — the kubeconfigs of ALL its regions, then its cached clusters
-	// (the cache reads the folder again). Without a record, one that stays
-	// counts as this Sovereign's own (childDeployments). Absence is success.
-	if err := lifecycle.RemoveKubeconfigs(id, h.kubeconfigsDir, secondaryKubeconfigsDir()); err != nil {
-		h.log.Warn("delete-deployment: kubeconfig delete failed", "id", id, "err", err)
-		out.Note = noteAppend(out.Note, "kubeconfig delete: "+err.Error())
-	} else {
-		out.LocalCleaned = true
-	}
-	if h.k8sCache != nil {
-		h.k8sCache.RemoveDeployment(id)
-		h.k8sCache.UnquarantineDeployment(id)
 	}
 
 	// Step 2b (Refs #3728) — release the pool subdomain ONLY when the

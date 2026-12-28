@@ -49,9 +49,9 @@ var inClusterConfigForMaterialize = rest.InClusterConfig
 
 // chrootServesDeployment reports whether THIS catalyst-api is the in-cluster
 // (chroot) Sovereign that OWNS dep — i.e. SOVEREIGN_FQDN is set on the process
-// AND equals dep.Request.SovereignFQDN. Mirrors sovereignDynamicClient /
-// tryDynamicClientLocked exactly so the primary-kubeconfig materialization uses
-// the identical discriminator: a chroot only ever self-materializes for the
+// AND names dep.Request.SovereignFQDN, in any case, as the import of the record
+// reads it (sovereignDynamicClient / tryDynamicClientLocked take the exact
+// spelling only, else the stored kubeconfig). A chroot only ever self-materializes for the
 // single deployment it runs on, and the mothership (SOVEREIGN_FQDN unset) never
 // materializes at all.
 func (h *Handler) chrootServesDeployment(dep *Deployment) bool {
@@ -62,7 +62,7 @@ func (h *Handler) chrootServesDeployment(dep *Deployment) bool {
 	dep.mu.Lock()
 	depFQDN := strings.TrimSpace(dep.Request.SovereignFQDN)
 	dep.mu.Unlock()
-	return depFQDN != "" && depFQDN == selfFQDN
+	return strings.EqualFold(depFQDN, selfFQDN)
 }
 
 // childDeployments is the ids of the records a Sovereign that is itself a

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // A Sovereign that is itself a parent: its own two clusters and the two of its
@@ -279,8 +281,9 @@ func TestSelfHealLeavesAChildsAddress(t *testing.T) {
 }
 
 // TestARemovedChildLeavesNothingToTheParent: a child is known by its record
-// only, so what takes the record away takes its files and its clusters too. The
-// Sovereign itself may go on running: its credentials are live ones.
+// only, so what takes the record away takes its kubeconfigs and its clusters
+// too. The Sovereign itself may go on running: its credentials are live ones. Its
+// first-boot logs stay: they can be all that tells why an install failed.
 func TestARemovedChildLeavesNothingToTheParent(t *testing.T) {
 	for name, remove := range map[string]func(t *testing.T, h *Handler){
 		"the record-only delete": func(t *testing.T, h *Handler) {
@@ -315,7 +318,15 @@ func TestARemovedChildLeavesNothingToTheParent(t *testing.T) {
 			if err := os.WriteFile(lifecycle.PeerKubeconfigPath(dir, "child1-region-b-1"), []byte("a credential"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			for _, n := range []string{"child1-cloudinit.log", "child1-cloudinit-cp1.log"} {
+				if err := os.WriteFile(filepath.Join(dir, n), []byte("first boot"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			sameSet(t, "the cache before", h.k8sCache.Clusters(), []string{"own", "own-region-b-1", "child1", "child1-region-b-1"})
+			if got := h.resolveChrootClusterID("nobody"); got != "own" { // the child's id sorts first
+				t.Errorf("an id nobody knows is read from %s", got)
+			}
 
 			remove(t, h)
 
@@ -327,10 +338,59 @@ func TestARemovedChildLeavesNothingToTheParent(t *testing.T) {
 			for _, e := range entries {
 				files = append(files, e.Name())
 			}
-			sameSet(t, "files", files, []string{"own.yaml", "own-region-b-1.yaml"})
+			sameSet(t, "files", files, []string{"own.yaml", "own-region-b-1.yaml", "child1-cloudinit.log", "child1-cloudinit-cp1.log"})
 			sameSet(t, "the cache", h.k8sCache.Clusters(), []string{"own", "own-region-b-1"})
 			sameSet(t, "the parent's clusters", h.deploymentScopedClusterIDs("own"), []string{"own", "own-region-b-1"})
 		})
+	}
+}
+
+// TestADeleteTakesTheRecordLast: a process that ends in the middle of the
+// record-only delete leaves the child's record behind, never its files without
+// one: they would count as the parent's own. The line about a file that cannot
+// be removed is the moment to look.
+func TestADeleteTakesTheRecordLast(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "child1.yaml", "full"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	looked := false
+	h := NewWithStoreAndKubeconfigsDir(slog.New(onLog{slog.NewTextHandler(io.Discard, nil), "delete-deployment: kubeconfig delete failed", func() {
+		looked = true
+		if _, err := st.Load("child1"); err != nil {
+			t.Errorf("the record went before the files: %v", err)
+		}
+	}}), &fakePDM{}, st, dir)
+	// Saved only now: New resumes the watch of a record it finds, which writes it.
+	if err := st.Save(store.Record{ID: "child1", Status: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	child := recordOf("child1", "one.example.test")
+	child.Status = "failed"
+	h.deployments.Store("child1", child)
+	w := httptest.NewRecorder()
+	routerForDelete(h).ServeHTTP(w, adminRequest(http.MethodDelete, "/api/v1/deployments/child1", nil))
+	if w.Code != http.StatusOK || !looked {
+		t.Fatalf("%d %s, looked %t", w.Code, w.Body, looked)
+	}
+	if _, err := st.Load("child1"); err == nil {
+		t.Error("the record is still there")
+	}
+}
+
+// TestTheOwnNameIsReadInAnyCase: the import of the own record ignores the case
+// of the name, so the record of the Sovereign itself is never a child's.
+func TestTheOwnNameIsReadInAnyCase(t *testing.T) {
+	t.Setenv("SOVEREIGN_FQDN", parentFQDN)
+	h := NewWithPDM(silentLogger(), &fakePDM{})
+	h.deployments.Store("own", recordOf("own", strings.ToUpper(parentFQDN)))
+	h.deployments.Store("child1", recordOf("child1", "one.example.test"))
+	if got := childDeployments(h); slices.Contains(got, "own") || !slices.Contains(got, "child1") {
+		t.Errorf("the children: %v", got)
 	}
 }
 

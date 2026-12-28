@@ -399,9 +399,27 @@ func kubeconfigDirs(p Places) []string {
 	return out
 }
 
-// RemoveKubeconfigs removes every file of deployment id from the kubeconfig
+// kubeconfigKinds are the kinds of file RemoveKubeconfigs may remove: what the
+// cluster cache reads as a cluster (k8scache.LoadClustersFromDir), the peer
+// credential and the node address of a region.
+var kubeconfigKinds = []string{".yaml", ".yml", ".kubeconfig", ".peer", ".nodeip"}
+
+// isKubeconfigFile reports whether the name is of one of kubeconfigKinds, or
+// is the temporary file of one, .<name>.<random>.tmp, that a write which was
+// cut off left with the credential in it.
+func isKubeconfigFile(name string) bool {
+	if n, ok := strings.CutSuffix(name, ".tmp"); ok && strings.HasPrefix(n, ".") {
+		name = strings.TrimSuffix(n, filepath.Ext(n))
+	}
+	return slices.Contains(kubeconfigKinds, filepath.Ext(name))
+}
+
+// RemoveKubeconfigs removes the kubeconfigs of deployment id from the
 // directories dirs: the document of each region, with its peer credential and
-// its address. A file or a directory that is not there is no error.
+// its address. Every other file stays, above all the first-boot logs in the
+// same directory: they are kept to be read after the record is gone, and can
+// be all that tells why an install failed. A file or a directory that is not
+// there is no error.
 func RemoveKubeconfigs(id string, dirs ...string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("no deployment id: no kubeconfig is removed")
@@ -411,6 +429,9 @@ func RemoveKubeconfigs(id string, dirs ...string) error {
 		names, err := childNames(dir, id)
 		errs = append(errs, err)
 		for _, n := range names {
+			if !isKubeconfigFile(n) {
+				continue
+			}
 			if err := os.Remove(filepath.Join(dir, n)); !errors.Is(err, fs.ErrNotExist) {
 				errs = append(errs, err)
 			}
