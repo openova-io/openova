@@ -14,12 +14,14 @@
 #       take the database host, are exactly the gate's entries of org-services
 #       (retireGate.consumers of slot 16c), each entry with that Secret.
 #
-# Usage: bash tests/org-database-retire-gate.sh [CHART_DIR] (helm 3, yq v4,
-# after the chart's dependencies are built). No cluster.
+# Usage: bash tests/org-database-retire-gate.sh [CHART_DIR] (helm 3, yq v4).
+# No cluster.
 export KUBECONFIG=/dev/null LC_ALL=C
 set -euo pipefail
 chart_dir="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 kit="$(cd "$chart_dir/../../.." && pwd)/clusters/_template/bootstrap-kit"
+# The chart depends on platform/secrets-lib (SEC-216): build it into charts/ before the first render.
+helm dependency build --skip-refresh "$chart_dir" > /dev/null
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 FAIL=0
@@ -46,7 +48,7 @@ users() {
 render "$tmp/own.yaml" "" "" true
 c="$(yq ea '[select(.kind == "Cluster" and .metadata.name == "org-pg")] | length' "$tmp/own.yaml")"
 [ "$c" = 1 ] && pass "W1 the kit's default renders the own Cluster org-pg" || fail "W1 the kit's default renders $c Clusters org-pg"
-n="$(yq ea -N "$W" "$tmp/own.yaml" | grep -nE 'org-database-secret|\.shared-data\.' | head -3 || true)"
+n="$(yq ea -N "$W" "$tmp/own.yaml" | grep -nE 'org-database-secret|\.shared-data\.' || true)"
 [ -z "$n" ] && pass "W1 no workload reads the shared login or names a shared instance" || fail "W1 the kit's default still uses the shared instance: $n"
 
 render "$tmp/shared.yaml" "$HOST" org-database-secret false

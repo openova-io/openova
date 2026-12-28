@@ -44,7 +44,7 @@ logins="$(yq ea -N '[select(.kind == "Deployment" or .kind == "StatefulSet" or .
 [ "$logins" = pdns-pg-app ] && pass "each database login is read from Secret pdns-pg-app" || fail "database logins are read from '$logins', not pdns-pg-app alone: $NEXT"
 
 echo "[bp-powerdns] D3: nothing of the shared instances"
-n="$(grep -nE 'shared-pg|shared-data|pdns-database-secret' "$tmp/r.yaml" | head -3 || true)"
+n="$(grep -m 3 -nE 'shared-pg|shared-data|pdns-database-secret' "$tmp/r.yaml" || true)"
 [ -s "$tmp/r.yaml" ] && [ -z "$n" ] && pass "the render names none of them" || fail "the render is empty or names a shared instance: $n. $NEXT"
 
 [ "$FAIL" -eq 0 ] || { echo "[bp-powerdns] database-own-cluster: FAILED"; exit 1; }
