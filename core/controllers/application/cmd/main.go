@@ -48,8 +48,9 @@
 //	                       the origin's image registry host. After the cutover a
 //	                       release value that names it is written with the
 //	                       Sovereign's own host, which the controller reads from
-//	                       flux-system/sovereign-variables (default:
-//	                       harbor.openova.io)
+//	                       flux-system/sovereign-variables (no default:
+//	                       the hosts that document names are replaced with or
+//	                       without it)
 //	METRICS_ADDR           default :8080
 //	HEALTH_ADDR            default :8081
 //	LEADER_ELECT           true|false (default true)
@@ -238,7 +239,7 @@ func loadConfigFromEnv() controller.Config {
 		HelmReleaseInstallRetries: envInt("HELMRELEASE_INSTALL_RETRIES", 3),
 		HelmReleaseUpgradeRetries: envInt("HELMRELEASE_UPGRADE_RETRIES", 3),
 		CatalogSourceRef:          env("CATALOG_SOURCE_REF", "openova-catalog"),
-		OriginImageRegistry:       env("CATALYST_VCLUSTER_IMAGE_REGISTRY", "harbor.openova.io"),
+		OriginImageRegistry:       env("CATALYST_VCLUSTER_IMAGE_REGISTRY", ""),
 		// SEC-330: the store's listener stage, handed to every release.
 		OpenBaoListenerStage: env("OPENBAO_LISTENER_STAGE", ""),
 		// qa-loop iter-8 Fix #42 bug 3: host-side Flux bootstrap so the

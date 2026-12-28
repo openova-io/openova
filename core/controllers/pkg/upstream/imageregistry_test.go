@@ -40,6 +40,7 @@ func TestImageRegistryOf(t *testing.T) {
 		{"local in a region added after the cutover, without origin keys", switched(map[string]string{"ORIGIN_REGISTRY_HOST": "", "ORIGIN_PROXY_ENDPOINTS_JSON": ""}), testOrigin, testLocal, true},
 		{"local over another configured host", switched(nil), "mirror.example.org", testLocal, true},
 		{"local with nothing configured", switched(nil), "", testLocal, true},
+		{"nothing configured before the switch", nil, " ", "", false},
 		{"configured with spaces", nil, " " + testOrigin + "\n", testOrigin, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,12 +58,11 @@ func TestImageRegistryOfRefuses(t *testing.T) {
 		data       map[string]string
 		configured string
 	}{
-		"nothing configured before the switch": {nil, " "},
-		"an unknown SOVEREIGN_CONSUME":         {switched(map[string]string{"SOVEREIGN_CONSUME": "Local"}), testOrigin},
-		"local without a host":                 {switched(map[string]string{"LOCAL_REGISTRY_HOST": ""}), testOrigin},
-		"local with an address":                {switched(map[string]string{"LOCAL_REGISTRY_HOST": "https://" + testLocal}), testOrigin},
-		"local with a second line":             {switched(map[string]string{"LOCAL_REGISTRY_HOST": testLocal + "\n  evil: true"}), testOrigin},
-		"proxies that do not decode":           {switched(map[string]string{"ORIGIN_PROXY_ENDPOINTS_JSON": "{"}), testOrigin},
+		"an unknown SOVEREIGN_CONSUME": {switched(map[string]string{"SOVEREIGN_CONSUME": "Local"}), testOrigin},
+		"local without a host":         {switched(map[string]string{"LOCAL_REGISTRY_HOST": ""}), testOrigin},
+		"local with an address":        {switched(map[string]string{"LOCAL_REGISTRY_HOST": "https://" + testLocal}), testOrigin},
+		"local with a second line":     {switched(map[string]string{"LOCAL_REGISTRY_HOST": testLocal + "\n  evil: true"}), testOrigin},
+		"proxies that do not decode":   {switched(map[string]string{"ORIGIN_PROXY_ENDPOINTS_JSON": "{"}), testOrigin},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got, err := ImageRegistryOf(tc.data, tc.configured); err == nil {

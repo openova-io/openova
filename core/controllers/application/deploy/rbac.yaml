@@ -85,7 +85,7 @@ rules:
   # legitimately Ready over a dead workload. The readiness gate reads each
   # backing object's own status.conditions[type=Ready]. #5513 shipped that read
   # without the grant, so it 403'd on every Sovereign and the guard could not
-  # fail (measured on hw292: `auth can-i list clusters.postgresql.cnpg.io` ->
+  # fail (measured: `auth can-i list clusters.postgresql.cnpg.io` ->
   # no, while the HelmRelease control -> yes). READ-ONLY: Flux owns the writes.
   # Mirrors products/catalyst/chart/templates/controllers/application-controller-clusterrole.yaml.
   - apiGroups: ["postgresql.cnpg.io"]

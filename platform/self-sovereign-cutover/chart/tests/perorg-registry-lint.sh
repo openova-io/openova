@@ -30,7 +30,8 @@ if ! grep -q '^return 0$' "$TMP/fn.sh" || ! grep -q 'PERORG-MOTHERSHIP-REGISTRY'
   echo "FAIL: run_perorg_hr_values_registry_lint could not be read whole from the rendered Job" >&2
   exit 1
 fi
-HOSTS="$(yq -r '.. | select(tag == "!!map" and .name == "PERORG_HR_MOTHERSHIP_HOSTS") | .value' "$TMP/render.yaml" | grep -v '^---$' | sort -u)"
+# The Job is text inside a ConfigMap: its environment is read by line.
+HOSTS="$(sed -n '/- name: PERORG_HR_MOTHERSHIP_HOSTS$/{n;s/^ *value: "\(.*\)"$/\1/p;}' "$TMP/render.yaml" | sort -u)"
 ORIGIN="${HOSTS%% *}"
 if [ -z "$ORIGIN" ]; then
   echo "FAIL: the rendered Job gives the lint no origin host: it would refuse nothing" >&2

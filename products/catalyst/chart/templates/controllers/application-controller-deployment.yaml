@@ -118,7 +118,7 @@ spec:
             # that names it is written with the Sovereign's own host, which the
             # controller takes from flux-system/sovereign-variables.
             - name: CATALYST_VCLUSTER_IMAGE_REGISTRY
-              value: {{ .Values.controllers.organization.vclusterImageRegistry | default "harbor.openova.io" | quote }}
+              value: {{ .Values.controllers.organization.vclusterImageRegistry | quote }}
             - name: HELMRELEASE_INTERVAL
               value: {{ .Values.controllers.application.helmReleaseIntervalSeconds | default 600 | quote }}
             # #3988 (UAT row 222) — spec.timeout + install/upgrade

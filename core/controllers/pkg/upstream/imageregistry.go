@@ -2,7 +2,6 @@ package upstream
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -45,8 +44,8 @@ type ImageRegistry struct {
 // from the data of flux-system/sovereign-variables:
 //
 //   - no document, or SOVEREIGN_CONSUME origin (the contract's default): the
-//     configured host, unchanged. The Sovereign's own registry holds nothing
-//     yet.
+//     configured host, unchanged, and no host when none is configured. The
+//     Sovereign's own registry holds nothing yet.
 //   - SOVEREIGN_CONSUME local, which the cutover step upstream-flip writes in
 //     every region: LOCAL_REGISTRY_HOST, whatever is configured. The
 //     configured host is the origin's from the first install on.
@@ -59,9 +58,6 @@ func ImageRegistryOf(data map[string]string, configured string) (ImageRegistry, 
 	configured = strings.TrimSpace(configured)
 	switch consume := strings.TrimSpace(data[keyConsume]); consume {
 	case "", ConsumeOrigin:
-		if configured == "" {
-			return ImageRegistry{}, errors.New("no image registry is configured")
-		}
 		return ImageRegistry{Host: configured}, nil
 	case ConsumeLocal:
 	default:

@@ -72,8 +72,8 @@ func TestRender_NoRegistryNamedIsTheOrigins(t *testing.T) {
 	}
 	vcl := string(out["vcluster/vcluster.yaml"])
 	for _, want := range []string{
-		"registry: harbor.openova.io",
-		"image: harbor.openova.io/proxy-dockerhub/coredns/coredns:1.11.3",
+		"registry: " + defaultVClusterImageRegistry,
+		"image: " + defaultVClusterImageRegistry + "/proxy-dockerhub/coredns/coredns:1.11.3",
 		"repository: proxy-ghcr/loft-sh/kubernetes",
 		"repository: proxy-ghcr/loft-sh/vcluster-oss",
 	} {

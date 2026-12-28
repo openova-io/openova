@@ -89,25 +89,13 @@ type orgTenantTemplateData struct {
 	ChartVersions OrganizationChartVersions
 
 	// VClusterImageRegistry is the registry host the per-tenant app images
-	// pull THROUGH (proxy-cache).
-	//
-	// MIRROR-EVERYTHING (#3785, follow-up to #3761, Refs #3376): the
-	// bp-wordpress-tenant chart's main + wp-cli images default to the
-	// Docker Hub `wordpress` repository (platform/wordpress-tenant/chart/
-	// values.yaml). On a kyverno-Enforce Sovereign the `harbor-proxy-pull`
-	// ClusterPolicy DENIES any image not matching the `*/proxy-*/*` glob —
-	// so a raw `wordpress:6-php8.3-apache` pull is blocked and the
-	// customer's purchased app never starts (the funnel's terminal
-	// acceptance). #3761 re-tagged the per-Org vCluster images but left the
-	// APP images raw; this field closes that gap by feeding
-	// `global.imageRegistry: <registry>/proxy-dockerhub` into the WordPress
-	// HelmRelease so BOTH WordPress images route through the Sovereign
-	// Harbor proxy-cache, exactly like the CNPG image the chart already
-	// proxies through `<registry>/proxy-ghcr`. It is the configured origin
-	// host (CATALYST_VCLUSTER_IMAGE_REGISTRY, the same knob the
-	// org-controller uses) until the cutover has moved the region to the
-	// Sovereign's own registry, and that registry's host afterwards
-	// (imageRegistryOf).
+	// pull through: the configured origin host
+	// (CATALYST_VCLUSTER_IMAGE_REGISTRY, the same setting the
+	// organization-controller has) until the cutover has moved the region to
+	// the Sovereign's own registry, that registry's host afterwards
+	// (imageRegistryOf). The WordPress release takes it as
+	// `global.imageRegistry: <registry>/proxy-dockerhub`: the policy
+	// harbor-proxy-pull denies an image outside `*/proxy-*/*` (#3785).
 	VClusterImageRegistry string
 
 	// Purchase — the ratio-sized resources of every container the customer's
@@ -117,8 +105,7 @@ type orgTenantTemplateData struct {
 	Purchase map[string]purchaseShape
 }
 
-// originImageRegistry is the image registry of an installation that names none
-// in CATALYST_VCLUSTER_IMAGE_REGISTRY.
+// originImageRegistry stands for an unset CATALYST_VCLUSTER_IMAGE_REGISTRY.
 const originImageRegistry = "harbor.openova.io"
 
 // imageRegistryOf answers the image registry from the variables document of

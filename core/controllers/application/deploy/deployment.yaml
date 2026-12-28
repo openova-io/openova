@@ -17,8 +17,6 @@
 #   GITEA_PUBLIC_URL       externally-visible Gitea URL stamped on
 #                          Application.status.giteaRepo
 #   SOURCE_NAMESPACE       Flux source CR namespace inside vCluster
-#   CATALYST_VCLUSTER_IMAGE_REGISTRY
-#                          the origin's image registry host
 #   HELMRELEASE_INTERVAL   per-HelmRelease reconcile interval seconds
 #
 # The image reference is left as a placeholder for the GitHub Actions
@@ -83,11 +81,6 @@ spec:
               value: flux-system
             - name: CATALOG_SOURCE_REF
               value: openova-catalog
-            # The origin's image registry host; after the cutover the
-            # controller takes the Sovereign's own from
-            # flux-system/sovereign-variables.
-            - name: CATALYST_VCLUSTER_IMAGE_REGISTRY
-              value: harbor.openova.io
             - name: HELMRELEASE_INTERVAL
               value: "600"
             # #3988 (UAT row 222) — spec.timeout + remediation.retries on the
