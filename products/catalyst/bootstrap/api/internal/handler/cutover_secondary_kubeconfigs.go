@@ -85,6 +85,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -231,7 +232,6 @@ func (r secondaryKubeconfigResolution) specAuthoritative() bool {
 // (`hw-ab-east-1-b-rtz-prod`) while the kubeconfig files are keyed by the
 // secondary CP's own regionKey (`ab-east-1-b-1`), so the KEYS still come
 // from disk — the count says how many must be found, the disk says which.
-//
 // children are the ids of this Sovereign's child deployments (childDeployments):
 // their files lie in the same folder and are never taken for its own.
 func secondaryKubeconfigsForCutover(dep *Deployment, children ...string) secondaryKubeconfigResolution {
@@ -249,10 +249,7 @@ func secondaryKubeconfigsForCutover(dep *Deployment, children ...string) seconda
 		if n := len(dep.Request.Regions); n > regionsDeclared {
 			regionsDeclared = n
 		}
-		paths = make(map[string]string, len(dep.secondaryKubeconfigPaths))
-		for k, v := range dep.secondaryKubeconfigPaths {
-			paths[k] = v
-		}
+		maps.Copy(paths, dep.secondaryKubeconfigPaths)
 		depID = strings.TrimSpace(dep.ID)
 		dep.mu.Unlock()
 	}
@@ -278,10 +275,7 @@ func secondaryKubeconfigsForCutover(dep *Deployment, children ...string) seconda
 			}
 			res.derivedPrefix = prefix
 		default:
-			for p := range candidates {
-				res.ambiguousPrefixes = append(res.ambiguousPrefixes, p)
-			}
-			sort.Strings(res.ambiguousPrefixes)
+			res.ambiguousPrefixes = slices.Sorted(maps.Keys(candidates))
 			return res // refuse to guess — caller diagnoses.
 		}
 	}

@@ -76,7 +76,7 @@ import (
 // than the deployment DECLARES cannot answer "where does this component run":
 // every region it is blind to reads as absent, and the collapse is invisible
 // because the same fan-out that lost the region also decides what "observed"
-// means. Measured on hw293 (dep a0077ba47e3720e5): the chroot's k8scache held
+// means. Measured on one installation: the chroot's k8scache held
 // only its self-registered region-a cluster because its secondary kubeconfig
 // was never delivered, and `bp-alloy` — 6 pods in region A and 6 in region B,
 // counted on each region's own apiserver — came back as ONE region-A Primary
@@ -154,7 +154,7 @@ func (h *Handler) HandleApplicationPlacement(w http.ResponseWriter, r *http.Requ
 	// `flux-system/bp-gitea`, whose Pods are `instance=gitea` in ns `gitea`.
 	// Matching the route id against pod labels made occupancy miss every one of
 	// them, so no Primary was ever produced and the Continuum augmentation's
-	// lone `cluster: ""` Standby became the whole answer (hw298). Resolution
+	// lone `cluster: ""` Standby became the whole answer. Resolution
 	// only ADDS identities a live Application CR / HelmRelease names — it can
 	// widen which Pods are looked at, never invent one that is not there.
 	ident := h.resolveComponentWorkloadIdentity(primaryID, name, ns)
@@ -210,7 +210,7 @@ func (h *Handler) HandleApplicationPlacement(w http.ResponseWriter, r *http.Requ
 	// identity, not the app's, so occupancy legitimately finds nothing. The
 	// standby augmentation below then appends a follower to an empty list, and
 	// the endpoint answers with exactly one Standby target carrying an empty
-	// `cluster`. Walked live on hw296 (row 60): backing state fully correct —
+	// `cluster`. Walked live (row 60): backing state fully correct —
 	// primary + standby, armed=true, Continuum Healthy holding the lease, CNPG
 	// 3/3, Application Ready — while the Topology tab drew `Pattern: not
 	// reported`, one card, and a disabled Switchover control.
@@ -318,14 +318,14 @@ func clusterOwnedByDeployment(cid, primaryID, depID, fqdn string) bool {
 //
 // The declared count is the MAX of the record's own region list and the
 // chart-baked CATALYST_CONFIGURED_REGIONS, never just the record's. On a chroot
-// whose mother-side record was never imported — the hw293 state, where handover
+// whose mother-side record was never imported — the measured state, where handover
 // never fired — chrootEnsureDeployment synthesizes a record that can carry a
 // single region; taking that as "declared" would hand the coverage gate a
 // denominator derived from the same blindness it is meant to detect, i.e. a
 // guard that cannot fail. The `sovereign-fqdn` ConfigMap key `configuredRegions`
 // is written by the IaC at provision time and is independent of both the
-// k8scache and the deployment store — verified live on hw293:
-// `configuredRegions=hw-me-east-215-a-rtz-prod,hw-me-east-215-b-rtz-prod` while
+// k8scache and the deployment store — verified live on one installation:
+// `configuredRegions=hw-ab-east-1-a-rtz-prod,hw-ab-east-1-b-rtz-prod` while
 // the cache held one cluster.
 func (h *Handler) placementDeploymentIdentity(urlID string) (depID, fqdn string, declaredRegions int) {
 	envRegions := len(regionsFromEnv())
@@ -418,7 +418,7 @@ func (h *Handler) augmentWithCNPGStandby(
 	// The branch above needs BOTH halves out of the REGION-A list, so it can
 	// never fire for a genuinely 2-region pair — which is the only shape that
 	// can produce an active-hot-standby placement in the first place. Measured
-	// on hw296: `walkfour` holds one cnpg Cluster in region A
+	// on one installation: `walkfour` holds one cnpg Cluster in region A
 	// (`openova.io/cnpg-role=primary`) and its follower in region B, and the
 	// endpoint answered with a lone Standby carrying an empty `cluster`,
 	// `unresolvedPrimary: true` — which the Topology tab renders as
@@ -469,7 +469,7 @@ func mergeCNPGPairIntoTargets(targets []bpv1.PlacementTarget, st *cnpgPairState)
 	// pods, and for an app whose stateful identity IS its CNPG pair, those
 	// pods carry the database's labels rather than the app's, so occupancy
 	// legitimately yields nothing. The endpoint then answered with one
-	// Standby, no Primary, empty `cluster` (hw296, row 60), which the
+	// Standby, no Primary, empty `cluster` (row 60), which the
 	// Topology tab renders as `Pattern: not reported` with Switchover
 	// disabled.
 	//
@@ -562,9 +562,9 @@ func (h *Handler) continuumStandbyRegion(
 	// #6347 — the comparison is NORMALIZED, because the two sides speak
 	// different region vocabularies and a raw `==` could never match: the
 	// per-app `dr-<app>` Continuum carries the bare cloud region
-	// (`me-east-215-b`, taken from spec.regions[]) while a runtime leg carries
-	// the `openova.io/region` node label (`hw-me-east-215-b-rtz-prod`). On
-	// hw298 that mismatch is what appended a THIRD target, `cluster: ""`, over
+	// (`ab-east-1-b`, taken from spec.regions[]) while a runtime leg carries
+	// the `openova.io/region` node label (`hw-ab-east-1-b-rtz-prod`). On
+	// one installation that mismatch is what appended a THIRD target, `cluster: ""`, over
 	// a region two live legs already covered — and in the one-region-occupied
 	// case it produced a "pair" whose two legs were the SAME region spelled two
 	// ways. The guard was there; it just could not see.
@@ -806,7 +806,7 @@ func (h *Handler) derivePlacementTargets(ident componentWorkloadIdentity, declar
 			// writes. Pre-#6347 the answer was "all of them", which is a fair
 			// reading for a bootstrap component that declares nothing — and
 			// the wrong one for an app that declares `active-hot-standby`,
-			// where it produced the TWO Primaries hw298 measured and a
+			// where it produced the TWO Primaries one installation measured and a
 			// `DerivePattern` of `active-active` over a primary+standby app.
 			//
 			// So the declaration decides the ROLE of a leg the runtime already
@@ -855,7 +855,7 @@ func (h *Handler) derivePlacementTargets(ident componentWorkloadIdentity, declar
 //
 // #3986: the pre-#3986 matcher compared the raw `bp-grafana` against the
 // bare `grafana` label/key and matched NOTHING → empty targets → false
-// singleton (proven live on hw173: `…/applications/bp-grafana/placement`
+// singleton (proven live: `…/applications/bp-grafana/placement`
 // returned `{"targets":[]}` while `…/applications/grafana/placement`
 // returned a target). We normalise the same way every other handler does
 // (`strings.TrimPrefix(name, "bp-")`, mirroring LogsTab's

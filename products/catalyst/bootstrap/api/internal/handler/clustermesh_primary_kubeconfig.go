@@ -1,7 +1,7 @@
 // clustermesh_primary_kubeconfig.go — #5131 primary (local) kubeconfig
 // self-materialization for the in-cluster (chroot) Sovereign.
 //
-// Root cause (#5131, root-caused live on hw259, a healthy fresh 2-region
+// Root cause (#5131, root-caused live on a healthy fresh 2-region
 // Huawei Sovereign):
 //
 //	The mothership writes each provisioned Sovereign's PRIMARY (region-a)

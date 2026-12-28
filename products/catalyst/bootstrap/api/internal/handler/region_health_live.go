@@ -287,7 +287,7 @@ func (h *Handler) refreshLiveRegionCensus(ctx context.Context, dep *Deployment) 
 
 	// #6815 — decorate with the node-side census. HRReady/HRTotal count
 	// HelmReleases, so a region that converged on FEWER machines than the spec
-	// asked for reads perfectly healthy; hw307 ran 12+ hours with one ACTIVE
+	// asked for reads perfectly healthy; one installation ran 12+ hours with one ACTIVE
 	// worker that never joined k3s and nothing reported it. A region we cannot
 	// list is OMITTED from the census rather than recorded as 0 — see
 	// WithNodeCensus.
