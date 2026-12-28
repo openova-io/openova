@@ -262,8 +262,8 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		}
 		images = append(images, found...)
 	}
-	arts, problems = resolveAll(ctx, d, images, m.path, release.KindImage, arts, problems)
-	arts, problems = resolveAll(ctx, d, kit.xpkgs, xpkgPathOf(v), release.KindXpkg, arts, problems)
+	arts, problems = resolveAll(ctx, d, images, m.path, m.source, release.KindImage, arts, problems)
+	arts, problems = resolveAll(ctx, d, kit.xpkgs, xpkgPathOf(v), nil, release.KindXpkg, arts, problems)
 	if len(problems) > 0 {
 		sort.Strings(problems)
 		return nil, fmt.Errorf("%d references cannot be resolved to a digest:\n  %s", len(problems), strings.Join(problems, "\n  "))
@@ -376,7 +376,7 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 
 // resolveAll parses, maps and resolves each reference of list once, and
 // appends one artifact to arts for each, or one problem to problems.
-func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (string, error), kind string, arts []release.Artifact, problems []string) ([]release.Artifact, []string) {
+func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (string, error), sourceOf func(ref) string, kind string, arts []release.Artifact, problems []string) ([]release.Artifact, []string) {
 	seen := map[string]bool{}
 	for _, f := range list {
 		if seen[f.value] {
@@ -393,6 +393,9 @@ func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (str
 			continue
 		}
 		a := release.Artifact{Path: p, Digest: digest, Kind: kind}
+		if sourceOf != nil {
+			a.Source = sourceOf(r)
+		}
 		if r.Tag != "" {
 			a.Tags = []string{r.Tag}
 		}
@@ -412,13 +415,17 @@ func place(s string, pathOf func(ref) (string, error)) (ref, string, error) {
 	return r, p, err
 }
 
-// dedupe merges the artifacts with one path and digest; their tags join.
+// dedupe merges the artifacts with one path and digest; their tags join, and
+// of two sources, which hold the same bytes, the first by name stays.
 func dedupe(in []release.Artifact) []release.Artifact {
 	by := map[string]int{}
 	var out []release.Artifact
 	for _, a := range in {
 		if i, ok := by[a.Path+"@"+a.Digest]; ok {
 			out[i].Tags = append(out[i].Tags, a.Tags...)
+			if out[i].Source == "" || (a.Source != "" && a.Source < out[i].Source) {
+				out[i].Source = a.Source
+			}
 			continue
 		}
 		by[a.Path+"@"+a.Digest] = len(out)
