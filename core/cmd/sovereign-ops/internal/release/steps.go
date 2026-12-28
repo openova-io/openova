@@ -24,12 +24,13 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
 	"github.com/openova-io/openova/core/controllers/pkg/cloudkey"
+	"github.com/openova-io/openova/core/controllers/pkg/custodybundle"
 )
 
 const (
 	// custodyPath is the custody bundle the parent handed over: the phase-0
 	// files and the release token.
-	custodyPath = "catalyst/tofu-phase0-archive"
+	custodyPath = custodybundle.Path
 	// reportPath is where release-call keeps the parent's custody report. It
 	// sits below catalyst/tofu/, which the OpenBao policy sovereign-ops lets
 	// this Job create and read (platform/openbao/chart/templates/_config.tpl):
@@ -1002,7 +1003,7 @@ func (r *releaser) releaseCall(ctx context.Context) (string, map[string]string, 
 		return "", nil, errors.New("the custody bundle holds no release token")
 	}
 	r.red.add(tok)
-	if err := r.everyStateHeld(rec); err != nil {
+	if err := r.everyStateHeld(ctx, rec); err != nil {
 		return "", nil, err
 	}
 	serial, err := strconv.Atoi(r.status["pivot.stateSerial"])
@@ -1172,11 +1173,10 @@ const stateName = "terraform.tfstate"
 // at the release, and the state of a cloud that was not handed over would be
 // gone for good. The bundle has the files of the first cloud at its top and
 // those of each further one below "<deployment id>~r<n>/".
-func (r *releaser) everyStateHeld(rec map[string]interface{}) error {
-	files, _ := rec["files"].(string)
-	var enc map[string]string
-	if err := json.Unmarshal([]byte(files), &enc); err != nil {
-		return fmt.Errorf("the field files of the custody bundle is not a JSON object of files: %w", err)
+func (r *releaser) everyStateHeld(ctx context.Context, rec map[string]interface{}) error {
+	enc, err := custodybundle.Files(ctx, rec, r.bao.get)
+	if err != nil {
+		return err
 	}
 	clouds := map[string]bool{r.kit.provider: true}
 	for _, p := range r.kit.providers {

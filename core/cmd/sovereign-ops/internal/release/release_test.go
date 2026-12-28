@@ -311,7 +311,7 @@ type fakeStore struct {
 }
 
 func policyAllows(path string, write bool) bool {
-	if path == custodyPath {
+	if path == custodyPath || strings.HasPrefix(path, custodyPath+"/") {
 		return !write
 	}
 	return strings.HasPrefix(path, "catalyst/tofu/") || strings.HasPrefix(path, "catalyst/cloud/")

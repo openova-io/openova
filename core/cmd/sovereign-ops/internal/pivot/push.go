@@ -14,13 +14,15 @@ import (
 	"strings"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/controllers/pkg/custodybundle"
 )
 
 // noClear ends the sentence of a failed read or push of the bucket's state.
 const noClear = "nothing is pushed in clear: OpenTofu writes no state it cannot encrypt with the transit key " + transitKey + " of this Sovereign's OpenBao"
 
 // custodyPath is the bootstrap run's folder, stored at the hand-over; read only.
-const custodyPath = "catalyst/tofu-phase0-archive"
+const custodyPath = custodybundle.Path
 
 // custodyFile returns one file of the custody bundle.
 func (p *pivot) custodyFile(ctx context.Context, name string) ([]byte, error) {
@@ -35,19 +37,19 @@ func (p *pivot) custodyFile(ctx context.Context, name string) ([]byte, error) {
 		if id, _ := rec["deploymentId"].(string); id != p.kit.deploymentID {
 			return nil, fmt.Errorf("the custody bundle is of deployment %q and this Sovereign of deployment %q", id, p.kit.deploymentID)
 		}
-		files, _ := rec["files"].(string)
-		var enc map[string]string
-		if err := json.Unmarshal([]byte(files), &enc); err != nil {
-			return nil, fmt.Errorf("the field files of the custody bundle is not a JSON object of files: %w", err)
+		enc, err := custodybundle.Files(ctx, rec, p.kv.get)
+		if err != nil {
+			return nil, err
 		}
-		p.custody = map[string][]byte{}
+		custody := make(map[string][]byte, len(enc))
 		for rel, v := range enc {
 			b, err := base64.StdEncoding.DecodeString(v)
 			if err != nil {
 				return nil, fmt.Errorf("the file %s of the custody bundle is not base64: %w", rel, err)
 			}
-			p.custody[rel] = b
+			custody[rel] = b
 		}
+		p.custody = custody
 	}
 	b, ok := p.custody[name]
 	if !ok || len(bytes.TrimSpace(b)) == 0 {
