@@ -70,7 +70,7 @@ jobs:
         # templated org-services/admin.yaml's `image:` line and moved the SHA
         # into values.yaml `images.admin.tag`; the sed here matched nothing,
         # exited 0, and froze the pin at 3c2f7e4 (2026-04-28) while GHCR went
-        # on receiving builds (latest admin:06ea9d4, 2026-08-02). hw293 ran
+        # on receiving builds (latest admin:06ea9d4, 2026-08-02). A Sovereign ran
         # admin:3c2f7e4.
         #
         # Note the chart renders this pin as

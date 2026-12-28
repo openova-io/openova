@@ -85,8 +85,6 @@ jobs:
           file: ${{ env.CONTEXT }}/Dockerfile
           push: false
           platforms: linux/amd64
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
 
       - name: Login to GHCR
         if: github.event_name != 'pull_request'
@@ -121,8 +119,6 @@ jobs:
           # below instead of buildkit's native provenance manifest.
           provenance: false
           sbom: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
 
       # Sign the image and attest its bill of materials through the shared
       # action, before its tag is pinned (FND-062).

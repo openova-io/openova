@@ -75,8 +75,8 @@ jobs:
         # and this workflow reported success on every run while the pin sat at
         # 3c2f7e4 (2026-04-28) for three and a half months. GHCR proves the
         # build leg was fine the whole time — console:ea10f7d (the #5452 fix)
-        # was pushed 2026-07-27 and never pinned. Live on hw293
-        # (dep a0077ba47e3720e5): org-services/console ran April's binary with
+        # was pushed 2026-07-27 and never pinned. Live on a
+        # Sovereign: org-services/console ran April's binary with
         # nine merged per-Organization console fixes undeployed.
         #
         # The shared script is fail-closed on a missing/reshaped field AND
