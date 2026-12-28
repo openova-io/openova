@@ -290,12 +290,16 @@ func TestARefusedSecondCloudAsksForItsOwnKey(t *testing.T) {
 
 // A cloud that does not answer has refused nothing: no request, no fallback.
 func TestASecondCloudThatDoesNotAnswerIsAskedAgain(t *testing.T) {
-	w := twoClouds(t)
-	setAwsKey(w, awsOwnFix)
-	w.silent = "aws"
-	_, err := w.run()
-	if !errors.Is(err, ops.ErrTransient) || w.status()[ownerwait.KeyRequest] != "" || w.kv[setAsidePath("aws")] != nil {
-		t.Errorf("run: %v, request %q", err, w.status()[ownerwait.KeyRequest])
+	for _, written := range []bool{true, false} {
+		w := twoClouds(t)
+		if written {
+			setAwsKey(w, awsOwnFix)
+		}
+		w.silent = "aws"
+		_, err := w.run()
+		if !errors.Is(err, ops.ErrTransient) || w.status()[ownerwait.KeyRequest] != "" || w.kv[setAsidePath("aws")] != nil {
+			t.Errorf("a key written by the owner %v: %v, request %q", written, err, w.status()[ownerwait.KeyRequest])
+		}
 	}
 }
 
