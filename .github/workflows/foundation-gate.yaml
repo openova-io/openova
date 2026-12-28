@@ -124,10 +124,10 @@ on:
         description: "What the flight checklist counted before the fire: <UTC time>;<kind>=<used>/<allowed>/<left>,... with a number or - for each (tests/acceptance/sovereign/README.md)"
         default: ''
       nodes_requested:
-        description: "The nodes the deployment request asked for, per region id: <regionA>=6,<regionB>=6"
+        description: "The nodes the deployment request asked for, per region id: <regionA>=6,<regionB>=6. Empty: read from the record of the deployment."
         default: ''
       providers_requested:
-        description: "The provider the deployment request names, per region id: <regionA>=<provider>,<regionB>=<provider>. An installation in two clouds must state it; empty: every region must report the provider of the first."
+        description: "The provider the deployment request names, per region id: <regionA>=<provider>,<regionB>=<provider>. Empty: read from the record of the deployment; without one every region must report the provider of the first."
         default: ''
       capabilities:
         description: Further capability flags this environment has, comma separated. multi-region is always declared.
@@ -219,6 +219,11 @@ on:
       - 'tools/guards/cmd/zero-change-judge/**' # the judge of that script
       - 'scripts/gate-parent-job.sh'
       - '.github/workflows/foundation-gate.yaml'
+      # The step that reads the requested nodes and providers runs the first of these, which reads the other three.
+      - 'scripts/sovereign-lifecycle.sh'
+      - 'scripts/flight-sweep.sh'
+      - 'scripts/prov-preflight.sh'
+      - '.github/workflows/release-flight.yaml'
       - 'products/catalyst/bootstrap/ui/e2e/gate/**'
       # gate-parent-job.sh --self-test compares the Playwright release of the browser image with this lock file.
       - 'products/catalyst/bootstrap/ui/package-lock.json'
@@ -667,6 +672,32 @@ jobs:
       - name: Export the manifest of the commit under test
         working-directory: candidate
         run: python3 scripts/acceptance-gate.py export > "$RUNNER_TEMP/gates.json"
+      - name: "The nodes and providers the installation was requested with, from its own record"
+        id: requested
+        env:
+          KP: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          NODES_REQUESTED: ${{ inputs.nodes_requested }}
+          PROVIDERS_REQUESTED: ${{ inputs.providers_requested }}
+          PREFLIGHT_PRODUCT_ROOT: ${{ github.workspace }}/candidate
+        run: |
+          set +e
+          set -uo pipefail
+          # A value given at dispatch wins. This step never fails the job: a value that is not measured stays
+          # empty, and the check that needs it (FND-G03, D0.11) judges that.
+          d="$RUNNER_TEMP/requested"; mkdir -p "$d"
+          if [ -n "$KP" ]; then
+            ( umask 077; printf '%s' "$KP" | base64 -d > "$d/parent.yaml" )
+          fi
+          rc=0
+          GATE_PARENT_KUBECONFIG="$d/parent.yaml" bash scripts/sovereign-lifecycle.sh requested "$DEPLOYMENT_ID" > "$d/values" 2> "$d/reason" || rc=$?
+          rm -f "$d/parent.yaml"
+          cat "$d/values" "$d/reason"
+          cat "$d/values" >> "$GITHUB_OUTPUT"
+          if [ "$rc" != 0 ]; then
+            echo "::warning::The requested nodes and providers are not all measured (exit $rc): $(tr '\n' ' ' < "$d/reason")"
+          fi
+          { echo "### Nodes and providers requested"; echo; echo '```'; cat "$d/values" "$d/reason"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Run the suite
         id: run
         working-directory: candidate
@@ -682,8 +713,8 @@ jobs:
           ACCEPT_PREVIOUS_DEPLOYMENT_ID: ${{ inputs.previous_deployment_id }}
           ACCEPT_PREVIOUS_WIPE_ORPHANS: ${{ inputs.previous_wipe_orphans }}
           ACCEPT_PREFLIGHT: ${{ inputs.preflight }}
-          ACCEPT_NODES_REQUESTED: ${{ inputs.nodes_requested }}
-          ACCEPT_PROVIDERS_REQUESTED: ${{ inputs.providers_requested }}
+          ACCEPT_NODES_REQUESTED: ${{ inputs.nodes_requested || steps.requested.outputs.nodes }}
+          ACCEPT_PROVIDERS_REQUESTED: ${{ inputs.providers_requested || steps.requested.outputs.providers }}
           ACCEPT_API_PORT_OUTSIDE: ${{ needs.outside.outputs.outcome }}
           ACCEPT_PEER_PORTS_OUTSIDE: ${{ needs.outside.outputs.peer }}
           # The body of the request for the child of gate check SOV-G15. The path is relative to the
