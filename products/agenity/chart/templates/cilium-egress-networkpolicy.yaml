@@ -13,8 +13,8 @@ networkPolicy.egress.allowExternalHttps decides, for the port httpsPort:
   not set (default)  the named hosts only: networkPolicy.egress.hosts, .extraHosts
                      and the console of agenity.catalystApiUrl (the tool calls
                      and the tool identity). With agentPods.enabled also
-                     agentPods.hosts and the Organization's Git server.
-                     values.yaml says what each host is for.
+                     the Organization's Git server. values.yaml says what each
+                     host is for.
   true               every address, inside the cluster and outside, as this
                      chart did before it had names.
   false              no object at all.

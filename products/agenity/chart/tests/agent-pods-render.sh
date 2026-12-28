@@ -11,8 +11,9 @@
 #   5. Both images come through the platform's registry when it is set.
 #   6. The workspace gets the addresses and a token that is good for this
 #      program only, in no other container.
-#   7. A value that would open a limit or pin no version stops the render.
-#   8. The workspace may call the hosts these agents need, and with the switch
+#   7. A value that would open a limit or pin no version stops the render, and
+#      so does a cluster or a value that leaves the network rules out.
+#   8. The workspace may call the Organization's Git server, and with the switch
 #      off it may not.
 #
 # The network rules between the three are in agent-pods-network.sh.
@@ -127,12 +128,16 @@ refused "agentPods.most.cpus is 3" --set agentPods.most.cpus=3
 refused "agentPods.most.memoryMiB is 0" --set agentPods.most.memoryMiB=0
 refused "agentPods.most.pods is 0" --set agentPods.most.pods=0
 refused "agentPods.most.disk" --set agentPods.most.disk=
+refused "agentPods.enabled needs networkPolicy.enabled" --set networkPolicy.enabled=false
+if said="$("$helm" template agenity "$chart_dir" --namespace acme --set oidcGate.allowedGroups[0]=acme --set sovereignFqdn=acme.example.com \
+  --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1 2>&1)"; then fail "it renders on a cluster without Cilium"; fi
+grep -qF "a cluster with Cilium" <<<"$said" || fail "without Cilium it stops for another reason: $said"
 
 echo "[agent-pods] Case 8: the hosts the workspace may call for these agents"
 # names <render>: the hosts of the workspace's egress rule.
 names() { pick "$1" CiliumNetworkPolicy "$name-external-egress" '[.spec.egress[] | select(has("toFQDNs")) | .toFQDNs[] | (.matchName // .matchPattern)]' | yq -p json '.[]' | sort; }
 more="$(comm -13 <(names "$without") <(names "$with") | tr '\n' ' ')"
-is "the hosts it gets" "$more" "claude.ai claude.com gitea.example.com signal.openova.io "
+is "the hosts it gets" "$more" "gitea.example.com "
 is "the hosts it loses" "$(comm -23 <(names "$without") <(names "$with"))" ""
 out="$(on --set oidcGate.enabled=false --set oidcGate.issuerHost= --set sovereignFqdn=)" || fail "the chart does not render without a domain"
 if grep "gitea" <<<"$(names "$out")"; then fail "a Git server without a domain"; fi

@@ -13,6 +13,9 @@ An agent's Pod carries the label app.kubernetes.io/component: agent-pod. This
 program and the workspace never do.
 */ -}}
 {{- if .Values.agentPods.enabled }}
+{{- if not (and .Values.networkPolicy.enabled (.Capabilities.APIVersions.Has "cilium.io/v2")) }}
+{{- fail "agentPods.enabled needs networkPolicy.enabled and a cluster with Cilium: without the rules below every Pod of the namespace reaches the program that creates Pods" }}
+{{- end }}
 {{- $name := include "agenity.podsName" . }}
 {{- $most := .Values.agentPods.most }}
 {{- $tag := toString (.Values.agentPods.image.tag | default "") }}
@@ -145,7 +148,6 @@ spec:
             {{- toYaml .Values.agentPods.resources | nindent 12 }}
           securityContext:
             {{- include "agenity.helperSecurityContext" . | nindent 12 }}
-{{- if and .Values.networkPolicy.enabled (.Capabilities.APIVersions.Has "cilium.io/v2") }}
 {{- $port := int (include "agenity.mcpPort" .) }}
 ---
 # An agent's Pod calls the workspace on the port of the agents' tools, where
@@ -302,5 +304,4 @@ spec:
               protocol: UDP
             - port: "53"
               protocol: TCP
-{{- end }}
 {{- end }}

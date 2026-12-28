@@ -152,7 +152,9 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
   `app.kubernetes.io/component: agent-pod`) reaches the workspace on the port of
   the agents' tools, where each call shows a credential, and on no other. The
   form of these Pods and what they may call outside are held by rules of the
-  platform, not of this chart: leave the switch off where they are missing.
+  platform, not of this chart: leave the switch off where they are missing. An
+  Organization cannot turn it on: the order form (`blueprint.yaml`) refuses
+  every value under `agentPods` until the platform has both rules.
   `chart/tests/agent-pods-render.sh` and
   `chart/tests/agent-pods-network.sh` check it.
 - **Multi-region**: single-region `singleton` only — Agenity is a
@@ -178,10 +180,8 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
   Organization adds its own hosts, such as its git server, in
   `networkPolicy.egress.extraHosts`, for port 443 only; `chart/values.yaml` lists
   what does not work until then. The person's browser alone reaches `claude.com`,
-  to sign in. With `agentPods.enabled` the workspace signs in and fetches Git for
-  its agents, so it also reaches `agentPods.hosts` (`claude.ai`, `claude.com`,
-  and `signal.openova.io`, where Agenities of several people find each other) and
-  the Organization's own Git server.
+  to sign in. With `agentPods.enabled` the workspace fetches Git for its agents,
+  so it also reaches the Organization's own Git server.
 
 ## Signing in: the Organization's own plan
 

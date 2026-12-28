@@ -211,7 +211,7 @@ agenity.egressNames — the names of the egress rule toFQDNs, one list item each
 networkPolicy.egress.hosts, then .extraHosts, then the host of
 agenity.catalystApiUrl while the tool server is on (a name of the cluster's own
 DNS is no host outside and gets no item), then, while agents have Pods of their
-own, agentPods.hosts and agenity.gitHost. A name that starts with * is a
+own, agenity.gitHost. A name that starts with * is a
 matchPattern, every other one a matchName. Whatever Cilium would accept and
 never match (an address with https://, a port or a path, an IP address) stops
 the render: the person who wrote it would only see a call time out.
@@ -226,7 +226,6 @@ the render: the person who wrote it would only see a call time out.
 {{- end -}}
 {{- end -}}
 {{- if .Values.agentPods.enabled -}}
-{{- $names = concat $names (.Values.agentPods.hosts | default list) -}}
 {{- with include "agenity.gitHost" . -}}{{- $names = append $names . -}}{{- end -}}
 {{- end -}}
 {{- range $name := uniq $names -}}

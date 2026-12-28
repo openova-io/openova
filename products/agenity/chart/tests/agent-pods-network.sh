@@ -11,10 +11,13 @@
 #      the DNS and nothing else.
 #   4. Without the gate the page stays closed to an agent's Pod too.
 #   5. With the switch off an agent's Pod reaches nothing.
+#   6. The denials hold by themselves: also where a rule of somebody else admits
+#      every Pod of every namespace and of every cluster of the mesh.
 #
 # The rendered policies are read as Cilium's documentation says: a denial wins,
-# an admission is needed, NotIn also means a Pod without the key, and a selector
-# without a namespace means the policy's own. The Organization's own policy,
+# an admission is needed, NotIn also means a Pod without the key, a selector
+# without a namespace means the policy's own, and one that does not name the
+# cluster means the policy's own cluster. The Organization's own policy,
 # which admits every Pod of the namespace and the gateway to every port, stands
 # beside them, so a rule that only does not admit is not enough. What Cilium
 # itself does is not proven here.
@@ -35,7 +38,6 @@ fail() {
 # load <helm arguments...>: $own_rules becomes the policies of the chart as JSON
 # lines, $rules these and the Organization's own.
 load() {
-  local out
   out="$("$helm" template agenity "$chart_dir" --namespace acme \
     --set "sovereignFqdn=acme.example.com" \
     --set "httpRoute.hostnames[0]=agenity.acme.example.com" \
@@ -68,6 +70,7 @@ caller() {
 read_rules='
   def key: ltrimstr("k8s:");
   # A selector on the labels in . ; $own is the namespace a selector means that names none.
+  # The cluster it then means is "one", where all policies of this test lie.
   def meets($s; $own):
     . as $l
     | (($s.matchLabels // {}) | to_entries | map({key: .key, operator: "In", values: [.value]}))
@@ -75,6 +78,8 @@ read_rules='
       | map(.key |= key)
       | (if $own == null or any(.[]; .key == "io.kubernetes.pod.namespace") then .
          else . + [{key: "io.kubernetes.pod.namespace", operator: "In", values: [$own]}] end)
+      | (if $own == null or any(.[]; .key == "io.cilium.k8s.policy.cluster") then .
+         else . + [{key: "io.cilium.k8s.policy.cluster", operator: "In", values: ["one"]}] end)
       | all(.[]; . as $e
           | if $e.operator == "In" then $l[$e.key] as $v | $v != null and any($e.values[]; . == $v)
             elif $e.operator == "NotIn" then $l[$e.key] as $v | all($e.values[]; . != $v)
@@ -172,5 +177,32 @@ expect reached "the gate to the page" in "$workspace" "$gate" 8080
 expect refused "the gate to the agents' tools" in "$workspace" "$gate" 9090
 expect refused "an agent's Pod to the page" in "$workspace" "$agent" 8080
 expect refused "an agent's Pod to the agents' tools" in "$workspace" "$agent" 9090
+
+echo "[agent-pods-network] Case 6: where another rule admits every Pod of the mesh"
+every_pod='
+{"endpointSelector":{},"ingress":[{"fromEndpoints":[{"matchExpressions":[{"key":"k8s:io.kubernetes.pod.namespace","operator":"Exists"},{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}]}]}]}'
+# Without the gate first: the rule of the gate denies other namespaces as well.
+load --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1 --set oidcGate.enabled=false
+rules+="$every_pod"
+expect reached "an agent's Pod to the agents' tools" in "$workspace" "$agent" 9090
+expect refused "an agent's Pod of another namespace to the agents' tools" in "$workspace" "$agent_elsewhere" 9090
+expect refused "an agent's Pod of another namespace to the page" in "$workspace" "$agent_elsewhere" 8080
+load --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1
+rules+="$every_pod"
+far() { jq -c '. + {"io.cilium.k8s.policy.cluster": "two"}' <<<"$1"; }
+expect reached "a Pod of another namespace to a Pod without a rule of this chart" in "$other" "$agent_elsewhere" 9090
+expect reached "a Pod of another cluster to a Pod without a rule of this chart" in "$other" "$(far "$other")" 9090
+expect reached "an agent's Pod to the agents' tools" in "$workspace" "$agent" 9090
+expect refused "an agent's Pod to the page" in "$workspace" "$agent" 8080
+expect refused "an agent's Pod of another namespace to the agents' tools" in "$workspace" "$agent_elsewhere" 9090
+expect refused "an agent's Pod of another namespace to the page" in "$workspace" "$agent_elsewhere" 8080
+expect refused "an agent's Pod of another cluster to the page" in "$workspace" "$(far "$agent")" 8080
+expect refused "another Pod of another cluster to the agents' tools" in "$workspace" "$(far "$other")" 9090
+expect refused "a workspace of another namespace to the program" in "$program" "$elsewhere" 9091
+expect refused "another Pod of another cluster to the program" in "$program" "$(far "$other")" 9091
+# The policy that adds the agents' Pods to the workspace changes no default: else
+# it would close the workspace's ways out where they are left open on purpose.
+got="$(yq -N -o json -I 0 'select(.kind == "CiliumNetworkPolicy" and .metadata.name == "agenity-bp-agenity-pods-and-the-workspace") | .spec.enableDefaultDeny' <<<"$out")"
+[ "$got" = '{"ingress":false,"egress":false}' ] || fail "the added policy of the workspace changes a default: $got"
 
 echo "[agent-pods-network] PASS"

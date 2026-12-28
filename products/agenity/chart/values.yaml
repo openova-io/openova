@@ -442,6 +442,8 @@ networkPolicy:
     #     agent's web search runs at the model's provider and needs no host.
     #   an Application of the Organization, called by its public name: that name
     #   connectors set up at claude.ai: mcp-proxy.anthropic.com
+    #   a project together with other people's Agenities: the host where they
+    #     find each other, signal.openova.io or one of your own
     extraHosts: []
     # Not set: the named hosts above. true: port httpsPort to every address,
     # outside and inside the cluster, and the lists are not read: what this
@@ -458,7 +460,15 @@ networkPolicy:
 # It needs a workspace image of Agenity 0.18.1 or later. Keep it off until the
 # cluster has the platform's admission rule for these Pods and its rule for what
 # they may call: this chart brings neither, and without the first the right to
-# create Pods reaches every Secret and account of the namespace.
+# create Pods reaches every Secret and account of the namespace. Until then the
+# order form (blueprint.yaml) refuses every value below from an Organization.
+#
+# The workspace fetches Git for these agents, so it may also call the
+# Organization's own Git server, gitea.<the platform's domain>, when the chart
+# knows that domain. It asks the models of other makers for them as well. For
+# Claude a person signs in inside the agent's Pod, and Claude Code calls its
+# maker from there: the platform's rule for these Pods opens those names, not
+# this chart.
 agentPods:
   enabled: false
   # The image of an agent. The tag is the release of Agenity in the workspace's
@@ -484,16 +494,6 @@ agentPods:
     limits:
       cpu: 50m
       memory: 64Mi
-  # What the workspace calls for these agents, beside
-  # networkPolicy.egress.hosts: it signs in and asks the model in their place.
-  # The Organization's own Git server (gitea.<the platform's domain>) is added
-  # by itself when the chart knows that domain.
-  hosts:
-    # Agenities of several people find each other here.
-    - signal.openova.io
-    # The sign-in with Claude Code, beside its two names in that list.
-    - claude.ai
-    - claude.com
 
 # ── Persistence — chepherd runtime state + per-agent repo/cache ───────────
 # The state claim also holds the workspace home (folder claude-home: the
