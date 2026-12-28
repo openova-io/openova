@@ -223,7 +223,7 @@ func TestTheStepsOwnCommands(t *testing.T) {
 				if err != nil {
 					t.Fatalf("region %s: the hold is no YAML: %v\n%s", region, err, raw)
 				}
-				check := map[string]string{"$1": region}
+				check := map[string]string{"$@": region}
 				if _, err := ops(egressways.Main, "egress-ways", "--phase check", check); err == nil {
 					t.Errorf("region %s: the check passes without a hold", region)
 				}
@@ -241,7 +241,7 @@ func TestTheStepsOwnCommands(t *testing.T) {
 				}
 			}
 
-			if ev, err := ops(egressways.Main, "egress-ways", "--phase release", nil); err != nil || len(ev) != 2 {
+			if ev, err := ops(egressways.Main, "egress-ways", "--phase release", map[string]string{"${HOLD_SENT:-}": "primary second"}); err != nil || len(ev) != 2 {
 				t.Errorf("release: %q, %v", ev, err)
 			}
 			for region := range clouds {

@@ -431,7 +431,7 @@ data:
               exit 1
             }
             hold_release() {
-              if hr_out=$(/ops/sovereign-ops egress-ways --phase release); then hr_why=""; else
+              if hr_out=$(/ops/sovereign-ops egress-ways --phase release --applied "${HOLD_SENT:-}"); then hr_why=""; else
                 hr_why=$(printf '%s' "${hr_out}" | jq -r '.error' 2>/dev/null) || hr_why="${hr_out}"
                 hr_why="${hr_why:-sovereign-ops gave no answer}"
                 echo "[egress-block-test] FATAL: the hold is not removed: ${hr_why}" >&2
@@ -1237,8 +1237,10 @@ data:
             {{- /*
              SOV-680 — egress_close adds to a region's manifest a deny for each way out
              its other policies open beyond the hold's own list (a deny wins over every
-             allow in Cilium), records that list and what the hold does not prove; egress_check
-             fails when a live policy opens one that the live hold does not close, also a later one.
+             allow in Cilium), records that list and what the hold does not prove; egress_check fails
+             when a live policy opens one that the live hold does not close, also a later one, and when
+             Cilium refuses the hold. Its word comes after the apply: only the check that ends the window
+             (--last) needs it to be "valid", so a hold without it never outlasts the window as a pass.
             */}}
             # egress-ways BEGIN
             egress_close() {
@@ -1254,14 +1256,14 @@ data:
             }
             egress_check() {
               [ "${DEFAULT_DENY_EGRESS}" = "true" ] && [ "${POLICY_APPLIED}" = "yes" ] || return 0
-              ew_out=$(/ops/sovereign-ops egress-ways --phase check --regions "$1") && return 0
+              ew_out=$(/ops/sovereign-ops egress-ways --phase check --regions "$@") && return 0
               ew_why=$(printf '%s' "${ew_out}" | jq -r '.error' 2>/dev/null || printf '%s' "${ew_out}")
               echo "[egress-block-test] SOV-680: ${ew_why}"
               return 1
             }
             egress_judge() {
               for ew_r in primary ${SECONDARY_POLICY_APPLIED}; do
-                egress_check "${ew_r}" && continue
+                egress_check "${ew_r}" "$@" && continue
                 new_failures=$((new_failures+1))
                 if [ "${ew_r}" = primary ]; then echo "network-policies" >>/work/own_region_failed.txt; else echo "${ew_r}" >>/work/secondary_failed_regions.txt; fi
               done
@@ -1404,10 +1406,9 @@ data:
                 {{- /*
                  Server-side: a client-side apply writes the whole object into an annotation
                  of at most 262144 bytes, and the closings grow with the Organizations.
-                 The output is captured once: a second apply only to print the refusal could
-                 succeed. It sits in an `if`, because under `set -eu` a bare assignment that
-                 fails ends the script before the FATAL line below.
+                 In an `if`: under `set -eu` a failed bare assignment ends the script.
                 */}}
+                HOLD_SENT=primary
                 if _eb_apply_out=$(kubectl apply -f /work/egress-deny.yaml --server-side 2>&1); then
                   _eb_apply_rc=0
                 else
@@ -2036,8 +2037,6 @@ data:
               if [ "${DEFAULT_DENY_EGRESS}" = "true" ]; then
                 {
                   {{- /*
-                   (The mesh-wide toEndpoints allow is inherited from the
-                   region-A manifest since #7900.)
                    The Sovereign's OWN gateway door (registry.<fqdn> +
                    gitea.<fqdn>): region-B's helm-controller pulls pivoted
                    charts through it. Its EIP is the Sovereign's own
@@ -2070,6 +2069,7 @@ data:
                   cat "/work/cloud-opening/${sc_region}.yaml" >>"/work/hold-${sc_region}.yaml"
                   egress_close "${sc_region}" "/work/hold-${sc_region}.yaml"
                 fi
+                HOLD_SENT="${HOLD_SENT:-} ${sc_region}"
                 if kubectl --kubeconfig "${sc_kc}" apply -f "/work/hold-${sc_region}.yaml" --server-side; then
                   SECONDARY_POLICY_APPLIED="${SECONDARY_POLICY_APPLIED} ${sc_region}"
                   echo "[egress-block-test] #5359: deny-egress applied on secondary region ${sc_region}"
@@ -2229,7 +2229,7 @@ data:
               {{- /* In the background, so that TERM is answered at once and not after the sleep. */}}
               sleep "${poll_interval}" & wait $!
             done
-            egress_judge
+            egress_judge --last
 
             echo "[egress-block-test] window complete; new-regression-cycles=${new_failures}"
             {{- /* SOV-270: the four probes run inside the hold (judged by SOV-G07, never failing the step); "origin login may go" lets the last sub-step drop it. */}}

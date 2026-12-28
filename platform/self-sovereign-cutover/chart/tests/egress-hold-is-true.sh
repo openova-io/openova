@@ -73,16 +73,23 @@ exit 0
 EOF
 # egress-ways: a policy that opens a way out is the file late/<region>; it is
 # there from the start, or from the first read of the region in the window on
-# (late/<region>.window).
+# (late/<region>.window). UNSAID=<region>: Cilium has not said that its hold is
+# valid, which only --last asks for. UNSERVED=<region>: its API server does not
+# know the hold's kind, which is a release only for a region without --applied.
 cat >"${TMP}/sovereign-ops" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"${D}/ops"
 [ "$1" = egress-ways ] || { echo '{"evidence":["600"],"error":""}'; exit 0; }
 case "$3" in
   release)
-    left=""
+    left=""; applied=" ${5:-} "
     for f in primary "${D}"/skc/*.yaml; do
-      r=$(basename "${f}" .yaml); set --; [ "${r}" = primary ] || set -- --kubeconfig "${f}"
+      r=$(basename "${f}" .yaml); set --
+      if [ "${UNSERVED:-}" = "${r}" ]; then
+        case "${applied}" in *" ${r} "*) left="${left}region ${r}: the hold cannot be read back" ;; esac
+        continue
+      fi
+      [ "${r}" = primary ] || set -- --kubeconfig "${f}"
       kubectl "$@" delete ciliumclusterwidenetworkpolicies.cilium.io cutover-egress-block 2>/dev/null
       [ -z "$(kubectl "$@" get ciliumclusterwidenetworkpolicies.cilium.io cutover-egress-block)" ] || left="${left}region ${r}: the hold is still there"
     done
@@ -96,6 +103,7 @@ case "$3" in
     for r in $5; do
       grep -qx closed "${D}/live/${r}" 2>/dev/null || { echo '{"result":"failed","evidence":[],"error":"region '"${r}"': the closed hold is not there"}'; exit 1; }
       if [ -f "${D}/late/${r}" ]; then echo '{"result":"failed","evidence":[],"error":"region '"${r}"': NetworkPolicy tools/late opens a way out to 0.0.0.0/0 that the hold does not close"}'; exit 1; fi
+      if [ "${UNSAID:-}" = "${r}" ] && [ "${6:-}" = --last ]; then echo '{"result":"failed","evidence":[],"error":"region '"${r}"': Cilium has not said that the hold is valid"}'; exit 1; fi
       [ ! -f "${D}/late/${r}.window" ] || mv "${D}/late/${r}.window" "${D}/late/${r}"
     done
     echo '{"result":"success","evidence":[],"error":""}' ;;
@@ -235,6 +243,27 @@ echo "9. a hold larger than an annotation may be"
 start large; head -c 300000 /dev/zero | tr '\0' '#' >>"${D}/work/egress-deny.yaml"; echo >>"${D}/work/egress-deny.yaml"; go
 if [ "${rc}" = 0 ] && [ "$(sort -u "${D}/applied" | tr '\n' ' ')" = "primary second " ]; then pass "every region gets it"; else fail "rc=${rc}: $(tail -2 "${D}/out" | cut -c1-300)"; fi
 released "a large hold"
+
+echo "10. a hold of which Cilium says nothing"
+for r in primary second; do
+  start "unsaid-${r}"; export UNSAID=${r}; go; unset UNSAID
+  if [ "${rc}" = 0 ] && grep -qx 'new_failures=1' "${D}/out"; then pass "region ${r}: the end of the window counts it, no check before it does"; else fail "region ${r}: rc=${rc}: $(tail -4 "${D}/out")"; fi
+  says "region ${r}: Cilium has not said that the hold is valid" "region ${r}: the step names the region"
+  if [ "${r}" = primary ]; then f=own_region_failed.txt; w=network-policies; else f=secondary_failed_regions.txt; w=second; fi
+  if grep -qx "${w}" "${D}/work/${f}" 2>/dev/null; then pass "region ${r}: its verdict is failed"; else fail "region ${r}: its verdict is not failed"; fi
+  released "region ${r}"
+done
+
+echo "11. an API server that does not know the hold's kind"
+for r in primary second; do
+  export UNSERVED=${r}
+  start "unserved-${r}"; go
+  says "STEP_FAIL: SOV-680: the hold could not be removed, so there is no verdict: region ${r}" "region ${r}, after the window: no release"
+  if grep -qF "a hold of an earlier run" "${D}/out"; then fail "region ${r}: the start of the step fails"; else pass "region ${r}, before any hold: a release"; fi
+  start "unserved-lost-${r}"; export FAIL_APPLY=${r}; go; unset FAIL_APPLY
+  says "RECORD step.egress-block-test.holdLeft=7:region ${r}: the hold cannot be read back" "region ${r}, after an apply whose answer is lost: no release"
+  unset UNSERVED
+done
 
 if [ "${FAILURES}" -gt 0 ]; then echo "RESULT: FAIL (${FAILURES})"; exit 1; fi
 echo "RESULT: PASS"

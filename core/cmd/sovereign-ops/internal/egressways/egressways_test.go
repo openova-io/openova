@@ -92,7 +92,12 @@ const (
 	harmless = `{"metadata":{"name":"baseline"},"spec":{"endpointSelector":{},"egress":[
 		{"toEntities":["cluster","kube-apiserver"]},{"toEndpoints":[{"matchLabels":{"reserved:kube-apiserver":""}}]},{"toFQDNs":[{"matchName":"disk.region.cloud.example"}]},
 		{"toPorts":[{"ports":[{"port":"53","protocol":"UDP"}]}]},{"toCIDR":["10.1.0.0/16"]},{"icmps":[{"fields":[{"type":8}]}]}],"egressDeny":[{"toCIDR":["169.254.169.254/32"]}]}}`
-	node = `{"metadata":{"name":"node-rule"},"spec":{"nodeSelector":{},"egress":[{"toEntities":["world"]}]}}`
+	// Cilium refuses these for their selector and may still enforce an earlier
+	// text, so no word of theirs says what their Pods reach.
+	underscore = `{"metadata":{"name":"underscore","namespace":"refused"},"spec":{"endpointSelector":{"matchLabels":{"_app":"x"}},"egress":[{"toEntities":["cluster"]}]}}`
+	twoColons  = `{"metadata":{"name":"two-colons","namespace":"refused"},"specs":[{"endpointSelector":{}},{"endpointSelector":{"matchExpressions":[{"key":"a:b:c","operator":"Exists"}]}}]}`
+	noValues   = `{"metadata":{"name":"no-values"},"spec":{"endpointSelector":{"matchExpressions":[{"key":"app","operator":"In"}]},"egress":[{"toFQDNs":[{"matchName":"origin-registry.example"}]}]}}`
+	node       = `{"metadata":{"name":"node-rule"},"spec":{"nodeSelector":{},"egress":[{"toEntities":["world"]}]}}`
 )
 
 // cluster holds the policies of one region by resource, as JSON, and its hold.
@@ -446,6 +451,115 @@ func unusable(t *testing.T, hold string) {
 	}
 }
 
+// TestASelectorCiliumRefuses: such a selector never gets into the hold, which
+// Cilium would refuse with it. The policy counts as open to every place for all
+// the Pods it could select, and is named among what the hold does not prove.
+func TestASelectorCiliumRefuses(t *testing.T) {
+	for _, tc := range []struct{ resource, policy, id, namespace string }{
+		{"ciliumnetworkpolicies.cilium.io", underscore, "CiliumNetworkPolicy refused/underscore", "refused"},
+		{"ciliumnetworkpolicies.cilium.io", twoColons, "CiliumNetworkPolicy refused/two-colons", "refused"},
+		{clusterWide, noValues, "CiliumClusterwideNetworkPolicy no-values", ""},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			c := sovereign().with(tc.resource, tc.policy)
+			ev, hold, err := closed(t, map[string]cluster{".": c}, "primary")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range parse(t, hold)[0].Specs {
+				if !takes(p.EndpointSelector) {
+					t.Errorf("Cilium refuses a hold with the selector %s", text(p))
+				}
+			}
+			// An agent still enforces the text before it, which opened the world.
+			before := strings.Replace(world, `"name":"allow-world"`, `"name":"before","namespace":"`+tc.namespace+`"`, 1)
+			all := append(c.all(t, hold), parse(t, strings.Replace(before, `"matchLabels":{"app":"browser"}`, "", 1))...)
+			for _, p := range []map[string]string{pod("refused"), pod("refused", "app=x")} {
+				for _, o := range outsidePlaces {
+					if reaches(all, p, o) {
+						t.Errorf("%v reaches %+v", p, o)
+					}
+				}
+			}
+			if closedToo := !reaches(all, pod("anything"), cloudAPI); closedToo != (tc.namespace == "") {
+				t.Errorf("a Pod of another namespace loses the hosts opened by pattern: %v", closedToo)
+			}
+			if want := "closed for the hold: every place, opened by " + tc.id; !slices.Contains(ev, want) {
+				t.Errorf("the evidence lacks %q: %q", want, ev)
+			}
+			if want := "which text of " + tc.id + " the agents enforce"; !strings.Contains(ev[1], want) {
+				t.Errorf("what the hold does not prove lacks %q: %s", want, ev[1])
+			}
+			c.hold = hold
+			if _, err := check(t, map[string]cluster{".": c}, "--regions", "primary"); err != nil {
+				t.Errorf("the check under that hold: %v", err)
+			}
+		})
+	}
+}
+
+// TestTakesReadsASelectorAsCilium: the verdicts of Cilium 1.20.4 on a policy
+// with this selector.
+func TestTakesReadsASelectorAsCilium(t *testing.T) {
+	long := strings.Repeat("a", 64)
+	for s, want := range map[string]bool{
+		`{}`: true, `{"matchLabels":{"app":""}}`: true, `{"matchLabels":{"k8s:io.kubernetes.pod.namespace":"x"}}`: true,
+		`{"matchLabels":{"any:app.kubernetes.io/name":"x"}}`: true, `{"matchExpressions":[{"key":"reserved:init","operator":"DoesNotExist"}]}`: true,
+		`{"matchExpressions":[{"key":"app","operator":"NotIn","values":["a","b"]}]}`: true,
+		`{"matchLabels":{"_app":"x"}}`: false, `{"matchLabels":{"a:b:c":"x"}}`: false, `{"matchLabels":{":app":"x"}}`: false, `{"matchLabels":{"my-src:app":"x"}}`: false,
+		`{"matchLabels":{"a/b/c":"x"}}`: false, `{"matchLabels":{"Upper.example/app":"x"}}`: false, `{"matchLabels":{"` + long + `":"x"}}`: false,
+		`{"matchLabels":{"app":"-x"}}`: false, `{"matchLabels":{"app":"` + long + `"}}`: false,
+		`{"matchExpressions":[{"key":"app","operator":"In"}]}`: false, `{"matchExpressions":[{"key":"app","operator":"NotIn","values":[]}]}`: false,
+		`{"matchExpressions":[{"key":"app","operator":"Exists","values":["x"]}]}`: false, `{"matchExpressions":[{"key":"app","operator":"in","values":["x"]}]}`: false,
+		`{"matchExpressions":[{"key":"app","operator":"In","values":["a b"]}]}`: false, `{"matchExpressions":[{"key":"app_","operator":"Exists"}]}`: false,
+	} {
+		var x selector
+		if err := json.Unmarshal([]byte(s), &x); err != nil {
+			t.Fatal(err)
+		}
+		if takes(&x) != want {
+			t.Errorf("%s: taken %v, want %v", s, !want, want)
+		}
+	}
+}
+
+// TestTheLastCheckNeedsCiliumsWord: in either region, the check that ends the
+// window passes only for a hold that Cilium has called valid; one before it
+// waits for that word, but not after a refusal.
+func TestTheLastCheckNeedsCiliumsWord(t *testing.T) {
+	_, hold, err := closed(t, map[string]cluster{".": sovereign()}, "primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const silent = "the hold has no word of Cilium that it is valid, so nothing shows that it closed the region"
+	says := func(conditions string) cluster {
+		c := sovereign()
+		c.hold = strings.Replace(hold, `"metadata"`, `"status":{"conditions":[`+conditions+`]},"metadata"`, 1)
+		return c
+	}
+	const valid = `{"type":"Valid","status":"True"}`
+	for name, tc := range map[string]struct{ conditions, before, last string }{
+		"absent":  {"", "", silent},
+		"unknown": {`{"type":"Valid","status":"Unknown"}`, "", silent},
+		"another": {`{"type":"Ready","status":"True"}`, "", silent},
+		"refused": {`{"type":"Valid","status":"False","message":"no rule"}`, "the hold is refused by Cilium: no rule", "the hold is refused by Cilium: no rule"},
+		"valid":   {valid, "", ""},
+	} {
+		for bad, n := range map[string]string{".": "primary", second: second} {
+			t.Run(name+" in "+n, func(t *testing.T) {
+				regions := map[string]cluster{".": says(valid), second: says(valid)}
+				regions[bad] = says(tc.conditions)
+				for want, args := range map[*string][]string{&tc.before: nil, &tc.last: {"--last"}} {
+					_, err := check(t, regions, args...)
+					if (*want == "" && err != nil) || (*want != "" && (err == nil || err.Error() != "region "+n+": "+*want)) {
+						t.Errorf("check %q: %v, want %q", args, err, *want)
+					}
+				}
+			})
+		}
+	}
+}
+
 // TestTheListItself: a name of the hold's own list stays open however the list
 // or a policy writes it, and never makes the hold one that Cilium refuses.
 func TestTheListItself(t *testing.T) {
@@ -497,6 +611,7 @@ type region struct {
 	stays     bool   // the delete is accepted and the object stays
 	unread    string // the answer of every read, an error
 	unserved  bool
+	applied   bool // the step sent a hold to it in this run
 	reads     int
 	gone, was bool
 }
@@ -546,6 +661,8 @@ func TestTheReleaseIsReadBack(t *testing.T) {
 		"refused at first":            {region{refuses: 2}, ""},
 		"the answer is lost":          {region{lost: true}, ""},
 		"the kind is not served":      {region{unserved: true}, ""},
+		"the kind is not served now":  {region{unserved: true, applied: true}, "the hold cannot be read back, so the region may still be closed: error: the server doesn't have a resource type \"" + clusterWide + "\""},
+		"deleted after its apply":     {region{applied: true}, ""},
 		"refused for ever":            {region{refuses: ever}, "the hold is still there, the region is closed: Forbidden"},
 		"accepted, and it stays":      {region{stays: true}, "the hold is still there after its delete, the region is closed"},
 		"it cannot be read back":      {region{unread: "Forbidden"}, "the hold cannot be read back, so the region may still be closed: Forbidden"},
@@ -556,7 +673,11 @@ func TestTheReleaseIsReadBack(t *testing.T) {
 				regions := map[string]*region{".": {}, second: {}}
 				r := tc.r
 				regions[bad] = &r
-				ev, err := run(context.Background(), []string{"--phase", "release", "--secondary-kubeconfigs", folder(t)}, &strings.Builder{},
+				applied := ""
+				if r.applied {
+					applied = "elsewhere " + n
+				}
+				ev, err := run(context.Background(), []string{"--phase", "release", "--applied", applied, "--secondary-kubeconfigs", folder(t)}, &strings.Builder{},
 					func(_ context.Context, kubeconfig string, _ []byte, args ...string) ([]byte, error) {
 						return regions[strings.TrimSuffix(filepath.Base(kubeconfig), ".yaml")].answer(args)
 					})
@@ -683,7 +804,8 @@ func TestCoversReadsAPatternAsCilium(t *testing.T) {
 
 func TestUsage(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "")
-	for _, args := range [][]string{nil, {"--phase", "check"}, {"--phase", "close", "--fqdn", own}, {"--phase", "check", "--fqdn", own, "--region", "primary", "--manifest", "x"}, {"--phase", "open", "--fqdn", own}} {
+	for _, args := range [][]string{nil, {"--phase", "check"}, {"--phase", "close", "--fqdn", own}, {"--phase", "check", "--fqdn", own, "--region", "primary", "--manifest", "x"}, {"--phase", "open", "--fqdn", own},
+		{"--phase", "release", "--last"}, {"--phase", "check", "--fqdn", own, "--applied", "primary"}} {
 		if _, err := run(context.Background(), args, &strings.Builder{}, kubectl(nil)); err == nil || err.Error() != usage {
 			t.Errorf("%q: %v", args, err)
 		}
