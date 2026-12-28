@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T17:45:06Z` |
+| Last refreshed | `2026-12-28T18:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-28T15:37 | [#11739](https://github.com/openova-io/openova/pull/11739) | #7087 | docs(plan): rows for the replacement of the cloud key, the c |
 | 2026-12-28T17:08 | [#11738](https://github.com/openova-io/openova/pull/11738) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
+| 2026-12-28T17:51 | [#11737](https://github.com/openova-io/openova/pull/11737) | #7087 | fix(crossregion): the wiring between two regions converges b |
 | 2026-12-28T16:18 | [#11736](https://github.com/openova-io/openova/pull/11736) | #7087 | fix(catalyst-api): a Sovereign that is a parent takes a chil |
 | 2026-12-28T17:38 | [#11734](https://github.com/openova-io/openova/pull/11734) | #7087 | fix(cutover): each region's egress hold opens that region's  |
 | 2026-12-28T15:57 | [#11733](https://github.com/openova-io/openova/pull/11733) | #7087 | fix(cutover): the plan gate has room for its providers and t |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-28T09:55 | [#11652](https://github.com/openova-io/openova/pull/11652) | #7087 | fix(system-upgrade-controller): a Plan's Job runs beside the |
 | 2026-12-28T06:00 | [#11649](https://github.com/openova-io/openova/pull/11649) | wrong(CTL-650) |  |
 | 2026-12-28T06:44 | [#11648](https://github.com/openova-io/openova/pull/11648) | #7087 | docs(plan): faults of a pair's install, reader rows and CTL- |
-| 2026-12-28T06:46 | [#11633](https://github.com/openova-io/openova/pull/11633) | #7087 | docs(plan): the tasks merged on 28 December carry their merg |
 
 ---
 
