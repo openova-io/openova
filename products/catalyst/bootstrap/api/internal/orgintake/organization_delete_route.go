@@ -91,10 +91,10 @@ var (
 func ofTenant(id string) func(*unstructured.Unstructured) error {
 	return func(org *unstructured.Unstructured) error {
 		held := strings.TrimSpace(org.GetLabels()[tenantIDLabel])
-		switch {
-		case held == id:
+		switch held {
+		case id:
 			return nil
-		case held == "":
+		case "":
 			return fmt.Errorf("%w: the Organization %s has no label %s, so it is not known to be the one of tenant %s; nothing was committed", errNoTenant, org.GetName(), tenantIDLabel, id)
 		default:
 			return fmt.Errorf("%w: %s is of tenant %s, asked for was %q", errOtherTenant, org.GetName(), held, id)

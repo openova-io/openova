@@ -307,7 +307,7 @@ func TestStored_TheOtherProcessEndsWithAnUnsentEvent(t *testing.T) {
 				t.Fatal("the other process stored no event")
 			}
 		} else {
-			old := exec.Command(os.Args[0], "-test.run=^TestStored_IsTheOtherProcess$")
+			old := exec.Command(os.Args[0], "-test.run=^TestStored_IsTheOtherProcess$") // #nosec G204 -- this test binary itself
 			old.Env = append(os.Environ(), testDatabase+"="+s.database)
 			if err := old.Start(); err != nil {
 				t.Fatal(err)
