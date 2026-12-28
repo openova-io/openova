@@ -141,7 +141,7 @@ locals {
       "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0"
     }
   }
-  registry_mirror_yaml = jsonencode({
+  registry_mirror_yaml_server = jsonencode({
     mirrors = jsondecode(templatefile("${path.module}/../_shared/node-registry-mirrors.tftpl", {
       projects             = local.node_registry_projects
       own                  = local.node_registry_local
@@ -262,7 +262,7 @@ locals {
     # NET-182 — the gateway listeners bind only on nodes labelled
     # catalyst.openova.io/node-role=edge; the one machine is the front door, so it
     # carries the label (without the edge taint: it runs every workload).
-    registry_mirror_yaml          = local.registry_mirror_yaml
+    registry_mirror_yaml          = local.registry_mirror_yaml_server
     cloud_credentials_secret_yaml = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ntype: Opaque\ndata: {}"
     crossplane_provider_yaml      = ""
     kubeconfig_put_block          = local.kubeconfig_put_block[r.code]

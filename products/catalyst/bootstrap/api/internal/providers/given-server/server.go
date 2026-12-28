@@ -26,9 +26,9 @@ const (
 	credUser        = "server_user"
 	credKey         = "server_key"
 	credDisks       = "server_disks"
-	credNodeIP      = "server_node_ip"
-	credNameServers = "server_name_servers"
-	credPermissive  = "server_selinux_permissive"
+	credNodeIP      = "server_node_ip"            // #nosec G101 -- the name of a field, not a credential
+	credNameServers = "server_name_servers"       // #nosec G101 -- the name of a field, not a credential
+	credPermissive  = "server_selinux_permissive" // #nosec G101 -- the name of a field, not a credential
 	credPodCIDR     = "server_pod_cidr"
 	credServiceCIDR = "server_service_cidr"
 	credEndpoint    = "object_storage_endpoint"

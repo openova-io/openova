@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -507,5 +506,7 @@ func TestRegistered(t *testing.T) {
 	if err != nil || p.Name() != Name || New().RegionLabel("home", "") != "given-server-home-rtz-prod" {
 		t.Fatalf("Get = %v, %v", p, err)
 	}
-	var _ *cloudprofile.Profile = packProfile(t)
+	if profile := packProfile(t); profile.Metadata.Name != Name {
+		t.Fatalf("the profile names the pack %q", profile.Metadata.Name)
+	}
 }
