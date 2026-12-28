@@ -286,6 +286,35 @@ var celRules = []celRule{
 			}
 			return true
 		}},
+	{kind: "TestScope", path: "spec.machineSelector",
+		rule:    "!has(self.matchLabels) || !('machines.openova.io/class' in self.matchLabels) || self.matchLabels['machines.openova.io/class'] != 'node'",
+		message: "a TestScope cannot select machines of class node",
+		holds: func(self, _ any) bool {
+			return asMap(asMap(self)["matchLabels"])["machines.openova.io/class"] != "node"
+		}},
+	{kind: "TestScope", path: "spec.machineSelector",
+		rule:    "(has(self.matchLabels) && size(self.matchLabels) > 0) || (has(self.matchExpressions) && size(self.matchExpressions) > 0)",
+		message: "an empty machineSelector is refused; a TestScope states what it selects",
+		holds: func(self, _ any) bool {
+			m := asMap(self)
+			return len(asMap(m["matchLabels"])) > 0 || len(asList(m["matchExpressions"])) > 0
+		}},
+	{kind: "TestScope", path: "spec.maxRunDuration",
+		rule:    "duration(self) > duration('0s') && duration(self) <= duration('4h')",
+		message: "maxRunDuration is more than zero and at most 4h",
+		holds: func(self, _ any) bool {
+			s, _ := self.(string)
+			d, err := time.ParseDuration(s)
+			return err == nil && d > 0 && d <= 4*time.Hour
+		}},
+	{kind: "TestScope", path: "spec.ports",
+		rule:    "!(22 in self)",
+		message: "a TestScope never allows the SSH port 22",
+		holds:   func(self, _ any) bool { return !holdsNumber(self, 22) }},
+	{kind: "TestScope", path: "spec.ports",
+		rule:    "!(8200 in self)",
+		message: "a TestScope never allows the port 8200 of the secrets store OpenBao",
+		holds:   func(self, _ any) bool { return !holdsNumber(self, 8200) }},
 }
 
 // listRule is one x-kubernetes-list-type of a list under the spec of a
@@ -307,11 +336,33 @@ var listRules = []listRule{
 	{kind: "ScanPolicy", path: "spec.namespaces", listType: "set"},
 	{kind: "ScanPolicy", path: "spec.profiles", listType: "set"},
 	{kind: "ScanPolicy", path: "spec.triggers", listType: "set"},
+	{kind: "TestScope", path: "spec.approvers", listType: "set"},
+	{kind: "TestScope", path: "spec.namespaces", listType: "set"},
+	{kind: "TestScope", path: "spec.ports", listType: "set"},
+	{kind: "TestScope", path: "spec.profiles", listType: "set"},
 }
 
 func asMap(v any) map[string]any { m, _ := v.(map[string]any); return m }
 
 func asList(v any) []any { l, _ := v.([]any); return l }
+
+// holdsNumber is CEL's "n in list" for a list of numbers, which JSON reads as
+// int64 or float64.
+func holdsNumber(v any, n int64) bool {
+	for _, item := range asList(v) {
+		switch x := item.(type) {
+		case int64:
+			if x == n {
+				return true
+			}
+		case float64:
+			if x == float64(n) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // present is CEL's has(): the field is set.
 func present(m map[string]any, k string) bool { v, ok := m[k]; return ok && v != nil }

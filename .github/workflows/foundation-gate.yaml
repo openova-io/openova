@@ -234,6 +234,8 @@ on:
       - 'platform/stalwart-tenant/blueprint.yaml'
       # The CRDs of the platform chart (CTL intent, lock and rebuild); its other files change with every release bump.
       - 'products/catalyst/chart/crds/**'
+      # The CRDs of the machine operations (TestCtlLockSamplesValid, TestCtlLockSamplesOfMachineOps).
+      - 'platform/machine-operations/chart/crds/**'
       # The Flux values (CTL rebuild), the metadata deny policy, the claim XRDs (CLD-G18, WAF, INF-G03), the capability probe (CLD-G18/G19).
       - 'platform/flux/chart/**'
       - 'platform/network-policies/chart/**'
