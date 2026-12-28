@@ -82,6 +82,7 @@ data:
   POWERDNS_DNSDIST_HOSTPORT: kit-value
   PROVIDER: kit-value
   PROVIDER_API_CIDRS_YAML: kit-value
+  PROVIDER_API_ENDPOINTS_YAML: kit-value
   PROVIDER_OVERLAY_PATH: kit-value
   QA_FIXTURES_ENABLED: kit-value
   QA_PRIMARY_REGION: kit-value

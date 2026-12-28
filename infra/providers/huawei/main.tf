@@ -1376,7 +1376,7 @@ locals {
       primary_region_canonical_label = local.regions_total[0].cloudRegion
       replica_region_canonical_label = length(local.regions_total) > 1 ? local.regions_total[1].cloudRegion : ""
       # #5017 keystone — kom4dc provider API /24 for the step-08 deny-egress
-      # allow-list (egressTest.allowProviderCIDRs via PROVIDER_API_CIDRS_YAML).
+      # allow-list (PROVIDER_API_CIDRS_YAML).
       provider_api_cidrs_yaml = jsonencode(var.provider_api_cidrs)
       gitops_repo_url         = var.gitops_repo_url
       gitops_branch           = var.gitops_branch

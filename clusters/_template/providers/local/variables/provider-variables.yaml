@@ -17,3 +17,7 @@ data:
   # The release of this pack that brings the default StorageClass; storage-ready
   # (slot 15b) waits for it.
   STORAGE_DRIVER_RELEASE: "local-path"
+  # The deny-egress hold of the cutover leaves nothing open to a cloud here:
+  # local machines have no cloud API, and the object storage runs in the cluster
+  # (SOV-679). The empty list says so; without the key the step refuses to begin.
+  PROVIDER_API_ENDPOINTS_YAML: '[]'
