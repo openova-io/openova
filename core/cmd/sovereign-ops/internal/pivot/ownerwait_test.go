@@ -232,7 +232,8 @@ func TestAKeyRefusedAfterItsInstall(t *testing.T) {
 }
 
 // TestEveryKeyRefused: only a Sovereign without any key that works fails, with
-// the cloud's words, and nothing is written.
+// the cloud's words. It takes no key and moves none; what it writes is the
+// request that opens the route for another key, which the run that works closes.
 func TestEveryKeyRefused(t *testing.T) {
 	for _, own := range []map[string]string{nil, ownKeyFix} {
 		w := newWorld(t, "huawei", "supplied")
@@ -250,12 +251,64 @@ func TestEveryKeyRefused(t *testing.T) {
 		if own != nil {
 			w.holds(ownAt, own)
 		}
-		w.noWait()
+		if got := w.status()[ownerwait.KeyRequest]; got != `{"fields":["access_key","project_id","secret_key"],"provider":"huawei"}` {
+			t.Errorf("the request for a key: %q", got)
+		}
+		noKeyIn(t, w.status())
 		// A key entered since is tried and taken.
 		w.kv[nextAt] = map[string]interface{}{"credentials": jsonMap(map[string]string{"access_key": "third-ak", "secret_key": "third-sk", "project_id": "p"})}
 		_, err = w.run()
 		must(t, err)
 		w.holds(ownAt, map[string]string{"access_key": "third-ak"})
+		w.noWait()
+	}
+}
+
+// TestAKeyThatDiesAfterThePlanIsReplaced: the plan has passed, a later step
+// found the key refused and left the request. The next run takes a key that
+// works, says so in the status and plans again with it. Without the request the
+// cloud is not asked again.
+func TestAKeyThatDiesAfterThePlanIsReplaced(t *testing.T) {
+	w := newWorld(t, "huawei", "supplied")
+	w.setOwnKey(ownKeyFix)
+	_, err := w.run()
+	must(t, err)
+	w.refuse = map[string]bool{ownKeyFix["access_key"]: true}
+	probes := len(w.probes)
+	_, err = w.run()
+	must(t, err)
+	if len(w.probes) != probes {
+		t.Errorf("%d probes after a plan without a request", len(w.probes)-probes)
+	}
+	w.status()[ownerwait.KeyRequest] = `{"provider":"huawei","fields":["access_key"]}`
+	w.planVars = nil
+	_, err = w.run()
+	must(t, err)
+	w.holds(ownAt, bootKey)
+	w.noWait()
+	if !strings.Contains(string(w.planVars), bootKey["secret_key"]) || strings.Contains(string(w.planVars), ownKeyFix["secret_key"]) {
+		t.Error("no plan ran with the key that was taken")
+	}
+	if got := w.status()[KeyCloudKeyFingerprints]; got != `{"current":"`+cloudkey.Fingerprint("huawei", bootKey)+`"}` {
+		t.Errorf("fingerprints %s", got)
+	}
+}
+
+// TestAKeyWrittenAfterThePlanIsPlanned: the owner's new key at the own path is
+// another one than the status speaks of. The step runs again for it.
+func TestAKeyWrittenAfterThePlanIsPlanned(t *testing.T) {
+	w := newWorld(t, "huawei", "supplied")
+	_, err := w.run()
+	must(t, err)
+	w.setOwnKey(ownKeyFix)
+	w.planVars = nil
+	_, err = w.run()
+	must(t, err)
+	if !strings.Contains(string(w.planVars), ownKeyFix["secret_key"]) {
+		t.Error("no plan ran with the new key")
+	}
+	if got := w.status()[KeyCloudKeyFingerprints]; !strings.Contains(got, `"current":"`+cloudkey.Fingerprint("huawei", ownKeyFix)+`"`) {
+		t.Errorf("fingerprints %s", got)
 	}
 }
 

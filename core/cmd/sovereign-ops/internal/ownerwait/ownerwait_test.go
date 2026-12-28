@@ -3,6 +3,7 @@ package ownerwait
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,13 +14,22 @@ import (
 )
 
 func TestAnOldWaitIsRemoved(t *testing.T) {
-	for name, c := range map[string]struct{ status, want map[string]string }{
-		"nothing stands":         {map[string]string{"release.access-revoke": "done"}, nil},
-		"a wait and its request": {map[string]string{KeyWait: "{}", KeyStep: "ownership-pivot", KeyRequest: "{}"}, map[string]string{KeyWait: "", KeyStep: "", KeyRequest: ""}},
-		"the request alone":      {map[string]string{KeyRequest: "{}"}, map[string]string{KeyRequest: ""}},
-		"the time of a dead key": {map[string]string{KeyBootstrapDeadAt: "2026-01-02T03:04:05Z"}, nil},
+	refused := fmt.Errorf("credential-install: %w", &KeyRefused{Provider: "aws", Fields: []string{"a", "b"}, Err: errors.New("refused")})
+	request := `{"fields":["a","b"],"provider":"aws"}`
+	for name, c := range map[string]struct {
+		status map[string]string
+		err    error
+		want   map[string]string
+	}{
+		"nothing stands":         {map[string]string{"release.access-revoke": "done"}, nil, nil},
+		"a wait and its request": {map[string]string{KeyWait: "{}", KeyStep: "ownership-pivot", KeyRequest: "{}"}, nil, map[string]string{KeyWait: "", KeyStep: "", KeyRequest: ""}},
+		"the request alone":      {map[string]string{KeyRequest: "{}"}, nil, map[string]string{KeyRequest: ""}},
+		"the time of a dead key": {map[string]string{KeyBootstrapDeadAt: "2026-01-02T03:04:05Z"}, nil, nil},
+		"every key is refused":   {map[string]string{KeyWait: "{}"}, refused, map[string]string{KeyWait: "", KeyRequest: request}},
+		"refused once more":      {map[string]string{KeyRequest: request}, refused, nil},
+		"another error":          {map[string]string{KeyRequest: request, KeyStep: "s"}, errors.New("no answer"), map[string]string{KeyStep: ""}},
 	} {
-		if got := Patch(c.status); !reflect.DeepEqual(got, c.want) {
+		if got := Patch(c.status, c.err); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: patch %v, want %v", name, got, c.want)
 		}
 	}
@@ -76,10 +86,10 @@ func TestAPatchThatIsNotWrittenIsSaid(t *testing.T) {
 
 // TestNoCutoverStepCanWaitForTheOwner: outside this package the code of
 // sovereign-ops names none of the wait's keys as text, and names them through
-// this package only to empty them.
+// this package only to empty them or to ask whether the request stands.
 func TestNoCutoverStepCanWaitForTheOwner(t *testing.T) {
 	text := regexp.MustCompile(`"` + "(" + KeyWait + "|" + KeyStep + "|" + KeyRequest + `)"`)
-	named := regexp.MustCompile(`ownerwait\.Key(Wait|Step|Request)\b(: "")?`)
+	named := regexp.MustCompile(`ownerwait\.Key(Wait|Step|Request)\b(: ""|\] != "")?`)
 	files := 0
 	err := filepath.WalkDir("../..", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || path == "../../internal/ownerwait/ownerwait.go" {
@@ -95,7 +105,7 @@ func TestNoCutoverStepCanWaitForTheOwner(t *testing.T) {
 		}
 		for _, m := range named.FindAllSubmatch(raw, -1) {
 			if len(m[2]) == 0 {
-				t.Errorf("%s uses %s for more than to empty it", path, m[0])
+				t.Errorf("%s uses %s for more than to empty it or to see whether it stands", path, m[0])
 			}
 		}
 		return nil
@@ -103,7 +113,7 @@ func TestNoCutoverStepCanWaitForTheOwner(t *testing.T) {
 	if err != nil || files < 50 {
 		t.Fatalf("%d files read: %v", files, err)
 	}
-	for k, v := range Patch(map[string]string{KeyWait: "{}", KeyStep: "s", KeyRequest: "{}"}) {
+	for k, v := range Patch(map[string]string{KeyWait: "{}", KeyStep: "s", KeyRequest: "{}"}, nil) {
 		if v != "" {
 			t.Errorf("Patch writes %q to %s", v, k)
 		}

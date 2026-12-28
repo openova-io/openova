@@ -96,6 +96,53 @@ func TestDeleteKeepsTheRecordWhenTheKeyIsNotKept(t *testing.T) {
 	}
 }
 
+// The janitor deletes a record without a cloud call. The key of one whose
+// Sovereign may still run is kept first, and nothing goes when that fails; one
+// whose cloud was read and is empty, or that was wiped, frees its key.
+func TestTheJanitorKeepsTheKeyOfARecordItDeletes(t *testing.T) {
+	for _, row := range []struct {
+		status, reason string
+		kept           bool
+	}{
+		{"ready", "ghost-record-infra-gone", true},
+		{"failed", "failed-too-long", false},
+		{"wiped", "wiped-bookkeeping", false},
+	} {
+		for _, broken := range []bool{false, true} {
+			h, dir := makeStoreHandler(t)
+			dep := newDepForDelete("dep-key", row.status, "", nil)
+			alone := false
+			dep.Request.Provider, dep.Request.Credentials, dep.Request.CloudCredentialShared = "hetzner", map[string]string{"hcloud_token": "key"}, &alone
+			h.deployments.Store(dep.ID, dep)
+			h.persistDeployment(dep)
+			if broken {
+				writeFile(t, filepath.Join(dir, "deleted"), "in the way")
+			}
+			err := h.reapDeployment(dep.ID, row.reason, t.TempDir())
+			_, held := h.deployments.Load(dep.ID)
+			if broken && row.kept {
+				if _, lerr := h.store.Load(dep.ID); err == nil || !held || lerr != nil {
+					t.Errorf("%s: the key is not kept and the record went: %v, in memory %t, on disk %v", row.reason, err, held, lerr)
+				}
+				continue
+			}
+			if err != nil || held {
+				t.Errorf("%s: %v, in memory %t", row.reason, err, held)
+			}
+			if broken {
+				continue
+			}
+			kept, err := h.store.Deleted()
+			if err != nil || (len(kept) == 1) != row.kept {
+				t.Errorf("%s: kept %+v, %v", row.reason, kept, err)
+			}
+			if row.kept && kept[0].Request.CloudCredentialFingerprint["hetzner"] != cloudkey.Fingerprint("hetzner", dep.Request.Credentials) {
+				t.Errorf("%s: kept %+v", row.reason, kept[0].Request.CloudCredentialFingerprint)
+			}
+		}
+	}
+}
+
 // The parent's operator key is the child's key: the release says so for each
 // cloud, on the record before anything is purged, and a further cloud's
 // working directory and credential go with the release.
@@ -119,7 +166,7 @@ func TestReleaseReportsTheKeyTheParentGoesOnKnowing(t *testing.T) {
 		t.Fatalf("saved before the purge: %+v %v", rec.Custody, err)
 	}
 	operatorCredentialFiles(t, "hetzner", nil) // a comparison made now would differ
-	got := call(f.router(), http.MethodPost, "/api/v1/handover/finalise/"+relID+"?credential=adopted", token, releaseBody(7))
+	got := call(f.router(), http.MethodPost, "/api/v1/handover/finalise/"+relID+"?credential=adopted&heldState=r1:1:"+relLineage, token, releaseBody(7))
 	var rep lifecycle.Report
 	if err := json.Unmarshal(got.Body.Bytes(), &rep); err != nil || got.Code != http.StatusOK || !maps.Equal(rep.OperatorCredentialSame, same) || !maps.Equal(rep.CredentialKnownElsewhere, elsewhere) {
 		t.Fatalf("the release: %d %s", got.Code, got.Body)

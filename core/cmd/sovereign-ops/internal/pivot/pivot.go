@@ -89,6 +89,7 @@ const (
 	keyPlanGateAt     = "pivot.planGateAt"
 	keyPlanSummary    = "pivot.planSummary"
 	keyPlanRevision   = "pivot.planRevision"
+	keyPlanKey        = "pivot.planKey" // the fingerprint of the key the plan ran with
 	keyPlanSerial     = "pivot.planSerial"
 )
 
@@ -638,7 +639,7 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 	// It runs before the values are cut out of the error, which drops the
 	// error's kind.
 	defer func() {
-		evidence, err = ownerwait.Record(ctx, evidence, err, ownerwait.Patch(status), red.clean,
+		evidence, err = ownerwait.Record(ctx, evidence, err, ownerwait.Patch(status, err), red.clean,
 			func(patch map[string]string) error {
 				return d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, patch)
 			})

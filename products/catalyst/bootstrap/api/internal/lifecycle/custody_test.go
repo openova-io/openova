@@ -749,6 +749,9 @@ func TestFinalisePurgesTheWorkingDirectoryOfEveryCloud(t *testing.T) {
 		f.write(filepath.Join(dir, "terraform.tfstate"), `{"version":4,"serial":1,"lineage":"x"}`)
 		f.write(filepath.Join(dir, "tofu.auto.tfvars.json"), `{"aws_secret_key":"v"}`)
 	}
+	finalise := func() (int, Report, string) {
+		return f.do(http.MethodPost, "/api/v1/handover/finalise/"+custID+"?heldState=r1:1:x", f.bearer(), "", custGood)
+	}
 	first, aside := filepath.Join(f.p.Tofu, custID), filepath.Join(f.root, "aside")
 	if err := os.Rename(first, aside); err != nil {
 		t.Fatal(err)
@@ -765,11 +768,11 @@ func TestFinalisePurgesTheWorkingDirectoryOfEveryCloud(t *testing.T) {
 		}
 		return os.RemoveAll(path)
 	}
-	if code, rep, raw := f.finalise(f.bearer(), custGood); code != http.StatusInternalServerError || !slices.Equal(rep.Failed, []string{"tofuWorkdir"}) || rep.NothingHeld {
+	if code, rep, raw := finalise(); code != http.StatusInternalServerError || !slices.Equal(rep.Failed, []string{"tofuWorkdir"}) || rep.NothingHeld {
 		t.Fatalf("the second cloud's directory stays: %d %s", code, raw)
 	}
 	f.c.remove = nil
-	if code, rep, raw := f.finalise(f.bearer(), custGood); code != http.StatusOK || !rep.NothingHeld {
+	if code, rep, raw := finalise(); code != http.StatusOK || !rep.NothingHeld {
 		t.Fatalf("the repeat: %d %s", code, raw)
 	}
 	if _, err := os.Stat(second); !errors.Is(err, fs.ErrNotExist) {

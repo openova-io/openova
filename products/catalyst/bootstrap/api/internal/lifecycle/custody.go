@@ -739,6 +739,12 @@ func stateRefusal(tofu, id string, serial int64, lineage string) string {
 	if errors.Is(err, fs.ErrNotExist) {
 		return ""
 	}
+	return notHeld(raw, err, serial, lineage)
+}
+
+// notHeld compares the state file raw of the parent, or the error of its read,
+// with the serial and lineage the child names.
+func notHeld(raw []byte, err error, serial int64, lineage string) string {
 	var st struct {
 		Serial  *int64 `json:"serial"`
 		Lineage string `json:"lineage"`
@@ -764,11 +770,16 @@ func stateRefusal(tofu, id string, serial int64, lineage string) string {
 //	409 not-handed-over  the hand-over of the child is not complete
 //	400 bad-body         not {"stateSerial":int>=0,"stateLineage":"<uuid>",
 //	                     "bootstrapAccessRevoked":bool,"cloudCredentialRevoked":bool}
+//	400 bad-held-state   a heldState of the query is not
+//	                     r<n>[/tofu-state/<unit>]:<serial>:<lineage>
 //	400 bad-mail-service mailService is given and neither own nor parent; a
 //	                     child of an older release does not give it
 //	409 flag-not-true    a flag of the body is false (detail names it)
 //	409 state-not-held   the parent's OpenTofu state of the child is not the
-//	                     one the body names (lineage), or newer (serial)
+//	                     one the body names (lineage), or newer (serial);
+//	                     or a state of a further cloud of the child is not
+//	                     one a heldState of the query names; nothing was
+//	                     purged
 //	500 not-compared     the comparison of the child's cloud key could not be
 //	                     saved; nothing was purged and the child keeps its token
 //	500 the report       a place still holds something or is not known after
@@ -807,6 +818,11 @@ func (c *Custody) Finalise(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "bad-body", err.Error())
 		return
 	}
+	held, err := decodeHeldStates(r.URL.Query()[HeldStateParam])
+	if err != nil {
+		refuse(w, http.StatusBadRequest, "bad-held-state", err.Error())
+		return
+	}
 	mailService := r.URL.Query().Get(MailServiceParam)
 	if mailService != "" && mailService != MailServiceOwn && mailService != MailServiceParent {
 		refuse(w, http.StatusBadRequest, "bad-mail-service", MailServiceParam+" must be "+MailServiceOwn+" or "+MailServiceParent)
@@ -823,6 +839,10 @@ func (c *Custody) Finalise(w http.ResponseWriter, r *http.Request) {
 	}
 	places := c.Store.Places()
 	if why := stateRefusal(places.Tofu, id, *body.StateSerial, *body.StateLineage); why != "" {
+		refuse(w, http.StatusConflict, "state-not-held", why)
+		return
+	}
+	if why := furtherStateRefusal(places.Tofu, id, held); why != "" {
 		refuse(w, http.StatusConflict, "state-not-held", why)
 		return
 	}

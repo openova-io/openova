@@ -215,17 +215,12 @@ func Compare(id string, req provisioner.Request, tofu string, holders []Holder, 
 
 // DeletedRecord is what is kept of a record that is deleted while its
 // Sovereign may still stand: which key it had, under which mark, and whose it
-// was. ok is false when there is nothing to keep: the Sovereign was wiped, or
-// its key is not known.
+// was. A key that could not be read is kept with the empty value it has in h,
+// which no key is called alone beside. ok is false when there is nothing to
+// keep: the Sovereign was wiped, or there is no trace of a key.
 func DeletedRecord(h Holder) (rec store.Record, ok bool) {
-	keys := map[string]string{}
-	for p, print := range h.Keys {
-		if print != "" {
-			keys[p] = print
-		}
-	}
 	return store.Record{ID: h.ID, Status: StatusDeleted, OwnerEmail: h.Owner, Request: store.RedactedRequest{
-		SovereignFQDN: h.FQDN, CloudCredentialShared: h.Shared, CloudCredentialFingerprint: keys}}, h.Status != statusWiped && len(keys) > 0
+		SovereignFQDN: h.FQDN, CloudCredentialShared: h.Shared, CloudCredentialFingerprint: h.Keys}}, h.Status != statusWiped && len(h.Keys) > 0
 }
 
 // fingerprint is cloudkey.Fingerprint of the two fields of creds that the

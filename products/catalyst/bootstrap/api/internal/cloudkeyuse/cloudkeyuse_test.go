@@ -225,8 +225,32 @@ func TestDeletedRecord(t *testing.T) {
 	if refused := AtCreate(&req, Kept(st), noOperator, nil); refused != nil || !*req.CloudCredentialShared {
 		t.Errorf("a kept record that cannot be read: refused %+v, shared %t", refused, *req.CloudCredentialShared)
 	}
+	if _, ok := DeletedRecord(Holder{ID: "no-key", Status: "failed"}); ok {
+		t.Error("a record without a trace of a key is kept")
+	}
 	h.Status = "wiped"
 	if _, ok := DeletedRecord(h); ok {
 		t.Error("a wiped Sovereign's key is kept from the next one")
+	}
+}
+
+// A key that could not be read counts as shared while its record lives, and
+// goes on counting so after the record is deleted.
+func TestAnUnreadableKeyIsKept(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, ok := DeletedRecord(Holder{ID: "held-id", Status: "failed", Shared: mark(false), Keys: map[string]string{"aws": ""}})
+	if !ok {
+		t.Fatal("nothing is kept of a key that cannot be read")
+	}
+	if err := st.KeepDeleted(rec); err != nil {
+		t.Fatal(err)
+	}
+	req := pair("first", "second")
+	req.CloudCredentialShared = mark(false)
+	if refused := AtCreate(&req, Kept(st), noOperator, nil); refused != nil || !*req.CloudCredentialShared {
+		t.Errorf("a later key of that cloud: refused %+v, shared %t", refused, *req.CloudCredentialShared)
 	}
 }

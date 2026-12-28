@@ -314,7 +314,7 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 			}
 			_ = d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, map[string]string{"rotation.lastError": msg})
 		}
-		evidence, err = ownerwait.Record(ctx, evidence, err, ownerwait.Patch(status), red.clean,
+		evidence, err = ownerwait.Record(ctx, evidence, err, ownerwait.Patch(status, err), red.clean,
 			func(patch map[string]string) error {
 				return d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, patch)
 			})

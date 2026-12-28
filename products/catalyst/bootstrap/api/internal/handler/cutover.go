@@ -1788,6 +1788,12 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		break
 	}
 
+	for _, step := range steps {
+		if row := "step." + step.stepName + ".result"; ownerkey.PivotOwed(priorStatus, step.stepName) && priorStatus[row] == "success" {
+			forceRerun[step.stepName], priorStatus[row], seed[row] = true, "", ""
+		}
+	}
+
 	if err := patchCutoverStatus(ctx, deps, seed); err != nil {
 		h.publishCutoverEvent(bus, cutoverEvent{
 			Time:    time.Now().UTC().Format(time.RFC3339),

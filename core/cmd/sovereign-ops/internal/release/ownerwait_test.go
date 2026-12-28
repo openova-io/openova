@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,6 +86,53 @@ func TestSuppliedChecksWhatEveryRegionHolds(t *testing.T) {
 	f.withFiles("terraform.tfstate", "dep-1~r1/terraform.tfstate")
 	if _, err := run(context.Background(), f.cfg, f.d); err != nil {
 		t.Errorf("a region of another cloud: %v", err)
+	}
+}
+
+// TestSuppliedNeedsAPlanWithTheOwnKey: the plan is the one judge of what a key
+// may do, and the parent erases its copies after this step.
+func TestSuppliedNeedsAPlanWithTheOwnKey(t *testing.T) {
+	f := newFixture(t, "supplied")
+	delete(f.status(), "pivot.plan-gate")
+	_, err := run(context.Background(), f.cfg, f.d)
+	if err == nil || !strings.Contains(err.Error(), "has not passed a plan") || f.calls != 0 || f.status()[subKey("credential-revoke")] != "" {
+		t.Errorf("%v, %d calls of the parent, status %v", err, f.calls, f.status())
+	}
+}
+
+// TestADeadOwnKeyOpensTheRouteForAnother: the engine runs ownership-pivot again
+// while the request stands, and the console shows the form with it.
+func TestADeadOwnKeyOpensTheRouteForAnother(t *testing.T) {
+	f := newFixture(t, "supplied")
+	f.identity.refuse = map[string]bool{"own-ak": true}
+	if _, err := run(context.Background(), f.cfg, f.d); err == nil || f.calls != 0 {
+		t.Fatalf("%v, %d calls of the parent", err, f.calls)
+	}
+	if got := f.status()[ownerwait.KeyRequest]; got != `{"fields":["access_key","secret_key"],"provider":"huawei"}` {
+		t.Errorf("the request: %q", got)
+	}
+}
+
+// TestTheReleaseNamesEveryFurtherState: the body speaks of the first cloud. The
+// parent erases the states of the others too and compares what the query says
+// of them; a state without a serial cannot be compared.
+func TestTheReleaseNamesEveryFurtherState(t *testing.T) {
+	f := newFixture(t, "supplied")
+	f.own.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = regionsFix("aws")
+	f.peer.data[bootPath] = map[string]string{"aws-access-key-id": "aws-ak"}
+	f.withFiles("terraform.tfstate", "tofu-state/u/terraform.tfstate", "dep-1~r1/terraform.tfstate", "dep-1~r1/tofu-state/u/terraform.tfstate")
+	if _, err := run(context.Background(), f.cfg, f.d); err != nil {
+		t.Fatal(err)
+	}
+	q, err := url.ParseQuery(f.query)
+	if want := []string{"r1/tofu-state/u:3:lin-1", "r1:3:lin-1"}; err != nil || !slices.Equal(q["heldState"], want) {
+		t.Errorf("the query names %q, want %q", q["heldState"], want)
+	}
+	f = newFixture(t, "supplied")
+	f.own.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = regionsFix("aws")
+	f.store.data[custodyPath]["files"] = `{"terraform.tfstate":"eyJzZXJpYWwiOjMsImxpbmVhZ2UiOiJsaW4tMSJ9","dep-1~r1/terraform.tfstate":"eyJsaW5lYWdlIjoibGluLTEifQ=="}`
+	if _, err := run(context.Background(), f.cfg, f.d); err == nil || !strings.Contains(err.Error(), "dep-1~r1/terraform.tfstate is no state") || f.calls != 0 {
+		t.Errorf("a state without a serial: %v", err)
 	}
 }
 

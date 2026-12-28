@@ -1,6 +1,9 @@
 package pivot
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 // TestSharesKey: one identifying part in common is enough, the project is none.
 // Whoever ends the one key would end that part of the other too.
@@ -30,5 +33,17 @@ func TestAMintedKeyIsNeverTheFirstOne(t *testing.T) {
 	wantErr(t, err, "is the bootstrap key, which the parent holds")
 	if len(w.tofuArgs) != 0 {
 		t.Errorf("a plan ran with it: %v", w.tofuArgs)
+	}
+}
+
+// TestAddToListKeepsEveryOtherField: the list has more than one writer.
+func TestAddToListKeepsEveryOtherField(t *testing.T) {
+	held := map[string]interface{}{"fingerprints": []interface{}{"a"}, "replaced": []interface{}{"a"}}
+	got, err := AddToList(held, "huawei", bootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got["replaced"], held["replaced"]) || !Listed(got, "huawei", bootKey) || Listed(held, "huawei", bootKey) {
+		t.Errorf("added %v to %v", got, held)
 	}
 }

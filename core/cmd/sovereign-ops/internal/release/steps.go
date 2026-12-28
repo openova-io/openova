@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -381,7 +383,10 @@ func (r *releaser) keepKeys(ctx context.Context, own, boot map[string]string) (s
 	case err != nil:
 		return "", nil, err
 	case dead:
-		return "", nil, fmt.Errorf("the cloud %s refuses the Sovereign's own key at secret/%s", r.kit.provider, pivot.OwnKeyPath(r.kit.provider))
+		// The next run of the cutover begins at ownership-pivot, which takes
+		// another key that works, or fails with the route for a new one open.
+		return "", nil, &ownerwait.KeyRefused{Provider: r.kit.provider, Fields: slices.Sorted(maps.Keys(boot)),
+			Err: fmt.Errorf("the cloud %s refuses the Sovereign's own key at secret/%s", r.kit.provider, pivot.OwnKeyPath(r.kit.provider))}
 	}
 	keys, err := pivot.BootstrapSecretKeys(r.status)
 	if err != nil {
@@ -1003,7 +1008,8 @@ func (r *releaser) releaseCall(ctx context.Context) (string, map[string]string, 
 		return "", nil, errors.New("the custody bundle holds no release token")
 	}
 	r.red.add(tok)
-	if err := r.everyStateHeld(ctx, rec); err != nil {
+	held, err := r.everyStateHeld(ctx, rec)
+	if err != nil {
 		return "", nil, err
 	}
 	serial, err := strconv.Atoi(r.status["pivot.stateSerial"])
@@ -1022,6 +1028,12 @@ func (r *releaser) releaseCall(ctx context.Context) (string, map[string]string, 
 	// parent that knows it.
 	if r.kit.mode == "supplied" {
 		u += "&credential=adopted"
+	}
+	// The body names the first cloud's state alone, and an older parent takes no
+	// other field. The query names every further one: the parent compares each
+	// with its own copy before it erases anything.
+	for _, h := range held {
+		u += "&heldState=" + url.QueryEscape(h)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
 	if err != nil {
@@ -1172,39 +1184,49 @@ const stateName = "terraform.tfstate"
 // cloud of the Sovereign. The parent erases the working directory of each cloud
 // at the release, and the state of a cloud that was not handed over would be
 // gone for good. The bundle has the files of the first cloud at its top and
-// those of each further one below "<deployment id>~r<n>/".
-func (r *releaser) everyStateHeld(ctx context.Context, rec map[string]interface{}) error {
+// those of each further one below "<deployment id>~r<n>/". It returns every
+// state of a further cloud, sorted, in the form the parent compares:
+// "r<n>[/tofu-state/<unit>]:<serial>:<lineage>".
+func (r *releaser) everyStateHeld(ctx context.Context, rec map[string]interface{}) ([]string, error) {
 	enc, err := custodybundle.Files(ctx, rec, r.bao.get)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	clouds := map[string]bool{r.kit.provider: true}
 	for _, p := range r.kit.providers {
 		clouds[p] = true
 	}
 	first, further := false, 0
+	var held []string
 	for name, v := range enc {
 		dir, below := strings.CutSuffix(name, "/"+stateName)
-		if name != stateName && (!below || !strings.HasPrefix(dir, r.kit.deploymentID+"~r") || strings.Contains(dir, "/")) {
+		dir, ofFurther := strings.CutPrefix(dir, r.kit.deploymentID+"~")
+		group, unit, isUnit := strings.Cut(dir, "/tofu-state/")
+		if name != stateName && (!below || !ofFurther || !strings.HasPrefix(group, "r") || strings.Contains(group, "/") || strings.Contains(unit, "/")) {
 			continue
 		}
 		raw, err := base64.StdEncoding.DecodeString(v)
 		var state struct {
+			Serial  *int64 `json:"serial"`
 			Lineage string `json:"lineage"`
 		}
-		if err != nil || json.Unmarshal(raw, &state) != nil || state.Lineage == "" {
-			return fmt.Errorf("the custody bundle's file %s is no state: the parent is not asked to erase its copy", name)
+		if err != nil || json.Unmarshal(raw, &state) != nil || state.Lineage == "" || state.Serial == nil {
+			return nil, fmt.Errorf("the custody bundle's file %s is no state: the parent is not asked to erase its copy", name)
 		}
-		if below {
-			further++
-		} else {
+		if !below {
 			first = true
+			continue
+		}
+		held = append(held, fmt.Sprintf("%s:%d:%s", dir, *state.Serial, state.Lineage))
+		if !isUnit {
+			further++
 		}
 	}
 	if !first || further < len(clouds)-1 {
-		return fmt.Errorf("the custody bundle does not hold a state for each of the Sovereign's %d clouds (first cloud: %t, further ones: %d): the parent is not asked to erase its copies, which would be the only ones", len(clouds), first, further)
+		return nil, fmt.Errorf("the custody bundle does not hold a state for each of the Sovereign's %d clouds (first cloud: %t, further ones: %d): the parent is not asked to erase its copies, which would be the only ones", len(clouds), first, further)
 	}
-	return nil
+	sort.Strings(held)
+	return held, nil
 }
 
 func digest(b []byte) string {

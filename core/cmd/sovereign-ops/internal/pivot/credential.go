@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -119,7 +120,8 @@ func Listed(rec map[string]interface{}, provider string, creds map[string]string
 	return err != nil || slices.Contains(prints, cloudkey.Fingerprint(provider, creds))
 }
 
-// AddToList is the record rec of the list with the key creds added. It is nil
+// AddToList is the record rec of the list with the key creds added and every
+// other field as it is: the list has more than one writer. It is nil
 // when nothing is to be written: the list holds the key, or the key has no
 // fingerprint, and then no reader ever takes it for the Sovereign's alone.
 func AddToList(rec map[string]interface{}, provider string, creds map[string]string) (map[string]interface{}, error) {
@@ -131,7 +133,10 @@ func AddToList(rec map[string]interface{}, provider string, creds map[string]str
 	if print == "" || slices.Contains(prints, print) {
 		return nil, nil
 	}
-	return map[string]interface{}{"fingerprints": append(prints, print)}, nil
+	out := map[string]interface{}{}
+	maps.Copy(out, rec)
+	out["fingerprints"] = append(prints, print)
+	return out, nil
 }
 
 // listed is Listed on the Sovereign's list.
@@ -193,14 +198,21 @@ func (p *pivot) keyAt(ctx context.Context, at string) (creds map[string]string, 
 }
 
 // ownKeyHolds tells whether the own key an earlier run installed still stands.
-// In mode supplied the cloud is asked again until a plan has passed with it: a
-// key it refuses by now makes the step run again, which takes one that works.
+// In mode supplied the cloud is asked again until a plan has passed with it,
+// and whenever a later step found the key refused: a key it refuses by now
+// makes the step run again, which takes one that works. So does a key the owner
+// wrote since, for the status speaks of the one before.
 func (p *pivot) ownKeyHolds(ctx context.Context) (bool, string, error) {
 	creds, why, _, err := p.ownKey(ctx)
 	if err != nil || creds == nil {
 		return false, why, err
 	}
-	if p.kit.mode == "supplied" && len(p.boot) > 0 && p.status["pivot.plan-gate"] != "done" {
+	var prints struct{ Current string }
+	if said := p.status[KeyCloudKeyFingerprints]; p.kit.mode == "supplied" && said != "" &&
+		(json.Unmarshal([]byte(said), &prints) != nil || prints.Current != cloudkey.Fingerprint(p.kit.provider, creds)) {
+		return false, kvMount + "/" + p.ownKeyPath() + " holds another key by now", nil
+	}
+	if p.kit.mode == "supplied" && len(p.boot) > 0 && (p.status["pivot.plan-gate"] != "done" || p.status[ownerwait.KeyRequest] != "") {
 		if _, err := p.probe(ctx, creds, "the key at "+kvMount+"/"+p.ownKeyPath()); err != nil {
 			if words := refusal(err); words != "" {
 				return false, words, nil
@@ -281,11 +293,12 @@ func (p *pivot) installCredential(ctx context.Context) (string, map[string]strin
 // key entered at nextPath, and the key the Sovereign was created with. A value
 // at the own path that is no whole key, or that the cloud refuses, is set aside
 // and said in a notice. Only when the cloud refuses all of them does the step
-// fail, and then it writes nothing.
+// fail, and then it writes nothing but the request that opens the route for
+// another key.
 func (p *pivot) adoptKey(ctx context.Context) (string, map[string]string, error) {
 	if len(p.boot) == 0 {
 		p.own = map[string]string{}
-		return "the pack declares no cloud key: there is none to take over", map[string]string{ownerwait.KeyRequest: ""}, nil
+		return "the pack declares no cloud key: there is none to take over", map[string]string{}, nil
 	}
 	path := kvMount + "/" + p.ownKeyPath()
 	creds, rec, why, present, err := p.keyAt(ctx, p.ownKeyPath())
@@ -332,8 +345,12 @@ func (p *pivot) adoptKey(ctx context.Context) (string, map[string]string, error)
 	}
 	probed, err := p.probe(ctx, p.boot, "the key the Sovereign was created with")
 	if err != nil {
+		refused := refusal(err) != ""
 		if len(said) > 0 {
 			err = fmt.Errorf("%s; and %w", strings.Join(said, "; "), err)
+		}
+		if refused {
+			err = &ownerwait.KeyRefused{Provider: p.kit.provider, Fields: sortedKeys(p.boot), Err: err}
 		}
 		return "", nil, err
 	}
@@ -368,12 +385,10 @@ func (p *pivot) take(ctx context.Context, creds map[string]string, origin string
 }
 
 // use makes creds the key of the run and returns what the status says of it.
-// An earlier release asked the owner for a key and may have left its request
-// open: it is taken out.
 func (p *pivot) use(creds map[string]string, shared bool) map[string]string {
 	p.own = creds
 	prints := map[string]string{"current": cloudkey.Fingerprint(p.kit.provider, creds)}
-	facts := map[string]string{ownerwait.KeyRequest: "", KeyCloudKeyShared: strconv.FormatBool(shared || cloudkey.Fingerprint(p.kit.provider, creds) == "")}
+	facts := map[string]string{KeyCloudKeyShared: strconv.FormatBool(shared || cloudkey.Fingerprint(p.kit.provider, creds) == "")}
 	if SharesKey(creds, p.boot) {
 		if p.status[KeyCloudKeyState] == "" {
 			facts[KeyCloudKeyState] = CloudKeyFirst
