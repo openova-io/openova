@@ -1321,6 +1321,10 @@ The reason `bootstrap-key-in-use` says that both keys are one key, or share one 
 
 The engine looks again every few minutes and goes on by itself. "Check now" on the card, or `POST /api/v1/sovereign/cutover/start`, looks at once. On a Sovereign whose catalyst-api has `CATALYST_FIRE_CUTOVER_ON_HANDOVER=false` nothing looks by itself: use "Check now" after each act.
 
+**Take a cutover back.** Until step parent-release begins, an owner can take the cutover back: "Take the cutover back" on the card, or `POST /api/v1/sovereign/cutover/way-back`. A step that runs ends first. Then the Git sources and the node registries of every region follow the parent again, and the step records are empty. The cutover stays off until an owner starts it again. While it is off, a single step cannot be repeated either. After a restart of catalyst-api the way back first waits for the step Job that still runs; if that Job has begun the release, the cutover goes on instead. A way back that fails shows its reason as failed step `way-back`: ask again to try it again, or start the cutover to withdraw it and go forward. It fails, before it changes Git, on a Sovereign whose sources were flipped by a release without this function, because there is no record of the earlier values.
+
+**Two regions.** The cutover starts only when both regions run the same release candidate with the same digest and the second region is settled. Otherwise it stops with failed step `second-region` or `secondary-kubeconfigs` and the reason.
+
 **The node DaemonSet of the first cloud's disk driver.** `csi-evs-node` in namespace `huawei-evs-csi` updates OnDelete. Its chart states that a replaced node Pod drops the stage mount of every volume attached to its node (`platform/huawei-evs-csi/chart/templates/node-daemonset.yaml`, the comment on `updateStrategy`). The step therefore never deletes those Pods; it names the nodes whose Pod still runs on the old key. For each named node, one at a time:
 
 1. `kubectl cordon <node>`, then `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`.

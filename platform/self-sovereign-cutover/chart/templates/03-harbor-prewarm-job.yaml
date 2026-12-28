@@ -779,8 +779,8 @@ data:
      ── #6764: copy the release into EACH follower region's OWN registry ──
      Each region runs bp-harbor and its HelmRepositories point at its own, so it
      must hold the release's closure (#5359). Per follower, through its admin
-     kubeconfig (/secondary-kubeconfigs, optional: empty on a single region, a
-     no-op): (1) a coredns-custom pin of registry.<fqdn> to THAT region's gateway
+     kubeconfig (/secondary-kubeconfigs, empty on a single region, a no-op; empty
+     with a replicaRegion set is a failure, SOV-622): (1) a coredns-custom pin of registry.<fqdn> to THAT region's gateway
      (its load balancer address); (2) its ghcr-pull dockerconfig copied into the harbor ns (a
      secretKeyRef cannot cross namespaces) and its harbor-admin converged; (3) the
      shared script, the release key and the version as a region-local ConfigMap
@@ -879,7 +879,7 @@ data:
       echo "[harbor-prewarm] #6764 secondary region ${region}: Harbor-prewarm Job ${jobname} SUCCEEDED (region-local Harbor serves the openova-io project)"
     done
     if [ "${sec_any}" != "true" ]; then
-      echo "[harbor-prewarm] #6764: no secondary-region kubeconfigs mounted — single-region Sovereign, secondary Harbor prewarm is a no-op"
+      {{ if .Values.secondaryRegions.replicaRegion }}echo "[harbor-prewarm] FATAL: SOV-622: the replica region {{ .Values.secondaryRegions.replicaRegion }} is configured but no secondary-region kubeconfig is mounted; its registry cannot be filled, so the cutover stops here" >&2; exit 1{{ else }}echo "[harbor-prewarm] #6764: no secondary-region kubeconfigs mounted — single-region Sovereign, secondary Harbor prewarm is a no-op"{{ end }}
     fi
     {{- end }}
     {{- if and .Values.registryPivot.enabled (or .Values.secondaryRegions.prewarmSecondaryHarbor .Values.secondaryRegions.replicaRegion) }}

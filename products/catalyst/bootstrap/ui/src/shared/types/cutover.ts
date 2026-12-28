@@ -356,6 +356,10 @@ export interface CutoverStatus {
   ownerKeyRequest?: CutoverOwnerKeyRequest
   /** When the cloud was first seen to refuse the bootstrap key (RFC 3339 UTC). */
   bootstrapKeyDeadAt?: string
+  /** The owner's way back: `requested` until the engine has served it, then `done`. */
+  wayBack?: string
+  /** Why the requested way back did not succeed. The engine records it as failed step `way-back`, which is no step of the chain. */
+  wayBackError?: string
 }
 
 /** A step that ended because only the owner can go on. It never holds a key value. */
@@ -579,6 +583,8 @@ export function parseCutoverStatus(input: unknown): CutoverStatus {
     failedStep: isCutoverStepID(failedStep) ? failedStep : undefined,
     autoRetry: parseAutoRetry(raw, failedStep),
     error: firstString(raw.error, raw.lastError),
+    wayBack: firstString(raw.wayBack, rawKey(raw, 'wayBack')),
+    wayBackError: failedStep === 'way-back' ? (lastError ?? 'No reason was recorded.') : undefined,
     ...parseOwner(raw, cutoverComplete, failedStep),
   }
 }

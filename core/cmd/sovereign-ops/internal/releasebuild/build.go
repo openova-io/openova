@@ -22,9 +22,13 @@
 // pack that holds it), and with the values of each patch of the slot's release
 // over them (patches.go); a required targetPath of valuesFrom gets the value
 // of the Sovereign variable it reads, else a placeholder for the value only
-// the Sovereign holds (targets.go); every first-party image those renderings
-// hand to a container in an argument or an environment variable, which is the
-// image of the Jobs and Pods a controller starts (refs.go, handedImages);
+// the Sovereign holds (targets.go); every image those renderings hand to a
+// container in an argument or an environment variable or hold in a ConfigMap,
+// whoever publishes it, which is the image of the Jobs and Pods a controller
+// starts (refs.go, handedImages; one that is named and cannot be a member
+// fails the build);
+// every image the values.yaml of a chart names that is no slot and renders
+// none with its defaults (refs.go, valuesImages);
 // every image of its Chart.yaml annotation
 // artifacthub.io/images, of the kit's plain manifests and of its image
 // overrides; every Crossplane package of the kit;
@@ -367,8 +371,17 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", t.where, err)
 		}
+		where := t.where
+		if len(j.slots) == 0 && len(ims) == 0 {
+			// The chart starts its workload only once an installation gives it
+			// values (a binding, a switch): its own values name the image.
+			where = j.where + ": " + j.r.String() + " values.yaml"
+			if ims, err = valuesImages(filepath.Join(dir, "values.yaml")); err != nil {
+				return nil, fmt.Errorf("%s: %w", where, err)
+			}
+		}
 		for _, im := range ims {
-			out = append(out, found{im, t.where})
+			out = append(out, found{im, where})
 		}
 	}
 	return out, nil
