@@ -715,6 +715,11 @@ const (
 	RecordingSealed           = "sealed"
 	RecordingFailed           = "failed"
 	ConditionRecordingHealthy = "RecordingHealthy"
+	// RecordingEndStated: the recorder said what it wrote and that no more
+	// follows. RecordingEndMissing: the recording was sealed without that, so
+	// its last seconds may be missing.
+	RecordingEndStated  = "stated"
+	RecordingEndMissing = "missing"
 	// ConditionRevoked is True once the OpenBao token of a database or rdp
 	// session (status.tokenAccessor) is revoked at its close (ACC-132, ACC-222).
 	ConditionRevoked = "Revoked"
@@ -725,6 +730,9 @@ type RecordingStatus struct {
 	State   string            `json:"state"`
 	Prefix  string            `json:"prefix,omitempty"`
 	Streams []RecordingStream `json:"streams,omitempty"`
+	// End says whether the recorder stated the end of the recording: stated,
+	// or missing once it is sealed without; empty until one of them is known.
+	End string `json:"end,omitempty"`
 	// ManifestSHA256 is recorded before the manifest is written to the store,
 	// so a seal that resumes signs only the manifest it built; it names a sealed
 	// manifest only once State is sealed.
@@ -744,6 +752,9 @@ type RecordingStream struct {
 	Chunks int64  `json:"chunks"`
 	Bytes  int64  `json:"bytes"`
 	Chain  string `json:"chain"`
+	// Unanswered: the last chunk was found in the store at the seal, its answer
+	// never reached the controller's status. At most one chunk can be that.
+	Unanswered bool `json:"unanswered,omitempty"`
 }
 
 // BreakGlass is the stated reason of a session opened without a grant.

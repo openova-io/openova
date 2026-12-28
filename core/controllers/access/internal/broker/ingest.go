@@ -29,10 +29,12 @@ import (
 	"github.com/openova-io/openova/core/controllers/access/internal/review"
 )
 
-// The largest chunk the ingest takes, and the header of its SHA-256.
+// The largest chunk the ingest takes, the header of its SHA-256, and the one
+// of the recorder's chain value before the chunk.
 const (
 	MaxChunk     = 4 << 20
 	HeaderDigest = "X-Chunk-SHA256"
+	HeaderPrev   = "X-Chunk-Prev"
 )
 
 // Ingest keeps, for each session, what each of its streams stored last
@@ -179,7 +181,7 @@ func (x *Ingest) Get(uid types.UID) Progress {
 	x.mu.Unlock()
 	for name, st := range streams {
 		st.mu.Lock()
-		if st.seq > 0 {
+		if st.loaded && st.seq > 0 {
 			p.Streams = append(p.Streams, accessv1.RecordingStream{Name: name, Chunks: int64(st.seq), Bytes: st.bytes, Chain: hex.EncodeToString(st.chain[:])})
 		}
 		st.mu.Unlock()
@@ -371,9 +373,12 @@ func (x *Ingest) end(uid types.UID) {
 }
 
 // load reads the stream's last chunk back from the store: its sequence, the
-// chain value it carries and the one before it, and the stream's bytes. A list
-// with fewer chunks than the session's status says are stored is refused: a
-// store that restarts may answer a short list and no error.
+// chain value it carries and the one before it, and the stream's bytes. A
+// store that restarts may answer a short list and no error, so the chunk after
+// the last listed is asked for by its key until there is none, and a stream
+// with fewer chunks than the session's status says are stored, or with as many
+// and another chain value, is refused. What it reads stands only once a chunk
+// of the recorder fits it (chunk).
 func (x *Ingest) load(ctx context.Context, st *streamState, s *accessv1.AccessSession, stream string) error {
 	uid, prefix := s.UID, s.Status.Recording.Prefix
 	objs, err := x.Store.List(ctx, prefix+stream+"/")
@@ -387,26 +392,53 @@ func (x *Ingest) load(ctx context.Context, st *streamState, s *accessv1.AccessSe
 		}
 		st.seq, st.bytes = i+1, st.bytes+o.Size
 	}
-	for _, known := range s.Status.Recording.Streams {
-		if known.Name == stream && int64(st.seq) < known.Chunks {
-			return fmt.Errorf("stream %s: the store lists %d of the %d chunks stored", stream, st.seq, known.Chunks)
+	if st.seq > 0 {
+		if _, err := x.last(ctx, st, objs[st.seq-1], stream, st.seq); err != nil {
+			return err
 		}
 	}
-	if st.seq > 0 {
-		body, meta, err := x.Store.Get(ctx, objs[st.seq-1].Key, objs[st.seq-1].VersionID)
+	for {
+		size, err := x.last(ctx, st, recording.Object{Key: recording.ChunkKey(prefix, stream, st.seq+1)}, stream, st.seq+1)
+		if errors.Is(err, recording.ErrNoObject) {
+			break
+		}
 		if err != nil {
 			return err
 		}
-		_ = body.Close()
-		chain, err1 := hex.DecodeString(meta["chain"])
-		prev, err2 := hex.DecodeString(meta["prev"])
-		if err := errors.Join(err1, err2); err != nil || len(chain) != 32 || len(prev) != 32 {
-			return fmt.Errorf("stream %s: chunk %d carries no chain value", stream, st.seq)
+		st.seq, st.bytes = st.seq+1, st.bytes+size
+	}
+	for _, known := range s.Status.Recording.Streams {
+		switch {
+		case known.Name != stream:
+		case int64(st.seq) < known.Chunks:
+			return fmt.Errorf("stream %s: the store lists %d of the %d chunks stored", stream, st.seq, known.Chunks)
+		case int64(st.seq) == known.Chunks && hex.EncodeToString(st.chain[:]) != known.Chain:
+			return fmt.Errorf("stream %s: chunk %d in the store is not the one stored", stream, st.seq)
 		}
-		st.chain, st.prev = [32]byte(chain), [32]byte(prev)
 	}
 	st.loaded = true
 	return nil
+}
+
+// last takes the chain values chunk seq carries as the stream's last, and
+// gives the chunk's size.
+func (x *Ingest) last(ctx context.Context, st *streamState, o recording.Object, stream string, seq int) (int64, error) {
+	body, meta, err := x.Store.Get(ctx, o.Key, o.VersionID)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = body.Close() }()
+	chain, err1 := hex.DecodeString(meta["chain"])
+	prev, err2 := hex.DecodeString(meta["prev"])
+	if err := errors.Join(err1, err2); err != nil || len(chain) != 32 || len(prev) != 32 {
+		return 0, fmt.Errorf("stream %s: chunk %d carries no chain value", stream, seq)
+	}
+	size, err := int64(0), error(nil)
+	if o.VersionID == "" { // not from the list, which gives the size
+		size, err = io.Copy(io.Discard, io.LimitReader(body, MaxChunk))
+	}
+	st.chain, st.prev = [32]byte(chain), [32]byte(prev)
+	return size, err
 }
 
 var (
@@ -416,8 +448,9 @@ var (
 
 // chunk answers PUT /internal/v1/sessions/{uid}/streams/{stream}/chunks/{seq}:
 // 204 once the chunk is stored, or when it is the chunk stored last, sent
-// again; 409 for a chunk out of order or whose bytes are not its digest; 503
-// while the store does not take it, so the agent tries again.
+// again; 409 for a chunk out of order, whose bytes are not its digest, or
+// whose recorder wrote other chunks before it than the store has; 503 while
+// the store does not take it, so the agent tries again.
 func (h *Internal) chunk(w http.ResponseWriter, r *http.Request, uid types.UID, stream, rawSeq string) {
 	seq, err := strconv.Atoi(rawSeq)
 	switch {
@@ -461,6 +494,11 @@ func (h *Internal) chunk(w http.ResponseWriter, r *http.Request, uid types.UID, 
 		fail(w, http.StatusBadRequest, "bad-digest", HeaderDigest+" is the chunk's SHA-256 in lower-case hex")
 		return
 	}
+	before := r.Header.Get(HeaderPrev) // an agent older than the header sends none
+	if before != "" && !hexDigest.MatchString(before) {
+		fail(w, http.StatusBadRequest, "bad-digest", HeaderPrev+" is the chain value before the chunk in lower-case hex")
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxChunk))
 	var tooLarge *http.MaxBytesError
 	switch {
@@ -492,20 +530,29 @@ func (h *Internal) chunk(w http.ResponseWriter, r *http.Request, uid types.UID, 
 			return
 		}
 	}
+	follows := func(chain [32]byte) bool { return before == "" || before == hex.EncodeToString(chain[:]) }
+	again := seq == st.seq && recording.Next(st.prev, digest) == st.chain && follows(st.prev)
+	if fresh && !again && (seq != st.seq+1 || !follows(st.chain)) {
+		// What was read back is not what the recorder wrote so far: it does
+		// not become the stream's state, and the next chunk reads it again.
+		defer func() { st.loaded = false }()
+	}
 	switch {
-	case seq == st.seq && recording.Next(st.prev, digest) == st.chain:
+	case again:
 		w.WriteHeader(http.StatusNoContent) // the chunk stored last, sent again: its answer was lost
 		return
 	case fresh && seq > st.seq+1:
 		// The agent goes on only after an answer, so the chunks between were
-		// stored and the list just read is short: it is read again.
-		st.loaded = false
+		// stored and what was just read is short: it is read again.
 		err := fmt.Errorf("stream %s: the store lists %d chunks, and chunk %d is sent", stream, st.seq, seq)
 		h.Ingest.stored(uid, err)
 		fail(w, http.StatusServiceUnavailable, "store-unavailable", "the recording store could not be read: "+err.Error())
 		return
 	case seq != st.seq+1:
 		fail(w, http.StatusConflict, "out-of-order", fmt.Sprintf("stream %s takes chunk %d next, not %d", stream, st.seq+1, seq))
+		return
+	case !follows(st.chain):
+		fail(w, http.StatusConflict, "chain-mismatch", fmt.Sprintf("the %d chunks stored of stream %s are not the ones the recorder wrote", st.seq, stream))
 		return
 	}
 	days, _ := s.Retention()

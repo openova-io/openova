@@ -227,20 +227,58 @@ func parse(prefix string, objs []Object) (layout, error) {
 	return l, nil
 }
 
-// holds says whether the list has every chunk of stored, the count of chunks
-// of each stream the caller knows to be stored.
-func (l layout) holds(stored map[string]int64) error {
+// Stored is what the recorder wrote of one stream, as far as the store
+// acknowledged it: the chunks, their bytes and the chain value after the last.
+// Final says that no chunk follows them. Without it one more may be in the
+// store: the recorder sends a chunk only after the answer to the one before
+// it, so at most the last one was stored and its answer lost on the way.
+type Stored struct {
+	Chunks, Bytes int64
+	Chain         string
+	Final         bool
+}
+
+// holds says whether the list has every chunk of stored, and no more chunks
+// than the recorder can have written. final says that every stream is in
+// stored and ends there.
+func (l layout) holds(stored map[string]Stored, final bool) error {
 	names := make([]string, 0, len(stored))
 	for n := range stored {
 		names = append(names, n)
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		if got := int64(len(l.streams[n])); got < stored[n] {
-			return short("the store lists %d of the %d chunks stored of stream %s", got, stored[n], n)
+		if got := int64(len(l.streams[n])); got < stored[n].Chunks {
+			return short("the store lists %d of the %d chunks stored of stream %s", got, stored[n].Chunks, n)
+		}
+	}
+	for _, n := range l.names() {
+		most, got := stored[n].Chunks, int64(len(l.streams[n]))
+		if !final && !stored[n].Final {
+			most++
+		}
+		if got > most {
+			return broken("the store lists %d chunks of stream %s, the recorder wrote %d and at most %d", got, n, stored[n].Chunks, most)
 		}
 	}
 	return nil
+}
+
+// content reads every chunk of a stream and gives the stream as the manifest
+// states it. The chunks the store acknowledged have the bytes and the chain
+// value the recorder's have, or the recording is broken.
+func (l layout) content(ctx context.Context, st Store, sessionUID, name string, s Stored) (Stream, error) {
+	chain, size := Seed(sessionUID, name), int64(0)
+	for i, c := range l.streams[name] {
+		var err error
+		if chain, size, err = check(ctx, st, c, chain, size); err != nil {
+			return Stream{}, err
+		}
+		if int64(i+1) == s.Chunks && (size != s.Bytes || hex.EncodeToString(chain[:]) != s.Chain) {
+			return Stream{}, broken("stream %s: its %d chunks give chain %x over %d bytes, the recorder wrote %s over %d", name, s.Chunks, chain, size, s.Chain, s.Bytes)
+		}
+	}
+	return Stream{Name: name, Format: Format(name), Chunks: int64(len(l.streams[name])), Bytes: size, Chain: hex.EncodeToString(chain[:])}, nil
 }
 
 func (l layout) names() []string {
@@ -270,13 +308,13 @@ func read(ctx context.Context, st Store, o Object, limit int64) ([]byte, map[str
 // states m.RetainUntil as the end of the recording's keeping time, and
 // lockUntil when the caller left that empty: the two differ only for a seal
 // that comes after the keeping time, as a store takes no lock that ends in the
-// past. The streams are taken from the store: each stream's chunks, their
-// bytes and the chain value the last one carries. A recording without a chunk
-// is not sealed (ErrNothingRecorded).
+// past. A recording without a chunk is not sealed (ErrNothingRecorded).
 //
-// stored is the count of chunks of each stream the store acknowledged, as far
-// as the caller knows. Seal writes and signs only over a list that has them
-// all without a gap; any other list is an IntegrityError with Short set.
+// stored is what the recorder wrote of each stream, as far as the caller
+// knows, and final that this is all of it. Seal reads every chunk and writes
+// and signs only over what the recorder wrote: a list that lacks a chunk is an
+// IntegrityError with Short set, a stream whose content differs or that has
+// more chunks than the recorder can have written is an IntegrityError.
 //
 // digest is the Digest the caller recorded of the manifest it built, before
 // any manifest was written. When the manifest built here does not have it,
@@ -288,7 +326,7 @@ func read(ctx context.Context, st Store, o Object, limit int64) ([]byte, map[str
 // key version and the transit key accepts it over those bytes. Anything else
 // in their place is a tampered recording: Seal signs nothing and gives an
 // IntegrityError with Tampered set.
-func Seal(ctx context.Context, st Store, sv SignVerifier, prefix, digest string, stored map[string]int64, m *Manifest, lockUntil time.Time) ([]byte, string, error) {
+func Seal(ctx context.Context, st Store, sv SignVerifier, prefix, digest string, stored map[string]Stored, final bool, m *Manifest, lockUntil time.Time) ([]byte, string, error) {
 	objs, err := st.List(ctx, prefix)
 	if err != nil {
 		return nil, "", err
@@ -297,7 +335,7 @@ func Seal(ctx context.Context, st Store, sv SignVerifier, prefix, digest string,
 	if err != nil {
 		return nil, "", err
 	}
-	if err := l.holds(stored); err != nil {
+	if err := l.holds(stored, final); err != nil {
 		return nil, "", err
 	}
 	var b []byte
@@ -321,18 +359,11 @@ func Seal(ctx context.Context, st Store, sv SignVerifier, prefix, digest string,
 			m.RetainUntil = lockUntil.UTC().Format(time.RFC3339)
 		}
 		for _, name := range l.names() {
-			chunks, size := l.streams[name], int64(0)
-			for _, c := range chunks {
-				size += c.Size
-			}
-			meta, err := metadata(ctx, st, chunks[len(chunks)-1])
+			s, err := l.content(ctx, st, m.SessionUID, name, stored[name])
 			if err != nil {
 				return nil, "", err
 			}
-			if !hexDigest.MatchString(meta["chain"]) {
-				return nil, "", broken("the chunk %s carries no chain value", chunks[len(chunks)-1].Key)
-			}
-			m.Streams = append(m.Streams, Stream{Name: name, Format: Format(name), Chunks: int64(len(chunks)), Bytes: size, Chain: meta["chain"]})
+			m.Streams = append(m.Streams, s)
 		}
 		if b, err = m.Bytes(); err != nil {
 			return nil, "", err
@@ -373,15 +404,4 @@ func Seal(ctx context.Context, st Store, sv SignVerifier, prefix, digest string,
 		return nil, "", err
 	}
 	return b, sig, nil
-}
-
-var hexDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-// metadata reads a version's metadata and none of its body.
-func metadata(ctx context.Context, st Store, o Object) (map[string]string, error) {
-	body, meta, err := st.Get(ctx, o.Key, o.VersionID)
-	if err != nil {
-		return nil, err
-	}
-	return meta, body.Close()
 }

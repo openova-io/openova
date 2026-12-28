@@ -181,6 +181,12 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 	}
 	before, sig := s.DeepCopy().Status, r.Signals.Get(s.UID)
+	if rec := s.Status.Recording; !ended && rec != nil && rec.State == accessv1.RecordingStreaming && sig.Recorded != nil {
+		// What the recorder says it wrote is all of it, also from a pod that is
+		// told to stop: it replaces what the ingest reported so far.
+		rec.Streams, rec.End = nil, accessv1.RecordingEndStated
+		acknowledged(rec, *sig.Recorded)
+	}
 	// The end of a session waits for nothing but the cluster: an accessor
 	// OpenBao cannot look up now keeps its error, the state switch runs, and
 	// the error is returned after it, so the work queue tries again and the
@@ -610,7 +616,9 @@ func (r *SessionReconciler) progress(s *accessv1.AccessSession, now time.Time) b
 	if rec == nil {
 		return p
 	}
-	acknowledged(rec, p.Streams)
+	if rec.End != accessv1.RecordingEndStated {
+		acknowledged(rec, p.Streams)
+	}
 	c := metav1.Condition{Type: accessv1.ConditionRecordingHealthy, Status: metav1.ConditionTrue, Reason: "ChunksStored",
 		Message: "the store took every chunk sent so far", LastTransitionTime: metav1.NewTime(now)}
 	switch {
@@ -933,9 +941,15 @@ func (r *SessionReconciler) send(ctx context.Context, s *accessv1.AccessSession,
 // list, sealRetry or more after the first. A list or a refusal in between
 // starts that time anew, and so does a restart.
 //
+// What is sealed is what the recorder wrote: the chunks the ingest acknowledged
+// or the recorder stated with closed, compared by their bytes and chain value.
+// Without the recorder's statement one chunk more is taken for each stream, the
+// one whose answer was lost, and the session says that the end may be missing
+// (End, the reason SealedWithoutEnd and the event).
+//
 // A recording the store holds broken (a key that does not belong there, a
-// chunk without its chain value) is recorded failed, and the session closes
-// without it; a tampered one (a manifest or a signature the seal did not
+// chunk without its chain value, one that is not the recorder's) is recorded
+// failed, and the session closes without it; a tampered one (a manifest or a signature the seal did not
 // write) fails the session, and nothing is signed.
 func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession, now time.Time) (bool, time.Duration, error) {
 	rec := s.Status.Recording
@@ -946,15 +960,17 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 	// that has not seen SealedAt yet too, and waits for the puts in flight, so
 	// the streams the ingest knows now are all it acknowledged.
 	r.Ingest.Close(s.UID)
-	acknowledged(rec, r.Ingest.Get(s.UID).Streams)
+	if rec.End != accessv1.RecordingEndStated {
+		acknowledged(rec, r.Ingest.Get(s.UID).Streams)
+	}
 	if rec.SealedAt == nil {
 		at := metav1.NewTime(now)
 		rec.SealedAt = &at
 		return false, 0, nil // the write of the instant wakes the next pass
 	}
-	stored := map[string]int64{}
+	stored, stated := map[string]recording.Stored{}, rec.End == accessv1.RecordingEndStated
 	for _, st := range rec.Streams {
-		stored[st.Name] = st.Chunks
+		stored[st.Name] = recording.Stored{Chunks: st.Chunks, Bytes: st.Bytes, Chain: st.Chain, Final: st.Unanswered}
 	}
 	days, groups := s.Retention()
 	until := rec.SealedAt.Add(time.Duration(days) * 24 * time.Hour).UTC()
@@ -993,10 +1009,10 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 			return true, 0, nil
 		}
 	}
-	b, signature, err := recording.Seal(ctx, r.Store, r.Signer, rec.Prefix, rec.ManifestSHA256, stored, &m, lock)
+	b, signature, err := recording.Seal(ctx, r.Store, r.Signer, rec.Prefix, rec.ManifestSHA256, stored, stated, &m, lock)
 	if errors.Is(err, recording.ErrUnrecorded) {
 		rec.ManifestSHA256 = recording.Digest(b)
-		acknowledged(rec, statusStreams(m.Streams)) // what a list showed is stored, so no later list has less
+		acknowledged(rec, statusStreams(rec.Streams, m.Streams)) // what a list showed is stored, so no later list has less
 		tries.lacking, tries.built = time.Time{}, now
 		return false, sealRetry, nil
 	}
@@ -1048,14 +1064,19 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 	digest := recording.Digest(b)
 	if err := r.send(ctx, s, events.SubjectRecordingSealed, "sealed", events.RecordingSealed{OpeningID: s.Annotations[broker.AnnotationOpening],
 		SessionUID: string(s.UID), Namespace: s.Namespace, Session: s.Name, Prefix: rec.Prefix, ManifestSHA256: digest, Signature: signature,
-		SealedAt: events.Time(rec.SealedAt.Time), RetainUntil: events.Time(until)}); err != nil {
+		SealedAt: events.Time(rec.SealedAt.Time), RetainUntil: events.Time(until), EndMissing: !stated}); err != nil {
 		return false, 0, err
 	}
-	rec.State, rec.ManifestSHA256, rec.Streams = accessv1.RecordingSealed, digest, statusStreams(m.Streams)
+	rec.State, rec.ManifestSHA256, rec.Streams = accessv1.RecordingSealed, digest, statusStreams(rec.Streams, m.Streams)
 	// An object an earlier pass of this seal stored has that pass's lock, which
 	// never ends later than this one.
 	rec.RetainUntil, rec.LockedUntil = &metav1.Time{Time: until}, &metav1.Time{Time: lock}
 	c.Status, c.Reason, c.Message = metav1.ConditionTrue, "Sealed", "the recording is sealed and its manifest signed"
+	if !stated {
+		rec.End = accessv1.RecordingEndMissing
+		c.Reason = "SealedWithoutEnd"
+		c.Message += "; the recorder never stated its end, so its last seconds may be missing"
+	}
 	if !until.After(now) {
 		c.Reason = "SealedAfterKeepingTime"
 		c.Message += "; its keeping time had already ended at " + events.Time(until) + ", before the seal, so no lock is claimed for it"
@@ -1065,11 +1086,19 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 	return true, 0, nil
 }
 
-// statusStreams are a manifest's streams as the status states them.
-func statusStreams(streams []recording.Stream) []accessv1.RecordingStream {
+// statusStreams are a manifest's streams as the status states them. One with
+// more chunks than known says is marked: its last chunk is the one whose answer
+// was lost, and no other is taken after it.
+func statusStreams(known []accessv1.RecordingStream, streams []recording.Stream) []accessv1.RecordingStream {
+	before := map[string]accessv1.RecordingStream{}
+	for _, st := range known {
+		before[st.Name] = st
+	}
 	var out []accessv1.RecordingStream
 	for _, st := range streams {
-		out = append(out, accessv1.RecordingStream{Name: st.Name, Chunks: st.Chunks, Bytes: st.Bytes, Chain: st.Chain})
+		k := before[st.Name]
+		out = append(out, accessv1.RecordingStream{Name: st.Name, Chunks: st.Chunks, Bytes: st.Bytes, Chain: st.Chain,
+			Unanswered: k.Unanswered || st.Chunks > k.Chunks})
 	}
 	return out
 }

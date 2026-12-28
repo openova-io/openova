@@ -132,7 +132,8 @@ const SubjectRecordingSealed = "catalyst.access.recording_sealed.v1"
 
 // RecordingSealed is the data of SubjectRecordingSealed: where the recording
 // is, the SHA-256 of its manifest, the manifest's transit signature, and
-// until when the store keeps it locked.
+// until when the store keeps it locked. EndMissing says that the recorder never
+// stated the end of the recording, so its last seconds may be missing.
 type RecordingSealed struct {
 	OpeningID      string `json:"openingID"`
 	SessionUID     string `json:"sessionUID"`
@@ -143,6 +144,7 @@ type RecordingSealed struct {
 	Signature      string `json:"signature"`
 	SealedAt       string `json:"sealedAt"`
 	RetainUntil    string `json:"retainUntil"`
+	EndMissing     bool   `json:"endMissing,omitempty"`
 }
 
 // SubjectRecordingRemoved: a recording was removed after its keeping time
