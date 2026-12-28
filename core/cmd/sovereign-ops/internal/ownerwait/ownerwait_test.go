@@ -3,7 +3,11 @@ package ownerwait
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -67,5 +71,41 @@ func TestAPatchThatIsNotWrittenIsSaid(t *testing.T) {
 	tries := 0
 	if _, err := Record(ctx, nil, cause, map[string]string{"a": "b"}, clean, func(map[string]string) error { tries++; return cause }); tries != 1 || !errors.Is(err, cause) {
 		t.Errorf("an ended run: %d tries, %v", tries, err)
+	}
+}
+
+// TestNoCutoverStepCanWaitForTheOwner: outside this package the code of
+// sovereign-ops names none of the wait's keys as text, and names them through
+// this package only to empty them.
+func TestNoCutoverStepCanWaitForTheOwner(t *testing.T) {
+	text := regexp.MustCompile(`"` + "(" + KeyWait + "|" + KeyStep + "|" + KeyRequest + `)"`)
+	named := regexp.MustCompile(`ownerwait\.Key(Wait|Step|Request)\b(: "")?`)
+	files := 0
+	err := filepath.WalkDir("../..", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || path == "../../internal/ownerwait/ownerwait.go" {
+			return err
+		}
+		raw, err := os.ReadFile(filepath.Clean(path))
+		if err != nil {
+			return err
+		}
+		files++
+		if m := text.Find(raw); m != nil {
+			t.Errorf("%s names %s: a step could wait for the owner", path, m)
+		}
+		for _, m := range named.FindAllSubmatch(raw, -1) {
+			if len(m[2]) == 0 {
+				t.Errorf("%s uses %s for more than to empty it", path, m[0])
+			}
+		}
+		return nil
+	})
+	if err != nil || files < 50 {
+		t.Fatalf("%d files read: %v", files, err)
+	}
+	for k, v := range Patch(map[string]string{KeyWait: "{}", KeyStep: "s", KeyRequest: "{}"}) {
+		if v != "" {
+			t.Errorf("Patch writes %q to %s", v, k)
+		}
 	}
 }

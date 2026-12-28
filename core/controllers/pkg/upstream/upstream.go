@@ -23,6 +23,10 @@
 // are switched off, as a JSON list; FromMap refuses an unknown ring, a
 // required ring and a ring named twice (package rings).
 //
+// The optional pair CLOUD_CREDENTIAL_SHARED (default true) and
+// CLOUD_CREDENTIAL_FINGERPRINT (default empty) is the mark of the cloud key the
+// Sovereign was created with and the key it speaks of; package cloudkey reads it.
+//
 // The cross-field rules of the contract:
 //
 //  1. SOVEREIGN_CONSUME local requires REGISTRY_HOST == LOCAL_REGISTRY_HOST
@@ -145,6 +149,7 @@ type Variables struct {
 	MailMode, MailRelayHost, MailRelayPort, MailFrom, MailRelaySecret                          string
 	K3sVersion, K3sUpgradeConcurrency                                                          string
 	CloudCredentialMode, CloudCredentialRotationSchedule, CloudCredentialRotationNonce         string
+	CloudCredentialShared, CloudCredentialFingerprint                                          string
 	GitopsRepoURL                                                                              string
 	TimeZone, KuredStartTime, KuredEndTime, KuredTimeZone                                      string
 	// RingsDisabled are the kit's rings switched off (RINGS_DISABLED_JSON,
@@ -206,6 +211,8 @@ var fields = []field{
 	{key: "CLOUD_CREDENTIAL_MODE", str: func(v *Variables) *string { return &v.CloudCredentialMode }},
 	{key: "CLOUD_CREDENTIAL_ROTATION_SCHEDULE", str: func(v *Variables) *string { return &v.CloudCredentialRotationSchedule }},
 	{key: "CLOUD_CREDENTIAL_ROTATION_NONCE", str: func(v *Variables) *string { return &v.CloudCredentialRotationNonce }},
+	{key: "CLOUD_CREDENTIAL_SHARED", str: func(v *Variables) *string { return &v.CloudCredentialShared }},
+	{key: "CLOUD_CREDENTIAL_FINGERPRINT", str: func(v *Variables) *string { return &v.CloudCredentialFingerprint }},
 	{key: "GITOPS_REPO_URL", str: func(v *Variables) *string { return &v.GitopsRepoURL }},
 	{key: "SOVEREIGN_TIME_ZONE", str: func(v *Variables) *string { return &v.TimeZone }},
 	{key: "KURED_START_TIME", str: func(v *Variables) *string { return &v.KuredStartTime }},

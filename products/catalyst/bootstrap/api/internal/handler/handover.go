@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudkeyuse"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
@@ -101,6 +102,51 @@ func (c custodyChildren) Places() lifecycle.Places {
 	return p
 }
 
+// CompareKeys saves what the parent knows of the child's cloud keys beside the child (package cloudkeyuse). The first
+// result stays. orgPoolMu is the lock of the create, so no new deployment takes a key between the comparison and the save.
+func (c custodyChildren) CompareKeys(id string) error {
+	dep, ok := c.dep(id)
+	if !ok {
+		return errors.New("the parent has no record of the deployment")
+	}
+	orgPoolMu.Lock()
+	defer orgPoolMu.Unlock()
+	dep.mu.Lock()
+	before, after, req := dep.custody, dep.custody, dep.Request
+	dep.mu.Unlock()
+	if before.OperatorCredentialSame != nil {
+		return nil
+	}
+	same, elsewhere, prints := cloudkeyuse.Compare(id, req, provisioner.New().WorkDir, keyHolders(c.h), provisioner.OperatorCredentials)
+	after.OperatorCredentialSame, after.CredentialKnownElsewhere = same, elsewhere
+	set := func(custody store.Custody, prints map[string]string) {
+		dep.mu.Lock()
+		defer dep.mu.Unlock()
+		dep.custody, dep.Request.CloudCredentialFingerprint = custody, prints
+	}
+	set(after, prints)
+	err := saveDeployment(c.h, dep)
+	if err != nil {
+		set(before, req.CloudCredentialFingerprint)
+	}
+	return err
+}
+
+// keyHolders returns every deployment here, released and deleted ones too, with the fingerprints of its cloud keys.
+func keyHolders(h *Handler) []cloudkeyuse.Holder {
+	tofu, out := provisioner.New().WorkDir, cloudkeyuse.Kept(h.store)
+	h.deployments.Range(func(_, v any) bool {
+		if dep, ok := v.(*Deployment); ok {
+			dep.mu.Lock()
+			id, status, owner, req := dep.ID, dep.Status, dep.OwnerEmail, dep.Request
+			dep.mu.Unlock()
+			out = append(out, cloudkeyuse.HolderOf(id, status, owner, req, tofu))
+		}
+		return true
+	})
+	return out
+}
+
 // Unwatch cancels the child's helm watchers and wakes its standing loops,
 // which end once they read that the hand-over is complete.
 func (c custodyChildren) Unwatch(id string) {
@@ -134,7 +180,7 @@ func (c custodyChildren) Forget(id string) {
 	dep.mu.Lock()
 	defer dep.mu.Unlock()
 	red := store.Redact(dep.Request)
-	dep.Request.Credentials = red.Credentials
+	dep.Request.Credentials, dep.Request.CredentialsByProvider = red.Credentials, nil
 	dep.Request.ObjectStorageAccessKey = red.ObjectStorageAccessKey
 	dep.Request.ObjectStorageSecretKey = red.ObjectStorageSecretKey
 	dep.Request.KubeconfigBearerToken = ""
