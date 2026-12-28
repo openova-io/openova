@@ -187,6 +187,10 @@ type checkoutRequest struct {
 	OverageMode     string              `json:"overage_mode"`
 	GrowCeiling     *events.GrowCeiling `json:"grow_ceiling"`
 	SpendLimitMonth string              `json:"spend_limit_month"`
+	// Change is present on an order that changes the plan of an Organization
+	// that runs. Apps are then the applications it shall have, Addons replace
+	// the add-ons it has, and Change names the applications it gives up.
+	Change *orderChange `json:"change,omitempty"`
 }
 
 // pricing builds the pricing request from the body.
@@ -266,6 +270,11 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// The Organization's own service says whether this person may order for it
+	// and whether the order can be delivered, before anything is written.
+	if !h.orderAccepted(w, r, req) {
+		return
+	}
 	priced, err := h.priceOrder(ctx, req.pricing(topology))
 	if err != nil {
 		status, body := pricingErrorResponse(err)
@@ -324,6 +333,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		PackageSKU: priced.PackageSKU, AddonLines: priced.linesJSON(),
 		OverageMode: priced.OverageMode, GrowCeiling: priced.growCeilingJSON(), SpendLimitMonth: priced.SpendLimitMonth,
 		PrepaidBaisa: priced.PrepaidBaisa,
+		Change:       req.Change.column(),
 	}
 	balanceAfter, err := h.Store.CreditOnlyCheckout(ctx, order)
 	if err != nil {
@@ -1081,8 +1091,8 @@ func priceFromOffer(doc *packages.Document, req pricingRequest, ov overageReques
 	for _, l := range q.Lines {
 		p.Lines = append(p.Lines, store.OrderLine{SKU: l.SKU, Name: l.Name, AmountBaisa: l.PriceMinor, Redundant: l.Redundant})
 	}
-	// Apps are free for now (an app record has no price field).
-	_ = req.Apps
+	// Apps are free for now (an app record has no price field). Checkout has
+	// had them checked against the catalog (orderAccepted).
 
 	// Overage (founder model 2026-10-10). The package's rates ride on the
 	// quote in both modes when it offers grow, so the storefront can show
@@ -1286,6 +1296,9 @@ func (h *Handler) dispatchOrderPlaced(tenantID string, order *store.Order) {
 		// What the checkout collected for the package and its BSS add-ons,
 		// "" when nothing (#6971) — credited on the first BSS statement.
 		"prepaid_amount": events.FormatBaisa(order.PrepaidBaisa),
+		// Set (not null) when the order changes an Organization that runs, so
+		// that nobody provisions it a second time.
+		"change": order.Change,
 	}
 	evt, err := events.NewEvent("order.placed", "billing", tenantID, payload)
 	if err != nil {
@@ -1344,6 +1357,9 @@ type launchBody struct {
 	// omitted when zero. The Organization CR receives it as
 	// spec.commerce.prepaidAmount and BSS credits it on the first statement.
 	PrepaidAmount string `json:"prepaid_amount,omitempty"`
+	// Change is the order's change of an Organization that runs, left out on
+	// every other order.
+	Change json.RawMessage `json:"change,omitempty"`
 }
 
 // settlementLaunchBody builds the launch body from an order. Addons carries
@@ -1357,6 +1373,7 @@ func settlementLaunchBody(order *store.Order) launchBody {
 		OrderID:     order.ID,
 		PackageSKU:  strings.ToLower(strings.TrimSpace(order.PackageSKU)),
 		PriceSource: strings.TrimSpace(order.PriceSource),
+		Change:      order.Change,
 	}
 	if len(order.Addons) > 0 {
 		var cart []string

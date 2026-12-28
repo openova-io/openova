@@ -275,6 +275,8 @@ func TestCheckout_Grow_CreditOnly_PersistsOverageAndHandsItOver(t *testing.T) {
 			_, _ = w.Write([]byte(`{"subdomain":"grow"}`))
 		case strings.HasSuffix(r.URL.Path, "/app-configs"):
 			_, _ = w.Write([]byte(`{"app_configs":{}}`))
+		case strings.HasSuffix(r.URL.Path, "/order-check"):
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
 		case strings.HasSuffix(r.URL.Path, "/launch"):
 			b, _ := io.ReadAll(r.Body)
 			mu.Lock()
@@ -301,6 +303,7 @@ func TestCheckout_Grow_CreditOnly_PersistsOverageAndHandsItOver(t *testing.T) {
 			"grow", jsonArg{wantCeiling}, "25.000",
 			int64(4490), // prepaid_baisa: M 4.490; the grow-only DR standby is 0 upfront
 			int64(0),    // offer_version: the default offer
+			nil,         // org_change
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-grow", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)")).

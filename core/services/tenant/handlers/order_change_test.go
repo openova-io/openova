@@ -89,7 +89,7 @@ func TestOrderCheck(t *testing.T) {
 			h, db, _ := overScriptedDatabase(t, tc.row)
 			withChangeCatalog(t, h)
 			before := db.organization(t)
-			req := httptest.NewRequest(http.MethodPost, "/organizations/org-1/order-check", strings.NewReader(tc.body))
+			req := httptest.NewRequest(http.MethodPost, "/tenant/orgs/org-1/order-check", strings.NewReader(tc.body))
 			req.SetPathValue("id", "org-1")
 			rec := httptest.NewRecorder()
 			h.OrderCheck(rec, req.WithContext(middleware.WithClaims(context.Background(), tc.caller)))

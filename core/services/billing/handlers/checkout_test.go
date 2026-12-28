@@ -105,7 +105,7 @@ func TestCheckout_VoucherCoversFullTotal_PaidByCredit(t *testing.T) {
 	req = withCustomerClaims(req, "user-acme-1", "ops@acme.test")
 
 	rec := httptest.NewRecorder()
-	h.Checkout(rec, req)
+	acceptsOrders(t, h).Checkout(rec, req)
 
 	if rec.Code != http.StatusOK {
 		raw, _ := io.ReadAll(rec.Body)
@@ -175,7 +175,7 @@ func TestCheckout_PreExistingCreditCoversTotal_PaidByCredit(t *testing.T) {
 	req = withCustomerClaims(req, "user-acme-2", "ops2@acme.test")
 
 	rec := httptest.NewRecorder()
-	h.Checkout(rec, req)
+	acceptsOrders(t, h).Checkout(rec, req)
 
 	if rec.Code != http.StatusOK {
 		raw, _ := io.ReadAll(rec.Body)
@@ -240,7 +240,7 @@ func TestCheckout_VoucherPartialCover_402RollsBackRedemption(t *testing.T) {
 	req = withCustomerClaims(req, "user-t38", "walk@t38.test")
 
 	rec := httptest.NewRecorder()
-	h.Checkout(rec, req)
+	acceptsOrders(t, h).Checkout(rec, req)
 
 	assertInsufficientCredit(t, rec, 3990000)
 	if err := mock.ExpectationsWereMet(); err != nil {

@@ -41,14 +41,14 @@ type orderCheckRequest struct {
 	Change     *orderChange `json:"change"`
 }
 
-// OrderCheck handles POST /organizations/{id}/order-check: may the signed-in
+// OrderCheck handles POST /tenant/orgs/{id}/order-check: may the signed-in
 // person place this order for this Organization, and can it be delivered? It
 // writes nothing. The billing service asks it with the customer's own token
 // before anything is debited, so a refusal costs nothing. 200 is a yes; 403 is
 // no right to order; 409 and 422 name what the order gets wrong.
 func (h *Handler) OrderCheck(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !h.requireOwner(w, r, id) {
+	if _, ok := h.requireOwnerOrAdmin(w, r, id); !ok {
 		return
 	}
 	var req orderCheckRequest

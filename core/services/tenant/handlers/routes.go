@@ -54,8 +54,6 @@ func (h *Handler) Routes() http.Handler {
 
 	// Authenticated — day-2 app install/uninstall.
 	mux.HandleFunc("POST /organizations/{id}/apps", h.InstallApp)
-	// Billing asks it with the customer's token before it debits an order.
-	mux.HandleFunc("POST /organizations/{id}/order-check", h.OrderCheck)
 	mux.HandleFunc("DELETE /organizations/{id}/apps/{slug}", h.UninstallApp)
 	// Preview: what data will be purged vs retained before an uninstall. Feeds
 	// the console's confirm modal so the user sees exactly what they're
@@ -85,6 +83,9 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("DELETE /tenant/orgs/{id}/apps/{slug}", deprecatedAlias("/api/organizations/{id}/apps/{slug}", h.UninstallApp))
 	mux.HandleFunc("GET /tenant/orgs/{id}/apps/{slug}/uninstall-preview", deprecatedAlias("/api/organizations/{id}/apps/{slug}/uninstall-preview", h.UninstallPreview))
 	mux.HandleFunc("GET /tenant/orgs/{id}/backing-services", deprecatedAlias("/api/organizations/{id}/backing-services", h.ListBackingServices))
+
+	// Billing asks it with the customer's token before it debits an order.
+	mux.HandleFunc("POST /tenant/orgs/{id}/order-check", h.OrderCheck)
 
 	// Internal — unauthenticated service-to-service lookups. Expected to be
 	// reachable only via the in-cluster service IP (no gateway / ingress),

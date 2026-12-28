@@ -62,8 +62,23 @@ func expectCustomer(mock sqlmock.Sqlmock, userID, custID, tenantID string) {
 		}).AddRow(custID, userID, tenantID, nil, "ops@t99.omani.works", time.Now()))
 }
 
+// acceptsOrders gives h, when it has none, an Organization service that accepts
+// every order. What h asks after the debit answers there too, with nothing in it.
+func acceptsOrders(t *testing.T, h *Handler) *Handler {
+	t.Helper()
+	if h.TenantURL == "" {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		t.Cleanup(srv.Close)
+		h.TenantURL = srv.URL
+	}
+	return h
+}
+
 func postCheckout(t *testing.T, h *Handler, req checkoutRequest, userID string) *httptest.ResponseRecorder {
 	t.Helper()
+	acceptsOrders(t, h)
 	body, _ := json.Marshal(req)
 	r := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
@@ -289,6 +304,7 @@ func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T
 			"capped", nil, nil, // overage_mode capped, no grow ceiling, no spend limit
 			int64(5990), // prepaid_baisa: M 4.490 + backup 1.500
 			int64(7),    // offer_version
+			nil,         // org_change: no change of a running Organization
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-bss", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(
