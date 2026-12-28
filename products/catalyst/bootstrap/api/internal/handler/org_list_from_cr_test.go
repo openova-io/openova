@@ -235,6 +235,19 @@ func TestListOrganizations_ShowsWhyNotReady(t *testing.T) {
 			t.Errorf("%s: last_error %q, want %q", row.Subdomain, row.LastError, want[row.Subdomain])
 		}
 	}
+
+	// An Organization's own session gets its row without the sentence, which
+	// can name another person's address.
+	w = httptest.NewRecorder()
+	h.HandleListOrganizations(w, withDirClaims(
+		httptest.NewRequest(http.MethodGet, "/api/v1/organizations", nil), orgScopedClaims("funnel")))
+	got.Items = nil
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Items) != 1 || got.Items[0].Subdomain != "funnel" || got.Items[0].LastError != "" {
+		t.Errorf("the Organization's own session: %+v, want its row without a last_error", got.Items)
+	}
 }
 
 // TestGetOrganization_FunnelCRBySlug is the org-detail half: a slug-addressed

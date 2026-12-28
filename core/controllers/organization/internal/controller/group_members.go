@@ -21,6 +21,7 @@ type kcUser struct {
 	ID            string              `json:"id"`
 	Email         string              `json:"email"`
 	EmailVerified bool                `json:"emailVerified"`
+	Enabled       bool                `json:"enabled"`
 	Attributes    map[string][]string `json:"attributes"`
 }
 

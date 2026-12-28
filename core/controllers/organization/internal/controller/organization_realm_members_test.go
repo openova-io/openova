@@ -24,6 +24,7 @@ import (
 type simAccount struct {
 	email    string
 	unproven bool
+	off      bool
 	mark     string
 	groups   []string
 }
@@ -51,6 +52,7 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		Email      string         `json:"email"`
+		Enabled    bool           `json:"enabled"`
 		Groups     []string       `json:"groups"`
 		Attributes map[string]any `json:"attributes"`
 	}
@@ -95,28 +97,35 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodDelete:
 		delete(s.accounts, part[1])
 	case r.Method == http.MethodPut:
-		s.accounts[part[1]].mark = mark
+		// Keycloak takes the representation for the whole account.
+		a := s.accounts[part[1]]
+		a.email, a.off, a.mark = in.Email, !in.Enabled, mark
 	default:
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": part[1], "email": s.accounts[part[1]].email})
+		_ = json.NewEncoder(w).Encode(s.user(part[1]))
 	}
+}
+
+func (s *simRealm) user(id string) kcUser {
+	a := s.accounts[id]
+	u := kcUser{ID: id, Email: a.email, EmailVerified: !a.unproven, Enabled: !a.off}
+	if a.mark != "" {
+		u.Attributes = map[string][]string{organizationAttribute: {a.mark}}
+	}
+	return u
 }
 
 func (s *simRealm) list(w http.ResponseWriter, match func(*simAccount) bool) {
 	out := []kcUser{}
 	for _, id := range slices.Sorted(maps.Keys(s.accounts)) {
-		if a := s.accounts[id]; match(a) {
-			u := kcUser{ID: id, Email: a.email, EmailVerified: !a.unproven}
-			if a.mark != "" {
-				u.Attributes = map[string][]string{organizationAttribute: {a.mark}}
-			}
-			out = append(out, u)
+		if match(s.accounts[id]) {
+			out = append(out, s.user(id))
 		}
 	}
 	_ = json.NewEncoder(w).Encode(out)
 }
 
 // holds compares the accounts by address: the groups of each, and whether it
-// is marked as a member's.
+// is marked as a member's or switched off.
 func (s *simRealm) holds(t *testing.T, want map[string]string) {
 	t.Helper()
 	got := map[string]string{}
@@ -124,6 +133,9 @@ func (s *simRealm) holds(t *testing.T, want map[string]string) {
 		got[a.email] = strings.Join(a.groups, "+")
 		if a.mark == "bank" {
 			got[a.email] += " marked"
+		}
+		if a.off {
+			got[a.email] += " off"
 		}
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -175,17 +187,56 @@ func TestTheCustomersInARealmAreLeftAlone(t *testing.T) {
 	}
 }
 
-// A realm holds one account per address. A customer who has an owner's keeps
-// the account and gets no right by it, and the other owners are served.
+// A realm holds one account per address. A customer's account with an owner's
+// address is switched off, whoever marked it, and gets no right; the other
+// owners are served. The Organization switches it on again once it has another
+// address, not before.
 func TestACustomersAccountNeverBecomesAMembers(t *testing.T) {
-	s := &simRealm{accounts: map[string]*simAccount{"c1": {email: "a-owner@bank.example"}}}
-	err := s.pass(t, true,
-		RealmMember{Email: "a-owner@bank.example", Group: realmGroupAdmins},
-		RealmMember{Email: "b-owner@bank.example", Group: realmGroupOps})
-	if !errors.Is(err, errAddressTaken) || !strings.Contains(err.Error(), "a-owner@bank.example") {
-		t.Errorf("refused = %v, want the taken address named", err)
+	s := &simRealm{accounts: map[string]*simAccount{
+		"c1": {email: "a-owner@bank.example", mark: "somebody-else"}, "c2": {email: "customer@mail.example"},
+	}}
+	roster := []RealmMember{
+		{Email: "a-owner@bank.example", Group: realmGroupAdmins}, {Email: "b-owner@bank.example", Group: realmGroupOps},
 	}
-	s.holds(t, map[string]string{"a-owner@bank.example": "", "b-owner@bank.example": "ops marked"})
+	held := map[string]string{"a-owner@bank.example": " off", "b-owner@bank.example": "ops marked", "customer@mail.example": ""}
+	refused := func() {
+		t.Helper()
+		s.wrote = nil
+		err := s.pass(t, true, roster...)
+		if !errors.Is(err, errAddressTaken) || !strings.Contains(err.Error(), "a-owner@bank.example") {
+			t.Errorf("refused = %v, want the taken address named", err)
+		}
+		s.holds(t, held)
+	}
+	refused()
+	refused()
+	if len(s.wrote) > 0 {
+		t.Errorf("an account that is off was written again: %v", s.wrote)
+	}
+	s.accounts["c1"].off = false
+	refused()
+	if s.accounts["c1"].mark != "somebody-else" || !slices.Equal(s.wrote, []string{"PUT /users/c1"}) {
+		t.Errorf("the account that was switched on again: %+v, written %v", s.accounts["c1"], s.wrote)
+	}
+
+	s.accounts["c1"].off, s.accounts["c1"].email = false, "renamed@mail.example"
+	if err := s.pass(t, true, roster...); err != nil {
+		t.Errorf("refused: %v", err)
+	}
+	s.holds(t, map[string]string{
+		"a-owner@bank.example": "admins marked", "b-owner@bank.example": "ops marked",
+		"renamed@mail.example": "", "customer@mail.example": "",
+	})
+}
+
+// An account that could not be switched off is said to be on still.
+func TestAHeldAddressThatStaysOnIsReported(t *testing.T) {
+	s := &simRealm{refuse: "PUT /users/c1", accounts: map[string]*simAccount{"c1": {email: "owner@bank.example"}}}
+	err := s.pass(t, true, RealmMember{Email: "owner@bank.example", Group: realmGroupAdmins})
+	if !errors.Is(err, errAddressTaken) || !strings.Contains(err.Error(), "not switched off yet") {
+		t.Errorf("refused = %v, want the taken address and the failed write", err)
+	}
+	s.holds(t, map[string]string{"owner@bank.example": ""})
 }
 
 // In a realm without the mark nothing says whose an account is, a member group

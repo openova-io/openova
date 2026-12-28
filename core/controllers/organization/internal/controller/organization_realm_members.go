@@ -6,7 +6,8 @@ package controller
 // roster: this controller makes their accounts, places them and removes them.
 // Everybody else is an application's own user, a bank's customer for example:
 // the application made that account and answers for it, and nothing here
-// deletes it or gives it a member group.
+// deletes it or gives it a member group. One that holds an owner's address is
+// switched off (switchOff).
 //
 // The mark tells them apart: the attribute organizationAttribute, set in the
 // request that creates the account. The realm's user profile lets only an
@@ -34,10 +35,10 @@ import (
 
 var (
 	// errAddressTaken refuses a member whose address an application's own user
-	// already holds in the realm: that account is not this controller's to take
-	// over, and a realm holds one account per address.
+	// already holds in a marked realm: that account is not this controller's to
+	// take over, and a realm holds one account per address.
 	errAddressTaken = errors.New("an account that an application of the Organization made already holds this address in the Organization's realm: " +
-		"it is left as it is and this owner gets no access until the Organization gives that account another address or removes it")
+		"it is switched off and this owner gets no access until the Organization gives that account another address and switches it on again, or removes it")
 
 	// errNameTaken refuses a member whose address another account carries as its
 	// user name: a realm holds one account per user name, and that account is
@@ -241,7 +242,7 @@ func (p *realmPass) addMember(ctx context.Context, email, group string) error {
 	if u, err := p.accountOf(ctx, email); err != nil {
 		return err
 	} else if u != nil && !p.made(*u) {
-		return errAddressTaken
+		return p.switchOff(ctx, *u)
 	} else if u == nil {
 		if err := p.freeName(ctx, email); err != nil {
 			return err
@@ -267,9 +268,30 @@ func (p *realmPass) addMember(ctx context.Context, email, group string) error {
 	case u == nil:
 		return fmt.Errorf("the account created for an owner is not found by its e-mail")
 	case !p.made(*u):
-		return errAddressTaken
+		return p.switchOff(ctx, *u)
 	}
 	return p.write(ctx, http.MethodPut, p.membership(u.ID, group), nil)
+}
+
+// switchOff refuses the address the account holds and switches the account off.
+// Left on, it would take the owner in at the first sign-in through the
+// Sovereign's realm: Keycloak links the two by the address and calls it proven,
+// and whoever has the account's password would share it with the owner. In a
+// realm without the mark the account may be a member's, so nothing is changed.
+func (p *realmPass) switchOff(ctx context.Context, u kcUser) error {
+	if !p.marked || !u.Enabled {
+		return errAddressTaken
+	}
+	path := "/users/" + url.PathEscape(u.ID)
+	var account map[string]any
+	if err := p.get(ctx, path, &account); err != nil {
+		return errors.Join(errAddressTaken, fmt.Errorf("the account is not switched off yet: %w", err))
+	}
+	account["enabled"] = false
+	if err := p.write(ctx, http.MethodPut, path, account); err != nil {
+		return errors.Join(errAddressTaken, fmt.Errorf("the account is not switched off yet: %w", err))
+	}
+	return errAddressTaken
 }
 
 // freeName makes sure that no account has the address as its user name. One this

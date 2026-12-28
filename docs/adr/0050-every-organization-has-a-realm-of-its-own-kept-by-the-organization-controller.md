@@ -42,7 +42,9 @@ Date: 2026-12-27
    into its new group before it takes it out of the old one, so a pass that was cut short leaves nobody behind.
    The controller knows its accounts by a mark, the attribute `openova.organization`, which only an administrator of the realm
    can see or change. An account without the mark belongs to an application of the Organization, for example a bank's customer:
-   it is never removed, never taken over, and never stays in a member group. The realm itself carries the same mark. In a
+   it is never removed, never taken over, and never stays in a member group. One that holds the address of an owner is
+   switched off: Keycloak would otherwise lead the owner's first sign-in into it, and its holder would go on using it. The
+   Organization settles whose account it is. The realm itself carries the same mark. In a
    realm without it nothing tells a member from a customer, a member group least of all, because the earlier path put every
    new account into the viewers' group. There the controller marks only the accounts it makes, changes no other, reports how
    many it cannot judge, and is not Ready until a sovereign-admin has settled the realm: a wrong removal cannot be undone.
@@ -108,6 +110,9 @@ workload. Consistency before availability: while Keycloak cannot be read, the la
   people of that Organization only.
 - The Organization page of `spec.owners` is the list of who may sign in. A person who is only invited on the console's Team
   page is not in that list and gets no account; the page says so.
+- A customer of an Organization's application who becomes an owner cannot sign in at first. The account made by the
+  application is switched off until the Organization gives it another address and switches it on again, or removes it. The
+  owner's account comes with the next pass.
 - A changed e-mail address in the `sovereign` realm makes the old account in the Organization's realm go and a new one come
   once `spec.owners` names the new address.
 - Without the lightweight token Keycloak would put the administration roles of every realm the client made into its token, about

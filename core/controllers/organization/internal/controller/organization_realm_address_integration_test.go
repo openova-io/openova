@@ -305,6 +305,82 @@ func mustUser(t *testing.T, e *orgRealmIT, email string) kcUser {
 	return user
 }
 
+// passwordAnswer is the status Keycloak answers to the password of an account
+// of the realm.
+func (e *orgRealmIT) passwordAnswer(t *testing.T, realm, username string) int {
+	t.Helper()
+	req, err := http.NewRequestWithContext(e.ctx, http.MethodPost, e.addr+"/realms/"+url.PathEscape(realm)+"/protocol/openid-connect/token",
+		strings.NewReader(url.Values{
+			"grant_type": {"password"}, "client_id": {"admin-cli"}, "username": {username}, "password": {itPassword},
+		}.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+// TestIntegrationACustomerHoldsALaterOwnersAddress: an application made an
+// account with an address nobody proved, and later the person of that address
+// becomes an owner. The account is switched off: the owner's sign-in neither
+// lands in it nor proves its address, and its password opens nothing. Both get
+// in once the Organization has given the account another address.
+func TestIntegrationACustomerHoldsALaterOwnersAddress(t *testing.T) {
+	e := newOrgRealmIT(t)
+	const slug = "it-heldaddress"
+	e.drop(slug)
+	dev := RealmMember{Email: itDev, Group: realmGroupOps}
+	e.ensure(OrganizationRealm{Slug: slug, Members: []RealmMember{dev}})
+	e.blog(t, slug)
+	e.in(slug).raw(http.MethodPost, "users", e.personOf("customer", itOwner, false))
+	customer := e.account(t, slug, itOwner)
+	if code := e.passwordAnswer(t, slug, "customer"); code != http.StatusOK {
+		t.Fatalf("precondition: the customer's password answers %d", code)
+	}
+	e.person(itOwner, itPassword)
+	want := OrganizationRealm{Slug: slug, Members: []RealmMember{dev, {Email: itOwner, Group: realmGroupAdmins}}}
+
+	for _, pass := range []string{"first", "second"} {
+		if _, err := e.realms.EnsureRealm(e.ctx, want); !errors.Is(err, errAddressTaken) || !strings.Contains(err.Error(), itOwner) {
+			t.Fatalf("the %s pass with an owner whose address a customer's account holds: %v", pass, err)
+		}
+		if claims, _ := e.signIn(t, slug, "blog", "blog-test", itOwner, itPassword); claims != nil {
+			t.Errorf("after the %s pass the owner signed in as %v, the customer's account is %s", pass, claims["sub"], customer.ID)
+		}
+		if code := e.passwordAnswer(t, slug, "customer"); code != http.StatusBadRequest {
+			t.Errorf("after the %s pass the customer's password answers %d", pass, code)
+		}
+		if now := e.account(t, slug, itOwner); now.ID != customer.ID || now.EmailVerified || hasMark(now, slug) {
+			t.Errorf("after the %s pass the customer's account is %+v, was %+v", pass, now, customer)
+		}
+		if links := e.linksOf(slug, customer.ID); links != "[]" {
+			t.Errorf("after the %s pass the customer's account is linked: %s", pass, links)
+		}
+	}
+	if now := e.account(t, slug, itDev); !hasMark(now, slug) {
+		t.Errorf("the other member's account: %+v", now)
+	}
+
+	// The Organization does what the sentence says.
+	e.in(slug).edit("users/"+customer.ID, func(u map[string]any) { u["email"], u["enabled"] = itCustomer, true })
+	e.ensure(want)
+	if groups, in := e.signsIn(t, slug, itOwner, itPassword); !in || !sameGroups(groups, realmGroupAdmins) {
+		t.Errorf("the owner signed in %v with %v", in, groups)
+	}
+	if now := e.account(t, slug, itCustomer); now.ID != customer.ID {
+		t.Errorf("the customer's account: %+v, was %+v", now, customer)
+	}
+	if code := e.passwordAnswer(t, slug, "customer"); code != http.StatusOK {
+		t.Errorf("the customer's password answers %d after the address was settled", code)
+	}
+	e.settled(want)
+}
+
 // TestIntegrationAnotherPersonsUserName: a customer of an application of the
 // Organization has the address of a later owner as user name. It is that
 // customer's account: the owner is told what to do and never gets into it.

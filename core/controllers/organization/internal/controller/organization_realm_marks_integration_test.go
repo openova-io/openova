@@ -154,8 +154,8 @@ func TestIntegrationCustomersOfTheRealm(t *testing.T) {
 		t.Errorf("a member took the mark off the own account: %+v", got)
 	}
 
-	// A customer's address becomes an owner's: the account is not adopted, and
-	// everybody else is served.
+	// A customer's address becomes an owner's: the account is not adopted
+	// but switched off, and everybody else is served.
 	want.Members = []RealmMember{
 		{Email: itOwner, Group: realmGroupAdmins}, {Email: itCustomer, Group: realmGroupAdmins}, {Email: itDev, Group: realmGroupOps},
 	}
@@ -168,8 +168,8 @@ func TestIntegrationCustomersOfTheRealm(t *testing.T) {
 	if u, found := e.userOf(slug, itLeaver); found {
 		t.Errorf("the account of a person who left is still there: %+v", u)
 	}
-	if got := e.account(t, slug, itCustomer); got.ID != customer.ID {
-		t.Errorf("the customer has another account: %s, was %s", got.ID, customer.ID)
+	if got := e.account(t, slug, itCustomer); got.ID != customer.ID || got.Enabled {
+		t.Errorf("the customer's account: %+v, was %+v", got, customer)
 	}
 }
 
