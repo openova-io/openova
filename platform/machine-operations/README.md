@@ -33,12 +33,11 @@ one replica, the command
 `/usr/local/bin/machine-controller --controllers=inventory`, and the service
 account of the same name. Its ClusterRole reads Nodes and MachineSources,
 writes Machines and the status of MachineSources, and grants no verb on
-Secrets. A Role in the release namespace covers its leader-election Lease. A
-Role in `kube-system` lets it read and update one ConfigMap by name,
-`node-ssh-trust-keys` of bp-system-upgrade-controller: there it sets the digest
-of the SSH authority's public keys once it has published them, and the Jobs that
-make each node trust the authority wait for that digest. The
-chart also renders the built-in source `nodes` (type `nodes`) in namespace
+Secrets. A Role in the release namespace covers its leader-election Lease. On
+port 8082, behind the Service of the same name, it answers with the version of
+the SSH access key in the ConfigMap `machine-access`: the Plan `node-ssh-trust`
+of `bp-system-upgrade-controller` runs on every node when that version changes.
+The chart also renders the built-in source `nodes` (type `nodes`) in namespace
 `catalyst-infra`.
 
 The operations controller runs from the same image as the Deployment

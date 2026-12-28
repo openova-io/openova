@@ -4,9 +4,8 @@
 # (source cloud-account: the networks of the Sovereign),
 # writes Machines, the status of MachineSources and, with an OpenBao address,
 # the ConfigMap machine-access in catalyst-infra, and holds its
-# leader-election Lease in the release namespace. In kube-system it may update
-# the one ConfigMap node-ssh-trust-keys (the last Role below). It has no verb on
-# Secrets: the cloud's key of the source cloud-account is a file of a CSI volume.
+# leader-election Lease in the release namespace. It has no verb on Secrets:
+# the cloud's key of the source cloud-account is a file of a CSI volume.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -138,43 +137,6 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: machine-controller-inventory-access
-subjects:
-  - kind: ServiceAccount
-    name: machine-controller-inventory
-    namespace: {{ .Release.Namespace }}
----
-# The nodes trust the same CA through the Plan node-ssh-trust of
-# bp-system-upgrade-controller. That chart renders the ConfigMap
-# node-ssh-trust-keys, and the Plan's Jobs wait until the controller has set in
-# it the digest of the public keys machine-access carries. No create (it cannot
-# be limited by name) and no list: an environment without the Plan has no such
-# ConfigMap and needs none.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: machine-controller-inventory-node-trust
-  namespace: kube-system
-  labels:
-    {{- include "bp-machine-operations.labels" . | nindent 4 }}
-    app.kubernetes.io/component: inventory
-rules:
-  - apiGroups: [""]
-    resources: [configmaps]
-    resourceNames: [node-ssh-trust-keys]
-    verbs: [get, update]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: machine-controller-inventory-node-trust
-  namespace: kube-system
-  labels:
-    {{- include "bp-machine-operations.labels" . | nindent 4 }}
-    app.kubernetes.io/component: inventory
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: machine-controller-inventory-node-trust
 subjects:
   - kind: ServiceAccount
     name: machine-controller-inventory

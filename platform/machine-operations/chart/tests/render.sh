@@ -23,7 +23,9 @@
 #       Recreate, service account machine-controller-inventory, one container
 #       with the given image, the command
 #       /usr/local/bin/machine-controller --controllers=inventory, liveness on
-#       /healthz and readiness on /readyz, both on container port 8081.
+#       /healthz and readiness on /readyz, both on container port 8081. The
+#       Service of the same name is a ClusterIP with the one port 8082, which
+#       reaches that Deployment's pods at a container port 8082.
 #   R5  No rule of a ClusterRole or Role names the resource secrets, the
 #       resource * or the verb *: the controller has no verb on Secrets.
 #   R6  The ClusterRole and the Role grant exactly the rules of CLUSTER_RULES
@@ -93,12 +95,6 @@
 #       the two objects catalyst-infra/nodes stay; with
 #       defaults.nodeScan.enabled=false both stay. R18 then takes the two
 #       objects out of the renders, and R3 to R15 judge the rest.
-#   R19 Switched on, judged with yq before R1 to R15: the Role
-#       kube-system/machine-controller-inventory-node-trust grants exactly get
-#       and update on the ConfigMap node-ssh-trust-keys, and its RoleBinding
-#       binds it to the service account machine-controller-inventory of the
-#       release namespace only. R19 then takes the two objects out of the
-#       renders, and R3 to R15 judge the rest.
 #
 # Tools: bash, helm, yq, python3 with PyYAML. Exit 0 = pass, 1 = a rule failed.
 set -euo pipefail
@@ -266,44 +262,6 @@ for f in on nosource nodefaults db; do
 done
 echo "R18: the scan of the virtual machines and its switch hold"
 
-# R19
-export trust=machine-controller-inventory-node-trust
-r19() { # $1: a render switched on; prints a line per difference and fails on one
-  local want got
-  want="$(printf '%s\n' "object Role kube-system" "object RoleBinding kube-system" \
-    "binding Role $trust: ServiceAccount $ns machine-controller-inventory" \
-    "rule |configmaps|"{get,update}"|node-ssh-trust-keys" | LC_ALL=C sort)"
-  got="$(yq -N 'select(.metadata.name == env(trust)) | (("object " + .kind + " " + .metadata.namespace),
-    (select(.kind == "RoleBinding") | "binding " + .roleRef.kind + " " + .roleRef.name
-      + ": " + ([.subjects[] | .kind + " " + .namespace + " " + .name] | join(", "))),
-    (select(.kind == "Role") | .rules[] | . as $r | .apiGroups[] as $g | $r.resources[] as $s | $r.verbs[] as $v
-      | ($r.resourceNames // [""])[] as $n | "rule " + $g + "|" + $s + "|" + $v + "|" + $n))' "$1" | LC_ALL=C sort)"
-  [ "$got" != "$want" ] || return 0
-  diff <(echo "$want") <(echo "$got") | sed -n 's/^< /FAIL R19: lacks /p; s/^> /FAIL R19: has more: /p'
-  return 1
-}
-r19 "$tmp/on.yaml" || exit 1
-if [ "$mode" = self-test ]; then
-  bad=0
-  case19() { # $1: the case, $2: a yq edit of the render switched on
-    yq "$2" "$tmp/on.yaml" > "$tmp/case.yaml"
-    if r19 "$tmp/case.yaml" > /dev/null; then echo "FAIL R19: did not fail when $1"; bad=1
-    else echo "ok   R19: fails when $1"; fi
-  }
-  case19 "the trust Role reaches every ConfigMap of its namespace" \
-    'del(select(.kind == "Role" and .metadata.name == env(trust)) | .rules[].resourceNames)'
-  case19 "the trust Role may create a ConfigMap" \
-    '(select(.kind == "Role" and .metadata.name == env(trust)) | .rules[0].verbs) += ["create"]'
-  case19 "the trust RoleBinding binds mr-node" \
-    '(select(.kind == "RoleBinding" and .metadata.name == env(trust)) | .subjects[0].name) = "mr-node"'
-  case19 "the trust Role is missing" 'select(.kind != "Role" or .metadata.name != env(trust))'
-  [ "$bad" = 0 ] || exit 1
-fi
-for f in on nosource nodefaults db; do
-  yq -i 'select(.metadata.name != env(trust))' "$tmp/$f.yaml"
-done
-echo "R19: the Role on the digest of the node trust holds"
-
 python3 - "$mode" "$tmp" "$noimage_rc" "$ns" "$image" "$runner" <<'PY'
 import copy, os, sys
 import yaml
@@ -317,6 +275,7 @@ ROLE = NAME + "-leader-election"
 
 EXPECTED = {
     ("Deployment", NS, NAME),
+    ("Service", NS, NAME),
     ("ServiceAccount", NS, NAME),
     ("ClusterRole", None, NAME),
     ("ClusterRoleBinding", None, NAME),
@@ -482,6 +441,18 @@ def check(r):
                 fails.append(f"R4: liveness probe is {port_of(c, 'livenessProbe')}, want ('/healthz', 8081)")
             if port_of(c, "readinessProbe") != ("/readyz", 8081):
                 fails.append(f"R4: readiness probe is {port_of(c, 'readinessProbe')}, want ('/readyz', 8081)")
+    svc = find(on, ("Service", NS, NAME))
+    if dep and svc:
+        spec = svc.get("spec") or {}
+        tpl = dep["spec"]["template"]
+        labels = tpl["metadata"].get("labels") or {}
+        named = {p.get("name"): p.get("containerPort") for c in tpl["spec"]["containers"] for p in c.get("ports") or []}
+        ports = [(p.get("port"), named.get(p.get("targetPort")), p.get("nodePort")) for p in spec.get("ports") or []]
+        chosen = spec.get("selector") or {}
+        if spec.get("type", "ClusterIP") != "ClusterIP" or ports != [(8082, 8082, None)]:
+            fails.append(f"R4: the Service is {spec.get('type')} with (port, container port, node port) {ports}, want ClusterIP with [(8082, 8082, None)]")
+        if chosen.get("app.kubernetes.io/component") != "inventory" or any(labels.get(k) != v for k, v in chosen.items()):
+            fails.append(f"R4: the Service selects {chosen}, not the pods of the inventory controller alone")
     # R5
     for d in on:
         if d.get("kind") not in ("ClusterRole", "Role"):
@@ -598,6 +569,7 @@ def self_test(r):
         return changed(on=docs)
 
     dep = ("Deployment", NS, NAME)
+    svc = ("Service", NS, NAME)
     crole = ("ClusterRole", None, NAME)
     role = ("Role", NS, ROLE)
     crb = ("ClusterRoleBinding", None, NAME)
@@ -617,6 +589,8 @@ def self_test(r):
         ("R4", "the strategy is RollingUpdate", edit(dep, lambda d: d["spec"].update(strategy={"type": "RollingUpdate"}))),
         ("R4", "the command runs the API", edit(dep, lambda d: container(d).update(command=["/catalyst-api"]))),
         ("R4", "the readiness probe uses /healthz", edit(dep, lambda d: container(d)["readinessProbe"]["httpGet"].update(path="/healthz"))),
+        ("R4", "the Service reaches a port the controller does not name", edit(svc, lambda d: d["spec"]["ports"][0].update(targetPort="health"))),
+        ("R4", "the Service selects both controllers", edit(svc, lambda d: d["spec"]["selector"].pop("app.kubernetes.io/component"))),
         ("R5", "the ClusterRole reads Secrets", edit(crole, lambda d: d["rules"].append({"apiGroups": [""], "resources": ["secrets"], "verbs": ["get"]}))),
         ("R5", "the Role grants every verb", edit(role, lambda d: d["rules"].append({"apiGroups": [""], "resources": ["configmaps"], "verbs": ["*"]}))),
         ("R6", "the ClusterRole may delete a MachineSource", edit(crole, lambda d: d["rules"].append({"apiGroups": ["machines.openova.io"], "resources": ["machinesources"], "verbs": ["delete"]}))),

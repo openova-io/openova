@@ -4,7 +4,7 @@ kube-system: the add-ons of k3s v1.34.13+k3s1 that the server flags leave on
 traefik, servicelb and local-storage, not CoreDNS or metrics-server),
 bp-cilium (kit slot 01: Hubble relay and UI, the UI's sign-on proxy, the
 mesh API server, the gateway watchdog, the route reconciler of the
-cloud's VPC), bp-kured (slot 04b) and bp-secrets-store-csi (slot 15b).
+cloud's VPC), bp-system-upgrade-controller (slot 04a), bp-kured (slot 04b) and bp-secrets-store-csi (slot 15b).
 Ring 4, the last to be enforced; written from the charts, not yet from a
 measured flow report: the 24-hour audit run is its proof
 (platform/network-policies/audit/README.md).
@@ -53,7 +53,9 @@ VPC route reconciler calls the cloud's VPC API
 controller of kit slot 55c (component label cloud-controller,
 the one writer of the load-balancer members, NET-184) calls the cloud's
 load-balancer API (templates/cloud-controller.yaml), each on 443 to the
-ranges of providerAPICIDRs, by the same form of rule.
+ranges of providerAPICIDRs, by the same form of rule; the
+system-upgrade-controller asks the inventory controller of machine-ops on 8082
+for the version of the SSH access key (nodeSSHTrust.channel of its chart).
 */ -}}
 {{- define "allow.kube-system.rules" }}
 ingress:
@@ -109,6 +111,10 @@ pods:
         toPorts: [{ports: [{port: {{ toString .port | quote }}, protocol: TCP}]}]
       {{- end }}
     {{- end }}
+  - matchLabels: {app.kubernetes.io/name: system-upgrade-controller, app.kubernetes.io/component: controller}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: machine-ops, app.kubernetes.io/name: bp-machine-operations, app.kubernetes.io/component: inventory}}]
+        toPorts: [{ports: [{port: "8082", protocol: TCP}]}]
 {{- with .Values.providerAPICIDRs }}
   - matchLabels: {app.kubernetes.io/component: vpc-podcidr-route-reconciler}
     egress:
