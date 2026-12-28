@@ -180,7 +180,7 @@ not written. Only the zone writer writes them. */}}
 {{- if and .Values.zoneBootstrap.enabled (or (gt (len .Values.zones) 0) $delegated) }}
 ---
 {{- /*
-ServiceAccount + Role for the Job.
+ServiceAccount + Role for the hook Job and for the zone Job of each region.
 
 The Job needs read access to the powerdns-api-credentials Secret so
 it can pull the X-API-Key into the curl call. We give it a dedicated
@@ -189,6 +189,14 @@ posture is clearly bounded — the SA can read ONE Secret in ONE
 namespace and nothing else. With two or more regions (NET-200) the
 CSI driver also reads, as this SA, the store entry zone-transfer-key
 (scope sa: mounted/<namespace>/sa/powerdns-zone-bootstrap/...).
+
+These three are ordinary objects of the release, no hooks. The zone Job of a
+region (powerdns-zone-writer, powerdns-zone-replica) is an ordinary Job that
+may wait across an upgrade, and Helm deletes a hook object and makes it again
+on every upgrade: a pod of that Job would then hold a token of an account
+that is gone. The hook Job finds them all the same: Helm applies every
+ordinary object before it runs a post-install or post-upgrade hook.
+tests/hooked-account-render.sh holds both.
 */}}
 apiVersion: v1
 kind: ServiceAccount
@@ -197,10 +205,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
-  annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "5"
-    "helm.sh/hook-delete-policy": {{ .Values.zoneBootstrap.hookDeletePolicy | quote }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -209,10 +213,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
-  annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "5"
-    "helm.sh/hook-delete-policy": {{ .Values.zoneBootstrap.hookDeletePolicy | quote }}
 rules:
   - apiGroups: [""]
     resources: ["secrets"]
@@ -233,10 +233,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
-  annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "5"
-    "helm.sh/hook-delete-policy": {{ .Values.zoneBootstrap.hookDeletePolicy | quote }}
 subjects:
   - kind: ServiceAccount
     name: powerdns-zone-bootstrap
@@ -764,9 +760,9 @@ these names (SEC-252); without them a pair is never meshed.
 
 Its name carries the hash of its spec: a change makes a new Job, never a patch
 of a Job's template, which the API server refuses. It has a service account of
-its own, because the one above is a hook object that every upgrade deletes,
-and with it the token of a Job that still waits. The label zone-bootstrap of
-its pod admits it to the API server (platform/network-policies, powerdns).
+its own, because it reads one ConfigMap and never the key that the one above
+may read. The label zone-bootstrap of its pod admits it to the API server
+(platform/network-policies, powerdns).
 */}}
 {{- $namesSpec := include "bp-powerdns.regionNamesSpec" (dict "ctx" . "ids" $regionIds "zone" (trimSuffix "." (toString $dz.name)) "ttl" (default 300 $dz.ttl)) }}
 ---
@@ -842,9 +838,9 @@ the region names, whether or not the render knows the network registry; its
 name carries its spec's hash for the same reason as there.
 
 It runs as the hook Job's service account because the store entry of the key
-belongs to that one. An upgrade recreates that account and ends its tokens:
-a Job that still reads the registry then ends its pod and the next one gets a
-new token.
+belongs to that one. That account outlives an upgrade, and so does the token of
+a Job that still waits. Where the API server refuses the token all the same
+(401), the Job ends its pod and the next one gets a new token.
 */}}
 {{- $zoneNames := list (trimSuffix "." (toString $dz.name)) }}
 {{- range .Values.zones }}{{- $zoneNames = append $zoneNames (trimSuffix "." (toString .name)) }}{{- end }}
@@ -1361,7 +1357,7 @@ template:
               until read_edges ${REGION_IDS}; do
                 [ "${why}" = "${said}" ] || echo "waiting: ${why}"
                 said="${why}"
-                # An upgrade recreated the service account: a new pod, a new token.
+                # The API server refuses the token: a new pod gets a new one.
                 [ "${code}" != 401 ] || exit 1
                 sleep 10
               done
