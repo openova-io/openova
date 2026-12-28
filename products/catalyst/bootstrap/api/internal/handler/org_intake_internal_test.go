@@ -346,6 +346,7 @@ func TestInternalOrgCreate_RefusedBodiesCommitNothing(t *testing.T) {
 		{"no plan", `{"slug":"zeta","ownerEmail":"o@z.example","tenantID":"t"}`, "unknown-plan", http.StatusUnprocessableEntity},
 		{"a slug that fails the rule", `{"slug":"1zeta","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t"}`, "invalid-slug", http.StatusUnprocessableEntity},
 		{"no owner", `{"slug":"zeta","planSlug":"m","tenantID":"t"}`, "invalid-owner-email", http.StatusUnprocessableEntity},
+		{"an owner the identity server refuses", `{"slug":"zeta","ownerEmail":"o@\u0634a.example","planSlug":"m","tenantID":"t"}`, "invalid-owner-email", http.StatusUnprocessableEntity},
 		{"no tenant", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"m"}`, "invalid-tenant-id", http.StatusUnprocessableEntity},
 		{"an event id that is not a label value", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t","eventID":"evt 1","commerce":{"packageSKU":"plan.m"}}`, "invalid-event-id", http.StatusUnprocessableEntity},
 		{"a parent domain that is not a name", `{"slug":"zeta","ownerEmail":"o@z.example","planSlug":"m","tenantID":"t","parentDomain":"Omani Homes"}`, "invalid-parent-domain", http.StatusUnprocessableEntity},
@@ -740,6 +741,67 @@ func literalKeys(t *testing.T, path, name string) []string {
 		t.Fatalf("%s: no map literal %s", path, name)
 	}
 	return keys
+}
+
+// TestInternalOrgCreate_ACorrectedAddressFinishesAStoredOrder — the file of an
+// order accepted before the rule holds an owner address the identity server
+// refuses. The same order with the corrected address puts it into the file; an
+// address the identity server takes is never replaced, and another order never
+// touches the file.
+func TestInternalOrgCreate_ACorrectedAddressFinishesAStoredOrder(t *testing.T) {
+	const refused, corrected = "owner@\u0634a.example", "owner@correct.example"
+	for _, tc := range []struct {
+		name          string
+		first, second map[string]any
+		tenant        string
+		stored        string
+		want          int
+		owner         string
+	}{
+		{"the same order", order("zeta", "order-1", "m"), order("zeta", "order-1", "m"), "", refused, http.StatusCreated, corrected},
+		{"the same tenant in a new event", eventOrder("zeta", "evt-1"), eventOrder("zeta", "evt-2"), "", refused, http.StatusCreated, corrected},
+		{"another order", order("zeta", "order-1", "m"), order("zeta", "order-2", "m"), "", refused, http.StatusConflict, refused},
+		{"another tenant in another event", eventOrder("zeta", "evt-1"), eventOrder("zeta", "evt-2"), "tenant-other", refused, http.StatusConflict, refused},
+		{"an address that is in order", order("zeta", "order-1", "m"), order("zeta", "order-1", "m"), "", "first@zeta.example", http.StatusOK, "first@zeta.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newIntakeFixture(t)
+			f.controllerRan(t, "zeta")
+			if code, ans := f.call(t, provisioningBearer, intakeJSON(t, tc.first), false); code != http.StatusCreated {
+				t.Fatalf("the first call: %d %v", code, ans)
+			}
+			d, err := f.org.deps(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := intent.UpdateOrganization(context.Background(), d, "zeta", "", func(org *unstructured.Unstructured) error {
+				return unstructured.SetNestedSlice(org.Object, []any{map[string]any{"email": tc.stored, "role": "owner"}}, "spec", "owners")
+			}, gitwrite.Identity{}, gitwrite.ViaEvent); err != nil {
+				t.Fatal(err)
+			}
+			tc.second["ownerEmail"] = corrected
+			if tc.tenant != "" {
+				tc.second["tenantID"] = tc.tenant
+			}
+			code, ans := f.call(t, provisioningBearer, intakeJSON(t, tc.second), false)
+			if code != tc.want {
+				t.Fatalf("the corrected call: %d %v, want %d", code, ans, tc.want)
+			}
+			owner := func() any {
+				return f.org.orgFile(t, "zeta").Object["spec"].(map[string]any)["owners"].([]any)[0].(map[string]any)["email"]
+			}
+			if owner() != tc.owner {
+				t.Fatalf("the file names %q, want %q", owner(), tc.owner)
+			}
+			if tc.want != http.StatusCreated {
+				return
+			}
+			commits := f.orgCommits()
+			if code, ans := f.call(t, provisioningBearer, intakeJSON(t, tc.second), false); code != http.StatusOK || f.orgCommits() != commits {
+				t.Fatalf("the repeat: %d %v with %d new commits, want 200 and none", code, ans, f.orgCommits()-commits)
+			}
+		})
+	}
 }
 
 // eventOrder is a body whose commerce block has no orderID, sent for the

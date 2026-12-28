@@ -24,6 +24,11 @@
 // with the first answer's result; another order for a taken name is told so
 // with 409. A repeat also commits the initial Applications the first call
 // could not commit yet.
+//
+// One thing of an accepted order may still change here: an owner address the
+// identity server refuses. The order's customer corrects it, the same order
+// comes again with the corrected address, and the file takes it over
+// (correctOwner). An address the identity server takes is never replaced.
 package orgintake
 
 import (
@@ -43,6 +48,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -315,8 +321,10 @@ func checkFields(req *request) (string, string) {
 	switch {
 	case !slugRE.MatchString(req.Slug):
 		return "invalid-slug", fmt.Sprintf("slug %q must match %s", req.Slug, slugRE)
-	case !strings.Contains(req.OwnerEmail, "@") || strings.TrimSpace(req.OwnerEmail) != req.OwnerEmail:
+	case strings.TrimSpace(req.OwnerEmail) != req.OwnerEmail:
 		return "invalid-owner-email", fmt.Sprintf("ownerEmail %q is not an address", req.OwnerEmail)
+	case orgname.CheckAddress(req.OwnerEmail) != "":
+		return "invalid-owner-email", fmt.Sprintf("ownerEmail %q: %s", req.OwnerEmail, orgname.CheckAddress(req.OwnerEmail))
 	case !labelRE.MatchString(req.TenantID):
 		return "invalid-tenant-id", fmt.Sprintf("tenantID %q must be a label value of 1 to 63 characters", req.TenantID)
 	case req.EventID != "" && !labelRE.MatchString(req.EventID):
@@ -383,6 +391,15 @@ func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Dep
 	ans := Answer{Organization: slug, Order: order, Path: intent.OrganizationPath(d.FQDN, slug)}
 	for try := 0; try < 2; try++ {
 		file, _, err := intent.ReadOrganization(ctx, d, slug)
+		if err == nil && sameOrder(file, obj) && orgname.CheckAddress(ownerEmail(file)) != "" {
+			corrected, changeID, err := correctOwner(ctx, d, obj)
+			if err != nil {
+				intent.WriteRefusal(w, err)
+				return nil, ans, false
+			}
+			ans.Status, ans.ChangeID = "accepted", changeID
+			return corrected, ans, true
+		}
 		switch {
 		case err == nil && orderOf(file) != order:
 			refuse(w, http.StatusConflict, "organization-taken", fmt.Sprintf("Organization %s exists, accepted for %s; %s is not accepted and nothing was committed", slug, orderOf(file), order))
@@ -411,6 +428,57 @@ func (rt *Route) accept(w http.ResponseWriter, ctx context.Context, d intent.Dep
 	}
 	refuse(w, http.StatusConflict, "organization-race", fmt.Sprintf("the file of Organization %s moved twice during this call; call again with the same order", slug))
 	return nil, ans, false
+}
+
+// sameOrder tells whether file was accepted for the order of obj. A corrected
+// order comes in a new tenant.created event, so an order known by its event is
+// also the same when both carry the same tenant.
+func sameOrder(file, obj *unstructured.Unstructured) bool {
+	tenant := obj.GetLabels()[tenantIDLabel]
+	return orderOf(file) == orderOf(obj) ||
+		(strings.HasPrefix(orderOf(file), "event ") && tenant != "" && file.GetLabels()[tenantIDLabel] == tenant)
+}
+
+// ownerEmail is the address of the first owner of an Organization.
+func ownerEmail(org *unstructured.Unstructured) string {
+	owners, _, _ := unstructured.NestedSlice(org.Object, "spec", "owners")
+	if len(owners) == 0 {
+		return ""
+	}
+	owner, _ := owners[0].(map[string]any)
+	email, _ := owner["email"].(string)
+	return email
+}
+
+// correctOwner writes the owner address of obj into the file of its
+// Organization in place of the one the identity server refuses. The file is
+// judged again inside the commit: an address that was corrected meanwhile
+// stays. An order known by its event is known by the new one from here on, so a
+// repeat of that event is the same order. It returns the file as committed.
+func correctOwner(ctx context.Context, d intent.Deps, obj *unstructured.Unstructured) (*unstructured.Unstructured, string, error) {
+	var file *unstructured.Unstructured
+	out, err := intent.UpdateOrganization(ctx, d, obj.GetName(), "", func(org *unstructured.Unstructured) error {
+		file = org
+		owners, _, err := unstructured.NestedSlice(org.Object, "spec", "owners")
+		if err != nil || len(owners) == 0 || orgname.CheckAddress(ownerEmail(org)) == "" {
+			return err
+		}
+		owner, ok := owners[0].(map[string]any)
+		if !ok {
+			return nil
+		}
+		owner["email"] = ownerEmail(obj)
+		if id := obj.GetLabels()[eventIDLabel]; id != "" {
+			labels := org.GetLabels()
+			if labels == nil {
+				labels = map[string]string{}
+			}
+			labels[eventIDLabel] = id
+			org.SetLabels(labels)
+		}
+		return unstructured.SetNestedSlice(org.Object, owners, "spec", "owners")
+	}, gitwrite.Identity{}, gitwrite.ViaEvent)
+	return file, out.ChangeID, err
 }
 
 // applications commits names (the initial Applications of plan, or the one
