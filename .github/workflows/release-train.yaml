@@ -9,12 +9,12 @@ name: release-train
 #            on it, whose worst-case surfaces and limits go into the summary.
 #   stage    A RELEASE IS BUILT ONCE AND PROMOTED BY DIGEST. The release of the candidate, built once with its version
 #            (1.<yyyymmdd>.<hhmmss> of its cut) on channel stable, its charts and images verified with the release key,
-#            and its provider packs, kit and bill of materials pushed under the candidate's own tag <id> into the
+#            and its provider packs, kit, image list and bill of materials pushed under the candidate's own tag <id> into the
 #            candidates repository, apart from the releases. A candidate staged before (a stage exit, a candidate given
 #            again, a resume, a re-run) is never built again. Its digests are outputs of the train. A resume builds
 #            nothing: of a candidate that was never staged it is refused before anything is built.
 #   sign     one leg per staged artifact that does not verify with the release key yet or has no attestation (each
-#            provider pack, the kit and the bill of materials is signed and attested), through the shared action.
+#            provider pack, the kit, the image list and the bill of materials is signed and attested), through the shared action.
 #   verdict  (publish=true) the verdict table of main, which the gate runs of release-gate.yaml write.
 #   publish  (FND-144) the verdict passed for this candidate; it builds nothing: the recorded digests are copied from the
 #            candidates repository into the release repository at the root origin by digest with their signatures,
@@ -259,7 +259,17 @@ jobs:
           go run ./cmd/release-key-resign list -release "$RUNNER_TEMP/release/release.yaml" > "$RUNNER_TEMP/matrix.json"
           go run ./cmd/release-key-resign verify -matrix "$RUNNER_TEMP/matrix.json" \
             -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -cosign "$RUNNER_TEMP/tools/cosign"
-      - name: Push the provider packs, the kit and last the bill of materials under the candidate's tag
+      - name: The image list of the release, built once from the candidate's own tree (the check before an installation reads it)
+        if: steps.before.outputs.built == 'false'
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/tools/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+          echo "a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7  $RUNNER_TEMP/tools/yq" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/tools/yq"
+          git worktree add --detach "$RUNNER_TEMP/candidate" "$COMMIT"
+          PATH="$RUNNER_TEMP/tools:$PATH" bash scripts/check-mothership-proxy-image-path.sh --list-only \
+            --release-list "$CANDIDATE_ID" --root "$RUNNER_TEMP/candidate" > "$RUNNER_TEMP/release/images.txt"
+      - name: Push the provider packs, the kit, the image list and last the bill of materials under the candidate's tag
         if: steps.before.outputs.built == 'false'
         run: |
           set -euo pipefail

@@ -26,6 +26,8 @@ const (
 	candKit  = cands + "/catalyst-kit"
 	candBom  = cands + "/catalyst-bom"
 	candPack = cands + "/provider-packs/example"
+	candList = cands + "/catalyst-images"
+	commit   = "4be7a11000000000000000000000000000000000"
 )
 
 func dg(c string) string { return "sha256:" + strings.Repeat(c, 64) }
@@ -217,6 +219,7 @@ func (w *world) signStaged(r built) {
 	w.sign(candPack, r.pack)
 	w.sign(candKit, r.kit)
 	w.sign(candBom, r.bom)
+	w.sign(candList, r.list)
 }
 
 // staging stages r and signs it, as the jobs stage and sign do.
@@ -291,7 +294,23 @@ func writes(calls string) []string {
 
 // built is the output folder of the release builder for version and channel: release.yaml
 // and the OCI layout of the kit and one provider pack.
-type built struct{ dir, kit, pack, bom string }
+type built struct{ dir, kit, pack, bom, list string }
+
+// listOf is the text of an image list as scripts/check-mothership-proxy-image-path.sh writes it.
+func listOf(cand, commit string, refs ...string) string {
+	return "# catalyst-images/v1\n# candidate " + cand + "\n# commit " + commit + "\n" + strings.Join(refs, "\n") + "\n"
+}
+
+// theRefs are the images of the fixture's list, sorted: a short name, one with a tag, one with a digest and a port.
+var theRefs = []string{"busybox:latest", "docker.io/library/nginx:1.27", "quay.io:443/example/app@" + dg("7")}
+
+// setList makes text the image list of the fixture r.
+func (r *built) setList(t *testing.T, text string) {
+	t.Helper()
+	write(t, filepath.Join(r.dir, "images.txt"), text)
+	blobs := fileBlobs("images.txt", []byte(text))
+	r.list = digestOf(blobs[len(blobs)-1])
+}
 
 func fixture(t *testing.T, ver, ch string, extra ...art) built {
 	r := built{dir: t.TempDir()}
@@ -321,6 +340,8 @@ func fixture(t *testing.T, ver, ch string, extra ...art) built {
 	write(t, filepath.Join(r.dir, "release.yaml"), string(rel)+"\n")
 	blobs := bomBlobs(append(rel, '\n'))
 	r.bom = digestOf(blobs[len(blobs)-1])
+	v := strings.Split(ver, ".")
+	r.setList(t, listOf(v[1]+"T"+strings.Repeat("0", 6-len(v[2]))+v[2]+"Z-4be7a11", commit, theRefs...))
 	return r
 }
 
@@ -516,15 +537,16 @@ func TestStagePushesUnderTheCandidateTagTheBillOfMaterialsLast(t *testing.T) {
 	w := newWorld(t)
 	r := fixture(t, version, "stable")
 	code, out, errw := w.stage(r.dir)
-	pack, kit, bom := origin+"/"+candPack+":"+cand, origin+"/"+candKit+":"+cand, origin+"/"+candBom+":"+cand
+	pack, kit, bom, list := origin+"/"+candPack+":"+cand, origin+"/"+candKit+":"+cand, origin+"/"+candBom+":"+cand, origin+"/"+candList+":"+cand
 	want := "resolve " + pack + "\ncp --from-oci-layout " + r.dir + "/oci@" + r.pack + " " + pack + "\nresolve " + pack + "\n" +
 		"resolve " + kit + "\ncp --from-oci-layout " + r.dir + "/oci@" + r.kit + " " + kit + "\nresolve " + kit + "\n" +
+		"resolve " + list + "\ncp --from-oci-layout " + r.dir + "/images@" + r.list + " " + list + "\nresolve " + list + "\n" +
 		"resolve " + bom + "\ncp --from-oci-layout " + r.dir + "/bom@" + r.bom + " " + bom + "\nresolve " + bom + "\n"
 	if calls := w.calls(); code != 0 || out != "" || calls != want {
 		t.Fatalf("exit %d, stdout %q, oras calls:\n%s\nwant:\n%s\nstderr: %s", code, out, calls, want, errw)
 	}
-	if w.tag(candPack, cand) != r.pack || w.tag(candKit, cand) != r.kit || w.tag(candBom, cand) != r.bom {
-		t.Fatalf("the candidate's tags hold %s %s %s", w.tag(candPack, cand), w.tag(candKit, cand), w.tag(candBom, cand))
+	if w.tag(candPack, cand) != r.pack || w.tag(candKit, cand) != r.kit || w.tag(candBom, cand) != r.bom || w.tag(candList, cand) != r.list {
+		t.Fatalf("the candidate's tags hold %s %s %s %s", w.tag(candPack, cand), w.tag(candKit, cand), w.tag(candBom, cand), w.tag(candList, cand))
 	}
 	if s := w.state(packPath, kitPath, bomPath); s != "" {
 		t.Fatalf("the stage wrote into the release repository:\n%s", s)
@@ -564,7 +586,17 @@ func TestStageRefuses(t *testing.T) {
 		{"the candidate tag of the kit holds another digest: a candidate is built once", func(t *testing.T, w *world, r built) { w.manifest(candKit, dg("f"), cand) }, nil, "",
 			candKit + ":" + cand + " holds " + dg("f") + ", not ", 1},
 		{"the candidate tag of the bill of materials holds another digest", func(t *testing.T, w *world, r built) { w.manifest(candBom, dg("f"), cand) }, nil, "",
-			candBom + ":" + cand + " holds " + dg("f") + ", not ", 2},
+			candBom + ":" + cand + " holds " + dg("f") + ", not ", 3},
+		{"the candidate tag of the image list holds another digest", func(t *testing.T, w *world, r built) { w.manifest(candList, dg("f"), cand) }, nil, "",
+			candList + ":" + cand + " holds " + dg("f") + ", not ", 2},
+		{"no image list", func(t *testing.T, w *world, r built) {
+			if err := os.Remove(filepath.Join(r.dir, "images.txt")); err != nil {
+				t.Fatal(err)
+			}
+		}, nil, "", "the candidate " + cand + " has no image list", 0},
+		{"the image list of another candidate", func(t *testing.T, w *world, r built) {
+			r.setList(t, listOf("20261121T060000Z-4be7a11", commit, theRefs...))
+		}, nil, "", `is the image list of the candidate "20261121T060000Z-4be7a11", not of ` + cand, 0},
 		{"a tag that cannot be read is not measured", func(t *testing.T, w *world, r built) { write(t, filepath.Join(w.reg, "unreadable"), "") }, nil, "",
 			pack + " cannot be read, so it is not measured", 0},
 		{"the push fails", func(t *testing.T, w *world, r built) { t.Setenv("FAIL", "cp") }, nil, "", " " + pack + " failed: ", 1},
@@ -688,7 +720,7 @@ func TestRecordPrintsTheDigestsAndWhatIsNotSigned(t *testing.T) {
 		t.Fatal(errw)
 	}
 	w.calls()
-	all := []row{{origin + "/" + candPack, r.pack}, {origin + "/" + candKit, r.kit}, {origin + "/" + candBom, r.bom}}
+	all := []row{{origin + "/" + candPack, r.pack}, {origin + "/" + candKit, r.kit}, {origin + "/" + candBom, r.bom}, {origin + "/" + candList, r.list}}
 	matrix := func(rows ...row) string {
 		var parts []string
 		for _, x := range rows {
@@ -697,7 +729,8 @@ func TestRecordPrintsTheDigestsAndWhatIsNotSigned(t *testing.T) {
 		return `{"include":[` + strings.Join(parts, ",") + `]}`
 	}
 	head := "version=" + version + "\nbom=" + r.bom + "\nkit=" + r.kit + "\nstaged=" + origin + "/" + candPack + ":" + cand + "@" + r.pack + " " +
-		origin + "/" + candKit + ":" + cand + "@" + r.kit + " " + origin + "/" + candBom + ":" + cand + "@" + r.bom + "\n"
+		origin + "/" + candKit + ":" + cand + "@" + r.kit + " " + origin + "/" + candBom + ":" + cand + "@" + r.bom + " " +
+		origin + "/" + candList + ":" + cand + "@" + r.list + "\n"
 	refs := func(rows ...row) string {
 		var parts []string
 		for _, x := range rows {
@@ -710,10 +743,10 @@ func TestRecordPrintsTheDigestsAndWhatIsNotSigned(t *testing.T) {
 		sign func()
 		want string
 	}{
-		{"nothing signed: three legs", func() {}, head + "unsigned=" + matrix(all...) + "\nunattested=" + refs(all...) + "\nsign=true\n"},
-		{"the kit signed by another key is not signed", func() { w.signWith(candKit, r.kit, otherKey) }, head + "unsigned=" + matrix(all...) + "\nunattested=" + refs(all[0], all[2]) + "\nsign=true\n"},
-		{"the kit signed: two legs", func() { w.sign(candKit, r.kit) }, head + "unsigned=" + matrix(all[0], all[2]) + "\nunattested=" + refs(all[0], all[2]) + "\nsign=true\n"},
-		{"everything signed: no leg, a re-run signs nothing", func() { w.sign(candPack, r.pack); w.sign(candBom, r.bom) }, head + "unsigned=" + matrix() + "\nunattested=\nsign=false\n"},
+		{"nothing signed: four legs", func() {}, head + "unsigned=" + matrix(all...) + "\nunattested=" + refs(all...) + "\nsign=true\n"},
+		{"the kit signed by another key is not signed", func() { w.signWith(candKit, r.kit, otherKey) }, head + "unsigned=" + matrix(all...) + "\nunattested=" + refs(all[0], all[2], all[3]) + "\nsign=true\n"},
+		{"the kit signed: three legs", func() { w.sign(candKit, r.kit) }, head + "unsigned=" + matrix(all[0], all[2], all[3]) + "\nunattested=" + refs(all[0], all[2], all[3]) + "\nsign=true\n"},
+		{"everything signed: no leg, a re-run signs nothing", func() { w.sign(candPack, r.pack); w.sign(candBom, r.bom); w.sign(candList, r.list) }, head + "unsigned=" + matrix() + "\nunattested=\nsign=false\n"},
 		{"the kit signed and not attested: its leg again", func() { w.unattest(candKit, r.kit) }, head + "unsigned=" + matrix(all[1]) + "\nunattested=" + refs(all[1]) + "\nsign=true\n"},
 	} {
 		c.sign()
@@ -738,6 +771,83 @@ func (w *world) timedBom(r built) {
 	write(w.t, filepath.Join(w.reg, "m", esc(origin+"/"+candBom), digestOf(m)), string(m))
 	write(w.t, filepath.Join(w.reg, "b", esc(origin+"/"+candBom), strings.TrimPrefix(digestOf(rel), "sha256:")), string(rel))
 	write(w.t, filepath.Join(w.reg, "t", esc(origin+"/"+candBom), cand), digestOf(m)+"\n")
+}
+
+// putList puts text at the tag of the candidate's image list, and returns the digest of its manifest.
+func (w *world) putList(text string) string {
+	blobs := fileBlobs("images.txt", []byte(text))
+	m := blobs[len(blobs)-1]
+	at := esc(origin + "/" + candList)
+	write(w.t, filepath.Join(w.reg, "m", at, digestOf(m)), string(m))
+	write(w.t, filepath.Join(w.reg, "b", at, strings.TrimPrefix(digestOf([]byte(text)), "sha256:")), text)
+	write(w.t, filepath.Join(w.reg, "t", at, cand), digestOf(m)+"\n")
+	return digestOf(m)
+}
+
+// TestImagesReadsTheSignedListOfItsCandidateAlone: what the check before an installation reads.
+func TestImagesReadsTheSignedListOfItsCandidateAlone(t *testing.T) {
+	read := func(w *world) (code int, out, errw, list string) {
+		dest := filepath.Join(t.TempDir(), "list")
+		code, out, errw = w.do("images", "-candidate", cand, "-origin", origin, "-candidates", cands, "-key", key, "-dest", dest)
+		b, _ := os.ReadFile(dest) // #nosec G304 -- a folder of this test
+		return code, out, errw, string(b)
+	}
+	good := listOf(cand, commit, theRefs...)
+	w := newWorld(t)
+	r := fixture(t, version, "stable")
+	w.staging(r)
+	if code, out, errw, list := read(w); code != 0 || out != "commit="+commit+"\n" || list != strings.Join(theRefs, "\n")+"\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %s, list %q", code, out, errw, list)
+	}
+	if n := len(writes(w.calls())); n != 0 {
+		t.Fatalf("%d writes at the origin", n)
+	}
+	for _, c := range []struct {
+		name  string
+		setup func(w *world)
+		code  int
+		out   string
+		want  string
+	}{
+		{"a candidate without a list is told apart from a refusal", func(w *world) {}, 0, "commit=none\n", ""},
+		{"a list that is not signed", func(w *world) { w.putList(good) }, 1, "", "does not verify with the release key"},
+		{"a list signed by another key", func(w *world) { w.signWith(candList, w.putList(good), otherKey) }, 1, "", "does not verify with the release key"},
+		{"a signed list of another candidate", func(w *world) {
+			w.sign(candList, w.putList(listOf("20261121T060000Z-4be7a11", commit, theRefs...)))
+		}, 1, "", `is the image list of the candidate "20261121T060000Z-4be7a11", not of ` + cand},
+		{"a signed list of another commit", func(w *world) { w.sign(candList, w.putList(listOf(cand, strings.Repeat("9", 40), theRefs...))) }, 1, "", "is not the commit of the candidate"},
+		{"a signed list whose commit is short", func(w *world) { w.sign(candList, w.putList(listOf(cand, commit[:7], theRefs...))) }, 1, "", "is not the commit of the candidate"},
+		{"a signed list without its head", func(w *world) { w.sign(candList, w.putList(strings.Join(theRefs, "\n")+"\na\nb\n")) }, 1, "", "is not an image list"},
+		{"a signed list without an image", func(w *world) { w.sign(candList, w.putList(strings.TrimSuffix(listOf(cand, commit), "\n"))) }, 1, "", "at least one image"},
+		{"a signed list out of order", func(w *world) { w.sign(candList, w.putList(listOf(cand, commit, theRefs[1], theRefs[0]))) }, 1, "", "in its sorted place"},
+		{"a signed list with a line that is no image", func(w *world) { w.sign(candList, w.putList(listOf(cand, commit, "a b"))) }, 1, "", "is not an image reference"},
+		{"an origin that cannot be read is not a candidate without a list", func(w *world) { write(t, filepath.Join(w.reg, "unreadable"), "") }, 1, "", "cannot be read, so it is not measured"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			c.setup(w)
+			code, out, errw, list := read(w)
+			if code != c.code || out != c.out || !strings.Contains(errw, c.want) || list != "" {
+				t.Fatalf("exit %d, stdout %q, stderr %s, list %q; want exit %d and %q", code, out, errw, list, c.code, c.want)
+			}
+		})
+	}
+}
+
+// TestACandidateStagedBeforeTheListsStillFlies: it has no list, which is said and refuses nothing.
+func TestACandidateStagedBeforeTheListsStillFlies(t *testing.T) {
+	w := newWorld(t)
+	r := fixture(t, version, "stable")
+	w.staging(r)
+	if err := os.Remove(filepath.Join(w.reg, "t", esc(origin+"/"+candList), cand)); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errw := w.check(r.bom, r.kit); code != 0 || strings.Contains(out, "image list") || !strings.Contains(errw, "has no image list") {
+		t.Fatalf("exit %d, stdout %s, stderr %s", code, out, errw)
+	}
+	if code, out, errw := w.record(); code != 0 || !strings.Contains(out, "\nsign=false\n") {
+		t.Fatalf("exit %d, stdout %s, stderr %s", code, out, errw)
+	}
 }
 
 // TestReadingTheStagedCandidateRefuses: what record, check and promote refuse in the staged
@@ -770,6 +880,9 @@ func TestReadingTheStagedCandidateRefuses(t *testing.T) {
 			origin + "/" + candKit + ":" + cand + " holds " + dg("f") + ", not "},
 		{"the provider pack's tag holds another digest", true, func(t *testing.T, w *world, r built) { w.manifest(candPack, dg("f"), cand) },
 			origin + "/" + candPack + ":" + cand + " holds " + dg("f") + ", not "},
+		{"the image list at the candidate's tag is of another commit", true, func(t *testing.T, w *world, r built) {
+			w.putList(listOf(cand, strings.Repeat("9", 40), theRefs...))
+		}, "which is not the commit of the candidate " + cand},
 		{"the candidates repository cannot be read", true, func(t *testing.T, w *world, r built) { write(t, filepath.Join(w.reg, "unreadable"), "") },
 			"cannot be read, so it is not measured"},
 	} {
@@ -851,7 +964,8 @@ func TestCheckRefusesACandidateThatCannotBePromoted(t *testing.T) {
 	code, out, errw := w.check(r.bom, r.kit)
 	for _, l := range []string{"| provider-pack " + packPath + " | " + origin + "/" + candPack + ":" + cand + " | " + r.pack + " |",
 		"| kit " + kitPath + " | " + origin + "/" + candKit + ":" + cand + " | " + r.kit + " |",
-		"| bill of materials " + bomPath + " | " + origin + "/" + candBom + ":" + cand + " | " + r.bom + " |"} {
+		"| bill of materials " + bomPath + " | " + origin + "/" + candBom + ":" + cand + " | " + r.bom + " |",
+		"| image list (not promoted) | " + origin + "/" + candList + ":" + cand + " | " + r.list + " |"} {
 		if code != 0 || !strings.Contains(out, "\n"+l+"\n") {
 			t.Fatalf("exit %d, stderr %s, stdout without %q:\n%s", code, errw, l, out)
 		}
@@ -873,6 +987,8 @@ func TestCheckRefusesACandidateThatCannotBePromoted(t *testing.T) {
 			"the kit " + origin + "/" + candKit + "@" + r.kit + " does not verify with the release key"},
 		{"the provider pack is not signed", r.bom, r.kit, func(w *world) { w.sign(candBom, r.bom); w.sign(candKit, r.kit) },
 			"the provider-pack " + origin + "/" + candPack + "@" + r.pack + " does not verify with the release key"},
+		{"the image list is signed by another key", r.bom, r.kit, func(w *world) { w.signStaged(r); w.signWith(candList, r.list, otherKey) },
+			"the image list " + origin + "/" + candList + "@" + r.list + " does not verify with the release key"},
 		{"the kit is signed by another key", r.bom, r.kit, func(w *world) { w.signStaged(r); w.signWith(candKit, r.kit, otherKey) },
 			"the kit " + origin + "/" + candKit + "@" + r.kit + " does not verify with the release key (no signature, or one by another key)"},
 	} {
@@ -1408,7 +1524,7 @@ func TestTheTrainBuildsOnceAndPublishesThoseDigests(t *testing.T) {
 	w.calls()
 	failed, rec := w.train(r, passVerdict(t), false)
 	calls := w.calls()
-	if failed != "" || rec["bom"] != r.bom || rec["kit"] != r.kit || strings.Count(calls, "--from-oci-layout") != 3 {
+	if failed != "" || rec["bom"] != r.bom || rec["kit"] != r.kit || strings.Count(calls, "--from-oci-layout") != 4 {
 		t.Fatalf("the job %q failed; recorded %v; oras calls:\n%s", failed, rec, calls)
 	}
 	if strings.LastIndex(calls, "--from-oci-layout") > strings.Index(calls, "manifest fetch") {

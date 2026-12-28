@@ -187,7 +187,15 @@ var stageJob = yamlMap{
 				`go run ./cmd/release-key-resign list -release "$RUNNER_TEMP/release/release.yaml" > "$RUNNER_TEMP/matrix.json"` + "\n" +
 				`go run ./cmd/release-key-resign verify -matrix "$RUNNER_TEMP/matrix.json" \` + "\n" +
 				`  ` + key64 + ` -cosign "$RUNNER_TEMP/tools/cosign"` + "\n"},
-		yamlMap{"name": "Push the provider packs, the kit and last the bill of materials under the candidate's tag", "if": notBuilt,
+		yamlMap{"name": "The image list of the release, built once from the candidate's own tree (the check before an installation reads it)", "if": notBuilt,
+			"run": `set -euo pipefail` + "\n" +
+				`curl -fsSL -o "$RUNNER_TEMP/tools/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64` + "\n" +
+				`echo "a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7  $RUNNER_TEMP/tools/yq" | sha256sum -c -` + "\n" +
+				`chmod +x "$RUNNER_TEMP/tools/yq"` + "\n" +
+				`git worktree add --detach "$RUNNER_TEMP/candidate" "$COMMIT"` + "\n" +
+				`PATH="$RUNNER_TEMP/tools:$PATH" bash scripts/check-mothership-proxy-image-path.sh --list-only \` + "\n" +
+				`  --release-list "$CANDIDATE_ID" --root "$RUNNER_TEMP/candidate" > "$RUNNER_TEMP/release/images.txt"` + "\n"},
+		yamlMap{"name": "Push the provider packs, the kit, the image list and last the bill of materials under the candidate's tag", "if": notBuilt,
 			"run": "set -euo pipefail\ncd tools/guards\n" +
 				`go run ./cmd/release-publish stage -candidate "$CANDIDATE_ID" ` + releaseArgs + " \\\n" +
 				`  -candidates "$CANDIDATES" -oras "$RUNNER_TEMP/tools/oras"` + "\n"},
@@ -339,6 +347,21 @@ func TestWorkflowWiring(t *testing.T) {
 			t.Errorf("the step %q runs before the flight's check", later)
 		}
 	}
+	// The check before the installation reads the image list signed with the candidate, with the
+	// tools the flight installed: without the id it builds the list anew.
+	keys, _ := steps[at("The mothership key and the parent kubeconfig (never echoed)")].(yamlMap)["run"].(string)
+	for _, w := range []string{`echo "PREFLIGHT_RELEASE=$CANDIDATE_ID"`, `echo "ORAS=$RUNNER_TEMP/tools/oras"`, `echo "COSIGN=$RUNNER_TEMP/tools/cosign"`} {
+		if !strings.Contains(keys, w) {
+			t.Errorf("the flight does not hand its pre-flight %s", w)
+		}
+	}
+	preflight, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "scripts", "prov-preflight.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(preflight), `${PREFLIGHT_RELEASE:+--release "$PREFLIGHT_RELEASE"} 2>&1)"; ip7_rc=$?`) {
+		t.Error("prov-preflight.sh does not hand the candidate to its image check")
+	}
 
 	// A resume of the flight (it wiped the environment already) reads the candidate staged before
 	// and builds nothing: the release workflow stages it with RESUME false, the build, its
@@ -362,7 +385,8 @@ func TestWorkflowWiring(t *testing.T) {
 		"stage: Staged before (a stage exit, a candidate given again, a resume, a re-run): never built again; a resume of a candidate never staged is refused": nil,
 		"stage: Build the release of the candidate, once":                                                                                                      notBuilt,
 		"stage: Every chart and image of the release verifies with the release key":                                                                            notBuilt,
-		"stage: Push the provider packs, the kit and last the bill of materials under the candidate's tag":                                                     notBuilt,
+		"stage: The image list of the release, built once from the candidate's own tree (the check before an installation reads it)":                           notBuilt,
+		"stage: Push the provider packs, the kit, the image list and last the bill of materials under the candidate's tag":                                     notBuilt,
 		"stage: The digests of the candidate in the candidates repository, and what is not signed and attested yet":                                            nil,
 		"sign": "needs.stage.outputs.sign == 'true'",
 		"sign: Install oras v1.2.2 (checksum-verified)":                                                           nil,
