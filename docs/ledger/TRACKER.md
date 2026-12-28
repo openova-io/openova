@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T15:30:04Z` |
+| Last refreshed | `2026-12-28T16:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,7 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-28T15:37 | [#11739](https://github.com/openova-io/openova/pull/11739) | #7087 | docs(plan): rows for the replacement of the cloud key, the c |
+| 2026-12-28T15:57 | [#11733](https://github.com/openova-io/openova/pull/11733) | #7087 | fix(cutover): the plan gate has room for its providers and t |
 | 2026-12-28T14:54 | [#11731](https://github.com/openova-io/openova/pull/11731) | #7087 | fix(cutover): a repeated step proves its nodes again (SOV-67 |
+| 2026-12-28T15:37 | [#11730](https://github.com/openova-io/openova/pull/11730) | #7087 | fix(contract): the variables contract lists the two route ke |
 | 2026-12-28T14:06 | [#11729](https://github.com/openova-io/openova/pull/11729) | #7087 | docs(plan): rows for a cutover that ends by itself and prove |
 | 2026-12-28T12:51 | [#11728](https://github.com/openova-io/openova/pull/11728) | #7087 | fix(nodes): a node asks the origin before the registry that  |
 | 2026-12-28T13:20 | [#11727](https://github.com/openova-io/openova/pull/11727) | #7087 | fix(kit): no release holds a helm-controller place while it  |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-28T13:00 | [#11611](https://github.com/openova-io/openova/pull/11611) | #7087 | refactor(api): carry the wiring between two regions in a Con |
 | 2026-12-28T09:05 | [#11610](https://github.com/openova-io/openova/pull/11610) | #7087 | feat(agenity): agents can have Pods of their own, off by def |
 | 2026-12-28T08:56 | [#11609](https://github.com/openova-io/openova/pull/11609) | #7087 | fix(api): the second region's kubeconfig renews the child's  |
-| 2026-12-28T03:32 | [#11607](https://github.com/openova-io/openova/pull/11607) | #7087 | docs(plan): rows from the second readers of the last repairs |
-| 2026-12-28T04:07 | [#11605](https://github.com/openova-io/openova/pull/11605) | #7087 | docs(plan): the tasks merged on 28 December carry their merg |
-| 2026-12-28T08:50 | [#11604](https://github.com/openova-io/openova/pull/11604) | #7087 | fix(acceptance): the gate checks read a region's outside add |
 
 ---
 
