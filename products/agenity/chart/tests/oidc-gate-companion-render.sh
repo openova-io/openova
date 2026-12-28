@@ -53,7 +53,8 @@ grep -qE 'name: "oidc-gate-agenity-acme-sso-registration"' <<<"$g" || { echo "FA
 grep -qE 'sso.openova.io/app-registration: "agenity-acme"' <<<"$g" || { echo "FAIL: AppRegistration not labelled for bp-sso-bridge" >&2; exit 1; }
 grep -qE 'kind: ExternalSecret' <<<"$g"                               || { echo "FAIL: no client-secret ExternalSecret (with external-secrets API)" >&2; exit 1; }
 grep -qE 'key: "openova/apps/default/sso/sovereign/agenity-acme"' <<<"$g" || { echo "FAIL: ExternalSecret remoteRef not under the release namespace's own prefix" >&2; exit 1; }
-grep -A4 -E '^ *secretStoreRef:' <<<"$g" | grep -qE 'kind: "?SecretStore"?$' || { echo "FAIL: ExternalSecret does not name the namespace's own SecretStore" >&2; exit 1; }
+store_ref="$(grep -A4 -E '^ *secretStoreRef:' <<<"$g")" || true
+grep -qE 'kind: "?SecretStore"?$' <<<"$store_ref" || { echo "FAIL: ExternalSecret does not name the namespace's own SecretStore" >&2; exit 1; }
 if grep -q 'vault-region1' <<<"$g"; then echo "FAIL: the render names the cluster-wide store vault-region1" >&2; exit 1; fi
 # #5416 — the cookie secret is NO LONGER a chart-minted Secret. It is carried in
 # the SAME bp-sso-bridge/OpenBao bundle as the client secret and delivered by the

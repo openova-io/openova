@@ -221,7 +221,8 @@ func TestOrganizationChartsAdmitted(t *testing.T) {
 			if len(organizationValues[name]) == 0 {
 				t.Fatalf("%s renders ExternalSecrets or PushSecrets (%v) in an Organization and has no values in organizationValues", name, templates[name])
 			}
-			if out, err := exec.Command("sh", helmDep, "build", dir).CombinedOutput(); err != nil { // #nosec G204 -- a chart of this repository
+			build := exec.Command("sh", helmDep, "build", dir) // #nosec G204 -- a chart of this repository
+			if out, err := build.CombinedOutput(); err != nil {
 				t.Fatalf("sh %s build %s: %v\n%s", helmDep, dir, err, out)
 			}
 			reached := map[string]bool{}
