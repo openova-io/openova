@@ -176,7 +176,7 @@ data:
           {{- /* SOV-270 independence proof inside the hold (values.yaml egressTest.independenceProof); empty is off. */}}
           {{- $ip := .Values.egressTest.independenceProof }}
           - name: PROOF_ARGS
-            value: {{ ternary (printf "--variables-namespace %s --variables-name %s --pull-secret-namespace %s --cert-namespace %s --cert-timeout %s --api-url %s --plan-slug %s --org-timeout %s" $ip.variablesNamespace $ip.variablesName $ip.pullSecretNamespace $ip.certNamespace $ip.certTimeout $ip.apiURL $ip.planSlug $ip.orgTimeout) "" (eq (toString $ip.enabled) "true") | quote }}
+            value: {{ ternary (printf "--variables-namespace %s --variables-name %s --pull-secret-namespace %s --cert-namespace %s --cert-timeout %s --api-url %s --plan-slug %s --org-timeout %s --token-file /var/run/secrets/catalyst-api/token" $ip.variablesNamespace $ip.variablesName $ip.pullSecretNamespace $ip.certNamespace $ip.certTimeout $ip.apiURL $ip.planSlug $ip.orgTimeout) "" (eq (toString $ip.enabled) "true") | quote }}
           {{- /* #3695 host GitOps loop gate: the Kustomizations, and how long a progressing one is waited for. */}}
           - name: HOST_KS_GATE_ENABLED
             value: {{ eq (toString .Values.egressTest.hostKustomizationGate.enabled) "true" | quote }}
@@ -408,6 +408,10 @@ data:
           */}}
           - name: work
             mountPath: /work
+          {{- /* SEC-639: the token the independence proof shows catalyst-api. */}}
+          - name: catalyst-api-token
+            mountPath: /var/run/secrets/catalyst-api
+            readOnly: true
           {{- /* The sovereign-ops binary of the pre-hold closure check. */}}
           - name: ops
             mountPath: /ops
@@ -2445,6 +2449,14 @@ data:
           capabilities:
             drop: ["ALL"]
     volumes:
+      {{- /* SEC-639: made for /api/v1/internal/organizations alone (the audience). */}}
+      - name: catalyst-api-token
+        projected:
+          sources:
+            - serviceAccountToken:
+                audience: catalyst-organizations
+                path: token
+                expirationSeconds: 3600
       {{- /*
        #3379 (hw139): writable scratch for the egressDeny CCNP manifest the
        enforce path emits + applies. readOnlyRootFilesystem:true blocks

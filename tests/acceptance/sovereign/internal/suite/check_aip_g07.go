@@ -129,7 +129,7 @@ func (c agentTokenCheck) Run(ctx context.Context, cc *CheckContext, rec StepReco
 	}
 
 	if !step("the API server of region "+region.ID+" creates a token of ServiceAccount "+aipG07NS+"/"+aipG07SA, func(ev Evidence) error {
-		out, err := c.kubectl(region, ctx, nil, "-n", aipG07NS, "create", "token", aipG07SA, "--duration=10m")
+		out, err := c.kubectl(region, ctx, nil, "-n", aipG07NS, "create", "token", aipG07SA, "--audience=catalyst-agent-tokens", "--duration=10m")
 		if err != nil {
 			return err
 		}

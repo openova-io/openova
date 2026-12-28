@@ -13,7 +13,8 @@ import (
 	"strings"
 )
 
-// DefaultServiceAccountFile is where Kubernetes projects the pod's ServiceAccount token.
+// DefaultServiceAccountFile is where the chart projects the pod's ServiceAccount token
+// of the audience catalyst-agent-tokens.
 const DefaultServiceAccountFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 
 // TokenPath is the route of catalyst-api that issues agent tokens.

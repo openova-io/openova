@@ -17,8 +17,8 @@ spec:
     spec:
       serviceAccountName: gateway
       automountServiceAccountToken: false
-      # CTL-710 — the gateway's own ServiceAccount token, and nothing else of
-      # the Kubernetes API: the gateway presents it to catalyst-api to relay
+      # CTL-710, SEC-639: the gateway's own ServiceAccount token, made for
+      # this one route (the audience): the gateway presents it to catalyst-api to relay
       # the state stream of an Organization (GET /api/v1/internal/
       # organizations/{id}/stream), which admits only this ServiceAccount
       # after a TokenReview. The kubelet rotates it; the gateway reads it at
@@ -28,6 +28,7 @@ spec:
           projected:
             sources:
               - serviceAccountToken:
+                  audience: catalyst-organization-stream
                   path: token
                   expirationSeconds: 3600
       imagePullSecrets:

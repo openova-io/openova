@@ -15,6 +15,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/provisioning/store"
 	"github.com/openova-io/openova/core/services/shared/events"
+	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
 
@@ -53,6 +54,10 @@ type Handler struct {
 	// Jobs keeps the day-2 Jobs (jobs.go). nil: Store.
 	Jobs jobStore
 
+	// Provisions is read by the two provision reads (provision_reads.go). nil:
+	// Store.
+	Provisions provisionStore
+
 	// TenantURL is the tenant service, which says who may change an
 	// Organization (caller.go). Empty: DefaultTenantURL.
 	TenantURL string
@@ -79,36 +84,6 @@ type startRequest struct {
 	PlanID    string   `json:"plan_id"`
 	Apps      []string `json:"apps"`
 	Subdomain string   `json:"subdomain"`
-}
-
-// GetStatus returns the provision status by ID.
-func (h *Handler) GetStatus(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	p, err := h.Store.GetProvision(r.Context(), id)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get provision")
-		return
-	}
-	if p == nil {
-		respond.Error(w, http.StatusNotFound, "provision not found")
-		return
-	}
-	respond.OK(w, p)
-}
-
-// GetByTenant returns the provision status for a given tenant.
-func (h *Handler) GetByTenant(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.PathValue("tenantId")
-	p, err := h.Store.GetProvisionByTenant(r.Context(), tenantID)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to get provision")
-		return
-	}
-	if p == nil {
-		respond.Error(w, http.StatusNotFound, "provision not found for tenant")
-		return
-	}
-	respond.OK(w, p)
 }
 
 // Start manually triggers provisioning (admin endpoint).
@@ -174,8 +149,13 @@ func (h *Handler) applyAppChange(w http.ResponseWriter, r *http.Request, run fun
 	respond.JSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }
 
-// List returns all provisions with pagination (admin endpoint).
+// List returns all provisions with pagination (admin endpoint): the records of
+// every Organization, so only for the superadmin role.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
+	if middleware.RoleFromContext(r.Context()) != "superadmin" {
+		respond.Error(w, http.StatusForbidden, "superadmin role required")
+		return
+	}
 	offsetStr := r.URL.Query().Get("offset")
 	limitStr := r.URL.Query().Get("limit")
 

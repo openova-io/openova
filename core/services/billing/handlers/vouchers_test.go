@@ -28,6 +28,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/openova-io/openova/core/services/billing/store"
+	"github.com/openova-io/openova/core/services/shared/middleware"
 )
 
 // TestRedeemVoucherPreview_404OnUnknownCode confirms an unknown code
@@ -780,5 +781,55 @@ func TestIssueVoucher_PlanTierNormalisedAndEchoed(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sqlmock unmet: %v", err)
+	}
+}
+
+// TestRevokeVoucherByBody: the route takes the code in the body, so a code
+// with any character can be revoked. The code is tried as it is written, then
+// in upper case.
+func TestRevokeVoucherByBody(t *testing.T) {
+	const issuer = "sovereign-admin"
+	for _, c := range []struct {
+		name, role, body string
+		tried            []string // the codes looked up, in order
+		live             bool     // whether the last of them exists
+		want             int
+	}{
+		{"a code with a slash", issuer, `{"code":"SUMMER/2027"}`, []string{"SUMMER/2027"}, true, http.StatusOK},
+		{"every other character", issuer, `{"code":"A\\B%2F..#?;& Ü"}`, []string{`A\B%2F..#?;& Ü`}, true, http.StatusOK},
+		{"written in lower case", issuer, `{"code":"summer/2027"}`, []string{"summer/2027", "SUMMER/2027"}, true, http.StatusOK},
+		{"an unknown code", issuer, `{"code":"NONE/SUCH"}`, []string{"NONE/SUCH", "NONE/SUCH"}, false, http.StatusNotFound},
+		{"no code", issuer, `{}`, nil, false, http.StatusBadRequest},
+		{"no JSON", issuer, `code`, nil, false, http.StatusBadRequest},
+		{"a caller who issues no vouchers", "member", `{"code":"SUMMER/2027"}`, nil, false, http.StatusForbidden},
+		{"no caller", "", `{"code":"SUMMER/2027"}`, nil, false, http.StatusForbidden},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("sqlmock: %v", err)
+			}
+			defer func() { _ = db.Close() }()
+			for i, code := range c.tried {
+				var rows int64
+				if c.live && i == len(c.tried)-1 {
+					rows = 1
+				}
+				mock.ExpectExec("UPDATE promo_codes").WithArgs(code).WillReturnResult(sqlmock.NewResult(0, rows))
+			}
+			h := &Handler{Store: store.New(db)}
+			r := httptest.NewRequest(http.MethodPost, "/billing/vouchers/revoke", strings.NewReader(c.body))
+			if c.role != "" {
+				r = r.WithContext(middleware.WithClaims(r.Context(), jwt.MapClaims{"role": c.role}))
+			}
+			w := httptest.NewRecorder()
+			h.Routes().ServeHTTP(w, r)
+			if w.Code != c.want {
+				t.Errorf("answered %d %s, want %d", w.Code, w.Body, c.want)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 }

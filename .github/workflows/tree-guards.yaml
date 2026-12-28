@@ -456,6 +456,12 @@ jobs:
       - name: 'test-hook-names | Within one chart no two hook objects of the test phase share a name'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/test-hook-names
+      - name: 'internal-route-audience | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/internal-route-audience
+      - name: 'internal-route-audience | Every internal route names the audience its callers ask for'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/internal-route-audience
       # cronjob-jobs renders the kit (helm, and the yq and jq of the runner), so it sets up the
       # Helm of the release. The render writes only what .gitignore ignores (charts/ and
       # Chart.lock of each chart), so the guards after it read the same tracked tree.

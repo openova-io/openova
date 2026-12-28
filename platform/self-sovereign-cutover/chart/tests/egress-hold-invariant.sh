@@ -307,6 +307,14 @@ else
   fail "mutation control did NOT reproduce the pre-fix false PASS (rc=${PV_RC}) — Case 6 may be untestable: ${PV_OUT}"
 fi
 
+echo "Case: the proof shows catalyst-api a token made for its organization routes"
+if grep -q -- '--token-file /var/run/secrets/catalyst-api/token' "${TMP}/render.yaml" &&
+  grep -A8 -e '- name: catalyst-api-token$' "${TMP}/render.yaml" | grep -c 'audience: catalyst-organizations$' >/dev/null; then
+  pass "the step reads a projected token of the audience catalyst-organizations"
+else
+  fail "the step does not read a projected token of the audience catalyst-organizations"
+fi
+
 echo
 if [ "${FAILURES}" -eq 0 ]; then
   echo "RESULT: PASS"
