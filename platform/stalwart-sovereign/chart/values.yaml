@@ -221,9 +221,10 @@ notifyDomain:
 
 # ─── DKIM / SPF / DMARC ──────────────────────────────────────────────────
 # The setup Job makes the DKIM keys of the Sovereign's own domain in the mail
-# server, publishes the three records below in the Sovereign's own name server
-# and reads them back (templates/mail-domain.yaml). It ends green only when all
-# of that is done. The private keys never leave the server's data volume.
+# server and writes the public halves into the ConfigMap of the records
+# (templates/mail-domain.yaml). The control-plane API publishes the three records
+# below in the Sovereign's own name server and writes them again when an address
+# or a key changes. The private keys never leave the server's data volume.
 dns:
   dkim:
     # Selectors of the RSA and the Ed25519 key. They name a key when it is made;
@@ -232,7 +233,7 @@ dns:
   spf:
     policy: "~all"
     # The addresses mail leaves from. Empty = the egressAddresses of every
-    # region in the network registry, read by the Job when it runs.
+    # region in the network registry, followed by the control-plane API.
     sendingAddresses: []
   dmarc:
     policy: "quarantine"
@@ -243,14 +244,6 @@ dns:
   publish:
     # false = no record is published; the ConfigMap below lists them.
     enabled: true
-    nameServerAPI: "http://powerdns.powerdns.svc.cluster.local:8081/api/v1/servers/localhost"
-    nameServerNamespace: "powerdns"
-    # Copy of the API's key in the release namespace, key `api-key`; made by
-    # bp-powerdns (generatedSecrets) for the namespace `platform`.
-    credentialSecretName: "powerdns-mail-dns-api-key"
-    registry:
-      namespace: "flux-system"
-      configMapName: "sovereign-network-registry"
 
 # ─── Service exposure ────────────────────────────────────────────────────
 # SMTP (25 inbound MX), submission (587 Console relay), submissions
@@ -274,12 +267,14 @@ service:
 
 # ─── DNS-records ConfigMap ───────────────────────────────────────────────
 # `<fullname>-dns-records-required` lists the records of the mail domains, for
-# a person and for the program that publishes the notify domain.
+# a person and for the control-plane API, which publishes them.
 dnsRecords:
   enabled: true
 
 # ─── Post-install setup Job ──────────────────────────────────────────────
-# Run-once Job; its steps are listed at the top of templates/setup-job.yaml.
+# A Job that runs once per change, and a CronJob that runs the same steps again on
+# `schedule`, so that a lost mail volume is set up again without a hand. The steps
+# are listed at the top of templates/setup-job.yaml.
 # Its image is not the server's: the server image has no curl. curl 8.10.1
 # is the image the other charts of this repository use for the same kind of
 # Job; the digest is its image index on Docker Hub. `global.imageRegistry`
@@ -304,6 +299,7 @@ setupJob:
     pullPolicy: IfNotPresent
   activeDeadlineSeconds: 604800
   backoffLimit: 2100
+  schedule: "*/15 * * * *"
   resources:
     requests:
       cpu: 10m

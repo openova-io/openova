@@ -3,6 +3,7 @@ package notifydomain
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -29,19 +30,39 @@ type Publisher struct {
 	Read func(ctx context.Context) (map[string]string, error)
 }
 
-// Run publishes the records of domain and repeats a failure until it succeeds
-// or ctx ends. The mail server installs after this API, so the document may not
-// be there at first.
-func (p Publisher) Run(ctx context.Context, domain string) {
+// Run publishes the records of domain now and again after each signal of
+// changed: a lost mail volume gives the domain new DKIM keys. The mail server
+// installs after this API, so the document may not be there at first.
+func (p Publisher) Run(ctx context.Context, domain string, changed <-chan struct{}) {
+	keep(ctx, changed, p.Log.With("domain", domain), "notification domain", func(ctx context.Context) (string, error) {
+		return p.Publish(ctx, domain)
+	})
+}
+
+// keep calls publish, repeats a failure until it succeeds, and calls it again
+// after each signal, until ctx ends. publish names the zone it wrote into, or
+// "" when there was nothing to write.
+func keep(ctx context.Context, changed <-chan struct{}, log *slog.Logger, what string, publish func(context.Context) (string, error)) {
 	for try := 0; ; try++ {
-		zone, err := p.Publish(ctx, domain)
-		if err == nil {
-			p.Log.Info("notification domain published", "domain", domain, "zone", zone)
-			return
+		zone, err := publish(ctx)
+		if err != nil && !errors.Is(err, ErrOwnNotOffered) {
+			log.Warn(what+" not published yet", "try", try+1, "err", err)
+			if !notifycallers.Pause(ctx, try) {
+				return
+			}
+			continue
 		}
-		p.Log.Warn("notification domain not published yet", "domain", domain, "try", try+1, "err", err)
-		if !notifycallers.Pause(ctx, try) {
+		switch {
+		case err != nil:
+			log.Info(what+" not published by this API", "reason", err)
+		case zone != "":
+			log.Info(what+" published", "zone", zone)
+		}
+		try = -1
+		select {
+		case <-ctx.Done():
 			return
+		case <-changed:
 		}
 	}
 }
@@ -68,13 +89,22 @@ func (p Publisher) Publish(ctx context.Context, domain string) (string, error) {
 	if d.Domain != domain {
 		return "", fmt.Errorf("the mail server sends from %s, this Sovereign offers %s", d.Domain, domain)
 	}
+	zone, err := closestZone(ctx, p.DNS, domain)
+	if err != nil {
+		return "", err
+	}
+	return zone, p.DNS.PatchRRSets(ctx, zone, records)
+}
+
+// closestZone names the zone of this name server that holds domain.
+func closestZone(ctx context.Context, dns Zones, domain string) (string, error) {
 	for zone := domain; strings.Contains(zone, "."); _, zone, _ = strings.Cut(zone, ".") {
-		found, err := p.DNS.ZoneExists(ctx, zone)
+		found, err := dns.ZoneExists(ctx, zone)
 		if err != nil {
 			return "", err
 		}
 		if found {
-			return zone, p.DNS.PatchRRSets(ctx, zone, records)
+			return zone, nil
 		}
 	}
 	return "", fmt.Errorf("no DNS zone here holds %s", domain)

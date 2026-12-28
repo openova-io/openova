@@ -140,7 +140,7 @@ openbao-plain-address holds them alike. */ -}}
 
 # 8. The sending identity of the notification service. Step 7 defines sign,
 # admin, patch_records and the two logins.
-trap 'rm -f /tmp/principal.json /tmp/answer.json /tmp/service.json /tmp/pin.json /tmp/mirror.json /tmp/mailbox.json /tmp/dkim.json /tmp/dns-* /tmp/notify-body.json /tmp/notify-answer.json /tmp/notify-header' EXIT
+trap 'rm -f /tmp/principal.json /tmp/answer.json /tmp/service.json /tmp/pin.json /tmp/mirror.json /tmp/mailbox.json /tmp/dkim.json /tmp/notify-body.json /tmp/notify-answer.json /tmp/notify-header' EXIT
 NOTIFY_SENDER="${NOTIFY_USER}@${NOTIFY_DOMAIN}"
 
 # 8a. The domain.

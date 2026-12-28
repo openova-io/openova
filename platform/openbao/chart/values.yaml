@@ -575,7 +575,7 @@ producers:
     paths:
       - "flux-system/sa/release-sync/registry-login/e1"
   - name: notification-mail-login
-    serviceAccount: bp-stalwart-sovereign
+    serviceAccount: bp-stalwart-sovereign-setup
     namespace: platform
     paths:
       - "notification/sa/notification/mail-login/e1"

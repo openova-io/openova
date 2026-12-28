@@ -170,7 +170,7 @@ render "$work/job" "${on[@]}" --set dns.publish.enabled=false --set sovereignSMT
 awk '/^kind: Job$/{j=1} j&&/^            - \|$/{s=1;next} s&&/^---/{exit} s{sub(/^              /,""); print}' "$work/job" \
   | sed "s#/tmp/#$w/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#g; s#/var/run/secrets/openbao#$w/store#g; s#/etc/openbao-listener-ca#$w/ca#g" > "$w/script.sh"
 # The Job's own environment: every plain value the render gives it.
-awk '/^kind: Job$/{j=1} j&&/^ +- name: /{n=$3;next} j&&n!=""&&/^ +value: /{sub(/^ +value: /,""); gsub(/"/,""); print n "=" $0} {n=""}' "$work/job" > "$w/env"
+awk '/^kind: Job$/{j=1} j&&/^---/{exit} j&&/^ +- name: /{n=$3;next} j&&n!=""&&/^ +value: /{sub(/^ +value: /,""); gsub(/"/,""); print n "=" $0} {n=""}' "$work/job" > "$w/env"
 mapfile -t jobenv < "$w/env"
 
 run() { # prints the exit code
