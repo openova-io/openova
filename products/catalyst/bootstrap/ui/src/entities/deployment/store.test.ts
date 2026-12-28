@@ -154,7 +154,7 @@ describe('wizard store — persistence hygiene', () => {
   it('never keeps the answer on the cloud key, and forgets it with the key', () => {
     useWizardStore.setState({ ...INITIAL_WIZARD_STATE })
     expect(useWizardStore.getState().credentialShared).toBeNull()
-    useWizardStore.getState().setCredentialShared(false)
+    useWizardStore.getState().setCredentialShared('no')
     const raw = window.localStorage.getItem('openova-catalyst-wizard')
     expect(raw).toBeTruthy()
     expect('credentialShared' in (JSON.parse(raw!) as { state: object }).state).toBe(false)
