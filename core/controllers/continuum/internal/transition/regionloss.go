@@ -4,8 +4,9 @@ package transition
 // region its writer is in?".
 type RegionLoss struct {
 	// Covered — True: every write confirmed there waits for the standby in the
-	// peer region. False: it does not. Unknown: nothing readable says either,
-	// which is never to be taken for True.
+	// peer region. False: it does not, or the peer holds writes the writer lacks
+	// (waiting for such a peer confirms writes it does not have). Unknown:
+	// nothing readable says either, which is never to be taken for True.
 	Covered Tri
 	// Why says it in one sentence.
 	Why string
@@ -41,6 +42,8 @@ func memberRegionLoss(m Member, v View, p Policy) RegionLoss {
 			out.Why = "the database in region " + r + " cannot be read"
 		case s == nil:
 			out.Why = "the database in region " + r + " does not say whether its writes wait for region " + sr
+		case s.AheadBytes > 0:
+			return RegionLoss{Covered: False, Why: "writes in region " + r + " may be confirmed that region " + sr + " does not have: " + s.aheadIn(sr)}
 		default:
 			out = RegionLoss{Covered: True, Why: "every write confirmed in region " + r + " waits for the standby in " + sr}
 		}

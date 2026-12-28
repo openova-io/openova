@@ -53,6 +53,19 @@ func TestStandbyRule_NoWaitThatNobodyCouldEnd(t *testing.T) {
 	}
 }
 
+// A peer that is ahead is named first: another reason in its place would leave
+// the reader to think that the peer may be cloned again.
+func TestStandbyRule_APeerThatIsAheadIsSaidFirst(t *testing.T) {
+	p := policy
+	p.GitRegion, p.GitWriterMoves = "b", false
+	w, g, key := standbyWorld(t, "a", "a", "b")
+	w.asks(key, "a", false)
+	w.standby["a"] = &StandbyStream{Peer: "db-b", Streams: False, AheadBytes: 5 << 20}
+	if got := Plan(g, nil, w.view(), p).StandbyReleased; !strings.Contains(got, "the peer region holds writes the local region lacks") {
+		t.Fatalf("the peer is ahead: %q", got)
+	}
+}
+
 // The planned move to the other region and the loss of the Git region after it:
 // the writer never waited there, so nobody has to tell it to stop.
 func TestStandbyRule_MovedAwayFromTheGitRegionThenThatIsLost(t *testing.T) {

@@ -1418,11 +1418,18 @@ Alert `RegionLossNotCovered`: for 15 minutes the database named in the alert has
    ```
    kubectl get continuums.dr.openova.io -A -o json | jq -r '.items[] | . as $c | .status.conditions[]? | select(.type=="RegionLossCovered" and .status!="True") | [$c.metadata.namespace, $c.metadata.name, .status, .lastTransitionTime, .message] | @tsv'
    ```
-2. In the peer region, read the copy: `kubectl -n <namespace> get cluster` and the log of its instance. An instance that does not start or does not stream is the usual cause: repair its volume, its node or the network path between the regions.
-3. The condition `StandbyWaiting` of the same resource says that the peer region has no copy ready to be waited for.
+2. Find out which side has more BEFORE anything is done to the copy; the message of step 1 and the condition `RegionLossUnprotected` of the same resource tell.
+   - *"the peer region holds writes the local region lacks"*: the peer may hold the only copy of confirmed writes. Do not clone it again, do not delete it and do not touch its volume: it is the source. A sovereign-admin chooses which side is kept: [the PostgreSQL Blueprint](../platform/postgres/README.md), "A peer that does not follow any more".
+   - The message does not say it: that alone does not prove that the peer has less, Continuum may not have seen how far the copy came. Mend what keeps the copy from running or from reaching the writer without changing its data (its node, the network path between the regions, room on its volume), then read the message again.
+   - The copy runs and reaches the writer, the message does not say it, and the log of the copy says that the WAL it asks for is gone from the writer: the peer has less, and the writer's region is the only copy. Only then is it cloned again from the writer (the same section).
+
+   To read the copy, in the peer region: `kubectl -n <namespace> get cluster` and the log of its instance.
+3. The condition `StandbyWaiting` of the same resource says something else: writes in the region of the writer may be waiting now, or the peer keeps the writer's WAL and does not apply it. Its message says which, and why.
 4. `Unknown` raises no alert: the controller cannot read the state. Look at the controller's log and at the connection to the peer region.
-5. Do not start a planned move of the database while this stands.
-6. The proof: `RegionLossCovered` is `True`, and the alert ends. Nothing is switched back by hand: the writer waits for the copy again as soon as it has caught up.
+5. Do not start a planned move of the database while the copy does not follow.
+6. The proof: `RegionLossCovered` is `True`, and the alert ends. Once the copy follows again and has caught up, the writer waits for it by itself. Two states do not end by themselves:
+   - the peer is ahead: it stands until a sovereign-admin has chosen (step 2);
+   - the Git server of the installation runs in the peer region and that region is not promoted automatically: no write waits for the peer, however well it follows, and the message says so. It ends when the writer is back in the region of the Git server; here a planned move of the writer is the remedy, once the copy follows.
 
 ## §3 — Blueprint authoring
 

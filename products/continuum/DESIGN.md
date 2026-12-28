@@ -134,7 +134,8 @@ entry.
 `PromotedWhileBehind` are conditions of the Continuum resource, and one event is
 written when one of them appears. `RegionLossCovered` is always there for a member
 with a database and two regions: `True` while a write waits for the peer, `False`
-with the reason in its message, `Unknown` where that cannot be read, which is
+with the reason in its message (also while the writer still names a peer that is
+ahead of it), `Unknown` where that cannot be read, which is
 never shown as covered. The time of its last change says since when. The Continuum
 page of the console shows it per database and for the installation. In the region
 of the writer the controller also reports `continuum_region_loss_uncovered`; the

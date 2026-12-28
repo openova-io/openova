@@ -376,6 +376,8 @@ type groupStatus struct {
 	// RebootAgentHeld condition; nil = no transition of this region in
 	// progress).
 	hold *transition.RebootHold
+	// holdLeft — this tick left the hold as it was: its condition stays too.
+	holdLeft bool
 	// standbyReleased names the writers that do not wait for the standby of
 	// their peer region (the RegionLossUnprotected condition; "" = none).
 	standbyReleased string
@@ -559,7 +561,15 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 			c.log().Info("lease compare-and-swap lost; another region acted", "group", g.ID)
 			return c.statusAll(ctx, members, st)
 		}
-		return fmt.Errorf("write lease %s: %w", leasePath, err)
+		// Nothing is committed, and what this tick judged of the databases is
+		// true all the same: it is said before the error. The hold on the reboot
+		// agent stays as it is (Reconcile), and so does its condition.
+		err = fmt.Errorf("write lease %s: %w", leasePath, err)
+		st.message, st.holdLeft = err.Error(), true
+		for _, pm := range members {
+			c.writeStatus(ctx, pm, st)
+		}
+		return err
 	}
 	st.lease, st.record = next, res.Record
 	for _, p := range promotions[len(lease.Promotions):] {
@@ -882,6 +892,9 @@ func (c *Controller) writeStatus(ctx context.Context, pm member, st groupStatus)
 	// True while it holds it, False once it released it at its bound or
 	// because the move is Blocked
 	// (transition.Reason{HeldForMove,ReleasedFailedMove,ReleasedReissueExhausted,ReleasedBlockedMove}).
+	if old := before["RebootAgentHeld"]; old != nil && st.holdLeft {
+		conditions = append(conditions, old)
+	}
 	if h := st.hold; h != nil && c.Reboot != nil {
 		held := "False"
 		if h.Held {

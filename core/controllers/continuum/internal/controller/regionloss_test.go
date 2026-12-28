@@ -111,6 +111,79 @@ func TestRegionLossCovered_TheCopyStopsAndRunsAgain(t *testing.T) {
 	}
 }
 
+// Git takes no commit while the state of the copy changes. What the database
+// answers has not changed with it: a covered database that is not covered any
+// more says so at the next tick, not when Git takes commits again.
+func TestRegionLossCovered_WhileGitTakesNoCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name, part string
+		gitFails   bool
+		change     func(*sim)
+	}{
+		// The writer still waits for the peer: the release comes after minutes.
+		{"the peer is ahead", "the peer region holds writes the local region lacks (5242880 bytes in " + regionB + ")", false, func(s *sim) {
+			s.stream = &transition.StandbyStream{Peer: "db-b", Streams: transition.False, AheadBytes: 5 << 20}
+		}},
+		{"the peer is ahead and Git takes no commit", "the peer region holds writes the local region lacks (5242880 bytes in " + regionB + ")", true, func(s *sim) {
+			s.stream = &transition.StandbyStream{Peer: "db-b", Streams: transition.False, AheadBytes: 5 << 20}
+		}},
+		{"the writer stops naming the peer and Git takes no commit", "does not name it yet", true, func(s *sim) { s.unpinned = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := pairOf(t, regionA, regionA)
+			clock := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			fail := false
+			c := &Controller{Dyn: newDyn(), Store: leaseWriteFails{s.store, &fail}, Local: simLocal{s, regionA}, Peers: simPeers{s}, Region: regionA, GitRegion: regionA, Now: func() time.Time { return clock }}
+			refused := 0
+			run := func(d time.Duration) {
+				for end := clock.Add(d); clock.Before(end); clock = clock.Add(10 * time.Second) {
+					if err := c.Reconcile(context.Background()); err != nil {
+						refused++
+					}
+					s.step(t)
+				}
+			}
+			s.stream = &transition.StandbyStream{Peer: "db-b", Streams: transition.True}
+			run(5 * time.Minute)
+			if got := conditionIn(t, c, "RegionLossCovered"); got == nil || got["status"] != "True" || uncoveredSeries(t) != 0 {
+				t.Fatalf("before: %v, series %v, want True and 0", got, uncoveredSeries(t))
+			}
+
+			tc.change(s)
+			fail = tc.gitFails
+			want := func(when string) {
+				t.Helper()
+				got := conditionIn(t, c, "RegionLossCovered")
+				if msg, _ := got["message"].(string); got["status"] != "False" || got["reason"] != "WritesDoNotWaitForPeer" || !strings.Contains(msg, tc.part) {
+					t.Errorf("%s: %v, want False that says %q", when, got, tc.part)
+				}
+				if v := uncoveredSeries(t); v != 1 {
+					t.Errorf("%s: series %v, want 1", when, v)
+				}
+			}
+			run(20 * time.Second)
+			if !s.fields(regionA).PeerStandby {
+				t.Fatal("the writer was released already: the test proves nothing")
+			}
+			want("at once")
+			if !tc.gitFails {
+				return
+			}
+			run(24 * time.Hour)
+			if !s.fields(regionA).PeerStandby || refused == 0 {
+				t.Fatalf("a commit got through (%d refused): the test proves nothing", refused)
+			}
+			want("a day later")
+			if err := c.Reconcile(context.Background()); err == nil {
+				t.Error("the refused lease write is no error of the tick any more")
+			}
+			if msg, _ := conditionIn(t, c, "Ready")["message"].(string); !strings.Contains(msg, "write lease") {
+				t.Errorf("Ready says %q, want the refused lease write", msg)
+			}
+		})
+	}
+}
+
 // Nothing readable is not "covered".
 func TestRegionLossCovered_WhatCannotBeReadIsNotKnown(t *testing.T) {
 	for _, tc := range []struct {
