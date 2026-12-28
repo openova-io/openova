@@ -14,7 +14,10 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
+	"strings"
 )
 
 // Contract is one version of one capability.
@@ -68,6 +71,29 @@ const (
 	accountCapability     = "postgres"
 	accountImplementation = "bp-postgres"
 )
+
+// lastWithoutAccounts is the last released chart of accountImplementation that refuses a binding for one service
+// account: every release after it keeps one. An installed Application stays on its version until its own update.
+var lastWithoutAccounts = []int{0, 2, 54}
+
+// KeepsAccountBindings reports whether accountImplementation at this version keeps a binding for one service
+// account. A version it cannot read does not.
+func KeepsAccountBindings(version string) bool {
+	core, _, _ := strings.Cut(version, "-")
+	parts := strings.Split(core, ".")
+	if len(parts) != len(lastWithoutAccounts) {
+		return false
+	}
+	numbers := make([]int, len(parts))
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return false
+		}
+		numbers[i] = n
+	}
+	return slices.Compare(numbers, lastWithoutAccounts) > 0
+}
 
 var serviceAccountName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 

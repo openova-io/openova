@@ -151,6 +151,9 @@ func PlanMoves(consumer *unstructured.Unstructured, requires []capability.Requir
 		if err := r.CheckServiceAccount(blueprint); err != nil {
 			return Moves{}, notSupported(r.Alias, err.Error())
 		}
+		if refusal := olderProvider(app, r.ServiceAccount); refusal != nil {
+			return Moves{}, refusal
+		}
 		m := move{alias: b.alias, provider: app, account: r.ServiceAccount, from: b.path, previous: b.path,
 			to: PendingPath(consumer.GetNamespace(), r.ServiceAccount, b.alias, r.Capability)}
 		if previous := previousOf(entry); previous != "" {
@@ -158,7 +161,7 @@ func PlanMoves(consumer *unstructured.Unstructured, requires []capability.Requir
 				m.to = previous
 			} else if !settled(consumer, app, releases, b) {
 				return Moves{}, &Refusal{Status: http.StatusConflict, Code: "binding-move-in-progress",
-					Message: fmt.Sprintf("the binding %q still moves to another service account; wait until the Application is ready, then update it again", b.alias)}
+					Message: fmt.Sprintf("the binding %q still moves to another service account; wait until the Application runs on the new login in every region, then update it again", b.alias)}
 			}
 		}
 		out.moves = append(out.moves, m)
@@ -239,6 +242,11 @@ func (mv move) provide(file *unstructured.Unstructured) error {
 				return nil
 			}
 			continue
+		}
+		if mv.from != mv.to {
+			if refusal := olderProvider(file, mv.account); refusal != nil {
+				return refusal
+			}
 		}
 		held["path"] = mv.to
 		if mv.previous == "" {
@@ -370,6 +378,17 @@ func previousOf(entry map[string]interface{}) string {
 func notSupported(alias, why string) *Refusal {
 	return &Refusal{Status: http.StatusUnprocessableEntity, Code: "service-account-not-supported",
 		Message: fmt.Sprintf("the binding %q cannot belong to one service account: %s", alias, why)}
+}
+
+// olderProvider refuses a binding for one service account on a provider whose installed version keeps none: its
+// chart would refuse the Context, so the provider could take no further change. The shared binding needs nothing.
+func olderProvider(app *unstructured.Unstructured, account string) *Refusal {
+	version, _, _ := unstructured.NestedString(app.Object, "spec", "blueprintRef", "version")
+	if account == "" || capability.KeepsAccountBindings(version) {
+		return nil
+	}
+	return &Refusal{Status: http.StatusConflict, Code: "provider-update-required",
+		Message: fmt.Sprintf("Application %q runs version %q, which cannot keep a binding for one service account; update %q first, then try again", app.GetName(), version, app.GetName())}
 }
 
 func notApplied(alias string) *Refusal {

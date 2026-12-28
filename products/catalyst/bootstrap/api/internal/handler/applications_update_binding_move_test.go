@@ -17,15 +17,17 @@ import (
 // TestUpdateMovesABindingToOneServiceAccount — SEC-622: the next update of an installed Application whose Blueprint
 // now names a service account for its database moves the binding: one commit writes both files, the login of before
 // stands beside the new one, and the bindings of the file stay when the parameters of the request do not repeat them.
+// A provider that cannot keep the new binding, by its kind or by its installed version, refuses with no commit.
 func TestUpdateMovesABindingToOneServiceAccount(t *testing.T) {
 	const old = "mounted/data/acme/shared/binding-sql/e3"
 	for _, tc := range []struct {
-		name, provider string
-		status         int
-		says           string
+		name, provider, version string
+		status                  int
+		says                    string
 	}{
-		{"moved", "bp-postgres", http.StatusOK, ""},
-		{"a provider without such bindings", "bp-postgres-managed", http.StatusUnprocessableEntity, "service-account-not-supported"},
+		{"moved", "bp-postgres", "1.0.0", http.StatusOK, ""},
+		{"a provider without such bindings", "bp-postgres-managed", "1.0.0", http.StatusUnprocessableEntity, "service-account-not-supported"},
+		{"a provider that must be updated first", "bp-postgres", "0.2.54", http.StatusConflict, "provider-update-required"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, client, sim, base := intentFixture(t, false)
@@ -46,7 +48,7 @@ func TestUpdateMovesABindingToOneServiceAccount(t *testing.T) {
 			if _, err := client.Resource(blueprintCRGVR()).Create(ctx, refTestBlueprint(tc.provider), metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
-			db := makeAppCR("acme", "db", "1.0.0", "single-region", []string{"hz-fsn-rtz-prod"})
+			db := makeAppCR("acme", "db", tc.version, "single-region", []string{"hz-fsn-rtz-prod"})
 			_ = unstructured.SetNestedField(db.Object, tc.provider, "spec", "blueprintRef", "name")
 			_ = unstructured.SetNestedMap(db.Object, map[string]interface{}{"databases": []interface{}{map[string]interface{}{
 				"name": "wp-prod", "alias": "sql", "binding": map[string]interface{}{"path": old},

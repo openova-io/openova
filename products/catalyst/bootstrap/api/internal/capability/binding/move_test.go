@@ -38,7 +38,7 @@ func moveWiki(path string) unstructured.Unstructured {
 			"sql": map[string]interface{}{"capability": "postgres", "contract": "v1", "path": path, "mountPath": "/m"}}}}})
 }
 
-// moveDB is Application db of acme, an instance of blueprint, whose Context for wiki is at path beside previous.
+// moveDB is Application db of acme, an instance of blueprint at a version that keeps such bindings, whose Context for wiki is at path beside previous.
 func moveDB(blueprint, path, previous, account string) unstructured.Unstructured {
 	held := map[string]interface{}{"path": path}
 	if previous != "" {
@@ -49,7 +49,7 @@ func moveDB(blueprint, path, previous, account string) unstructured.Unstructured
 		consumer["serviceAccount"] = account
 	}
 	return ready(map[string]interface{}{"metadata": map[string]interface{}{"name": "db", "namespace": "acme"},
-		"spec": map[string]interface{}{"blueprintRef": map[string]interface{}{"name": blueprint}, "parameters": map[string]interface{}{"databases": []interface{}{
+		"spec": map[string]interface{}{"blueprintRef": map[string]interface{}{"name": blueprint, "version": "0.2.55"}, "parameters": map[string]interface{}{"databases": []interface{}{
 			map[string]interface{}{"name": "other", "binding": map[string]interface{}{"path": "mounted/data/acme/shared/binding-sql/e1"}, "consumer": map[string]interface{}{}},
 			map[string]interface{}{"name": "wiki", "alias": "sql", "binding": held, "consumer": consumer}}}}})
 }
@@ -181,6 +181,43 @@ func TestMovesRefuseAFileThatWentOn(t *testing.T) {
 				t.Errorf("%s at %s: %v, want 409 binding-not-applied", side, at, err)
 			}
 		}
+	}
+}
+
+// TestPlanMovesRefusesAnOlderProvider — an installed provider stays on its version until its own update. One whose
+// chart keeps no binding for one account is refused with its name, before anything is written; a move back to the
+// shared binding needs nothing of it. A provider's file that names an older version than the cluster is not written.
+func TestPlanMovesRefusesAnOlderProvider(t *testing.T) {
+	at := func(version string) unstructured.Unstructured {
+		db := moveDB("bp-postgres", sharedE3, "", "")
+		_ = unstructured.SetNestedField(db.Object, version, "spec", "blueprintRef", "version")
+		return db
+	}
+	wiki := moveWiki(sharedE3)
+	for _, version := range []string{"0.2.54", "0.1.99", "", "latest"} {
+		moves, r := PlanMoves(&wiki, sqlFor("vault"), []unstructured.Unstructured{at(version)}, nil)
+		if r == nil || r.Status != http.StatusConflict || r.Code != "provider-update-required" || !strings.Contains(r.Message, `"db"`) || len(moves.Live()) != 0 {
+			t.Errorf("provider at %q: %+v, moves %+v; want 409 provider-update-required that names db", version, r, moves)
+		}
+		if _, r := PlanMoves(&wiki, sqlFor(""), []unstructured.Unstructured{at(version)}, nil); r != nil {
+			t.Errorf("provider at %q, a shared binding: %+v", version, r)
+		}
+	}
+	back, old := moveWiki(vaultE7), moveDB("bp-postgres", vaultE7, "", "vault")
+	_ = unstructured.SetNestedField(old.Object, "0.2.54", "spec", "blueprintRef", "version")
+	if moves, r := PlanMoves(&back, sqlFor(""), []unstructured.Unstructured{old}, nil); r != nil || len(moves.Live()) != 1 {
+		t.Errorf("back to shared on an older provider: %+v, moves %+v", r, moves)
+	}
+
+	moves, refusal := PlanMoves(&wiki, sqlFor("vault"), []unstructured.Unstructured{at("0.2.55")}, nil)
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	file := at("0.2.54")
+	before := file.DeepCopy()
+	var r *Refusal
+	if err := moves.Providers()[0].Mutate(&file); !errors.As(err, &r) || r.Code != "provider-update-required" || !reflect.DeepEqual(file.Object, before.Object) {
+		t.Errorf("a file at an older version: %v, file %v", err, file.Object)
 	}
 }
 

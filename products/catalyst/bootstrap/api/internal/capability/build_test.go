@@ -228,6 +228,20 @@ func TestBuildRefuses(t *testing.T) {
 	})
 }
 
+// TestKeepsAccountBindings — SEC-622: only a chart released after the last one without such bindings keeps them; the
+// parts are compared as numbers, and a version that cannot be read keeps none.
+func TestKeepsAccountBindings(t *testing.T) {
+	for version, want := range map[string]bool{
+		"0.2.55": true, "0.2.100": true, "0.3.0": true, "0.10.0": true, "1.0.0": true, "0.2.55-rc.1": true,
+		"0.2.54": false, "0.2.54-rc.1": false, "0.2.9": false, "0.1.99": false, "0.0.0": false,
+		"": false, "latest": false, "0.2": false, "0.2.55.1": false, "0.2.x": false, "0.-2.55": false, "1..0": false,
+	} {
+		if got := KeepsAccountBindings(version); got != want {
+			t.Errorf("KeepsAccountBindings(%q) = %v, want %v", version, got, want)
+		}
+	}
+}
+
 // TestCheckServiceAccount — SEC-622: only bp-postgres keeps a binding for one service account; every other kind is
 // refused with a message that says what to choose, and an entry without an account is never touched.
 func TestCheckServiceAccount(t *testing.T) {

@@ -303,7 +303,13 @@ func (w PlannedWrite) AppendTo(f *unstructured.Unstructured) *Refusal {
 }
 
 // appendContext appends entry to spec.parameters[valuesKey] of app; a refusal leaves app as it was.
+// An entry for one service account needs an instance whose installed version keeps such a binding.
 func appendContext(app *unstructured.Unstructured, valuesKey, kind string, entry map[string]interface{}) *Refusal {
+	consumer, _ := entry["consumer"].(map[string]interface{})
+	account, _ := consumer["serviceAccount"].(string)
+	if r := olderProvider(app, account); r != nil {
+		return r
+	}
 	params, _, _ := unstructured.NestedMap(app.Object, "spec", "parameters")
 	if params == nil {
 		params = map[string]interface{}{}
