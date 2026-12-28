@@ -1,0 +1,42 @@
+{{- /*
+Namespace-scoped Role + RoleBinding letting organization-controller WATCH the
+DNS items of the Applications, flux-system/powerdns-dns-items (CTL-824).
+
+A name has one writer: the DNS engine writes the names the items claim, the
+controller writes every other name of an Organization, so it must know which
+are claimed (controller/tenant_dns_items.go) and must hear when an item goes.
+The informer filters on metadata.name: the API server authorizes such a list
+or watch against resourceNames, so the one named ConfigMap is the complete
+grant.
+*/ -}}
+{{- if .Values.controllers.organization.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "controllers.fullname" "organization" }}-dns-items
+  namespace: flux-system
+  labels:
+    {{- include "controllers.labels" (dict "name" "organization" "root" .) | nindent 4 }}
+rules:
+  # The DNS items, by name. Read only: the application controller writes them.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["powerdns-dns-items"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "controllers.fullname" "organization" }}-dns-items
+  namespace: flux-system
+  labels:
+    {{- include "controllers.labels" (dict "name" "organization" "root" .) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "controllers.fullname" "organization" }}-dns-items
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "controllers.fullname" "organization" }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

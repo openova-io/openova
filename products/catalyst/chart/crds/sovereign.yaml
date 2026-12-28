@@ -441,9 +441,40 @@ spec:
                                 description: The dial port.
                                 minimum: 1
                                 maximum: 65535
+                          siteTunnel:
+                            type: object
+                            description: >-
+                              How a peer region reaches this region through the site tunnel.
+                              Present when the Sovereign has regions in another provider module.
+                            required: [endpoint, port, gatewayAddress, tunnelAddress, mtu]
+                            properties:
+                              endpoint:
+                                type: string
+                                description: The public address of the region's tunnel gateway.
+                              port:
+                                type: integer
+                                description: The WireGuard port of the gateway.
+                                minimum: 1
+                                maximum: 65535
+                              gatewayAddress:
+                                type: string
+                                description: The private node address of the gateway.
+                              tunnelAddress:
+                                type: string
+                                description: >-
+                                  The region's own address inside the tunnel, an address of
+                                  nodeCIDR that no node holds.
+                              mtu:
+                                type: integer
+                                description: The MTU of the tunnel.
+                                minimum: 1280
+                                maximum: 9000
                           edgeAddress:
                             type: string
                             description: The public address clients reach in the region.
+                          consoleAddress:
+                            type: string
+                            description: The public address of the region's console gateway, which serves the applications of every Organization.
                           egressAddresses:
                             type: array
                             description: Source addresses of traffic that leaves the region.

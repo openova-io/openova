@@ -14,8 +14,8 @@
 # the control-plane machine on the SAME host ports: the gateway
 # binds node:443/:80 under hostNetwork and dnsdist binds hostPort 53. No
 # target, listener or security group rule uses a node port. With console
-# isolation the primary region gets a second balancer that forwards 443 and
-# 80 to the console gateway's host ports 8443 and 8080.
+# isolation every region gets a second balancer that forwards 443 and 80 to
+# the console gateway's host ports 8443 and 8080.
 #
 # EC2 takes at most 16384 bytes of user data. A worker's user data is the
 # rendered file itself. A control plane's names the object that holds its
@@ -290,21 +290,30 @@ locals {
     protocol = local.gateway_ports[pair[1]].protocol
   } }
 
-  # The console balancer of the primary region: public 443/80 to the console
-  # gateway's host ports 8443/8080.
-  console_listeners = { for name, p in { https = { listen = 443, target = 8443 }, http = { listen = 80, target = 8080 } } : name => p if local.console_enabled }
+  # The console balancer of every region: public 443/80 to the console
+  # gateway's host ports 8443/8080 in that region, because an application
+  # placed in two regions is served by the console gateway of each. index is
+  # the region's place in region_keys; the first region keeps the short keys,
+  # so a Sovereign of one region plans what it planned before.
+  console_ports = { https = { listen = 443, target = 8443 }, http = { listen = 80, target = 8080 } }
+  console_listeners = { for pair in setproduct(local.region_keys, keys(local.console_ports)) : (pair[0] == local.region_keys[0] ? pair[1] : "${pair[0]}-${pair[1]}") => {
+    region = pair[0]
+    index  = index(local.region_keys, pair[0])
+    listen = local.console_ports[pair[1]].listen
+    target = local.console_ports[pair[1]].target
+  } if local.console_enabled }
 
   # Public ingress of every region's security group, and the console host
-  # ports on the primary region.
+  # ports of every region.
   public_ingress = merge(
     { for pair in setproduct(local.region_keys, ["443/tcp", "80/tcp", "53/tcp", "53/udp"]) : "${pair[0]}-${replace(pair[1], "/", "-")}" => {
       region   = pair[0]
       port     = tonumber(split("/", pair[1])[0])
       protocol = split("/", pair[1])[1]
     } },
-    { for p in [8443, 8080] : "${local.region_keys[0]}-${p}-tcp" => {
-      region   = local.region_keys[0]
-      port     = p
+    { for pair in setproduct(local.region_keys, [8443, 8080]) : "${pair[0]}-${pair[1]}-tcp" => {
+      region   = pair[0]
+      port     = pair[1]
       protocol = "tcp"
     } if local.console_enabled },
   )
@@ -561,13 +570,16 @@ resource "aws_eip" "lb" {
 }
 
 resource "aws_eip" "console" {
-  count  = local.console_enabled ? 1 : 0
+  count  = local.console_enabled ? length(local.region_keys) : 0
   domain = "vpc"
-  tags   = { Name = "${local.name_prefix}-console" }
+  tags   = { Name = count.index == 0 ? "${local.name_prefix}-console" : "${local.name_prefix}-${local.region_keys[count.index]}-console" }
 }
 
 locals {
   edge_addresses = { for code in local.region_keys : code => aws_eip.lb[code].public_ip }
+  # The front door of the Organizations' applications in each region: its
+  # console balancer, or without console isolation its gateway balancer.
+  console_addresses = { for i, code in local.region_keys : code => local.console_enabled ? aws_eip.console[i].public_ip : local.edge_addresses[code] }
 
   # The network registry of the deployment (contract output network_registry).
   network_registry_separation = length(var.regions) > 1 && length(distinct(values(local.zone_a))) == length(var.regions) ? "zone" : "none"
@@ -591,6 +603,7 @@ locals {
           podCIDR         = local.region_pod_cidr[c]
           serviceCIDR     = local.region_service_cidr[c]
           edgeAddress     = local.edge_addresses[c]
+          consoleAddress  = local.console_addresses[c]
           egressAddresses = [aws_eip.nat[c].public_ip, aws_eip.cp[c].public_ip]
         },
         {
@@ -1151,29 +1164,29 @@ resource "aws_lb_listener" "gateway" {
   }
 }
 
-# The console balancer of the primary region (console isolation): public
-# 443/80 to the console gateway's host ports 8443/8080.
+# The console balancer of every region (console isolation): public 443/80 to
+# the console gateway's host ports 8443/8080 of that region's machine.
 resource "aws_lb" "console" {
-  count                            = local.console_enabled ? 1 : 0
-  name                             = "${local.lb_base[local.region_keys[0]]}-con"
+  count                            = local.console_enabled ? length(local.region_keys) : 0
+  name                             = "${local.lb_base[local.region_keys[count.index]]}-con"
   load_balancer_type               = "network"
   internal                         = false
   enable_cross_zone_load_balancing = true
 
   subnet_mapping {
-    subnet_id     = aws_subnet.a[local.region_keys[0]].id
-    allocation_id = aws_eip.console[0].id
+    subnet_id     = aws_subnet.a[local.region_keys[count.index]].id
+    allocation_id = aws_eip.console[count.index].id
   }
 }
 
 # preserve_client_ip: see the target groups of the gateway above.
 resource "aws_lb_target_group" "console" {
   for_each           = local.console_listeners
-  name               = "${local.lb_base[local.region_keys[0]]}-c${each.value.target}"
+  name               = "${local.lb_base[each.value.region]}-c${each.value.target}"
   port               = each.value.target
   protocol           = "TCP"
   target_type        = "instance"
-  vpc_id             = aws_vpc.region[local.region_keys[0]].id
+  vpc_id             = aws_vpc.region[each.value.region].id
   preserve_client_ip = "false"
 
   health_check {
@@ -1183,15 +1196,15 @@ resource "aws_lb_target_group" "console" {
 }
 
 resource "aws_lb_target_group_attachment" "console" {
-  for_each         = { for k, l in local.console_listeners : k => l if contains(keys(local.control_plane_regions), local.region_keys[0]) }
+  for_each         = { for k, l in local.console_listeners : k => l if contains(keys(local.control_plane_regions), l.region) }
   target_group_arn = aws_lb_target_group.console[each.key].arn
-  target_id        = aws_instance.cp[local.region_keys[0]].id
+  target_id        = aws_instance.cp[each.value.region].id
   port             = each.value.target
 }
 
 resource "aws_lb_listener" "console" {
   for_each          = local.console_listeners
-  load_balancer_arn = aws_lb.console[0].arn
+  load_balancer_arn = aws_lb.console[each.value.index].arn
   port              = each.value.listen
   protocol          = "TCP"
 

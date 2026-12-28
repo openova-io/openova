@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/endpoints"
@@ -25,7 +26,8 @@ func eps(hosts ...string) []endpoints.Endpoint {
 }
 
 // TestAppDNSItems: ADR-0027 R9 — one item per name of an Application
-// placed in two or more regions, the Primary first, ttl 60, probePort 443.
+// placed in two or more regions, the Primary first, ttl 60, probePort 443,
+// and only for the names below the Organization's own public domain.
 func TestAppDNSItems(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -35,27 +37,63 @@ func TestAppDNSItems(t *testing.T) {
 		want    []dnsItem
 	}{
 		{"primary first", eps("wp.acme.omani.homes"), "b", []string{"a", "b", "c"},
-			[]dnsItem{{Hostname: "wp.acme.omani.homes", Regions: []string{"b", "a", "c"}, TTL: 60, ProbePort: 443}}},
+			[]dnsItem{{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{"b", "a", "c"}, TTL: 60, ProbePort: 443}}},
 		{"primary already first", eps("wp.acme.omani.homes"), "a", []string{"a", "b"},
-			[]dnsItem{{Hostname: "wp.acme.omani.homes", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}}},
+			[]dnsItem{{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}}},
 		{"primary not placed keeps the placement order", eps("wp.acme.omani.homes"), "z", []string{"a", "b"},
-			[]dnsItem{{Hostname: "wp.acme.omani.homes", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}}},
+			[]dnsItem{{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}}},
 		{"one region has no item", eps("wp.acme.omani.homes"), "a", []string{"a"}, nil},
 		{"a repeated region counts once", eps("wp.acme.omani.homes"), "a", []string{"a", "a"}, nil},
 		{"no endpoints", nil, "a", []string{"a", "b"}, []dnsItem{}},
 		{"names normalised, repeated and invalid dropped, sorted", eps("WP.acme.omani.homes.", "wp.acme.omani.homes", "localhost", "bad_name.omani.homes", "", "api.acme.omani.homes"), "b", []string{"a", "b"},
 			[]dnsItem{
-				{Hostname: "api.acme.omani.homes", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443},
-				{Hostname: "wp.acme.omani.homes", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443},
+				{Hostname: "api.acme.omani.homes", Door: "console", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443},
+				{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443},
 			}},
+		{"only names below the Organization's domain", eps("auth."+dnsTestFQDN, "wp.other.omani.homes", "wp.notacme.omani.homes", "acme.omani.homes", "wp.acme.omani.homes.example.org", "wp.acme.omani.homes"), "a", []string{"a", "b"},
+			[]dnsItem{{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}}},
+		{"a name of the Sovereign has none", eps("auth." + dnsTestFQDN), "a", []string{"a", "b"}, []dnsItem{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := appDNSItems(tc.eps, tc.primary, tc.placed)
+			got := appDNSItems(tc.eps, "acme.omani.homes", tc.primary, tc.placed)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("appDNSItems = %#v, want %#v", got, tc.want)
 			}
 		})
+	}
+	t.Run("an Organization without a public domain has none", func(t *testing.T) {
+		if got := appDNSItems(eps("wp.acme."+dnsTestFQDN, "wp.acme.omani.homes"), "", "a", []string{"a", "b"}); len(got) != 0 {
+			t.Fatalf("appDNSItems = %#v, want none", got)
+		}
+	})
+}
+
+// TestOrgPublicDomain: the domain is the one the Organization's own record
+// sets and its console listener have, never one that holds the Sovereign's
+// own names.
+func TestOrgPublicDomain(t *testing.T) {
+	label, parent, _ := strings.Cut(dnsTestFQDN, ".")
+	type spec = map[string]interface{}
+	for _, tc := range []struct {
+		name string
+		spec spec
+		want string
+	}{
+		{"the parent domain", spec{"slug": "acme", "kind": "customer", "sovereignRef": dnsTestFQDN, "tenantPublic": spec{"parentDomain": "omani.homes"}}, "acme.omani.homes"},
+		{"its subdomain", spec{"slug": "acme", "kind": "customer", "sovereignRef": dnsTestFQDN, "tenantPublic": spec{"parentDomain": "Omani.Homes.", "subdomain": "WWW"}}, "www.omani.homes"},
+		{"an internal Organization below the Sovereign", spec{"slug": "openova", "kind": "internal", "sovereignRef": dnsTestFQDN}, "openova." + dnsTestFQDN},
+		{"a customer without a parent domain", spec{"slug": "acme", "kind": "customer", "sovereignRef": dnsTestFQDN}, ""},
+		{"a domain that is the Sovereign's", spec{"slug": "acme", "kind": "customer", "tenantPublic": spec{"parentDomain": parent, "subdomain": label}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := orgPublicDomain(&unstructured.Unstructured{Object: spec{"spec": tc.spec}}, dnsTestFQDN); got != tc.want {
+				t.Fatalf("orgPublicDomain = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if got := orgPublicDomain(nil, dnsTestFQDN); got != "" {
+		t.Fatalf("no Organization: %q, want none", got)
 	}
 }
 
@@ -100,8 +138,8 @@ func TestMergeDNSItems(t *testing.T) {
 // values the exact geoFailover.records shape, and it parses back.
 func TestRenderDNSItems(t *testing.T) {
 	in := []ownedItem{
-		{item: dnsItem{Hostname: "wp.acme.omani.homes", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443}, owner: "org-acme/wp"},
-		{item: dnsItem{Hostname: "api.acme.omani.homes", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}, owner: "org-acme/api"},
+		{item: dnsItem{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443}, owner: "org-acme/wp"},
+		{item: dnsItem{Hostname: "api.acme.omani.homes", Door: "console", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}, owner: "org-acme/api"},
 	}
 	data, err := renderDNSItems(in)
 	if err != nil {
@@ -119,8 +157,8 @@ func TestRenderDNSItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantValues := map[string]interface{}{"geoFailover": map[string]interface{}{"records": []interface{}{
-		map[string]interface{}{"hostname": "api.acme.omani.homes", "regions": []interface{}{"a", "b"}, "ttl": float64(60), "probePort": float64(443)},
-		map[string]interface{}{"hostname": "wp.acme.omani.homes", "regions": []interface{}{"b", "a"}, "ttl": float64(60), "probePort": float64(443)},
+		map[string]interface{}{"hostname": "api.acme.omani.homes", "door": "console", "regions": []interface{}{"a", "b"}, "ttl": float64(60), "probePort": float64(443)},
+		map[string]interface{}{"hostname": "wp.acme.omani.homes", "door": "console", "regions": []interface{}{"b", "a"}, "ttl": float64(60), "probePort": float64(443)},
 	}}}
 	if !reflect.DeepEqual(values, wantValues) {
 		t.Fatalf("values = %#v, want %#v", values, wantValues)
@@ -166,7 +204,7 @@ func dnsFile(t *testing.T, fg *fakeGitea) []ownedItem {
 // made when missing, removal on delete, a lost compare-and-swap requeues.
 func TestSyncDNSItems(t *testing.T) {
 	ctx := context.Background()
-	wp := []dnsItem{{Hostname: "wp.acme.omani.homes", Regions: []string{testRegionB, testRegionA}, TTL: 60, ProbePort: 443}}
+	wp := []dnsItem{{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{testRegionB, testRegionA}, TTL: 60, ProbePort: 443}}
 
 	t.Run("ensure makes an empty file once", func(t *testing.T) {
 		fg := newFakeGitea()
@@ -202,7 +240,7 @@ func TestSyncDNSItems(t *testing.T) {
 		if err := r.syncDNSItems(ctx, "org-acme/wp", wp, true); err != nil || len(fg.commits) != 1 {
 			t.Fatalf("an unchanged item committed again: err %v commits %d", err, len(fg.commits))
 		}
-		moved := []dnsItem{{Hostname: "wp.acme.omani.homes", Regions: []string{testRegionA, testRegionB}, TTL: 60, ProbePort: 443}}
+		moved := []dnsItem{{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{testRegionA, testRegionB}, TTL: 60, ProbePort: 443}}
 		if err := r.syncDNSItems(ctx, "org-acme/wp", moved, true); err != nil {
 			t.Fatal(err)
 		}

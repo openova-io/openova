@@ -2361,6 +2361,9 @@ resource "huaweicloud_elb_monitor" "console_http" {
 #     control-plane EIP and the mesh dial port;
 #   - edgeAddress: the region's own gateway ELB EIP (local.edge_addresses,
 #     output edge_addresses);
+#   - consoleAddress: the region's own console ELB EIP, the door of the host
+#     names of an Organization (local.console_addresses); without console
+#     isolation the gateway ELB EIP, which then serves them;
 #   - egressAddresses: the region's NAT EIP (workers) and control-plane EIP;
 #   - controlPlaneAccess: adminCIDRs is var.admin_cidrs and
 #     provisionerCIDRs is var.provisioner_cidrs, the two lists that besides
@@ -2401,6 +2404,10 @@ locals {
   # edge_addresses; network_registry.regions[].edgeAddress).
   edge_addresses = { for i, c in local.region_keys : c => huaweicloud_vpc_eip.elb_primary[i].address }
 
+  # Each region's console ELB EIP, by region code (network_registry.regions[].
+  # consoleAddress); without console isolation the gateway serves those names.
+  console_addresses = local.console_isolation_on ? { for i, c in local.region_keys : c => huaweicloud_vpc_eip.elb_console[i].address } : local.edge_addresses
+
   network_registry_separation = (
     length(var.regions) > 1 && length(distinct([for r in var.regions : r.cloud_region])) == length(var.regions) ? "site" :
     length(var.regions) > 1 && length(distinct([for r in var.regions : "${r.cloud_region}/${local.region_az[r.code]}"])) == length(var.regions) ? "zone" :
@@ -2427,6 +2434,7 @@ locals {
           podCIDR         = local.region_cluster_cidr[c]
           serviceCIDR     = local.region_service_cidr[c]
           edgeAddress     = local.edge_addresses[c]
+          consoleAddress  = local.console_addresses[c]
           egressAddresses = [huaweicloud_vpc_eip.nat[c].address, huaweicloud_vpc_eip.cp[c].address]
         },
         {

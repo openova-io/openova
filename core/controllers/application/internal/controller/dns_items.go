@@ -5,7 +5,8 @@ package controller
 // For each name of an Application placed in more than one region there is
 // one item of the shape of the bp-powerdns `geoFailover.records`: the
 // hostname, the regions with the Primary first and then the Application's
-// other regions in placement order, ttl 60 and probePort 443. The items of
+// other regions in placement order, the door that serves the name in each
+// region, ttl 60 and probePort 443. The items of
 // every Application live in ONE file of the fleet repository,
 // clusters/<fqdn>/continuum/dns-items/dns-items.yaml: a ConfigMap
 // flux-system/powerdns-dns-items that the Kustomization
@@ -13,10 +14,23 @@ package controller
 // through `valuesFrom` into bp-powerdns. The hook of the zone writer's
 // bp-powerdns writes each item as a LUA record
 //
-//	<name> 60 IN LUA A "ifportup(443, {{'<edge of the Primary>'}, {'<edge of the next region>'}})"
+//	<name> 60 IN LUA A "ifportup(443, {{'<door of the Primary>'}, {'<door of the next region>'}})"
 //
-// so a lost edge drops out without a commit and a planned move, which
+// so a lost region drops out without a commit and a planned move, which
 // changes the order, moves the name.
+//
+// The door of an Application is the console door: the routes of an
+// Organization's names attach to the gateway of the Organizations, whose
+// address each region publishes as `consoleAddress` in the network
+// registry (the same address as the edge where the two gateways are one).
+// That gateway serves the names below the Organization's own public domain
+// (orgPublicDomain), so only those have an item; every other host of an
+// endpoint keeps the writer it has.
+// An item is written only when every region of the Application publishes
+// that address. Otherwise the items that stand stay as they are, the
+// Application's status names the regions without an address, and the
+// Application is read again after a fixed interval until they publish one
+// (nextPass).
 //
 // The file is the controller's own: one commit per change, a compare-and-
 // swap on the blob the controller read (a concurrent reconcile that wrote
@@ -25,18 +39,26 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 
+	topo "github.com/openova-io/openova/core/controllers/application/internal/render"
 	"github.com/openova-io/openova/core/controllers/pkg/endpoints"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/orgdns"
 	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
+	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
 const (
@@ -51,7 +73,21 @@ const (
 	// item (ADR-0027 R9).
 	dnsItemTTL       = 60
 	dnsItemProbePort = 443
+	// dnsItemDoor is the door the routes of an Application attach to.
+	dnsItemDoor = "console"
+
+	// networkRegistryConfigMap in flux-system holds the network registry:
+	// the published addresses of every region, in provisioning order.
+	networkRegistryConfigMap = "sovereign-network-registry"
+	networkRegistryKey       = "NETWORK_REGISTRY_JSON"
+
+	// dnsItemsNotWritten opens what the status of an Application says while
+	// its items are not written; nextPass reads the Application again as long
+	// as it stands.
+	dnsItemsNotWritten = "the address of the Application is not written: "
 )
+
+var configMapGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 
 // dnsItemsHeader opens the file.
 const dnsItemsHeader = `# Written by the Application controller (ADR-0027 R9). Do not edit: the
@@ -66,6 +102,7 @@ func dnsItemsPath(fqdn string) string {
 // dnsItem is one item: the shape of bp-powerdns geoFailover.records.
 type dnsItem struct {
 	Hostname  string   `json:"hostname"`
+	Door      string   `json:"door,omitempty"`
 	Regions   []string `json:"regions"`
 	TTL       int      `json:"ttl"`
 	ProbePort int      `json:"probePort"`
@@ -171,11 +208,43 @@ func dnsItemHostname(h string) string {
 	return h
 }
 
+// orgPublicDomain is the domain the public names of an Organization's
+// Applications lie below, by the rule of orgdns that the Organization's own
+// record sets and its console listener follow: `<label>.<parentDomain>`, or
+// `<label>.<Sovereign>` of an internal Organization. "" when the Organization
+// has none, or when that domain would hold the names of the Sovereign itself.
+func orgPublicDomain(org *unstructured.Unstructured, sovereignFQDN string) string {
+	if org == nil {
+		return ""
+	}
+	field := func(path ...string) string {
+		v, _, _ := unstructured.NestedString(org.Object, path...)
+		return v
+	}
+	o := orgdns.Org{
+		Slug:         field("spec", "slug"),
+		Kind:         field("spec", "kind"),
+		SovereignRef: field("spec", "sovereignRef"),
+		ParentDomain: field("spec", "tenantPublic", "parentDomain"),
+		Subdomain:    field("spec", "tenantPublic", "subdomain"),
+	}
+	parent, _ := orgdns.Parent(o)
+	label := orgdns.Label(o)
+	if parent == "" || label == "" {
+		return ""
+	}
+	domain := dnsItemHostname(label + "." + parent)
+	if domain == "" || strings.HasSuffix("."+strings.ToLower(sovereignFQDN), "."+domain) {
+		return ""
+	}
+	return domain
+}
+
 // appDNSItems is the items of one Application: one per hostname of its
-// endpoints when it is placed in two or more regions, else none. The
-// regions are the Primary first (when it is placed), then the placement's
-// order.
-func appDNSItems(eps []endpoints.Endpoint, primary string, placed []string) []dnsItem {
+// endpoints that lies below domain, the public domain of its Organization,
+// when it is placed in two or more regions, else none. The regions are the
+// Primary first (when it is placed), then the placement's order.
+func appDNSItems(eps []endpoints.Endpoint, domain, primary string, placed []string) []dnsItem {
 	var order []string
 	seen := map[string]bool{}
 	add := func(r string) {
@@ -192,18 +261,18 @@ func appDNSItems(eps []endpoints.Endpoint, primary string, placed []string) []dn
 	for _, r := range placed {
 		add(r)
 	}
-	if len(order) < 2 {
+	if len(order) < 2 || domain == "" {
 		return nil
 	}
 	hosts := map[string]bool{}
 	for _, e := range eps {
-		if h := dnsItemHostname(e.Hostname); h != "" {
+		if h := dnsItemHostname(e.Hostname); strings.HasSuffix(h, "."+domain) {
 			hosts[h] = true
 		}
 	}
 	out := make([]dnsItem, 0, len(hosts))
 	for h := range hosts {
-		out = append(out, dnsItem{Hostname: h, Regions: append([]string(nil), order...), TTL: dnsItemTTL, ProbePort: dnsItemProbePort})
+		out = append(out, dnsItem{Hostname: h, Door: dnsItemDoor, Regions: append([]string(nil), order...), TTL: dnsItemTTL, ProbePort: dnsItemProbePort})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Hostname < out[j].Hostname })
 	return out
@@ -240,18 +309,11 @@ func mergeDNSItems(cur []ownedItem, owner string, want []dnsItem) []ownedItem {
 // errRegionFileMoved: the reconcile requeues and reads again.
 func (r *Reconciler) syncDNSItems(ctx context.Context, owner string, want []dnsItem, ensure bool) error {
 	fqdn := r.Cfg.SovereignFQDN
-	if fqdn == "" || r.Cfg.Regions.Len() < 2 || r.Git == nil {
+	if !r.writesDNSItems() {
 		return nil
 	}
-	repoOwner, repoName := r.Cfg.SovereignRegionRepoOwner, r.Cfg.SovereignRegionRepo
-	if repoOwner == "" {
-		repoOwner = "openova"
-	}
-	if repoName == "" {
-		repoName = "sovereign-regions"
-	}
 	scope := gitwrite.FleetRendered(fqdn)
-	repo := gitwrite.Repo{Owner: repoOwner, Name: repoName, Branch: platformBranch}
+	repo := r.dnsItemsRepo()
 	path := dnsItemsPath(fqdn)
 
 	data, sha, err := r.Git.Read(ctx, scope, repo, path)
@@ -283,13 +345,173 @@ func (r *Reconciler) syncDNSItems(ctx context.Context, owner string, want []dnsI
 	if owner != "" {
 		msg += " of " + owner
 	}
-	err = r.commitFiles(ctx, scope, repoOwner, repoName, platformBranch, msg, []gitwrite.FileChange{
+	err = r.commitFiles(ctx, scope, repo.Owner, repo.Name, platformBranch, msg, []gitwrite.FileChange{
 		{Path: path, Op: gitwrite.OpUpsert, Content: next, IfMatch: sha},
 	})
 	if gitwrite.IsConflict(err) {
 		return errRegionFileMoved
 	}
 	return err
+}
+
+// writesDNSItems: a Sovereign of one region has no items.
+func (r *Reconciler) writesDNSItems() bool {
+	return r.Cfg.SovereignFQDN != "" && r.Cfg.Regions.Len() >= 2 && r.Git != nil
+}
+
+// fanoutRegionIDs are the canonical regions the region-by-region install
+// delivers to: the one region whose legs are the active ones (the target
+// with the role Primary) first, then the order of the placement (placed,
+// canonical ids); a region the placement does not name follows in the order
+// of the legs. Where every region is active the placement's order decides.
+func fanoutRegionIDs(reg regions.Registry, legs []*unstructured.Unstructured, placed []string) ([]string, error) {
+	delivered, active := map[string]bool{}, map[string]bool{}
+	order := append([]string(nil), placed...)
+	for _, hr := range legs {
+		id, err := reg.Canonical(hr.GetLabels()[topo.LabelRegion])
+		if err != nil {
+			return nil, fmt.Errorf("HelmRelease %s: %w", hr.GetName(), err)
+		}
+		delivered[id] = true
+		order = append(order, id)
+		if hr.GetLabels()[topo.LabelRole] == string(topo.RoleActive) {
+			active[id] = true
+		}
+	}
+	if len(active) == 1 {
+		for id := range active {
+			order = append([]string{id}, order...)
+		}
+	}
+	out := make([]string, 0, len(delivered))
+	for _, id := range order {
+		if delivered[id] {
+			out = append(out, id)
+			delete(delivered, id)
+		}
+	}
+	return out, nil
+}
+
+// regionsWithoutDoor are the regions of placed whose console address the
+// network registry does not publish. Entry i of the registry is region i of
+// the Sovereign. A registry that does not exist publishes no address.
+func (r *Reconciler) regionsWithoutDoor(ctx context.Context, placed []string) ([]string, error) {
+	published := map[string]bool{}
+	cm, err := r.Dynamic.Resource(configMapGVR).Namespace("flux-system").Get(ctx, networkRegistryConfigMap, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("read ConfigMap flux-system/%s: %w", networkRegistryConfigMap, err)
+	}
+	if err == nil {
+		raw, _, _ := unstructured.NestedString(cm.Object, "data", networkRegistryKey)
+		var doc struct {
+			Regions []struct {
+				ConsoleAddress string `json:"consoleAddress"`
+			} `json:"regions"`
+		}
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			return nil, fmt.Errorf("ConfigMap flux-system/%s, key %s: %w", networkRegistryConfigMap, networkRegistryKey, err)
+		}
+		for i, e := range doc.Regions {
+			if id, ok := r.Cfg.Regions.At(i); ok && e.ConsoleAddress != "" {
+				published[id] = true
+			}
+		}
+	}
+	var missing []string
+	for _, id := range placed {
+		if !published[id] {
+			missing = append(missing, id)
+		}
+	}
+	return missing, nil
+}
+
+// dnsItemsHoldNames says whether DNS items answer for the names of want: they
+// will be written (every region of placed has its address), or one stands
+// already, of this Application or of another. Otherwise no item answers, and
+// the names keep the writer they have.
+func (r *Reconciler) dnsItemsHoldNames(ctx context.Context, want []dnsItem, placed []string) (bool, error) {
+	if len(want) == 0 || !r.writesDNSItems() {
+		return false, nil
+	}
+	if missing, err := r.regionsWithoutDoor(ctx, placed); err == nil && len(missing) == 0 {
+		return true, nil
+	}
+	cur, err := r.standingDNSItems(ctx)
+	if err != nil {
+		return false, err
+	}
+	names := map[string]bool{}
+	for _, it := range want {
+		names[it.Hostname] = true
+	}
+	for _, o := range cur {
+		if names[o.item.Hostname] {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// standingDNSItems reads the items of the file; none when it does not exist
+// or does not parse.
+func (r *Reconciler) standingDNSItems(ctx context.Context) ([]ownedItem, error) {
+	path := dnsItemsPath(r.Cfg.SovereignFQDN)
+	data, _, err := r.Git.Read(ctx, gitwrite.FleetRendered(r.Cfg.SovereignFQDN), r.dnsItemsRepo(), path)
+	if errors.Is(err, gitwrite.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	items, _ := parseDNSItems(data) // a file that does not parse holds no name
+	return items, nil
+}
+
+// dnsItemsRepo is the fleet repository that holds the file of DNS items.
+func (r *Reconciler) dnsItemsRepo() gitwrite.Repo {
+	repo := gitwrite.Repo{Owner: r.Cfg.SovereignRegionRepoOwner, Name: r.Cfg.SovereignRegionRepo, Branch: platformBranch}
+	if repo.Owner == "" {
+		repo.Owner = "openova"
+	}
+	if repo.Name == "" {
+		repo.Name = "sovereign-regions"
+	}
+	return repo
+}
+
+// syncAppDNSItems writes the items of the Application owner, or takes them
+// away when it has none (one region, or no name). With an address missing it
+// writes no item and changes no standing one, and returns what the status of
+// the Application says about it: also that an item of it still stands, whose
+// regions are the ones of the placement it was written for.
+func (r *Reconciler) syncAppDNSItems(ctx context.Context, owner string, want []dnsItem, placed []string) (note string, err error) {
+	if len(want) == 0 || !r.writesDNSItems() {
+		return "", r.syncDNSItems(ctx, owner, want, true)
+	}
+	missing, err := r.regionsWithoutDoor(ctx, placed)
+	switch {
+	case err != nil:
+		note = dnsItemsNotWritten + err.Error()
+	case len(missing) > 0:
+		note = dnsItemsNotWritten + "the network registry publishes no console address for " + strings.Join(missing, ", ")
+	default:
+		return "", r.syncDNSItems(ctx, owner, want, true)
+	}
+	standing, err := r.standingDNSItems(ctx)
+	if err != nil {
+		return note, err
+	}
+	for _, o := range standing {
+		if o.owner == owner {
+			note += fmt.Sprintf("; the address %s written earlier stands and answers in the order %s", o.item.Hostname, strings.Join(o.item.Regions, ", "))
+		}
+	}
+	if r.Log != nil {
+		r.Log.Warn("DNS items not written", "app", owner, "reason", note)
+	}
+	return note, r.syncDNSItems(ctx, "", nil, true)
 }
 
 // filesPrimary is the Primary the region files of a governed Application

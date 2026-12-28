@@ -246,7 +246,7 @@ variable "cluster_mesh_id" {
 
 variable "console_isolation_enabled" {
   type        = string
-  description = "\"true\": the console has its own network load balancer and address, which sends ports 443 and 80 to the console gateway ports 8443 and 8080 of the primary control-plane machine."
+  description = "\"true\": the console has its own network load balancer and address in every region, which sends ports 443 and 80 to the console gateway ports 8443 and 8080 of that region's control-plane machine."
   default     = "true"
   validation {
     condition     = contains(["true", "false"], var.console_isolation_enabled)
