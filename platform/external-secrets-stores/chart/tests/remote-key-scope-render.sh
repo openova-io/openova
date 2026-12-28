@@ -25,7 +25,9 @@
 #       legacyKeyMap and ownPrefixNamespaces, sorted (no selector, so no
 #       namespace of an Organization, SEC-632); the variable storeNamespaces
 #       holds the same list, and the variable refs and the second validation
-#       are exactly as below; a bad ownPrefixNamespaces fails the render;
+#       are exactly as below; a bad ownPrefixNamespaces fails the render; the
+#       store does not carry the label by which the second validation admits
+#       the peer stores;
 #   K7  the store serves exactly its readers in the tree: every reader is
 #       served, and every entry of ownPrefixNamespaces has a reader (an entry
 #       without one fails with its name). The readers are the charts whose
@@ -157,7 +159,7 @@ done
 # K6, K7 (SEC-207): the store's namespace condition and the second validation.
 WANT_NS='["cnpg","external-secrets-system","gitea","grafana","harbor","kube-system","newapi","oidc-gate","openbao","powerdns-admin","shared-data"]'
 REFS='(has(object.spec.secretStoreRef) ? [object.spec.secretStoreRef] : []) + (has(object.spec.secretStoreRefs) ? object.spec.secretStoreRefs : []) + (has(object.spec.data) ? object.spec.data.filter(d, has(d.sourceRef) && has(d.sourceRef.storeRef)).map(d, d.sourceRef.storeRef) : []) + (has(object.spec.dataFrom) ? object.spec.dataFrom.filter(f, has(f.sourceRef) && has(f.sourceRef.storeRef)).map(f, f.sourceRef.storeRef) : [])'
-VAL2="variables.ns in variables.storeNamespaces || variables.refs.all(r, !has(r.kind) || r.kind != 'ClusterSecretStore' || (!has(r.labelSelector) && has(r.name) && r.name != 'vault-region1'))"
+VAL2="variables.ns in variables.storeNamespaces || variables.refs.all(r, !has(r.kind) || r.kind != 'ClusterSecretStore' || (!has(r.labelSelector) && has(r.name) && r.name != 'vault-region1') || (!has(r.name) && has(r.labelSelector) && !has(r.labelSelector.matchExpressions) && has(r.labelSelector.matchLabels) && r.labelSelector.matchLabels == {'catalyst.openova.io/store-scope': 'peer-region'}))"
 POL='select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "external-secret-remote-key-scope")'
 STORE='select(.kind == "ClusterSecretStore" and .metadata.name == "vault-region1")'
 
@@ -217,6 +219,8 @@ store_check() {
   local f="$1" want="$2" e=0 conds list got ns from legacy
   conds="$(yq ea -o=json -I=0 "[$STORE | .spec.conditions]" "$f")"
   [ "$conds" = "[[{\"namespaces\":$want}]]" ] || { echo "    K6 store conditions $conds"; e=1; }
+  got="$(yq ea "[$STORE | .metadata.labels.\"catalyst.openova.io/store-scope\" // \"none\"] | .[]" "$f")"
+  [ "$got" != peer-region ] || { echo "    K6 vault-region1 carries the label of the peer stores"; e=1; }
   list="$(yq ea -o=json -I=0 "[$STORE | .spec.conditions[] | select(has(\"namespaces\")) | .namespaces[]]" "$f")"
   got="$(yq ea "[$POL | .spec.variables[] | select(.name == \"storeNamespaces\") | .expression] | .[]" "$f")"
   [ "$got" = "$want" ] || { echo "    K6 variable storeNamespaces $got"; e=1; }
@@ -291,6 +295,8 @@ k7rejects "with a reader in an Organization" "$TMP/default.yaml" "$WANT_NS" "K7 
 CONSUMERS="$TMP/consumers.txt"
 smutate open 's/- expression: "variables\.ns in variables\.storeNamespaces .*/- expression: "true"/'
 smustnot "vacuity: a second validation that admits everything is rejected" "$TMP/open.yaml" "$WANT_NS"
+smutate peerlabel 's/^    catalyst.openova.io\/secret-backend: openbao$/&\n    catalyst.openova.io\/store-scope: peer-region/'
+smustnot "vacuity: vault-region1 with the peer stores' label is rejected" "$TMP/peerlabel.yaml" "$WANT_NS"
 smutate noshared 's/,"shared-data"//g'
 k7rejects "without shared-data" "$TMP/noshared.yaml" "${WANT_NS%,\"shared-data\"]}]" "K7 bp-postgres uses the store in shared-data"
 helm template external-secrets-stores "$CHART_DIR" --namespace "$NS" \

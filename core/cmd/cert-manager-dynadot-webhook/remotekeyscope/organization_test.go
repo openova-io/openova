@@ -3,9 +3,9 @@ package remotekeyscope
 // The namespaces of an Organization (SEC-632). An Organization's namespace can
 // receive an ExternalSecret from what the Organization installs, so the rule
 // judges it like every other namespace: a key of another namespace is refused,
-// and the cluster-wide store serves no such namespace at all. The store of an
-// Organization's namespace is the SecretStore openbao, whose OpenBao role is
-// bound to the prefix openova/apps/<namespace>/.
+// and the cluster-wide store vault-region1 serves no such namespace at all. The
+// store of an Organization's namespace is the SecretStore openbao, whose OpenBao
+// role is bound to the prefix openova/apps/<namespace>/.
 
 import (
 	"context"
