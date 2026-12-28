@@ -450,6 +450,51 @@ networkPolicy:
     allowExternalHttps: null
     httpsPort: 443
 
+# ── Agents in Pods of their own ─────────────────────────────────────────
+# Off: every agent runs inside the workspace's Pod. On: Agenity can also give an
+# agent a Pod. A small program of its own creates and deletes these Pods, with a
+# right to Pods in this namespace and to nothing else; the workspace gets no
+# right in the cluster, only a token that this program understands.
+# It needs a workspace image of Agenity 0.18.1 or later. Keep it off until the
+# cluster has the platform's admission rule for these Pods and its rule for what
+# they may call: this chart brings neither, and without the first the right to
+# create Pods reaches every Secret and account of the namespace.
+agentPods:
+  enabled: false
+  # The image of an agent. The tag is the release of Agenity in the workspace's
+  # image, for example v0.18.1. It has no default, because the number of this
+  # chart's image is not that of Agenity. "latest" is refused.
+  image:
+    repository: ghcr.io/agenity-org/agenity-agent
+    tag: ""
+  # The most for one Pod, and the most Pods at the same time. A Pod asks for a
+  # quarter of its processors, so 2 is the most here: no Pod asks for more than
+  # 500m.
+  most:
+    cpus: 2
+    memoryMiB: 8192
+    disk: 10Gi
+    pods: 20
+  # The program that creates them. requests == limits: the per-Org plan
+  # LimitRange admits no other ratio.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 50m
+      memory: 64Mi
+  # What the workspace calls for these agents, beside
+  # networkPolicy.egress.hosts: it signs in and asks the model in their place.
+  # The Organization's own Git server (gitea.<the platform's domain>) is added
+  # by itself when the chart knows that domain.
+  hosts:
+    # Agenities of several people find each other here.
+    - signal.openova.io
+    # The sign-in with Claude Code, beside its two names in that list.
+    - claude.ai
+    - claude.com
+
 # ── Persistence — chepherd runtime state + per-agent repo/cache ───────────
 # The state claim also holds the workspace home (folder claude-home: the
 # Organization's sign-in and the onboarding file), so a restart keeps the

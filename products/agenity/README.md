@@ -60,7 +60,7 @@ Organization / Application / Blueprint canon.
 | **Model credential** | None in the chart. A person signs in inside the workspace; Claude Code keeps the sign-in in `~/.claude/.credentials.json` on the persistent volume and refreshes it there itself. No Secret, no ExternalSecret, no `ANTHROPIC_API_KEY`, nothing copied from the Sovereign. |
 | **Daemon lookup** | `CHEPHERD_CLAUDE_CREDS_PATH` points the daemon at a placeholder with no refresh token, so the daemon never refreshes the sign-in itself (see below). |
 | **Solo (no supervisor)** | `agent.solo: true` → `chepherd run --no-shepherd`: the daemon starts no agent of its own, and none watches the ones a person starts. |
-| **Where a session runs** | A child process of the `chepherd` container. `agent.forceLocalSpawner: true` blanks the in-cluster API host, so the runtime takes its local spawner; no agent image is loaded for a container runtime in the Pod, so the spawner forks the agent directly (BareExec). That needs no added capability, no host path and no Unconfined seccomp profile. |
+| **Where a session runs** | A child process of the `chepherd` container. `agent.forceLocalSpawner: true` blanks the in-cluster API host, so the runtime takes its local spawner; no agent image is loaded for a container runtime in the Pod, so the spawner forks the agent directly (BareExec). That needs no added capability, no host path and no Unconfined seccomp profile. With `agentPods.enabled` an agent can have a Pod of its own instead (see Operation). |
 | **openova MCP** | `CHEPHERD_EXTRA_MCP_JSON` (set by the chart) merges an `openova` MCP-server stanza into **every** spawned agent's `.mcp.json` (chepherd #4010 merge seam). A small launcher hands the tool server catalyst-api's signer key set and starts the bundled `/usr/local/bin/openova-mcp`. |
 | **Tool identity** | The tool server reads its bearer from `/var/run/agenity-tools/bearer` (`OPENOVA_MCP_BEARER_FILE`) at every call; the `tool-identity` sidecar renews that file. |
 | **Tool search** | `agent.toolSearch: false` sets `ENABLE_TOOL_SEARCH=false`, so the model is offered the openova tools up front, not only a search tool. |
@@ -103,6 +103,7 @@ The rest is set by the platform or by an operator, in `chart/values.yaml`:
 | `toolIdentity.serviceAccount` | `agenity` | The account the workspace runs as; catalyst-api admits it for its own Organization. |
 | `toolIdentity.ttlSeconds` | `3600` | The bearer's life, 60 to 3600 s; renewed every third of it. |
 | `toolIdentity.actingPerson` | `""` | The person the agent acts for; empty = the Organization's owner. |
+| `agentPods.enabled` | `false` | Agents can have a Pod of their own. Needs a workspace image of Agenity 0.18.1 or later, and `agentPods.image.tag` with that release (`v0.18.1`). |
 | `persistence.state.size` | `5Gi` | Runtime state and the workspace home (CSI default class — **local-path forbidden**, #3971). |
 
 ## Image
@@ -144,6 +145,16 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
   `chart/tests/baseline-pod-security.sh` checks each control of the level.
   Every container except the workspace's own also passes `restricted` and has a
   read-only root filesystem (`chart/tests/helper-containers-restricted.sh`).
+- **Agents in Pods of their own** (`agentPods.enabled`, off): a small program with
+  its own account creates and deletes these Pods. It may do that in the
+  namespace of the release and has no other right; the workspace has none, only a
+  token for this program that lasts 10 minutes. An agent's Pod (label
+  `app.kubernetes.io/component: agent-pod`) reaches the workspace on the port of
+  the agents' tools, where each call shows a credential, and on no other. The
+  form of these Pods and what they may call outside are held by rules of the
+  platform, not of this chart: leave the switch off where they are missing.
+  `chart/tests/agent-pods-render.sh` and
+  `chart/tests/agent-pods-network.sh` check it.
 - **Multi-region**: single-region `singleton` only — Agenity is a
   per-Org control surface, not a replicated data plane.
 - **Auth**: the Agenity console is reached through its sign-in gate with the
@@ -167,7 +178,10 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
   Organization adds its own hosts, such as its git server, in
   `networkPolicy.egress.extraHosts`, for port 443 only; `chart/values.yaml` lists
   what does not work until then. The person's browser alone reaches `claude.com`,
-  to sign in.
+  to sign in. With `agentPods.enabled` the workspace signs in and fetches Git for
+  its agents, so it also reaches `agentPods.hosts` (`claude.ai`, `claude.com`,
+  and `signal.openova.io`, where Agenities of several people find each other) and
+  the Organization's own Git server.
 
 ## Signing in: the Organization's own plan
 

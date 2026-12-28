@@ -1,0 +1,306 @@
+{{- /*
+Agents in Pods of their own (agentPods.enabled): the program that creates and
+deletes these Pods for the workspace, and the network rules around it.
+
+The workspace gets no right in the cluster. It asks this program with a token
+that is good for nothing else (statefulset.yaml, volume pods-token), and the
+program alone has the right to Pods, in this namespace. That right is exactly
+the five verbs below: the platform's admission rule knows the program by its
+account and holds each Pod it creates to one form. That rule, and the rule for
+what an agent's Pod may call, are the platform's and not of this chart.
+
+An agent's Pod carries the label app.kubernetes.io/component: agent-pod. This
+program and the workspace never do.
+*/ -}}
+{{- if .Values.agentPods.enabled }}
+{{- $name := include "agenity.podsName" . }}
+{{- $most := .Values.agentPods.most }}
+{{- $tag := toString (.Values.agentPods.image.tag | default "") }}
+{{- if or (not $tag) (eq $tag "latest") }}
+{{- fail (printf "agentPods.image.tag is %q: name the release of Agenity in the workspace's image, v0.18.1 or later" $tag) }}
+{{- end }}
+{{- range $key := list "cpus" "memoryMiB" "pods" }}
+{{- if lt (int (index $most $key)) 1 }}
+{{- fail (printf "agentPods.most.%s is %v: write 1 or more, the program would read 0 as no limit" $key (index $most $key)) }}
+{{- end }}
+{{- end }}
+{{- if gt (int $most.cpus) 2 }}
+{{- fail (printf "agentPods.most.cpus is %v: 2 at most, a Pod asks for a quarter of its processors and no Pod asks for more than 500m" $most.cpus) }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agenity.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agenity.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agenity.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agenity.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "agenity.podsSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: orders
+      port: 9091
+      targetPort: orders
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agenity.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "agenity.podsSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "agenity.podsSelectorLabels" . | nindent 8 }}
+        # Counted as a Pod of the platform, not of the Organization's plan.
+        catalyst.openova.io/blueprint: bp-agenity
+    spec:
+      serviceAccountName: {{ $name }}
+      # The one Pod of this chart that talks to the Kubernetes API.
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: pods
+          image: {{ include "agenity.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/agenity"]
+          args:
+            - pods
+            - --listen=:9091
+            # The one account it takes orders from: the workspace's.
+            - --from=system:serviceaccount:{{ .Release.Namespace }}:{{ .Values.toolIdentity.serviceAccount }}
+            - --owner={{ include "agenity.fullname" . }}
+            - --agent-image={{ include "agenity.imageRef" (dict "root" . "repository" .Values.agentPods.image.repository "tag" $tag) }}
+            - --most-cpus={{ int $most.cpus }}
+            - --most-memory={{ int $most.memoryMiB }}
+            - --most-disk={{ required "agentPods.most.disk: write a size, for example 10Gi" $most.disk }}
+            - --most-pods={{ int $most.pods }}
+          ports:
+            - name: orders
+              containerPort: 9091
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: orders
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: orders
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.agentPods.resources | nindent 12 }}
+          securityContext:
+            {{- include "agenity.helperSecurityContext" . | nindent 12 }}
+{{- if and .Values.networkPolicy.enabled (.Capabilities.APIVersions.Has "cilium.io/v2") }}
+{{- $port := int (include "agenity.mcpPort" .) }}
+---
+# An agent's Pod calls the workspace on the port of the agents' tools, where
+# each call shows a credential, and on no other: the page stays closed to it.
+# The Organization's own policy admits every Pod of the namespace to every
+# port, so the closed ones are denied, and a deny wins.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $name }}-and-the-workspace
+  labels:
+    {{- include "agenity.labels" . | nindent 4 }}
+    catalyst.openova.io/component: agenity-agent-pods-netpol
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "agenity.selectorLabels" . | nindent 6 }}
+  # This policy adds to the others of the workspace and changes no default.
+  enableDefaultDeny:
+    ingress: false
+    egress: false
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
+            app.kubernetes.io/component: agent-pod
+          matchExpressions:
+            - key: vcluster.loft.sh/managed-by
+              operator: DoesNotExist
+      toPorts:
+        - ports:
+            - port: {{ $port | quote }}
+              protocol: TCP
+  ingressDeny:
+    # Every other port, for whoever carries the label.
+    - fromEndpoints:
+        - matchExpressions:
+            {{- include "agenity.anyPod" . | nindent 12 }}
+            - key: app.kubernetes.io/component
+              operator: In
+              values:
+                - agent-pod
+      toPorts:
+        - ports:
+            - port: "1"
+              endPort: {{ sub $port 1 }}
+              protocol: TCP
+            - port: {{ add $port 1 | quote }}
+              endPort: 65535
+              protocol: TCP
+            - port: "1"
+              endPort: 65535
+              protocol: UDP
+    # The port itself, for every Pod that is no agent's Pod of this namespace.
+    # A Pod of the vCluster has the labels it was given there: they prove
+    # nothing.
+    - fromEndpoints:
+        - matchExpressions:
+            {{- include "agenity.anyPod" . | nindent 12 }}
+            - key: vcluster.loft.sh/managed-by
+              operator: Exists
+        - matchExpressions:
+            {{- include "agenity.anyPod" . | nindent 12 }}
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: NotIn
+              values:
+                - {{ .Release.Namespace | quote }}
+        - matchExpressions:
+            {{- include "agenity.anyPod" . | nindent 12 }}
+            - key: app.kubernetes.io/component
+              operator: NotIn
+              values:
+                - agent-pod
+      toPorts:
+        - ports:
+            - port: {{ $port | quote }}
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
+            {{- include "agenity.podsSelectorLabels" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "9091"
+              protocol: TCP
+---
+# The program that creates the Pods hears the workspace alone, and calls the
+# Kubernetes API. The node stays admitted: it runs the probes.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agenity.labels" . | nindent 4 }}
+    catalyst.openova.io/component: agenity-agent-pods-netpol
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "agenity.podsSelectorLabels" . | nindent 6 }}
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
+            {{- include "agenity.selectorLabels" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "9091"
+              protocol: TCP
+  ingressDeny:
+    - fromEntities:
+        - ingress
+        - remote-node
+        - world
+    - fromEndpoints:
+        - matchExpressions:
+            {{- include "agenity.anyPod" . | nindent 12 }}
+            - key: vcluster.loft.sh/managed-by
+              operator: Exists
+        - matchExpressions:
+            {{- include "agenity.anyPod" . | nindent 12 }}
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: NotIn
+              values:
+                - {{ .Release.Namespace | quote }}
+        - matchExpressions:
+            {{- include "agenity.anyPod" . | nindent 12 }}
+            - key: app.kubernetes.io/name
+              operator: NotIn
+              values:
+                - {{ include "agenity.name" . | quote }}
+        - matchExpressions:
+            {{- include "agenity.anyPod" . | nindent 12 }}
+            - key: app.kubernetes.io/instance
+              operator: NotIn
+              values:
+                - {{ .Release.Name | quote }}
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+{{- end }}
+{{- end }}

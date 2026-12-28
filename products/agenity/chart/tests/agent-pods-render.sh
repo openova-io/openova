@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# bp-agenity — agents in Pods of their own (agentPods.enabled).
+#
+#   1. Off, which is the default, renders nothing of it.
+#   2. On adds these objects and no other: no right beyond the namespace, no
+#      Secret, no admission rule, no port on a node.
+#   3. The right is exactly five verbs on Pods, and one account has it: that of
+#      the program that creates the Pods, never the workspace's.
+#   4. That program runs restricted, asks for as much as its limit and for no
+#      more than 500m, and takes orders from the workspace's account alone.
+#   5. Both images come through the platform's registry when it is set.
+#   6. The workspace gets the addresses and a token that is good for this
+#      program only, in no other container.
+#   7. A value that would open a limit or pin no version stops the render.
+#   8. The workspace may call the hosts these agents need, and with the switch
+#      off it may not.
+#
+# The network rules between the three are in agent-pods-network.sh.
+#
+# Usage: agent-pods-render.sh [chart dir]
+# Needs helm, yq, jq and bash; no cluster.
+
+set -euo pipefail
+
+chart_dir="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+helm="${HELM_BIN:-helm}"
+name=agenity-bp-agenity
+pods="$name-pods"
+
+fail() {
+  echo "FAIL: $1" >&2
+  exit 1
+}
+# is <what> <got> <want>
+is() { [ "$2" = "$3" ] || fail "$1: '$2', expected '$3'"; }
+
+render() {
+  "$helm" template agenity "$chart_dir" --namespace acme \
+    --set "sovereignFqdn=acme.example.com" \
+    --set "httpRoute.hostnames[0]=agenity.acme.example.com" \
+    --set "oidcGate.issuerHost=example.com" \
+    --set "oidcGate.allowedGroups[0]=acme" \
+    --api-versions "cilium.io/v2" \
+    --api-versions "external-secrets.io/v1" "$@"
+}
+on() { render --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1 "$@"; }
+
+# objects <render>: kind and name of each object, sorted.
+objects() { yq -N 'select(.kind) | .kind + "/" + .metadata.name' <<<"$1" | sort; }
+# pick <render> <kind> <name> <expression>: a part of one object, as JSON.
+pick() { yq -N -o json -I 0 "select(.kind == \"$2\" and .metadata.name == \"$3\")" <<<"$1" | yq -p json -o json -I 0 "$4"; }
+
+without="$(render)" || fail "the chart does not render"
+with="$(on)" || fail "the chart does not render with agentPods.enabled"
+
+echo "[agent-pods] Case 1: off renders nothing of it"
+got="$(grep -inE "agent-pod|agenity-pods|$pods|AGENITY_PODS|AGENITY_LINE|agenity-agent|signal\.|gitea\." <<<"$without" || true)"
+is "lines about it" "$got" ""
+is "with the switch off by name" "$(render --set agentPods.enabled=false)" "$without"
+
+echo "[agent-pods] Case 2: on adds these objects and no other"
+got="$(comm -13 <(objects "$without") <(objects "$with") | tr '\n' ' ')"
+is "the new objects" "$got" "CiliumNetworkPolicy/$pods CiliumNetworkPolicy/$pods-and-the-workspace Deployment/$pods Role/$pods RoleBinding/$pods Service/$pods ServiceAccount/$pods "
+is "the objects that are gone" "$(comm -23 <(objects "$without") <(objects "$with"))" ""
+is "the Service" "$(pick "$with" Service "$pods" '.spec')" \
+  '{"type":"ClusterIP","selector":{"app.kubernetes.io/name":"bp-agenity-pods","app.kubernetes.io/instance":"agenity"},"ports":[{"name":"orders","port":9091,"targetPort":"orders"}]}'
+
+echo "[agent-pods] Case 3: the right, and who has it"
+is "the rules of every Role" "$(yq -N -o json -I 0 'select(.kind == "Role" or .kind == "ClusterRole") | .rules' <<<"$with")" \
+  '[{"apiGroups":[""],"resources":["pods"],"verbs":["create","get","list","watch","delete"]}]'
+is "every binding" "$(yq -N -o json -I 0 '.' <<<"$with" | jq -c 'select(.kind == "RoleBinding" or .kind == "ClusterRoleBinding") | [.kind, .roleRef.kind, .roleRef.name, .subjects]')" \
+  "[\"RoleBinding\",\"Role\",\"$pods\",[{\"kind\":\"ServiceAccount\",\"name\":\"$pods\",\"namespace\":\"acme\"}]]"
+is "the Pods that run as this account" "$(yq -N "select(.spec.template.spec.serviceAccountName == \"$pods\") | .kind + \"/\" + .metadata.name" <<<"$with")" "Deployment/$pods"
+is "the workspace's token for the Kubernetes API" "$(pick "$with" StatefulSet "$name" '.spec.template.spec.automountServiceAccountToken')" false
+is "the token of the account itself" "$(pick "$with" ServiceAccount "$pods" '.automountServiceAccountToken')" false
+
+echo "[agent-pods] Case 4: the program that creates the Pods"
+program="$(pick "$with" Deployment "$pods" '.spec.template')"
+is "its labels" "$(yq -p json -o json -I 0 '.metadata.labels' <<<"$program")" \
+  '{"app.kubernetes.io/name":"bp-agenity-pods","app.kubernetes.io/instance":"agenity","catalyst.openova.io/blueprint":"bp-agenity"}'
+is "its Pod" "$(yq -p json -o json -I 0 '.spec | del(.containers) | del(.imagePullSecrets)' <<<"$program")" \
+  "{\"serviceAccountName\":\"$pods\",\"automountServiceAccountToken\":true,\"securityContext\":{\"runAsNonRoot\":true}}"
+is "what it pulls its image with is the workspace's" "$(yq -p json -o json -I 0 '.spec.imagePullSecrets' <<<"$program")" \
+  "$(pick "$with" StatefulSet "$name" '.spec.template.spec.imagePullSecrets')"
+is "its containers" "$(yq -p json '.spec.containers | length' <<<"$program")" 1
+box="$(yq -p json -o json -I 0 '.spec.containers[0]' <<<"$program")"
+part() { yq -p json -o json -I 0 "$1" <<<"$box"; }
+workspace_image="$(pick "$with" StatefulSet "$name" '.spec.template.spec.containers[0].image')"
+is "its image is the workspace's" "$(part .image)" "$workspace_image"
+is "its command" "$(part .command)" '["/usr/local/bin/agenity"]'
+is "its arguments" "$(part .args)" \
+  "[\"pods\",\"--listen=:9091\",\"--from=system:serviceaccount:acme:$(yq '.toolIdentity.serviceAccount' "$chart_dir/values.yaml")\",\"--owner=$name\",\"--agent-image=ghcr.io/agenity-org/agenity-agent:v0.18.1\",\"--most-cpus=2\",\"--most-memory=8192\",\"--most-disk=10Gi\",\"--most-pods=20\"]"
+is "the workspace runs as the account it hears" "$(pick "$with" StatefulSet "$name" '.spec.template.spec.serviceAccountName')" \
+  "\"$(yq '.toolIdentity.serviceAccount' "$chart_dir/values.yaml")\""
+is "its security" "$(part .securityContext)" \
+  '{"runAsUser":1000,"runAsGroup":1000,"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]},"seccompProfile":{"type":"RuntimeDefault"}}'
+is "its resources" "$(part .resources)" '{"limits":{"cpu":"50m","memory":"64Mi"},"requests":{"cpu":"50m","memory":"64Mi"}}'
+is "its probes" "$(part '[has("readinessProbe"), has("livenessProbe")]')" '[true,true]'
+
+echo "[agent-pods] Case 5: both images through the platform's registry"
+out="$(on --set global.imageRegistry=registry.example.com)" || fail "the chart does not render with a registry"
+got="$(yq -N "select(.kind == \"Deployment\" and .metadata.name == \"$pods\") | .spec.template.spec.containers[0] | [.image, .args[]] | .[]" <<<"$out")"
+grep -qx "registry.example.com/proxy-ghcr/.*" <<<"$got" || fail "the program's image does not come through the registry: $got"
+grep -qx -- "--agent-image=registry.example.com/proxy-ghcr/agenity-org/agenity-agent:v0.18.1" <<<"$got" || fail "the agent's image does not come through the registry: $got"
+if grep -q "ghcr\.io/" <<<"$got"; then fail "an image still comes from outside: $got"; fi
+
+echo "[agent-pods] Case 6: what the workspace gets"
+is "its addresses" "$(pick "$with" StatefulSet "$name" '.spec.template.spec.containers[0].env | map(select(.name == "AGENITY_PODS_*" or .name == "AGENITY_LINE_URL"))')" \
+  "[{\"name\":\"AGENITY_PODS_URL\",\"value\":\"http://$pods.acme.svc:9091\"},{\"name\":\"AGENITY_PODS_TOKEN_FILE\",\"value\":\"/var/run/agenity/pods/token\"},{\"name\":\"AGENITY_LINE_URL\",\"value\":\"ws://$name.acme.svc:9090/line\"}]"
+is "its token" "$(pick "$with" StatefulSet "$name" '.spec.template.spec.volumes[] | select(.name == "pods-token")')" \
+  '{"name":"pods-token","projected":{"sources":[{"serviceAccountToken":{"path":"token","audience":"agenity-pods","expirationSeconds":600}}]}}'
+is "the containers that hold the token" "$(yq -N -o json -I 0 '.' <<<"$with" | jq -c '.spec.template.spec | select(.) | ((.initContainers // []) + .containers)[] | .name as $box | (.volumeMounts // [])[] | select(.name == "pods-token") | [$box, .mountPath, .readOnly]')" \
+  "[\"$(pick "$with" StatefulSet "$name" '.spec.template.spec.containers[0].name' | tr -d '"')\",\"/var/run/agenity/pods\",true]"
+
+echo "[agent-pods] Case 7: what stops the render"
+# refused <part of the message> <helm arguments...>
+refused() {
+  local want="$1" said
+  shift
+  if said="$(on "$@" 2>&1)"; then fail "it renders with $*"; fi
+  grep -qF "$want" <<<"$said" || fail "with $* it stops for another reason: $said"
+}
+refused "agentPods.image.tag is \"\"" --set agentPods.image.tag=
+refused "agentPods.image.tag is \"latest\"" --set agentPods.image.tag=latest
+refused "agentPods.most.cpus is 0" --set agentPods.most.cpus=0
+refused "agentPods.most.cpus is 3" --set agentPods.most.cpus=3
+refused "agentPods.most.memoryMiB is 0" --set agentPods.most.memoryMiB=0
+refused "agentPods.most.pods is 0" --set agentPods.most.pods=0
+refused "agentPods.most.disk" --set agentPods.most.disk=
+
+echo "[agent-pods] Case 8: the hosts the workspace may call for these agents"
+# names <render>: the hosts of the workspace's egress rule.
+names() { pick "$1" CiliumNetworkPolicy "$name-external-egress" '[.spec.egress[] | select(has("toFQDNs")) | .toFQDNs[] | (.matchName // .matchPattern)]' | yq -p json '.[]' | sort; }
+more="$(comm -13 <(names "$without") <(names "$with") | tr '\n' ' ')"
+is "the hosts it gets" "$more" "claude.ai claude.com gitea.example.com signal.openova.io "
+is "the hosts it loses" "$(comm -23 <(names "$without") <(names "$with"))" ""
+out="$(on --set oidcGate.enabled=false --set oidcGate.issuerHost= --set sovereignFqdn=)" || fail "the chart does not render without a domain"
+if grep "gitea" <<<"$(names "$out")"; then fail "a Git server without a domain"; fi
+# The Git server lies behind the platform's own gateway, which has no name.
+out="$(on --set openovaMCP.enabled=false)" || fail "the chart does not render without the tool server"
+is "the gateway without the tool server" "$(pick "$out" CiliumNetworkPolicy "$name-external-egress" '[.spec.egress[] | select(has("toEntities")) | .toEntities[]]')" '["ingress","host","remote-node"]'
+out="$(render --set openovaMCP.enabled=false)" || fail "the chart does not render without the tool server"
+is "the gateway without either" "$(pick "$out" CiliumNetworkPolicy "$name-external-egress" '[.spec.egress[] | select(has("toEntities"))]')" '[]'
+
+echo "[agent-pods] PASS"
