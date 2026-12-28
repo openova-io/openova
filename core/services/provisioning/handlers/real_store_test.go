@@ -6,9 +6,11 @@
 package handlers
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,6 +32,7 @@ import (
 const (
 	testMongoURI = "PROVISIONING_TEST_MONGO_URI"
 	testDatabase = "PROVISIONING_TEST_DATABASE" // set only for the other process
+	testNumbers  = "PROVISIONING_TEST_NUMBERS"  // set only for the other process that takes numbers
 )
 
 // testStore is one store that several processes (Handlers) share.
@@ -310,8 +313,7 @@ func TestStored_TheOtherProcessEndsWithAnUnsentEvent(t *testing.T) {
 				t.Fatal("the other process stored no event")
 			}
 		} else {
-			old := exec.Command(os.Args[0], "-test.run=^TestStored_IsTheOtherProcess$") // #nosec G204 -- this test binary itself
-			old.Env = append(os.Environ(), testDatabase+"="+s.database)
+			old := otherProcess(s.database)
 			if err := old.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -329,14 +331,139 @@ func TestStored_TheOtherProcessEndsWithAnUnsentEvent(t *testing.T) {
 	})
 }
 
-// TestStored_IsTheOtherProcess is the old process of the test above; it is
+// otherProcess runs TestStored_IsTheOtherProcess on the named database.
+func otherProcess(database string) *exec.Cmd {
+	c := exec.Command(os.Args[0], "-test.run=^TestStored_IsTheOtherProcess$") // #nosec G204 -- this test binary itself
+	c.Env = append(os.Environ(), testDatabase+"="+database)
+	return c
+}
+
+// takeNumbers records one event of acme after the other, tells each number the
+// store gave, and ends when `enough` says so.
+func takeNumbers(h *Handler, took func(int64), enough func() bool) error {
+	for !enough() {
+		err := h.record(context.Background(), &announcement{
+			out:   store.Outgoing{Org: "acme"},
+			write: func(_ context.Context, out store.Outgoing) error { took(out.Seq); return nil },
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TestStored_TwoProcessesNeverTakeTheSameNumber — the second process takes
+// numbers for the same Organization before, while and after this one does.
+func TestStored_TwoProcessesNeverTakeTheSameNumber(t *testing.T) {
+	eachStore(t, func(t *testing.T, s testStore) {
+		const each = 300
+		theirs := make(chan int64, 100*each)
+		var stop func()
+		if s.database == "" {
+			ended, failed := make(chan struct{}), make(chan error, 1)
+			go func() {
+				defer close(theirs)
+				failed <- takeNumbers(s.process(&refusingPublisher{}), func(n int64) { theirs <- n }, func() bool {
+					select {
+					case <-ended:
+						return true
+					default:
+						return len(theirs) > 50*each // far ahead already
+					}
+				})
+			}()
+			stop = func() {
+				close(ended)
+				if err := <-failed; err != nil {
+					t.Errorf("the other process: %v", err)
+				}
+			}
+		} else {
+			other := otherProcess(s.database)
+			other.Env = append(other.Env, testNumbers+"=1")
+			in, inErr := other.StdinPipe()
+			out, outErr := other.StdoutPipe()
+			if err := errors.Join(inErr, outErr, other.Start()); err != nil {
+				t.Fatal(err)
+			}
+			said := make(chan string, 1)
+			go func() {
+				defer close(theirs)
+				rest := ""
+				for lines := bufio.NewScanner(out); lines.Scan(); {
+					var n int64
+					if _, err := fmt.Sscanf(lines.Text(), "number %d", &n); err == nil {
+						theirs <- n
+					} else {
+						rest += lines.Text() + "\n"
+					}
+				}
+				said <- rest
+			}()
+			stop = func() {
+				_ = in.Close()
+				rest := <-said
+				if err := other.Wait(); err != nil {
+					t.Errorf("the other process: %v\n%s", err, rest)
+				}
+			}
+		}
+
+		var all []int64
+		if n, ok := <-theirs; ok { // it is at work
+			all = append(all, n)
+		}
+		var ours []int64
+		err := takeNumbers(s.process(&refusingPublisher{}), func(n int64) { ours = append(ours, n) },
+			func() bool { return len(ours) == each })
+		if err != nil {
+			t.Errorf("this process, after %d numbers: %v", len(ours), err)
+		}
+		stop()
+		for n := range theirs {
+			all = append(all, n)
+		}
+		for _, one := range [][]int64{ours, all} {
+			if len(one) == 0 || !slices.IsSorted(one) {
+				t.Errorf("the numbers of one process do not rise: %v", one)
+			}
+		}
+
+		all = append(all, ours...)
+		slices.Sort(all)
+		twice := 0
+		for i := 1; i < len(all); i++ {
+			if all[i] == all[i-1] {
+				twice++
+			}
+		}
+		if twice > 0 {
+			t.Errorf("%d of %d numbers were given twice", twice, len(all))
+		}
+	})
+}
+
+// TestStored_IsTheOtherProcess is the second process of the two tests above. It
+// takes numbers until its standard input ends, or it stores one event and is
 // ended from there.
 func TestStored_IsTheOtherProcess(t *testing.T) {
 	name := os.Getenv(testDatabase)
 	if name == "" {
-		t.Skip("runs only as the second process of TestStored_TheOtherProcessEndsWithAnUnsentEvent")
+		t.Skip("runs only as the second process of another test")
 	}
 	s, _ := documentStore(t, name)
+	if os.Getenv(testNumbers) != "" {
+		var ended atomic.Bool
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			ended.Store(true)
+		}()
+		if err := takeNumbers(&Handler{Store: s}, func(n int64) { fmt.Printf("number %d\n", n) }, ended.Load); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	endAJob(t, &Handler{Store: s, Producer: &refusingPublisher{refusals: 1 << 30}}, "job-1", "provision.app_ready")
 	<-time.After(time.Minute)
 }

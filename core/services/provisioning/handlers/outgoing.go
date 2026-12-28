@@ -31,10 +31,12 @@ import (
 // stored: a retry of this service's own outbox in its own database. It asks no
 // other service anything.
 //
-// The number that gives the order is taken under a lock of this process. Two
-// processes run side by side for the moments of a rolling update: two events of
-// one Organization written by both within the same milliseconds may then take
-// the same number and leave in either order.
+// The store gives each number of an Organization once, also to two processes that
+// ask at the same time (store.NextSequence). Taking the number and storing the
+// event is one step only under a lock of this process. Two processes run side
+// by side for the moments of a rolling update: of two events of one
+// Organization that both write within the same milliseconds, the one with the
+// higher number may then be stored, and leave, first.
 //
 // Only `provision.step` is sent once and may be lost (publishStep).
 

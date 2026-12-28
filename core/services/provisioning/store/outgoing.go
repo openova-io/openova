@@ -79,22 +79,43 @@ func (p *Provision) withoutOutgoing() *Provision {
 
 // NextSequence gives the next number of the Organization's outgoing events.
 // The caller takes it right before the write that stores the event, and lets
-// no other write of that Organization come between. The installed document
-// store does not make the increment atomic between two clients: two processes
-// that ask at once can get the same number, or an error to try again.
+// no other write of that Organization come between.
+//
+// No number is given twice, also not to two processes that ask at once: a
+// number belongs to whoever inserts its document in `outgoing_numbers`, and the
+// key of a document is unique in the database itself. An update could not
+// promise that: the installed document store reads, adds and writes in separate
+// steps. Those documents stay: a removed one could be inserted again by a
+// process that read `last` before.
+//
+// `last` in `outgoing_sequences` only says where to begin. It may lag behind,
+// which costs one more insert per number, and is never ahead of the numbers
+// given: every number up to it is taken.
 func (s *Store) NextSequence(ctx context.Context, org string) (int64, error) {
-	var counter struct {
+	var begin struct {
 		Last int64 `bson:"last"`
 	}
-	err := s.db.Collection("outgoing_sequences").FindOneAndUpdate(ctx,
-		bson.D{{Key: "_id", Value: org}},
-		bson.D{{Key: "$inc", Value: bson.D{{Key: "last", Value: int64(1)}}}},
-		options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After),
-	).Decode(&counter)
-	if err != nil {
+	sequences, key := s.db.Collection("outgoing_sequences"), bson.D{{Key: "_id", Value: org}}
+	if err := sequences.FindOne(ctx, key).Decode(&begin); err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
 		return 0, fmt.Errorf("store: next sequence of %s: %w", org, err)
 	}
-	return counter.Last, nil
+	for n := begin.Last + 1; ; n++ {
+		_, err := s.db.Collection("outgoing_numbers").InsertOne(ctx,
+			bson.D{{Key: "_id", Value: fmt.Sprintf("%s/%d", org, n)}})
+		if mongo.IsDuplicateKeyError(err) {
+			continue
+		}
+		if err != nil {
+			return 0, fmt.Errorf("store: next sequence of %s: %w", org, err)
+		}
+		if _, err := sequences.UpdateOne(ctx, key,
+			bson.D{{Key: "$max", Value: bson.D{{Key: "last", Value: n}}}},
+			options.UpdateOne().SetUpsert(true),
+		); err != nil {
+			slog.Warn("the next number of an Organization's events is searched from an earlier one", "org", org, "number", n, "error", err)
+		}
+		return n, nil
+	}
 }
 
 // EndJob writes the Job and, in the same write, the event that announces its
