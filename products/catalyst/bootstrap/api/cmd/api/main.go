@@ -528,8 +528,11 @@ func main() {
 	// The audit Bus: the ring buffer that the audit listings read, the
 	// SSE fan-out of the audit streams, and, when CATALYST_NATS_URL is
 	// set, the publisher of the subject catalyst.audit.recorded.v1. The
-	// ring is filled from the stream at start. See newAuditBusFromEnv.
-	h.SetAuditBus(newAuditBusFromEnv(log))
+	// ring is filled from the stream at start. See newAuditBusFromEnv. The
+	// sender delivers the records that the stream has not confirmed yet.
+	auditBus := newAuditBusFromEnv(log)
+	h.SetAuditBus(auditBus)
+	go auditBus.RunSender(context.Background())
 
 	// CATALYST_ORG_JWT_SECRET — bridge secret for /api/v1/org/* proxies
 	// (PR #1625 follow-up). The chart's api-deployment.yaml feeds this
@@ -1147,10 +1150,13 @@ func envInt(key string, fallback int) int {
 // newRBACAuditPublisherFromEnv) every audit event goes to the JetStream
 // stream, and natspub.NewAuditBus fills the ring at start with the newest
 // events that the stream holds, so a restart of the Pod loses no listed
-// event. Without one the Bus runs in process only.
+// event. An event waits in the folder CATALYST_AUDIT_OUTBOX_DIR, by default
+// on the volume of the API, until the stream has confirmed it. Without a
+// publisher the Bus runs in process only.
 func newAuditBusFromEnv(log *slog.Logger) *audit.Bus {
 	ringCap := envInt("CATALYST_AUDIT_RING_CAPACITY", audit.DefaultRingCapacity)
-	return natspub.NewAuditBus(newRBACAuditPublisherFromEnv(log), ringCap, log)
+	outbox := env("CATALYST_AUDIT_OUTBOX_DIR", "/var/lib/catalyst/audit-outbox")
+	return natspub.NewAuditBus(newRBACAuditPublisherFromEnv(log), ringCap, outbox, log)
 }
 
 // auditEventSource is the `source` attribute of every audit event:
@@ -1168,11 +1174,11 @@ func auditEventSource(getenv func(string) string) string {
 
 // newRBACAuditPublisherFromEnv returns the publisher of the audit events
 // (subject catalyst.audit.recorded.v1, contract C3) when CATALYST_NATS_URL
-// is set. It returns nil when the variable is not set, or when NATS cannot
-// be reached at start; that failure is logged as an error. With nil the
-// audit Bus runs in process only: the audit listing reports the transport
-// `in-process`, and audit.Bus.PublishStrict fails until the Pod starts
-// again with NATS reachable.
+// is set, and nil when it is not. With nil the audit Bus runs in process
+// only: the audit listing reports the transport `in-process`, and
+// audit.Bus.PublishStrict fails. When NATS cannot be reached at start, the
+// publisher connects later: until then the events of Publish wait in the
+// outbox and PublishStrict fails.
 func newRBACAuditPublisherFromEnv(log *slog.Logger) *natspub.AuditPublisher {
 	url := os.Getenv("CATALYST_NATS_URL")
 	if url == "" {
@@ -1181,8 +1187,7 @@ func newRBACAuditPublisherFromEnv(log *slog.Logger) *natspub.AuditPublisher {
 	source := auditEventSource(os.Getenv)
 	p, err := natspub.NewAuditPublisher(url, source, log)
 	if err != nil {
-		log.Error("audit: NATS publisher init failed; audit events are kept in process only until the next start",
-			"url", url, "err", err)
+		log.Error("audit: NATS publisher init failed; audit events are kept in process only", "url", url, "err", err)
 		return nil
 	}
 	log.Info("audit: NATS publisher wired", "url", url, "subject", natspub.AuditSubject, "source", source)

@@ -6,7 +6,9 @@
 //
 // The durable record is the subject `catalyst.audit.recorded.v1` of the
 // JetStream stream CATALYST_ORG (contract C3,
-// docs/contracts/C3-event-subjects.yaml). There is NO audit database. The
+// docs/contracts/C3-event-subjects.yaml). There is NO audit database. An
+// event waits in the outbox (outbox.go), a folder on the volume of the API,
+// until the stream has confirmed it. The
 // ring buffer is a mirror of the newest events: main.go fills it at start
 // from the stream (Bus.Load), so a restart of the Pod loses no event that
 // `GET /api/v1/sovereigns/{id}/audit/rbac` listed. Without a Publisher the
@@ -27,9 +29,12 @@
 // ── Publish and PublishStrict ─────────────────────────────────────────
 //
 // Publish records a change that has already happened: the event goes to
-// the ring and the subscribers, then to the Publisher, and a Publisher
-// error is logged, not returned. A nil Publisher is safe: the ring and
-// the SSE fan-out still work.
+// the outbox, the ring and the subscribers, then to the Publisher. When
+// the Publisher fails, the error is logged, not returned, and RunSender
+// sends the event again until the stream takes it, also after a restart
+// (transactional outbox, at-least-once; the event's id makes a second copy
+// harmless). A nil Publisher is safe: the ring and the SSE fan-out still
+// work.
 //
 // PublishStrict is for a caller that must not act without a durable
 // record: it returns the Publisher's error, or ErrNoPublisher, and then
@@ -43,6 +48,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -195,7 +201,8 @@ const (
 	// TransportInProcess: no Publisher is set. The ring buffer is the
 	// only record, and a restart of the Pod empties it.
 	TransportInProcess = "in-process"
-	// TransportJetStream: every event goes to the JetStream stream.
+	// TransportJetStream: every event goes to the JetStream stream, and
+	// waits in the outbox while the stream does not take it.
 	TransportJetStream = "jetstream:" + natsbus.StreamCatalystOrg
 )
 
@@ -243,6 +250,10 @@ type Bus struct {
 	// also forwarded. Never changed after NewBus.
 	publisher Publisher
 
+	// outbox — keeps each event of Publish until the Publisher has
+	// confirmed it. Nil without a Publisher or a folder.
+	outbox *outbox
+
 	// log — receives one line per event. Nil: no line is written.
 	log *slog.Logger
 }
@@ -263,6 +274,12 @@ type BusConfig struct {
 	// Publisher is the optional NATS forwarder. Nil ⇒ in-process only.
 	Publisher Publisher
 
+	// OutboxDir is the folder that keeps each event of Publish until the
+	// Publisher has confirmed it. It must outlive the Pod, and one process
+	// owns it. The caller runs RunSender. Empty, or no Publisher ⇒ an
+	// event that the Publisher refuses is only logged.
+	OutboxDir string
+
 	// Log receives one line per event, with the key `audit` set to true
 	// and the event under `event`. Production main.go passes the API's
 	// JSON logger. Nil ⇒ no line is written.
@@ -281,12 +298,16 @@ func NewBus(cfg BusConfig) *Bus {
 	if cap <= 0 {
 		cap = DefaultRingCapacity
 	}
-	return &Bus{
+	b := &Bus{
 		ring:        make([]Event, cap),
 		subscribers: make(map[uint64]chan Event),
 		publisher:   cfg.Publisher,
 		log:         cfg.Log,
 	}
+	if cfg.Publisher != nil && cfg.OutboxDir != "" {
+		b.outbox = openOutbox(cfg.OutboxDir, cfg.Log)
+	}
+	return b
 }
 
 // Transport says where the events of this Bus are recorded:
@@ -317,19 +338,34 @@ func stamp(ev Event) Event {
 	return ev
 }
 
-// Publish appends `ev` to the ring buffer, fans out to all
-// subscribers (best-effort, drops to full channels), and forwards to
-// the Publisher when configured. A Publisher error is written to the
-// log line and not returned: the event stays in the ring.
+// Publish stores `ev` in the outbox, appends it to the ring buffer, fans
+// out to all subscribers (best-effort, drops to full channels), and
+// forwards to the Publisher when configured. A Publisher error is written
+// to the log line and not returned: the event stays in the outbox, and
+// RunSender sends it again. While earlier events wait, the event is left
+// to RunSender at once, so a stopped stream does not slow down each
+// request.
 //
 // Use it for a change that has already happened. A caller that must
 // not act without a durable record uses PublishStrict.
 func (b *Bus) Publish(ctx context.Context, ev Event) {
 	ev = stamp(ev)
+	first := b.outbox == nil || b.outbox.keep(ev)
 	b.record(ev)
 	var err error
-	if b.publisher != nil {
+	switch {
+	case b.publisher == nil:
+	case first:
 		err = b.publisher.Publish(ctx, ev)
+	default:
+		err = errBehindOthers
+	}
+	if b.outbox != nil {
+		if err == nil {
+			b.outbox.clear(ev.ID)
+		} else {
+			b.outbox.signal()
+		}
 	}
 	b.logEvent(ctx, ev, err)
 }
@@ -355,19 +391,26 @@ func (b *Bus) PublishStrict(ctx context.Context, ev Event) error {
 }
 
 // Load appends events that the stream already holds to the ring
-// buffer, oldest first, and returns how many it appended. It does not
-// fan out, does not forward to the Publisher and writes no log line:
-// the events are not new. main.go calls it once at start, before the
-// first Publish, with the events natspub.AuditPublisher.Replay read.
-// An event without an AuditType is skipped.
+// buffer, oldest first, then the events that wait in the outbox, and
+// returns how many it appended. It does not fan out, does not forward to
+// the Publisher and writes no log line: the events are not new. main.go
+// calls it once at start, before the first Publish, with the events
+// natspub.AuditPublisher.Replay read. An event without an AuditType is
+// skipped, and so is a second copy of an id: the stream holds two when an
+// event was sent again after the stream's own check for copies had ended.
 func (b *Bus) Load(events []Event) int {
+	if b.outbox != nil {
+		events = append(slices.Clone(events), b.outbox.events()...)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n := 0
+	seen := make(map[string]bool, len(events))
 	for _, ev := range events {
-		if ev.AuditType == "" {
+		if ev.AuditType == "" || ev.ID != "" && seen[ev.ID] {
 			continue
 		}
+		seen[ev.ID] = true
 		b.ring[b.head] = ev
 		b.head = (b.head + 1) % len(b.ring)
 		if b.count < len(b.ring) {

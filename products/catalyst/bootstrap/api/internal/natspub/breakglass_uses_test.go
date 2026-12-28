@@ -18,6 +18,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/clusterwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance/adapters"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natstest"
 )
 
 // The break-glass uses of route R18 (CMP-152), end to end on a real
@@ -33,7 +34,7 @@ func TestBreakGlassUsesAreCountedFromTheStream(t *testing.T) {
 	if adapters.BreakGlassSubject != AuditSubject {
 		t.Fatalf("the uses are read from %q, the audit events are published on %q", adapters.BreakGlassSubject, AuditSubject)
 	}
-	srv := startNATS(t, true)
+	srv := natstest.StartServer(t, true)
 	bus := audit.NewBus(audit.BusConfig{Publisher: newTestAuditPublisher(t, srv.URL)})
 	write := func(cluster string) {
 		t.Helper()

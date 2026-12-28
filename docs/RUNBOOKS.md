@@ -1410,6 +1410,16 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
 
 **To restore from an earlier life**, take the name of its archive from the record: `kubectl -n <namespace> get configmap <cluster>-archives -o yaml` (one key per archive, its value is the `destinationPath`; the record stays when the Cluster and its release are gone). Without the namespace, the names are the folders below `database/<region>/<namespace>/` in the bucket. The name goes into `externalClusters[].barmanObjectStore.serverName` of the restored Cluster. The retention of 30 days works only on the archive of the life that runs: the archives of earlier lives stay until a person removes them.
 
+### 2.31 An audit record waits
+
+The alert `AuditRecordWaiting` says that the control-plane API holds at least one audit record that the message system has not confirmed for 15 minutes. The change that the record stands for was made and stands. The record is not lost: it lies as one file in the folder `audit-outbox` of the API's volume, also over a restart, and the API sends it by itself as soon as the message system confirms it. Until then an auditor who reads the stream does not see it.
+
+1. Read the lines of the API's log that begin with `audit:`. `records wait for the stream` names the error of the last attempt and how many records wait. `a waiting record cannot be read` names a file that holds no whole record. `a record cannot be stored` says that the volume takes no file: the record is then held in memory alone and a restart loses it, so repair the volume first and do not restart the API.
+2. For a stream that does not confirm: read whether the NATS pods run, and whether the stream `CATALYST_ORG` exists and has a leader. Repair the message system. The API needs no restart; it tries again at least once a minute.
+3. For a file that cannot be read: keep a copy with the incident, find the change it stands for from its text and the time of the file, and note it there. Take the file out of the folder only then; the count follows at the next start of the API.
+
+Never remove a waiting file to end the alert: it is the only record of its change. The proof of the repair is `catalyst_audit_records_waiting` at 0, the log line `waiting records reached the stream`, and the records in the audit listing, each once.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
