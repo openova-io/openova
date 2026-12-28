@@ -210,7 +210,10 @@ LEGACY_POLICIES = {
                                    "secret/data/catalyst/*": ["read"], "secret/metadata/catalyst/*": R,
                                    "secret/data/openova/apps/*": ["read"], "secret/metadata/openova/apps/*": R,
                                    "secret/data/catalyst/tofu-phase0-archive": ["deny"],
-                                   "secret/metadata/catalyst/tofu-phase0-archive": ["deny"]}),
+                                   "secret/metadata/catalyst/tofu-phase0-archive": ["deny"],
+                                   # SOV-655: the parts of the archive, below its index.
+                                   "secret/data/catalyst/tofu-phase0-archive/*": ["deny"],
+                                   "secret/metadata/catalyst/tofu-phase0-archive/*": ["deny"]}),
     "external-secrets-push": (set(), {"secret/data/catalyst/newapi/admin-token": RW, "secret/metadata/catalyst/newapi/admin-token": RW,
                                    "secret/data/openova/apps/*": RW, "secret/metadata/openova/apps/*": RW}),
     "sso-bridge-write": (set(), {"secret/data/sso/*": ["create", "delete", "list", "read", "update"], "secret/metadata/sso/*": ["delete", "list", "read"]}),
@@ -446,6 +449,12 @@ path "secret/data/catalyst/tofu-phase0-archive" {
 }
 path "secret/metadata/catalyst/tofu-phase0-archive" {
   capabilities = ["read", "delete"]
+}
+path "secret/data/catalyst/tofu-phase0-archive/*" {
+  capabilities = ["read"]
+}
+path "secret/metadata/catalyst/tofu-phase0-archive/*" {
+  capabilities = ["read", "list", "delete"]
 }
 EOF
 # SEC-229: the blocks of the default handoverReaders, and the policy with them

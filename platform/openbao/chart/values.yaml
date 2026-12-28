@@ -365,7 +365,8 @@ kubernetesAuth:
   tokenMaxTTL: "24h"
   # ─── #3376 — catalyst-api handover-archive writer role ────────────────
   # The Sovereign's catalyst-api seals the phase0 tofu archive at
-  # secret/catalyst/tofu-phase0-archive (ReceiveTofuArchive) — the durable
+  # secret/catalyst/tofu-phase0-archive (ReceiveTofuArchive), in parts below
+  # that key and an index at the key, written last — the durable
   # handover marker the cutover's 425 gate keys on. It authenticates via
   # this Kubernetes-auth role (bound to the catalyst-api Pod's SA) and a
   # write policy scoped to secret/{data,metadata}/catalyst/*. No

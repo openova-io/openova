@@ -75,6 +75,8 @@ on:
   push:
     paths:
       - 'products/catalyst/bootstrap/api/**'
+      # The package the API writes the hand-over archive with (SOV-655).
+      - 'core/controllers/pkg/custodybundle/**'
       # The provisioner tests read the first-boot templates (cloudinit_path_test.go).
       - 'infra/providers/_shared/**'
       # TestZeroChangePlanPack packs the providers directory with the zero-change plan check.
@@ -105,6 +107,8 @@ on:
   pull_request:
     paths:
       - 'products/catalyst/bootstrap/api/**'
+      # The package the API writes the hand-over archive with (SOV-655).
+      - 'core/controllers/pkg/custodybundle/**'
       # The provisioner tests read the first-boot templates (cloudinit_path_test.go).
       - 'infra/providers/_shared/**'
       # TestZeroChangePlanPack packs the providers directory with the zero-change plan check.

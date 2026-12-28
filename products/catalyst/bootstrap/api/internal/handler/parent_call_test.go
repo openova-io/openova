@@ -124,9 +124,12 @@ func newParentCallSigner(t *testing.T) *handoverjwt.Signer {
 func TestReceiveTofuArchive_RepeatStartsNothing(t *testing.T) {
 	h := newTestHandler(t)
 	var seals, starts atomic.Int32
-	bao := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		seals.Add(1)
-		w.WriteHeader(http.StatusNoContent)
+	store := &fakeBaoKV{}
+	bao := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.URL.Path == archiveEntry {
+			seals.Add(1)
+		}
+		store.ServeHTTP(w, r)
 	}))
 	defer bao.Close()
 	c := openbao.New(bao.URL, "test-token")
