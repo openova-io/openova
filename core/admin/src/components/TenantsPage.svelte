@@ -37,7 +37,7 @@
   // the paid order again; nothing is charged. It is also offered while the
   // status is provisioning, for a launch whose message was lost.
   let launching = $state('');
-  const canLaunchAgain = (tenant: Tenant) => tenant.status === 'failed' || tenant.status === 'provisioning';
+  const canLaunchAgain = (tenant: Tenant) => tenant.status === 'failed' || tenant.status === 'provisioning' || tenant.launch_given_up;
   async function launchAgain(tenant: Tenant) {
     launching = tenant.id;
     error = '';
@@ -145,7 +145,10 @@
                 >
                   {tenant.status}
                 </span>
-                {#if tenant.status === 'failed' && tenant.failure_reason}
+                {#if tenant.launch_given_up}
+                  <p class="mt-1 max-w-xs text-xs text-[var(--color-danger)]">Paid, not launched yet</p>
+                {/if}
+                {#if (tenant.status === 'failed' || tenant.launch_given_up) && tenant.failure_reason}
                   <p class="mt-1 max-w-xs text-xs text-[var(--color-danger)]">{tenant.failure_reason}</p>
                 {/if}
               </td>
