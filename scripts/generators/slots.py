@@ -171,7 +171,7 @@ def generate(root):
             entry = expected_by_name.get(release_name)
             if entry is None:
                 verdict = "not declared"
-            elif set(str(x) for x in entry.get("depends_on") or []) == set(needs):
+            elif set(str(x) for x in entry.get("depends_on") or []) == {re.sub(r":=[^}]*", "", need) for need in needs}:
                 verdict = "same"
             else:
                 verdict = "differs"

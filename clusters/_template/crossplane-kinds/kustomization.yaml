@@ -1,0 +1,9 @@
+# The folder of the Flux Kustomization crossplane-kinds
+# (clusters/_template/root/base-primary/crossplane-kinds.yaml, SOV-643): one
+# ConfigMap that says what the gate is. That Kustomization is a gate made of
+# health checks; the folder is not empty because kustomize refuses an empty one
+# (`kustomization.yaml is empty`).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - gate.yaml

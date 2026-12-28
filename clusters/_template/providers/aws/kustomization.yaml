@@ -1,5 +1,5 @@
 # The overlay of the AWS provider pack: the releases that only an AWS
-# Sovereign runs, and the pack's Compositions. The Flux Kustomization
+# Sovereign runs, and the pack's values documents. The Flux Kustomization
 # provider-pack (clusters/_template/root/base-primary/provider-pack.yaml)
 # applies this folder in every region. A bootstrap-kit entry is the release
 # part of a slot file of the shared kit, named where it lies, and builds
@@ -9,9 +9,11 @@
 # cloud's render holds anything of it. Slot 55e (the cloud controller, which
 # routes the pods of the workers) is not here: this folder is applied as a
 # whole and holds kinds that the kit installs, so it cannot come in front of
-# the kit; variables/ applies slot 55e. A compositions/ entry
-# is one Composition of contract C6, named <contract>-<implementation> as
-# its file. A values/ entry is the document
+# the kit; variables/ applies slot 55e. The pack's Compositions are
+# in compositions/, applied by the Kustomization provider-compositions once
+# Crossplane's kinds are there: a kind that is not there at first boot must not
+# be listed here, it would keep every release of this folder away (SOV-643).
+# A values/ entry is the document
 # provider-values-<release> that one release of the shared kit reads through
 # an optional valuesFrom entry. The kit keys this cloud gives every region
 # (the cloud's API domain among them) are in variables/ beside this file,
@@ -23,6 +25,4 @@ kind: Kustomization
 resources:
   - sources
   - ../../bootstrap-kit/55d-bp-aws-ebs-csi.yaml
-  - compositions/nodepool-native.yaml
-  - compositions/waf-coraza.yaml
   - values/provider-values-bp-machine-operations.yaml
