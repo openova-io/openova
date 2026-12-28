@@ -2045,14 +2045,7 @@ run "seal_volume_bytes_paid_without_a_change_of_behaviour" {
 # Every region has a front door of its own for the applications of the
 # Organizations, published as consoleAddress in the network registry.
 run "every_region_publishes_its_console_address" {
-  command = apply
-
-  plan_options {
-    target = [
-      hcloud_load_balancer.main, hcloud_load_balancer.console, hcloud_load_balancer.secondary,
-      hcloud_load_balancer_service.secondary_console_http, hcloud_load_balancer_service.secondary_console_https,
-    ]
-  }
+  command = plan
 
   override_resource {
     target = hcloud_load_balancer.main
@@ -2091,7 +2084,7 @@ run "every_region_publishes_its_console_address" {
   }
 
   assert {
-    condition     = jsonencode([for k in local.all_region_keys : [local.region_code[k], local.network_registry_edge[k], local.network_registry_console[k]]]) == jsonencode([["nbg1", "198.51.100.10", "198.51.100.11"], ["hel1", "198.51.100.12", "198.51.100.13"]])
+    condition     = jsonencode([for r in jsondecode(output.network_registry).regions : [r.code, r.edgeAddress, r.consoleAddress]]) == jsonencode([["nbg1", "198.51.100.10", "198.51.100.11"], ["hel1", "198.51.100.12", "198.51.100.13"]])
     error_message = "network_registry must publish the gateway's and the console gateway's address of each region."
   }
   assert {
