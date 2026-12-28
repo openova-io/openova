@@ -13,6 +13,8 @@ on:
       - 'core/admin/**'
       - 'core/marketplace/**'
       - 'products/catalyst/bootstrap/**'
+      # The package the API writes the hand-over archive with (SOV-655).
+      - 'core/controllers/pkg/custodybundle/**'
       - 'products/catalyst/chart/**'
       - 'infra/providers/**'
       - 'scripts/check-console-bundle.sh'
