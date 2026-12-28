@@ -37,6 +37,9 @@ Secrets. A Role in the release namespace covers its leader-election Lease. On
 port 8082, behind the Service of the same name, it answers with the version of
 the SSH access key in the ConfigMap `machine-access`: the Plan `node-ssh-trust`
 of `bp-system-upgrade-controller` runs on every node when that version changes.
+At a second path it answers with the version of the key pair of the etcd
+snapshots in the ConfigMap `etcd-snapshot-key`, for the Plan of the same name on
+the control-plane nodes; the ConfigMap holds a version, never the pair.
 The chart also renders the built-in source `nodes` (type `nodes`) in namespace
 `catalyst-infra`.
 
