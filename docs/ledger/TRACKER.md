@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T10:15:04Z` |
+| Last refreshed | `2026-12-28T10:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -309,6 +309,8 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-28T09:23 | [#11716](https://github.com/openova-io/openova/pull/11716) | #7087 | docs(plan): faults of a pair's install, reader rows and an A |
 | 2026-12-28T09:48 | [#11713](https://github.com/openova-io/openova/pull/11713) | #7087 | docs(plan): the tasks merged on 28 December carry their merg |
+| 2026-12-28T10:16 | [#11680](https://github.com/openova-io/openova/pull/11680) | #7087 | fix(postgres): a follower region runs no shared database bef |
+| 2026-12-28T10:17 | [#11677](https://github.com/openova-io/openova/pull/11677) | #7087 | fix(catalyst-api): retry the owner's own access until Git is |
 | 2026-12-28T09:55 | [#11652](https://github.com/openova-io/openova/pull/11652) | #7087 | fix(system-upgrade-controller): a Plan's Job runs beside the |
 | 2026-12-28T06:00 | [#11649](https://github.com/openova-io/openova/pull/11649) | wrong(CTL-650) |  |
 | 2026-12-28T06:44 | [#11648](https://github.com/openova-io/openova/pull/11648) | #7087 | docs(plan): faults of a pair's install, reader rows and CTL- |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-28T03:52 | [#11514](https://github.com/openova-io/openova/pull/11514) | #7087 | docs(adr): Organization records change in one PostgreSQL tra |
 | 2026-12-27T23:18 | [#11511](https://github.com/openova-io/openova/pull/11511) | #7087 | docs(plan): rows for the 21 tasks of the gate, access, datab |
 | 2026-12-28T09:09 | [#11508](https://github.com/openova-io/openova/pull/11508) | #7087 | fix(console): the filled buttons of the resource pages are r |
-| 2026-12-28T09:08 | [#11507](https://github.com/openova-io/openova/pull/11507) | #7087 | fix(console): the sign-in page says what it opens and shows  |
-| 2026-12-28T09:07 | [#11502](https://github.com/openova-io/openova/pull/11502) | #7087 | feat(continuum): measure a declared loss of the writer regio |
 
 ---
 
