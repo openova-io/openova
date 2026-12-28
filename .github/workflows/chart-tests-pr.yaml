@@ -122,6 +122,7 @@ on:
       - 'core/controllers/organization/cmd/main.go'
       - 'core/controllers/organization/internal/gitops/manifests.go'
       - 'core/controllers/organization/internal/gitops/org_tenant.go'
+      - 'core/controllers/organization/internal/iacbootstrap/git_client_store.go'
       - 'core/controllers/organization/internal/iacbootstrap/openbao_store.go'
       - 'core/controllers/pkg/offer/offer.go'
       - 'core/services/alert-relay/relay/relay.go'

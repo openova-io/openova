@@ -99,7 +99,10 @@ spec:
 #   - the cutover's ownership-pivot step (namespace catalyst, pod label
 #     cutover.openova.io/step=ownership-pivot): it writes the cloud's values
 #     into EVERY region's OpenBao (SOV-420). Any other catalyst Pod is not
-#     admitted.
+#     admitted;
+#   - the organization-controller of any region (namespace catalyst-system):
+#     it writes the id and secret of a product's Git client into the OpenBao
+#     of the region whose Git server issued them (SVC-638).
 # enableDefaultDeny false (#7901): these two policies only ADD their allow.
 # Without the field, a policy with rules denies everything else in its
 # direction for the pods it selects. On a fresh installation
@@ -147,6 +150,12 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: catalyst
             k8s:cutover.openova.io/step: ownership-pivot
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: catalyst-system
+            k8s:app.kubernetes.io/name: organization-controller
           matchExpressions:
             - key: io.cilium.k8s.policy.cluster
               operator: Exists

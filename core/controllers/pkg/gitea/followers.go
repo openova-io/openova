@@ -129,6 +129,17 @@ func (m *followerMemo) record(region, key string, err error) {
 	m.done[key] = true
 }
 
+// forget drops the memory of a copy, so that a repository made again under the
+// same name is copied again.
+func (m *followerMemo) forget(key string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.done, key)
+}
+
 // follower returns the client of one follower's Git server: Basic auth with
 // the admin credential, the HTTP client of c.
 func (c *Client) follower(f Follower) *Client {

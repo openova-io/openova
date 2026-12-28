@@ -17,8 +17,37 @@ const groupMembersPage = 100
 
 // kcUser is the part of a Keycloak user this file reads.
 type kcUser struct {
-	ID    string `json:"id"`
-	Email string `json:"email"`
+	ID            string `json:"id"`
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"emailVerified"`
+}
+
+// GroupMember is one person of an Organization's group.
+type GroupMember struct {
+	ID            string // the subject of the person's sign-in
+	Email         string
+	EmailVerified bool
+}
+
+// GroupMembers returns every member of the group, or an error; never a part
+// of them.
+func (k *LiveKeycloak) GroupMembers(ctx context.Context, groupID string) ([]GroupMember, error) {
+	if strings.TrimSpace(groupID) == "" {
+		return nil, fmt.Errorf("keycloak: group members: the group id is empty")
+	}
+	tok, err := k.serviceAccountToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	users, err := k.groupMembers(ctx, tok, url.PathEscape(k.realm), groupID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]GroupMember, 0, len(users))
+	for _, u := range users {
+		out = append(out, GroupMember(u))
+	}
+	return out, nil
 }
 
 // ownerEmails returns the e-mail of every entry of the owner roster of org.

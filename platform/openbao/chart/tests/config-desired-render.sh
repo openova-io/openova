@@ -39,7 +39,8 @@
 #       +/shared/binding-* for the Jobs of bp-object-bucket (object-bucket of
 #       seaweedfs), and organization-controller (CTL-126), the same on the
 #       robot tokens catalyst-system/sa/catalyst-api-cutover-driver/
-#       gitea-robot-* alone, for catalyst-organization-controller of
+#       gitea-robot-* and (SVC-638) a product's Git client
+#       +/sa/+/git-client-*, for catalyst-organization-controller of
 #       catalyst-system, model-upstream-key (AIP-321), the same on
 #       model-gateway/sa/model-meter/upstream-key/e1 alone, for the Job
 #       model-meter-upstream-key of bp-model-gateway, never for the meter
@@ -360,7 +361,7 @@ producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' 'ax
 producer_text '+/shared/binding-*' 'pack-x/sa/probe/binding-x/e1' > "$TMP/want-binding.hcl"
 producer_text '+/shared/sso-oidc/e1' > "$TMP/want-sso.hcl"
 producer_text '+/shared/binding-*' > "$TMP/want-object-bucket.hcl"
-producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' > "$TMP/want-org.hcl"
+producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' '+/sa/+/git-client-*' > "$TMP/want-org.hcl"
 producer_text 'model-gateway/sa/model-meter/upstream-key/e1' > "$TMP/want-model-upstream.hcl"
 producer_text 'notification/sa/notification/mail-login/e1' > "$TMP/want-notification-mail.hcl"
 producer_text 'flux-system/sa/release-sync/registry-login/e1' > "$TMP/want-release-sync-login.hcl"
@@ -390,7 +391,7 @@ check "C8 default producer-binding (SVC-270): create + update on +/shared/bindin
   same_policy "$TMP/default.yaml" producer-binding "$TMP/want-object-bucket.hcl"
 check "C8 default role producer-binding binds object-bucket of seaweedfs, the Jobs of bp-object-bucket, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-binding '{"audience":"openbao","bound_service_account_names":["object-bucket"],"bound_service_account_namespaces":["seaweedfs"],"max_ttl":"1h","policies":["producer-binding"],"ttl":"15m"}'
-check "C8 default producer-organization-controller (CTL-126): create + update on the robot tokens gitea-robot-* below catalyst-api's subtree and nothing else, read + delete on their metadata, update on their destroy/, no read" \
+check "C8 default producer-organization-controller (CTL-126, SVC-638): create + update on the robot tokens gitea-robot-* below catalyst-api's subtree and on the Git clients +/sa/+/git-client-*, nothing else, read + delete on their metadata, update on their destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-organization-controller "$TMP/want-org.hcl"
 check "C8 default role producer-organization-controller binds catalyst-organization-controller of catalyst-system, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-organization-controller '{"audience":"openbao","bound_service_account_names":["catalyst-organization-controller"],"bound_service_account_namespaces":["catalyst-system"],"max_ttl":"1h","policies":["producer-organization-controller"],"ttl":"15m"}'
@@ -663,6 +664,26 @@ for p in hw-b hw-c; do
   check "C13 with peers: role sovereign-ops on jwt-peer-$p accepts that peer's token for policy sovereign-ops-peer alone, 15m / 1h" \
     test "$(desired "$TMP/hr-peers.yaml" "auth.jwt-peer-$p.role.sovereign-ops.json" | jq -c -S .)" \
     = '{"bound_audiences":["openbao-peer-sovereign-ops"],"bound_claims":{"openova_region":"'"$p"'"},"role_type":"jwt","token_max_ttl":"1h","token_policies":["sovereign-ops-peer"],"token_ttl":"15m","user_claim":"sub"}'
+done
+# SVC-638: the organization-controller writes a product's Git client into every
+# region's OpenBao: its identity token here, a role of that one pattern at each
+# peer, and nothing of it without peers.
+{ cat "$TMP/want-org.hcl"; printf 'path "identity/oidc/token/openbao-peer-git-client" {\n  capabilities = ["read"]\n}\n'; } > "$TMP/want-org-peers.hcl"
+producer_text '+/sa/+/git-client-*' > "$TMP/want-git-client.hcl"
+check "C13 git-client without peers: no object of it" test -z "$(ops_named "$TMP/default.yaml" git-client)"
+check "C13 git-client with peers: policy producer-organization-controller also mints identity token openbao-peer-git-client" \
+  same_policy "$TMP/hr-peers.yaml" producer-organization-controller "$TMP/want-org-peers.hcl"
+check "C13 git-client with peers: no other policy mints that token" \
+  test "$(grep -c -F 'identity/oidc/token/openbao-peer-git-client' "$TMP/hr-peers.yaml")" = 1
+check "C13 git-client with peers: policy git-client-peer writes +/sa/+/git-client-* and reads no value" \
+  same_policy "$TMP/hr-peers.yaml" git-client-peer "$TMP/want-git-client.hcl"
+check "C13 git-client with peers: the identity role names this region, 15m, and the key allows its client" \
+  test "$(desired "$TMP/hr-peers.yaml" identity.oidc.role.openbao-peer-git-client.json | jq -c -S .)$(desired "$TMP/hr-peers.yaml" identity.oidc.key.openbao-peer-push.json | jq -r '.allowed_client_ids | index("openbao-peer-git-client") != null')" \
+  = '{"client_id":"openbao-peer-git-client","key":"openbao-peer-push","template":"{\"openova_region\":\"hw-a\"}","ttl":"15m"}true'
+for p in hw-b hw-c; do
+  check "C13 git-client with peers: role git-client on jwt-peer-$p accepts that peer's token for policy git-client-peer alone, 15m / 1h" \
+    test "$(desired "$TMP/hr-peers.yaml" "auth.jwt-peer-$p.role.git-client.json" | jq -c -S .)" \
+    = '{"bound_audiences":["openbao-peer-git-client"],"bound_claims":{"openova_region":"'"$p"'"},"role_type":"jwt","token_max_ttl":"1h","token_policies":["git-client-peer"],"token_ttl":"15m","user_claim":"sub"}'
 done
 check "C13 with peers: the objects of sovereign-ops are its policy, sovereign-ops-peer, its role, the identity role and one role per peer, once each, every policy first" \
   test "$(ops_named "$TMP/hr-peers.yaml" sovereign-ops | cut -d' ' -f1,2)" = "$(printf 'write sys/policies/acl/sovereign-ops\nwrite sys/policies/acl/sovereign-ops-peer\nwrite auth/kubernetes/role/sovereign-ops\nwrite identity/oidc/role/openbao-peer-sovereign-ops\nwrite auth/jwt-peer-hw-b/role/sovereign-ops\nwrite auth/jwt-peer-hw-c/role/sovereign-ops')"

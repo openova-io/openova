@@ -1536,6 +1536,69 @@ manifests:
 
 A chart that builds the name with its fullname helper states `fullname: { name: <chart name>, overridable: <true when it takes fullnameOverride> }`. A chart that names the Cluster after the Application states `applicationSuffix`; one that names a Cluster per region states `regionNames`, the path of its map region to name. The CRD describes every field. A test fails when a chart of this repository renders a Cluster and its Blueprint has no declaration, or the other way round. A Blueprint without the declaration is fenced by what the cluster shows: its Clusters are read live, so the first start of its pods waits for that read.
 
+### 3.4b A product that works with code: its client at the Git server
+
+A product that lets each person connect to the Organization's Git server declares one ConfigMap in its release, in the Organization's namespace, next to the one that declares its sign-in client. The declaration is the same in every region the product runs in:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: workspace-git
+  labels: { git.openova.io/app-registration: "true" }
+data:
+  client.json: |
+    {"name": "Workspace",
+     "redirectUri": "https://<the product's host>/<its callback path>",
+     "scopes": ["openid", "read:user", "write:repository"],
+     "serviceAccount": "workspace"}
+```
+
+| Field | Rule |
+|---|---|
+| `name` | What the consent page shows, 1 to 60 letters, digits, spaces, dots and hyphens. The page adds the owner in brackets |
+| `redirectUri` | One exact `https` address, without a wildcard, a fragment or user information. The Git server returns to no other address |
+| `scopes` | One or more of `openid`, `profile`, `email`, `read:user`, `read:organization`, `read:repository`, `write:repository`, `read:issue`, `write:issue`. A declaration of what the product needs, not a limit: see Consent below |
+| `serviceAccount` | The product's own ServiceAccount, never `default`. It alone reads the id and the secret |
+
+The label alone marks the declaration, whatever its value: `"false"` registers too. To withdraw, remove the label or the ConfigMap.
+
+The organization-controller registers the product at the Git server of every region and keeps the registration equal to the declaration:
+
+- **Id and secret.** Each region has its own client. Its values `client_id` and `client_secret` lie in the secret store of the same region at `mounted/data/<namespace>/sa/<serviceAccount>/git-client-<ConfigMap name>/e1`. The product mounts them with a `SecretProviderClass` and `roleName: workload`, as any other Tier B value ([`SECURITY.md`](SECURITY.md) §3). The values appear after the first pass, so the pod waits for them.
+- **Consent.** The product runs the authorization code flow and sends a PKCE challenge (`S256`) with every request; it asks for the scopes it declared and no others.
+- **What a consent gives.** The person's whole right at the Git server, writing included, whatever scopes the product declared; for an administrator that is the administrator's right. The Git server the platform ships (Gitea 1.22.3) keeps no scopes with a registration and does not enforce those of a request, so the scopes are only a declaration until a Git server version that enforces them is in use. A product tells the person so before it sends them to the consent, never presents a `read:` scope as a limit, and keeps the token as it would keep that person's password.
+- **A changed declaration** changes the registration and gives it a new secret. The product reads the mounted file at each use, or restarts when it changes.
+- **A removed ConfigMap** takes the secret and the registration away in every region, and with the registration the grants people gave. The controller removes nothing while it cannot read the declarations of every region.
+- **A wrong declaration** is refused with an Event `GitClientRefused` on the ConfigMap that names the reason (`kubectl describe configmap <name>`). An earlier correct registration stays. The regions must declare the same client; while they differ, during an upgrade, the reason says so, and a change in either region starts the next pass. A region that cannot be read is not compared: the declaration of the regions that were read then applies in every region, and a difference is refused once that region answers. The cluster drops an Event after its usual time; the controller's log line `git client refused` keeps the reason.
+
+### 3.4c The people of an Organization at its Git server
+
+Every person of an Organization (`spec.owners`) is a member at the Git server and finds the repository `work` there. The organization-controller keeps both; there is no step by hand. A person needs no account first: the controller makes it, bound to the person's sign-in, so the first sign-in opens it as a member.
+
+| Role | Team | Code, issues, pull requests of `work` | Releases, wiki, projects of `work` |
+|---|---|---|---|
+| `owner`, `admin` | `administrators` | write | write |
+| `developer` | `developers` | write | read |
+| `viewer` | `viewers` | read | read |
+
+- **What stays closed.** `catalyst-tenant`, the repository of the desired state: people change it through the platform. Nobody gets the administrator's right on a repository, so the settings of `work` (members, protected branches, webhooks) are the platform's.
+- **A changed role** moves the person to the other team. **A person who leaves** the list is out of the Organization at the Git server, and so out of `work`, at the next pass that reaches this step; the change of the list starts one. The step comes after the identity, the desired state and the Flux steps: while the Organization reports a fault in one of them, a person who left still has access. Repair that fault first, or take the person out at the Git server. A person added by hand at the Git server is taken out too. The accounts of the platform itself are never touched. A fork or a clone a person made of `work` stays with that person.
+- **A deleted Organization.** Its people leave the Git server and `work` is deleted, in every region, before the name can be used again. **There is no way back: copy what must be kept before the deletion.** When a region does not answer, the Organization stays in deletion and its condition `Deleting` says `GitAccessNotClosed` with the region and the fault; the controller tries again by itself, at growing intervals.
+- **An empty list** removes nobody, and so does a list that cannot be read: name at least one owner.
+- **Two regions.** People work at the Git server of the region that writes. The repositories are copied to the other region; **issues and pull requests are not** ([ADR-0027](adr/0027-region-loss-contract.md)). When the first region is lost, they are lost with it. The first page of `work` says so.
+
+The condition `GitMembersReady` of the Organization says how it stands (`kubectl describe organization <name>`):
+
+| Reason | Meaning | What to do |
+|---|---|---|
+| `GitMembersSynced` | The members are the member list, and nobody else | Nothing |
+| `GitMembersIncomplete` | The message names each person who is not a member yet, or a region that does not answer | The person verifies the address, or the account that holds it at the Git server is renamed or removed by the administrator (also when the person's identity was made anew and the account is still bound to the old one). The controller looks again within ten minutes |
+| `GitMembersFailed` | A call to the Git server or to the identity service failed; the message is its answer | Repair what the message names; the controller tries again by itself |
+| `NoMembersNamed` | The member list is empty | Name at least one owner |
+
+A message that says the sign-in source is not there yet, long after the installation: compare the id of the source (Site Administration, Authentication Sources) with the chart value `controllers.organization.giteaSignInSourceId`, 1 by default.
+
 ### 3.5 Dependencies
 
 Hard, conditional, and reference dependencies all supported. Catalyst installs hard deps automatically; conditional deps are skipped if the predicate is false; reference deps resolve to a sibling Application in the same Environment.
