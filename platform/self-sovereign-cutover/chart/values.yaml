@@ -1861,7 +1861,7 @@ upstreamFlip:
 
 # Step 03x (ownership-pivot, templates/03x-ownership-pivot-job.yaml): the
 # ServiceAccount (also the OpenBao login role), the Sovereign's OpenBao, and the
-# Secrets in flux-system the step reads through the API server (it mounts none):
+# Secrets in flux-system the step reads through the API server (it mounts neither):
 # the bucket's key pair and the bootstrap cloud key the provider's module writes.
 # The keys of each provider are in core/cmd/sovereign-ops/internal/pivot.
 ownershipPivot:
