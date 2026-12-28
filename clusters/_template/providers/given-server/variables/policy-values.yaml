@@ -1,0 +1,23 @@
+# The policy values this pack starts with: the document that the release
+# bp-kyverno-policies (slot 27a) reads. It switches one policy off and leaves
+# every other one as the chart has it.
+#
+# forbid-local-path-storage refuses every volume on a machine's own disk,
+# because a cloud replaces a machine and its disk is gone. Here the machine is
+# the only one there is and its disks hold all the data, so the pack's one
+# storage class would be refused.
+#
+# ssa IfNotPresent: Flux makes the document when it is absent and never writes
+# it again, so what the owner sets later on the policy page stays.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: compliance-policy-values
+  namespace: flux-system
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+data:
+  values.yaml: |
+    compliancePolicies:
+      forbidLocalPath:
+        enabled: false

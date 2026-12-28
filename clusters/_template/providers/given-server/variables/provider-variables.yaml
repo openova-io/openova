@@ -1,0 +1,33 @@
+# The constant kit keys of this pack (CLD-202), read first by bootstrap-kit.
+# A later source wins: a key in sovereign-variables keeps its value there.
+#
+# The one machine is its own front door: every port below is a host port on it,
+# and nothing makes a node port. No load-balancer pool is given: a pool that
+# holds the machine's own address takes that address away from the machine.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: provider-variables
+  namespace: flux-system
+data:
+  CILIUM_CLUSTERMESH_PROXY_ENABLED: "true"
+  CILIUM_GATEWAY_HOSTNETWORK_ENABLED: "true"
+  # The DNS server binds host port 53 on the node that carries the label
+  # catalyst.openova.io/node-role=edge, which is the one machine.
+  POWERDNS_DNSDIST_HOSTPORT: "true"
+  POWERDNS_DNSDIST_EDGE_ONLY: "true"
+  # The console Gateway shares the machine with the Sovereign's Gateway, so it
+  # takes other ports.
+  CONSOLE_GATEWAY_HTTPS_PORT: "8443"
+  CONSOLE_GATEWAY_HTTP_PORT: "8080"
+  SOVEREIGN_GATEWAY_HTTPS_PORT: "443"
+  SOVEREIGN_GATEWAY_HTTP_PORT: "80"
+  # bp-chargeback (slot 13f) refuses an empty cloud domain at its start. There is
+  # no cloud here: a name that never resolves (RFC 6761).
+  CLOUD_API_DOMAIN: "no-cloud.invalid"
+  # The release of this pack that brings the default StorageClass; storage-ready
+  # (slot 15b) waits for it.
+  STORAGE_DRIVER_RELEASE: "local-path"
+  # The deny-egress hold of the cutover leaves nothing open to a cloud here
+  # (SOV-679). The empty list says so; without the key the step refuses to begin.
+  PROVIDER_API_ENDPOINTS_YAML: '[]'

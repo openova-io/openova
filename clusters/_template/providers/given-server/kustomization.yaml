@@ -1,0 +1,9 @@
+# The overlay of the provider pack given-server. The Flux Kustomization
+# provider-pack (clusters/_template/root/base-primary/provider-pack.yaml)
+# applies this folder: the storage class of the pack. The other folders beside
+# it are read by Kustomizations of their own (variables/, sovereign-tls/,
+# compositions/), and overlay-check/ is the mark of an overlay.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - storage/local-path.yaml
