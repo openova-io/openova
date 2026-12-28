@@ -72,8 +72,8 @@ locals {
   # The object store: one outside the machine when its owner names it, else the
   # one the kit installs (slot 18), whose keys the kit makes itself.
   object_storage_endpoint = var.object_storage_endpoint != "" ? var.object_storage_endpoint : "http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333"
-  object_storage_region   = var.object_storage_region
-  object_storage_bucket   = var.object_storage_bucket != "" ? var.object_storage_bucket : local.name_prefix
+  object_storage_region   = coalesce(var.object_storage_region, "us-east-1")
+  object_storage_bucket   = coalesce(var.object_storage_bucket, var.object_storage_bucket_name, local.name_prefix)
 
   node_content_pinned = var.node_content_digest != ""
 

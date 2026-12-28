@@ -26,11 +26,11 @@ spec:
       - {key: server_selinux_permissive, label: "true lets the installation set SELinux to permissive", secret: false, required: false, pattern: "^(true|false)$"}
       - {key: server_pod_cidr, label: "Range for the Pods, when 10.42.0.0/16 is taken in your network", secret: false, required: false}
       - {key: server_service_cidr, label: "Range for the Services, 10.96.0.0/16 to 10.111.0.0/16, when 10.96.0.0/16 is taken", secret: false, required: false}
-      - {key: backup_endpoint, label: "Object store outside the server for the backups, https address", secret: false, required: false}
-      - {key: backup_region, label: Region of that object store, secret: false, required: false}
-      - {key: backup_bucket, label: Bucket of that object store, secret: false, required: false}
-      - {key: backup_access_key, label: Access key of that object store, secret: true, required: false}
-      - {key: backup_secret_key, label: Secret key of that object store, secret: true, required: false}
+      - {key: object_storage_endpoint, label: "Object store outside the server for the backups, https address", secret: false, required: false}
+      - {key: object_storage_region, label: Region of that object store, secret: false, required: false}
+      - {key: object_storage_bucket, label: Bucket of that object store, secret: false, required: false}
+      - {key: object_storage_access_key, label: Access key of that object store, secret: true, required: false}
+      - {key: object_storage_secret_key, label: Secret key of that object store, secret: true, required: false}
   regions:
     - {code: site-1, label: "Where the server stands", location: "Where the server stands", zones: [site-1a], defaultZone: site-1a}
   compute:
@@ -51,5 +51,4 @@ spec:
   bootstrap: {userDataLimitBytes: 0, controlPlaneNeedsNodeContent: true}
   identity: {mode: supplied, ownKey: {keyIdField: "", keySecretField: ""}}
   capabilities: {multiRegion: false, multiCloudRegion: false}
-  machines: {snapshot: false}
   day2: {contracts: []}

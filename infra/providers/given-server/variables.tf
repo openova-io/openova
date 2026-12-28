@@ -389,13 +389,19 @@ variable "object_storage_endpoint" {
 
 variable "object_storage_region" {
   type        = string
-  description = "Region of the object store."
-  default     = "us-east-1"
+  description = "Region of the object store. The engine writes the request's. Empty: us-east-1, the name the kit's store answers to."
+  default     = ""
 }
 
 variable "object_storage_bucket" {
   type        = string
-  description = "Bucket of the object store outside the machine. Empty: the name prefix of this deployment."
+  description = "Bucket of the object store outside the machine, as its owner named it. Empty: object_storage_bucket_name."
+  default     = ""
+}
+
+variable "object_storage_bucket_name" {
+  type        = string
+  description = "Name the engine derives for a bucket of this deployment, for the store of the kit. Empty: the name prefix of this deployment."
   default     = ""
 }
 
