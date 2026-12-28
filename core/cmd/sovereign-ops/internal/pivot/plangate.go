@@ -12,7 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
+	"github.com/openova-io/openova/core/controllers/pkg/cloudkey"
 )
 
 // planVerdict is the plan gate's reading of one plan; why is the sentence of
@@ -88,6 +88,9 @@ func (p *pivot) planHolds(_ context.Context) (bool, string, error) {
 	if s := p.status[keyPlanSerial]; s != p.status[keyStateSerial] {
 		return false, fmt.Sprintf("it was made on serial %q of the state and the pushed serial is %q", s, p.status[keyStateSerial]), nil
 	}
+	if p.status[keyPlanKey] != cloudkey.Fingerprint(p.kit.provider, p.own) {
+		return false, "it was not made with the key the Sovereign has now", nil
+	}
 	return true, "made at revision " + p.kit.revision + " on serial " + p.status[keyStateSerial] + ": " + p.status[keyPlanSummary], nil
 }
 
@@ -130,7 +133,7 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 		return "", nil, fmt.Errorf("refused, nothing applied (%s): %s", summary, v.why)
 	}
 	return "passed: " + summary, map[string]string{keyPlanGateAt: p.d.now().UTC().Format("2006-01-02T15:04:05Z"), keyPlanSummary: summary,
-		keyPlanRevision: p.kit.revision, keyPlanSerial: p.status[keyStateSerial], ownerwait.KeyRequest: ""}, nil
+		keyPlanRevision: p.kit.revision, keyPlanSerial: p.status[keyStateSerial], keyPlanKey: cloudkey.Fingerprint(p.kit.provider, p.own)}, nil
 }
 
 // fetchTree fetches the tree of the running revision into the folder plan of

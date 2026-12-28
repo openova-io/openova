@@ -1384,9 +1384,11 @@ run "post_back_render_fits_the_size_guards_with_room" {
     sovereign_subdomain     = "ae1r3b3eqk10j5wbg8ulhppktid7yj0g9"
     ssh_public_key          = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfxPSrXwdxgFhS9hMbVHdAee21BJZFReoM9QleQIH1OM sovereign-admin"
     variables = {
+      "CLOUD_CREDENTIAL_FINGERPRINT"       = "63c610bbef158285b67a79c895b7be25d770d85a892d41456d361751dd172998"
       "CLOUD_CREDENTIAL_MODE"              = "supplied"
       "CLOUD_CREDENTIAL_ROTATION_NONCE"    = ""
       "CLOUD_CREDENTIAL_ROTATION_SCHEDULE" = "0 2 1 * *"
+      "CLOUD_CREDENTIAL_SHARED"            = "false"
       "DNS_MODE"                           = "delegated"
       "DNS_UPSTREAM_API_URL"               = ""
       "GITOPS_REPO_URL"                    = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"

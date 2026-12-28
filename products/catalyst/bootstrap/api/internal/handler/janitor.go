@@ -110,6 +110,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudkeyuse"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
@@ -382,8 +383,23 @@ type janitorStats struct {
 // reapDeployment is the cleanup primitive used by the janitor. It
 // mirrors the wipe handler's local-cleanup steps (kubeconfig, tofu
 // workdir, record) WITHOUT calling cloud-provider destroy — see file
-// header for rationale. Idempotent.
+// header for rationale. Idempotent. The cloud key of a record whose Sovereign
+// may still run is kept first (cloudkeyuse.DeletedRecord), as the record-only
+// delete does, and nothing is reaped when that fails. A failed-too-long record
+// comes here only once its cloud was read and holds nothing (gateFailedReap).
 func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
+	if v, ok := h.deployments.Load(id); ok && h.store != nil && reason != "failed-too-long" {
+		if dep, ok := v.(*Deployment); ok && dep != nil {
+			dep.mu.Lock()
+			status, owner, req := dep.Status, dep.OwnerEmail, dep.Request
+			dep.mu.Unlock()
+			if kept, ok := cloudkeyuse.DeletedRecord(cloudkeyuse.HolderOf(id, status, owner, req, tofuWorkDir)); ok {
+				if err := h.store.KeepDeleted(kept); err != nil {
+					return fmt.Errorf("nothing was reaped: the fingerprint of the cloud key could not be kept: %w", err)
+				}
+			}
+		}
+	}
 	var firstErr error
 	addErr := func(label string, err error) {
 		if err != nil && !os.IsNotExist(err) {

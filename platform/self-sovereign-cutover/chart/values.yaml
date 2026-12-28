@@ -1814,7 +1814,7 @@ stepTimeouts:
   # work besides the wait below.
   parentReleaseSeconds: 900
   # Step 07's wait for the bring-up drivers of every region to run on the own
-  # key before the bootstrap key is revoked (credential-revoke, stage
+  # key before the bootstrap key is revoked (mode minted, credential-revoke, stage
   # propagate): a 15-minute interval of the bring-up releases, should the watch
   # label not render them at once, a roll and a margin. The template passes it
   # as --propagate-deadline and sets the Job's deadline to it plus

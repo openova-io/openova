@@ -177,8 +177,9 @@ export const CUTOVER_STEPS: readonly CutoverStepDef[] = [
     id: 'parent-release',
     label: 'Release the parent',
     description:
-      'Revoke the credential and the access of the parent, and record its ' +
-      'proof that it holds nothing of this Sovereign.',
+      'Remove the access of the parent and record its report on what it still ' +
+      'holds. The cloud key is the one the parent has known until this ' +
+      'Sovereign replaces it.',
   },
   {
     // LAST by design (#6214). The hold proves the END state — every Flux

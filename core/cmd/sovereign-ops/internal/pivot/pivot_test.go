@@ -282,32 +282,6 @@ func TestPushCases(t *testing.T) {
 	}
 }
 
-// TestSuppliedModeWaits: until the owner writes a key of the owner's own
-// account, the step fails as transient with CredentialRequired and does
-// nothing else; the bootstrap key written there does not count.
-func TestSuppliedModeWaits(t *testing.T) {
-	for name, set := range map[string]map[string]string{"no key": nil, "the bootstrap key": bootKey,
-		"a key without the secret": {"access_key": ownKeyFix["access_key"], "project_id": ownKeyFix["project_id"]}} {
-		t.Run(name, func(t *testing.T) {
-			w := newWorld(t, "huawei", "supplied")
-			if set != nil {
-				w.setOwnKey(set)
-			}
-			_, err := w.run()
-			if err == nil || !errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), "CredentialRequired: ") ||
-				!strings.Contains(err.Error(), "access_key, project_id, secret_key") {
-				t.Fatalf("want a transient CredentialRequired naming the keys, got %v", err)
-			}
-			if len(w.tofuArgs) != 0 || len(w.rotates) != 0 || w.status()["pivot.credential-install"] != "" {
-				t.Errorf("a waiting run ran tofu %v, rotated %d times or marked the step", w.tofuArgs, len(w.rotates))
-			}
-			w.setOwnKey(ownKeyFix)
-			_, err = w.run()
-			must(t, err)
-		})
-	}
-}
-
 // TestMintedModeStoresTheKey: provider-identity rotate makes the own key from
 // the bootstrap key, under one request id per deployment, and the run stores
 // it with its identity; a second run keeps it.

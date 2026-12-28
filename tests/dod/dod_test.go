@@ -341,6 +341,9 @@ func TestDoD_FirstFranchisedSovereign(t *testing.T) {
 		"workerCount":         1,
 		"haEnabled":           false,
 		"sshPublicKey":        cfg.SSHPublicKey,
+
+		// The cloud key of a test installation serves others too.
+		"cloudCredentialShared": true,
 	}
 	createURL := cfg.ConsoleURL + "/api/v1/deployments"
 	t.Logf("POST %s", createURL)
