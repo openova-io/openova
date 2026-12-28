@@ -101,6 +101,11 @@ Loop-safety: the redirect leaves this host entirely (auth.<fqdn> →
 console.<fqdn>), so it cannot re-enter itself. Port is explicit 443 — the
 #3310 class the bare-URL rule above already records, where Gateway API
 otherwise copies the cilium listener port into Location.
+
+NO `scheme` (AIP-619): since Cilium 1.20 a redirect that states https is served
+only to requests that did not arrive over https (the gateway's guard against
+redirect loops). On the HTTPS listener this rule then never matched and the
+account console answered again. Unset, the request's scheme stays.
 */}}
     - matches:
         - path:
@@ -112,7 +117,6 @@ otherwise copies the cilium listener port into Location.
       filters:
         - type: RequestRedirect
           requestRedirect:
-            scheme: https
             hostname: {{ printf "console.%s" .Values.sovereignFQDN | quote }}
             port: 443
             path:

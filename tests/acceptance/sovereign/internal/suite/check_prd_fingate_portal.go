@@ -256,7 +256,8 @@ func prtClientBody() []byte {
 const prtKCScript = `set -eu
 c=/tmp/gate-prd-g14.kcadm.$$
 trap 'rm -f "$c"' EXIT
-KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD" "$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" >/dev/null
+p=$(cat "$KC_BOOTSTRAP_ADMIN_PASSWORD_FILE")
+KC_CLI_PASSWORD="$p" "$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" >/dev/null
 kc() { "$k" "$@" --config "$c" -r "$REALM"; }
 case "$MODE" in up|down|absent) ;; *) exit 2 ;; esac
 if [ "$MODE" = absent ]; then

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -125,7 +126,8 @@ func (n *edgeNet) sorted(list []string) []string {
 // fakeEdgeNet answers a DNS query only on the "<network> <address>" keys of
 // answering, as a fake name server that behaves as its value names; every other
 // DNS dial is refused at once. A TCP probe connects only to the addresses of
-// open; every other one is refused at once. Nothing waits on the clock.
+// open and to port 6443, the control, but at an address open holds with a "-"
+// in front; every other one is refused at once. Nothing waits on the clock.
 func fakeEdgeNet(t *testing.T, answering map[string]nsBehaviour, open ...string) *edgeNet {
 	t.Helper()
 	n := &edgeNet{}
@@ -152,12 +154,10 @@ func fakeEdgeNet(t *testing.T, answering map[string]nsBehaviour, open ...string)
 			n.deadlines = append(n.deadlines, 0)
 		}
 		n.mu.Unlock()
-		for _, o := range open {
-			if o == address {
-				near, far := net.Pipe()
-				_ = far.Close()
-				return near, nil
-			}
+		if slices.Contains(open, address) || strings.HasSuffix(address, ":6443") && !slices.Contains(open, "-"+address) {
+			near, far := net.Pipe()
+			_ = far.Close()
+			return near, nil
 		}
 		return nil, errors.New("connection refused")
 	}
@@ -246,7 +246,7 @@ func TestEdgeListenersCheck(t *testing.T) {
 		}
 		wantTCP := []string{}
 		for _, ip := range []string{"203.0.113.1", "203.0.113.2"} {
-			for _, port := range []string{"443", "53", "80", "8080", "8443"} {
+			for _, port := range []string{"443", "53", "6443", "80", "8080", "8443"} {
 				wantTCP = append(wantTCP, ip+":"+port)
 			}
 		}
@@ -340,6 +340,14 @@ func TestEdgeListenersCheck(t *testing.T) {
 		r := fails(t, "edge-listeners", "203.0.113.2 answers on port 443 over tcp from outside")
 		if got := failedSteps(r); len(got) != 1 || !strings.HasPrefix(got[0], "region region-b:") {
 			t.Errorf("want only region b failed, got %q", got)
+		}
+	})
+
+	t.Run("silent public ports at an address no control reaches are not judged", func(t *testing.T) {
+		fakeEdgeNet(t, edgesAnswer(nil), "-203.0.113.2:6443")
+		r := fails(t, "edge-listeners", "203.0.113.2: not judged: port 6443, which must be open there, does not answer from here either, so a silent port says nothing: connection refused")
+		if got := failedSteps(r); len(got) != 1 || !strings.HasPrefix(got[0], "region region-b:") {
+			t.Errorf("want only region b not judged, got %q", got)
 		}
 	})
 

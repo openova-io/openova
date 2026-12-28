@@ -399,6 +399,10 @@ run "day2_facts_two_regions" {
     error_message = "CLD-173: the network and subnet facts must map each region code to the machine network and the region's /24; the security groups are empty."
   }
   assert {
+    condition     = output.day2_facts.control_plane_public_ips_json == jsonencode(output.control_plane_ips_per_region) && length(output.control_plane_ips_per_region) == 2
+    error_message = "control_plane_public_ips_json must map each region code to the public address of its control-plane node, as control_plane_ips_per_region does."
+  }
+  assert {
     condition     = jsondecode(output.day2_facts.k3s_server_url) == { "region-a" = "https://172.30.1.10:6443", "region-b" = "https://172.30.2.10:6443" }
     error_message = "CLD-173: k3s_server_url must map each region code to its control-plane machine, port 6443."
   }

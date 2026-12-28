@@ -73,3 +73,37 @@ func HostBelongsTo(host, orgDomain string) bool {
 	return orgDomain != "" && len(host) <= 253 && dnsName.MatchString(host) &&
 		(host == orgDomain || strings.HasSuffix(host, "."+orgDomain))
 }
+
+// The codes of a launch request whose address template gives no host. The
+// console reads them, so they are part of the answer's contract.
+const (
+	// CodeOrganizationRequired: the address is the one of an Organization and
+	// the request names none. Nothing is broken; an Organization is missing.
+	CodeOrganizationRequired = "organization-required"
+	// CodeHostnameUnresolved: the template itself gives no host.
+	CodeHostnameUnresolved = "hostname-unresolved"
+)
+
+// anyToken is one placeholder of an address template in a spelling the resolver
+// fills, {Name}, {{.Name}} or {{ .Name }}; orgToken is one that only an
+// Organization fills.
+var (
+	anyToken = placeholder("SovereignFQDN|AppName|OrgSlug|OrgDomain")
+	orgToken = placeholder("OrgSlug|OrgDomain")
+)
+
+func placeholder(names string) *regexp.Regexp {
+	n := "(?:" + names + ")"
+	return regexp.MustCompile(`\{` + n + `\}|\{\{\.` + n + `\}\}|\{\{ \.` + n + ` \}\}`)
+}
+
+// UnresolvedCode says why a template gave no host for org. A template with a
+// placeholder nobody knows stays unresolved with an Organization too, so it is
+// never answered with "make an Organization".
+func UnresolvedCode(template, org string) string {
+	if strings.TrimSpace(org) == "" && orgToken.MatchString(template) &&
+		!strings.ContainsAny(anyToken.ReplaceAllString(template, ""), "{}") {
+		return CodeOrganizationRequired
+	}
+	return CodeHostnameUnresolved
+}

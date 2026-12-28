@@ -89,7 +89,7 @@ export function ResourcesApplyPage() {
           </label>
           <button
             type="button"
-            className="rounded bg-[var(--color-brand-500,#6366f1)] px-4 py-2 text-sm text-white hover:opacity-90 disabled:opacity-40"
+            className="rounded bg-[var(--color-brand-500)] px-4 py-2 text-sm text-[var(--color-on-brand)] hover:bg-[var(--color-brand-400)] active:bg-[var(--color-brand-600)] disabled:opacity-40"
             onClick={() => mutation.mutate()}
             disabled={!yaml.trim() || mutation.isPending || !deploymentId}
             data-testid="apply-submit"

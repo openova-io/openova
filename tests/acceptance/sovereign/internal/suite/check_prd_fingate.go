@@ -517,7 +517,7 @@ func (r *fgtRun) signAs(ctx context.Context, csr, cn, urn string) (string, error
 	if strings.Count(sa, ".") != 2 {
 		return "", fmt.Errorf("the API server returned no token for %s/%s", r.c.org, fgtSA)
 	}
-	res, err := r.c.kubectl(r.region, ctx, strings.NewReader(fgtSignInput(sa, csr, cn, urn)), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
+	res, err := r.c.kubectl(r.region, ctx, strings.NewReader(secBaoEnv+fgtSignInput(sa, csr, cn, urn)), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
 	if err != nil {
 		return "", fmt.Errorf("the signing script in %s/%s failed; its output is not shown because it may hold a token or a key", secScopeBaoNS, pods[0])
 	}
@@ -1862,7 +1862,8 @@ if bao token revoke -self >/dev/null 2>&1; then echo revoked=yes; else echo revo
 const fgtKCScript = `set -eu
 c=/tmp/gate-prd-fingate.kcadm.$$
 trap 'rm -f "$c"' EXIT
-KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD" "$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" >/dev/null
+p=$(cat "$KC_BOOTSTRAP_ADMIN_PASSWORD_FILE")
+KC_CLI_PASSWORD="$p" "$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" >/dev/null
 kc() { "$k" "$@" --config "$c" -r "$REALM"; }
 case "$MODE" in
 user-up|user-down) what=users q=username ;;

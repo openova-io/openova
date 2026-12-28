@@ -11,7 +11,7 @@ name: foundation-gate
 #              every step of FND-G07 with its browser probe, so no session minted from the
 #              Sovereign's signer leaves the Job. The Job runs the suite image of the commit under
 #              test and a probe image, both by digest; the region kubeconfigs travel in a Secret of
-#              the run; the Job's Pods reach TCP 6443 and 443 of the install's own addresses only
+#              the run; the Job's Pods reach TCP 6443, 443, 80, 8080, 8443 and port 53 of the install's own addresses only
 #              (gate-parent-job.sh targets: the API servers of the kubeconfigs and the console and
 #              gateway hosts in the DNS, read on the hosted machine), through a NetworkPolicy of the
 #              run; the Job, its Secrets and that policy are deleted whatever happened. The outside dials of
@@ -21,8 +21,12 @@ name: foundation-gate
 #   harness    pull requests only: the row map guard (tools/guards/cmd/check-uat-row-map) and the self-test
 #              of the browser harness (products/catalyst/bootstrap/ui/e2e/gate/self-test/run.sh).
 #   candidate  with candidate_id only: scripts/release-candidate.sh verify; live needs it green.
-#   addresses  environment gate: reads the control-plane addresses of every region with kubectl
-#              (scripts/gate-outside-dial.py addresses), on its machine or in a Job on the parent;
+#   addresses  environment gate: reads the control-plane addresses of every region with kubectl, from its
+#              nodes or, when they state none, from the installation's own record (the suite's
+#              sovereign-acceptance outside-addresses, which NET-G01 and NET-G02 read with too; a
+#              candidate older than that subcommand: from its nodes or its network registry
+#              (scripts/gate-parent-job.sh region-addresses), and the summary says so), on its
+#              machine or in a Job on the parent;
 #              in parent execution it first builds or finds the images of the Job.
 #   outside    on a runner hosted by GitHub, whose address is in no list of the Sovereign's
 #              firewall: scripts/gate-outside-dial.py dial opens a TCP connection to port 6443 of
@@ -69,12 +73,15 @@ name: foundation-gate
 #              whose implementation is a folder of products/catalyst/bootstrap/ui/e2e/gate/ or
 #              core/marketplace/e2e/gate/, expected-fail or required, listed by the harness's own
 #              selector e2e/gate/checks.ts). On the hosted machine it creates three users in the realm
-#              sovereign of region A, gate-<run id>-run@ (sovereign-admins and sovereign-viewers),
-#              gate-<run id>-second@ (sovereign-admins) and gate-<run id>-viewer@ (sovereign-viewers),
+#              sovereign of region A, gate-<run id>-run@ and gate-<run id>-second@ (sovereign-admins
+#              and sovereign-viewers) and gate-<run id>-viewer@ (sovereign-viewers),
 #              mints a session for each with the Sovereign's own signer, runs the harness of the
 #              candidate (e2e/gate/run.sh, one project and one result file per check), deletes the
-#              users in a step that always runs, and adds each result with merge-check; a check
-#              without a result file (parent execution, or a harness that did not run) is a FAIL.
+#              users in a step that always runs, and adds each result with merge-check. In parent
+#              execution a second Job on the parent does the same (scripts/gate-parent-job.sh run
+#              --mode browser, container browser beside container gate), after the suite's record exists.
+#              A check without a result file (the browser Job or the harness died or never started) is
+#              recorded as not run: status SKIP with the reason, never a PASS; a required one fails the run.
 #              A run whose discovery could not reach the Sovereign from the runner after its
 #              retries ends NOT MEASURED (suite exit code 4, tests/acceptance/sovereign/internal/
 #              suite/reach.go): the suite writes no record, the sign-in check is not run, nothing
@@ -120,10 +127,10 @@ on:
         description: "What the flight checklist counted before the fire: <UTC time>;<kind>=<used>/<allowed>/<left>,... with a number or - for each (tests/acceptance/sovereign/README.md)"
         default: ''
       nodes_requested:
-        description: "The nodes the deployment request asked for, per region id: <regionA>=6,<regionB>=6"
+        description: "The nodes the deployment request asked for, per region id: <regionA>=6,<regionB>=6. Empty: read from the record of the deployment."
         default: ''
       providers_requested:
-        description: "The provider the deployment request names, per region id: <regionA>=<provider>,<regionB>=<provider>. An installation in two clouds must state it; empty: every region must report the provider of the first."
+        description: "The provider the deployment request names, per region id: <regionA>=<provider>,<regionB>=<provider>. Empty: read from the record of the deployment; without one every region must report the provider of the first."
         default: ''
       capabilities:
         description: Further capability flags this environment has, comma separated. multi-region is always declared.
@@ -135,6 +142,10 @@ on:
         default: hosted
       discovery:
         description: "A discovery run: read the hand-over chain once and run the suite at once, without waiting for the chain to end. Its record is never committed and its result is NOT-MEASURED, whatever the chain's state."
+        type: boolean
+        default: false
+      child_walk:
+        description: "Run the child walk of gate check SOV-G15: the Sovereign under test creates a second Sovereign of its own on its cloud account (it stays), and the run needs up to 750 minutes more. Off: SOV-G15 fails before it changes anything, and no other check is affected."
         type: boolean
         default: false
   workflow_call:
@@ -170,6 +181,9 @@ on:
         type: string
         default: hosted
       discovery:
+        type: boolean
+        default: false
+      child_walk:
         type: boolean
         default: false
       # The bound of the job live, in minutes. A caller whose runner kills the whole run at a limit (release-gate.yaml:
@@ -208,7 +222,14 @@ on:
       - 'tools/guards/cmd/zero-change-judge/**' # the judge of that script
       - 'scripts/gate-parent-job.sh'
       - '.github/workflows/foundation-gate.yaml'
+      # The step that reads the requested nodes and providers runs the first of these, which reads the other three.
+      - 'scripts/sovereign-lifecycle.sh'
+      - 'scripts/flight-sweep.sh'
+      - 'scripts/prov-preflight.sh'
+      - '.github/workflows/release-flight.yaml'
       - 'products/catalyst/bootstrap/ui/e2e/gate/**'
+      # gate-parent-job.sh --self-test compares the Playwright release of the browser image with this lock file.
+      - 'products/catalyst/bootstrap/ui/package-lock.json'
       - 'core/marketplace/e2e/gate/**'
       - 'docs/ledger/uat-row-map.csv'
       - 'tools/guards/cmd/check-uat-row-map/**'
@@ -230,6 +251,8 @@ on:
       # The transcription sample (PRD) and the conformance Job (the report test).
       - 'platform/speech/chart/**'
       - 'platform/conformance/chart/**'
+      # The mail Blueprint publishes the address BSS-G01 asks (TestAppHostLabelMirrorsTheMailBlueprint).
+      - 'platform/stalwart-tenant/blueprint.yaml'
       # The CRDs of the platform chart (CTL intent, lock and rebuild); its other files change with every release bump.
       - 'products/catalyst/chart/crds/**'
       # The Flux values (CTL rebuild), the metadata deny policy, the claim XRDs (CLD-G18, WAF, INF-G03), the capability probe (CLD-G18/G19).
@@ -432,6 +455,7 @@ jobs:
       list: ${{ steps.read.outputs.list }}
       job_image: ${{ steps.images.outputs.job }}
       probe_image: ${{ steps.images.outputs.probe }}
+      browser_image: ${{ steps.images.outputs.browser }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -445,18 +469,22 @@ jobs:
           e="$(bash scripts/gate-parent-job.sh execution "$EXECUTION")"
           echo "execution=$e" >> "$GITHUB_OUTPUT"
           echo "Execution: $e" >> "$GITHUB_STEP_SUMMARY"
-      - name: "Parent execution: check out the commit under test"
-        if: steps.mode.outputs.execution == 'parent'
+      - name: Check out the commit under test
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.candidate.outputs.commit || github.sha }}
           path: candidate
           persist-credentials: false
-      - if: steps.mode.outputs.execution == 'parent'
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.23'
           cache: false
+      - name: Build the suite, which finds the addresses # in parent execution it is in the image of the Job
+        if: steps.mode.outputs.execution != 'parent'
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go -C candidate/tests/acceptance/sovereign build -o "$RUNNER_TEMP/bin/sovereign-acceptance" ./cmd/sovereign-acceptance
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede # v4.0.1
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -503,20 +531,25 @@ jobs:
             o="$RUNNER_TEMP/parent-addresses"
             # The install's addresses, read here (kubeconfigs and DNS): the Job's Pods may reach these only.
             targets="$(GATE_KUBECONFIG_A="$d/a.yaml" GATE_KUBECONFIG_B="$d/b.yaml" bash scripts/gate-parent-job.sh targets --env "$ENV_LABEL")"
-            echo "Addresses the Job may reach on TCP 6443 and 443: $targets" >> "$GITHUB_STEP_SUMMARY"
+            echo "Addresses the Job may reach on TCP 6443, 443, 80, 8080 and 8443 and port 53: $targets" >> "$GITHUB_STEP_SUMMARY"
             GATE_PARENT_KUBECONFIG="$RUNNER_TEMP/parent/parent.yaml" GATE_KUBECONFIG_A="$d/a.yaml" GATE_KUBECONFIG_B="$d/b.yaml" \
               GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$GH_TOKEN" GATE_RUN="$GITHUB_RUN_ID" \
               bash scripts/gate-parent-job.sh run --mode addresses --out "$o" --targets "$targets" --job-image "$JOB_IMAGE"
             grep -qx 'rc=0' "$o/outputs" || { echo "::error::The Job on the parent could not read the addresses."; exit 1; }
-            list="$(sed -n 's/^list=//p' "$o/outputs")"
           else
             for r in a b; do
               kubectl --kubeconfig "$d/$r.yaml" get nodes -o json > "$d/$r.json"
+              for o in catalyst-infra/infrastructure-facts kube-system/cilium-config flux-system/sovereign-network-registry; do # for a region whose nodes state no outside address
+                kubectl --kubeconfig "$d/$r.yaml" -n "${o%/*}" get configmap "${o#*/}" --ignore-not-found -o json >> "$d/$r.json" \
+                  || echo "::warning::the ConfigMap $o of region $r could not be read"
+              done
             done
-            list="$(python3 scripts/gate-outside-dial.py addresses "$d/a.json" "$d/b.json")"
+            o="$d" # the program of an older candidate does not know the subcommand: then region-addresses, named in way=
+            bash scripts/gate-parent-job.sh outside-addresses "$d/a.json" "$d/b.json" > "$o/outputs"
           fi
+          list="$(sed -n 's/^list=//p' "$o/outputs")"
           echo "list=$list" >> "$GITHUB_OUTPUT"
-          echo "Control-plane addresses: $list" >> "$GITHUB_STEP_SUMMARY"
+          echo "Control-plane addresses: $list, found by $(sed -n 's/^way=//p' "$o/outputs")" >> "$GITHUB_STEP_SUMMARY"
       - name: "Parent execution: delete the Job and its Secrets"
         if: always() && steps.mode.outputs.execution == 'parent'
         run: |
@@ -573,7 +606,7 @@ jobs:
     # the worst case of gate check SOV-G15, the child walk, from its own budgets (check_child_walk.go,
     # two regions): 45 for mothership mode, 40 for the egress policy and its probe, 240 until the child
     # is Independent, 10 for the checks on the child, 70 for the install, 45 for the node pool and 300
-    # for the cleanup. A machine hosted by GitHub ends any job after 6 hours, whatever this says. A caller may bound it
+    # for the cleanup; only a run with the input child_walk needs those 750. A machine hosted by GitHub ends any job after 6 hours, whatever this says. A caller may bound it
     # lower (the input live_minutes; release-gate.yaml passes 540, which leaves less than that worst case of SOV-G15).
     timeout-minutes: ${{ inputs.live_minutes || 1080 }}
     concurrency: # one live run per Sovereign: two would move the same Primary under each other
@@ -647,6 +680,32 @@ jobs:
       - name: Export the manifest of the commit under test
         working-directory: candidate
         run: python3 scripts/acceptance-gate.py export > "$RUNNER_TEMP/gates.json"
+      - name: "The nodes and providers the installation was requested with, from its own record"
+        id: requested
+        env:
+          KP: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          NODES_REQUESTED: ${{ inputs.nodes_requested }}
+          PROVIDERS_REQUESTED: ${{ inputs.providers_requested }}
+          PREFLIGHT_PRODUCT_ROOT: ${{ github.workspace }}/candidate
+        run: |
+          set +e
+          set -uo pipefail
+          # A value given at dispatch wins. This step never fails the job: a value that is not measured stays
+          # empty, and the check that needs it (FND-G03, D0.11) judges that.
+          d="$RUNNER_TEMP/requested"; mkdir -p "$d"
+          if [ -n "$KP" ]; then
+            ( umask 077; printf '%s' "$KP" | base64 -d > "$d/parent.yaml" )
+          fi
+          rc=0
+          GATE_PARENT_KUBECONFIG="$d/parent.yaml" bash scripts/sovereign-lifecycle.sh requested "$DEPLOYMENT_ID" > "$d/values" 2> "$d/reason" || rc=$?
+          rm -f "$d/parent.yaml"
+          cat "$d/values" "$d/reason"
+          cat "$d/values" >> "$GITHUB_OUTPUT"
+          if [ "$rc" != 0 ]; then
+            echo "::warning::The requested nodes and providers are not all measured (exit $rc): $(tr '\n' ' ' < "$d/reason")"
+          fi
+          { echo "### Nodes and providers requested"; echo; echo '```'; cat "$d/values" "$d/reason"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Run the suite
         id: run
         working-directory: candidate
@@ -662,14 +721,16 @@ jobs:
           ACCEPT_PREVIOUS_DEPLOYMENT_ID: ${{ inputs.previous_deployment_id }}
           ACCEPT_PREVIOUS_WIPE_ORPHANS: ${{ inputs.previous_wipe_orphans }}
           ACCEPT_PREFLIGHT: ${{ inputs.preflight }}
-          ACCEPT_NODES_REQUESTED: ${{ inputs.nodes_requested }}
-          ACCEPT_PROVIDERS_REQUESTED: ${{ inputs.providers_requested }}
+          ACCEPT_NODES_REQUESTED: ${{ inputs.nodes_requested || steps.requested.outputs.nodes }}
+          ACCEPT_PROVIDERS_REQUESTED: ${{ inputs.providers_requested || steps.requested.outputs.providers }}
           ACCEPT_API_PORT_OUTSIDE: ${{ needs.outside.outputs.outcome }}
           ACCEPT_PEER_PORTS_OUTSIDE: ${{ needs.outside.outputs.peer }}
           # The body of the request for the child of gate check SOV-G15. The path is relative to the
           # checkout of the commit under test, where the suite runs in both executions; the Job on the
-          # parent gets every ACCEPT_* but the listed paths (scripts/gate-parent-job.sh).
-          ACCEPT_CHILD_REQUEST: tests/acceptance/sovereign/fixtures/child-request.json
+          # parent gets every ACCEPT_* but the listed paths (scripts/gate-parent-job.sh). Only a run that
+          # asks for the walk names it: the walk creates a Sovereign on the cloud account of the one under
+          # test, and a run cut off inside it writes no record at all. Without it SOV-G15 fails at once.
+          ACCEPT_CHILD_REQUEST: ${{ inputs.child_walk == true && 'tests/acceptance/sovereign/fixtures/child-request.json' || '' }}
           MORE_CAPABILITIES: ${{ github.event_name == 'schedule' && 'model-simulation' || inputs.capabilities }}
           ENV_LABEL: ${{ env.GATE_ENV }}
           EXECUTION: ${{ steps.mode.outputs.execution }}
@@ -713,7 +774,7 @@ jobs:
             targets="$(GATE_KUBECONFIG_A="$ACCEPT_KUBECONFIG_A" GATE_KUBECONFIG_B="$ACCEPT_KUBECONFIG_B" \
               bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" targets --env "$ENV_LABEL")" \
               || { echo "::error::The addresses of the install could not be read; no Job was created."; exit 1; }
-            echo "Addresses the Job may reach on TCP 6443 and 443: $targets,$CONTROL_PLANE" >> "$GITHUB_STEP_SUMMARY"
+            echo "Addresses the Job may reach on TCP 6443, 443, 80, 8080 and 8443 and port 53: $targets,$CONTROL_PLANE" >> "$GITHUB_STEP_SUMMARY"
             GATE_PARENT_KUBECONFIG="$RUNNER_TEMP/parent/parent.yaml" GATE_KUBECONFIG_A="$ACCEPT_KUBECONFIG_A" \
               GATE_KUBECONFIG_B="$ACCEPT_KUBECONFIG_B" GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$GH_TOKEN" \
               CANDIDATE_COMMIT="$GITHUB_SHA" \
@@ -773,13 +834,15 @@ jobs:
           rm -f "$d/result.json" "$d/session"
           fqdn="$ENV_LABEL.omani.works" # the console the suite drives: https://console.<env>.omani.works
           user="gate-$GATE_RUN@$fqdn"
-          # kcadm.sh inside region A's identity provider. The administrator password is read from the
-          # Pod's own mount of Secret keycloak/keycloak-admin and never leaves the Pod.
+          # kcadm.sh inside region A's identity provider. The administrator password never leaves the
+          # Pod: it is read there from the file the installed release names in the container's own
+          # KC_BOOTSTRAP_ADMIN_PASSWORD_FILE, so no path of the identity chart is repeated here.
           kc() {
             kubectl --kubeconfig "$KA" -n keycloak exec keycloak-0 -c keycloak -- sh -c '
               c=/tmp/kcadm-gate.config; k=/opt/bitnami/keycloak/bin/kcadm.sh
+              p="$(cat "$KC_BOOTSTRAP_ADMIN_PASSWORD_FILE")" || exit 1
               "$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user admin \
-                --password "$(cat /opt/bitnami/keycloak/secrets/admin-password)" >/dev/null || exit 1
+                --password "$p" >/dev/null || exit 1
               exec "$k" "$@" --config "$c"' sh "$@"
           }
           stop() {
@@ -852,8 +915,9 @@ jobs:
           kc() {
             kubectl --kubeconfig "$KA" -n keycloak exec keycloak-0 -c keycloak -- sh -c '
               c=/tmp/kcadm-gate.config; k=/opt/bitnami/keycloak/bin/kcadm.sh
+              p="$(cat "$KC_BOOTSTRAP_ADMIN_PASSWORD_FILE")" || exit 1
               "$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user admin \
-                --password "$(cat /opt/bitnami/keycloak/secrets/admin-password)" >/dev/null || exit 1
+                --password "$p" >/dev/null || exit 1
               exec "$k" "$@" --config "$c"' sh "$@"
           }
           if ! kc get users -r sovereign -q search=gate- --limit 1000 --fields id,username > "$d/left.json"; then
@@ -917,7 +981,7 @@ jobs:
           python3 scripts/acceptance-gate.py merge-check "candidate/$files" "$d/result.json" --check CLD-G12
       - name: "Console regression: Node for the browser harness"
         if: steps.run.outputs.not_measured != 'true'
-        continue-on-error: true # without Node no browser check has a result: each is recorded as FAIL, or the listing fails the run
+        continue-on-error: true # without Node no browser check has a result: each is recorded as not run, or the listing fails the run
         uses: actions/setup-node@v7
         with:
           node-version: '22'
@@ -963,20 +1027,22 @@ jobs:
           set +e
           set -uo pipefail
           # This step never fails the job. When a part cannot be done it writes why into the summary and
-          # leaves no result file; the step "add the results" then records each browser check as FAIL.
+          # leaves no result file; the step "add the results" then records each browser check as not run, with that reason.
           d="$RUNNER_TEMP/console"
           mkdir -p "$d/sessions" "$d/results"
           fqdn="$ENV_LABEL.omani.works"
           kc() {
             kubectl --kubeconfig "$KA" -n keycloak exec keycloak-0 -c keycloak -- sh -c '
               c=/tmp/kcadm-gate.config; k=/opt/bitnami/keycloak/bin/kcadm.sh
+              p="$(cat "$KC_BOOTSTRAP_ADMIN_PASSWORD_FILE")" || exit 1
               "$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user admin \
-                --password "$(cat /opt/bitnami/keycloak/secrets/admin-password)" >/dev/null || exit 1
+                --password "$p" >/dev/null || exit 1
               exec "$k" "$@" --config "$c"' sh "$@"
           }
           stop() {
             echo "::error::Console regression: $1"
             echo "Console regression: not run, $1" >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' "$1" > "$d/not-run"
             exit 0
           }
           # 1. Delete every identity an earlier run left: gate-<run id>-<run|second|viewer>@<fqdn>.
@@ -1000,7 +1066,7 @@ jobs:
           for role in run second viewer; do
             case "$role" in
               run) want="sovereign-admins sovereign-viewers" ;;
-              second) want="sovereign-admins" ;;
+              second) want="sovereign-admins sovereign-viewers" ;; # the realm's default group is sovereign-viewers
               viewer) want="sovereign-viewers" ;;
             esac
             user="gate-$GATE_RUN-$role@$fqdn"
@@ -1033,7 +1099,14 @@ jobs:
             GATE_KUBECONFIG_A="$KA" GATE_KUBECONFIG_B="$KB" \
             bash e2e/gate/run.sh "${checks[@]}" > "$d/harness.log" 2>&1
           rc=$?
-          { echo "### Console regression (${checks[*]}), harness exit code $rc"; echo; echo '```'; tail -n 300 "$d/harness.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # On a refused request Playwright prints the session cookie of the request, so what leaves this machine is
+          # filtered (gate-parent-job.sh redact): the end of the output here, the result files for the record and the upload.
+          redact() { bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" redact "$@"; }
+          { echo "### Console regression (${checks[*]}), harness exit code $rc"; echo; echo '```'; tail -n 300 "$d/harness.log" | redact; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          for f in "$d/results/"*.json; do
+            [ -f "$f" ] || continue
+            { redact json < "$f" > "$d/redacted" && cp "$d/redacted" "$f"; } || rm -f "$f"
+          done
       - name: "Console regression: delete the identities of this run"
         if: always() && steps.console.outcome != 'skipped'
         env:
@@ -1050,8 +1123,9 @@ jobs:
           kc() {
             kubectl --kubeconfig "$KA" -n keycloak exec keycloak-0 -c keycloak -- sh -c '
               c=/tmp/kcadm-gate.config; k=/opt/bitnami/keycloak/bin/kcadm.sh
+              p="$(cat "$KC_BOOTSTRAP_ADMIN_PASSWORD_FILE")" || exit 1
               "$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user admin \
-                --password "$(cat /opt/bitnami/keycloak/secrets/admin-password)" >/dev/null || exit 1
+                --password "$p" >/dev/null || exit 1
               exec "$k" "$@" --config "$c"' sh "$@"
           }
           if ! kc get users -r sovereign -q search=gate- --limit 1000 --fields id,username --format csv --noquotes > "$d/left.csv"; then
@@ -1065,12 +1139,55 @@ jobs:
             done
           done
           echo "Console regression: the users of run $GATE_RUN are deleted." >> "$GITHUB_STEP_SUMMARY"
+      # In parent execution the console of the Sovereign answers only from the parent's address, so the harness
+      # runs there: a Job of its own, after the suite's record exists, so that a browser that dies costs no
+      # other check. It makes the three users, runs the harness of the candidate and deletes the users. This
+      # step never fails the run by itself: the reason why a check did not run goes into the record.
+      - name: "Console regression: the browser Job on the parent"
+        id: console_parent
+        if: steps.mode.outputs.execution == 'parent' && steps.run.outputs.not_measured != 'true' && steps.console_checks.outputs.count != '0'
+        env:
+          ENV_LABEL: ${{ env.GATE_ENV }}
+          JOB_IMAGE: ${{ needs.addresses.outputs.job_image }}
+          BROWSER_IMAGE: ${{ needs.addresses.outputs.browser_image }}
+          CONTROL_PLANE: ${{ needs.addresses.outputs.list }}
+          GH_TOKEN: ${{ github.token }}
+          GATE_RUN: ${{ github.run_id }}
+          GATE_RESOURCES: ${{ vars.GATE_PARENT_RESOURCES }}
+        run: |
+          set +e
+          set -uo pipefail
+          d="$RUNNER_TEMP/console"; o="$RUNNER_TEMP/parent-browser"
+          mkdir -p "$d/results" "$d/test-results"
+          stop() {
+            echo "::error::Console regression: $1"
+            echo "Console regression: not run, $1" >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' "$1" > "$d/not-run"
+            exit 0
+          }
+          [ -n "$BROWSER_IMAGE" ] || stop "no browser image could be built for the parent's Job"
+          targets="$(GATE_KUBECONFIG_A="$RUNNER_TEMP/kube/a.yaml" GATE_KUBECONFIG_B="$RUNNER_TEMP/kube/b.yaml" \
+            bash scripts/gate-parent-job.sh targets --env "$ENV_LABEL")" || stop "the addresses of the Sovereign could not be read"
+          rc=0
+          GATE_PARENT_KUBECONFIG="$RUNNER_TEMP/parent/parent.yaml" \
+            GATE_KUBECONFIG_A="$RUNNER_TEMP/kube/a.yaml" GATE_KUBECONFIG_B="$RUNNER_TEMP/kube/b.yaml" \
+            GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$GH_TOKEN" CANDIDATE_COMMIT="$GITHUB_SHA" \
+            GATE_BROWSER_CHECKS="$(paste -sd ' ' "$d/checks")" \
+            bash scripts/gate-parent-job.sh run --mode browser --out "$o" --targets "$targets,$CONTROL_PLANE" \
+              --job-image "$JOB_IMAGE" --browser-image "$BROWSER_IMAGE" || rc=$?
+          [ ! -d "$o/files/test-results" ] || cp -R "$o/files/test-results/." "$d/test-results/"
+          why="$(sed -n 's/^not_run=//p' "$o/outputs" 2> /dev/null)"
+          [ -z "$why" ] || stop "$why"
+          # A result file is taken only with its SHA-256 right (parse_log), also when another one did not arrive.
+          [ ! -d "$o/files/results" ] || cp "$o/files/results/"*.json "$d/results/"
+          [ "$rc" = 0 ] || stop "the browser Job on the parent ended before it had given back every result (exit code $rc)"
+          exit 0
       - name: "Console regression: add the results to the record"
         if: steps.run.outputs.not_measured != 'true'
         run: |
           set +e
           set -uo pipefail
-          # merge-check: a missing result file is never a pass.
+          # A check without a result is recorded as not run with the reason (gate-parent-job.sh not-run), any other by merge-check.
           d="$RUNNER_TEMP/console"
           [ -s "$d/checks" ] || exit 0
           files="$(git -C candidate ls-files --others --exclude-standard -- docs/ledger/acceptance/)"
@@ -1080,21 +1197,28 @@ jobs:
             exit 0
           fi
           rc=0
+          why="$(tr '\n' ' ' < "$d/not-run" 2> /dev/null)"
+          why="${why%"${why##*[![:space:]]}"}"
+          [ -n "$why" ] || why="the browser harness left no result for this check"
           while IFS= read -r id; do
             [ -n "$id" ] || continue
+            added=0
+            bash scripts/gate-parent-job.sh not-run --record "candidate/$files" --result "$d/results/$id.json" --check "$id" --reason "${why:0:300}" || added=$?
+            [ "$added" != 0 ] || continue
+            # 3: there is a result, or merge-check has the answer. Anything else: the step fails, and merge-check records the FAIL.
+            [ "$added" = 3 ] || rc=1
             python3 scripts/acceptance-gate.py merge-check "candidate/$files" "$d/results/$id.json" --check "$id" || rc=1
           done < "$d/checks"
           exit "$rc"
       - name: "Console regression: the screenshots of the failed tests"
-        if: always() && steps.console.outcome != 'skipped'
+        if: always() && (steps.console.outcome != 'skipped' || steps.console_parent.outcome != 'skipped')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          # The traces stay on the machine: a trace holds the requests of the test with its session cookie.
+          # The traces and every error-context.md stay on the machine: they hold the requests of the test with its session cookie.
           name: console-regression-${{ env.GATE_ENV }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/console/results/*.json
             ${{ runner.temp }}/console/test-results/**/*.png
-            ${{ runner.temp }}/console/test-results/**/error-context.md
           if-no-files-found: ignore
       - name: "Parent execution: delete the Job and its Secrets"
         if: always() && steps.mode.outputs.execution == 'parent'
@@ -1104,6 +1228,8 @@ jobs:
           if [ -r "$p" ]; then
             GATE_PARENT_KUBECONFIG="$p" bash scripts/gate-parent-job.sh cleanup --out "$RUNNER_TEMP/parent-live" \
               || echo "::warning::The Job of this run or its Secrets could not be deleted; the Job deletes itself an hour after it ended."
+            GATE_PARENT_KUBECONFIG="$p" bash scripts/gate-parent-job.sh cleanup --out "$RUNNER_TEMP/parent-browser" \
+              || echo "::warning::The browser Job of this run or its Secrets could not be deleted; the Job deletes itself an hour after it ended."
           fi
           rm -f "$p" "$RUNNER_TEMP/parent/session"
       - name: "NOT MEASURED: the discovery could not reach the Sovereign"
