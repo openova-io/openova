@@ -179,6 +179,29 @@ describe('LaunchingStep', () => {
     unmount(page);
   });
 
+  it('says that the renewal did not go through while the session still stands, and reads again by itself', async () => {
+    localStorage.setItem('org-refresh-token', 'r-1');
+    ended = 'tok-1'; // and /api/auth/refresh has no answer: not a refusal
+    const page = mount(LaunchingStep, { target: document.body });
+    await settle();
+    Source.all[0].send(READY);
+    await settle();
+    expect(text()).toContain('Your sign-in could not be renewed just now.');
+    expect(text()).toContain('tries again by itself');
+    expect(text()).not.toContain('Your sign-in has ended');
+    expect(localStorage.getItem('org-token')).toBe('tok-1');
+    answers['/api/auth/refresh'] = { token: 'tok-2', refresh_token: 'r-2' };
+    answers[PROV] = { status: 'provisioning', steps: [{ name: 'Deploying WordPress', status: 'running' }] };
+    await wait(30_000);
+    expect(text()).toContain('Deploying WordPress');
+    expect(text()).not.toContain('could not be renewed');
+    // answered again: no further read without a frame
+    const reached = count(PROV);
+    await wait(2 * MIN);
+    expect(count(PROV)).toBe(reached);
+    unmount(page);
+  });
+
   it('keeps the newest status when two reads answer out of order', async () => {
     const page = mount(LaunchingStep, { target: document.body });
     await settle();

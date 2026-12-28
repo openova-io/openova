@@ -37,7 +37,7 @@
   // /healthz against the per-Org host, with no browser CORS/opaque-response
   // restriction in the way at all.
 
-  import { API_BASE } from '../lib/config';
+  import { ACTIVE_CONSOLE_HOST_KEY, API_BASE } from '../lib/config';
   import { latest, openOrgStream } from '../lib/orgStream';
   import ProvisioningTimeline from './ProvisioningTimeline.svelte';
   import LaunchSignIn from './LaunchSignIn.svelte';
@@ -66,6 +66,11 @@
   // The status the last read of the launch was refused with (401, 403), or 0:
   // the page is not following the launch, says so and offers the sign-in.
   let refused = $state(0);
+  // The refusal is one of the renewal only, for a moment: the storefront still
+  // holds its session, and the page reads again by itself after RENEW_WAIT_MS.
+  let renewing = $state(false);
+  const RENEW_WAIT_MS = 30_000;
+  let renewTimer: ReturnType<typeof setTimeout> | null = null;
   // CTL-710 — the status is read again when the state stream of the
   // Organization says that the Organization, an Application, a HelmRelease or
   // a pod of it changed, not every 2 seconds (lib/orgStream.ts).
@@ -204,6 +209,7 @@
   // a refused read shows LaunchSignIn until a read is answered again.
   async function readStatus(id: string, p: LaunchParams) {
     if (cancelled || terminated) return;
+    if (renewTimer) { clearTimeout(renewTimer); renewTimer = null; }
     const current = statusRead();
     try {
       let data: { status?: string; steps?: ProvisionStep[] } | null = null;
@@ -220,6 +226,7 @@
       if (data) {
         if (!current()) return;
         refused = 0;
+        renewing = false;
         if (Array.isArray(data.steps)) stages = data.steps;
         if (typeof data.status === 'string') provisionStatus = data.status;
         if (data.status === 'failed') {
@@ -232,18 +239,24 @@
     } catch (e) {
       // Keep the last-known stages and read again on the next change.
       const status = e instanceof RequestError ? e.status : 0;
-      if (current() && (status === 401 || status === 403)) refused = status;
+      if (!current() || (status !== 401 && status !== 403)) return;
+      refused = status;
+      renewing = status === 401 && storedToken() !== '' && stored('org-refresh-token') !== '';
+      if (renewing && !cancelled && phase === 'provisioning') {
+        renewTimer = setTimeout(() => { void readStatus(id, p); }, RENEW_WAIT_MS);
+      }
     }
   }
 
-  // The session the storefront holds, or '' (none, or the storage is blocked).
-  function storedToken(): string {
+  // A value the storefront holds, or '' (none, or the storage is blocked).
+  function stored(key: string): string {
     try {
-      return (localStorage.getItem('org-token') || '').trim();
+      return (localStorage.getItem(key) || '').trim();
     } catch {
       return '';
     }
   }
+  const storedToken = () => stored('org-token');
 
   // Signed in again, here or in another tab: follow the launch at once.
   function resume() {
@@ -264,6 +277,14 @@
     return storedToken() || p.token || null;
   }
 
+  // The token of the console handover: the current session for the console the
+  // server named for the active Organization (setActiveOrgConsoleHost), else
+  // the token this page was handed, carried through unchanged.
+  function handoverToken(p: LaunchParams): string {
+    const named = stored(ACTIVE_CONSOLE_HOST_KEY).toLowerCase();
+    return (named && p.host === `https://${named}` && storedToken()) || p.token;
+  }
+
   function forward(p: LaunchParams) {
     phase = 'forwarding';
     cleanup();
@@ -271,7 +292,7 @@
     // it, mints the HttpOnly catalyst_session cookie, and 302s to `next`.
     // consoleHandoffHref is built from the SAME validated host (slug derivation
     // is bypassed by passing the host through the already-validated origin).
-    const url = `${p.host}/auth/org-handover?token=${encodeURIComponent(streamToken(p) ?? p.token)}`;
+    const url = `${p.host}/auth/org-handover?token=${encodeURIComponent(handoverToken(p))}`;
     window.location.replace(url);
   }
 
@@ -299,6 +320,7 @@
   function cleanup() {
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
     if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    if (renewTimer) { clearTimeout(renewTimer); renewTimer = null; }
     if (closeStream) { closeStream(); closeStream = null; }
   }
 
@@ -479,7 +501,7 @@
       </a>
     {/if}
     {#if refused && (phase === 'provisioning' || phase === 'timeout')}
-      <LaunchSignIn {refused} onSignedIn={resume} />
+      <LaunchSignIn {refused} {renewing} readsAgain={phase === 'provisioning'} onSignedIn={resume} />
     {/if}
   </div>
 </div>

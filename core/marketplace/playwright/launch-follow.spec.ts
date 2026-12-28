@@ -13,6 +13,7 @@ const LAUNCH = `/launching/?host=${encodeURIComponent(HOST)}&token=handed&tenant
 class Backend {
   stage = 'Provisioning vCluster'
   failed = false
+  ready = false
   valid = new Set<string>(['handed'])
   refresh = 'r-1'
   renewals: number[] = []
@@ -26,7 +27,7 @@ class Backend {
       const json = (status: number, body: unknown) =>
         route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
       const bearer = (route.request().headers().authorization || '').replace('Bearer ', '')
-      if (url.pathname.endsWith('/provisioning/console-ready')) return json(200, { ready: false })
+      if (url.pathname.endsWith('/provisioning/console-ready')) return json(200, { ready: this.ready })
       if (url.pathname.includes('/provisioning/tenant/')) {
         if (!this.valid.has(bearer)) return json(401, { error: 'invalid token' })
         return json(200, {
@@ -90,7 +91,7 @@ async function signIn(page: Page, wrongCode = '') {
   await expect(notice.getByText('A 6-digit code was sent to')).toBeVisible()
   if (wrongCode) {
     await notice.getByTestId('launching-pin-input').fill(wrongCode)
-    await expect(notice.getByRole('alert')).toBeVisible()
+    await expect(notice.getByRole('alert')).toHaveText('That code is wrong or has expired. Type it again or ask for a new one.')
   }
   await notice.getByTestId('launching-pin-input').fill('123456')
 }
@@ -179,3 +180,47 @@ test('two launch pages over one renewal: one page renews, both show the last sta
   await expect(page.getByTestId('launching-signed-out')).toHaveCount(0)
   await expect(second.getByTestId('launching-signed-out')).toHaveCount(0)
 })
+
+// The console handover: the storefront's current session belongs to the console
+// the server named for the active Organization; any other address gets the token
+// the page was handed.
+const handovers: Array<{ name: string; host: string; named: string; token: string }> = [
+  { name: 'the console the server named', host: HOST, named: 'console.acme.example.com', token: 'stored' },
+  { name: 'an unrelated host', host: 'https://console.other.example.net', named: 'console.acme.example.com', token: 'handed' },
+  { name: 'the named host on another port', host: `${HOST}:8443`, named: 'console.acme.example.com', token: 'handed' },
+  { name: 'a longer name that begins the same', host: `${HOST}.example.net`, named: 'console.acme.example.com', token: 'handed' },
+  { name: 'a host while the server has named none', host: HOST, named: '', token: 'handed' },
+]
+for (const way of ['by itself', 'by Open console anyway'] as const) {
+  for (const h of handovers) {
+    test(`the console handover ${way}, ${h.name}: the ${h.token} token`, async ({ page, context }) => {
+      const backend = new Backend()
+      await backend.serve(context)
+      backend.valid.add('stored')
+      backend.ready = way === 'by itself'
+      await context.addInitScript((named) => {
+        if (!location.pathname.startsWith('/launching')) return
+        localStorage.setItem('org-token', 'stored')
+        localStorage.setItem('org-refresh-token', 'r-1')
+        if (named) localStorage.setItem('org-active-console-host', named)
+      }, h.named)
+      const opened: string[] = []
+      await context.route((url) => url.hostname.startsWith('console.'), (route) => {
+        opened.push(route.request().url())
+        return route.fulfill({ status: 200, contentType: 'text/html', body: '<h1>console</h1>' })
+      })
+      await page.clock.install()
+      await page.goto(`/launching/?host=${encodeURIComponent(h.host)}&token=handed&tenant=t-1`)
+      if (way === 'by Open console anyway') {
+        const open = page.getByRole('button', { name: 'Open console anyway' })
+        for (let i = 0; i < 8 && !(await open.isVisible()); i++) await page.clock.runFor(60_000)
+        await open.click()
+      }
+      await expect(page.getByRole('heading', { name: 'console', exact: true })).toBeVisible()
+      const first = new URL(opened[0])
+      expect([first.origin, first.pathname]).toEqual([h.host, '/auth/org-handover'])
+      expect(first.searchParams.get('token')).toBe(h.token)
+      expect(opened.every((u) => !u.includes('stored') || h.token === 'stored')).toBe(true)
+    })
+  }
+}

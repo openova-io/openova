@@ -4,13 +4,17 @@
   // own sign-in (email, then the 6-digit code) in place, so the customer does
   // not have to leave the page that follows the order.
   import { untrack } from 'svelte';
-  import { RateLimitError, sendMagicLink, setAuthTokens, verifyMagicLink } from '../lib/api';
+  import { RateLimitError, RequestError, sendMagicLink, setAuthTokens, verifyMagicLink } from '../lib/api';
   import { codeExpiryNotice } from '../lib/checkoutSignIn';
   import PinInput6 from './PinInput6.svelte';
 
   // The status the last read was refused with: 401 the sign-in has ended,
   // 403 the signed-in account is not a member of this Organization.
-  let { refused, onSignedIn }: { refused: number; onSignedIn: () => void } = $props();
+  // renewing: a 401 while the sign-in still stands, its renewal just did not
+  // go through. readsAgain: the page reads again by itself.
+  let { refused, renewing = false, readsAgain = false, onSignedIn }: {
+    refused: number; renewing?: boolean; readsAgain?: boolean; onSignedIn: () => void;
+  } = $props();
 
   let email = $state('');
   let sent = $state(false);
@@ -42,7 +46,11 @@
       sent = false;
       onSignedIn();
     } catch (e) {
-      problem = (e instanceof Error && e.message) || 'Invalid code';
+      problem = e instanceof RateLimitError
+        ? e.message
+        : e instanceof RequestError && (e.status === 400 || e.status === 401)
+          ? 'That code is wrong or has expired. Type it again or ask for a new one.'
+          : 'We could not check the code. Please try again in a minute.';
     }
     pinReset += 1;
     busy = false;
@@ -55,12 +63,19 @@
   class="mt-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-5"
 >
   <div role="status">
-    <h2 class="text-sm font-semibold text-[var(--color-text-strong)]">This page no longer follows your launch</h2>
+    <h2 class="text-sm font-semibold text-[var(--color-text-strong)]">
+      {renewing ? 'This page cannot read your launch just now' : 'This page no longer follows your launch'}
+    </h2>
     <p class="mt-1 text-sm text-[var(--color-text-dim)]">
       {refused === 403
         ? 'The account you are signed in with cannot see this Organization.'
-        : 'Your sign-in has ended.'}
-      The launch itself goes on. Sign in to see its current stage.
+        : renewing
+          ? 'Your sign-in could not be renewed just now.'
+          : 'Your sign-in has ended.'}
+      The launch itself goes on.
+      {renewing && readsAgain
+        ? 'This page tries again by itself; you can also sign in again.'
+        : 'Sign in to see its current stage.'}
     </p>
   </div>
   {#if !sent}
