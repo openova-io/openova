@@ -185,12 +185,13 @@ check_copy "$TMP/promoted.yaml" > "$TMP/why" || fail "promoted replica side: $(c
 echo "  ok    a replica side holds $SA too, so its copy of the test's role has its identity once the side is promoted"
 # A pre-flip secondary (a replica side without the pair) declares no static
 # role, the test's neither: no role function_test, no SecretProviderClass, no
-# schema, and the test is at readiness.
+# schema, and it runs no Cluster (SOV-649), so the test dials nothing and says so.
 helm template shared-pg . --namespace shared-data "${API[@]}" -f "$TMP/write.values.yaml" --set topology.side=replica > "$TMP/preflip.yaml"
 python3 "$CHECK" --chart bp-postgres --release shared-pg < "$TMP/preflip.yaml"
 [ "$(count "$TMP/preflip.yaml" 'select((.kind == "SecretProviderClass" or .kind == "ServiceAccount") and .metadata.name == "'"$SA"'"), (select(.kind == "Cluster") | .spec.managed.roles[]? | select(.name == "function_test")), (select(.kind == "Database") | .spec.schemas[]?), (select(.kind == "ConfigMap") | .data."shared-data.shared-pg-function-test.registry" | select(. != null))')" = 0 ] || fail "a pre-flip secondary declares the test's role, its SecretProviderClass, ServiceAccount, binder entry or schema"
-[ "$(one "$TMP/preflip.yaml" 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "TEST_MODE") | .value')" = ready ] || fail "the test of a pre-flip secondary is not at readiness"
-echo "  ok    a pre-flip secondary: readiness, and neither the test's role nor its SecretProviderClass, binder entry or schema"
+[ "$(one "$TMP/preflip.yaml" 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "TEST_MODE") | .value')" = none ] || fail "the test of a pre-flip secondary dials a Cluster that this region does not run yet"
+grep -q -F 'FUNCTION-TEST pass bp-postgres no database Cluster in this region until the database pair is switched on' "$TMP/preflip.yaml" || fail "the test of a pre-flip secondary does not say why it dials nothing"
+echo "  ok    a pre-flip secondary: nothing to dial, and neither the test's role nor its SecretProviderClass, binder entry or schema"
 
 echo "[function-test] Case 6: no static role declared for the test (functionTest false): readiness only, no login"
 helm template shared-pg . --namespace shared-data "${API[@]}" -f "$TMP/write.values.yaml" --set databaseCredentials.functionTest=false > "$TMP/nort.yaml"

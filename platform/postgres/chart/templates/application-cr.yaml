@@ -48,10 +48,10 @@ card — render it on the PRIMARY side only. In active-hot-standby the same HR
 applies on both control planes; rendering the CR on the replica side too
 would create a duplicate card on cluster-B (violating "N instances ⇒ exactly
 N cards") and a status-only adoption CR with no consumer Contexts. The
-renderReplicaHalf gate keeps the card primary-side; its placement reflects
+isReplicaSide gate keeps the card primary-side; its placement reflects
 active-hotstandby so the console shows the cross-region topology.
 */ -}}
-{{- if and (ne (toString .Values.enabled) "false") .Values.bootstrapOwned.enabled (.Capabilities.APIVersions.Has "apps.openova.io/v1") (not (include "bp-postgres.renderReplicaHalf" .)) }}
+{{- if and (ne (toString .Values.enabled) "false") .Values.bootstrapOwned.enabled (.Capabilities.APIVersions.Has "apps.openova.io/v1") (not (include "bp-postgres.isReplicaSide" .)) }}
 {{- /* The placement of this Application is the operator's DESIRED STATE and
      lives in Git: the slot passes the committed value in as
      bootstrapOwned.intent (its key of ConfigMap flux-system/platform-placement,
