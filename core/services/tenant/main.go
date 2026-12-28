@@ -102,6 +102,7 @@ func main() {
 		// apps pool only, SOV-330) so CreateOrg can HONOR the funnel's
 		// chosen pool TLD instead of dropping it to AppsParentDomain.
 		PoolDomains: handlers.PoolDomainsFromEnv(),
+		SignInRealm: os.Getenv("CATALYST_KC_REALM"),
 		DayTwoLocks: handlers.NewTenantLocks(),
 	}
 	slog.Info("catalog client configured", "url", catalogURL)

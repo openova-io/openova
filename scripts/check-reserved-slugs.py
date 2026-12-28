@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""check-reserved-slugs.py - an Organization never takes the name of a platform namespace.
+"""check-reserved-slugs.py - an Organization never takes the name of a platform namespace
+or of a sign-in realm the platform owns.
 
-An Organization's slug names its namespace on the host cluster. Two lists refuse the slugs
-that would take a platform namespace over:
+An Organization's slug names its namespace on the host cluster and its sign-in realm. Two
+lists refuse the slugs the platform keeps for itself:
 
   CRD  the not.enum list of spec.slug in products/catalyst/chart/crds/organization.yaml
        (every version of the kind);
@@ -10,7 +11,11 @@ that would take a platform namespace over:
        var reservedSlugs = func() map[string]bool { ... strings.Fields(`<words>`) ... }().
 
 This guard keeps both lists in step with the namespaces of the bootstrap kit, the
-`namespace:` value of every slot in its placement.yaml and in those of the provider packs.
+`namespace:` value of every slot in its placement.yaml and in those of the provider packs,
+and with the names of the sign-in realms the platform owns: `master`, which Keycloak makes
+itself; the default name of the Sovereign's realm, in the Keycloak slot of the bootstrap
+kit; and every realm a chart of platform/ or products/ makes (`realmConfig.realm` in its
+values.yaml).
 
 Usage, from anywhere inside the repository:
 
@@ -22,8 +27,9 @@ cannot be read; one line per finding. 2: wrong usage.
 
 The rules, exactly.
 
-  kit  Every namespace of a placement.yaml is in the CRD list.
-  go   The GO list holds exactly the words of the CRD list that name no cloud provider. A word
+  kit    Every namespace of a placement.yaml is in the CRD list.
+  realm  Every name of a sign-in realm the platform owns is in the CRD list.
+  go     The GO list holds exactly the words of the CRD list that name no cloud provider. A word
        names a cloud provider when the provider-leak scanner counts it (TIER1 or TIER2 of
        scripts/check-provider-leaks.py): shared code names no provider, and the
        Organization kind refuses those words on its own. A word missing from the GO list
@@ -43,10 +49,14 @@ import yaml
 
 PLACEMENT = "clusters/_template/bootstrap-kit/placement.yaml"
 PACKS = "clusters/_template/providers/*/placement.yaml"
+KEYCLOAK = "clusters/_template/bootstrap-kit/09-keycloak.yaml"
+CHARTS = ("platform/*/chart/values.yaml", "products/*/chart/values.yaml")
 CRD = "products/catalyst/chart/crds/organization.yaml"
 GO = "core/services/tenant/handlers/handlers.go"
 LEAKS = "scripts/check-provider-leaks.py"
 GO_VAR = "var reservedSlugs = func() map[string]bool {"
+REALM_DEFAULT = re.compile(r"^\s*name: \$\{SOVEREIGN_REALM_NAME:=([^}]+)\}", re.M)
+KEYCLOAK_OWN = "master"
 GO_WORDS = re.compile(r"strings\.Fields\(`([^`]*)`\)")
 
 
@@ -74,6 +84,30 @@ def kit_namespaces(root):
             raise Unreadable("%s: spec.slots is empty or a namespace is not a word" % rel)
         names += rows
     return set(names)
+
+
+def realm_names(root):
+    """The realms the platform owns, by name, each with the file that names it."""
+    default = REALM_DEFAULT.findall(read(root, KEYCLOAK))
+    if len(default) != 1:
+        raise Unreadable("%s: the default of SOVEREIGN_REALM_NAME is there %d times, not once" % (KEYCLOAK, len(default)))
+    names = {KEYCLOAK_OWN: "Keycloak itself", default[0]: KEYCLOAK}
+    for path in sorted(p for pattern in CHARTS for p in glob.glob(os.path.join(root, pattern))):
+        rel = os.path.relpath(path, root)
+        try:
+            blocks = [yaml.safe_load(read(root, rel))]
+        except yaml.YAMLError as e:
+            raise Unreadable("%s: is no YAML: %s" % (rel, e))
+        while blocks:
+            b = blocks.pop()
+            if isinstance(b, list):
+                blocks += b
+            elif isinstance(b, dict):
+                blocks += b.values()
+                made = b.get("realmConfig")
+                if isinstance(made, dict) and made.get("realm"):
+                    names.setdefault(str(made["realm"]), rel)
+    return names
 
 
 def crd_words(root):
@@ -119,18 +153,21 @@ def findings(root):
     names_provider = provider_rule(root)
     out = ["kit: namespace %s of a slot is not in the list of %s" % (n, CRD)
            for n in sorted(kit - crd)]
+    realms = realm_names(root)
+    out += ["realm: the sign-in realm %s (%s) is not in the list of %s" % (n, realms[n], CRD)
+            for n in sorted(set(realms) - crd)]
     want = {w for w in crd if not names_provider(w)}
     out += ["go: %s is in the list of %s but not in reservedSlugs of %s" % (w, CRD, GO)
             for w in sorted(want - go)]
     out += ["go: reservedSlugs of %s holds %s, which %s" % (
         GO, w, "names a cloud provider" if names_provider(w) else "the list of %s does not hold" % CRD)
         for w in sorted(go - want)]
-    return out, len(kit), len(crd), len(go)
+    return out, len(kit), len(realms), len(crd), len(go)
 
 
 def check(root):
     try:
-        out, kit, crd, go = findings(root)
+        out, kit, realms, crd, go = findings(root)
     except Unreadable as e:
         print("reserved-slugs: %s" % e)
         return 1
@@ -138,7 +175,8 @@ def check(root):
         print("reserved-slugs: %s" % line)
     if out:
         return 1
-    print("reserved-slugs: ok, %d kit namespaces, %d words in the kind, %d in reservedSlugs" % (kit, crd, go))
+    print("reserved-slugs: ok, %d kit namespaces, %d sign-in realms, %d words in the kind, %d in reservedSlugs" % (
+        kit, realms, crd, go))
     return 0
 
 
@@ -149,6 +187,13 @@ spec:
     - {file: 01-a.yaml, hr: bp-a, namespace: kube-system}
 """
 PACK_OK = PLACEMENT_OK.replace("01-a.yaml, hr: bp-a, namespace: kube-system", "02-b.yaml, hr: bp-b, namespace: acmecloud-csi")
+KEYCLOAK_OK = """spec:
+  values:
+    sovereignRealm:
+      name: ${SOVEREIGN_REALM_NAME:=sovereign}
+"""
+CHART = "platform/mesh/chart/values.yaml"
+CHART_OK = "bootstrap:\n  realmConfig:\n    realm: catalyst\n"
 CRD_OK = """apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 spec:
@@ -161,7 +206,7 @@ spec:
               properties:
                 slug:
                   not:
-                    enum: [system, acmecloud, acmecloud-csi, mgmt, kube-system]
+                    enum: [system, acmecloud, acmecloud-csi, mgmt, kube-system, sovereign, master, catalyst]
 """
 GO_OK = """package handlers
 
@@ -170,6 +215,7 @@ var reservedSlugs = func() map[string]bool {
 	for _, s := range strings.Fields(`
 		system mgmt
 		kube-system
+		sovereign master catalyst
 	`) {
 		m[s] = true
 	}
@@ -180,11 +226,12 @@ LEAKS_OK = "import re\nTIER1 = re.compile(r'acmecloud', re.IGNORECASE)\nTIER2 = 
 
 
 def self_test():
-    """Each case writes the five files into a folder of its own and runs the check on it."""
+    """Each case writes the seven files into a folder of its own and runs the check on it."""
     failures = []
 
     def case(name, want, edit=None, drop=None):
-        files = {PLACEMENT: PLACEMENT_OK, PACKS.replace("*", "acmecloud"): PACK_OK, CRD: CRD_OK, GO: GO_OK, LEAKS: LEAKS_OK}
+        files = {PLACEMENT: PLACEMENT_OK, PACKS.replace("*", "acmecloud"): PACK_OK, KEYCLOAK: KEYCLOAK_OK,
+                 CHART: CHART_OK, CRD: CRD_OK, GO: GO_OK, LEAKS: LEAKS_OK}
         if edit:
             path, old, new = edit
             assert old in files[path], "self-test fixture has no %r" % old
@@ -207,11 +254,21 @@ def self_test():
 
     case("the fixture passes", None)
     case("kit: a namespace missing from the kind fails", "kit: namespace kube-system",
-         (CRD, ", kube-system]", "]"))
+         (CRD, ", kube-system,", ","))
     case("kit: a new slot namespace fails", "kit: namespace vpa",
          (PLACEMENT, "namespace: kube-system}", "namespace: kube-system}\n    - {file: 03-c.yaml, namespace: vpa}"))
     case("kit: a namespace of a provider pack missing from the kind fails", "kit: namespace acmecloud-csi",
          (CRD, ", acmecloud-csi", ""))
+    case("realm: Keycloak's own realm missing from the kind fails", "realm: the sign-in realm master",
+         (CRD, ", master", ""))
+    case("realm: another default name of the Sovereign's realm fails", "realm: the sign-in realm north",
+         (KEYCLOAK, ":=sovereign}", ":=north}"))
+    case("realm: a realm a chart makes fails", "realm: the sign-in realm partners (%s)" % CHART,
+         (CHART, "realm: catalyst", "realm: partners"))
+    case("go: a realm name missing from reservedSlugs fails", "go: master is in the list",
+         (GO, "sovereign master", "sovereign"))
+    case("unreadable: a Keycloak slot without the default name fails", "is there 0 times",
+         (KEYCLOAK, "SOVEREIGN_REALM_NAME", "OTHER"))
     case("go: a word of the kind missing from reservedSlugs fails", "go: mgmt is in the list",
          (GO, "system mgmt", "system"))
     case("go: a word reservedSlugs holds besides fails", "holds edge, which the list",
@@ -223,7 +280,7 @@ def self_test():
     case("unreadable: reservedSlugs not written as expected fails", "is there 0 times",
          (GO, "var reservedSlugs = func", "var otherSlugs = func"))
     case("unreadable: reservedSlugs without a word list fails", "no strings.Fields",
-         (GO, "strings.Fields(`\n\t\tsystem mgmt\n\t\tkube-system\n\t`)", "strings.Fields(``)"))
+         (GO, "strings.Fields(`\n\t\tsystem mgmt\n\t\tkube-system\n\t\tsovereign master catalyst\n\t`)", "strings.Fields(``)"))
     case("unreadable: a kind without not.enum fails", "no spec.slug.not.enum",
          (CRD, "                  not:\n", "                  nope:\n"))
     case("unreadable: placement without slots fails", "no spec.slots[].namespace",
@@ -231,9 +288,9 @@ def self_test():
     case("unreadable: a missing placement file fails", "cannot be read", drop=PLACEMENT)
     case("unreadable: a missing provider-leak scanner fails", "cannot be read", drop=LEAKS)
     if failures:
-        print("self-test: %d of 14 cases failed" % len(failures))
+        print("self-test: %d of 19 cases failed" % len(failures))
         return 1
-    print("self-test: ok, 14 cases")
+    print("self-test: ok, 19 cases")
     return 0
 
 
