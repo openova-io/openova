@@ -2166,30 +2166,36 @@ func TestSessionRecording_SealHoldsTheRecordersContent(t *testing.T) {
 		state, says string
 		reason, end string
 		chunks      int64
+		unconfirmed int64
 	}{
-		{"untouched", true, nil, []accessv1.RecordingStream{whole}, "sealed", "manifest signed", "Sealed", "stated", 3},
-		{"stated after a restart the status knew nothing before", false, nil, []accessv1.RecordingStream{whole}, "sealed", "manifest signed", "Sealed", "stated", 3},
-		{"no end stated", true, nil, nil, "sealed", "never stated its end", "SealedWithoutEnd", "missing", 3},
+		{"untouched", true, nil, []accessv1.RecordingStream{whole}, "sealed", "manifest signed", "Sealed", "stated", 3, 0},
+		{"stated after a restart the status knew nothing before", false, nil, []accessv1.RecordingStream{whole}, "sealed", "manifest signed", "Sealed", "stated", 3, 0},
+		{"no end stated", true, nil, nil, "sealed", "never stated its end", "SealedWithoutEnd", "missing", 3, 0},
 		{"a piece that differs, its values fitting", true, func(g *sessRig) { g.st.Rewrite(key(3), 0, []byte("X"), link("a", "b", "X")) },
-			[]accessv1.RecordingStream{whole}, "failed", "", "IntegrityFailed", "stated", 0},
+			[]accessv1.RecordingStream{whole}, "failed", "", "IntegrityFailed", "stated", 0, 0},
 		{"a piece that differs, no end stated", true, func(g *sessRig) { g.st.Rewrite(key(3), 0, []byte("X"), link("a", "b", "X")) },
-			nil, "failed", "", "IntegrityFailed", "", 0},
+			nil, "failed", "", "IntegrityFailed", "", 0, 0},
 		{"the bytes of a piece in the middle", true, func(g *sessRig) { g.st.Rewrite(key(2), 0, []byte("X"), nil) },
-			[]accessv1.RecordingStream{whole}, "failed", "", "IntegrityFailed", "stated", 0},
+			[]accessv1.RecordingStream{whole}, "failed", "", "IntegrityFailed", "stated", 0, 0},
 		{"a piece too many after a stated end", true, func(g *sessRig) {
 			_ = g.st.Put(context.Background(), key(4), []byte("d"), link("a", "b", "c", "d"), t0.Add(9000*time.Hour))
-		}, []accessv1.RecordingStream{whole}, "failed", "", "IntegrityFailed", "stated", 0},
+		}, []accessv1.RecordingStream{whole}, "failed", "", "IntegrityFailed", "stated", 0, 0},
 		{"a write whose answer was lost", true, func(g *sessRig) {
 			_ = g.st.Put(context.Background(), key(4), []byte("d"), link("a", "b", "c", "d"), t0.Add(9000*time.Hour))
-		}, nil, "sealed", "never stated its end", "SealedWithoutEnd", "missing", 4},
-		{"two pieces too many, no end stated", true, func(g *sessRig) {
+		}, nil, "sealed", "never stated its end", "SealedWithoutEnd", "missing", 4, 1},
+		{"two pieces past a count from before the restart, no end stated", true, func(g *sessRig) {
 			_ = g.st.Put(context.Background(), key(4), []byte("d"), link("a", "b", "c", "d"), t0.Add(9000*time.Hour))
 			_ = g.st.Put(context.Background(), key(5), []byte("e"), link("a", "b", "c", "d", "e"), t0.Add(9000*time.Hour))
-		}, nil, "failed", "", "IntegrityFailed", "", 0},
+		}, nil, "sealed", "never stated its end", "SealedWithoutEnd", "missing", 5, 2},
+		{"two pieces past a differing one, no end stated", true, func(g *sessRig) {
+			g.st.Rewrite(key(3), 0, []byte("X"), link("a", "b", "X"))
+			_ = g.st.Put(context.Background(), key(4), []byte("d"), link("a", "b", "X", "d"), t0.Add(9000*time.Hour))
+			_ = g.st.Put(context.Background(), key(5), []byte("e"), link("a", "b", "X", "d", "e"), t0.Add(9000*time.Hour))
+		}, nil, "failed", "", "IntegrityFailed", "", 0, 0},
 		{"a stream the recorder did not write", true, func(g *sessRig) {
 			sum := chainOf("typescript-1", "x")
 			_ = g.st.Put(context.Background(), recording.ChunkKey(prefix, "typescript-1", 1), []byte("x"), map[string]string{"chain": sum, "prev": chainOf("typescript-1")}, t0.Add(9000*time.Hour))
-		}, []accessv1.RecordingStream{whole}, "failed", "", "IntegrityFailed", "stated", 0},
+		}, []accessv1.RecordingStream{whole}, "failed", "", "IntegrityFailed", "stated", 0, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rig := active(t, acmeNS())
@@ -2226,11 +2232,91 @@ func TestSessionRecording_SealHoldsTheRecordersContent(t *testing.T) {
 				t.Errorf("the sealed recording: %v, %+v", err, m.Streams)
 			}
 			var sealed events.RecordingSealed
-			if err := json.Unmarshal(rig.ev.got[0].Data, &sealed); err != nil || sealed.EndMissing != (c.end == "missing") {
-				t.Errorf("recording_sealed: %v, end missing %v", err, sealed.EndMissing)
+			if err := json.Unmarshal(rig.ev.got[0].Data, &sealed); err != nil || sealed.EndMissing != (c.end == "missing") || sealed.Unconfirmed != c.unconfirmed {
+				t.Errorf("recording_sealed: %v, end missing %v, unconfirmed %d", err, sealed.EndMissing, sealed.Unconfirmed)
+			}
+			if len(rec.Streams) != 1 || rec.Streams[0].Unconfirmed != c.unconfirmed || strings.Contains(h.Message, "never confirmed") != (c.unconfirmed > 0) {
+				t.Errorf("the status states %+v, %q; want %d unconfirmed", rec.Streams, h.Message, c.unconfirmed)
 			}
 		})
 	}
+}
+
+// TestSessionRecording_SealAfterARestartTheStatusLags (SEC-637): the status is
+// written at most every few seconds, so a restart leaves it behind what the
+// store answered for. An untouched recording is sealed whatever the status knew
+// of it, also when the first list of the store lacks its newest chunks, and
+// what the status had not counted is stated. Without a restart the ingest's own
+// count is exact, and two chunks past it are not the recorder's.
+func TestSessionRecording_SealAfterARestartTheStatusLags(t *testing.T) {
+	const stream = "typescript-0"
+	prefix := "org/acme/2026/11/20/" + sessUID + "/"
+	bodies := []string{"a", "b", "c", "d"}
+	closed := func(rig *sessRig) {
+		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+	}
+	sealed := func(t *testing.T, rig *sessRig, unconfirmed int64) {
+		t.Helper()
+		s, h := rig.closing(t), rig.healthy(t)
+		rec := s.Status.Recording
+		if s.Status.Phase != accessv1.PhaseClosed || rec.State != "sealed" || rec.End != "missing" || h.Reason != "SealedWithoutEnd" ||
+			len(rec.Streams) != 1 || rec.Streams[0].Chunks != 4 || rec.Streams[0].Unconfirmed != unconfirmed {
+			t.Fatalf("phase %q, recording %+v, condition %+v", s.Status.Phase, rec, h)
+		}
+		if m, err := recording.Verify(context.Background(), rig.st, rig.signer, prefix); err != nil || m.Streams[0].Chunks != 4 {
+			t.Errorf("the sealed recording: %v, %+v", err, m.Streams)
+		}
+	}
+	for known := 0; known <= 4; known++ {
+		for _, short := range []bool{false, true} {
+			if short && known == 4 {
+				continue // a list with all the status knows lacks nothing here
+			}
+			t.Run(fmt.Sprintf("status knows %d of 4, short first list %v", known, short), func(t *testing.T) {
+				rig := active(t, acmeNS())
+				for i, b := range bodies {
+					if code := rig.put(stream, i+1, b); code != 204 {
+						t.Fatalf("chunk %d: %d", i+1, code)
+					}
+					if i+1 == known {
+						rig.reconcile(t)
+					}
+				}
+				if got := rig.session(t).Status.Recording; got != nil && len(got.Streams) == 1 && got.Streams[0].Chunks != int64(known) {
+					t.Fatalf("the status knows %d chunks, the case is about %d", got.Streams[0].Chunks, known)
+				}
+				rig.restart()
+				closed(rig)
+				if short {
+					rig.st.Listed = func(objs []recording.Object) []recording.Object {
+						if len(objs) > max(known, 1) {
+							rig.st.Listed = nil // the next list has them all
+							return objs[:max(known, 1)]
+						}
+						return objs
+					}
+				}
+				sealed(t, rig, int64(4-known))
+			})
+		}
+	}
+	t.Run("no restart, two chunks past the ingest's count", func(t *testing.T) {
+		rig := active(t, acmeNS())
+		for i, b := range bodies {
+			if code := rig.put(stream, i+1, b); code != 204 {
+				t.Fatalf("chunk %d: %d", i+1, code)
+			}
+		}
+		for i, b := range []string{"e", "f"} {
+			all := append(append([]string{}, bodies...), []string{"e", "f"}[:i+1]...)
+			_ = rig.st.Put(context.Background(), recording.ChunkKey(prefix, stream, 5+i), []byte(b),
+				map[string]string{"chain": chainOf(stream, all...), "prev": chainOf(stream, all[:len(all)-1]...)}, t0.Add(9000*time.Hour))
+		}
+		closed(rig)
+		if s, h := rig.closing(t), rig.healthy(t); s.Status.Recording.State != "failed" || h.Reason != "IntegrityFailed" {
+			t.Fatalf("recording %+v, condition %+v", s.Status.Recording, h)
+		}
+	})
 }
 
 // TestSessionRecording_CloseEveryCombination: the close of a session for each

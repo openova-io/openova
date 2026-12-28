@@ -134,6 +134,8 @@ const SubjectRecordingSealed = "catalyst.access.recording_sealed.v1"
 // is, the SHA-256 of its manifest, the manifest's transit signature, and
 // until when the store keeps it locked. EndMissing says that the recorder never
 // stated the end of the recording, so its last seconds may be missing.
+// Unconfirmed is how many of its last chunks were in no count of the
+// controller, over all streams.
 type RecordingSealed struct {
 	OpeningID      string `json:"openingID"`
 	SessionUID     string `json:"sessionUID"`
@@ -145,6 +147,7 @@ type RecordingSealed struct {
 	SealedAt       string `json:"sealedAt"`
 	RetainUntil    string `json:"retainUntil"`
 	EndMissing     bool   `json:"endMissing,omitempty"`
+	Unconfirmed    int64  `json:"unconfirmed,omitempty"`
 }
 
 // SubjectRecordingRemoved: a recording was removed after its keeping time

@@ -63,7 +63,7 @@ const maxClosed = 1 << 20
 func validStreams(streams []accessv1.RecordingStream) bool {
 	seen := map[string]bool{}
 	for _, st := range streams {
-		if seen[st.Name] || !recording.ValidStream(st.Name) || !hexDigest.MatchString(st.Chain) || st.Chunks < 1 || st.Bytes < 0 || st.Unanswered {
+		if seen[st.Name] || !recording.ValidStream(st.Name) || !hexDigest.MatchString(st.Chain) || st.Chunks < 1 || st.Bytes < 0 || st.Unconfirmed != 0 {
 			return false
 		}
 		seen[st.Name] = true

@@ -943,9 +943,15 @@ func (r *SessionReconciler) send(ctx context.Context, s *accessv1.AccessSession,
 //
 // What is sealed is what the recorder wrote: the chunks the ingest acknowledged
 // or the recorder stated with closed, compared by their bytes and chain value.
-// Without the recorder's statement one chunk more is taken for each stream, the
-// one whose answer was lost, and the session says that the end may be missing
-// (End, the reason SealedWithoutEnd and the event).
+// Without the recorder's statement the session says that the end may be missing
+// (End, the reason SealedWithoutEnd and the event), and more chunks are taken
+// than were counted. Of a stream this ingest has loaded the count is exact, so
+// that is one, the chunk whose answer was lost. Of any other the count is the
+// status's, which is written only every few seconds and is behind after a
+// restart: every chunk whose chain runs on from it is taken, as refusing them
+// would call an untouched recording broken for good. Nothing but that chain
+// speaks for them, so their number is stated (Unconfirmed, the condition and
+// the event).
 //
 // A recording the store holds broken (a key that does not belong there, a
 // chunk without its chain value, one that is not the recorder's) is recorded
@@ -960,8 +966,9 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 	// that has not seen SealedAt yet too, and waits for the puts in flight, so
 	// the streams the ingest knows now are all it acknowledged.
 	r.Ingest.Close(s.UID)
+	counted := r.Ingest.Get(s.UID).Streams
 	if rec.End != accessv1.RecordingEndStated {
-		acknowledged(rec, r.Ingest.Get(s.UID).Streams)
+		acknowledged(rec, counted)
 	}
 	if rec.SealedAt == nil {
 		at := metav1.NewTime(now)
@@ -970,7 +977,8 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 	}
 	stored, stated := map[string]recording.Stored{}, rec.End == accessv1.RecordingEndStated
 	for _, st := range rec.Streams {
-		stored[st.Name] = recording.Stored{Chunks: st.Chunks, Bytes: st.Bytes, Chain: st.Chain, Final: st.Unanswered}
+		exact := slices.ContainsFunc(counted, func(o accessv1.RecordingStream) bool { return o.Name == st.Name })
+		stored[st.Name] = recording.Stored{Chunks: st.Chunks, Bytes: st.Bytes, Chain: st.Chain, Exact: exact, Final: exact && st.Unconfirmed > 0}
 	}
 	days, groups := s.Retention()
 	until := rec.SealedAt.Add(time.Duration(days) * 24 * time.Hour).UTC()
@@ -1061,13 +1069,16 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 		}
 		return false, wait, nil
 	}
-	digest := recording.Digest(b)
+	digest, streams, unconfirmed := recording.Digest(b), statusStreams(rec.Streams, m.Streams), int64(0)
+	for _, st := range streams {
+		unconfirmed += st.Unconfirmed
+	}
 	if err := r.send(ctx, s, events.SubjectRecordingSealed, "sealed", events.RecordingSealed{OpeningID: s.Annotations[broker.AnnotationOpening],
 		SessionUID: string(s.UID), Namespace: s.Namespace, Session: s.Name, Prefix: rec.Prefix, ManifestSHA256: digest, Signature: signature,
-		SealedAt: events.Time(rec.SealedAt.Time), RetainUntil: events.Time(until), EndMissing: !stated}); err != nil {
+		SealedAt: events.Time(rec.SealedAt.Time), RetainUntil: events.Time(until), EndMissing: !stated, Unconfirmed: unconfirmed}); err != nil {
 		return false, 0, err
 	}
-	rec.State, rec.ManifestSHA256, rec.Streams = accessv1.RecordingSealed, digest, statusStreams(rec.Streams, m.Streams)
+	rec.State, rec.ManifestSHA256, rec.Streams = accessv1.RecordingSealed, digest, streams
 	// An object an earlier pass of this seal stored has that pass's lock, which
 	// never ends later than this one.
 	rec.RetainUntil, rec.LockedUntil = &metav1.Time{Time: until}, &metav1.Time{Time: lock}
@@ -1076,6 +1087,9 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 		rec.End = accessv1.RecordingEndMissing
 		c.Reason = "SealedWithoutEnd"
 		c.Message += "; the recorder never stated its end, so its last seconds may be missing"
+	}
+	if unconfirmed > 0 {
+		c.Message += fmt.Sprintf("; its last chunks, %d in number, were never confirmed to the session's status and are held by their chain alone", unconfirmed)
 	}
 	if !until.After(now) {
 		c.Reason = "SealedAfterKeepingTime"
@@ -1086,9 +1100,8 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 	return true, 0, nil
 }
 
-// statusStreams are a manifest's streams as the status states them. One with
-// more chunks than known says is marked: its last chunk is the one whose answer
-// was lost, and no other is taken after it.
+// statusStreams are a manifest's streams as the status states them. The chunks
+// known does not count are added to the stream's unconfirmed ones.
 func statusStreams(known []accessv1.RecordingStream, streams []recording.Stream) []accessv1.RecordingStream {
 	before := map[string]accessv1.RecordingStream{}
 	for _, st := range known {
@@ -1098,7 +1111,7 @@ func statusStreams(known []accessv1.RecordingStream, streams []recording.Stream)
 	for _, st := range streams {
 		k := before[st.Name]
 		out = append(out, accessv1.RecordingStream{Name: st.Name, Chunks: st.Chunks, Bytes: st.Bytes, Chain: st.Chain,
-			Unanswered: k.Unanswered || st.Chunks > k.Chunks})
+			Unconfirmed: k.Unconfirmed + max(0, st.Chunks-k.Chunks)})
 	}
 	return out
 }

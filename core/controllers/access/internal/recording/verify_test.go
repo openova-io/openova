@@ -256,8 +256,9 @@ func link(t *testing.T, st *recordingtest.Store, stream string, seq int, prev [3
 
 // A recording is sealed over what the recorder wrote and nothing else: what is
 // in the store is read, and a content that differs, though its own chain fits,
-// or a chunk the recorder cannot have written ends the seal for good. The one
-// chunk after the last acknowledged is taken: its answer was lost on the way.
+// or a chunk the recorder cannot have written ends the seal for good. After an
+// exact count one chunk is taken, its answer was lost on the way; after a count
+// that may be behind every chunk whose chain runs on from it is.
 func TestSealHoldsTheRecordersContent(t *testing.T) {
 	const stream = "typescript-0"
 	seed := recording.Seed(uid, stream)
@@ -267,8 +268,8 @@ func TestSealHoldsTheRecordersContent(t *testing.T) {
 		return recording.Stored{Chunks: n, Bytes: bytes, Chain: hex.EncodeToString(chain[:])}
 	}
 	two := wrote(2, 11, second)
-	last := two
-	last.Final = true
+	last, exact := two, two
+	last.Final, exact.Exact = true, true
 	for name, c := range map[string]struct {
 		bodies []string // the chunks in the store, each chained to the one before it
 		wrote  map[string]recording.Stored
@@ -281,8 +282,11 @@ func TestSealHoldsTheRecordersContent(t *testing.T) {
 		"an acknowledged chunk differs":    {bodies: []string{"hellO ", "world"}, wrote: map[string]recording.Stored{stream: wrote(1, 6, first)}},
 		"its last answer lost":             {bodies: []string{"hello ", "world"}, wrote: map[string]recording.Stored{stream: wrote(1, 6, first)}, sealed: 2},
 		"its only answer lost":             {bodies: []string{"hello "}, sealed: 1},
-		"two chunks unacknowledged":        {bodies: []string{"hello ", "world"}},
-		"two chunks after the last":        {bodies: []string{"hello ", "world", "!", "!"}, wrote: map[string]recording.Stored{stream: two}},
+		"a stream not counted yet":         {bodies: []string{"hello ", "world"}, sealed: 2},
+		"the count two chunks behind":      {bodies: []string{"hello ", "world", "!", "!"}, wrote: map[string]recording.Stored{stream: two}, sealed: 4},
+		"behind, the last counted differs": {bodies: []string{"hello ", "wOrld", "!", "!"}, wrote: map[string]recording.Stored{stream: two}},
+		"one chunk after an exact count":   {bodies: []string{"hello ", "world", "!"}, wrote: map[string]recording.Stored{stream: exact}, sealed: 3},
+		"two chunks after an exact count":  {bodies: []string{"hello ", "world", "!", "!"}, wrote: map[string]recording.Stored{stream: exact}},
 		"a chunk after the stream's end":   {bodies: []string{"hello ", "world", "!"}, wrote: map[string]recording.Stored{stream: last}},
 		"a chunk after the recorder's end": {bodies: []string{"hello ", "world", "!"}, wrote: map[string]recording.Stored{stream: two}, final: true},
 		"a stream the recorder never had":  {bodies: []string{"hello "}, final: true},

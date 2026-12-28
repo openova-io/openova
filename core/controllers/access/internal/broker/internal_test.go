@@ -51,7 +51,7 @@ func TestInternal_Routes(t *testing.T) {
 		{"closed with a chain that is none", "POST", closed, "10.0.0.7", `{"reason": "user", "streams": [{"name": "typescript-0", "chunks": 2, "bytes": 11, "chain": "a5df"}]}`, "10.0.0.7", true, false, 400, "bad-body"},
 		{"closed with a stream of no chunk", "POST", closed, "10.0.0.7", `{"reason": "user", "streams": [{"name": "typescript-0", "chunks": 0, "bytes": 11, "chain": "` + c2Hex + `"}]}`, "10.0.0.7", true, false, 400, "bad-body"},
 		{"closed with a stream named twice", "POST", closed, "10.0.0.7", `{"reason": "user", "streams": [{"name": "typescript-0", "chunks": 2, "bytes": 11, "chain": "` + c2Hex + `"}, {"name": "typescript-0", "chunks": 2, "bytes": 11, "chain": "` + c2Hex + `"}]}`, "10.0.0.7", true, false, 400, "bad-body"},
-		{"closed with the controller's own mark", "POST", closed, "10.0.0.7", `{"reason": "user", "streams": [{"name": "typescript-0", "chunks": 2, "bytes": 11, "chain": "` + c2Hex + `", "unanswered": true}]}`, "10.0.0.7", true, false, 400, "bad-body"},
+		{"closed with the controller's own mark", "POST", closed, "10.0.0.7", `{"reason": "user", "streams": [{"name": "typescript-0", "chunks": 2, "bytes": 11, "chain": "` + c2Hex + `", "unconfirmed": 1}]}`, "10.0.0.7", true, false, 400, "bad-body"},
 		{"ready with what was recorded", "POST", ready, "10.0.0.7", `{"credentialID": "1a:2b", "streams": []}`, "10.0.0.7", true, false, 400, "bad-body"},
 		{"GET", "GET", ready, "10.0.0.7", ``, "10.0.0.7", true, false, 405, "method-not-allowed"},
 		{"another route", "POST", "/internal/v1/sessions/" + uid + "/chunks", "10.0.0.7", `{}`, "10.0.0.7", true, false, 404, "not-found"},

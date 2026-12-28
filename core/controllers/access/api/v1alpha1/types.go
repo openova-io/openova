@@ -752,9 +752,11 @@ type RecordingStream struct {
 	Chunks int64  `json:"chunks"`
 	Bytes  int64  `json:"bytes"`
 	Chain  string `json:"chain"`
-	// Unanswered: the last chunk was found in the store at the seal, its answer
-	// never reached the controller's status. At most one chunk can be that.
-	Unanswered bool `json:"unanswered,omitempty"`
+	// Unconfirmed is how many of the last chunks were found in the store at the
+	// seal and in no count of the controller: the answer of one was lost, or the
+	// controller restarted before its status, which is written every few
+	// seconds, had them. Their chain runs on from the chunks before them.
+	Unconfirmed int64 `json:"unconfirmed,omitempty"`
 }
 
 // BreakGlass is the stated reason of a session opened without a grant.

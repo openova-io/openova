@@ -229,18 +229,21 @@ func parse(prefix string, objs []Object) (layout, error) {
 
 // Stored is what the recorder wrote of one stream, as far as the store
 // acknowledged it: the chunks, their bytes and the chain value after the last.
-// Final says that no chunk follows them. Without it one more may be in the
-// store: the recorder sends a chunk only after the answer to the one before
-// it, so at most the last one was stored and its answer lost on the way.
+// Final says that no chunk follows them. Exact says that no other chunk was
+// acknowledged: one more may be in the store, as the recorder sends a chunk only
+// after the answer to the one before it, so at most the last one was stored and
+// its answer lost on the way. Without either the count may be behind, as a
+// status written now and then is after a restart: any number of chunks may
+// follow, and their chain running on is all that is known of them.
 type Stored struct {
 	Chunks, Bytes int64
 	Chain         string
-	Final         bool
+	Exact, Final  bool
 }
 
 // holds says whether the list has every chunk of stored, and no more chunks
-// than the recorder can have written. final says that every stream is in
-// stored and ends there.
+// than the recorder can have written, where stored bounds them. final says that
+// every stream is in stored and ends there.
 func (l layout) holds(stored map[string]Stored, final bool) error {
 	names := make([]string, 0, len(stored))
 	for n := range stored {
@@ -253,9 +256,14 @@ func (l layout) holds(stored map[string]Stored, final bool) error {
 		}
 	}
 	for _, n := range l.names() {
-		most, got := stored[n].Chunks, int64(len(l.streams[n]))
-		if !final && !stored[n].Final {
+		s, got := stored[n], int64(len(l.streams[n]))
+		most := s.Chunks
+		switch {
+		case final || s.Final:
+		case s.Exact:
 			most++
+		default:
+			continue
 		}
 		if got > most {
 			return broken("the store lists %d chunks of stream %s, the recorder wrote %d and at most %d", got, n, stored[n].Chunks, most)

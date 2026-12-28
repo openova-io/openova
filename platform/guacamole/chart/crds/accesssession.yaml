@@ -113,7 +113,7 @@ spec:
                           chunks: {type: integer, format: int64, minimum: 0}
                           bytes: {type: integer, format: int64, minimum: 0}
                           chain: {type: string, maxLength: 64, description: 'The chain value of the last chunk stored, in hex.'}
-                          unanswered: {type: boolean, description: 'The last chunk was found in the store at the seal; its answer had been lost.'}
+                          unconfirmed: {type: integer, format: int64, minimum: 0, description: 'How many of the last chunks were found in the store at the seal and in no count of the controller, as its answer was lost or it restarted; their chain runs on from the chunks before them.'}
                     end: {type: string, enum: [stated, missing], description: 'stated: the recorder said what it wrote and that no more follows; missing: sealed without that, the last seconds may be missing.'}
                     manifestSHA256: {type: string, maxLength: 64}
                     sealedAt: {type: string, format: date-time}
