@@ -130,6 +130,7 @@ func (c custodyChildren) Forget(id string) {
 	if f := c.h.K8sCache(); f != nil {
 		f.RemoveDeployment(id)
 	}
+	c.h.loops.Wake(id) // the way in is gone: a loop that still waits ends now
 	dep.mu.Lock()
 	defer dep.mu.Unlock()
 	red := store.Redact(dep.Request)
@@ -149,6 +150,7 @@ func (c custodyChildren) Release(id string, tomb store.Record) error {
 		return err
 	}
 	c.h.deployments.Store(id, fromRecord(tomb))
+	notifyRegistrar(c.h).Released(id, tomb.Custody.MailService)
 	return nil
 }
 

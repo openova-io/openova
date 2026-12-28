@@ -1343,9 +1343,9 @@ func (h *Handler) patchSecondaryCrossRegionHosts(ctx context.Context, dep *Deplo
 // drifted). A steady-state match returns changed=false so a caller can
 // gate a downstream side-effect (e.g. crossregion.InputSync's per-region
 // change report) STRICTLY on a real change and never thrash on the level-trigger re-run.
-// CLD-168: an existing destination a leave guard reports true for is not
-// written (crossregion.ApplyGuardedCopy); the error is then
-// crossregion.ErrOwnedByExternalSecret.
+// An existing destination a leave guard reports true for (CLD-168), or a database
+// Cluster owns with other content (SOV-649), is not written; the error is then
+// crossregion.ErrOwnedByExternalSecret or ErrOwnedByDatabaseCluster (ApplyGuardedCopy).
 func (h *Handler) copySecretAcrossClusters(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface, namespace string, leave ...func(*corev1.Secret) bool) (bool, error) {
 	if src == nil {
 		return false, fmt.Errorf("source Secret is nil")
@@ -1374,8 +1374,8 @@ func (h *Handler) copySecretAcrossClusters(ctx context.Context, src *corev1.Secr
 	// resourceVersions for no reason and add needless apiserver load.
 	// Update in place, orphaned: an owned copy is written too (#7922, crossregion.ApplyCopy).
 	write, changed, left := crossregion.ApplyGuardedCopy(existing, desired, leave...)
-	if left {
-		return false, crossregion.ErrOwnedByExternalSecret
+	if left != nil {
+		return false, left
 	}
 	if !write {
 		return false, nil
@@ -1400,8 +1400,8 @@ func (h *Handler) updateCopiedSecret(ctx context.Context, desired *corev1.Secret
 	// #3583: the racing creator may have already written the desired bytes —
 	// skip the redundant Update if so, unless it left the copy owned (#7922).
 	write, changed, left := crossregion.ApplyGuardedCopy(existing, desired, leave...)
-	if left {
-		return false, crossregion.ErrOwnedByExternalSecret
+	if left != nil {
+		return false, left
 	}
 	if !write {
 		return false, nil
@@ -1510,7 +1510,7 @@ func (h *Handler) buildRegionSlots(
 	}
 
 	for idx, rs := range regions {
-		key := regionKeyFromSpec(rs, idx)
+		key := lifecycle.RegionKey(rs, idx)
 		kc := ""
 		if idx == 0 {
 			kc = pickPrimaryPath()
@@ -1565,27 +1565,6 @@ func (h *Handler) buildRegionSlots(
 		out = append(out, slot)
 	}
 	return out
-}
-
-// regionKeyFromSpec returns the per-region key string used to disambiguate
-// kubeconfig filenames + secondaryWatchers / secondaryKubeconfigPaths
-// map keys. The primary region (idx 0) returns "" so its kubeconfig
-// path stays `<dir>/<id>.yaml`.
-func regionKeyFromSpec(rs provisioner.RegionSpec, idx int) string {
-	if idx == 0 {
-		return ""
-	}
-	// Convention used by tofu's `secondary_regions = { for i, r in
-	// var.regions : "${r.cloudRegion}-${i}" => r if i > 0 }` AND by
-	// PutKubeconfig (?region=<k>) AND by spawnSecondaryRegionWatchers
-	// (scan of `<id>-<rest>.yaml`): the suffix is the ORIGINAL spec
-	// index `i`, NOT `i+1`. With 3 regions (idx 0=primary, idx 1, idx 2)
-	// the secondary keys are `<region>-1` and `<region>-2` respectively.
-	// The prior `idx+1` here returned `<region>-2`/`<region>-3` and
-	// missed the kubeconfigs cloud-init had stored under `-1`/`-2`,
-	// silently producing empty peer entries and `fullyMeshed=0` —
-	// caught on t124 (2026-05-16).
-	return fmt.Sprintf("%s-%d", rs.CloudRegion, idx)
 }
 
 // countFullyMeshedRegions returns how many regions in the status
