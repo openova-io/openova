@@ -100,6 +100,13 @@ type TenantCreatedPayload struct {
 	// package the checkout collected is never charged twice. omitempty: a
 	// legacy producer emits the exact pre-change bytes.
 	PrepaidAmount string `json:"prepaid_amount,omitempty"`
+
+	// Corrected says that this is a stored order sent again, because the
+	// owner corrected an address the identity server refuses. It is the same
+	// order (same tenant and order id): nothing is billed again, and the
+	// followed progress starts anew. omitempty: any other order emits the
+	// exact pre-change bytes.
+	Corrected bool `json:"corrected,omitempty"`
 }
 
 // Overage modes an order may carry.

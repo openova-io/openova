@@ -228,6 +228,24 @@ func (s *Store) TryTransitionTenantStatus(ctx context.Context, id, from, to stri
 	return res.ModifiedCount > 0, nil
 }
 
+// CorrectOwnerEmail replaces the owner's address of an order and sets its
+// status, but only while the order still holds the given address and status. It
+// returns true iff this caller made the change, so two corrections at once
+// send the order again only once.
+func (s *Store) CorrectOwnerEmail(ctx context.Context, id, fromEmail, toEmail, fromStatus, toStatus string) (bool, error) {
+	res, err := s.tenants().UpdateOne(ctx,
+		bson.D{{Key: "_id", Value: id}, {Key: "owner_email", Value: fromEmail}, {Key: "status", Value: fromStatus}},
+		bson.D{{Key: "$set", Value: bson.D{
+			{Key: "owner_email", Value: toEmail},
+			{Key: "status", Value: toStatus},
+			{Key: "updated_at", Value: time.Now().UTC()},
+		}}})
+	if err != nil {
+		return false, fmt.Errorf("store: correct owner address of tenant %s: %w", id, err)
+	}
+	return res.ModifiedCount > 0, nil
+}
+
 // Commerce is the purchase billing hands this service at settlement
 // (#6971 item 8): the fields SetCommerce writes onto a Tenant record. Empty scalars
 // are left untouched (never cleared); Addons are ADDED to the cart list, never
