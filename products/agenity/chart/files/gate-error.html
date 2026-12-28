@@ -1,14 +1,15 @@
 {{define "error.html"}}{{/*
 The page of the sign-in gate when somebody does not get in. The proxy's own page
 shows "403 Forbidden" in the size of a poster for all of these, also when the
-only thing to do is to sign in once more.
+only thing to do is to sign in once more. It gives 502 only when the workspace does
+not answer; 500 is a sign-in that failed, and trying the same address again never helps.
 */}}<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-{{- if ge .StatusCode 500 }}
+{{- if eq .StatusCode 502 }}
 <meta http-equiv="refresh" content="10">
 {{- end }}
 <title>Agenity</title>
@@ -26,17 +27,17 @@ only thing to do is to sign in once more.
 </head>
 <body>
 <main>
-{{- if ge .StatusCode 500 }}
+{{- if eq .StatusCode 502 }}
   <h1>The workspace does not answer yet</h1>
   <p>It may be starting. This page tries again by itself every ten seconds.</p>
   <a class="go" href="">Try now</a>
 {{- else if eq .Message "You do not have permission to access this resource." }}
   <h1>Your account has no access to this workspace</h1>
-  <p>You are signed in, but you are not a member here. Ask the person who runs your Organization to add you, then open the workspace again.</p>
+  <p>You are signed in, but not as a member here. If you are one, open the workspace again. If not, ask the person who runs your Organization to add you.</p>
   <a class="go" href="/">Open the workspace again</a>
 {{- else }}
   <h1>Please sign in once more</h1>
-  <p>The sign-in took too long, or this is an old link. Nothing is lost, and it often needs no new code.</p>
+  <p>The sign-in did not go through. It took too long, the link is old, or something went wrong on the way. Nothing is lost, and it often needs no new code.</p>
   <a class="go" href="/">Open the workspace</a>
 {{- end }}
 {{- if .RequestID }}
