@@ -494,6 +494,13 @@ jobs:
       - name: 'db-binder-reach | OpenBao reaches the database of every database-binding Job of the kit on 5432, and no such Job gives up'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/db-binder-reach -render "$RUNNER_TEMP/kit-render"
+      # db-login-follows reads the source: the render above leaves a release's postRenderers out.
+      - name: 'db-login-follows | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/db-login-follows
+      - name: 'db-login-follows | Every workload with a login of a static database role follows a new password by itself'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/db-login-follows
       # openbao-plain-address (SEC-330) reads the source and the render of the kit written above.
       - name: 'openbao-plain-address | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
