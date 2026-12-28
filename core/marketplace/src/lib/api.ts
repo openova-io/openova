@@ -412,6 +412,27 @@ export const getMyOrgs = () => request<Tenant[]>('/tenant/orgs');
 export const checkSlug = (slug: string) =>
   request<{ available: boolean }>(`/tenant/check-slug/${encodeURIComponent(slug)}`);
 
+export type NameAnswer = 'available' | 'yours' | 'taken';
+
+/**
+ * What a name is to the customer who types it. The public check says only free
+ * or taken, to everybody. A signed-in customer also asks for his own
+ * Organizations: 'yours' is one that he created and that nobody has paid, which
+ * the Organization service gives him again (`freeForItsOwner` in
+ * core/services/tenant). Whatever cannot be read leaves the answer 'taken'.
+ */
+export async function checkName(slug: string): Promise<NameAnswer> {
+  if ((await checkSlug(slug)).available) return 'available';
+  if (!localStorage.getItem('org-token')) return 'taken';
+  try {
+    const [me, orgs] = await Promise.all([getMe(), getMyOrgs()]);
+    const own = orgs.some((o) => o.slug === slug && o.status === 'pending_payment' && !!me.id && o.owner_id === me.id);
+    return own ? 'yours' : 'taken';
+  } catch {
+    return 'taken';
+  }
+}
+
 // Billing
 // `idempotencyKey` names the checkout attempt (lib/checkoutAttempt.ts): billing
 // pays a request once per key and gives a repeat the first one's answer.
@@ -710,6 +731,7 @@ export interface Tenant {
   plan_id: string;
   apps: string[];
   status: string;
+  owner_id?: string;
   // #4176 — server-authoritative console host: `console.<slug>.<parentDomain>`
   // (e.g. console.demo.omani.works). Derived server-side from the Org's chosen
   // pool parent domain; the client MUST use this for the post-checkout redirect

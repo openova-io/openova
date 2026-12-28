@@ -16,8 +16,8 @@ type PlacedOrder struct {
 }
 
 // AlreadyOrderedError reports a checkout whose purchase the customer has
-// already ordered. Nothing was written. Older holds his other orders of the
-// purchase, newest first: a client that knows the Organization of the named
+// already ordered, or whose Organization one of its people has. Nothing was
+// written. Older holds the other orders of the purchase, newest first: a client that knows the Organization of the named
 // order to be gone, while this service was not told yet, shows one of those.
 type AlreadyOrderedError struct {
 	PlacedOrder
@@ -25,7 +25,7 @@ type AlreadyOrderedError struct {
 }
 
 func (e *AlreadyOrderedError) Error() string {
-	return "the customer already ordered this purchase: order " + e.OrderID
+	return "this purchase is already ordered: order " + e.OrderID
 }
 
 // deletedOrganizationsTable records the Organizations that are gone, as the
@@ -87,16 +87,19 @@ func asSet(list []string) []string {
 
 // refuseSamePurchase returns an AlreadyOrderedError that names the customer's
 // newest paid order of the same purchase that he still has, whatever its age, or
-// any for the same Organization, which is launched once and never needs a second
-// order. An order whose Organization is deleted is not one he still has.
+// any for the same Organization, whoever of its people placed it: an Organization
+// is launched once and never needs a second order. Of another person's orders only
+// those for this Organization are read, never what else that person bought. An
+// order whose Organization is deleted is not one he still has.
 //
 // The customer may want the purchase once more, for another Organization: the
 // request then names, in besides, the order named here. Because that must be the
 // newest one he still has, two requests that consent beside the same one make
 // one more, not two, and a consent beside a deleted one is none.
 //
-// For a checkout q is the transaction that holds the customer's row lock, so of
-// several at once each sees the order of the one before it.
+// For a checkout q is the transaction that holds the customer's row lock and the
+// Organization's (lockOrganizationOrders), so of several at once each sees the
+// order of the one before it.
 func refuseSamePurchase(ctx context.Context, q queryer, order *Order, besides string) error {
 	asked, err := purchaseOf(order)
 	if err != nil {
@@ -105,7 +108,7 @@ func refuseSamePurchase(ctx context.Context, q queryer, order *Order, besides st
 	rows, err := q.QueryContext(ctx,
 		`SELECT id, tenant_id, plan_id, COALESCE(package_sku, ''), apps, addons, topology,
 		        COALESCE(overage_mode, ''), grow_ceiling, COALESCE(spend_limit_month, '')
-		   FROM orders o WHERE customer_id = $1 AND status = 'completed'
+		   FROM orders o WHERE (customer_id = $1 OR tenant_id = NULLIF($2, '')) AND status = 'completed'
 		    AND (tenant_id = $2 OR NOT EXISTS (
 		         SELECT 1 FROM deleted_organizations d WHERE d.tenant_id = o.tenant_id))
 		  ORDER BY created_at DESC, id`, order.CustomerID, order.TenantID)
@@ -145,6 +148,18 @@ func refuseSamePurchase(ctx context.Context, q queryer, order *Order, besides st
 	}
 	if found != nil {
 		return found
+	}
+	return nil
+}
+
+// lockOrganizationOrders makes the checkouts for one Organization wait for each
+// other until tx ends. Two of its people hold two different customer rows, so
+// those locks alone let both order. A transaction-scoped advisory lock, because
+// this service keeps no row of an Organization that could be locked instead.
+func lockOrganizationOrders(ctx context.Context, tx *sql.Tx, tenantID string) error {
+	if _, err := tx.ExecContext(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended('organization-order:' || $1::text, 0))`, tenantID); err != nil {
+		return fmt.Errorf("lock the Organization's orders: %w", err)
 	}
 	return nil
 }

@@ -42,7 +42,9 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   request with the customer's paid orders (`store/same_purchase.go`). The same
   plan, package, applications, add-ons, topology and overage answer is the same
   purchase, whatever the Organization, the order of the lists or the voucher;
-  and one Organization is ordered once. The answer is 409 with the code
+  and one Organization is ordered once, whoever of its people orders: checkouts for
+  one Organization wait for each other, and the second member is shown the first
+  one's order. Nothing else that person bought is read or named. The answer is 409 with the code
   `already-ordered`, `order_id` and `tenant_id` of the newest such order the
   customer still has, and nothing is written. An order whose Organization is
   deleted (event `tenant.deleted`, table `deleted_organizations`) is not one he
@@ -64,7 +66,8 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   code is a bearer value, and sends a question instead.
 - **Scope:** a key belongs to one customer and one Organization; the ownership
   check runs first, also for a repeat. The comparison of purchases covers all
-  orders of the customer and holds for a checkout without a key too.
+  orders of the customer and every order of the Organization, and holds for a
+  checkout without a key too.
 - **What a row holds:** the customer id, the Organization id, the key, the
   fingerprint, the order id and the answer (the priced purchase and the credit
   left). No mail address and no voucher code.

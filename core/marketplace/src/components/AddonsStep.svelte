@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getApps, checkSlug, NO_PACKAGE_MESSAGE, type AddOn, type App } from '../lib/api';
+  import { getApps, checkName, NO_PACKAGE_MESSAGE, type AddOn, type App } from '../lib/api';
   import { readCart, toggleAddon, setOrgDetails, setPackage, setTLD, setOverage, setAppConfig, settleCart, DEFAULT_TLD } from '../lib/cart';
   import { formatOMR } from '../lib/currency';
   import {
@@ -84,7 +84,7 @@
 
   // Subdomain availability check (same logic as CheckoutStep so the state is
   // consistent — user doesn't re-learn at checkout that their subdomain is taken).
-  let slugStatus = $state<'idle' | 'checking' | 'available' | 'taken' | 'invalid'>('idle');
+  let slugStatus = $state<'idle' | 'checking' | 'available' | 'yours' | 'taken' | 'invalid'>('idle');
   let slugChecked = $state('');
   let slugTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -102,9 +102,9 @@
     slugChecked = s;
     slugTimer = setTimeout(async () => {
       try {
-        const { available } = await checkSlug(s);
+        const answer = await checkName(s);
         if (slugChecked !== s) return;
-        slugStatus = available ? 'available' : 'taken';
+        slugStatus = answer;
       } catch {
         if (slugChecked !== s) return;
         slugStatus = 'idle';
@@ -339,6 +339,8 @@
               <span class="ss-dim">Checking availability…</span>
             {:else if slugStatus === 'available'}
               <span class="ss-ok">✓ {slugChecked}.{selectedTLD} is available</span>
+            {:else if slugStatus === 'yours'}
+              <span class="ss-ok">✓ {slugChecked}.{selectedTLD} is yours and not paid yet: go on</span>
             {:else if slugStatus === 'taken'}
               <span class="ss-err">✗ {slugChecked}.{selectedTLD} is already taken</span>
             {:else if slugStatus === 'invalid'}

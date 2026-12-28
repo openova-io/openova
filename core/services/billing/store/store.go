@@ -1247,8 +1247,8 @@ func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amo
 // repeat returns *RepeatedCheckoutError or ErrCheckoutKeyReused with nothing
 // written. nil: every call is an order of its own.
 //
-// Lock order is customer row, then promo_codes row; no other path takes them
-// the other way round.
+// Lock order is customer row, then the Organization (same_purchase.go), then
+// promo_codes row; no other path takes them the other way round.
 //
 // `order` is populated with the returned ID + timestamp, so the caller can
 // emit the order.placed event with the real ID after Commit.
@@ -1295,6 +1295,9 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *Check
 	if key != nil {
 		if err := findCheckoutTx(ctx, tx, order.CustomerID, order.TenantID, key); err != nil {
 			return 0, err
+		}
+		if err := lockOrganizationOrders(ctx, tx, order.TenantID); err != nil {
+			return 0, fmt.Errorf("store: credit-only checkout: %w", err)
 		}
 		if err := refuseSamePurchase(ctx, tx, order, key.BesidesOrder); err != nil {
 			return 0, err

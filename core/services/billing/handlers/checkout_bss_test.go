@@ -93,11 +93,12 @@ func expectLockedBalance(mock sqlmock.Sqlmock, custID string, micro int64) {
 }
 
 // expectNewCheckoutKey is the look-up of the checkout's key under the lock: no
-// earlier order was paid under it. The customer's paid orders are read next, and
-// there are none, so the purchase is a first one.
+// earlier order was paid under it. The Organization is locked and the paid orders
+// are read next, and there are none, so the purchase is a first one.
 func expectNewCheckoutKey(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT fingerprint, answer, order_id IS NULL FROM checkout_keys")).
 		WillReturnRows(sqlmock.NewRows([]string{"fingerprint", "answer", "closed"}))
+	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_xact_lock(")).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, tenant_id, plan_id, COALESCE(package_sku, '')")).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "plan_id", "package_sku", "apps",
 			"addons", "topology", "overage_mode", "grow_ceiling", "spend_limit_month"}))

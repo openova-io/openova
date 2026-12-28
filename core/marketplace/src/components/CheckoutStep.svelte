@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, checkSlug, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type Tenant, type User, type QuoteResponse } from '../lib/api';
+  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, checkName, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type Tenant, type User, type QuoteResponse } from '../lib/api';
   import { readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
   import { formatOMR } from '../lib/currency';
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
@@ -146,7 +146,7 @@
       }
     }
   }
-  let slugStatus = $state<'idle' | 'checking' | 'available' | 'taken' | 'invalid'>('idle');
+  let slugStatus = $state<'idle' | 'checking' | 'available' | 'yours' | 'taken' | 'invalid'>('idle');
   let slugChecked = $state('');
   let slugTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -173,8 +173,9 @@
   // who only type a workspace name (leaving subdomain blank) still see whether
   // the derived slug is available.
   $effect(() => {
-    // Track both so Svelte re-runs this effect when either changes.
-    void subdomain; void orgName;
+    // Track both so Svelte re-runs this effect when either changes, and the
+    // customer: after he signs in here, a taken name may turn out to be his own.
+    void subdomain; void orgName; void user?.id;
     if (slugTimer) { clearTimeout(slugTimer); slugTimer = null; }
     const s = derivedSlug();
     if (!s) { slugStatus = 'idle'; slugChecked = ''; return; }
@@ -183,9 +184,9 @@
     slugChecked = s;
     slugTimer = setTimeout(async () => {
       try {
-        const { available } = await checkSlug(s);
+        const answer = await checkName(s);
         if (slugChecked !== s) return;
-        slugStatus = available ? 'available' : 'taken';
+        slugStatus = answer;
       } catch {
         if (slugChecked !== s) return;
         slugStatus = 'idle';
@@ -854,7 +855,7 @@
               <div class="mt-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 font-mono text-sm text-[var(--color-text)]">
                 {cart.subdomain}.{cart.tld}
               </div>
-              <p class="mt-1 text-[11px] text-[var(--color-text-dimmer)]">Already validated — you can change this during add-ons.</p>
+              <p class="mt-1 text-[11px] text-[var(--color-text-dimmer)]">{slugStatus === 'yours' ? 'This name is yours and not paid yet: go on and pay for it here.' : 'Already validated — you can change this during add-ons.'}</p>
             </div>
           {:else}
             <!-- Fallback: user landed on checkout without going through add-ons. -->
@@ -874,6 +875,8 @@
                   <span class="text-[var(--color-text-dim)]">Checking availability…</span>
                 {:else if slugStatus === 'available'}
                   <span class="text-[var(--color-success)]">✓ {slugChecked}.{cart.tld} is available</span>
+                {:else if slugStatus === 'yours'}
+                  <span class="text-[var(--color-success)]">✓ {slugChecked}.{cart.tld} is yours and not paid yet: go on</span>
                 {:else if slugStatus === 'taken'}
                   <span class="text-[var(--color-danger)]">✗ {slugChecked}.{cart.tld} is already taken</span>
                 {:else if slugStatus === 'invalid'}
