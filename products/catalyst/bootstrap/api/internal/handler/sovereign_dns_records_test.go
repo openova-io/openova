@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -168,14 +169,18 @@ type stubZoneClient struct {
 	rrsets   [][]powerdns.RRSet
 	err      error
 	failZone string
+	gone     []string // zones that do not exist
+	readErr  error    // the answer to every read of a zone
 }
 
 func (s *stubZoneClient) CreateZone(_ context.Context, _ powerdns.ZoneSpec) error { return nil }
-func (s *stubZoneClient) ZoneExists(_ context.Context, _ string) (bool, error)   { return true, nil }
+func (s *stubZoneClient) ZoneExists(_ context.Context, name string) (bool, error) {
+	return !slices.Contains(s.gone, name), s.readErr
+}
 func (s *stubZoneClient) PatchRRSets(_ context.Context, zone string, rrsets []powerdns.RRSet) error {
 	s.zones = append(s.zones, zone)
 	s.rrsets = append(s.rrsets, rrsets)
-	if s.failZone != "" && zone == s.failZone {
+	if (s.failZone != "" && zone == s.failZone) || slices.Contains(s.gone, zone) {
 		// Mirrors *powerdns.Client.PatchRRSets on a missing zone; the
 		// "status 404" token is what the fallback keys off.
 		return fmt.Errorf("powerdns: patch zone %q status 404: Not Found", zone)
@@ -270,6 +275,39 @@ func TestDeleteSovereignParentZoneRecordsWithFallback_NoRetryWhenParentIsRealZon
 	}
 	if len(stub.zones) != 1 || stub.zones[0] != "omani.works" {
 		t.Fatalf("zones attempted = %v, want exactly [omani.works] (no fallback, no sibling-zone touch)", stub.zones)
+	}
+}
+
+// A zone that is gone holds no record of the wiped Sovereign: the release ends
+// well. A zone that exists, or that could not be read, is still an error with
+// its reason (SOV-632).
+func TestDeleteSovereignParentZoneRecordsWithFallback_AGoneZoneIsReleased(t *testing.T) {
+	const fqdn, tail = "sov.example.org", "example.org"
+	for name, c := range map[string]struct {
+		stub   *stubZoneClient
+		parent string
+		asked  []string
+		reason string // "" = released
+	}{
+		"parent gone":                       {&stubZoneClient{gone: []string{tail}}, tail, []string{tail}, ""},
+		"parent there and refusing":         {&stubZoneClient{failZone: tail}, tail, []string{tail}, "status 404"},
+		"parent unreadable":                 {&stubZoneClient{gone: []string{tail}, readErr: errors.New("connection refused")}, tail, []string{tail}, "connection refused"},
+		"own zone gone, tail there":         {&stubZoneClient{gone: []string{fqdn}}, fqdn, []string{fqdn, tail}, ""},
+		"own zone and tail gone":            {&stubZoneClient{gone: []string{fqdn, tail}}, fqdn, []string{fqdn, tail}, ""},
+		"own zone gone, tail refusing":      {&stubZoneClient{gone: []string{fqdn}, err: errors.New("status 422")}, fqdn, []string{fqdn, tail}, "status 422"},
+		"own zone and tail both unreadable": {&stubZoneClient{gone: []string{fqdn, tail}, readErr: errors.New("connection refused")}, fqdn, []string{fqdn, tail}, "connection refused"},
+	} {
+		h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil)), powerdnsZoneClient: c.stub}
+		err := h.deleteSovereignParentZoneRecordsWithFallback(context.Background(), fqdn, c.parent)
+		if !slices.Equal(c.stub.zones, c.asked) {
+			t.Errorf("%s: zones asked %q, want %q", name, c.stub.zones, c.asked)
+		}
+		if c.reason == "" && err != nil {
+			t.Errorf("%s: err = %v, want released", name, err)
+		}
+		if c.reason != "" && (err == nil || !strings.Contains(err.Error(), c.reason)) {
+			t.Errorf("%s: err = %v, want it to say %q", name, err, c.reason)
+		}
 	}
 }
 

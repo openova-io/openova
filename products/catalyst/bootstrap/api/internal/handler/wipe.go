@@ -599,7 +599,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 				report.Errors = append(report.Errors, "sovereign dns teardown ("+parent+"): "+err.Error())
 				emit("wipe", "error", "sovereign DNS teardown FAILED for zone "+parent+" — stale records may linger and resolve a released public IP; re-run the wipe (idempotent) or delete them by hand: "+err.Error())
 			} else {
-				emit("wipe", "info", "sovereign DNS records deleted from parent zone "+parent)
+				emit("wipe", "info", "sovereign DNS records released from parent zone "+parent)
 			}
 		}
 		// SOV-310: the NS set and the glue of the zone's delegation, its run stopped first (provisioner.RemoveDelegation).

@@ -718,12 +718,31 @@ func TestDelegationRemovalDeletesTheNSSetAndTheGlueItWrote(t *testing.T) {
 			t.Errorf("%s: events %q, want %q", name, events, want)
 		}
 	}
-	for name, zones := range map[string]DelegationZones{"no client": nil, "a failed write": &fakeZones{patchErr: []error{errors.New("status 500")}}} {
+	for name, zones := range map[string]DelegationZones{
+		"no client":       nil,
+		"a failed write":  &fakeZones{hosted: map[string]bool{"omani.works.": true}, patchErr: []error{errors.New("status 500")}},
+		"a zone not read": &fakeZones{patchErr: []error{errors.New("status 404")}, existErr: []error{errors.New("status 500")}},
+	} {
 		events := []string{}
 		err := RemoveDelegation(context.Background(), zones, "t1.omani.works", ZoneDelegation{Decision: ZoneDelegated, WrittenInto: "omani.works."}, result, func(level, msg string) { events = append(events, level+": "+msg) })
 		if err == nil || len(events) != 1 || !strings.HasPrefix(events[0], "error: the delegation of t1.omani.works is not deleted") {
 			t.Errorf("%s: err %v, events %q; want the failure returned and said as one error", name, err, events)
 		}
+	}
+}
+
+// A zone that is gone holds no delegation: a repeated removal ends well and
+// says so (SOV-632).
+func TestDelegationRemovalEndsWellWhenTheZoneIsGone(t *testing.T) {
+	z := &fakeZones{patchErr: []error{errors.New("status 404")}}
+	events := []string{}
+	err := RemoveDelegation(context.Background(), z, "t1.omani.works", ZoneDelegation{Decision: ZoneDelegated, WrittenInto: "omani.works."},
+		&Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, func(level, msg string) { events = append(events, level+": "+msg) })
+	if err != nil || len(events) != 1 || !strings.HasPrefix(events[0], "info: the zone omani.works. is gone") {
+		t.Fatalf("err %v, events %q; want no failure and one line that the zone is gone", err, events)
+	}
+	if want := []string{"patch omani.works.", "exists omani.works."}; !reflect.DeepEqual(z.calls, want) {
+		t.Fatalf("calls %v, want %v", z.calls, want)
 	}
 }
 

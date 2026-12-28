@@ -35,9 +35,11 @@ const orgPoolZone = "omani.homes."
 
 // fakeOrgPDNS is a PowerDNS server holding the pool zone. It applies DELETE
 // rrsets to the zone, records every PATCH, and refuses a PATCH that names a
-// record set in refuse.
+// record set in refuse. With status set it answers every request with it: 404 is
+// a server that no longer holds any zone, 500 one that does not answer.
 type fakeOrgPDNS struct {
 	mu      sync.Mutex
+	status  int
 	zone    map[string]bool // record sets of orgPoolZone
 	refuse  map[string]bool
 	patches map[string][]string // zone -> every rrset name PATCHed into it
@@ -54,6 +56,17 @@ func newFakeOrgPDNS(t *testing.T, names []string, refuse ...string) (*fakeOrgPDN
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		zone := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		f.mu.Lock()
+		status := f.status
+		f.mu.Unlock()
+		if status != 0 {
+			w.WriteHeader(status)
+			return
+		}
+		if r.Method == http.MethodGet && zone == orgPoolZone {
+			_, _ = w.Write([]byte(`{"name":"` + orgPoolZone + `"}`))
+			return
+		}
 		if r.Method != http.MethodPatch {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -86,6 +99,12 @@ func newFakeOrgPDNS(t *testing.T, names []string, refuse ...string) (*fakeOrgPDN
 	}))
 	t.Cleanup(srv.Close)
 	return f, srv
+}
+
+func (f *fakeOrgPDNS) answerAll(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status = status
 }
 
 func (f *fakeOrgPDNS) patchedNames(zone string) []string {
@@ -284,5 +303,44 @@ func TestWipe_NoOrganizationsMakesNoOrganizationDNSCall(t *testing.T) {
 	got := report.OrgRecordSets
 	if got == nil || len(got.Released) != 0 || len(got.Left) != 0 || got.NotEnumerated != "" {
 		t.Errorf("orgRecordSets = %+v, want empty", got)
+	}
+}
+
+// A repeated wipe of the same installation, whose zones are gone since the
+// first one, ends well: every record set is released and the result names no
+// DNS error (SOV-632).
+func TestWipe_RepeatedAfterTheZonesAreGoneEndsWell(t *testing.T) {
+	ours := sharedNames(orgAlpha, orgBeta)
+	fake, srv := newFakeOrgPDNS(t, ours)
+	for _, run := range []struct {
+		name   string
+		status int
+	}{{"first", 0}, {"repeated", http.StatusNotFound}} {
+		fake.answerAll(run.status)
+		report := runOrgDNSWipe(t, "dep-orgdns-repeated", srv, nil,
+			orgObject("alpha", "omani.homes", "alpha"), orgObject("beta", "omani.homes", "beta"))
+		if got := report.OrgRecordSets; got == nil || !slices.Equal(got.Released, ours) || len(got.Left) != 0 {
+			t.Errorf("%s wipe: orgRecordSets = %+v, want all of %q released", run.name, got, ours)
+		}
+		if len(report.Errors) != 0 {
+			t.Errorf("%s wipe: Errors = %q, want none", run.name, report.Errors)
+		}
+	}
+}
+
+// A name server that does not answer is no zone that is gone: every record set
+// is left with its reason, and so are the Sovereign's own records.
+func TestWipe_NameServerThatDoesNotAnswerLeavesTheRecordSets(t *testing.T) {
+	ours := sharedNames(orgAlpha)
+	fake, srv := newFakeOrgPDNS(t, ours)
+	fake.answerAll(http.StatusInternalServerError)
+	report := runOrgDNSWipe(t, "dep-orgdns-silent", srv, nil, orgObject("alpha", "omani.homes", "alpha"))
+
+	got := report.OrgRecordSets
+	if got == nil || len(got.Released) != 0 || len(got.Left) != len(ours) || !strings.Contains(got.Left[0].Reason, "status 500") {
+		t.Fatalf("orgRecordSets = %+v, want all of %q left with the reason", got, ours)
+	}
+	if !slices.ContainsFunc(report.Errors, func(e string) bool { return strings.HasPrefix(e, "sovereign dns teardown (") }) {
+		t.Errorf("Errors = %q, want the Sovereign's own records named", report.Errors)
 	}
 }
