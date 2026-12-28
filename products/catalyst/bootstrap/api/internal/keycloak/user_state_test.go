@@ -54,4 +54,9 @@ func TestUserState(t *testing.T) {
 	if got, err := c.UserStateByEmail(t.Context(), "nobody@example.com"); got != UserMissing || err != nil {
 		t.Errorf("an unknown address: %v, %v; want missing", got, err)
 	}
+	for email, want := range map[string]string{" Ada@Example.com": "off", "nobody@example.com": ""} {
+		if got, err := c.UserIDByEmail(t.Context(), email); got != want || err != nil {
+			t.Errorf("UserIDByEmail(%q) = %q, %v; want %q", email, got, err, want)
+		}
+	}
 }

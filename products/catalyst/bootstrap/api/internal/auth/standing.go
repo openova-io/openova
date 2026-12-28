@@ -39,13 +39,17 @@ type Person struct {
 	// CodeUser is the user of a sign-in by code (claim pin_uid).
 	CodeUser string
 	// RealmUser is the user of a hand-over (claim keycloak_uid) or the subject
-	// of a realm token.
+	// of a realm token. A realm token without a subject leaves it empty: Email
+	// then names the user.
 	RealmUser string
 	// RealmToken: the sign-in server itself wrote the token.
 	RealmToken bool
 	// Admin: this API wrote the session with the rights of a sovereign-admin
 	// for a user it names.
 	Admin bool
+	// Initiator is the address of the sovereign-admin who opened a support
+	// session; Email and the ids then name the support user.
+	Initiator string
 	// Roles are the platform's realm roles of a realm token, sorted, one space
 	// between two.
 	Roles string
@@ -61,9 +65,12 @@ func (s stamp) person() (p Person, ok bool) {
 		p.CodeUser, p.RealmUser = s.CodeUser, s.HandoverUser
 		// A session that names no user (a test tool's, a support session
 		// whose realm did not answer) never rested on a role at the sign-in
-		// server.
+		// server; the person who opened a support session is judged either way.
 		p.Admin = (p.CodeUser != "" || p.RealmUser != "") &&
 			(adminTier(s.Tier) || adminTier(s.SovereignTier))
+		if s.Support {
+			p.Initiator = strings.ToLower(strings.TrimSpace(s.InitiatedBy))
+		}
 	case typAccess:
 		p.RealmToken, p.RealmUser = true, s.Subject
 		var roles []string

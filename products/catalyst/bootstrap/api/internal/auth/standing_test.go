@@ -132,8 +132,14 @@ func TestStampPerson(t *testing.T) {
 		"admin on an Organization": {payload{"tier": "org-admin", "sovereign_tier": "admin"}, Person{Email: "a@b.example", CodeUser: "u-1", Admin: true}, true},
 		"hand-over":                {payload{"tier": "owner", "pin_uid": nil, "keycloak_uid": "k-1"}, Person{Email: "a@b.example", RealmUser: "k-1", Admin: true}, true},
 		"names no user":            {payload{"tier": "owner", "pin_uid": nil}, Person{Email: "a@b.example"}, true},
-		"an agent":                 {payload{"typ": "agent"}, Person{Email: "a@b.example"}, false},
-		"the operator's tools":     {payload{"typ": nil, "tier": "owner"}, Person{Email: "a@b.example"}, false},
+		"support session": {payload{"tier": "owner", "pin_uid": nil, "keycloak_uid": "k-1", "support_session": true, "initiated_by": " Ada@B.example"},
+			Person{Email: "a@b.example", RealmUser: "k-1", Admin: true, Initiator: "ada@b.example"}, true},
+		"support session, no user": {payload{"tier": "owner", "pin_uid": nil, "support_session": true, "initiated_by": "ada@b.example"},
+			Person{Email: "a@b.example", Initiator: "ada@b.example"}, true},
+		"realm token without a subject": {payload{"typ": "Bearer", "sub": nil, "realm_access": map[string]any{"roles": []string{"catalyst-admin"}}},
+			Person{Email: "a@b.example", RealmToken: true, Roles: "catalyst-admin"}, true},
+		"an agent":             {payload{"typ": "agent"}, Person{Email: "a@b.example"}, false},
+		"the operator's tools": {payload{"typ": nil, "tier": "owner"}, Person{Email: "a@b.example"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, err := readStamp(signedJWT(t, key, `{"alg":"RS256"}`, ownPayload(tc.claims).json(t)))

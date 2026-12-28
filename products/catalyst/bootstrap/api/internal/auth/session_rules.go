@@ -61,6 +61,8 @@ type stamp struct {
 	CodeUser      string `json:"pin_uid"`
 	HandoverUser  string `json:"keycloak_uid"`
 	SovereignTier string `json:"sovereign_tier"`
+	Support       bool   `json:"support_session"`
+	InitiatedBy   string `json:"initiated_by"`
 }
 
 // readStamp reads the stamp of a compact JWT. It verifies no signature.

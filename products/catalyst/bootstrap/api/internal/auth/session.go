@@ -136,6 +136,21 @@ type Claims struct {
 	// (docs/contracts/model-contract.md section 2.1). nil on every other
 	// token. agenttoken.Restrict reads it.
 	ActingPerson *ActingPerson `json:"acting_person,omitempty"`
+
+	// SupportSession marks a session of "Enter org": it names a support user,
+	// and InitiatedBy is the address of the sovereign-admin who opened it.
+	SupportSession bool   `json:"support_session,omitempty"`
+	InitiatedBy    string `json:"initiated_by,omitempty"`
+}
+
+// Initiator is the address of the person who acts in the session: the
+// sovereign-admin behind a support session, else the user it names. A support
+// session opened from a support session keeps the first person.
+func (c *Claims) Initiator() string {
+	if c.SupportSession && c.InitiatedBy != "" {
+		return c.InitiatedBy
+	}
+	return c.Email
 }
 
 // ActingPerson is the claim acting_person of an agent token.

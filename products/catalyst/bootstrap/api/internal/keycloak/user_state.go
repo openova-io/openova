@@ -30,6 +30,20 @@ func (c *Client) UserState(ctx context.Context, userID string) (UserState, error
 	return c.userState(ctx, saToken, userID)
 }
 
+// UserIDByEmail reads the id of the user with this address, "" when there is
+// none.
+func (c *Client) UserIDByEmail(ctx context.Context, email string) (string, error) {
+	saToken, err := c.serviceAccountToken(ctx)
+	if err != nil {
+		return "", fmt.Errorf("keycloak.UserIDByEmail: service account token: %w", err)
+	}
+	userID, err := c.findUserByEmail(ctx, saToken, strings.ToLower(strings.TrimSpace(email)))
+	if err != nil {
+		return "", fmt.Errorf("keycloak.UserIDByEmail: %w", err)
+	}
+	return userID, nil
+}
+
 // UserStateByEmail reads the state of the user with this address.
 func (c *Client) UserStateByEmail(ctx context.Context, email string) (UserState, error) {
 	saToken, err := c.serviceAccountToken(ctx)

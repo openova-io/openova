@@ -9,7 +9,8 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
 )
 
-// fakeUsers is a sign-in server with one user, u-1.
+// fakeUsers is a sign-in server with one user, u-1. Its groups and roles are
+// those of the user asked about; support@example.com is always an admin.
 type fakeUsers struct {
 	groups   []string
 	err      error // of the reads of groups and of roles
@@ -22,10 +23,23 @@ func (f *fakeUsers) UserState(_ context.Context, id string) (keycloak.UserState,
 	if f.stateErr != nil {
 		return keycloak.UserUnknown, f.stateErr
 	}
-	if id != "u-1" {
-		return keycloak.UserMissing, nil
+	switch id {
+	case "u-1":
+		return f.state, nil
+	case "support":
+		return keycloak.UserEnabled, nil
 	}
-	return f.state, nil
+	return keycloak.UserMissing, nil
+}
+
+func (f *fakeUsers) UserIDByEmail(_ context.Context, email string) (string, error) {
+	if f.stateErr != nil {
+		return "", f.stateErr
+	}
+	if email != "ada@example.com" || f.state == keycloak.UserMissing {
+		return "", nil
+	}
+	return "u-1", nil
 }
 
 func (f *fakeUsers) UserStateByEmail(ctx context.Context, email string) (keycloak.UserState, error) {
@@ -35,11 +49,17 @@ func (f *fakeUsers) UserStateByEmail(ctx context.Context, email string) (keycloa
 	return f.UserState(ctx, "u-1")
 }
 
-func (f *fakeUsers) ListUserEffectiveRealmRoles(context.Context, string) ([]keycloak.RealmRole, error) {
+func (f *fakeUsers) ListUserEffectiveRealmRoles(_ context.Context, id string) ([]keycloak.RealmRole, error) {
+	if id != "u-1" {
+		return nil, errors.New("no user of the id " + id)
+	}
 	return f.roles, f.err
 }
 
-func (f *fakeUsers) UserGroupPaths(context.Context, string) ([]string, error) {
+func (f *fakeUsers) UserGroupPaths(_ context.Context, email string) ([]string, error) {
+	if email == "support@example.com" {
+		return []string{sovereignAdminsGroup}, nil
+	}
 	return f.groups, f.err
 }
 
@@ -58,6 +78,10 @@ func TestRefusal(t *testing.T) {
 	unnamed := auth.Person{Email: "ada@example.com"}
 	stranger := auth.Person{Email: "tool@example.com"}
 	realm := auth.Person{Email: "ada@example.com", RealmUser: "u-1", RealmToken: true, Roles: "catalyst-admin catalyst-viewer"}
+	noSubject := auth.Person{Email: "ada@example.com", RealmToken: true, Roles: "catalyst-admin"}
+	support := auth.Person{Email: "support@example.com", RealmUser: "support", Admin: true, Initiator: "ada@example.com"}
+	supportUnnamed := auth.Person{Email: "support@example.com", Initiator: "ada@example.com"}
+	supportOfOwner := auth.Person{Email: "support@example.com", RealmUser: "support", Admin: true, Initiator: "owner@example.com"}
 
 	for name, tc := range map[string]struct {
 		person   auth.Person
@@ -88,6 +112,23 @@ func TestRefusal(t *testing.T) {
 		"realm token, a role taken away":  {person: realm, state: keycloak.UserEnabled, roles: []string{"catalyst-viewer"}, want: refusalRole},
 		"realm token, user deleted":       {person: realm, state: keycloak.UserMissing, want: refusalDeleted},
 		"realm token, realm not declared": {person: realm, state: keycloak.UserMissing, noRealm: true, unknown: true},
+
+		"no subject, role held":       {person: noSubject, state: keycloak.UserEnabled, roles: []string{"catalyst-admin"}},
+		"no subject, role taken away": {person: noSubject, state: keycloak.UserEnabled, want: refusalRole},
+		"no subject, user deleted":    {person: noSubject, state: keycloak.UserMissing, want: refusalDeleted},
+		"no subject, user disabled":   {person: noSubject, state: keycloak.UserDisabled, want: refusalDisabled},
+		"no subject, server down":     {person: noSubject, stateErr: down, unknown: true},
+		"no subject and no address":   {person: auth.Person{RealmToken: true}, state: keycloak.UserEnabled, unknown: true},
+
+		"support session, its admin in the group":      {person: support, state: keycloak.UserEnabled, groups: admins},
+		"support session, its admin by a realm role":   {person: support, state: keycloak.UserEnabled, roles: []string{"catalyst-owner"}},
+		"support session, its admin taken out":         {person: support, state: keycloak.UserEnabled, groups: admins[:1], roles: []string{"catalyst-viewer"}, want: refusalRole},
+		"support session, its admin deleted":           {person: support, state: keycloak.UserMissing, want: refusalDeleted},
+		"support session, its admin disabled":          {person: support, state: keycloak.UserDisabled, groups: admins, want: refusalDisabled},
+		"support session, groups unknown":              {person: support, state: keycloak.UserEnabled, groupErr: down, unknown: true},
+		"support session of the configured owner":      {person: supportOfOwner, state: keycloak.UserEnabled},
+		"support session, no user named, admin gone":   {person: supportUnnamed, state: keycloak.UserMissing, want: refusalDeleted},
+		"support session, no user named, admin stands": {person: supportUnnamed, state: keycloak.UserEnabled, groups: admins},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("OPERATOR_EMAIL", "owner@example.com")
