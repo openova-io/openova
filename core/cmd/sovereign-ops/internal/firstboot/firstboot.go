@@ -21,6 +21,8 @@
 //	sovereign-ops firstboot run --want <version>   the whole first boot
 //	sovereign-ops firstboot run --document <address> --document-region <region> --document-sha256 <sum>
 //	                                               the same, the files and the version from an object
+//	sovereign-ops firstboot machine-check | machine-prepare | machine-remove
+//	                                               a machine the owner has already (machine.go)
 //	sovereign-ops firstboot render --values <file> --root <dir>
 //	sovereign-ops firstboot log-push               the boot log, every 30s
 //	sovereign-ops firstboot retry-apply --file <file>
@@ -46,6 +48,9 @@ const usage = "usage: firstboot run (--want <version> | --document <https addres
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	if len(args) == 0 {
 		return nil, errors.New(usage)
+	}
+	if strings.HasPrefix(args[0], "machine-") {
+		return machineMain(ctx, args[0], args[1:], stderr)
 	}
 	fs := flag.NewFlagSet("firstboot "+args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -143,6 +148,9 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 func runBoot(ctx context.Context, b *boot, want string) ([]string, error) {
 	if _, err := os.Stat(b.path(doneDir + "/complete")); err == nil {
 		return []string{"first boot already complete"}, nil
+	}
+	if _, err := b.givenMachine(); err != nil {
+		return nil, err
 	}
 	if b.doc != nil {
 		version, err := b.placeDocument(ctx)

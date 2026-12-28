@@ -1,0 +1,473 @@
+package firstboot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// clusterPlaces are what the node content, k3s, the network and the first boot
+// put on a machine, beside the files the record keeps. A place that was there
+// before the first change is left alone.
+var clusterPlaces = []string{
+	"/etc/rancher", "/etc/cni", "/opt/cni", "/var/lib/cni", "/run/k3s", "/run/flannel", "/run/cilium", "/sys/fs/bpf/cilium",
+	"/usr/local/bin/k3s", "/usr/local/bin/kubectl", "/usr/local/bin/crictl", "/usr/local/bin/ctr", "/usr/local/bin/helm",
+	"/usr/local/bin/k3s-killall.sh", "/usr/local/bin/k3s-uninstall.sh",
+	"/etc/systemd/system/k3s.service", "/etc/systemd/system/k3s.service.env", "/etc/systemd/system/k3s.service.d",
+	"/etc/sysctl.d/99-zzz-override_cilium.conf", "/etc/node-content", "/usr/local/share/node-content",
+	"/var/log/pods", "/var/log/containers", nodeLog, "/root/.kube", "/root/.config/helm", "/root/.cache/helm", "/root/.local/share/helm",
+}
+
+// emptiedPlaces are folders that go only when nothing is left in them.
+var emptiedPlaces = []string{rancherDir, kubeletDir, volumesDir, "/etc/systemd/resolved.conf.d"}
+
+// lastPlaces go when also the data on the disks is gone: the record, and this
+// program. The check refuses a machine whose first one holds anything already.
+var lastPlaces = []string{catalystDir, "/usr/local/bin/sovereign-ops"}
+
+// clusterInterface matches the network's own interfaces, never the bridge of
+// another container system of the owner.
+var clusterInterface = regexp.MustCompile(`^(cilium_[a-z0-9]+|lxc_health|lxc[0-9a-f]{12})$`)
+
+// remove takes away what the record says and what the cluster made.
+func (m *machine) remove(ctx context.Context, erase bool) ([]string, error) {
+	rec, err := m.loadRecord()
+	if err != nil {
+		return nil, err
+	}
+	f := &findings{}
+	if rec == nil {
+		f.add("record", findingStated, "", "this program has changed nothing on this machine, so it takes nothing away", "")
+		return append(f.lines(), machineRemoved+": nothing was changed"), nil
+	}
+	if !rec.Kept {
+		rec.Ready = false
+		if err := m.save(rec); err != nil {
+			return nil, err
+		}
+		if err := m.removeCluster(ctx, f, rec); err != nil {
+			return f.lines(), fmt.Errorf("%w (the next run of machine-remove continues here)", err)
+		}
+	}
+	if erase {
+		if err := m.eraseDisks(ctx, f, rec); err != nil {
+			return f.lines(), err
+		}
+	}
+	if err := m.dropUntouched(rec); err != nil {
+		return f.lines(), err
+	}
+	if len(rec.Disks) > 0 {
+		var names []string
+		for _, d := range rec.Disks {
+			names = append(names, d.Name)
+		}
+		f.add("data", findingStated, strings.Join(names, " "), "the data of the Applications' volumes is still there (file system kube-volumes), and the record "+machineRecord+" names it",
+			"when it is not needed any more: machine-remove --erase-data")
+		if err := m.keepRecordOnly(&record{NodeIP: rec.NodeIP, Before: rec.Before, Disks: rec.Disks, Kept: true}); err != nil {
+			return f.lines(), err
+		}
+		return append(f.lines(), machineRemoved+": the cluster is gone, the data is kept"), nil
+	}
+	for _, p := range lastPlaces {
+		if err := m.clear(p); err != nil {
+			return f.lines(), err
+		}
+	}
+	return append(f.lines(), machineRemoved+": nothing of the cluster is left"), nil
+}
+
+func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) error {
+	if m.exists("/etc/systemd/system/k3s.service") {
+		if err := m.run(ctx, "systemctl", "stop", "k3s"); err != nil {
+			return err
+		}
+	}
+	for _, g := range []string{"kubepods.slice", "kubepods"} {
+		if p := "/sys/fs/cgroup/" + g + "/cgroup.kill"; m.exists(p) {
+			if err := os.WriteFile(m.path(p), []byte("1"), 0o600); err != nil {
+				return err
+			}
+		}
+	}
+	// A volume of an Application is mounted into its Pod's folder. Deleting
+	// the folder while it is would delete the data: so every mount goes
+	// first, and is read back, before anything is deleted.
+	if err := m.unmountBelow(ctx, append([]string{"/run/k3s", "/run/cilium"}, dataDirs...)); err != nil {
+		return err
+	}
+	for _, s := range []string{"/usr/local/bin/k3s-killall.sh", "/usr/local/bin/k3s-uninstall.sh"} {
+		if m.exists(s) {
+			if err := m.run(ctx, "sh", m.path(s)); err != nil {
+				m.logf("%v", err) // what it left is looked for below
+			}
+		}
+	}
+	if err := m.unmountBelow(ctx, append([]string{"/run/k3s", "/run/cilium"}, dataDirs...)); err != nil {
+		return err
+	}
+	if err := m.removeNetwork(ctx); err != nil {
+		return err
+	}
+	if err := m.releaseDisks(ctx, f, rec); err != nil {
+		return err
+	}
+	for _, p := range clusterPlaces {
+		if !slices.Contains(rec.Before, p) {
+			if err := m.clear(p); err != nil {
+				return err
+			}
+		}
+	}
+	restart, err := m.undo(ctx, rec)
+	if err != nil {
+		return err
+	}
+	for _, p := range emptiedPlaces {
+		if !slices.Contains(rec.Before, p) && !m.filled(p) {
+			if err := m.clear(p); err != nil {
+				return err
+			}
+		}
+	}
+	if left := m.leftovers(rec); left != nil {
+		return fmt.Errorf("this is left of the cluster: %s", strings.Join(left, ", "))
+	}
+	reason := "kernel modules that were loaded stay in memory until the next restart"
+	if restart {
+		reason += ", and the kernel line is as it was before only from then on"
+	}
+	f.add("restart", findingStated, "", reason, "")
+	return nil
+}
+
+func below(p, dir string) bool { return strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/") }
+
+// unmountBelow takes every mount below dirs away, the deepest first, and
+// fails while one is left.
+func (m *machine) unmountBelow(ctx context.Context, dirs []string) error {
+	return m.again(ctx, func() error {
+		points, err := m.mountsBelow(dirs)
+		if err != nil {
+			return err
+		}
+		for _, p := range points {
+			if err := m.run(ctx, "umount", m.path(p)); err != nil {
+				m.logf("%v", err)
+			}
+		}
+		if points, err = m.mountsBelow(dirs); err != nil {
+			return err
+		}
+		if len(points) > 0 {
+			return fmt.Errorf("still in use, so nothing was deleted: %s", strings.Join(points, ", "))
+		}
+		return nil
+	})
+}
+
+func (m *machine) mountsBelow(dirs []string) ([]string, error) {
+	list, err := m.mounts()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, x := range list {
+		if slices.ContainsFunc(dirs, func(d string) bool { return below(x.point, d) }) {
+			out = append(out, x.point)
+		}
+	}
+	slices.Sort(out)
+	slices.Reverse(out)
+	return out, nil
+}
+
+// clear deletes p, and refuses while anything is mounted at it or below it.
+func (m *machine) clear(p string) error {
+	list, err := m.mounts()
+	if err != nil {
+		return err
+	}
+	for _, x := range list {
+		if x.point == p || below(x.point, p) {
+			return fmt.Errorf("%s is mounted, so %s was not deleted", x.point, p)
+		}
+	}
+	return os.RemoveAll(m.path(p))
+}
+
+func (m *machine) removeNetwork(ctx context.Context) error {
+	for _, name := range m.interfaces() {
+		// The other end of a pair goes with the first.
+		if !m.exists("/sys/class/net/" + name) {
+			continue
+		}
+		if err := m.run(ctx, "ip", "link", "delete", name); err != nil {
+			m.logf("%v", err) // what is left is looked for at the end
+		}
+	}
+	for _, p := range []string{"iptables", "ip6tables"} {
+		if !m.program(p + "-save") {
+			continue
+		}
+		out, err := m.r.Run(ctx, Cmd{Name: p + "-save", Capture: true})
+		if err != nil {
+			return fmt.Errorf("%s-save: %w", p, err)
+		}
+		var keep []string
+		lines := strings.Split(string(out), "\n")
+		for _, l := range lines {
+			if !strings.Contains(l, "CILIUM_") && !strings.Contains(l, "KUBE-") {
+				keep = append(keep, l)
+			}
+		}
+		if len(keep) == len(lines) {
+			continue
+		}
+		if _, err := m.r.Run(ctx, Cmd{Name: p + "-restore", Stdin: []byte(strings.Join(keep, "\n"))}); err != nil {
+			return fmt.Errorf("%s-restore: %w", p, err)
+		}
+	}
+	return nil
+}
+
+func (m *machine) interfaces() []string {
+	list, _ := os.ReadDir(m.path("/sys/class/net"))
+	var out []string
+	for _, e := range list {
+		if clusterInterface.MatchString(e.Name()) {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+// releaseDisks deletes the cluster's own state from the disks, leaves the
+// volumes' file system as it is, and takes all of them out of the machine.
+func (m *machine) releaseDisks(ctx context.Context, f *findings, rec *record) error {
+	for i := range rec.Disks {
+		r := &rec.Disks[i]
+		d, err := m.disk(r.Name)
+		if err != nil {
+			f.add("disk", findingStated, r.Name, "the machine does not have it any more: what is on it was not deleted", "")
+			continue
+		}
+		for j := range r.Parts {
+			p := &r.Parts[j]
+			kernel := partitionName(d.kernel, j+1)
+			if p.Formatted && p.Mount != volumesDir && !p.Cleared {
+				if err := m.mountPart(ctx, kernel, *p, "UUID="+p.UUID, m.path(p.Mount)); err != nil {
+					return err
+				}
+				list, err := os.ReadDir(m.path(p.Mount))
+				if err != nil {
+					return err
+				}
+				for _, e := range list {
+					if err := m.clear(path.Join(p.Mount, e.Name())); err != nil {
+						return err
+					}
+				}
+				p.Cleared = true
+				if err := m.save(rec); err != nil {
+					return err
+				}
+			}
+			on, err := m.mountedPart(kernel, *p)
+			if err != nil {
+				return err
+			}
+			if on {
+				if err := m.again(ctx, func() error { return m.run(ctx, "umount", m.path(p.Mount)) }); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// undo puts back what the preparation changed, and tells whether the machine
+// needs a restart for it.
+func (m *machine) undo(ctx context.Context, rec *record) (bool, error) {
+	for _, file := range []string{"/etc/fstab", "/etc/sysctl.conf"} {
+		if _, err := m.edit(file, func(l string) string { return strings.TrimPrefix(l, muted) }); err != nil {
+			return false, err
+		}
+	}
+	var keep []string
+	fstab := m.text("/etc/fstab")
+	for _, l := range strings.SplitAfter(fstab, "\n") {
+		if !slices.ContainsFunc(rec.Disks, func(d recordDisk) bool {
+			return slices.ContainsFunc(d.Parts, func(p recordPart) bool { return strings.HasPrefix(l, "UUID="+p.UUID+" ") })
+		}) {
+			keep = append(keep, l)
+		}
+	}
+	if next := strings.Join(keep, ""); next != fstab {
+		if err := m.rewrite("/etc/fstab", next); err != nil {
+			return false, err
+		}
+	}
+	for _, k := range rec.Files {
+		if err := m.restore(k); err != nil {
+			return false, fmt.Errorf("%s: %w", k.Path, err)
+		}
+	}
+	restart, err := m.undoKernelLine(ctx, rec)
+	if err != nil {
+		return false, err
+	}
+	if rec.Enforcing {
+		if err := os.WriteFile(m.path("/sys/fs/selinux/enforce"), []byte("1"), 0o600); err != nil {
+			return false, err
+		}
+	}
+	if err := m.run(ctx, "systemctl", "daemon-reload"); err != nil {
+		return false, err
+	}
+	for unit, verb := range map[string]string{"systemd-resolved": "restart", "NetworkManager": "reload"} {
+		if m.active(ctx, unit) {
+			if err := m.run(ctx, "systemctl", verb, unit); err != nil {
+				return false, err
+			}
+		}
+	}
+	if rec.SwapOff && !m.swapInUse() {
+		if err := m.run(ctx, "swapon", "-a"); err != nil {
+			return false, err
+		}
+	}
+	return restart, nil
+}
+
+func (m *machine) restore(k keptFile) error {
+	p := m.path(k.Path)
+	if !k.Existed {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if k.Link == "" {
+		return replaceFile(p, k.Data, k.Mode)
+	}
+	if at, err := os.Readlink(p); err == nil && at == k.Link {
+		return nil
+	}
+	next := p + ".kube-next"
+	if err := os.Remove(next); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Symlink(k.Link, next); err != nil {
+		return err
+	}
+	return os.Rename(next, p)
+}
+
+// leftovers looks at the machine once more, whatever the steps said.
+func (m *machine) leftovers(rec *record) []string {
+	var out []string
+	for _, p := range slices.Concat(clusterPlaces, dataDirs) {
+		if m.exists(p) && !slices.Contains(rec.Before, p) {
+			out = append(out, p)
+		}
+	}
+	for _, p := range dataDirs {
+		if slices.Contains(rec.Before, p) && m.filled(p) {
+			out = append(out, p)
+		}
+	}
+	return append(out, m.interfaces()...)
+}
+
+// dropUntouched forgets the disks that were claimed and never written.
+func (m *machine) dropUntouched(rec *record) error {
+	var keep []recordDisk
+	for _, r := range rec.Disks {
+		if !r.Partitioned && !r.Erasing {
+			if _, reason, _ := m.unfitDisk(r.Name); reason == "" {
+				continue
+			}
+		}
+		keep = append(keep, r)
+	}
+	if len(keep) == len(rec.Disks) {
+		return nil
+	}
+	rec.Disks = keep
+	return m.save(rec)
+}
+
+// eraseDisks writes the installation's own disks with zeros, so that they are
+// empty again. A disk that is not as this program left it is not touched.
+func (m *machine) eraseDisks(ctx context.Context, f *findings, rec *record) error {
+	for len(rec.Disks) > 0 {
+		r := &rec.Disks[0]
+		d, err := m.disk(r.Name)
+		if err != nil {
+			f.add("disk", findingStated, r.Name, "the machine does not have it any more: it was not erased", "")
+		} else {
+			if d.bytes != r.Bytes {
+				return fmt.Errorf("%s: another disk stands in its place, it was not erased", r.Name)
+			}
+			for _, k := range append([]string{d.kernel}, m.partitions(d.kernel)...) {
+				use, err := m.diskUse(k)
+				if err != nil {
+					return err
+				}
+				if use != "" {
+					return fmt.Errorf("%s: %s: %s, it was not erased", r.Name, k, use)
+				}
+			}
+			if _, reason, _ := m.unfitDisk(r.Name); reason != "" {
+				if !r.Erasing && !m.ownParts(d, r.Parts) {
+					return fmt.Errorf("%s: it carries something this program did not make, it was not erased", r.Name)
+				}
+				r.Erasing = true
+				if err := m.save(rec); err != nil {
+					return err
+				}
+				if err := m.run(ctx, "blkdiscard", "--force", "--zeroout", m.path(r.Name)); err != nil {
+					return err
+				}
+				if err := m.reread(ctx, m.path(r.Name)); err != nil {
+					return err
+				}
+			}
+			f.add("disk", findingStated, r.Name, "it was written with zeros and is empty", "")
+		}
+		rec.Disks = rec.Disks[1:]
+		if err := m.save(rec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keepRecordOnly leaves nothing but the record in the program's own folder.
+func (m *machine) keepRecordOnly(rec *record) error {
+	if err := m.save(rec); err != nil {
+		return err
+	}
+	for _, dir := range []string{catalystDir, stateDir} {
+		list, err := os.ReadDir(m.path(dir))
+		if err != nil {
+			return err
+		}
+		for _, e := range list {
+			if p := path.Join(dir, e.Name()); p != stateDir && p != machineRecord {
+				if err := m.clear(p); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}

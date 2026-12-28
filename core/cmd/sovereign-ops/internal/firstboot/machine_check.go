@@ -1,0 +1,617 @@
+package firstboot
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// The folders of the cluster that lie on the data disks.
+const (
+	rancherDir = "/var/lib/rancher"
+	kubeletDir = "/var/lib/kubelet"
+	volumesDir = "/opt/local-path-provisioner"
+)
+
+var dataDirs = []string{rancherDir, kubeletDir, volumesDir}
+
+// clusterTraces are places a cluster of anybody leaves on a machine.
+var clusterTraces = []string{catalystDir, "/etc/rancher", rancherDir, kubeletDir, volumesDir, "/etc/kubernetes", "/var/lib/etcd", "/etc/cni/net.d", "/var/lib/cni",
+	"/usr/local/bin/k3s", "/usr/bin/kubelet", "/etc/systemd/system/k3s.service", "/etc/systemd/system/k3s-agent.service"}
+
+// kernelModules are those the network and the container runtime need
+// (Cilium 1.20, system requirements). WireGuard is judged on its own.
+var kernelModules = strings.Fields("overlay br_netfilter cls_bpf sch_ingress sch_fq xt_socket xt_TPROXY xt_CT xt_mark xt_comment ip_tables iptable_nat iptable_mangle iptable_filter iptable_raw veth dummy")
+
+var neededPrograms = strings.Fields("systemctl modprobe sysctl mount umount swapoff swapon ip iptables curl jq tar gzip sfdisk mkfs.ext4 blockdev blkdiscard udevadm timedatectl")
+
+// clusterPorts are what the cluster listens on, on the machine's own network.
+var clusterPorts = []int{53, 80, 443, 2379, 2380, 2381, 4240, 4244, 4245, 5001, 6443, 6444, 9878, 9879, 9890, 9891, 9964, 10010, 10248, 10249, 10250, 10256, 10257, 10258, 10259}
+
+var nodeName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$`)
+
+// check looks at the machine and changes nothing. rec is what an earlier run
+// recorded: what this program made is not held against the machine.
+func (m *machine) check(ctx context.Context, p machinePlan, rec *record) findings {
+	f := &findings{}
+	m.checkEarlier(f, p, rec)
+	m.checkArchitecture(f, p)
+	m.checkControlGroups(f, rec)
+	m.checkModules(ctx, f)
+	m.checkSecurityModule(f, p)
+	m.checkFirewall(ctx, f)
+	m.checkPrograms(ctx, f)
+	m.checkAddress(f, p)
+	m.checkNameServers(ctx, f, p)
+	m.checkSwap(f)
+	m.checkRoom(f, p, rec)
+	m.checkPorts(f, rec)
+	m.checkDisks(f, p, rec)
+	return *f
+}
+
+func (m *machine) checkEarlier(f *findings, p machinePlan, rec *record) {
+	const c = "earlier-cluster"
+	switch {
+	case rec != nil && rec.Kept:
+		f.add(c, findingRefused, "", "an installation was removed from this machine and its data was kept on the disks",
+			"save what you need from the disks, then run machine-remove --erase-data")
+		return
+	case rec != nil && rec.NodeIP != p.NodeIP:
+		f.add(c, findingRefused, rec.NodeIP, "the earlier run was made for another address of the machine",
+			"give the address of the earlier run, or run machine-remove first")
+		return
+	case rec != nil:
+		f.add(c, findingOK, "", "an earlier run is continued", "")
+		return
+	}
+	found := false
+	for _, t := range clusterTraces {
+		if m.filled(t) {
+			found = true
+			f.add(c, findingRefused, t, "the machine carries a cluster, or what is left of one, that this program did not make",
+				"remove that cluster with its own uninstall program, or give a machine without one")
+		}
+	}
+	if !found {
+		f.add(c, findingOK, "", "", "")
+	}
+}
+
+func (m *machine) checkArchitecture(f *findings, p machinePlan) {
+	const c = "architecture"
+	switch {
+	case m.arch != "amd64" && m.arch != "arm64":
+		f.add(c, findingRefused, m.arch, "there is no content for this kind of processor", "give a machine with an amd64 or arm64 processor")
+	case m.arch != p.Architecture:
+		f.add(c, findingRefused, m.arch, "the installation was chosen for "+p.Architecture, "choose the architecture "+m.arch+" for this machine")
+	case m.pageSize != 4096:
+		f.add(c, findingRefused, fmt.Sprintf("memory pages of %d bytes", m.pageSize), "parts of the platform run only with pages of 4096 bytes", "start the machine with its kernel of 4 KiB pages")
+	default:
+		f.add(c, findingOK, m.arch, "", "")
+	}
+}
+
+func (m *machine) checkControlGroups(f *findings, rec *record) {
+	const c = "control-groups"
+	for _, w := range strings.Fields(m.text("/proc/cmdline")) {
+		if off, ok := strings.CutPrefix(w, "cgroup_disable="); ok {
+			for _, name := range strings.Split(off, ",") {
+				if slices.Contains([]string{"cpuset", "cpu", "io", "memory", "pids"}, name) {
+					f.add(c, findingRefused, w, "the kernel line switches off a controller that Kubernetes needs", "take "+w+" out of the kernel line and restart the machine")
+					return
+				}
+			}
+		}
+	}
+	if m.exists("/sys/fs/cgroup/cgroup.controllers") {
+		have := strings.Fields(m.text("/sys/fs/cgroup/cgroup.controllers"))
+		for _, name := range []string{"cpuset", "cpu", "io", "memory", "pids"} {
+			if !slices.Contains(have, name) {
+				f.add(c, findingRefused, name, "the kernel does not offer this controller", "start the machine with a kernel that has it")
+				return
+			}
+		}
+		f.add(c, findingOK, "version 2", "", "")
+		return
+	}
+	menu, err := m.bootMenu()
+	if rec != nil && rec.MenuBoot != "" && rec.MenuBoot != m.bootID() && m.menuEntry(m.text(menu), true) {
+		f.add(c, findingRefused, "version 1", "the machine was restarted after its boot menu was written and still runs version 1: it did not start from that menu",
+			"put the word "+kernelWord+" into the kernel line the machine really starts with, and restart it")
+		return
+	}
+	if err != nil {
+		f.add(c, findingRefused, "version 1", "Kubernetes needs version 2, and the boot menu cannot be written by this program: "+err.Error(),
+			"put the word "+kernelWord+" into the kernel line yourself, and restart the machine")
+		return
+	}
+	f.add(c, findingChange, "version 1", "the word "+kernelWord+" is added to the kernel line; the machine needs one restart", "")
+}
+
+func (m *machine) bootID() string {
+	return strings.TrimSpace(m.text("/proc/sys/kernel/random/boot_id"))
+}
+
+// menuProgram is the program that writes the boot menu.
+func (m *machine) menuProgram() string {
+	for _, p := range []string{"grub2-mkconfig", "grub-mkconfig"} {
+		if m.program(p) {
+			return p
+		}
+	}
+	return ""
+}
+
+var grubLine = regexp.MustCompile(`^GRUB_CMDLINE_LINUX="(.*)"\s*$`)
+
+// bootMenu is the one file the machine starts from, when this program can
+// write it. A file that only points to another one is not it.
+func (m *machine) bootMenu() (string, error) {
+	files := []string{"/boot/grub2/grub.cfg", "/boot/grub/grub.cfg"}
+	for _, dir := range []string{"/boot/efi/EFI", "/boot/EFI"} {
+		list, _ := os.ReadDir(m.path(dir))
+		for _, e := range list {
+			files = append(files, path.Join(dir, e.Name(), "grub.cfg"))
+		}
+	}
+	var found []string
+	for _, p := range files {
+		text := m.text(p)
+		if strings.Contains(text, "blscfg") {
+			return "", errors.New("its entries lie in files of their own (blscfg)")
+		}
+		if strings.Contains(text, "menuentry") {
+			found = append(found, p)
+		}
+	}
+	if len(found) != 1 {
+		return "", fmt.Errorf("%d menus were found, one is expected", len(found))
+	}
+	if m.menuProgram() == "" {
+		return "", errors.New("the program grub2-mkconfig is missing")
+	}
+	n := 0
+	for _, l := range strings.Split(m.text("/etc/default/grub"), "\n") {
+		if grubLine.MatchString(l) {
+			n++
+		}
+	}
+	if n != 1 {
+		return "", errors.New(`/etc/default/grub has not exactly one line GRUB_CMDLINE_LINUX="..."`)
+	}
+	return found[0], nil
+}
+
+func (m *machine) checkModules(ctx context.Context, f *findings) {
+	const c = "kernel-modules"
+	if !m.program("modprobe") {
+		return // the programs' check refuses it
+	}
+	var missing []string
+	for _, mod := range kernelModules {
+		if m.run(ctx, "modprobe", "-n", "-q", mod) != nil {
+			missing = append(missing, mod)
+		}
+	}
+	if missing != nil {
+		f.add(c, findingRefused, strings.Join(missing, " "), "the kernel does not have these modules", "install the package with the kernel's further modules, or start the machine with a kernel that has them")
+	} else {
+		f.add(c, findingOK, "", "", "")
+	}
+	if m.run(ctx, "modprobe", "-n", "-q", "wireguard") != nil {
+		f.add("wireguard", findingStated, "", "this kernel cannot encrypt the traffic between machines; one machine has none, and a second machine cannot join while this is so", "")
+	}
+}
+
+func seConfig(text string) string {
+	for _, l := range strings.Split(text, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "SELINUX="); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func (m *machine) checkSecurityModule(f *findings, p machinePlan) {
+	now := strings.TrimSpace(m.text("/sys/fs/selinux/enforce")) == "1"
+	later := m.exists("/sys/fs/selinux/enforce") && seConfig(m.text("/etc/selinux/config")) == "enforcing"
+	switch {
+	case !now && !later:
+		f.add("security-module", findingOK, "", "", "")
+	case p.SELinuxPermissive:
+		f.add("security-module", findingChange, "SELinux", "it is set to permissive, now and after a restart: it still writes down what it would refuse", "")
+	default:
+		f.add("security-module", findingRefused, "SELinux enforcing", "the cluster has no policy for this system, so SELinux would stop it", "allow SELinux to be permissive in the plan (selinuxPermissive), or give a machine without SELinux")
+	}
+}
+
+func (m *machine) checkFirewall(ctx context.Context, f *findings) {
+	if !m.program("systemctl") {
+		return
+	}
+	found := false
+	for _, unit := range []string{"firewalld", "ufw"} {
+		if m.active(ctx, unit) || m.run(ctx, "systemctl", "is-enabled", "-q", unit) == nil {
+			found = true
+			f.add("firewall", findingRefused, unit, "it removes the rules of the cluster's network", "let the network in front of the machine admit only what is needed (the runbook of one server that exists already names it), then run systemctl disable --now "+unit)
+		}
+	}
+	if !found {
+		f.add("firewall", findingOK, "", "", "")
+	}
+}
+
+func (m *machine) checkPrograms(ctx context.Context, f *findings) {
+	var missing []string
+	for _, p := range neededPrograms {
+		if !m.program(p) {
+			missing = append(missing, p)
+		}
+	}
+	if missing != nil {
+		f.add("programs", findingRefused, strings.Join(missing, " "), "the machine lacks programs the installation uses", "install them from the packages of the machine's own system")
+	} else {
+		f.add("programs", findingOK, "", "", "")
+	}
+	if !m.program("timedatectl") {
+		return
+	}
+	if out, err := m.ask(ctx, "timedatectl", "show", "-p", "NTPSynchronized", "--value"); err != nil || out != "yes" {
+		f.add("time", findingRefused, "", "the machine's clock is not kept by a time service, and certificates need the right time", "install and start a time service (chrony) and wait until timedatectl says the clock is synchronized")
+	} else {
+		f.add("time", findingOK, "", "", "")
+	}
+}
+
+// inCluster tells whether ip lies in a network of the cluster.
+func (p machinePlan) inCluster(ip netip.Addr) bool {
+	for _, c := range []string{p.ClusterCIDR, p.ServiceCIDR} {
+		if n, err := netip.ParsePrefix(c); err == nil && n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *machine) checkAddress(f *findings, p machinePlan) {
+	host, err := m.hostname()
+	if err != nil || !nodeName.MatchString(host) || strings.HasPrefix(host, "localhost") {
+		f.add("host-name", findingRefused, host, "it cannot be the name of a node", "give the machine a name of small letters, digits and hyphens: hostnamectl set-hostname <name>")
+	} else {
+		f.add("host-name", findingOK, host, "", "")
+	}
+	ip, _ := netip.ParseAddr(p.NodeIP)
+	list, err := m.addrs()
+	switch {
+	case err != nil:
+		f.add("address", findingRefused, p.NodeIP, "the addresses of the machine cannot be read: "+err.Error(), "look at the output of ip address")
+	case !slices.Contains(list, ip):
+		f.add("address", findingRefused, p.NodeIP, "no network card of the machine has this address", "give the address that ip address shows on the machine's own card")
+	case p.inCluster(ip):
+		f.add("address", findingRefused, p.NodeIP, "it lies inside a network of the cluster", "choose cluster networks that do not meet the machine's network")
+	default:
+		f.add("address", findingOK, p.NodeIP, "", "")
+	}
+}
+
+// ownServers are the usable name servers the machine has now, behind the
+// stand-in of systemd-resolved when that runs.
+func (m *machine) ownServers() []string {
+	text := m.text("/etc/resolv.conf")
+	if link := m.text("/run/systemd/resolve/resolv.conf"); link != "" {
+		text = link
+	}
+	var out []string
+	for _, l := range strings.Split(text, "\n") {
+		w := strings.Fields(l)
+		if len(w) < 2 || w[0] != "nameserver" {
+			continue
+		}
+		if ip, err := netip.ParseAddr(w[1]); err == nil && usableServer(ip) {
+			out = append(out, w[1])
+		}
+	}
+	return out[:min(len(out), 3)]
+}
+
+func (m *machine) checkNameServers(ctx context.Context, f *findings, p machinePlan) {
+	const c = "name-servers"
+	servers, state, reason := m.ownServers(), findingOK, ""
+	if p.NameServers != nil {
+		servers = p.NameServers
+		if !slices.Equal(servers, m.ownServers()) {
+			state, reason = findingChange, "the machine is given these name servers"
+		}
+	}
+	if len(servers) == 0 {
+		f.add(c, findingRefused, "", "the machine has no name server the cluster can use", "name one to three in the plan (nameServers)")
+		return
+	}
+	for _, s := range servers {
+		if ip, err := netip.ParseAddr(s); err == nil && p.inCluster(ip) {
+			f.add(c, findingRefused, s, "it lies inside a network of the cluster", "choose cluster networks that do not hold it")
+			return
+		}
+		if err := m.answers(ctx, s); err != nil {
+			f.add(c, findingRefused, s, "it does not answer", "name one that answers from this machine in the plan (nameServers)")
+			return
+		}
+	}
+	f.add(c, state, strings.Join(servers, " "), reason, "")
+}
+
+func (m *machine) swapInUse() bool {
+	return len(strings.Split(strings.TrimSpace(m.text("/proc/swaps")), "\n")) > 1
+}
+
+func (m *machine) checkSwap(f *findings) {
+	if m.swapInUse() || slices.ContainsFunc(strings.Split(m.text("/etc/fstab"), "\n"), swapLine) {
+		f.add("swap", findingChange, "", "it is switched off, now and after a restart", "")
+		return
+	}
+	f.add("swap", findingOK, "", "", "")
+}
+
+func (m *machine) checkRoom(f *findings, p machinePlan, rec *record) {
+	n := len(*f)
+	if m.cpus < p.Minimum.CPUs {
+		f.add("room", findingRefused, fmt.Sprintf("%d processors", m.cpus), fmt.Sprintf("the installation needs %d", p.Minimum.CPUs), "give a stronger machine")
+	}
+	kib := 0
+	for _, l := range strings.Split(m.text("/proc/meminfo"), "\n") {
+		if w := strings.Fields(l); len(w) > 1 && w[0] == "MemTotal:" {
+			kib, _ = strconv.Atoi(w[1])
+		}
+	}
+	if kib/1024 < p.Minimum.MemoryMiB {
+		f.add("room", findingRefused, fmt.Sprintf("%d MiB of memory", kib/1024), fmt.Sprintf("the installation needs %d MiB", p.Minimum.MemoryMiB), "give a machine with more memory")
+	}
+	// What the installation itself wrote there is not held against a later run.
+	if rec == nil {
+		if free, err := m.free(m.path("/var/lib")); err != nil || free < int64(p.Minimum.RootGiB)*gib {
+			f.add("room", findingRefused, fmt.Sprintf("%d GiB free on the system disk", free/gib), fmt.Sprintf("the installation needs %d GiB there", p.Minimum.RootGiB), "make room on the file system of /var/lib")
+		}
+	}
+	if len(*f) == n {
+		f.add("room", findingOK, "", "", "")
+	}
+}
+
+func (m *machine) checkPorts(f *findings, rec *record) {
+	if rec != nil && m.exists("/etc/systemd/system/k3s.service") {
+		return // they are the installation's own
+	}
+	resolved := m.text("/run/systemd/resolve/resolv.conf") != ""
+	taken := map[int]bool{}
+	for _, file := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		for _, l := range strings.Split(m.text(file), "\n") {
+			w := strings.Fields(l)
+			if len(w) < 4 || w[3] != "0A" {
+				continue
+			}
+			addr, hex, _ := strings.Cut(w[1], ":")
+			port, err := strconv.ParseInt(hex, 16, 32)
+			if err != nil {
+				continue
+			}
+			// The stand-in of systemd-resolved on 127.0.0.53 and .54: the
+			// first boot switches it off.
+			if port == 53 && resolved && (addr == "3500007F" || addr == "3600007F") {
+				continue
+			}
+			taken[int(port)] = true
+		}
+	}
+	var list []string
+	for _, p := range clusterPorts {
+		if taken[p] {
+			list = append(list, strconv.Itoa(p))
+		}
+	}
+	if list != nil {
+		f.add("ports", findingRefused, strings.Join(list, " "), "another program listens there, and the cluster needs these ports", "ss -ltnp names the program: stop it and take it out of the machine's start")
+		return
+	}
+	f.add("ports", findingOK, "", "", "")
+}
+
+// disk is a whole disk as the kernel shows it.
+type disk struct {
+	kernel string // its name now, which can change with a restart
+	bytes  int64
+}
+
+func (m *machine) sysBlock(name, file string) string {
+	return strings.TrimSpace(m.text(path.Join("/sys/class/block", name, file)))
+}
+
+func (m *machine) disk(name string) (disk, error) {
+	real, err := filepath.EvalSymlinks(m.path(name))
+	if err != nil {
+		return disk{}, errors.New("the machine does not have it")
+	}
+	d := disk{kernel: filepath.Base(real)}
+	n, err := strconv.ParseInt(m.sysBlock(d.kernel, "size"), 10, 64)
+	if err != nil {
+		return disk{}, errors.New("it is not a disk")
+	}
+	d.bytes = n * 512
+	return d, nil
+}
+
+// partitions are the kernel names of a disk's partitions.
+func (m *machine) partitions(kernel string) []string {
+	list, _ := os.ReadDir(m.path("/sys/class/block/" + kernel))
+	var out []string
+	for _, e := range list {
+		if m.exists(path.Join("/sys/class/block", kernel, e.Name(), "partition")) {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+func partitionName(kernel string, n int) string {
+	if last := kernel[len(kernel)-1]; last >= '0' && last <= '9' {
+		return fmt.Sprintf("%sp%d", kernel, n)
+	}
+	return fmt.Sprintf("%s%d", kernel, n)
+}
+
+// diskUse says who uses a disk or a partition; "" is nobody.
+func (m *machine) diskUse(kernel string) (string, error) {
+	if m.filled("/sys/class/block/" + kernel + "/holders") {
+		return "another device is built on it", nil
+	}
+	list, err := m.mounts()
+	if err != nil {
+		return "", err
+	}
+	dev := m.sysBlock(kernel, "dev")
+	for _, x := range list {
+		if x.source == "/dev/"+kernel || (dev != "" && x.dev == dev) {
+			return "it is mounted at " + x.point, nil
+		}
+	}
+	for _, l := range strings.Split(m.text("/proc/swaps"), "\n") {
+		if w := strings.Fields(l); len(w) > 0 && w[0] == "/dev/"+kernel {
+			return "it is swap", nil
+		}
+	}
+	return "", nil
+}
+
+// emptyDisk reads the first and last 64 MiB and 64 places between, and tells
+// whether all of it is zero. No file system, partition table, volume group or
+// array leaves these places untouched. The disk is opened for reading only.
+func emptyDisk(p string, size int64) (bool, error) {
+	const mib = int64(1) << 20
+	f, err := os.Open(filepath.Clean(p)) // #nosec G304 -- the disk the owner named
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	var spots []int64
+	for i := int64(0); i < 64; i++ {
+		spots = append(spots, i*mib, size-(i+1)*mib, size/mib*(i+1)/65*mib)
+	}
+	buf, zero := make([]byte, mib), make([]byte, mib)
+	for _, at := range spots {
+		if at < 0 {
+			continue
+		}
+		if _, err := io.ReadFull(io.NewSectionReader(f, at, mib), buf); err != nil {
+			return false, fmt.Errorf("the read at %d: %w", at, err)
+		}
+		if !bytes.Equal(buf, zero) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+const eraseText = "name an empty disk; or, when nothing on this one is needed, erase it yourself: blkdiscard --zeroout "
+
+func (m *machine) checkDisks(f *findings, p machinePlan, rec *record) {
+	if rec != nil && rec.Kept {
+		return
+	}
+	if rec != nil && len(rec.Disks) > 0 {
+		m.checkClaimed(f, p, rec)
+		return
+	}
+	var total int64
+	seen := map[string]bool{}
+	refused := false
+	for _, name := range p.Disks {
+		d, reason, repair := m.unfitDisk(name)
+		if reason == "" && seen[d.kernel] {
+			reason, repair = "it is named twice", "name each disk once"
+		}
+		if reason != "" {
+			refused = true
+			f.add("disk", findingRefused, name, reason, repair)
+			continue
+		}
+		seen[d.kernel] = true
+		total += d.bytes
+		f.add("disk", findingChange, name, fmt.Sprintf("it is empty (%d GiB) and is given to the installation", d.bytes/gib), "")
+	}
+	if !refused && total < int64(p.Minimum.DisksGiB)*gib {
+		f.add("disk", findingRefused, strings.Join(p.Disks, " "), fmt.Sprintf("the installation needs %d GiB, these have %d", p.Minimum.DisksGiB, total/gib), "name larger disks")
+	}
+}
+
+// unfitDisk looks at a disk that no run has claimed. An empty reason says that
+// it is a whole, unused and empty disk.
+func (m *machine) unfitDisk(name string) (disk, string, string) {
+	if clean := path.Clean(name); clean != name || (!strings.HasPrefix(name, "/dev/disk/by-id/") && !strings.HasPrefix(name, "/dev/disk/by-path/")) {
+		return disk{}, "this name can mean another disk after a restart", "name the disk as ls -l /dev/disk/by-id shows it (or by-path, where it has no identifier)"
+	}
+	d, err := m.disk(name)
+	if err != nil {
+		return d, err.Error(), "ls -l /dev/disk/by-id shows the disks of the machine"
+	}
+	if m.exists("/sys/class/block/"+d.kernel+"/partition") || strings.HasPrefix(d.kernel, "dm-") || strings.HasPrefix(d.kernel, "loop") || strings.HasPrefix(d.kernel, "sr") {
+		return d, "it is not a whole disk", "name a whole disk"
+	}
+	if m.sysBlock(d.kernel, "ro") == "1" {
+		return d, "it can only be read", "name a disk that can be written"
+	}
+	use, err := m.diskUse(d.kernel)
+	if err != nil {
+		return d, "its use cannot be read: " + err.Error(), "look at the output of lsblk"
+	}
+	if use != "" {
+		return d, "it is in use: " + use, "name a disk that nothing uses"
+	}
+	if len(m.partitions(d.kernel)) > 0 {
+		return d, "it has partitions", eraseText + name
+	}
+	if d.bytes < 100*gib {
+		return d, fmt.Sprintf("it has %d GiB, a disk of the installation needs 100", d.bytes/gib), "name a larger disk"
+	}
+	empty, err := emptyDisk(m.path(name), d.bytes)
+	if err != nil {
+		return d, "it cannot be read: " + err.Error(), "look for the disk's faults in the kernel's log (dmesg)"
+	}
+	if !empty {
+		return d, "it is not empty", eraseText + name
+	}
+	return d, "", ""
+}
+
+// checkClaimed looks at the disks an earlier run claimed: they must be the
+// plan's, and the same ones. What is on them is judged by the step that writes.
+func (m *machine) checkClaimed(f *findings, p machinePlan, rec *record) {
+	var names []string
+	for _, d := range rec.Disks {
+		names = append(names, d.Name)
+	}
+	if !slices.Equal(names, p.Disks) {
+		f.add("disk", findingRefused, strings.Join(p.Disks, " "), "the earlier run was made with other disks: "+strings.Join(names, " "), "name those, or run machine-remove first")
+		return
+	}
+	for _, r := range rec.Disks {
+		d, err := m.disk(r.Name)
+		switch {
+		case err != nil:
+			f.add("disk", findingRefused, r.Name, "a disk of the installation is gone: "+err.Error(), "bring the disk back; when it is lost, so is what was on it")
+		case d.bytes != r.Bytes:
+			f.add("disk", findingRefused, r.Name, "another disk stands in the place of the installation's own", "bring the installation's own disk back")
+		default:
+			f.add("disk", findingOK, r.Name, "it belongs to the installation", "")
+		}
+	}
+}

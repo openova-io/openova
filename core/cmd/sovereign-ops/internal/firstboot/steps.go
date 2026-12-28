@@ -633,6 +633,11 @@ func (b *boot) crossplaneRetry(_ context.Context) error {
 // cloudShred removes the user data cloud-init keeps, as today's
 // `find /var/lib/cloud -maxdepth 3` does, and switches cloud-init off.
 func (b *boot) cloudShred(_ context.Context) error {
+	// A machine its owner gave got nothing from cloud-init for this boot: its
+	// user data and its cloud-init are the owner's.
+	if given, err := b.givenMachine(); err != nil || given {
+		return err
+	}
 	base := b.path("/var/lib/cloud")
 	err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {

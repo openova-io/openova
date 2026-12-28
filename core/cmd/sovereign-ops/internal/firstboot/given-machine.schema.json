@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openova.io/contracts/given-machine.schema.json",
+  "title": "Given machine",
+  "description": "What the caller hands to 'sovereign-ops firstboot machine-check' and 'machine-prepare' (the plan, one JSON file) and what it reads back (the findings). The answer is the program's one result line {command, result, evidence, error}: every evidence entry but the last is one finding as JSON text; the last one begins with fits, ready, restart-needed or removed. result is failed (exit code 1) when a finding is refused, and error then holds each reason with its repair. The plan holds no secret. Reader and writer: core/cmd/sovereign-ops/internal/firstboot/machine.go.",
+  "$ref": "#/$defs/plan",
+  "$defs": {
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["architecture", "nodeIP", "clusterCIDR", "serviceCIDR", "disks", "minimum"],
+      "properties": {
+        "architecture": {"enum": ["amd64", "arm64"], "description": "The processor kind the content was chosen for. Another one is refused."},
+        "nodeIP": {"type": "string", "format": "ipv4", "description": "The address of the machine's own network card."},
+        "clusterCIDR": {"type": "string", "description": "The network of the Pods. It must not hold the machine's address or name servers."},
+        "serviceCIDR": {"type": "string", "description": "The network of the Services, under the same rule."},
+        "disks": {
+          "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^/dev/disk/by-(id|path)/[^/]+$"},
+          "description": "The disks the owner gives, by a name that stays the same after a restart. Only a named disk that is found empty is written. With two, the first is the control plane's alone."
+        },
+        "nameServers": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "format": "ipv4"}, "description": "Name servers for the machine. Without them it keeps its own."},
+        "selinuxPermissive": {"type": "boolean", "description": "The owner's word that SELinux may be set to permissive. Without it an enforcing SELinux is refused."},
+        "minimum": {"$ref": "#/$defs/minimum"}
+      }
+    },
+    "minimum": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The room the installation needs. A machine with less is refused.",
+      "required": ["cpus", "memoryMiB", "rootGiB", "disksGiB"],
+      "properties": {
+        "cpus": {"type": "integer", "minimum": 1},
+        "memoryMiB": {"type": "integer", "minimum": 1},
+        "rootGiB": {"type": "integer", "minimum": 1, "description": "Free on the file system of /var/lib."},
+        "disksGiB": {"type": "integer", "minimum": 1, "description": "All named disks together."}
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["check", "state"],
+      "properties": {
+        "check": {"type": "string", "description": "What was looked at, for example control-groups or disk."},
+        "state": {"enum": ["ok", "will-change", "stated", "refused"], "description": "will-change: machine-prepare makes it fit. stated: a limit the owner is told. refused: the owner has to act."},
+        "subject": {"type": "string", "description": "The thing itself: a disk, a port, a program."},
+        "reason": {"type": "string"},
+        "repair": {"type": "string", "description": "The act that repairs it. Never empty on refused."}
+      }
+    }
+  }
+}
