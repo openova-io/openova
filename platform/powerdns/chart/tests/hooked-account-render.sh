@@ -12,11 +12,17 @@
 #      such an account, nor the Role or ClusterRole that binding names;
 #   H2 with two regions the ordinary Job of each side (powerdns-zone-writer,
 #      powerdns-zone-replica) is there and runs as powerdns-zone-bootstrap;
-#   H3 every hook Job finds its account: an ordinary object of the release
-#      (applied before any post-install or post-upgrade hook runs) or a hook of
-#      a lower weight;
+#   H3 every hook Job finds its account: an ordinary object of the release, when
+#      the Job runs only after those are applied (post-install, post-upgrade,
+#      post-rollback), or a hook of a lower weight;
 #   H4 the check itself sees each of the five kinds as a hook, and passes the
-#      same objects when they are ordinary ones.
+#      same objects when they are ordinary ones; and it sees a hook Job that
+#      runs before its account is there;
+#   H5 the pod of the ordinary Job of each side says that its account is an
+#      object of the release (annotation zone-account). The Job's name is the
+#      hash of its spec, so this is what makes the upgrade from a release with
+#      the hooked account replace a Job whose pod holds the token of an account
+#      that is gone.
 #
 # Renders: the values of kit slot 11 with one region, the writer of two regions,
 # the secondary of two and the writer before the registry of the regions exists;
@@ -149,6 +155,39 @@ found="$(probe labels)"
 [ -z "$found" ] || fail "H4: the check names an object of the probe that is no hook: $found"
 pass "H4: the check sees a hooked account, role and binding of an ordinary workload"
 
+# late: a line for each hook Job of objects.json that runs before its account is
+# there.
+cat "$tmp/lib.jq" - > "$tmp/late.jq" <<'JQ'
+def after_release: hook | split(",") | all(test("^ *post-(install|upgrade|rollback) *$"));
+. as $all
+| $all[] | select(.kind == "Job" and hook != "" and (hook | test("^test") | not)) | . as $j | runs_as[] as $a
+| select(any($all[]; account and (ns + "/" + .metadata.name) == $a
+    and ((hook == "" and ($j | after_release)) or (hook != "" and hook == ($j | hook) and weight < ($j | weight)))) | not)
+| ($j | id) + ": " + $a
+JQ
+late() { jq -r -f "$tmp/late.jq" "$tmp/objects.json"; }
+
+when() { # <the hooks of a Job whose account is an ordinary object>
+  sed "s/HOOKS/$1/" > "$tmp/probe.yaml" <<'YAML'
+kind: Job
+metadata: {name: once, annotations: {"helm.sh/hook": "HOOKS"}}
+spec: {template: {spec: {serviceAccountName: used}}}
+---
+kind: ServiceAccount
+metadata: {name: used}
+YAML
+  objects "$tmp/probe.yaml"
+  late
+}
+for hooks in pre-install pre-install,pre-upgrade post-install,pre-upgrade post-delete; do
+  [ "$(when "$hooks")" = "Job/once: powerdns/used" ] || fail "H4: the check does not see that a $hooks Job has no ordinary account yet"
+done
+for hooks in post-install post-install,post-upgrade; do
+  found="$(when "$hooks")"
+  [ -z "$found" ] || fail "H4: the check refuses a $hooks Job with an ordinary account: $found"
+done
+pass "H4: the check sees a hook Job that runs before its account is there"
+
 runs() { # <render> <prefix of the Job's name>
   objects "$tmp/$1.yaml"
   cat "$tmp/lib.jq" - > "$tmp/runs.jq" <<'JQ'
@@ -156,19 +195,16 @@ runs() { # <render> <prefix of the Job's name>
 JQ
   [ "$(jq --arg p "$2" -f "$tmp/runs.jq" "$tmp/objects.json")" = true ] \
     || fail "H2: the render $1 has no ordinary Job $2 that runs as powerdns-zone-bootstrap"
+  [ "$(jq -r --arg p "$2" '.[] | select(.kind == "Job" and (.metadata.name | startswith($p)))
+      | .spec.template.metadata.annotations["catalyst.openova.io/zone-account"] // "none"' "$tmp/objects.json")" = release ] \
+    || fail "H5: the pod of the Job $2 of the render $1 does not say zone-account: release, so the upgrade keeps a Job whose pod holds the token of an account that is gone"
 }
 runs writer powerdns-zone-writer
 runs early powerdns-zone-writer
 runs secondary powerdns-zone-replica
 pass "H2: the ordinary Job of each side runs as powerdns-zone-bootstrap"
+pass "H5: the Job of each side is a new one to a release that had the account as a hook"
 
-cat "$tmp/lib.jq" - > "$tmp/late.jq" <<'JQ'
-. as $all
-| $all[] | select(.kind == "Job" and hook != "" and (hook | test("^test") | not)) | . as $j | runs_as[] as $a
-| select(any($all[]; account and (ns + "/" + .metadata.name) == $a
-    and (hook == "" or (hook == ($j | hook) and weight < ($j | weight)))) | not)
-| ($j | id) + ": " + $a
-JQ
 bad=0
 for r in one-region writer secondary early defaults; do
   hooked "$tmp/$r.yaml" > "$tmp/found"
@@ -179,7 +215,7 @@ for r in one-region writer secondary early defaults; do
   done < "$tmp/found"
   yq -N 'select(.kind == "Job") | .metadata.name' "$tmp/$r.yaml" > "$tmp/names"
   grep -Fxq powerdns-zone-bootstrap "$tmp/names" || fail "H3: the render $r has no Job powerdns-zone-bootstrap"
-  jq -r -f "$tmp/late.jq" "$tmp/objects.json" > "$tmp/found"
+  late > "$tmp/found"
   while IFS= read -r line; do
     echo "FAIL: H3: $r: the account of the hook $line is not there when it runs" >&2
     bad=1

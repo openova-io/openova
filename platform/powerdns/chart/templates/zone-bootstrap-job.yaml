@@ -760,9 +760,10 @@ these names (SEC-252); without them a pair is never meshed.
 
 Its name carries the hash of its spec: a change makes a new Job, never a patch
 of a Job's template, which the API server refuses. It has a service account of
-its own, because it reads one ConfigMap and never the key that the one above
-may read. The label zone-bootstrap of its pod admits it to the API server
-(platform/network-policies, powerdns).
+its own, which may read that one ConfigMap and nothing else: not the store entry
+of the zone-transfer key, which belongs to the account above. The label
+zone-bootstrap of its pod admits it to the API server (platform/network-policies,
+powerdns).
 */}}
 {{- $namesSpec := include "bp-powerdns.regionNamesSpec" (dict "ctx" . "ids" $regionIds "zone" (trimSuffix "." (toString $dz.name)) "ttl" (default 300 $dz.ttl)) }}
 ---
@@ -841,6 +842,13 @@ It runs as the hook Job's service account because the store entry of the key
 belongs to that one. That account outlives an upgrade, and so does the token of
 a Job that still waits. Where the API server refuses the token all the same
 (401), the Job ends its pod and the next one gets a new token.
+
+The annotation zone-account of its pod says that this account is an object of
+the release. It is there for its effect on the hash: a release from before it had
+the account as a hook, and a pod of such a release may hold the token of an
+account that is gone, which it cannot end by itself while it waits at the mount.
+The upgrade to this shape therefore makes a new Job in every region and removes
+the old one with its pod. A Job that was done runs once more and finds its state.
 */}}
 {{- $zoneNames := list (trimSuffix "." (toString $dz.name)) }}
 {{- range .Values.zones }}{{- $zoneNames = append $zoneNames (trimSuffix "." (toString .name)) }}{{- end }}
@@ -1256,6 +1264,8 @@ template:
       # A new key is a new epoch: the Job runs again and installs it.
       catalyst.openova.io/zone-transfer-key-epoch: {{ .keyEpoch | quote }}
       catalyst.openova.io/acme-solver-key-epoch: {{ .challengeKeyEpoch | quote }}
+      # The account below is an object of the release, not a hook.
+      catalyst.openova.io/zone-account: release
   spec:
     # Never: only a new pod gets a new token of the service account.
     restartPolicy: Never
