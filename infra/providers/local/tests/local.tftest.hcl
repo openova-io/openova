@@ -160,6 +160,35 @@ run "workers_join_their_region" {
   }
 }
 
+# SOV-677: a machine replaced after the switch boots from inputs in which the
+# pivot has set SOVEREIGN_CONSUME to local. Every address in its registry file
+# is the Sovereign's own registry, also with the default body, which sends a
+# public name to its public address.
+run "every_machine_made_after_the_switch_asks_its_own_registry" {
+  command = plan
+  variables {
+    variables = merge(jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).variables, { SOVEREIGN_CONSUME = "local" })
+  }
+
+  assert {
+    condition = length(docker_container.worker) == 2 && alltrue([for k, m in merge(docker_container.control_plane, docker_container.worker) :
+      jsonencode(distinct(flatten([for n, r in yamldecode(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors : r.endpoint]))) == jsonencode(["https://${var.variables["LOCAL_REGISTRY_HOST"]}"])
+      && alltrue([for n in ["*", "docker.io", "ghcr.io"] : contains(keys(yamldecode(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors), n)])
+      && !contains(keys(yamldecode(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]))), "configs")
+    ])
+    error_message = "A machine made after the switch asks another registry than the Sovereign's own, or holds a login."
+  }
+}
+
+run "before_the_switch_the_registry_file_is_the_body_given" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for k, m in merge(docker_container.control_plane, docker_container.worker) : jsonencode(yamldecode(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]))) == jsonencode({ mirrors = {} })])
+    error_message = "A machine's registry file is not the body of registry_mirror_yaml."
+  }
+}
+
 # SOV-724: the default of k3s_version is on the 1.35 line, so every machine
 # starts with the Pod Certificate feature gates: the control plane through the
 # shared server line, every worker through the kubelet-arg of its k3s config

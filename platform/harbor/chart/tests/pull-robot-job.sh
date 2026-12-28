@@ -288,16 +288,16 @@ f = st + "/secret.json"
 if not os.path.exists(f) or kind != "secret":
     sys.stderr.write('Error from server (NotFound): secrets "%s" not found\n' % name); sys.exit(1)
 s = json.load(open(f))
-if s["metadata"] != {"name": name, "namespace": ns}:
+if (s["metadata"]["name"], s["metadata"]["namespace"]) != (name, ns):
     sys.stderr.write('Error from server (NotFound): secrets "%s" not found\n' % name); sys.exit(1)
 if verb == "get":
     assert a[a.index("-o") + 1] == "json"
-    print(json.dumps(s))
+    print(json.dumps(s)); os.path.exists(st + "/swap.json") and os.rename(st + "/swap.json", f)  # another writer, right after the read
 elif verb == "patch":
     assert "--type=merge" in a
     p = json.loads(a[a.index("-p") + 1])
-    assert set(p) == {"data"}, p
-    s["data"].update(p["data"])
+    assert set(p) <= {"metadata", "data"}, p; p.get("metadata", s["metadata"])["resourceVersion"] == s["metadata"]["resourceVersion"] or sys.exit("Error from server (Conflict): the object has been modified")
+    s["data"].update(p["data"]); s["metadata"]["resourceVersion"] += "1"
     json.dump(s, open(f, "w"))
 else:
     sys.exit(2)
@@ -309,7 +309,7 @@ GHCR='{"username":"bot","password":"ghcr-pw","auth":"Ym90OmdoY3ItcHc="}'
 # put_secret <auths object> writes the pull Secret; harbor <robots> writes Harbor's state.
 put_secret() {
   jq -n -c --argjson a "$1" --arg c "$(jq -n -c --argjson a "$1" '{auths: $a}' | base64 -w0)" \
-    '{metadata: {name: "ghcr-pull", namespace: "flux-system"}, data: {".dockerconfigjson": $c}}' > "$ST/secret.json"
+    '{metadata: {name: "ghcr-pull", namespace: "flux-system", resourceVersion: "7"}, data: {".dockerconfigjson": $c}}' > "$ST/secret.json"
 }
 IMAGES=ghcr.io/openova-io/openova
 harbor() { jq -n -c --argjson r "$1" '{robots: $r, next_id: 10}' > "$ST/harbor.json"; }
@@ -390,6 +390,17 @@ check_entry "$IMAGES" || fail "consume local, lost secret: the two entries do no
 CONSUME=origin
 run || fail "back to the origin: $(cat "$ST/out.log")"
 check_entry || fail "back to the origin: the login would be sent to the origin for the first-party images: $(auths | jq -c '.auths | keys')"
+
+echo "[pull-robot] Case 7i: the origin's login, dropped while a run is under way, is not put back"
+CONSUME=local
+harbor '[]'; put_secret '{}'
+jq -c '.metadata.resourceVersion = "8"' "$ST/secret.json" > "$ST/swap.json"; put_secret "{\"ghcr.io\":$GHCR}"
+cp "$ST/swap.json" "$ST/dropped.json"
+if run; then fail "a run overwrote a Secret that changed after it was read: $(auths | jq -c '.auths | keys')"; fi
+cmp -s "$ST/secret.json" "$ST/dropped.json" || fail "a run that overlaps the drop changed the Secret: $(auths | jq -c '.auths | keys')"
+run || fail "the run after a refused patch: $(cat "$ST/out.log")"
+[ "$(auths | jq -c '.auths | keys')" = "[\"$IMAGES\",\"$HOST\"]" ] || fail "the run after a refused patch wrote $(auths | jq -c '.auths | keys')"
+CONSUME=origin
 
 echo "[pull-robot] Case 7f: no pull Secret fails before Harbor is changed"
 harbor '[]'; rm -f "$ST/secret.json"

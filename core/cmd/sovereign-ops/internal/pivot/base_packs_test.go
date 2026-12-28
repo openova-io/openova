@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -97,7 +98,8 @@ func awsWorld(t *testing.T) (w *world, own map[string]string) {
 		"flux-system/object-storage":    {"s3-access-key": bucketKey["access-key"], "s3-secret-key": bucketKey["secret-key"]},
 	}
 	vars, err := json.Marshal(map[string]interface{}{"aws_access_key": boot["aws_access_key"], "aws_secret_key": boot["aws_secret_key"],
-		"dynadot_key": dynadotFix, "admin_seed": seedFix, "regions": []string{selfFix}})
+		"dynadot_key": dynadotFix, "admin_seed": seedFix, "regions": []string{selfFix},
+		"variables": map[string]string{"SOVEREIGN_CONSUME": "origin", "LOCAL_REGISTRY_HOST": "registry.example.test"}})
 	must(t, err)
 	files, err := json.Marshal(map[string]string{"terraform.tfstate": base64.StdEncoding.EncodeToString(stateDoc(lineageFix, 9, 3)),
 		"tofu.auto.tfvars.json": base64.StdEncoding.EncodeToString(vars)})
@@ -140,5 +142,34 @@ func TestRunOnThePackAws(t *testing.T) {
 	}
 	if committed := w.gitFile("workspace-sovereign-base.yaml"); !bytes.Contains(committed, []byte("//infra/providers/aws?ref=v1.4.0")) {
 		t.Errorf("the committed base does not run the module of the pack: %s", committed)
+	}
+	wantConsumeLocal(t, w)
+}
+
+// wantConsumeLocal checks the variables document of the committed base inputs:
+// the bootstrap ran with SOVEREIGN_CONSUME origin, and a machine made from the
+// committed inputs after the switch pulls from the Sovereign's own registry
+// (SOV-677). Every other key is as the bootstrap had it.
+func wantConsumeLocal(t *testing.T, w *world) {
+	t.Helper()
+	var cm struct{ Data map[string]string }
+	must(t, yaml.Unmarshal(w.gitFile("sovereign-base-inputs.yaml"), &cm))
+	var in struct{ Variables map[string]string }
+	must(t, json.Unmarshal([]byte(cm.Data[inputsKey]), &in))
+	if want := map[string]string{"SOVEREIGN_CONSUME": "local", "LOCAL_REGISTRY_HOST": "registry.example.test"}; !maps.Equal(in.Variables, want) {
+		t.Errorf("the committed inputs have the variables %v, want %v", in.Variables, want)
+	}
+}
+
+// TestConsumeLocalKeepsAnInputWithoutTheKey: inputs that carry no variables
+// document, or one without SOVEREIGN_CONSUME, stay as they are.
+func TestConsumeLocalKeepsAnInputWithoutTheKey(t *testing.T) {
+	for _, in := range []string{`{"a":"b"}`, `{"variables":{"K":"v"}}`, `{"variables":null}`} {
+		var doc map[string]json.RawMessage
+		must(t, json.Unmarshal([]byte(in), &doc))
+		must(t, consumeLocal(doc))
+		if got, err := json.Marshal(doc); err != nil || string(got) != in {
+			t.Errorf("%s became %s (%v)", in, got, err)
+		}
 	}
 }

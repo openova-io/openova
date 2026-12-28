@@ -150,8 +150,41 @@ run "node_registry_file" {
   }
 }
 
+# SOV-677: a node born after the switch. The bootstrap's inputs still say
+# origin, the region says local, and the region wins: every address in the file
+# is the Sovereign's own registry and no login stands in it, so the login a pod
+# brings for a public name goes to no other registry.
+run "node_registry_file_after_the_switch" {
+  command = plan
+  variables {
+    replicas          = 1
+    sovereign_consume = "local"
+  }
+
+  assert {
+    condition = jsonencode(yamldecode(one([for f in yamldecode(huaweicloud_compute_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]))) == jsonencode({
+      configs = {}
+      mirrors = {
+        "*"                         = { endpoint = ["https://registry.sov.example.test"] }
+        "docker.io"                 = { endpoint = ["https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "ghcr.io"                   = { endpoint = ["https://registry.sov.example.test"], rewrite = { "^openova-io/openova/(.*)" = "openova-io/openova/$1", "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0" } }
+        "registry.sov.example.test" = { endpoint = ["https://registry.sov.example.test"] }
+        "xpkg.upbound.io"           = { endpoint = ["https://registry.sov.example.test"] }
+      }
+    })
+    error_message = "A node born after the switch asks another registry than the Sovereign's own, or holds a login of the origin."
+  }
+}
+
+run "sovereign_consume_of_another_word_refused" {
+  command = plan
+  variables { sovereign_consume = "both" }
+  expect_failures = [var.sovereign_consume]
+}
+
 # The rule that builds the registry file is the bootstrap module's, to the
-# character: a change to one is a change to both. The mirrors template lies
+# character but for the region's own SOVEREIGN_CONSUME (sovereign_consume): a
+# change to one is a change to both. The mirrors template lies
 # beside this module because a Workspace fetches this folder alone; it is the
 # copy of the one the bootstrap modules read.
 run "node_registry_rule_is_the_bootstrap_modules" {
@@ -159,7 +192,7 @@ run "node_registry_rule_is_the_bootstrap_modules" {
   variables { replicas = 0 }
 
   assert {
-    condition     = replace(regex("(?s)  node_registry_local +=.*?\n  }\\)\n", file("${path.module}/../../main.tf")), "/../_shared/node-registry-mirrors.tftpl", "/node-registry-mirrors.tftpl") == regex("(?s)  node_registry_local +=.*?\n  }\\)\n", file("${path.module}/main.tf"))
+    condition     = replace(regex("(?s)  node_registry_local +=.*?\n  }\\)\n", file("${path.module}/../../main.tf")), "/../_shared/node-registry-mirrors.tftpl", "/node-registry-mirrors.tftpl") == replace(regex("(?s)  node_registry_local +=.*?\n  }\\)\n", file("${path.module}/main.tf")), "coalesce(var.sovereign_consume, var.variables[\"SOVEREIGN_CONSUME\"])", "var.variables[\"SOVEREIGN_CONSUME\"]")
     error_message = "The node registry rule of this module differs from that of the bootstrap module (../../main.tf): copy it again."
   }
 

@@ -166,7 +166,7 @@ spec:
                   "${HARBOR_CORE_URL}/v2/") || c=000
                 [ "${c}" = 200 ]
               }
-              # Writes the login $1:$2 where the pull Secret needs it, when it is not there yet.
+              # Writes the login $1:$2 where the pull Secret needs it; a Secret changed since it was read is refused, and the next run reads it anew.
               save_login() {
                 jq -c --arg h "${LOCAL_REGISTRY_HOST}" --arg k "${HOSTED_IMAGES}" --arg c "${SOVEREIGN_CONSUME}" --arg u "$1" --arg p "$2" \
                   '. as $o | .auths[$h] = {username: $u, password: $p, auth: (($u + ":" + $p) | @base64)}
@@ -177,7 +177,7 @@ spec:
                   log "${where} holds a working login of $1 for ${LOCAL_REGISTRY_HOST}; nothing to do"
                   return 0
                 fi
-                patch="$(jq -n -c --arg v "$(base64 -w0 < /tmp/new.json)" '{data: {".dockerconfigjson": $v}}')"
+                patch="$(jq -c --arg v "$(base64 -w0 < /tmp/new.json)" '{metadata: {resourceVersion: .metadata.resourceVersion}, data: {".dockerconfigjson": $v}}' /tmp/pull.json)"
                 rm -f /tmp/new.json
                 kubectl -n "${PULL_CONFIG_NAMESPACE}" patch secret "${PULL_CONFIG_NAME}" --type=merge -p "${patch}" > /dev/null \
                   || die "patching the Secret ${where} failed"

@@ -85,6 +85,20 @@ variable "node_taints" {
   }
 }
 
+# Where the region pulls from now (the Composition passes SOVEREIGN_CONSUME of
+# the region). The inputs of the bootstrap may still say origin after the
+# switch; this value wins over them.
+variable "sovereign_consume" {
+  type        = string
+  description = "origin or local: the region's SOVEREIGN_CONSUME at the time the node is made. local: every address in the node registry file is the Sovereign's own registry. Empty: SOVEREIGN_CONSUME of variables."
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = contains(["", "origin", "local"], var.sovereign_consume)
+    error_message = "sovereign_consume must be empty, origin or local."
+  }
+}
+
 # ── The join token (spec.forProvider.env, Secret catalyst-infra/k3s-join) ─────
 
 variable "k3s_token" {
@@ -222,13 +236,20 @@ variable "k3s_version" {
 
 variable "registry_mirror_yaml" {
   type        = string
-  description = "Body of /etc/rancher/k3s/registries.yaml on every machine. The default sends every pull to its own registry. Empty is refused."
+  description = "Body of /etc/rancher/k3s/registries.yaml on every machine while the region consumes its origin. The default sends every pull to the registry its name names. Empty is refused."
   default     = "mirrors: {}"
   nullable    = false
   validation {
     condition     = var.registry_mirror_yaml != ""
     error_message = "registry_mirror_yaml must not be empty: it is the body of the node registry file."
   }
+}
+
+variable "variables" {
+  type        = map(string)
+  description = "The variables document of the bootstrap module (contract C5). This module reads SOVEREIGN_CONSUME, LOCAL_REGISTRY_HOST and REGISTRY_PROXY_PROJECTS_JSON of it, to build the node registry file while the region consumes its own registry."
+  default     = {}
+  nullable    = false
 }
 
 variable "resource_name_prefix" {

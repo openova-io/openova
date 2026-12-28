@@ -35,6 +35,28 @@ locals {
   label_args = [for k in sort(keys(local.labels)) : "${k}=${local.labels[k]}"]
   taint_args = [for t in var.node_taints : t.value == "" ? "${t.key}:${t.effect}" : "${t.key}=${t.value}:${t.effect}"]
 
+  # The node registry file. While the region consumes its origin it is the body
+  # given (registry_mirror_yaml). After the switch every address in it is the
+  # Sovereign's own registry, so the login a pod brings goes nowhere else, and
+  # "*" leaves no name to a public address. ghcr.io has two rules, the hosted
+  # project and proxy-ghcr, as in the other packs (#4049): containerd applies
+  # them in no fixed order, so no name may match both.
+  consume_local = coalesce(var.sovereign_consume, lookup(var.variables, "SOVEREIGN_CONSUME", ""), "origin") == "local"
+  own_registry  = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+  own_endpoint  = { endpoint = ["https://${local.own_registry}"] }
+  own_rewrites = {
+    "ghcr.io" = {
+      "^openova-io/openova/(.*)"                                                                                                                                                                     = "openova-io/openova/$1"
+      "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0"
+    }
+  }
+  own_mirrors = merge(
+    { for n, p in jsondecode(lookup(var.variables, "REGISTRY_PROXY_PROJECTS_JSON", "{}")) : n =>
+    merge(local.own_endpoint, { for k, v in { rewrite = lookup(local.own_rewrites, n, { "(.*)" = "${p}/$1" }) } : k => v if p != "" || n == "ghcr.io" }) },
+    { (local.own_registry) = local.own_endpoint, "*" = local.own_endpoint },
+  )
+  registry_mirror_yaml = local.consume_local ? jsonencode({ mirrors = local.own_mirrors }) : var.registry_mirror_yaml
+
   # As local.machine_resolver_step of the pack's bootstrap module.
   machine_resolver_step = length(var.machine_nameservers) == 0 ? "" : join("\n", [
     "- |",
@@ -48,7 +70,7 @@ locals {
     k3s_token            = var.k3s_token
     k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
     k3s_version          = var.k3s_version
-    registry_mirror_yaml = var.registry_mirror_yaml
+    registry_mirror_yaml = local.registry_mirror_yaml
     machine_resolver     = local.machine_resolver_step
     node_labels          = local.label_args
     node_taints          = local.taint_args
@@ -121,5 +143,10 @@ resource "docker_container" "node" {
   lifecycle {
     # Boot data never replaces a node.
     ignore_changes = [upload]
+
+    precondition {
+      condition     = !local.consume_local || local.own_registry != ""
+      error_message = "The region consumes its own registry, and variables.LOCAL_REGISTRY_HOST does not name it: the node would have no registry to pull from."
+    }
   }
 }

@@ -49,8 +49,10 @@ locals {
   # ../../../_shared/node-registry-mirrors.tftpl, so the module stands alone
   # when a Workspace fetches it. The test
   # node_registry_rule_is_the_bootstrap_modules fails when either copy differs.
+  # One line is this module's own: sovereign_consume, the region's value of
+  # today, wins over the document of the bootstrap.
   node_registry_local       = "https://${var.variables["LOCAL_REGISTRY_HOST"]}"
-  node_registry_origin_on   = var.variables["SOVEREIGN_CONSUME"] == "origin"
+  node_registry_origin_on   = coalesce(var.sovereign_consume, var.variables["SOVEREIGN_CONSUME"]) == "origin"
   node_registry_projects    = jsondecode(var.variables["REGISTRY_PROXY_PROJECTS_JSON"])
   node_registry_origin_host = "${var.variables["ORIGIN_REGISTRY_SCHEME"]}://${var.variables["ORIGIN_REGISTRY_HOST"]}"
   node_registry_origin = {
