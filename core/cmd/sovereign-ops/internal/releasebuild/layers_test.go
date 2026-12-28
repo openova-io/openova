@@ -287,3 +287,75 @@ func TestTheReleaseListsTheMeshAPIServer(t *testing.T) {
 	}
 	t.Logf("the mesh API server's image: %s", strings.Join(mesh, "; "))
 }
+
+// TestTheReleaseListsTheCapabilitiesOfACreation: the slots of the capabilities
+// a creation may switch on (bp-bge by MODEL_PLANE_EMBEDDINGS, bp-speech by
+// MODEL_PLANE_TRANSCRIPTION, bp-keycloak by KEYCLOAK_OPEN_BANKING), and the
+// tunnel between the sites of a pair (bp-site-tunnel by SITE_TUNNEL_ENABLED),
+// with the charts of this tree, give the build the image they run. The Keycloak
+// chart renders no open-banking init container until its key is true, the others
+// render nothing at all, so a release built without a value set that holds the
+// keys leaves a Sovereign that switches them on without the images. The test
+// downloads nothing: the library chart gives no object and is an empty stand-in,
+// the dependencies of the Keycloak chart lie in this tree (own).
+func TestTheReleaseListsTheCapabilitiesOfACreation(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Fatal("helm is not on PATH: the build renders with it")
+	}
+	k := realKit(t)
+	for name, c := range map[string]struct {
+		folder, image string
+		own           bool
+	}{
+		"bp-bge":      {"bge", "michaelf34/infinity:", false},
+		"bp-speech":   {"speech", "speaches-ai/speaches:", false},
+		"bp-keycloak": {"keycloak", "openova-io/openova/keycloak-fapi-consent:", true},
+		// Not at a creation: the tunnel turns on when the installation is linked to a second site.
+		"bp-site-tunnel": {"site-tunnel", "openova-io/openova/site-tunnel@", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			standIn, skip := map[string]string{
+				"charts/common/Chart.yaml": "apiVersion: v2\nname: common\nversion: 0.1.3\ntype: library\n",
+			}, "charts"
+			if c.own {
+				standIn, skip = map[string]string{"charts/.keep": ""}, "charts/secrets-lib"
+			}
+			chart := writeTree(t, standIn)
+			if err := copyTree(filepath.Join(realTree, "platform", c.folder, "chart"), chart, skip); err != nil {
+				t.Fatal(err)
+			}
+			if c.own {
+				if err := copyTree(filepath.Join(realTree, "platform", "secrets-lib", "chart"), filepath.Join(chart, "charts", "secrets-lib"), "tests"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var j *chartJob
+			for _, s := range k.slots {
+				if strings.Contains(s.where, "(HelmRelease "+name+")") {
+					j = &chartJob{r: s.chart, where: s.where, slots: []*slot{s}}
+				}
+			}
+			if j == nil {
+				t.Fatalf("the kit has no slot of %s", name)
+			}
+			d := deps{
+				fetch: func(_ context.Context, _ ref, dst string) (string, error) {
+					out := filepath.Join(dst, name)
+					return out, copyTree(chart, out, "")
+				},
+				render: helmTemplate("helm"),
+			}
+			images, err := chartImages(context.Background(), d, j, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range images {
+				if strings.Contains(f.value, c.image) {
+					t.Logf("%s (%s)", f.value, f.where)
+					return
+				}
+			}
+			t.Errorf("the renderings of %s list no image %s, which a Sovereign created with this capability pulls", j.where, c.image)
+		})
+	}
+}
