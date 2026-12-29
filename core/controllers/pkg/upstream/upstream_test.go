@@ -39,7 +39,7 @@ func example() map[string]string {
 		"REGISTRY_PATH_RELEASE":              "openova-io/release",
 		"REGISTRY_PATH_PROVIDER_PACKS":       "openova-io/provider-packs",
 		"REGISTRY_PATH_XPKG":                 "proxy-xpkg",
-		"REGISTRY_PATH_TOFU_PROVIDERS":       "tofu-providers",
+		"REGISTRY_PATH_TOFU_PROVIDERS":       "openova-io/tofu-providers",
 		"REGISTRY_PATH_NODE_ARTIFACTS":       "node-artifacts",
 		"REGISTRY_PATH_VULN_DB":              "proxy-vulndb/aquasecurity/trivy-db",
 		"REGISTRY_PROXY_PROJECTS_JSON":       `{"docker.io":"proxy-dockerhub","gcr.io":"proxy-gcr","ghcr.io":"proxy-ghcr","public.ecr.aws":"proxy-ecr","quay.io":"proxy-quay","registry-1.docker.io":"proxy-dockerhub","registry.k8s.io":"proxy-k8s","xpkg.upbound.io":"proxy-xpkg"}`,
@@ -145,6 +145,25 @@ func TestRoundTrip(t *testing.T) {
 	}
 	if len(got) != 50 {
 		t.Errorf("ToMap renders %d keys, want the 50 contract keys", len(got))
+	}
+}
+
+// A document written when the default was tofu-providers reads as the default,
+// and so does the document a parent with it hands to a child; another value stays.
+func TestFormerTofuProvidersPathReadsAsTheDefault(t *testing.T) {
+	const key = "REGISTRY_PATH_TOFU_PROVIDERS"
+	for value, want := range map[string]string{
+		"tofu-providers":            "openova-io/tofu-providers",
+		"openova-io/tofu-providers": "openova-io/tofu-providers",
+		"mirror/tofu-providers":     "mirror/tofu-providers",
+	} {
+		v := mustFromMap(t, with(example(), key, value))
+		if got := v.ToMap()[key]; got != want {
+			t.Errorf("%s=%s reads as %q, want %q", key, value, got, want)
+		}
+		if got := Served("parent.example.net", v).PathTofuProviders; got != want {
+			t.Errorf("%s=%s is served to a child as %q, want %q", key, value, got, want)
+		}
 	}
 }
 

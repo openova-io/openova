@@ -126,6 +126,15 @@ func IsReleaseVersion(v string) bool { return releaseFormRe.MatchString(v) }
 // IsCandidateID reports whether v is of the form of a candidate id of the release train.
 func IsCandidateID(v string) bool { return candidateFormRe.MatchString(v) }
 
+// formerPathTofuProviders is the contract's default of REGISTRY_PATH_TOFU_PROVIDERS
+// until it became the path the origin publishes the packages at. A release
+// lists, copies and reads them there, so FromMap reads a document that still
+// says the former default as the default; ToMap never writes the former one.
+const (
+	pathTofuProviders       = "REGISTRY_PATH_TOFU_PROVIDERS"
+	formerPathTofuProviders = "tofu-providers"
+)
+
 // Variables is the contract part of the variables document, one field per key of contract C5.
 type Variables struct {
 	Mode, Consume                                                                              string
@@ -360,6 +369,9 @@ func FromMap(data map[string]string) (Variables, error) {
 	}
 	for k, v := range instance {
 		full[k] = v.(string)
+	}
+	if full[pathTofuProviders] == formerPathTofuProviders {
+		full[pathTofuProviders] = c.defaults[pathTofuProviders]
 	}
 	return decode(full)
 }

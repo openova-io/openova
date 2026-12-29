@@ -2,14 +2,14 @@
 //
 // Region identity is the cluster region id — the value cloud-init stamps as
 // the `openova.io/region` node label and threads into bootstrap-kit as
-// SOVEREIGN_REGION_CANONICAL_LABEL, e.g. `hw-me-east-215-a-rtz-prod`. The
+// SOVEREIGN_REGION_CANONICAL_LABEL, e.g. `hw-region-a-rtz-prod`. The
 // Sovereign's region list is the `sovereign-fqdn` ConfigMap key `regionsJson`
 // (SOVEREIGN_REGIONS_JSON, `[{"cloudRegion":"<id>",...},...]`), in
 // provisioning order: index 0 is the first region, index 1 the second, …
 //
 // Every component that needs a region id reads it from a Registry built here.
 // Legacy spellings that still arrive on the wire (a canonical cluster id's
-// region letter `rtz-B`, the bare region `me-east-215-b`) are resolved by
+// region letter `rtz-B`, the bare region `region-b`) are resolved by
 // Canonical — and ONLY by Canonical. Nothing else in the controllers or the
 // API may fold region spellings; scripts/check-region-vocabulary.sh enforces
 // that for the paths ADR-0015 D1/D3 touched.
@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -132,11 +133,13 @@ func (r Registry) At(i int) (string, bool) {
 
 // Canonical resolves a region token to the canonical region id. Accepted:
 //
-//   - the canonical id itself (`hw-me-east-215-b-rtz-prod`);
+//   - the canonical id itself (`hw-region-b-rtz-prod`);
 //   - a canonical cluster id `<tier>-<LETTER>` (`rtz-B`, `mgmt-a`): the
 //     letter is the provisioning index (A = first region, B = second, …);
 //   - the bare region embedded in exactly one canonical id
-//     (`me-east-215-b` ⊂ `hw-me-east-215-b-rtz-prod`).
+//     (`region-b` ⊂ `hw-region-b-rtz-prod`);
+//   - the region key `<bare region>-<number>` (`eu-central-1-1`), under which
+//     first boot and the hand-over file a region that is not the first.
 //
 // Anything else — `primary`, `A`, a placeholder such as
 // `platform-bootstrap-owned-host`, an id of another Sovereign — is an error.
@@ -161,20 +164,35 @@ func (r Registry) Canonical(token string) (string, error) {
 			}
 		}
 	}
-	var match []string
-	for _, id := range r.ids {
-		if bareRegionOf(id) == t {
-			match = append(match, id)
+	for _, bare := range []string{t, withoutNumber(t)} {
+		var match []string
+		for _, id := range r.ids {
+			if bare != "" && bareRegionOf(id) == bare {
+				match = append(match, id)
+			}
 		}
-	}
-	if len(match) == 1 {
-		return match[0], nil
+		if len(match) == 1 {
+			return match[0], nil
+		}
 	}
 	return "", fmt.Errorf("regions: %q is not a region of this Sovereign %v", t, r.ids)
 }
 
+// withoutNumber is the region key t without its number, or "" when t does not
+// end in one.
+func withoutNumber(t string) string {
+	i := strings.LastIndex(t, "-")
+	if i < 0 {
+		return ""
+	}
+	if _, err := strconv.ParseUint(t[i+1:], 10, 8); err != nil {
+		return ""
+	}
+	return t[:i]
+}
+
 // bareRegionOf returns the region segment of a `{prov}-{region}-{bb}-{env}`
-// cluster region id (`hw-me-east-215-a-rtz-prod` → `me-east-215-a`), or ""
+// cluster region id (`hw-region-a-rtz-prod` → `region-a`), or ""
 // when id does not have at least four dash-separated segments. Used only to
 // read a legacy bare-region token back to the canonical id.
 func bareRegionOf(id string) string {

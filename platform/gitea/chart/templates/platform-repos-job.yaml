@@ -3,7 +3,11 @@ SOV-160: the platform repositories of this Sovereign, created at install. The
 Job makes sure the organisation platformRepos.org exists (visibility public)
 and each repository of platformRepos.repos in it: private, created with
 auto_init; one without a commit gets a README on main; one with commits is
-left as it is. It is rendered only in the region that takes the writes
+left as it is. Then it makes the Git user platformRepos.reader.username
+(SOV-716), restricted, with the password of Secret platformRepos.reader.
+secretName, and gives it permission read on each repository of
+platformRepos.reader.repos: the login with which the OpenTofu provider clones
+the modules of the Workspaces. It is rendered only in the region that takes the writes
 (SOV-163), whose push mirrors carry the repositories to the follower regions
 (CTL-801, templates/mirror-backfill-job.yaml): not where
 follower is true (slot 10 passes SECONDARY_HR_SUSPEND, which cloud-init writes
@@ -21,7 +25,17 @@ re-runs it when an input or the chart version changes.
 {{- $writer := or (not $pr.writerRegionId) (eq (toString $pr.regionId) (toString $pr.writerRegionId)) }}
 {{- if and $pr.enabled (not $follower) $writer }}
 {{- $svc := printf "%s-http" (ternary .Release.Name (printf "%s-gitea" .Release.Name) (contains "gitea" .Release.Name)) }}
-{{- $hash := printf "%s|%s|%s|%s" $pr.org (join " " $pr.repos) $pr.image .Chart.Version | sha256sum | trunc 8 }}
+{{- $rd := $pr.reader }}
+{{- $rspec := index (.Values.generatedSecrets | default dict) $rd.secretName }}
+{{- if not $rspec }}
+{{- fail (printf "bp-gitea: platformRepos.reader.secretName %q is no key of generatedSecrets, so no ExternalSecret writes the Secret whose password the Job platform-repos gives the Git user %s (SOV-716)" $rd.secretName $rd.username) }}
+{{- end }}
+{{- range $rd.repos }}
+{{- if not (has . $pr.repos) }}
+{{- fail (printf "bp-gitea: platformRepos.reader.repos names %q, which is no repository of platformRepos.repos" .) }}
+{{- end }}
+{{- end }}
+{{- $hash := printf "%s|%s|%s|%s|%s|%s|%v" $pr.org (join " " $pr.repos) $pr.image .Chart.Version $rd.username (join " " $rd.repos) $rspec.epoch | sha256sum | trunc 8 }}
 {{- $secret := .Values.giteaAdmin.secretName | default "gitea-admin-secret" }}
 apiVersion: batch/v1
 kind: Job
@@ -71,6 +85,10 @@ spec:
               value: {{ $pr.org | quote }}
             - name: REPOS
               value: {{ join " " $pr.repos | quote }}
+            - name: READER
+              value: {{ $rd.username | quote }}
+            - name: READER_REPOS
+              value: {{ join " " $rd.repos | quote }}
             - name: ADMIN_SECRET
               value: {{ printf "%s/%s" .Release.Namespace $secret | quote }}
           command: ["/bin/sh", "-c"]
@@ -132,6 +150,20 @@ spec:
                 fi
               done
               echo "[platform-repos] every repository exists"
+              # The body holds the password: a file, never an argument of curl.
+              (umask 077; printf '{"username":"%s","login_name":"%s","source_id":0,"email":"%s@catalyst.local","password":"%s","must_change_password":false,"restricted":true}' \
+                "${READER}" "${READER}" "${READER}" "$(cat /etc/git-reader/password)" > /tmp/reader.json)
+              call GET "/users/${READER}"
+              case "${code}" in
+                200) call PATCH "/admin/users/${READER}" @/tmp/reader.json; [ "${code}" = 200 ] || fatal "PATCH /admin/users/${READER}" ;;
+                404) call POST /admin/users @/tmp/reader.json; [ "${code}" = 201 ] || fatal "POST /admin/users ${READER}" ;;
+                *) fatal "GET /users/${READER}" ;;
+              esac
+              for r in ${READER_REPOS}; do
+                call PUT "/repos/${ORG}/${r}/collaborators/${READER}" '{"permission":"read"}'
+                [ "${code}" = 204 ] || fatal "PUT /repos/${ORG}/${r}/collaborators/${READER}"
+              done
+              echo "[platform-repos] user ${READER} may read: ${READER_REPOS}"
           resources:
             requests:
               cpu: 10m
@@ -142,12 +174,18 @@ spec:
             - name: gitea-admin
               mountPath: /etc/gitea-admin
               readOnly: true
+            - name: git-reader
+              mountPath: /etc/git-reader
+              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: gitea-admin
           secret:
             secretName: {{ $secret }}
+        - name: git-reader
+          secret:
+            secretName: {{ $rd.secretName }}
         - name: tmp
           emptyDir:
             sizeLimit: 16Mi

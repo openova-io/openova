@@ -68,7 +68,9 @@ type tfstate struct {
 	Resources []json.RawMessage `json:"resources"`
 }
 
-// parseState reads a state; an empty input is no state, nil.
+// parseState reads a state. No state, nil, is an empty input, and also what
+// OpenTofu pulls from an s3 back end without an object at the key: a document
+// without a lineage, at serial 0, without a resource.
 func parseState(b []byte) (*tfstate, error) {
 	if len(bytes.TrimSpace(b)) == 0 {
 		return nil, nil
@@ -76,6 +78,9 @@ func parseState(b []byte) (*tfstate, error) {
 	var s tfstate
 	if err := json.Unmarshal(b, &s); err != nil {
 		return nil, fmt.Errorf("not a state: %w", err)
+	}
+	if s.Lineage == "" && s.Serial == 0 && len(s.Resources) == 0 {
+		return nil, nil
 	}
 	if s.Lineage == "" {
 		return nil, errors.New("a state without a lineage")
@@ -300,10 +305,19 @@ func (p *pivot) pushState(ctx context.Context) (string, map[string]string, error
 	return strings.Join(proofs, "; "), facts, nil
 }
 
+// firstState is the state pushTarget puts at a key that holds none: a lineage
+// and no resource.
+const firstState = `{"version":4,"serial":1,"lineage":"sovereign-ops-first-state","outputs":{},"resources":[]}`
+
 // pushTarget moves raw, whole, to t's key over no state, a lower serial of
 // its lineage, or another lineage without a resource; another lineage with
 // resources stops the step, and so do other resources at the bootstrap state's
 // own serial. It adds what the bucket then holds to facts.
+//
+// A key without a state gets firstState before raw: to an s3 key without an
+// object OpenTofu writes a state under a new lineage, also with -force, and
+// keeps the lineage only over a state that is there. A run that ends between
+// the two leaves a state without a resource, which the next run pushes over.
 func (p *pivot) pushTarget(ctx context.Context, t target, raw []byte, facts map[string]string) (string, error) {
 	local, err := parseState(raw)
 	if err == nil && local == nil {
@@ -316,11 +330,18 @@ func (p *pivot) pushTarget(ctx context.Context, t target, raw []byte, facts map[
 	if err != nil {
 		return "", err
 	}
+	empty := remote == nil
+	if empty {
+		if remote, err = p.pushFile(ctx, t, []byte(firstState), false); err != nil {
+			return "", err
+		}
+		if remote == nil {
+			return "", fmt.Errorf("%s holds no state after a push", t.key)
+		}
+	}
 	var ev string
 	push, force := true, false
 	switch {
-	case remote == nil:
-		ev = "pushed to the empty " + t.key
 	case remote.Lineage == local.Lineage && remote.Serial >= local.Serial:
 		ev, push = fmt.Sprintf("%s holds lineage %s at serial %d, not lower than the bootstrap state's %d; nothing pushed", t.key, remote.Lineage, remote.Serial, local.Serial), false
 	case remote.Lineage == local.Lineage:
@@ -330,27 +351,12 @@ func (p *pivot) pushTarget(ctx context.Context, t target, raw []byte, facts map[
 			t.key, remote.Lineage, len(remote.Resources), local.Lineage)
 	default:
 		ev, force = fmt.Sprintf("pushed over lineage %s, which holds no resource", remote.Lineage), true
+		if empty {
+			ev = "pushed to the empty " + t.key
+		}
 	}
 	if push {
-		dir, err := p.stateDir(ctx, t)
-		if err != nil {
-			return "", err
-		}
-		file := filepath.Join(dir, "bootstrap.tfstate")
-		if err := os.WriteFile(file, raw, 0o600); err != nil {
-			return "", fmt.Errorf("write the bootstrap state: %w", err)
-		}
-		args := []string{"state", "push", "-lock=false"}
-		if force {
-			args = append(args, "-force")
-		}
-		if _, _, err := p.tofuRun(ctx, dir, []int{0}, append(args, file)...); err != nil {
-			return "", fmt.Errorf("push the bootstrap state to %s: %w; %s", t.key, err, noClear)
-		}
-		if err := os.Remove(file); err != nil {
-			return "", fmt.Errorf("remove the bootstrap state from the work folder: %w", err)
-		}
-		if remote, err = p.pull(ctx, t); err != nil {
+		if remote, err = p.pushFile(ctx, t, raw, force); err != nil {
 			return "", err
 		}
 	}
@@ -381,6 +387,29 @@ func (p *pivot) pushTarget(ctx context.Context, t target, raw []byte, facts map[
 	facts[t.status+"Lineage"] = remote.Lineage
 	facts[t.status+"Resources"] = strconv.Itoa(len(remote.Resources))
 	return fmt.Sprintf("%s; %s holds lineage %s at serial %d with %d resources", ev, t.key, remote.Lineage, remote.Serial, len(remote.Resources)), nil
+}
+
+// pushFile pushes the state raw to t's key and reads what the key then holds.
+func (p *pivot) pushFile(ctx context.Context, t target, raw []byte, force bool) (*tfstate, error) {
+	dir, err := p.stateDir(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	file := filepath.Join(dir, "bootstrap.tfstate")
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		return nil, fmt.Errorf("write the bootstrap state: %w", err)
+	}
+	args := []string{"state", "push", "-lock=false"}
+	if force {
+		args = append(args, "-force")
+	}
+	if _, _, err := p.tofuRun(ctx, dir, []int{0}, append(args, file)...); err != nil {
+		return nil, fmt.Errorf("push the bootstrap state to %s: %w; %s", t.key, err, noClear)
+	}
+	if err := os.Remove(file); err != nil {
+		return nil, fmt.Errorf("remove the bootstrap state from the work folder: %w", err)
+	}
+	return p.pull(ctx, t)
 }
 
 // bootUnits are the bootstrap units of the own provider's pack.

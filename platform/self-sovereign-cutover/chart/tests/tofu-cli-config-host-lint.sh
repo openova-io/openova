@@ -58,8 +58,8 @@ grep -q '^run_tofu_cli_config_host_lint() {$' "${TMP}/pre.sh" && grep -q '^ *run
 # REGISTRY_HOST to the host of the Sovereign's registry. The host of the mirror must
 # be the variable, or the flip does not move it.
 yq '.data[".tofurc"]' "${REPO_ROOT}/clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml" >"${TMP}/kit"
-sed -e 's/\${REGISTRY_HOST:=ghcr\.io}/ghcr.io/g' -e 's/\$\$/$/g' "${TMP}/kit" >"${TMP}/origin"
-sed -e 's/\${REGISTRY_HOST:=ghcr\.io}/'"${PUB#https://}"'/g' -e 's/\$\$/$/g' "${TMP}/kit" >"${TMP}/local"
+sed -e 's/\${REGISTRY_HOST:=ghcr\.io}/ghcr.io/g' -e 's/\${REGISTRY_PATH_TOFU_PROVIDERS:=\([^}]*\)}/\1/g' -e 's/\$\$/$/g' "${TMP}/kit" >"${TMP}/origin"
+sed -e 's/\${REGISTRY_HOST:=ghcr\.io}/'"${PUB#https://}"'/g' -e 's/\${REGISTRY_PATH_TOFU_PROVIDERS:=\([^}]*\)}/\1/g' -e 's/\$\$/$/g' "${TMP}/kit" >"${TMP}/local"
 grep -q "repository_template = \"reg.${FQDN}/openova-io/tofu-providers/\${namespace}/\${type}\"" "${TMP}/local" \
   || { echo "[tofu-cli-config-host-lint] REGISTRY_HOST does not give the local mirror:"; cat "${TMP}/local"; exit 1; }
 grep -q 'repository_template = "ghcr.io/' "${TMP}/origin" || { echo "[tofu-cli-config-host-lint] the kit's file names no origin mirror"; exit 1; }

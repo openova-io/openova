@@ -2159,89 +2159,28 @@ rebootHold:
   # One line of JSON (which is YAML): it is passed to kubectl as one literal.
   releaseValues: '{"kured":{"configuration":{"lockAnnotation":"weave.works/kured-node-lock"},"dsAnnotations":{"catalyst.openova.io/kured-install-hold":"released"}}}'
 
-# SOV-343 — the OpenTofu provider packages of the cloud Workspaces. The kit
-# lists them (SOV-342, clusters/_template/infrastructure/providers/base): the
-# ConfigMap <namespace>/<listConfigMapName>, key providers, one line per package
-# "<source> <version> sha256:<digest of its OCI index>", and the CLI
-# configuration <namespace>/<cliConfigMapName> (key .tofurc, from cliConfigFile),
-# whose only installation method is the OCI mirror originPrefix. Step 03 copies
-# each listed package by digest from originPrefix/<namespace>/<type> to
-# <the Sovereign's registry>/localPath/<namespace>/<type>:<version>; step 11
-# moves the mirror address of cliConfigFile in the local Git server to that
-# registry, the host step 06 merges into the pull Secret the provider pod
-# mounts. provider-pivot.sh (step 11) carries the same three last values as defaults
-# for the release stage, which re-applies its rewrite.
-#
-# The rules, in the code they govern (these comments sit here because a
-# template's comments are stored in every Helm release Secret, #6004):
+# SOV-343 — the OpenTofu provider packages of the cloud Workspaces. The release
+# lists them; step 03 copies them with the release into the Sovereign's registry.
+# localPath is their path there, contract C5's REGISTRY_PATH_TOFU_PROVIDERS, which
+# slot 06a passes: the CLI configuration of step ownership-pivot reads the mirror
+# <the Sovereign's registry>/localPath/<namespace>/<type>. cliConfigMapName is the
+# kit's own CLI configuration (SOV-342), which the lint below reads.
 #
 # The pre-hold lint (step 08, block tofu-cli-lint; SOV-344). Every tofu init of
 #   a Workspace installs its providers as the key .tofurc of the ConfigMap
-#   TOFU_NAMESPACE/TOFU_CLI_CM says; the provider pod mounts it, and step 11
-#   moves its OCI mirror into the Sovereign's registry. The lint reads the live
+#   TOFU_NAMESPACE/TOFU_CLI_CM says; the provider pod mounts it, and upstream-flip
+#   moves its OCI mirror to the Sovereign's registry. The lint reads the live
 #   ConfigMap and the file in every running pod that mounts it: each
 #   repository_template names LOCAL_REGISTRY_HOST, registry.SOVEREIGN_FQDN or
 #   harbor.SOVEREIGN_FQDN, and no direct, network_mirror, filesystem_mirror or
 #   dev_overrides block exists. Without the ConfigMap tofu init takes the
 #   implied configuration, which installs from registry.opentofu.org: a region
 #   passes without it only when it serves no Workspace kind.
-#
-# The list (_helpers.tpl, define tofuProviders, block tofu-providers-list).
-#   tofu_list_read FILE writes the lines of the list ConfigMap to FILE: 0 read,
-#   2 the ConfigMap does not exist (a Sovereign installed before the mirror),
-#   1 it could not be read. tofu_list_line LINE sets _tl_repo
-#   (<namespace>/<type>), _tl_ver and _tl_dig; 1 for a line that is not
-#   "<host>/<namespace>/<type> <version> sha256:<64 hex>". tofu_local_digest
-#   REPO REF prints the digest the local registry serves for localPath/REPO at
-#   REF (a tag or a digest): the Docker-Content-Digest of a registry v2 HEAD
-#   through the in-cluster Harbor service; nothing when it serves none. A
-#   package is present when the tag of its version serves the listed digest.
-#
-# Step 03, Phase A5 (after A4, before Phase B; block tofu-providers-copy). The
-#   provider pod installs every provider of the cloud Workspaces from the OCI
-#   mirror its CLI configuration names (SOV-342): the origin, until step 11
-#   moves that address here. Each listed package is copied by the digest the
-#   list names through offlinemirror_copy (each manifest of its index by digest,
-#   then the index's own bytes, by the registry API when skopeo would rewrite
-#   them, 21 Nov 2026; digests preserved), from the origin with the pull credential
-#   of Phase A (step 06 removes the origin's login later), to
-#   <HARBOR_HOST>/localPath/<namespace>/<type>:<version>, up to
-#   PREWARM_COPY_ATTEMPTS times. A tag the registry holds at the listed digest is
-#   left; one at another digest is FATAL (a tag never moves, #7938), as is a
-#   copy after which the tag does not serve the listed digest, a list that
-#   cannot be read, or one that names no package. No list ConfigMap: one line,
-#   nothing copied.
-#
-# Step 11, Phase 0.6 (block tofu-cli-pivot). Before the clone of Phase 2, each
-#   listed version must be served at its listed digest; otherwise FATAL naming
-#   each, and nothing is rewritten. Phase 2 then rewrites every
-#   repository_template of cliConfigFile in the clone that names originPrefix
-#   to <registry_host>/localPath (tofu_cli_pivot_file of provider-pivot.sh),
-#   registry_host being the host of sovereign.harborPublicURL, the host step 06
-#   merges into the pull Secret the provider pod mounts as the credential of
-#   this configuration; the rewrite is part of the one commit of Phase 2, and
-#   the live object is never edited by the step. Success needs, inside
-#   crossplaneProviderPivot.liveSettleSeconds counted from the start of the
-#   Provider wait: the Kustomization named by the Flux labels of the live
-#   ConfigMap has applied that commit, and the live ConfigMap's .tofurc and
-#   <mountPath>/.tofurc (kubectl exec, cat) in every running pod that mounts it
-#   name only <registry_host>/localPath/ (tofu_cli_local); otherwise FATAL
-#   naming what is not settled, and the engine retries the step. No list
-#   ConfigMap: no pivot, one line.
-#
-# The release stage (files/release/release-region.sh). With a provider-pivot.sh
-#   that defines tofu_cli_pivot_file, a conflicted cliConfigFile whose region
-#   side is exactly that rewrite of the merge base, to the region's registry
-#   host, is taken from the candidate; after the merge, where the branch the
-#   region runs names that registry in the file, the rewrite is applied again,
-#   and the stage refuses when the file then names any other mirror.
 tofuProviders:
   namespace: "crossplane-system"
   listConfigMapName: "opentofu-providers"
   cliConfigMapName: "opentofu-cli-config"
-  originPrefix: "ghcr.io/openova-io/tofu-providers"
   localPath: "openova-io/tofu-providers"
-  cliConfigFile: "clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml"
 
 # The pull secret of the chart's two ServiceAccounts, so every Pod that runs as
 # one names it: the step Jobs catalyst-api

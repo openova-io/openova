@@ -126,9 +126,24 @@ func (c cluster) with(resource, p string) cluster {
 	return out
 }
 
+// inPod refuses what kubectl cannot do in a Pod: without a kubeconfig it takes
+// the Pod's login only while no flag changes its client configuration.
+func inPod(kubeconfig string, args []string) error {
+	for _, a := range args {
+		name, _, _ := strings.Cut(a, "=")
+		if kubeconfig == "" && slices.Contains([]string{"--request-timeout", "--server", "-s", "--context", "--cluster", "--user", "--token", "--as", "--tls-server-name", "--insecure-skip-tls-verify", "--certificate-authority"}, name) {
+			return errors.New("The connection to the server localhost:8080 was refused - did you specify the right host or port?") //nolint:revive,staticcheck // kubectl's own words
+		}
+	}
+	return nil
+}
+
 // kubectl answers from the regions: "" is the region the step runs in.
 func kubectl(regions map[string]cluster) func(context.Context, string, []byte, ...string) ([]byte, error) {
 	return func(_ context.Context, kubeconfig string, _ []byte, args ...string) ([]byte, error) {
+		if err := inPod(kubeconfig, args); err != nil {
+			return nil, err
+		}
 		c, ok := regions[strings.TrimSuffix(filepath.Base(kubeconfig), ".yaml")]
 		if !ok || args[0] != "get" {
 			return nil, errors.New("connection refused")
@@ -679,6 +694,9 @@ func TestTheReleaseIsReadBack(t *testing.T) {
 				}
 				ev, err := run(context.Background(), []string{"--phase", "release", "--applied", applied, "--secondary-kubeconfigs", folder(t)}, &strings.Builder{},
 					func(_ context.Context, kubeconfig string, _ []byte, args ...string) ([]byte, error) {
+						if err := inPod(kubeconfig, args); err != nil {
+							return nil, err
+						}
 						return regions[strings.TrimSuffix(filepath.Base(kubeconfig), ".yaml")].answer(args)
 					})
 				for k, x := range regions {
@@ -697,6 +715,57 @@ func TestTheReleaseIsReadBack(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// program is a kubectl on the PATH that treats its flags as the real one does in
+// a Pod. $HOLDS has one file per region under the hold; the first delete in a
+// region with the file <region>.hangs gets no answer.
+const program = `#!/bin/sh
+region=primary
+if [ "$1" = --kubeconfig ]; then region=$(basename "$2" .yaml); shift 2; else
+  case " $* " in *" --request-timeout"*|*" --server"*|*" --context"*|*" --token"*|*" --as"*)
+    echo "The connection to the server localhost:8080 was refused - did you specify the right host or port?" >&2; exit 1 ;;
+  esac
+fi
+if [ "$1" = delete ] && [ -e "$HOLDS/$region.hangs" ]; then rm "$HOLDS/$region.hangs"; exec sleep 60; fi
+if [ "$1" = delete ]; then rm -f "$HOLDS/$region"; elif [ -e "$HOLDS/$region" ]; then echo "$2/$3"; fi
+`
+
+// TestTheReleaseThroughKubectlItself runs phase release as the step does, with a
+// kubectl binary: the region of the step has no kubeconfig, its peer has one. A
+// call without an answer is ended and tried again, in either region.
+func TestTheReleaseThroughKubectlItself(t *testing.T) {
+	limit, end := callLimit, releaseFor
+	t.Cleanup(func() { callLimit, releaseFor = limit, end })
+	callLimit, releaseFor = 3*time.Second, 30*time.Second
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte(program), 0o700); err != nil { //nolint:gosec // G306: a program has to be executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for name, files := range map[string][]string{
+		"no hold":                           nil,
+		"a hold in both regions":            {"primary", second},
+		"the region of the step hangs once": {"primary", "primary.hangs", second},
+		"the peer hangs once":               {"primary", second, second + ".hangs"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			holds := t.TempDir()
+			t.Setenv("HOLDS", holds)
+			for _, f := range files {
+				if err := os.WriteFile(filepath.Join(holds, f), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ev, err := Main(context.Background(), []string{"--phase", "release", "--secondary-kubeconfigs", folder(t)}, &strings.Builder{})
+			if err != nil || len(ev) != 2 {
+				t.Errorf("%q, %v", ev, err)
+			}
+			if left, err := os.ReadDir(holds); err != nil || len(left) != 0 {
+				t.Errorf("left in place: %v, %v", left, err)
+			}
+		})
 	}
 }
 

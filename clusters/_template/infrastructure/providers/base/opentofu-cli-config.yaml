@@ -6,7 +6,7 @@
 # provider-opentofu v1.1.11 runs init with TF_CLI_CONFIG_FILE=./.tofurc.
 #
 # One installation method: the OCI provider mirror (OpenTofu 1.10 and later) at the
-# origin, ghcr.io/openova-io/tofu-providers/<namespace>/<type>, for every provider of
+# address of contract C5, REGISTRY_HOST/REGISTRY_PATH_TOFU_PROVIDERS, for every provider of
 # registry.opentofu.org. Without a provider_installation block OpenTofu takes the
 # implied configuration, which ends in the public registry; with this one a provider
 # the mirror does not hold fails init and is never fetched from outside. The packages
@@ -14,9 +14,9 @@
 # Secret that REGISTRY_PULL_SECRET names (ghcr-pull; the reflector keeps its copy in
 # crossplane-system), mounted at /etc/opentofu/oci; a credential file that cannot be
 # read fails init. The Kustomization infrastructure-providers substitutes from
-# sovereign-variables: the host is REGISTRY_HOST (ghcr.io when unset), so the
-# cutover's step upstream-flip moves this address to the Sovereign's registry,
-# which holds the same path. Flux writes a doubled dollar sign as one: the template
+# sovereign-variables, then sovereign-release: the host is REGISTRY_HOST, which the
+# cutover's step upstream-flip moves to the Sovereign's registry; the path is the one
+# the release's list names its packages under. Flux writes a doubled $ as one: the template
 # reaches OpenTofu with the interpolations of namespace and type.
 apiVersion: v1
 kind: ConfigMap
@@ -29,7 +29,7 @@ data:
   .tofurc: |
     provider_installation {
       oci_mirror {
-        repository_template = "${REGISTRY_HOST:=ghcr.io}/openova-io/tofu-providers/$${namespace}/$${type}"
+        repository_template = "${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_TOFU_PROVIDERS:=openova-io/tofu-providers}/$${namespace}/$${type}"
         include             = ["registry.opentofu.org/*/*"]
       }
     }

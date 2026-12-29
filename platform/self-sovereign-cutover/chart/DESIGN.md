@@ -169,13 +169,15 @@ or a log. The step's last line is the result line
 `{"command","result","evidence","error"}`; exit 75 means a transient failure,
 and a repeat run skips each sub-step that already holds.
 
-The plan gate runs the pack's bootstrap module, so it installs that module's
-providers. Two folders keep the large apart from the secret:
+OpenTofu installs the providers of a module it plans and, when a run reads a
+state again, those of the state's resources. A run unpacks each provider once,
+into a folder of `tree` that every state and plan links to. Two folders keep the
+large apart from the secret:
 
 | Volume | Medium | Holds | Size |
 |---|---|---|---|
-| `tree` (`--tree-dir`) | disk | the pack's tree and the unpacked providers, no credential | 2Gi: 814 MiB of providers for the largest pack (huawei; aws 693, hetzner 718) and a tree of 4 MiB, measured with `tofu init` on the packs' lock files |
-| `work` (`--workdir`) | memory | the states in clear, the logins, the variables, the plan file, OpenTofu's temporary files | 512Mi: the provider archives peak at 178 MiB while `init` unpacks them |
+| `tree` (`--tree-dir`) | disk | the pack's tree and the unpacked providers, no credential | 2Gi: 814 MiB of providers for the packs huawei and aws together, 945 MiB for every package of the release's list (aws alone 676), and a tree of 4 MiB, measured with `tofu init` |
+| `work` (`--workdir`) | memory | the states in clear, the logins, the variables, the plan file, OpenTofu's temporary files | 512Mi: the provider archives peak at 178 MiB while `init` unpacks them; the unpacked providers of the states of two clouds, 935 MiB when each state had its own, do not fit here |
 
 The memory limit of 2Gi holds the full `work` volume and the processes of a
 plan: OpenTofu 270 MiB and four providers of at most 307 MiB each, measured
