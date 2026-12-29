@@ -519,12 +519,12 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 			if w.hit("pull:" + key) {
 				return nil, leak, 1, nil
 			}
-			return w.buckets[key], nil, 0, nil
+			return pulled(w.buckets[key]), nil, 0, nil
 		}
 		if w.hit("pull") || (w.pushed && w.hit("pull-after-push")) {
 			return nil, leak, 1, nil
 		}
-		return w.bucket, nil, 0, nil
+		return pulled(w.bucket), nil, 0, nil
 	case len(args) > 1 && args[0] == "state" && args[1] == "push":
 		return f.push(w.keyOf(dir), args)
 	case args[0] == "plan":
@@ -601,19 +601,35 @@ func (w *world) loginFile(env []string, src string) (string, bool) {
 
 // push takes the state as OpenTofu does: another lineage only with -force,
 // never a lower serial of the same lineage.
+// pulled is what OpenTofu prints for the object b of an s3 back end: without
+// an object a document with no lineage, serial 0 and no resource.
+func pulled(b []byte) []byte {
+	if b == nil {
+		return stateDoc("", 0, 0)
+	}
+	return b
+}
+
 func (f tofuFake) push(key string, args []string) ([]byte, []byte, int, error) {
 	w := f.w
+	b, err := os.ReadFile(args[len(args)-1])
+	must(w.t, err)
+	local, _ := parseState(b)
+	first := len(local.Resources) == 0 // the state before the bootstrap state, no push of it
 	point := "push"
+	if first {
+		point = "push-first"
+	}
 	if key != stateKey {
 		point += ":" + key
 	}
 	if w.hit(point) {
 		return nil, []byte("Error: the bucket did not answer"), 1, nil
 	}
-	b, err := os.ReadFile(args[len(args)-1])
-	must(w.t, err)
-	local, _ := parseState(b)
 	remote, _ := parseState(w.at(key))
+	if remote == nil { // OpenTofu gives a first object a lineage of its own, with or without -force
+		b = stateDoc("made-by-opentofu", 1, len(local.Resources))
+	}
 	force := strings.Contains(strings.Join(args, " "), "-force")
 	if remote != nil && !force && (remote.Lineage != local.Lineage || remote.Serial > local.Serial) {
 		return nil, []byte("Error: Failed to write state: cannot overwrite existing state with serial or lineage"), 1, nil
@@ -626,10 +642,14 @@ func (f tofuFake) push(key string, args []string) ([]byte, []byte, int, error) {
 			w.buckets, w.unitPush = map[string][]byte{}, map[string]int{}
 		}
 		w.buckets[key] = b
-		w.unitPush[key]++
+		if !first {
+			w.unitPush[key]++
+		}
 	} else {
-		w.bucket, w.pushed = b, true
-		w.pushes = append(w.pushes, b)
+		w.bucket = b
+		if !first {
+			w.pushed, w.pushes = true, append(w.pushes, b)
+		}
 	}
 	if w.hit(point + "-written") {
 		return nil, []byte("signal: terminated"), 1, nil

@@ -278,7 +278,7 @@ func (r *realRig) run(t *testing.T) ([]string, error) {
 		tofu: recorder{r, execRunner{bin: r.tofu, cliConfig: r.tofurc}},
 		login: func(ctx context.Context) (store, string, error) {
 			return baoLogin(ctx, &http.Client{Timeout: 10 * time.Second}, r.w.cfg.baoAddr, "sovereign-ops", r.jwt)
-		}, git: r.w.git, peer: r.w.peerLogin})
+		}, git: r.w.git, peer: r.w.peerLogin, bringUp: r.w.upRegions(&r.w.upLog)})
 }
 
 func (r *realRig) object(t *testing.T) []byte {
