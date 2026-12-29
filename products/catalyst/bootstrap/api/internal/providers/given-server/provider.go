@@ -329,7 +329,7 @@ func (p *Provider) enter(ctx context.Context, spec providers.ProvisionSpec, prog
 
 // withPlan runs an action that reads the machine plan.
 func (s *site) withPlan(ctx context.Context, action string) (answer, error) {
-	return s.act(ctx, s.program, []string{action, "--plan=/dev/stdin"}, strings.NewReader(string(s.plan)))
+	return s.act(ctx, s.program, []string{action, "--plan=-"}, strings.NewReader(string(s.plan)))
 }
 
 // Preflight looks at the server before anything is planned. It changes nothing:
