@@ -69879,3 +69879,122 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "The cutover of a new Sovereign starts without a hand also when the key store was installed before the policy engine. Seen at an install: the key store was installed before the two mutating policies that add a label to every Pod template; a later upgrade of the release then gave the StatefulSet a new revision that differs only in those two labels; the set updates OnDelete, so no pod ran the new revision, and the first step of the cutover, which starts only when no workload is in the middle of a roll, refused on every try."
+- id: SOV-706
+  title: "A kit value that holds JSON text reaches its chart in the type Flux delivers it"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: [SOV-705]
+  touches:
+  - clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml
+  - platform/cluster-autoscaler-hcloud/chart/templates/_worker-cloudinit.tpl
+  - platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml
+  - platform/self-sovereign-cutover/chart/templates/_helpers.tpl
+  - platform/self-sovereign-cutover/chart/tests/step03-closure-copy.sh
+  - platform/self-sovereign-cutover/chart/values.yaml
+  - products/catalyst/chart/templates/sovereign-fqdn-configmap.yaml
+  - tests/e2e/bootstrap-kit/worker_cloudinit_sov153_test.go
+  - tools/guards/README.md
+  - tools/guards/cmd/kit-policies/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The first step of the cutover starts its copy of the release without a hand. Seen at an install: two values of the cutover's release hold JSON text in the variables of the Sovereign; the kit writes them in quotes, the build of Flux drops the quotes after it has put the text in, so the release receives them as objects; the chart printed an object in the form of the template language, and the copy program refused its argument on every try."
+- id: SOV-707
+  title: "Only the region that writes the zone runs the record writer, and the copy of the zone sees a change at once"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: [SOV-706]
+  touches:
+  - clusters/_template/bootstrap-kit/12-external-dns.yaml
+  - platform/external-dns/**
+  - platform/powerdns/chart/**
+  - tests/e2e/bootstrap-kit/**
+  - tools/guards/cmd/kit-policies/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Every region of a Sovereign gets its certificate at the first try, and a renewal does not depend on luck. Seen at an install: the second region holds a copy of the zone, and the record writer ran there too and wrote thirteen names into the copy, which raised the copy's serial above the writer's; the name server then said that its zone was more recent than the primary's and took no further change; the record of the certificate's proof never reached the second name server, the certificate authority found no record there and refused, twice; without the certificate the region's gateway had no secure port."
+- id: SOV-708
+  title: "The first step of the cutover reads the registries of the images themselves and takes what the Sovereign runs"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: [SOV-706]
+  touches:
+  - clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml
+  - core/cmd/sovereign-ops/**
+  - platform/self-sovereign-cutover/chart/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The cutover of a new Sovereign fills its own registry without drawing the release through the registry it was created from. Measured at an install: of the 340 artifacts of a release 185 are read through the proxy projects of the registry beside the control plane that created the Sovereign, and the copy takes every platform of an image: 47.9 GiB, of it 39.0 GiB that no node had pulled before; the node of that registry had about two GiB of room above its limit."
+- id: SOV-709
+  title: "The name server is the last workload to leave a node short of room and starts without the registry beside it"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SOV-707]
+  touches:
+  - platform/powerdns/chart/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The names of a Sovereign keep answering when a node runs short of disk room, and they come back by themselves. Seen on a control plane with one node: the node reached its limit of disk room, and the name server and its database were among the first pods it put out, because they ask for no priority; under the node's mark of disk pressure they stood waiting, and the start container of the name server reads its image through the registry on the same node, which had been put out too; every name of the zones it serves failed for forty minutes."
