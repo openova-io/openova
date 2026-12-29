@@ -69740,3 +69740,56 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A sovereign-admin who names a server that exists already gets a whole Sovereign on it from one request. INF-635 brings the pack for such a server and the program that prepares the machine. Read in the code: the engine does not hand the results of the base to the step that follows it, it asks every pack for an object store outside the Sovereign, and seven lists of the packs' names do not know the new one. Now the engine hands the results on, a pack may bring its object store inside the Sovereign, and each list holds the pack or is drawn from the packs' own descriptions. Proof: the engine's tests install the pack against a server that the test stands in for, from the request to the hand-over, and the guards that count the packs pass with it. The last part needs a real server."
+- id: FND-655
+  title: "The runner sees a job that calls another workflow"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/ci-runner/README.md
+  - scripts/ci-runner/ownci/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A build that passed is not built a second time and is not called failed. Seen at a release: the build workflows have a job that calls another workflow under a name of its own. The runner took the called job's name for it and never saw the calling job, so it ran the whole workflow a second time and then called it failed, although every job had passed; the chain of a release stopped there. Two jobs of one workflow that call the same workflow were written as one. Now the runner matches a called job to the job that calls it, writes the calling job once with the result of what it called, and keeps two calling jobs apart in the table, in the statuses and in the log files. Proof: tests on recordings of the tool's own output: every job passes and the workflow ends well in one run; the called job fails and the calling job fails; two calling jobs, one failing and one passing, are two rows; a job that was truly never started still leads to the second run."
+- id: SOV-702
+  title: "The copy of a release writes its log one line at a time"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - core/cmd/sovereign-ops/internal/closure/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The build of the installer program does not fail by chance. Seen at a release: the test of the copy that counts its failures by kind failed once with the report of a data race, because several workers of the copy write into one log at the same time. A file takes that, a buffer in memory does not, and the lines can mix. Now the copy writes each line of its log whole and one at a time. Proof: the package's tests pass fifty times in a row with the race detector."
