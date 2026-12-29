@@ -43,7 +43,7 @@ func needTools(t *testing.T) {
 // policy chart whose probe policy denies only after the window, and an
 // application chart with an upstream sub-chart, a test hook and a QA fixture.
 var fixture = map[string]string{
-	"tests/fixtures/variables/today.env": "SOVEREIGN_CONSUME=origin\nQA_FIXTURES_ENABLED=true\n",
+	"tests/fixtures/variables/today.env": "SOVEREIGN_CONSUME=origin\nQA_FIXTURES_ENABLED=true\nOBJECT={\"quay.io\":\"proxy-quay\"}\nLIST=[\"b\", \"a\"]\nNUMBER=1.10\nVERSION=v1.10\nOFF=false\nON=true\n",
 	"platform/kyverno/chart/Chart.yaml":  "apiVersion: v2\nname: bp-kyverno\nversion: 0.1.0\nappVersion: \"v1.20.0\"\n",
 	"platform/kyverno/chart/templates/engine.yaml": `{{- range $c := list "admission-controller" "reports-controller" }}
 ---
@@ -197,6 +197,17 @@ metadata:
   labels:
     component: app
     component: twice
+{{- end }}
+{{- with .Values.typed }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: typed, annotations: {made: {{ now | date "20060102T150405Z" }}, random: {{ randAlphaNum 12 | quote }}}}
+data:
+  taken: {{ if kindIs "string" .taken }}{{ .taken | quote }}{{ else }}{{ .taken | toJson | quote }}{{ end }}
+  printed: {{ .printed | quote }}
+  off: {{ default "" .off | quote }}
+  on: {{ default true .on | quote }}
 {{- end }}
 {{- if eq (toString .Values.qa) "true" }}
 ---
@@ -428,6 +439,25 @@ func TestKit(t *testing.T) {
 			}},
 		{name: "an object whose labels hold a key twice", edit: func(k *kit) { set(k.app, true, "spec", "values", "twice") }, code: 1,
 			lines: []string{"kit-policies: DUPLICATE KEY ConfigMap/twice: metadata.labels: component; Flux refuses the whole release; rendered by 03-app.yaml (chart bp-app)"}},
+		{name: "a JSON object, a list and a boolean a chart takes in both types pass", edit: func(k *kit) {
+			set(k.app, obj{"taken": "${OBJECT}", "printed": "${VERSION}", "off": "${OFF}", "on": "${ON}"}, "spec", "values", "typed")
+		}, code: 0},
+		{name: "a JSON object a chart prints", edit: func(k *kit) {
+			set(k.app, obj{"taken": "${OBJECT}", "printed": "${OBJECT}", "off": "${OFF}", "on": "${ON}"}, "spec", "values", "typed")
+		}, code: 1, lines: []string{"kit-policies: VALUE TYPE 03-app.yaml (release flux-system/bp-app): spec.values.typed.printed is a string in the kit and arrives as an object; the string renders another text: `printed: \"map[quay.io:proxy-quay]\"` stands in one of the two only"}},
+		{name: "a number that loses its last digit", edit: func(k *kit) {
+			set(k.app, obj{"taken": "${OBJECT}", "printed": "${NUMBER}", "off": "${OFF}", "on": "${ON}"}, "spec", "values", "typed")
+		}, code: 1, lines: []string{"kit-policies: VALUE TYPE 03-app.yaml (release flux-system/bp-app): spec.values.typed.printed is a string in the kit and arrives as a number; the string renders another text: `printed: \"1.1\"` stands in one of the two only"}},
+		{name: "a false a chart turns into true", edit: func(k *kit) {
+			set(k.app, obj{"taken": "${LIST}", "printed": "${VERSION}", "off": "${OFF}", "on": "${OFF}"}, "spec", "values", "typed")
+		}, code: 1, lines: []string{"kit-policies: VALUE TYPE 03-app.yaml (release flux-system/bp-app): spec.values.typed.on is a string in the kit and arrives as a boolean; the string renders another text: `on: \"true\"` stands in one of the two only"}},
+		{name: "an object the kit itself writes and the chart prints", edit: func(k *kit) {
+			set(k.app, obj{"taken": "text", "printed": obj{"a": "b"}, "off": "", "on": true}, "spec", "values", "typed")
+		}, code: 1, lines: []string{"kit-policies: VALUE TYPE 03-app.yaml (release flux-system/bp-app): spec.values.typed.printed arrives as an object, and the chart prints it in Go's notation: `map[a:b]`"}},
+		{name: "a suspended release is read for its types", edit: func(k *kit) {
+			set(k.app, true, "spec", "suspend")
+			set(k.app, obj{"taken": "text", "printed": "${OBJECT}", "off": "", "on": true}, "spec", "values", "typed")
+		}, code: 1, lines: []string{"kit-policies: VALUE TYPE 03-app.yaml (release flux-system/bp-app): spec.values.typed.printed is a string in the kit and arrives as an object; the string renders another text: `printed: \"map[quay.io:proxy-quay]\"` stands in one of the two only"}},
 		{name: "a refusal the register names passes", edit: func(k *kit) { set(k.app, false, "spec", "values", "webProbes") },
 			gaps: `{"gaps": [{"kind": "Deployment", "namespace": "apps", "name": "web", "policy": "probes", "reason": "r", "since": "2026-11-26", "retiredBy": "FND-193"}]}`, code: 0,
 			lines: []string{"kit-policies: KNOWN Deployment apps/web, refused by probes, in the register (since 2026-11-26, retired by FND-193): 03-app.yaml (release flux-system/bp-app, chart bp-app)"}},
@@ -438,7 +468,7 @@ func TestKit(t *testing.T) {
 			gaps: `{"gaps": [{"kind": "Deployment", "namespace": "apps", "name": "web", "policy": "probes", "reason": "r", "since": "2026-11-26", "retiredBy": "FND-193"}]}`, code: 1,
 			lines: []string{"kit-policies: GAP ROW Deployment apps/web (probes): the policy admits it; delete the row from tools/guards/cmd/kit-policies/known-gaps.json"}},
 	}
-	marked := regexp.MustCompile(`^kit-policies: (REFUSED|KNOWN|GAP ROW|PERMISSION|DUPLICATE KEY|SWITCHED OFF) `)
+	marked := regexp.MustCompile(`^kit-policies: (REFUSED|KNOWN|GAP ROW|PERMISSION|DUPLICATE KEY|SWITCHED OFF|VALUE TYPE) `)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			k := baseKit()

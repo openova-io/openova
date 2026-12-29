@@ -873,7 +873,8 @@ closureCopy:
   # Where the artifacts of other registries are read, by the rule the nodes
   # pull by: REGISTRY_PROXY_PROJECTS_JSON (registry to its project),
   # ORIGIN_PROXY_ENDPOINTS_JSON (registry to the address it is read at) and
-  # REGISTRY_PATH_XPKG, as slot 06a passes them, each a string. An artifact
+  # REGISTRY_PATH_XPKG, as slot 06a passes them. The two JSON values are taken as
+  # text and as the object Flux makes of that text. An artifact
   # none of them says a source for stops the step with its name. An empty
   # proxyProjectsJSON reads every artifact from originHost at its path.
   # originProxyEndpointsJSON is this region's: it depends on the region's cloud,

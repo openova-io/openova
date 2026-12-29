@@ -139,10 +139,12 @@ data:
   # alone prints Go syntax (`[map[cloudRegion:hel1 ...]]`) — then
   # catalyst-api's json.Unmarshal of the env var fails and Request.Regions
   # is empty → /cloud canvas falls back to single-region (D5 ❌).
-  # toJson normalises both "JSON string" and "YAML list" inputs to
-  # valid JSON. Caught on t132 chart 1.4.147 — env var rendered as
+  # toJson makes that list JSON again; a JSON string is JSON already and
+  # passes as it is (toJson would quote it a second time). Caught
+  # on t132 chart 1.4.147 — env var rendered as
   # `[map[cloudRegion:hel1 ...]]` despite PR #1551 single-quote fix.
-  regionsJson: {{ toJson (default (list) .Values.sovereign.regionsJson) | quote }}
+  {{- $regions := default (list) .Values.sovereign.regionsJson }}
+  regionsJson: {{ ternary $regions (toJson $regions) (kindIs "string" $regions) | quote }}
   # D22 (settings empty values) — operator-identity + control-plane + gitops
   # fields chrootEnsureDeployment reads to populate the deployment record so
   # the Sovereign Console Settings page renders real values instead of `—`.

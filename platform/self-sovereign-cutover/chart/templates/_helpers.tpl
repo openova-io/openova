@@ -243,15 +243,26 @@ affinity:
 {{- end -}}
 
 {{/*
+jsonText: a value that holds JSON, as the text of an environment entry. The kit
+writes such a value as a string, and Flux substitutes the text kustomize built,
+which holds no quotes: a JSON object reaches the chart as a map. A map or a list
+is given back as JSON, a string as it stands, nothing as "".
+*/}}
+{{- define "bp-self-sovereign-cutover.jsonText" -}}
+{{- if kindIs "string" . -}}{{- . -}}{{- else if not (kindIs "invalid" .) -}}{{- toJson . -}}{{- end -}}
+{{- end -}}
+
+{{/*
 closureCopyEnv: where sovereign-ops closure-copy reads and writes, one env entry per
 key of closureCopy (values.yaml), the same for step 03 and the follower's copy.
 Not here: originProxyEndpointsJSON and candidateKit, which depend on the region's cloud.
 */}}
 {{- define "bp-self-sovereign-cutover.closureCopyEnv" -}}
 {{- range $name, $key := dict "ORIGIN_REGISTRY_HOST" "originHost" "ORIGIN_REGISTRY_SCHEME" "originScheme" "ORIGIN_REGISTRY_CA_B64" "originCAB64"
-      "LOCAL_REGISTRY_SCHEME" "toScheme" "LOCAL_REGISTRY_CA_B64" "toCAB64" "REGISTRY_PATH_RELEASE" "releasePath" "REGISTRY_PATH_XPKG" "xpkgPath"
-      "REGISTRY_PROXY_PROJECTS_JSON" "proxyProjectsJSON" }}
+      "LOCAL_REGISTRY_SCHEME" "toScheme" "LOCAL_REGISTRY_CA_B64" "toCAB64" "REGISTRY_PATH_RELEASE" "releasePath" "REGISTRY_PATH_XPKG" "xpkgPath" }}
 - name: {{ $name }}
   value: {{ index $.Values.closureCopy $key | quote }}
 {{- end }}
+- name: REGISTRY_PROXY_PROJECTS_JSON
+  value: {{ include "bp-self-sovereign-cutover.jsonText" .Values.closureCopy.proxyProjectsJSON | quote }}
 {{- end -}}
