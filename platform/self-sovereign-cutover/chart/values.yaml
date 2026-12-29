@@ -1014,7 +1014,7 @@ images:
   # the one slot 12b runs; build-sovereign-ops.yaml moves both on every build.
   sovereignOps:
     repository: "ghcr.io/openova-io/openova/sovereign-ops"
-    tag: "28b6b46"  # sovereign-ops pin
+    tag: "3fa92a2"  # sovereign-ops pin
 
 # registry-pivot DaemonSet — runs from chart install to converge each node's
 # containerd registry mirror onto the local Dragonfly dfdaemon (#4639). The

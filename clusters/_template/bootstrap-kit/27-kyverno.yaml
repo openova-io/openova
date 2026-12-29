@@ -108,13 +108,27 @@ spec:
   # cold cluster; Helm `--wait` would hold the HR's Ready=True signal
   # past the point where downstream HRs could legitimately reconcile.
   # disableWait lets Flux mark this Ready as soon as manifests apply.
+  #
+  # A failed action is tried again and never undone. Flux's default undoes a
+  # failed first install, but the Jobs of the chart's removal run as a
+  # ServiceAccount that such an install may never have made: the removal cannot
+  # end, and Flux has no way out of a release recorded as "uninstalling". Flux
+  # tries a failed install again as an upgrade, and a failed upgrade of a
+  # release that never stood has no revision to roll back to, so the upgrade
+  # carries the same strategy. A removal on purpose still runs those Jobs.
   install:
     timeout: 30m
     disableWait: true
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 1m
     remediation:
       retries: -1
   upgrade:
     timeout: 30m
     disableWait: true
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 1m
     remediation:
-      retries: 3
+      retries: -1

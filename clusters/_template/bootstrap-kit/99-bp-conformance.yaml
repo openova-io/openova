@@ -77,5 +77,5 @@ spec:
     release: '${RELEASE_RUNNING_VERSION:-}'
     image:
       repository: ghcr.io/openova-io/openova/conformance
-      tag: "9e3bb2f"
-      digest: sha256:6b7f6d6b02abb3ff57482a6e9216fb1874118534e53a0388793f743211eb7653
+      tag: "3fa92a2"
+      digest: sha256:ee40df27c5190d1b78d1286882a9abd94a07e729a999d0171e3387659c7cbf45
