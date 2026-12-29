@@ -69851,3 +69851,31 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "On a new two-region Sovereign the shared database releases of the primary region finish the upgrade that builds the database pair. Seen at an install: until the region file brings the placement, the render of the primary holds a Continuum that names no Git region files; the controller says of it, as its final word, Ready Unknown with the reason NotGitDelivered; the wait of the release read that as in progress, the upgrade timed out and was rolled back, and the placement comes from the Gitea of the Sovereign, which depends on these releases."
+- id: SOV-705
+  title: "The key store's Pod template carries the labels of the policies from its first install"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - platform/openbao/chart/tests/seal-render.sh
+  - platform/openbao/chart/values.yaml
+  - tools/guards/cmd/kit-policies/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The cutover of a new Sovereign starts without a hand also when the key store was installed before the policy engine. Seen at an install: the key store was installed before the two mutating policies that add a label to every Pod template; a later upgrade of the release then gave the StatefulSet a new revision that differs only in those two labels; the set updates OnDelete, so no pod ran the new revision, and the first step of the cutover, which starts only when no workload is in the middle of a roll, refused on every try."
