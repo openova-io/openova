@@ -56,7 +56,7 @@ data:
   # without this value wired set the env via per-cluster overlay.
   lbIP: {{ .Values.global.sovereignLBIP | default "" | quote }}
   # consoleLBIP — the dedicated console-ELB public IPv4 (#4053 gateway
-  # isolation; e.g. 212.72.24.33). Consumed by the organization-controller's
+  # isolation). Consumed by the organization-controller's
   # CATALYST_TENANT_CONSOLE_LB_IPV4 env (organization-controller-deployment.yaml)
   # so the per-Org pool-DNS A-record `console.<slug>.<parentDomain>` resolves to
   # the console front door (NOT the primary/shared LB) — the #4236 fix (#4179
