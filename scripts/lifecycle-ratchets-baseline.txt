@@ -1,4 +1,4 @@
-chart_lines=5896
+chart_lines=5888
 chart_mutations=26
 chart_git_push=0
 sequencer_lines=6111

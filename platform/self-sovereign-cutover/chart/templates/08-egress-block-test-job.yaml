@@ -379,18 +379,15 @@ data:
             value: {{ .Values.egressTest.workspaceSettle.intervalSeconds | quote }}
         volumeMounts:
           {{- /*
-           #3379 (hw139, 2026-06-15): WRITABLE emptyDir at /work. The
-           container runs readOnlyRootFilesystem:true (securityContext
-           below), so the egressDeny CCNP manifest the enforce path emits
-           can NOT be written to /tmp (root FS) — the prior `>/tmp/egress-
-           deny.yaml` redirect failed with "Read-only file system", the
-           `kubectl apply` never ran, the cutover-egress-block CCNP was
-           never created, and the 600s window passed as an assertion-only
-           hold (NOT the witnessed deny-egress proof ADR-0002 demands).
-           /work is the one writable path; the manifest is written there.
+           The root is read-only (securityContext below): what the step writes goes to
+           an emptyDir. /work holds its own files, the egressDeny CCNP manifest among
+           them (#3379: written to the root, its `kubectl apply` never ran and the
+           hold passed without a proof). closure-copy makes its work folder under /tmp,
+           with --verify-only too (tests/closure-copy-has-a-work-folder.sh).
           */}}
           - name: work
             mountPath: /work
+          - {name: tmp, mountPath: /tmp}
           {{- /* The sovereign-ops binary of the pre-hold closure check. */}}
           - name: ops
             mountPath: /ops
@@ -1388,7 +1385,7 @@ data:
                 } >/work/egress-deny.yaml
                 {{- /*
                  /work is a writable emptyDir (readOnlyRootFilesystem:true
-                 makes /tmp unwritable). The subtractive manifest is written
+                 leaves only the mounts writable). The subtractive manifest is written
                  here; the SHARED apply below (outside this if/elif/else)
                  applies whichever branch emitted it.
                 */}}
@@ -2345,15 +2342,12 @@ data:
             drop: ["ALL"]
     volumes:
       {{- /*
-       #3379 (hw139): writable scratch for the egressDeny CCNP manifest the
-       enforce path emits + applies. readOnlyRootFilesystem:true blocks
-       writing it under /tmp, so a dedicated emptyDir is the only writable
-       path. (The former read-only `cilium-policy` configMap mount carried
-       only a no-op placeholder — the script never consumed it — so it is
-       dropped: the actual CCNP is generated inline + written here.)
+       The two writable places of the step (volumeMounts above). The egressDeny CCNP
+       is generated inline and written to /work; no ConfigMap carries it.
       */}}
       - name: work
         emptyDir: {}
+      - {name: tmp, emptyDir: {}}
       - name: ops
         emptyDir: {}
       {{- /*

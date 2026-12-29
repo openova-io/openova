@@ -192,16 +192,8 @@ curl_no_answer() {
 {{- define "bp-self-sovereign-cutover.tofuProvidersEnv" -}}
 - name: TOFU_NAMESPACE
   value: {{ .Values.tofuProviders.namespace | quote }}
-- name: TOFU_LIST_CM
-  value: {{ .Values.tofuProviders.listConfigMapName | quote }}
 - name: TOFU_CLI_CM
   value: {{ .Values.tofuProviders.cliConfigMapName | quote }}
-- name: TOFU_ORIGIN_PREFIX
-  value: {{ .Values.tofuProviders.originPrefix | quote }}
-- name: TOFU_LOCAL_PATH
-  value: {{ .Values.tofuProviders.localPath | quote }}
-- name: TOFU_CLI_FILE
-  value: {{ .Values.tofuProviders.cliConfigFile | quote }}
 {{- end -}}
 
 {{/*

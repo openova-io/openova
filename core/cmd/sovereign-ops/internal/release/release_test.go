@@ -1304,18 +1304,24 @@ func TestCustodyHolderAloneIsNotProof(t *testing.T) {
 	}
 }
 
-// The secondary kubeconfigs Secret is keyed by region key, which is not the
-// canonical id of the region, and holds one kubeconfig for each peer region.
+// The secondary kubeconfigs Secret is keyed by region key and holds one
+// kubeconfig for each peer region, which the step names by its canonical id.
 func TestLoadPeersReadsTheRegionKeyFiles(t *testing.T) {
 	dir := t.TempDir()
 	kc := "contexts: [{name: c, context: {cluster: k, user: u}}]\ncurrent-context: c\nclusters: [{name: k, cluster: {server: 'https://peer.example.test:6443'}}]\nusers: [{name: u, user: {token: t1}}]\n"
 	if err := os.WriteFile(filepath.Join(dir, "me-east-215-b-1.yaml"), []byte(kc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	k := kit{self: "r1", regions: []string{"r1", "r2"}}
+	const a, b = "hw-me-east-215-a-rtz-prod", "hw-me-east-215-b-rtz-prod"
+	k := kit{self: a, regions: []string{a, b}}
 	got, err := loadPeers(dir, k)
-	if err != nil || len(got) != 1 || got[0].name != "me-east-215-b-1" {
+	if err != nil || len(got) != 1 || got[0].name != b {
 		t.Fatalf("peers %v: %v", got, err)
+	}
+	for _, other := range []kit{{self: b, regions: []string{a, b}}, {self: "r1", regions: []string{"r1", "r2"}}} {
+		if got, err := loadPeers(dir, other); err == nil {
+			t.Fatalf("the file of %s was taken for a peer of %s: %v", b, other.self, got)
+		}
 	}
 	k.regions = append(k.regions, "r3")
 	if _, err := loadPeers(dir, k); err == nil {

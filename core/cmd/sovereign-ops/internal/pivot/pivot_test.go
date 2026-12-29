@@ -245,7 +245,9 @@ func TestPushCases(t *testing.T) {
 		force   bool
 		refused string
 	}{
-		{"empty bucket: pushed", nil, 1, false, ""},
+		{"empty bucket: pushed", nil, 1, true, ""},
+		{"no lineage at a serial: refused", stateDoc("", 3, 0), 0, false, "a state without a lineage"},
+		{"no lineage with resources: refused", stateDoc("", 0, 2), 0, false, "a state without a lineage"},
 		{"same lineage, lower serial: pushed", stateDoc(lineageFix, 4, 1), 1, false, ""},
 		{"same lineage, same serial: kept", stateDoc(lineageFix, 9, 3), 0, false, ""},
 		{"same lineage, higher serial: kept", stateDoc(lineageFix, 12, 4), 0, false, ""},
@@ -368,7 +370,7 @@ func TestRefusals(t *testing.T) {
 // runs it again, and runs it a third time: the second converges, the third
 // does nothing, and the bucket never receives a second, different state.
 func TestResumeAfterAFailureAtEachPoint(t *testing.T) {
-	points := []string{"login", "rotate", "put-own-key", "patch:credential-install", "pull", "push", "push-written",
+	points := []string{"login", "rotate", "put-own-key", "patch:credential-install", "pull", "push-first", "push-first-written", "push", "push-written",
 		"pull-after-push", "patch:state-push", "init-module", "plan", "show", "patch:plan-gate", "git", "patch:base-inputs", "patch:base-commit"}
 	for _, point := range points {
 		t.Run(point, func(t *testing.T) {

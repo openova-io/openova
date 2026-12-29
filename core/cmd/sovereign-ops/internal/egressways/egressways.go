@@ -521,8 +521,11 @@ var (
 	releasePause = 3 * time.Second
 )
 
-// callLimit ends one call of kubectl of the release.
-const callLimit = 15 * time.Second
+// callLimit ends one call of kubectl of the release. It is no --request-timeout:
+// kubectl takes the login of its Pod only while no flag changes its client
+// configuration. With that flag and no kubeconfig, as in the region the step
+// runs in, it calls localhost:8080.
+var callLimit = 15 * time.Second
 
 // rest waits for d, or until ctx ends.
 func rest(ctx context.Context, d time.Duration) {
@@ -558,7 +561,7 @@ func Release(ctx context.Context, kubectl proof.Kubectl, r proof.Region, applied
 	call := func(args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(ctx, callLimit)
 		defer cancel()
-		return kubectl(ctx, r.Kubeconfig, nil, append(args, "--ignore-not-found=true", "--request-timeout=10s")...)
+		return kubectl(ctx, r.Kubeconfig, nil, append(args, "--ignore-not-found=true")...)
 	}
 	for end := time.Now().Add(releaseFor); ; rest(ctx, releasePause) {
 		_, derr := call("delete", clusterWide, Hold, "--wait=false")

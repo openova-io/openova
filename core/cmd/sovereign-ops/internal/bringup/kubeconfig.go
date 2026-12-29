@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
 // HTTP is the API of a region reached at its server with a bearer token.
@@ -138,18 +139,35 @@ func FromKubeconfig(b []byte) (*HTTP, error) {
 var regionKey = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
 // Peers reads the kubeconfig of every peer region from dir, a file
-// <region>.yaml each, as the Secret of the peer regions' kubeconfigs names
-// them, and reaches each peer of peers with it. A peer with no file is an
-// error: the bring-up drivers of a region the step cannot reach would keep the
-// old key.
+// <regionKey>.yaml each, as the Secret of the peer regions' kubeconfigs names
+// them, and reaches each peer of peers, a canonical id, with it. A peer with no
+// file is an error: the bring-up drivers of a region the step cannot reach
+// would keep the old key.
 func Peers(dir string, peers []string) (map[string]*HTTP, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
+	if err != nil {
+		return nil, err
+	}
+	reg, file := regions.New(peers...), map[string]string{}
+	for _, p := range files {
+		id, err := reg.Canonical(strings.TrimSuffix(filepath.Base(p), ".yaml"))
+		if err != nil {
+			continue // the file of a region the caller does not ask for
+		}
+		if file[id] != "" {
+			return nil, fmt.Errorf("%s holds two kubeconfigs of region %s", dir, id)
+		}
+		file[id] = p
+	}
 	out := map[string]*HTTP{}
 	for _, id := range peers {
 		if !regionKey.MatchString(id) {
 			return nil, fmt.Errorf("the region %q is not the name of a region", id)
 		}
-		p := filepath.Join(dir, id+".yaml")
-		b, err := os.ReadFile(p) // #nosec G304 -- a key of the mounted kubeconfig Secret, named by a checked region key
+		if file[id] == "" {
+			return nil, fmt.Errorf("the kubeconfig of region %s is not in %s, which holds %d kubeconfigs", id, dir, len(files))
+		}
+		b, err := os.ReadFile(file[id]) // #nosec G304 -- a key of the mounted kubeconfig Secret, named by a checked region key
 		if err != nil {
 			return nil, fmt.Errorf("the kubeconfig of region %s cannot be read from %s: %w", id, dir, err)
 		}
