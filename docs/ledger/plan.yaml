@@ -69998,3 +69998,88 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "The names of a Sovereign keep answering when a node runs short of disk room, and they come back by themselves. Seen on a control plane with one node: the node reached its limit of disk room, and the name server and its database were among the first pods it put out, because they ask for no priority; under the node's mark of disk pressure they stood waiting, and the start container of the name server reads its image through the registry on the same node, which had been put out too; every name of the zones it serves failed for forty minutes."
+- id: SOV-711
+  title: "The step that takes over the state of a new Sovereign starts on a store that holds none yet"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SOV-706]
+  touches:
+  - core/cmd/sovereign-ops/internal/pivot/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The cutover of a new Sovereign passes its fourth step at the first try. Seen at an install: the step reads the state of each unit in the Sovereign's own store before it writes it; for an object that is not there the S3 back end makes OpenTofu print a document without a lineage, where the local back end of the tests printed nothing; the step took that document for a broken state and stopped on every try with the words a state without a lineage."
+- id: SOV-712
+  title: "The provider packages of OpenTofu have one place in a Sovereign's own registry"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SOV-711]
+  touches:
+  - clusters/_template/bootstrap-kit/**
+  - clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml
+  - core/cmd/sovereign-ops/**
+  - platform/harbor/chart/**
+  - platform/self-sovereign-cutover/chart/**
+  - tests/e2e/bootstrap-kit/**
+  - tools/guards/cmd/kit-policies/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After the cutover a Sovereign installs the provider packages of its infrastructure code from its own registry. Seen at an install: the copy of the release wrote the seven packages under one path of the Sovereign's registry, and the fourth step of the cutover asked for them under another; the registry answered that it has no such repository, and the step stopped on every try after it had moved the states."
+- id: AIP-630
+  title: "The tools of an Organization's agents can be set to read and change nothing"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - products/agenity/README.md
+  - products/agenity/chart/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An Organization lets its agents read what it has and change nothing, with one value of the agent workspace. With the value set the token of the agents' tools is asked for with the tier viewer and without an acting person, whatever the other values say, so the control plane refuses every write with it, also one that goes past the tool server."
