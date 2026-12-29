@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-29T17:45:06Z` |
+| Last refreshed | `2026-12-29T18:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-29T17:55 | [#11762](https://github.com/openova-io/openova/pull/11762) | #7087 | fix(cutover): take the registry rules in the type Flux deliv |
 | 2026-12-29T16:25 | [#11761](https://github.com/openova-io/openova/pull/11761) | #7087 | docs(plan): the tasks merged in the evening of 29 December c |
 | 2026-12-29T15:55 | [#11760](https://github.com/openova-io/openova/pull/11760) | #7087 | fix(openbao): the store's Pod template carries the policy la |
 | 2026-12-29T15:21 | [#11759](https://github.com/openova-io/openova/pull/11759) | #7087 | docs(plan): four rows from an install: kit values in the typ |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-28T15:57 | [#11733](https://github.com/openova-io/openova/pull/11733) | #7087 | fix(cutover): the plan gate has room for its providers and t |
 | 2026-12-28T18:13 | [#11732](https://github.com/openova-io/openova/pull/11732) | #7087 | fix(release): a release names a listed provider package its  |
 | 2026-12-28T14:54 | [#11731](https://github.com/openova-io/openova/pull/11731) | #7087 | fix(cutover): a repeated step proves its nodes again (SOV-67 |
-| 2026-12-28T15:37 | [#11730](https://github.com/openova-io/openova/pull/11730) | #7087 | fix(contract): the variables contract lists the two route ke |
 
 ---
 
