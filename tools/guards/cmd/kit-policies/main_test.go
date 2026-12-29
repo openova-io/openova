@@ -149,6 +149,21 @@ spec:
       - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [persistentvolumes]}
   validations:
     - expression: "true"
+---
+apiVersion: policies.kyverno.io/v1
+kind: MutatingPolicy
+metadata: {name: stamps}
+spec:
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [apps], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [deployments, statefulsets]}
+  matchConditions:
+    - name: absent
+      expression: "!('stamp' in object.spec.template.metadata.?labels.orValue({}))"
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: 'Object{spec: Object.spec{template: Object.spec.template{metadata: Object.spec.template.metadata{labels: {"stamp": "true"}}}}}'
 {{- with .Values.exception }}
 ---
 apiVersion: policies.kyverno.io/v1
@@ -188,6 +203,21 @@ spec:
   restartPolicy: Never
   containers:
     - {name: test, image: "registry.example/proxy-dockerhub/library/busybox:1.36"}
+{{- with .Values.store }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: store}
+spec:
+  serviceName: store
+  updateStrategy: {{ toJson .strategy }}
+  selector: {matchLabels: {app: store}}
+  template:
+    metadata: {labels: {{ toJson .labels }}}
+    spec:
+      containers:
+        - {name: store, image: "registry.example/proxy-dockerhub/library/busybox:1.36"}
+{{- end }}
 {{- if .Values.twice }}
 ---
 apiVersion: v1
@@ -364,6 +394,12 @@ func TestKit(t *testing.T) {
 		lines []string // every line that starts with "kit-policies: " and a word in capitals, in order
 	}
 	refusedWeb := "kit-policies: REFUSED Deployment apps/web by probes: a container of the workload lacks a probe; rendered by 03-app.yaml (release flux-system/bp-app, chart bp-app)"
+	store := func(strategy, labels obj) func(k *kit) {
+		return func(k *kit) { set(k.app, obj{"strategy": strategy, "labels": labels}, "spec", "values", "store") }
+	}
+	stamped := func(strategy string) string {
+		return "kit-policies: STAMPED LATER StatefulSet apps/store (" + strategy + "; 03-app.yaml): stamps changes it at admission, and its Pods are never replaced for that; set in the chart what the policy adds to the Pod template"
+	}
 	cases := []check{
 		{name: "the kit as it is passes: the QA fixture is off after the overlay, the test hook is not created, the origin labels are set", code: 0},
 		{name: "a refused workload", edit: func(k *kit) { set(k.app, false, "spec", "values", "webProbes") }, code: 1, lines: []string{refusedWeb}},
@@ -428,6 +464,12 @@ func TestKit(t *testing.T) {
 			}},
 		{name: "an object whose labels hold a key twice", edit: func(k *kit) { set(k.app, true, "spec", "values", "twice") }, code: 1,
 			lines: []string{"kit-policies: DUPLICATE KEY ConfigMap/twice: metadata.labels: component; Flux refuses the whole release; rendered by 03-app.yaml (chart bp-app)"}},
+		{name: "a set that updates OnDelete and that a policy stamps", edit: store(obj{"type": "OnDelete"}, obj{"app": "store"}), code: 1,
+			lines: []string{stamped("OnDelete")}},
+		{name: "a set held by a partition and that a policy stamps", edit: store(obj{"type": "RollingUpdate", "rollingUpdate": obj{"partition": 1}}, obj{"app": "store"}), code: 1,
+			lines: []string{stamped("a partition of 1")}},
+		{name: "a set that updates OnDelete and carries the label itself", edit: store(obj{"type": "OnDelete"}, obj{"app": "store", "stamp": "true"}), code: 0},
+		{name: "a set that rolls by itself may be stamped", edit: store(obj{"type": "RollingUpdate", "rollingUpdate": obj{"partition": 0}}, obj{"app": "store"}), code: 0},
 		{name: "a refusal the register names passes", edit: func(k *kit) { set(k.app, false, "spec", "values", "webProbes") },
 			gaps: `{"gaps": [{"kind": "Deployment", "namespace": "apps", "name": "web", "policy": "probes", "reason": "r", "since": "2026-11-26", "retiredBy": "FND-193"}]}`, code: 0,
 			lines: []string{"kit-policies: KNOWN Deployment apps/web, refused by probes, in the register (since 2026-11-26, retired by FND-193): 03-app.yaml (release flux-system/bp-app, chart bp-app)"}},
@@ -438,7 +480,7 @@ func TestKit(t *testing.T) {
 			gaps: `{"gaps": [{"kind": "Deployment", "namespace": "apps", "name": "web", "policy": "probes", "reason": "r", "since": "2026-11-26", "retiredBy": "FND-193"}]}`, code: 1,
 			lines: []string{"kit-policies: GAP ROW Deployment apps/web (probes): the policy admits it; delete the row from tools/guards/cmd/kit-policies/known-gaps.json"}},
 	}
-	marked := regexp.MustCompile(`^kit-policies: (REFUSED|KNOWN|GAP ROW|PERMISSION|DUPLICATE KEY|SWITCHED OFF) `)
+	marked := regexp.MustCompile(`^kit-policies: (REFUSED|KNOWN|GAP ROW|PERMISSION|DUPLICATE KEY|SWITCHED OFF|STAMPED LATER) `)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			k := baseKit()
