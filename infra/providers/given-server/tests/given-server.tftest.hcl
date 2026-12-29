@@ -53,6 +53,10 @@ run "the_document_is_one_call_of_the_program" {
   }
 
   assert {
+    condition     = !strcontains(nonsensitive(output.first_boot_document["region-a"]), "/etc/sysctl.d/")
+    error_message = "The first boot writes a kernel setting onto the owner's machine: the preparation sets them and its removal takes them back."
+  }
+  assert {
     condition     = output.control_plane_ip == "198.51.100.10" && output.load_balancer_ip == "198.51.100.10" && output.console_load_balancer_ip == "198.51.100.10"
     error_message = "The front doors must be the address the owner gave."
   }

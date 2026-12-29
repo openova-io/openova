@@ -270,14 +270,11 @@ locals {
     node_ip_cmd                   = "printf '%s' '${local.control_plane_ip[r.code]}'"
     node_external_ip_cmd          = "printf '%s' '${local.public_ip[r.code]}'"
     provider_id_cmd               = ""
-    # The three file-watch limits a node of every pack gets before k3s starts;
-    # the first-boot program sets none. systemd reads the file at every start.
-    provider_prelude = <<-EOT
-      - |
-        limits=/etc/sysctl.d/99-inotify.conf
-        printf 'fs.inotify.%s\n' max_user_instances=8192 max_user_watches=1048576 max_queued_events=16384 > "$limits" || exit 89
-        sysctl -p "$limits" || { echo "[file-watch-limits] FATAL: the kernel did not take them" >&2; exit 89; }
-    EOT
+    # The three file-watch limits a node of every pack gets before k3s starts
+    # are set by the preparation of the machine, in a file of its own that the
+    # removal takes away. Written here too, they would stay on the owner's
+    # machine, or replace a file of his.
+    provider_prelude = ""
 
     # CLD-132 — the gateway binds the host ports: gateway_host_network equals
     # spec.network.loadBalancer.mode == "external-hostport" of profile.yaml.
