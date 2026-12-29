@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-29T02:45:04Z` |
+| Last refreshed | `2026-12-29T03:00:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-29T02:54 | [#11752](https://github.com/openova-io/openova/pull/11752) | #7087 | docs(plan): rows for a calling job the runner did not see an |
 | 2026-12-29T02:18 | [#11751](https://github.com/openova-io/openova/pull/11751) | #7087 | docs(plan): rows for a wipe that the parent broke off, the o |
 | 2026-12-28T22:58 | [#11750](https://github.com/openova-io/openova/pull/11750) | #7087 | docs(plan): the tasks merged in the early hours of 29 Decemb |
 | 2026-12-28T22:53 | [#11749](https://github.com/openova-io/openova/pull/11749) | #7087 | docs(plan): the row for a Sovereign on one server names its  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-28T14:51 | [#11724](https://github.com/openova-io/openova/pull/11724) | #7087 | fix(closure-copy): copy every artifact of a release, each fr |
 | 2026-12-28T11:18 | [#11721](https://github.com/openova-io/openova/pull/11721) | #7087 | fix(openbao): a pass of the store's configuration keeps its  |
 | 2026-12-28T09:23 | [#11716](https://github.com/openova-io/openova/pull/11716) | #7087 | docs(plan): faults of a pair's install, reader rows and an A |
-| 2026-12-28T09:48 | [#11713](https://github.com/openova-io/openova/pull/11713) | #7087 | docs(plan): the tasks merged on 28 December carry their merg |
 
 ---
 
