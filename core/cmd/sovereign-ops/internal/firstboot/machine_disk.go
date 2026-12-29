@@ -251,15 +251,20 @@ func (m *machine) heldFault(ctx context.Context, h heldDisk, d disk, r recordDis
 
 const nothingWritten = "nothing on it was written"
 
-func notErased(f *findings, name, fault, written string) error {
+func (m *machine) notErased(f *findings, r recordDisk, fault, written string) error {
+	name := r.Name
+	byHand := "when nothing on this one is needed, erase it yourself (blkdiscard --zeroout " + name + ") and run it again"
+	if d, err := m.disk(name); err != nil || m.anotherDisk(d, r) != "" { // it would be refused, empty, too
+		byHand = "take this one out of the machine and run it again"
+	}
 	f.add("disk", findingRefused, name, fault+": "+written,
-		"bring the installation's own disk back, end what uses it, and run machine-remove --erase-data again (it erases every disk of the installation); or, when nothing on this one is needed, erase it yourself (blkdiscard --zeroout "+name+") and run it again; or, when this disk is needed or is empty already, move the folder "+catalystDir+" away: then this program knows of no disk any more")
+		"bring the installation's own disk back, end what uses it, and run machine-remove --erase-data again (it erases every disk of the installation); or, "+byHand+"; or, when this disk is needed or is empty already, move the folder "+catalystDir+" away: then this program knows of no disk any more")
 	return fmt.Errorf("%s: %s, so it was not erased: %s", name, fault, written)
 }
 
 func (m *machine) eraseDisk(ctx context.Context, f *findings, rec *record, r *recordDisk, d disk) error {
 	if use := m.diskUsed(d.kernel); use != "" {
-		return notErased(f, r.Name, use, nothingWritten)
+		return m.notErased(f, *r, use, nothingWritten)
 	}
 	// Proof and writing go to the device itself: the name could mean another
 	// disk a moment later. The kernel may still show a table that is gone, and it
@@ -287,7 +292,7 @@ func (m *machine) eraseHeld(ctx context.Context, f *findings, rec *record, r *re
 		h, err = m.hold(device)
 		return err
 	}); err != nil {
-		return notErased(f, r.Name, "this program cannot have it for itself alone: "+err.Error(), nothingWritten)
+		return m.notErased(f, *r, "this program cannot have it for itself alone: "+err.Error(), nothingWritten)
 	}
 	defer func() { _ = h.Close() }()
 	// Another disk can be empty too: which disk it is comes first.
@@ -305,7 +310,7 @@ func (m *machine) eraseHeld(ctx context.Context, f *findings, rec *record, r *re
 		}
 	}
 	if fault != "" {
-		return notErased(f, r.Name, fault, nothingWritten)
+		return m.notErased(f, *r, fault, nothingWritten)
 	}
 	if !r.Erasing || r.Table == "" {
 		if r.Table == "" {
@@ -356,7 +361,7 @@ func (m *machine) fillDisk(ctx context.Context, f *findings, h heldDisk, d disk,
 		if err == nil {
 			fault := m.heldFault(ctx, h, d, r)
 			if err = ctx.Err(); err == nil && fault != "" { // a look that was ended is no fault of the disk
-				return notErased(f, r.Name, fault, stand)
+				return m.notErased(f, r, fault, stand)
 			}
 		}
 		if err == nil {

@@ -440,6 +440,9 @@ func TestTheWayOutForOneDiskKeepsTheDataOnTheOther(t *testing.T) {
 	if s.erased() || s.formats != nil {
 		t.Errorf("a disk was written: %v", s.cmds)
 	}
+	if kept := s.dataFinding(out); kept.Subject != diskB || !strings.Contains(kept.Reason, "is still there") {
+		t.Errorf("the erased disk is said to hold data, or the other is not: %+v", kept)
+	}
 	f, err := os.Open(filepath.Join(s.root, "/dev/sdb2"))
 	s.must(err)
 	defer func() { _ = f.Close() }()
@@ -451,6 +454,78 @@ func TestTheWayOutForOneDiskKeepsTheDataOnTheOther(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(s.store, volumes.UUID, "pvc-one/data")); err != nil {
 		t.Errorf("the volume is gone: %v", err)
+	}
+}
+
+// dataFinding is what a removal says of the data on the disks.
+func (s *standIn) dataFinding(out []string) finding {
+	s.t.Helper()
+	for _, l := range out {
+		var x finding
+		if json.Unmarshal([]byte(l), &x) == nil && x.Check == "data" {
+			return x
+		}
+	}
+	s.t.Fatalf("nothing is said of the data: %v", out)
+	return finding{}
+}
+
+// The owner erased the one disk himself: no data is said to be there, and the
+// command that is named ends the removal.
+func TestARemovalDoesNotSayThatAnErasedDiskHoldsData(t *testing.T) {
+	s := newStandIn(t)
+	s.ready(testPlan(diskA))
+	s.install()
+	s.must(s.umount(rancherDir))
+	s.unsigned("nvme0n1p1")
+	s.refusedRelease()
+	for _, d := range dataDirs {
+		_ = s.umount(d) // the first is unmounted already
+	}
+	s.emptyByHand()
+	for range 2 { // in the run that takes the cluster away, and in one after it
+		out, err := s.m.remove(context.Background(), false)
+		s.must(err)
+		x, last := s.dataFinding(out), out[len(out)-1]
+		if x.Subject != diskA || strings.Contains(x.Reason, "still there") || !strings.Contains(x.Repair, "--erase-data") || !strings.HasPrefix(last, machineRemoved) || strings.Contains(last, "data is kept") {
+			t.Errorf("%+v, %s", x, last)
+		}
+	}
+	if out, err := s.m.remove(context.Background(), true); err != nil || s.m.exists(machineRecord) {
+		t.Errorf("%v, %v", out, err)
+	}
+}
+
+// Another disk stands in the place of the installation's own. To erase it would
+// take its data for nothing: it would be refused again.
+func TestTheWayOutForAnotherDiskIsWithoutIt(t *testing.T) {
+	for name, erase := range map[string]bool{"while the cluster goes": false, "at the erase": true} {
+		t.Run(name, func(t *testing.T) {
+			s := newStandIn(t)
+			s.ready(testPlan(diskA))
+			s.install()
+			if erase {
+				_, err := s.m.remove(context.Background(), false)
+				s.must(err)
+			}
+			s.put(sysDiskA+"/wwid", "eui.another-disk")
+			s.cmds = nil
+			out, err := s.m.remove(context.Background(), erase)
+			text := strings.Join(out, "\n")
+			if err == nil || s.erased() || !strings.Contains(text, "another disk stands in its place") {
+				t.Fatalf("%v, %v", out, err)
+			}
+			if strings.Contains(text, "blkdiscard") || !strings.Contains(text, "bring the installation's own disk back") || !strings.Contains(text, "take this one out of the machine") {
+				t.Errorf("it does not name the way on, or an erase by hand: %s", text)
+			}
+			for _, d := range dataDirs {
+				_ = s.umount(d) // the disk is pulled
+			}
+			s.must(os.Remove(filepath.Join(s.root, diskA)))
+			if out, err := s.m.remove(context.Background(), erase); err != nil || s.erased() || !strings.HasPrefix(out[len(out)-1], machineRemoved) {
+				t.Errorf("%v, %v", out, err)
+			}
+		})
 	}
 }
 

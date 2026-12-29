@@ -102,20 +102,29 @@ func (m *machine) removeOf(ctx context.Context, installation string, erase bool)
 		return f.lines(), err
 	}
 	if len(rec.Disks) > 0 {
-		var names []string
-		seal := ""
+		var all, names []string
+		for _, r := range rec.Disks {
+			all = append(all, r.Name)
+			if d, err := m.disk(r.Name); err != nil || !m.emptied(ctx, d, r) {
+				names = append(names, r.Name)
+			}
+		}
+		seal, last := "", "the cluster is gone, the data is kept"
 		if m.exists(sealDir) {
 			seal = "; the key that opens the secret store in it is kept in " + sealDir + ": save it with the data, without it nobody can open that store"
 		}
-		for _, d := range rec.Disks {
-			names = append(names, d.Name)
+		if names == nil { // the owner erased every one himself
+			last = "the cluster is gone, and its disks are empty"
+			f.add("data", findingStated, strings.Join(all, " "), "nothing is on the disks of the installation any more, and the record "+machineRecord+" still names them",
+				"machine-remove --erase-data ends it: it deletes the record and the key of the secret store ("+sealDir+")")
+		} else {
+			f.add("data", findingStated, strings.Join(names, " "), "the data of the Applications' volumes is still there (file system kube-volumes), and the record "+machineRecord+" names it"+seal,
+				"when it is not needed any more: machine-remove --erase-data")
 		}
-		f.add("data", findingStated, strings.Join(names, " "), "the data of the Applications' volumes is still there (file system kube-volumes), and the record "+machineRecord+" names it"+seal,
-			"when it is not needed any more: machine-remove --erase-data")
 		if err := m.keepOnly(&record{Machine: rec.Machine, NodeIP: rec.NodeIP, Installation: rec.Installation, Before: rec.Before, Disks: rec.Disks, Kept: true}, true); err != nil {
 			return f.lines(), err
 		}
-		return append(f.lines(), removedLine(f, "the cluster is gone, the data is kept")), nil
+		return append(f.lines(), removedLine(f, last)), nil
 	}
 	if m.exists(sealDir) {
 		f.add("data", findingStated, "", "the key of the secret store ("+sealDir+") is deleted with the data", "")
@@ -419,9 +428,12 @@ func (m *machine) releaseDisks(ctx context.Context, f *findings, rec *record) er
 					continue // the owner erased it himself, as this program told him
 				}
 				repair := "bring the installation's own disk back, or take this one out of the machine, and run machine-remove again"
-				if r.Hardware != "" { // see emptied
+				// An erase by hand is named only where emptied accepts the disk after it.
+				switch {
+				case m.anotherDisk(d, *r) != "":
+				case r.Hardware != "":
 					repair += "; or, when nothing on this one is needed, also no data of the Applications, unmount its partitions first, erase it yourself (blkdiscard --zeroout " + r.Name + "; add --force only when it refuses because of what is on the disk, never when the disk is in use) and run machine-remove again, with --erase-data only when the data on every disk of the installation may go"
-				} else {
+				default:
 					repair += "; to erase it yourself is no way on here: it has no identity of its own, so this program cannot tell it, empty, from another disk"
 				}
 				f.add("disk", findingRefused, r.Name, fault+": nothing on it was written", repair)
