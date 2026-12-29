@@ -1191,6 +1191,17 @@ data:
         else
           kind="$(kubectl --request-timeout=15s get organizations.orgs.openova.io "${org}" -o json 2>/dev/null \
             | jq -r --arg org "${org}" 'select(.metadata.name == $org) | .spec.kind // "customer"')" || kind=""
+          # Only the region that runs the control plane has the definition of
+          # an Organization. In any other region the kind is the label that the
+          # organization-controller writes on the namespace, beside the label
+          # that names the Organization. It counts only when the API server
+          # lists its groups and this one is not among them: a read that failed
+          # says nothing.
+          if [ -z "${kind}" ] && kubectl --request-timeout=15s get --raw /apis 2>/dev/null \
+            | jq -se 'length == 1 and (.[0] | .kind == "APIGroupList" and (.groups | type == "array" and length > 0
+                and all(.[]; .name != "orgs.openova.io")))' >/dev/null 2>&1; then
+            kind="$(printf '%s' "${nsobj}" | jq -r '.metadata.labels["openova.io/organization-kind"] // empty')"
+          fi
           if [ -z "${kind}" ]; then
             warn "app-registration[${cid}]: read of Organization ${org} failed; deferring to next tick"
             return 2
