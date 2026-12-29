@@ -29,6 +29,14 @@
 // (spec.test.enable) and its spec.test.filters do not leave it out, the only
 // case in which helm-controller creates it.
 //
+// The types (valuetypes.go). Flux substitutes the text kustomize built, which
+// holds no quotes, so a kit value whose substituted text is a JSON object, a
+// JSON list, a number or a boolean reaches the chart in that type, whatever the
+// kit writes around it. The releases are rendered with the values as they
+// arrive, and a value the kit writes as a string must give the same render as
+// that string: a chart that takes only the string fails here. This one rule
+// also reads a suspended release, which a Sovereign of another cloud runs.
+//
 // The verdict (judge.go). The policies are those of the render: every
 // ClusterPolicy or Policy with a validate rule whose action is Enforce, every
 // ValidatingPolicy or NamespacedValidatingPolicy whose validationActions hold
@@ -66,8 +74,9 @@
 // the Kyverno CLI (-kyverno).
 //
 // Exit codes: 0 nothing is refused outside the register, every row of the
-// register holds, every permission is granted, the agents stay within their
-// ceiling and no policy changes a standing set; 1 a finding (each is named);
+// register holds, every permission is granted, every chart takes its values in
+// the type Flux delivers, the agents stay within their ceiling and no policy
+// changes a standing set; 1 a finding (each is named);
 // 2 nothing could be judged: a tool is missing or of another version, a release
 // cannot be rendered, the register cannot be read, or the render holds no
 // enforcing policy, no engine or a policy the guard cannot read.
@@ -175,7 +184,7 @@ func run(args []string, out, errw io.Writer) int {
 	}
 	asked, tooMuch := checkAgents(agents, agentCeiling)
 	sets := standing(releases)
-	others := append(append(perms.findings, tooMuch...), e.duplicates...)
+	others := append(append(append(perms.findings, tooMuch...), e.duplicates...), e.types...)
 	findings := report(out, releases, verdict, register, append(others, checkStanding(sets, verdict.mutations)...))
 	say(out, "kit-policies: %d release render(s), %d object(s); %d enforcing and %d mutating policies, %d exception(s) honoured; %d refusal(s), %d of them in the register; %d matched kind(s) and %d lookup(s) checked; %d agent(s) of every machine ask for %dm CPU of at most %dm; %d StatefulSet(s) that do not roll by themselves; %d finding(s).\n",
 		len(releases), len(all), verdict.enforcing, verdict.mutating, verdict.exceptions, len(verdict.refusals), verdict.known, perms.matched, perms.lookups, len(agents), asked, agentCeiling, len(sets), findings)

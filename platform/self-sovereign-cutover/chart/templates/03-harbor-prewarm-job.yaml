@@ -958,7 +958,7 @@ data:
           */}}
           {{- include "bp-self-sovereign-cutover.closureCopyEnv" . | nindent 10 }}
           {{- /* This region's own; a follower's come from its own document (2c). */}}
-          - {name: ORIGIN_PROXY_ENDPOINTS_JSON, value: {{ .Values.closureCopy.originProxyEndpointsJSON | quote }}}
+          - {name: ORIGIN_PROXY_ENDPOINTS_JSON, value: {{ include "bp-self-sovereign-cutover.jsonText" .Values.closureCopy.originProxyEndpointsJSON | quote }}}
           - name: RELEASE_VERSION
             value: {{ .Values.closureCopy.version | quote }}
           - {name: RELEASE_CANDIDATE, value: {{ .Values.closureCopy.candidate | quote }}}

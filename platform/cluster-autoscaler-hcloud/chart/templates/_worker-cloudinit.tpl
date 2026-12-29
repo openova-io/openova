@@ -18,6 +18,22 @@ workerCloudInitFrom takes a dict:
 */}}
 
 {{/*
+jsonObject: a value that holds a JSON object, as JSON for fromJson. The kit
+writes it as a string, and Flux substitutes the text kustomize built, which
+holds no quotes: the object reaches the chart as a map. Both are taken; nothing
+is {}, and a text that is no JSON object fails the render.
+*/}}
+{{- define "bp-cluster-autoscaler-hcloud.jsonObject" -}}
+{{- if kindIs "map" . -}}{{- toJson . -}}
+{{- else if not . -}}{}
+{{- else -}}
+  {{- $o := fromJson (toString .) -}}
+  {{- if hasKey $o "Error" -}}{{- fail (printf "bp-cluster-autoscaler-hcloud: %q is not a JSON object: %v" (toString .) $o.Error) -}}{{- end -}}
+  {{- toJson $o -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 workerRegistries: /etc/rancher/k3s/registries.yaml as one line of JSON, the
 rule of contract C5 (Go form: upstream.Variables.RegistriesYAML; tofu form:
 local.registry_mirror_yaml_hetzner). Each proxy name lists (while
@@ -31,10 +47,8 @@ toJson sorts the keys as tofu jsonencode does.
 {{- $w := .w -}}
 {{- $local := printf "https://%s" $w.localRegistryHost -}}
 {{- $originOn := eq (toString $w.sovereignConsume) "origin" -}}
-{{- $projects := dict -}}
-{{- if $w.registryProxyProjectsJson -}}{{- $projects = fromJson $w.registryProxyProjectsJson -}}{{- end -}}
-{{- $endpoints := dict -}}
-{{- if $w.originProxyEndpointsJson -}}{{- $endpoints = fromJson $w.originProxyEndpointsJson -}}{{- end -}}
+{{- $projects := include "bp-cluster-autoscaler-hcloud.jsonObject" $w.registryProxyProjectsJson | fromJson -}}
+{{- $endpoints := include "bp-cluster-autoscaler-hcloud.jsonObject" $w.originProxyEndpointsJson | fromJson -}}
 {{- $originHost := printf "%s://%s" $w.originRegistryScheme $w.originRegistryHost -}}
 {{- $mirrors := dict -}}
 {{- $hosts := list -}}
@@ -72,8 +86,8 @@ Only then is Secret flux-system/harbor-robot-token read.
 */}}
 {{- define "bp-cluster-autoscaler-hcloud.workerNeedsRobot" -}}
 {{- $need := false -}}
-{{- if and (eq (toString .sovereignConsume) "origin") .registryProxyProjectsJson -}}
-  {{- range $n, $p := fromJson .registryProxyProjectsJson -}}
+{{- if eq (toString .sovereignConsume) "origin" -}}
+  {{- range $n, $p := include "bp-cluster-autoscaler-hcloud.jsonObject" .registryProxyProjectsJson | fromJson -}}
     {{- if ne (toString $p) "" -}}{{- $need = true -}}{{- end -}}
   {{- end -}}
 {{- end -}}

@@ -124,16 +124,10 @@ paths from one declaration.
 {{- $hosts = append $hosts .host -}}
 {{- end -}}
 {{- /*
-   #5026 (Refs #5010 #4977) — REGRESSION-PROOF mothership coverage. The
-   mothership Harbor host (harbor.openova.io) is a sovereignty TETHER: its
-   `harbor.openova.io/proxy-<x>/PATH` pod-spec refs MUST host-swap to
-   `registry.<fqdn>/proxy-<x>/PATH` (path preserved) in the containerd
-   rewrite and the egress-block-test roll-set (proven live hw243).
-   offlineMirror.hostProjects already carries it, but an operator overlay
-   that rewrites hostProjects could drop it — so GUARANTEE it here (empty
-   project = host-swap) whenever it isn't already present. The map is the
-   single source both registry-pivot and egress-block-test read, so this one
-   guard fixes the whole class at the source. */ -}}
+   #5026 (Refs #5010 #4977): the mothership host is a tether (mothershipHost
+   above). offlineMirror.hostProjects carries it, but an operator overlay that
+   rewrites the list could drop it, so it is guaranteed here, for both steps
+   that read the map. */ -}}
 {{- $mo := (include "bp-self-sovereign-cutover.mothershipHost" .) -}}
 {{- if and $mo (not (has $mo $hosts)) -}}
 {{- $pairs = append $pairs (printf "%s:" $mo) -}}
@@ -242,6 +236,11 @@ affinity:
             - {key: catalyst.openova.io/node-role, operator: NotIn, values: [edge]}
 {{- end -}}
 
+{{/* jsonText: a value as text. JSON that the kit writes as a string arrives as an object, because Flux substitutes text without quotes. */}}
+{{- define "bp-self-sovereign-cutover.jsonText" -}}
+{{- if kindIs "string" . -}}{{- . -}}{{- else if not (kindIs "invalid" .) -}}{{- toJson . -}}{{- end -}}
+{{- end -}}
+
 {{/*
 closureCopyEnv: where sovereign-ops closure-copy reads and writes, one env entry per
 key of closureCopy (values.yaml), the same for step 03 and the follower's copy.
@@ -252,6 +251,6 @@ Not here: originProxyEndpointsJSON and candidateKit, which depend on the region'
       "LOCAL_REGISTRY_SCHEME" "toScheme" "LOCAL_REGISTRY_CA_B64" "toCAB64" "REGISTRY_PATH_RELEASE" "releasePath" "REGISTRY_PATH_XPKG" "xpkgPath"
       "REGISTRY_PROXY_PROJECTS_JSON" "proxyProjectsJSON" }}
 - name: {{ $name }}
-  value: {{ index $.Values.closureCopy $key | quote }}
+  value: {{ include "bp-self-sovereign-cutover.jsonText" (index $.Values.closureCopy $key) | quote }}
 {{- end }}
 {{- end -}}

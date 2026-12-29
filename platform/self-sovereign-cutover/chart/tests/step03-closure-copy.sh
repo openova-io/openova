@@ -231,6 +231,28 @@ if [ -f "${SLOT}" ]; then
     got=$(yq -r "select(.kind == \"HelmRelease\") | .spec.values.closureCopy.${kv%%=*}" "${SLOT}")
     [ "${got}" = "${kv#*=}" ] && pass "slot 06a sets closureCopy.${kv%%=*} to ${got}" || fail "slot 06a sets closureCopy.${kv%%=*} to '${got}', want ${kv#*=}"
   done
+  # The way Flux delivers them: kustomize writes the slot's values without the quotes they do not
+  # need, and the text with the JSON in it is parsed again, so the chart gets two objects.
+  F_PROJECTS='{"docker.io":"proxy-dockerhub","quay.io":"proxy-quay"}'
+  F_ENDPOINTS='{"docker.io":"http://192.0.2.7:5000"}'
+  yq 'select(.kind == "HelmRelease") | {"closureCopy": .spec.values.closureCopy} | (.. | select(tag == "!!str")) style=""' "${SLOT}" \
+    | sed -e "s|\${REGISTRY_PROXY_PROJECTS_JSON:=}|${F_PROJECTS}|" -e "s|\${ORIGIN_PROXY_ENDPOINTS_JSON:=}|${F_ENDPOINTS}|" \
+      -e 's|\${[A-Z0-9_]*:=\([^}]*\)}|\1|' >"${TMP}/flux.yaml"
+  kinds=$(yq -r '[.closureCopy.proxyProjectsJSON, .closureCopy.originProxyEndpointsJSON] | map(tag) | join(" ")' "${TMP}/flux.yaml")
+  [ "${kinds}" = "!!map !!map" ] && pass "slot 06a, substituted as Flux does, delivers two objects" || fail "slot 06a, substituted as Flux does, delivers '${kinds}', want two maps"
+  if helm template ssc "${CHART_DIR}" --namespace catalyst "${SETS[@]:0:8}" -f "${TMP}/flux.yaml" >"${TMP}/flux-all.yaml" 2>"${TMP}/err"; then
+    fluxcm() { yq -r "select(.kind == \"ConfigMap\" and .metadata.name == \"$1\") | .data[\"$2\"]" "${TMP}/flux-all.yaml"; }
+    fluxcm cutover-step-03-harbor-prewarm podSpec | yq -o=json '.containers[0].env' >"${TMP}/flux-pod.json"
+    fluxcm cutover-secondary-harbor-prewarm-script secondary-harbor-prewarm-job.yaml | yq -o=json '.spec.template.spec.containers[0].env' >"${TMP}/flux-sec.json"
+    fluxenv() { # fluxenv <where> <file> <name> <the JSON it must be>
+      local got; got=$(jq -r --arg n "$3" '.[] | select(.name == $n) | .value' "$2")
+      [ "$(jq -cS . <<<"${got}" 2>/dev/null)" = "$(jq -cS . <<<"$4")" ] && pass "$1 env $3 is the JSON object: ${got}" \
+        || fail "$1 env $3='${got}', want the JSON object $4"
+    }
+    fluxenv copier "${TMP}/flux-pod.json" REGISTRY_PROXY_PROJECTS_JSON "${F_PROJECTS}"
+    fluxenv copier "${TMP}/flux-pod.json" ORIGIN_PROXY_ENDPOINTS_JSON "${F_ENDPOINTS}"
+    fluxenv secondary "${TMP}/flux-sec.json" REGISTRY_PROXY_PROJECTS_JSON "${F_PROJECTS}"
+  else fail "the chart does not render with the values Flux delivers: $(paste -sd'|' - <"${TMP}/err")"; fi
 else fail "no bootstrap-kit slot at ${SLOT}: nothing to judge"; fi
 
 echo "[step03-closure-copy] (g) a release that is not the running one stops the copy before any change"
