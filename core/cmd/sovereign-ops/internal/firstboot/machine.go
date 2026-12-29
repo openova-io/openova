@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -185,6 +186,8 @@ func (f findings) refusal() error {
 
 // record is what the program changed on the machine.
 type record struct {
+	// Machine is /etc/machine-id: the record is of use on that machine only.
+	Machine      string       `json:"machine,omitempty"`
 	NodeIP       string       `json:"nodeIP"`
 	Installation string       `json:"installation,omitempty"`
 	Files        []keptFile   `json:"files,omitempty"`
@@ -203,8 +206,15 @@ type record struct {
 	// machine needs to start, for the owner who has to put one back by hand.
 	Copies []fileCopy `json:"copies,omitempty"`
 	Ready  bool       `json:"ready,omitempty"`
+	// Removing: a removal has begun. Until it ends nothing is prepared.
+	Removing bool `json:"removing,omitempty"`
 	// Kept: the cluster is removed, the data on the disks is still there.
 	Kept bool `json:"kept,omitempty"`
+}
+
+// has tells whether the record knows the file p as it was before.
+func (r *record) has(p string) bool {
+	return slices.ContainsFunc(r.Files, func(k keptFile) bool { return k.Path == p })
 }
 
 // keptFile is a file as it was before the program wrote it.
@@ -221,10 +231,14 @@ type fileCopy struct {
 	Copy string `json:"copy"`
 }
 
-// recordDisk is a disk the owner named and the program found empty.
+// recordDisk is a disk the owner named and the program found empty. Hardware is
+// what the disk itself says it is, Table the identifier of its partition table,
+// chosen before the first write.
 type recordDisk struct {
 	Name        string       `json:"name"`
 	Bytes       int64        `json:"bytes"`
+	Hardware    string       `json:"hardware,omitempty"`
+	Table       string       `json:"table,omitempty"`
 	Partitioned bool         `json:"partitioned,omitempty"`
 	Erasing     bool         `json:"erasing,omitempty"`
 	Parts       []recordPart `json:"parts"`
@@ -406,6 +420,11 @@ func replaceFile(p string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	_, err = f.Write(data)
+	if old, serr := os.Stat(p); serr == nil && err == nil { // the owner of the file stays its owner
+		if st, ok := old.Sys().(*syscall.Stat_t); ok {
+			err = f.Chown(int(st.Uid), int(st.Gid))
+		}
+	}
 	if err == nil {
 		err = f.Chmod(mode)
 	}
@@ -435,7 +454,7 @@ func replaceFile(p string, data []byte, mode os.FileMode) error {
 
 // keep writes p into the record as it is now, once.
 func (m *machine) keep(rec *record, p string) error {
-	if slices.ContainsFunc(rec.Files, func(k keptFile) bool { return k.Path == p }) {
+	if rec.has(p) {
 		return nil
 	}
 	k := keptFile{Path: p}
@@ -606,7 +625,7 @@ func machineMain(ctx context.Context, action string, args []string, stderr io.Wr
 	fs := flag.NewFlagSet("firstboot "+action, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	root := fs.String("root", "/", "the root folder of the machine")
-	plan := fs.String("plan", "", "the plan: what the owner says about the machine")
+	plan := fs.String("plan", "", "the plan: what the owner says about the machine; - reads it from the standard input")
 	erase := fs.Bool("erase-data", false, "machine-remove: write the data disks with zeros too")
 	owner := fs.String("installation", "", "machine-remove: only when the machine is this installation's")
 	want := fs.String("want", "", "machine-content: the version of the node content")
@@ -634,19 +653,18 @@ func machineMain(ctx context.Context, action string, args []string, stderr io.Wr
 		if *plan != "" {
 			return nil, errors.New(machineUsage)
 		}
-		rec, err := m.loadRecord()
-		if err != nil {
-			return nil, err
-		}
-		if *owner != "" && rec != nil && rec.Installation != *owner {
-			return nil, fmt.Errorf("the machine carries the installation %q, not %q, so nothing was removed", rec.Installation, *owner)
-		}
-		return m.remove(ctx, *erase)
+		return m.removeOf(ctx, *owner, *erase)
 	}
 	if *plan == "" || *erase {
 		return nil, errors.New(machineUsage)
 	}
-	data, err := os.ReadFile(filepath.Clean(*plan)) // #nosec G304 -- the plan the caller names
+	var data []byte
+	var err error
+	if *plan == "-" {
+		data, err = io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+	} else {
+		data, err = os.ReadFile(filepath.Clean(*plan)) // #nosec G304 -- the plan the caller names
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -675,8 +693,33 @@ func (b *boot) givenMachine() (bool, error) {
 	if err != nil || rec == nil {
 		return false, err
 	}
+	if rec.Removing || rec.Kept {
+		return true, errors.New("the installation was removed from the machine, or its removal has begun: run firstboot machine-remove until it answers " + machineRemoved + ", then machine-prepare")
+	}
 	if !rec.Ready {
 		return true, errors.New("the machine is not prepared: run firstboot machine-prepare until it answers " + machineReady)
 	}
 	return true, nil
+}
+
+// hold is givenMachine for a run that changes the machine: a given one is held
+// for this run alone, until the function it returns is called.
+func (b *boot) hold() (func(), error) {
+	given, err := b.givenMachine()
+	if err != nil || !given {
+		return func() {}, err
+	}
+	unlock, err := (&machine{root: b.root}).lock()
+	if err != nil {
+		return nil, err
+	}
+	// Judged again: a removal may have ended in between.
+	if given, err = b.givenMachine(); err == nil && !given {
+		err = errors.New("the machine is not prepared any more")
+	}
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
 }

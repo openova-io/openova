@@ -12,10 +12,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -35,6 +38,8 @@ type standIn struct {
 	cmds    []string
 	stopAt  int // the command from which on every command fails; -1: none
 	broken  map[string]bool
+	failing string          // every command that begins with it fails; "": none
+	zeroed  map[string]bool // disks whose table is gone and still in the kernel
 	units   map[string]bool // running
 	enabled map[string]bool
 	missing map[string]bool // kernel modules
@@ -69,6 +74,7 @@ func (s *standIn) addDisk(name, kernel, dev string, gibs int64) {
 	s.put("/sys/class/block/"+kernel+"/size", fmt.Sprint(gibs*gib/512))
 	s.put("/sys/class/block/"+kernel+"/dev", dev+":0")
 	s.put("/sys/class/block/"+kernel+"/ro", "0")
+	s.put("/sys/class/block/"+kernel+"/wwid", "eui."+kernel+"\n")
 	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/block", kernel, "holders"), 0o750))
 }
 
@@ -76,7 +82,7 @@ func newStandIn(t *testing.T) *standIn {
 	t.Helper()
 	s := &standIn{t: t, root: t.TempDir(),
 		routes: "default via 192.0.2.1 dev eth0 proto static\n192.0.2.0/24 dev eth0 proto kernel scope link src 192.0.2.10\nlocal 127.0.0.0/8 dev lo table local proto kernel\n",
-		store:  t.TempDir(), stopAt: -1, broken: map[string]bool{},
+		store:  t.TempDir(), stopAt: -1, broken: map[string]bool{}, zeroed: map[string]bool{},
 		units: map[string]bool{"NetworkManager": true}, enabled: map[string]bool{}, missing: map[string]bool{}}
 	s.put("/proc/cmdline", "BOOT_IMAGE=/vmlinuz-6.6.0-test root=UUID=aa ro console=tty0\n")
 	s.put("/proc/sys/kernel/osrelease", "6.6.0-test\n")
@@ -95,13 +101,14 @@ func newStandIn(t *testing.T) *standIn {
 	s.put("/boot/vmlinuz-6.6.0-test", "kernel")
 	s.put("/boot/initramfs-6.6.0-test.img", "initrd")
 	s.put("/etc/hosts", "127.0.0.1 localhost\n")
+	s.put("/etc/machine-id", "0123456789abcdef\n")
 	s.put("/usr/local/bin/sovereign-ops", "the program")
 	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net/eth0"), 0o750))
 	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net/lxcbr0"), 0o750))
 	for _, d := range []string{"/var/lib", "/opt", "/usr/bin", "/etc/NetworkManager/conf.d", "/etc/sysctl.d", "/etc/modules-load.d", "/etc/systemd/system", "/etc/systemd/resolved.conf.d", "/var/log"} {
 		s.must(os.MkdirAll(filepath.Join(s.root, d), 0o750))
 	}
-	for _, p := range append([]string{"grub2-mkconfig", "iptables-save"}, neededPrograms...) {
+	for _, p := range append([]string{"grub2-mkconfig", "iptables-save", "blkid"}, neededPrograms...) {
 		s.must(os.WriteFile(filepath.Join(s.root, "/usr/bin", p), nil, 0o700)) // #nosec G306 -- a program has to be one that can run
 	}
 	s.addDisk(diskA, "nvme0n1", "259", 1000)
@@ -134,7 +141,7 @@ func (s *standIn) Run(_ context.Context, c Cmd) ([]byte, error) {
 	if s.stopAt >= 0 && len(s.cmds) > s.stopAt {
 		return nil, errors.New("the run broke off")
 	}
-	if s.broken[line] {
+	if s.broken[line] || (s.failing != "" && strings.HasPrefix(line, s.failing)) {
 		return nil, errors.New("exit status 32")
 	}
 	no := errors.New("exit status 1")
@@ -188,20 +195,27 @@ func (s *standIn) Run(_ context.Context, c Cmd) ([]byte, error) {
 	case "umount":
 		return nil, s.umount(last)
 	case "blkdiscard":
-		kernel := s.kernel(last)
-		size, err := os.Stat(filepath.Join(s.root, "/dev", kernel))
-		s.must(err)
-		s.must(os.Truncate(filepath.Join(s.root, "/dev", kernel), 0))
-		s.must(os.Truncate(filepath.Join(s.root, "/dev", kernel), size.Size()))
-		for _, p := range s.m.partitions(kernel) {
-			s.must(os.RemoveAll(filepath.Join(s.root, "/sys/class/block", kernel, p)))
-			s.must(os.RemoveAll(filepath.Join(s.root, "/sys/class/block", p)))
+		s.discard(args)
+	case "blockdev":
+		if kernel := s.kernel(last); s.zeroed[kernel] {
+			for _, p := range s.m.partitions(kernel) {
+				s.must(os.RemoveAll(filepath.Join(s.root, "/sys/class/block", kernel, p)))
+				s.must(os.RemoveAll(filepath.Join(s.root, "/sys/class/block", p)))
+			}
 		}
+	case "blkid":
+		file := map[string]string{"UUID": "fsuuid", "PTUUID": "ptuuid"}[args[2]]
+		if text := s.read("/sys/class/block/" + filepath.Base(last) + "/" + file); text != "" {
+			return []byte(text + "\n"), nil
+		}
+		return nil, errors.New("exit status 2")
 	case "grub2-mkconfig":
 		word := ""
 		for _, l := range strings.Split(s.read("/etc/default/grub"), "\n") {
-			if x := grubLine.FindStringSubmatch(l); x != nil {
-				word = x[1]
+			// As a shell reads it: a remark is none of the value, quotes are taken off.
+			if v, ok := strings.CutPrefix(strings.TrimSpace(l), "GRUB_CMDLINE_LINUX="); ok {
+				v, _, _ = strings.Cut(v, " #")
+				word = strings.Trim(v, `"'`)
 			}
 		}
 		text := strings.Replace(oldMenu, "console=tty0", word, 1)
@@ -235,6 +249,32 @@ func (s *standIn) Run(_ context.Context, c Cmd) ([]byte, error) {
 	return nil, nil
 }
 
+// discard writes zeros to the disk, or to the part of it that is named. The
+// kernel shows the partitions until it reads the table again.
+func (s *standIn) discard(args []string) {
+	kernel := s.kernel(args[len(args)-1])
+	f, err := os.OpenFile(filepath.Join(s.root, "/dev", kernel), os.O_RDWR, 0) // #nosec G304 -- the test's own folder
+	s.must(err)
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	s.must(err)
+	value := func(name string, or int64) int64 {
+		i := slices.Index(args, name)
+		if i < 0 {
+			return or
+		}
+		n, err := strconv.ParseInt(args[i+1], 10, 64)
+		s.must(err)
+		return n
+	}
+	at := value("--offset", 0)
+	s.must(unix.Fallocate(int(f.Fd()), unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, at, value("--length", st.Size()-at))) // #nosec G115 -- a file descriptor is a small number
+	if at == 0 {
+		s.zeroed[kernel] = true
+		_ = os.Remove(filepath.Join(s.root, "/sys/class/block", kernel, "ptuuid"))
+	}
+}
+
 func (s *standIn) kernel(name string) string {
 	real, err := filepath.EvalSymlinks(filepath.Join(s.root, name))
 	s.must(err)
@@ -248,8 +288,12 @@ func (s *standIn) sfdisk(name, table string) error {
 	_, err = f.WriteAt([]byte("EFI PART"), 512)
 	s.must(err)
 	s.must(f.Close())
+	s.zeroed[kernel] = false
 	n := 0
 	for _, l := range strings.Split(table, "\n") {
+		if id, ok := strings.CutPrefix(l, "label-id: "); ok {
+			s.put("/sys/class/block/"+kernel+"/ptuuid", strings.ToUpper(id))
+		}
 		if _, label, ok := strings.Cut(l, "name="); ok {
 			n++
 			p := partitionName(kernel, n)

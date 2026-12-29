@@ -33,7 +33,7 @@ var clusterTraces = []string{catalystDir, "/etc/rancher", rancherDir, kubeletDir
 // (Cilium 1.20, system requirements). WireGuard is judged on its own.
 var kernelModules = strings.Fields("overlay br_netfilter cls_bpf sch_ingress sch_fq xt_socket xt_TPROXY xt_CT xt_mark xt_comment ip_tables iptable_nat iptable_mangle iptable_filter iptable_raw veth dummy")
 
-var neededPrograms = strings.Fields("systemctl modprobe sysctl mount umount swapoff swapon ip iptables curl jq tar gzip sfdisk mkfs.ext4 blockdev blkdiscard udevadm timedatectl")
+var neededPrograms = strings.Fields("systemctl modprobe sysctl mount umount swapoff swapon ip iptables curl jq tar gzip sfdisk mkfs.ext4 blockdev blkdiscard blkid udevadm timedatectl")
 
 // What the cluster listens on, on the machine's own network.
 var clusterPortsUDP = []int{53, 8472, 51871}
@@ -50,6 +50,7 @@ func (m *machine) check(ctx context.Context, p machinePlan, rec *record) finding
 	m.checkArchitecture(f, p)
 	m.checkControlGroups(f, rec)
 	m.checkModules(ctx, f)
+	m.checkLimits(f)
 	m.checkSecurityModule(f, p)
 	m.checkFirewall(ctx, f)
 	m.checkPrograms(ctx, f)
@@ -66,6 +67,12 @@ func (m *machine) check(ctx context.Context, p machinePlan, rec *record) finding
 func (m *machine) checkEarlier(f *findings, p machinePlan, rec *record) {
 	const c = "earlier-cluster"
 	switch {
+	case rec != nil && m.foreign(rec) != "":
+		f.add(c, findingRefused, "", m.foreign(rec), foreignRepair)
+		return
+	case rec != nil && rec.Removing:
+		f.add(c, findingRefused, "", "a removal has begun on this machine and has not ended", "run machine-remove until it answers "+machineRemoved)
+		return
 	case rec != nil && rec.Kept:
 		f.add(c, findingRefused, "", "an installation was removed from this machine and its data was kept on the disks",
 			"save what you need from the disks, then run machine-remove --erase-data")
@@ -183,7 +190,7 @@ func (m *machine) checkNextStart(f *findings, c string) {
 		// Not a refusal: where the entries lie in files of their own, an owner
 		// who wrote the word himself, as this check asks for, could never pass.
 		f.add(c, findingStated, two, "the machine runs it by the word "+runs+" on its kernel line, and this program cannot read whether the next start has the word too: "+err.Error(),
-			"make sure that the entry that starts by default holds the word "+kernelWord)
+			"make sure that the entry that starts by default holds the word "+kernelWord+", and GRUB_CMDLINE_LINUX in /etc/default/grub too, from which the next menu is made")
 	case next != "" && !startsVersionTwo(next):
 		// The owner wrote this word, or his system did. This program adds one
 		// word and takes the same one out again; it never takes out or turns
@@ -191,6 +198,9 @@ func (m *machine) checkNextStart(f *findings, c string) {
 		// leave a line that says both. So he is asked, before anything changes.
 		f.add(c, findingRefused, next, "the machine runs version 2, and its boot menu starts it with version 1 the next time, which Kubernetes does not run on",
 			"take the word "+next+" out of /etc/default/grub and of the boot menu")
+	case runs != "" && next != "" && hierarchyWord(m.sourceWords()) == "":
+		f.add(c, findingStated, two, "the machine runs it by the word "+runs+", the boot menu has the word, and /etc/default/grub has not: the next menu, which a new kernel package writes, would start version 1",
+			"put the word "+kernelWord+" into GRUB_CMDLINE_LINUX in /etc/default/grub")
 	case runs == "" || next != "":
 		f.add(c, findingOK, two, "", "")
 	default:
@@ -202,7 +212,7 @@ func (m *machine) checkNextStart(f *findings, c string) {
 		}
 		if err != nil {
 			f.add(c, findingRefused, two, "the machine runs it by the word "+runs+" on its kernel line, the boot menu lacks the word, so the next start brings version 1, and this program cannot write the menu: "+err.Error(),
-				"put the word "+kernelWord+" into the kernel line of the entry that starts by default yourself")
+				"put the word "+kernelWord+" into the kernel line of the entry that starts by default yourself, and into GRUB_CMDLINE_LINUX in /etc/default/grub, from which the next menu is made")
 			return
 		}
 		f.add(c, findingChange, two, "the boot menu lacks the word "+kernelWord+" that the machine runs with, so the next start would bring version 1: it is added to the kernel line in "+menu+", when the new menu differs in nothing else; no restart is needed", "")
@@ -223,7 +233,7 @@ func (m *machine) menuProgram() string {
 	return ""
 }
 
-var grubLine = regexp.MustCompile(`^GRUB_CMDLINE_LINUX="(.*)"\s*$`)
+var grubLine = regexp.MustCompile(`^GRUB_CMDLINE_LINUX="([^"]*)"\s*$`)
 
 // menuFile is the one file the machine starts from. A file that only points to
 // another one is not it.
@@ -290,6 +300,37 @@ func (m *machine) checkModules(ctx context.Context, f *findings) {
 	}
 	if m.run(ctx, "modprobe", "-n", "-q", "wireguard") != nil {
 		f.add("wireguard", findingStated, "", "this kernel cannot encrypt the traffic between machines; one machine has none, and a second machine cannot join while this is so", "")
+	}
+}
+
+var (
+	limitLine = regexp.MustCompile(`^\s*-?\s*fs[./]inotify[./](max_\w+)\s*=\s*(\d+)\s*$`)
+	limits    = map[string]int{"max_user_instances": 8192, "max_user_watches": 1048576, "max_queued_events": 16384}
+)
+
+// checkLimits names a file of the owner that sets a limit of the kernel's file
+// watches back at every start, because it is read after this program's.
+func (m *machine) checkLimits(f *findings) {
+	files := []string{"/etc/sysctl.conf"}
+	for _, dir := range []string{"/etc/sysctl.d", "/run/sysctl.d", "/usr/lib/sysctl.d"} {
+		list, _ := os.ReadDir(m.path(dir))
+		for _, e := range list {
+			if strings.HasSuffix(e.Name(), ".conf") && e.Name() > path.Base(sysctlFile) {
+				files = append(files, path.Join(dir, e.Name()))
+			}
+		}
+	}
+	for _, file := range files {
+		for _, l := range strings.Split(m.text(file), "\n") {
+			x := limitLine.FindStringSubmatch(l)
+			if x == nil {
+				continue
+			}
+			if n, err := strconv.Atoi(x[2]); err == nil && n < limits[x[1]] {
+				f.add("file-watch-limits", findingStated, file, fmt.Sprintf("it sets fs.inotify.%s to %d at every start, after this program's own file, and the cluster needs %d", x[1], n, limits[x[1]]),
+					"raise the number there, or take the line out")
+			}
+		}
 	}
 }
 
@@ -784,8 +825,8 @@ func (m *machine) checkClaimed(f *findings, p machinePlan, rec *record) {
 		switch {
 		case err != nil:
 			f.add("disk", findingRefused, r.Name, "a disk of the installation is gone: "+err.Error(), "bring the disk back; when it is lost, so is what was on it")
-		case d.bytes != r.Bytes:
-			f.add("disk", findingRefused, r.Name, "another disk stands in the place of the installation's own", "bring the installation's own disk back")
+		case m.anotherDisk(d, r) != "":
+			f.add("disk", findingRefused, r.Name, m.anotherDisk(d, r), "bring the installation's own disk back")
 		default:
 			f.add("disk", findingOK, r.Name, "it belongs to the installation", "")
 		}

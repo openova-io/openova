@@ -312,7 +312,7 @@ func (m *machine) prepareKernelLine(ctx context.Context, _ machinePlan, rec *rec
 	if m.menuFault(menu, m.text(menu), true, true) == "" {
 		return nil
 	}
-	if !strings.Contains(m.text("/etc/default/grub"), kernelWord) {
+	if !slices.Contains(m.sourceWords(), kernelWord) {
 		rec.KernelLine = true
 	}
 	rec.MenuBoot = m.bootID()
@@ -321,7 +321,7 @@ func (m *machine) prepareKernelLine(ctx context.Context, _ machinePlan, rec *rec
 	}
 	if rec.KernelLine {
 		if _, err := m.edit("/etc/default/grub", func(l string) string {
-			if x := grubLine.FindStringSubmatch(l); x != nil && !strings.Contains(l, kernelWord) {
+			if x := grubLine.FindStringSubmatch(l); x != nil {
 				return `GRUB_CMDLINE_LINUX="` + x[1] + " " + kernelWord + `"`
 			}
 			return l
@@ -343,36 +343,106 @@ func (m *machine) prepareKernelLine(ctx context.Context, _ machinePlan, rec *rec
 	return errors.Join(err, m.save(rec))
 }
 
-var ownKernelWord = regexp.MustCompile(` ` + regexp.QuoteMeta(kernelWord) + `([ "])|(")` + regexp.QuoteMeta(kernelWord) + ` `)
+// sourceValue finds the value of the line key=value of the menu's source, the
+// way a shell reads it: a remark behind it is none of it. Without such a value,
+// or with a quote that is not closed on the line, it is not ok.
+func sourceValue(l, key string) (from, to int, ok bool) {
+	from = len(l) - len(strings.TrimLeft(l, " \t"))
+	if !strings.HasPrefix(l[from:], key+"=") {
+		return 0, 0, false
+	}
+	from += len(key) + 1
+	var quote byte
+	for i := from; i < len(l); i++ {
+		switch c := l[i]; {
+		case c == '\\' && quote != '\'':
+			i++
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == ' ' || c == '\t' || c == ';':
+			return from, i, true
+		}
+	}
+	return from, len(l), quote == 0
+}
+
+// sourceWords are the words the menu's source gives to the kernel lines.
+func (m *machine) sourceWords() []string {
+	var out []string
+	for _, l := range strings.Split(m.text("/etc/default/grub"), "\n") {
+		for _, key := range []string{"GRUB_CMDLINE_LINUX", "GRUB_CMDLINE_LINUX_DEFAULT"} {
+			if from, to, ok := sourceValue(l, key); ok {
+				out = append(out, strings.Fields(strings.NewReplacer(`"`, " ", `'`, " ").Replace(l[from:to]))...)
+			}
+		}
+	}
+	return out
+}
+
+var kernelWordIn = regexp.MustCompile(`(?:^|[ \t"'])(` + regexp.QuoteMeta(kernelWord) + `)(?:$|[ \t"'])`)
+
+// dropWord takes the word out of a value, with the one blank it came with.
+func dropWord(v string) string {
+	blank := func(i int) bool { return i >= 0 && i < len(v) && (v[i] == ' ' || v[i] == '\t') }
+	for {
+		x := kernelWordIn.FindStringSubmatchIndex(v)
+		if x == nil {
+			return v
+		}
+		from, to := x[2], x[3]
+		if blank(from - 1) {
+			from--
+		} else if blank(to) {
+			to++
+		}
+		v = v[:from] + v[to:]
+	}
+}
 
 // dropKernelWord takes the word out of the menu's source, wherever the owner
 // moved it, and leaves the rest of the line alone.
 func (m *machine) dropKernelWord() error {
 	_, err := m.edit("/etc/default/grub", func(l string) string {
-		if !grubLine.MatchString(l) {
+		from, to, ok := sourceValue(l, "GRUB_CMDLINE_LINUX")
+		if !ok {
 			return l
 		}
-		return ownKernelWord.ReplaceAllString(l, "$1$2")
+		return l[:from] + dropWord(l[from:to]) + l[to:]
 	})
 	return err
 }
 
-// undoKernelLine takes the word out again and tells whether it did.
-func (m *machine) undoKernelLine(ctx context.Context, rec *record) (bool, error) {
+// undoKernelLine takes the word out again and tells whether the next start
+// goes without it. A menu that cannot be written is a finding, not a stop: with
+// the word the machine starts as it runs.
+func (m *machine) undoKernelLine(ctx context.Context, f *findings, rec *record) (bool, error) {
 	if !rec.KernelLine {
 		return false, nil
 	}
 	if err := m.dropKernelWord(); err != nil {
 		return false, err
 	}
-	menu, err := m.bootMenu()
-	if err != nil {
-		return false, err
-	}
-	if strings.Contains(m.text(menu), kernelWord) {
-		if err := m.writeMenu(ctx, rec, menu, false); err != nil {
+	menu, err := m.menuFile()
+	switch {
+	case err != nil:
+		menu = "/etc/default/grub"
+	case !slices.Contains(strings.Fields(m.text(menu)), kernelWord):
+		return true, nil
+	case m.menuProgram() == "":
+		err = errors.New("the program grub2-mkconfig is missing")
+	default:
+		if err = m.writeMenu(ctx, rec, menu, false); err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, errMenu) {
 			return false, err
 		}
 	}
-	return true, nil
+	f.add(foundLeft, findingStated, menu, "the boot menu may still hold the word "+kernelWord+", which this program had added, and it was not written: "+err.Error()+". With it the machine starts as it runs now",
+		"when you want the word out: take it out of /etc/default/grub and write the menu anew with the machine's own program (grub2-mkconfig)")
+	return false, nil
 }

@@ -51,13 +51,16 @@ func (m *machine) prepare(ctx context.Context, p machinePlan) ([]string, error) 
 	}
 	first := rec == nil
 	if first {
-		rec = &record{NodeIP: p.NodeIP, Installation: p.Installation}
+		rec = &record{Machine: m.machineID(), NodeIP: p.NodeIP, Installation: p.Installation}
 		for _, x := range slices.Concat(clusterPlaces, emptiedPlaces) {
 			if m.exists(x) {
 				rec.Before = append(rec.Before, x)
 			}
 		}
-		if err := m.save(rec); err != nil {
+	}
+	// The kit writes over it later. Where a cluster is, it may have done so.
+	if !rec.has(updatesFile) && !m.exists("/etc/systemd/system/k3s.service") {
+		if err := m.keep(rec, updatesFile); err != nil {
 			return f.lines(), err
 		}
 	}
@@ -226,6 +229,11 @@ func (m *machine) layout(disks []recordDisk) error {
 			parts[i][j].UUID = id
 		}
 		disks[i].Parts = parts[i]
+		id, err := m.uuid()
+		if err != nil {
+			return err
+		}
+		disks[i].Table = id
 	}
 	return nil
 }
@@ -270,7 +278,7 @@ func (m *machine) prepareDisks(ctx context.Context, p machinePlan, rec *record) 
 			if err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
-			disks = append(disks, recordDisk{Name: name, Bytes: d.bytes})
+			disks = append(disks, recordDisk{Name: name, Bytes: d.bytes, Hardware: m.hardware(d.kernel)})
 		}
 		if err := m.layout(disks); err != nil {
 			return err
@@ -305,7 +313,10 @@ func (m *machine) prepareDisks(ctx context.Context, p machinePlan, rec *record) 
 			if err != nil {
 				return err
 			}
-			if use != "" || !m.ownParts(d, r.Parts) {
+			if use == "" {
+				use = m.tableFault(ctx, d, *r)
+			}
+			if use != "" {
 				return fmt.Errorf("%s: the partition %s is not as this program left it (%s): it is not formatted", r.Name, kernel, use)
 			}
 			if err := m.run(ctx, "mkfs.ext4", "-q", "-F", "-m", "1", "-U", part.UUID, "-L", part.Label, m.path("/dev/"+kernel)); err != nil {
@@ -331,13 +342,16 @@ func (m *machine) partition(ctx context.Context, r *recordDisk) error {
 	if err != nil {
 		return err
 	}
-	if m.ownParts(d, r.Parts) {
+	if m.tableFault(ctx, d, *r) == "" {
 		return nil
 	}
 	if _, reason, repair := m.unfitDisk(r.Name); reason != "" {
 		return fmt.Errorf("the disk changed since it was found empty: %s. It was not written. To repair: %s", reason, repair)
 	}
 	table := "label: gpt\n"
+	if r.Table != "" {
+		table += "label-id: " + r.Table + "\n"
+	}
 	for _, p := range r.Parts {
 		if p.GiB > 0 {
 			table += fmt.Sprintf("size=%dGiB, ", p.GiB)
@@ -350,8 +364,8 @@ func (m *machine) partition(ctx context.Context, r *recordDisk) error {
 	if err := m.reread(ctx, name); err != nil {
 		return err
 	}
-	if !m.ownParts(d, r.Parts) {
-		return errors.New("the kernel does not show the new partitions")
+	if fault := m.tableFault(ctx, d, *r); fault != "" {
+		return errors.New("the disk does not show the new partition table: " + fault)
 	}
 	return nil
 }

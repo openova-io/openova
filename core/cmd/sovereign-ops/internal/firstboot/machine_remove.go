@@ -26,7 +26,20 @@ var clusterPlaces = []string{
 	"/etc/systemd/system/k3s.service", "/etc/systemd/system/k3s.service.env", "/etc/systemd/system/k3s.service.d",
 	"/etc/sysctl.d/99-zzz-override_cilium.conf", "/etc/node-content", "/usr/local/share/node-content",
 	"/var/log/pods", "/var/log/containers", "/root/.kube", "/root/.config/helm", "/root/.cache/helm", "/root/.local/share/helm",
+	// The first boot's document with its tokens, the seal key, a file of its step resolver.
+	stagingDir, "/run/node-firstboot", "/etc/resolv.new",
+	// The kit's own: the network's filter, and the rules for the owner's updates.
+	"/var/lib/openova", updatesFile + ".dpkg-tmp",
+	"/etc/apt/apt.conf.d/52unattended-upgrades-catalyst", "/etc/apt/apt.conf.d/52unattended-upgrades-catalyst.dpkg-tmp",
 }
+
+// updatesFile is the owner's, and the kit writes over it on a machine with
+// apt: so the preparation writes it down, and the removal puts it back.
+const updatesFile = "/etc/apt/apt.conf.d/20auto-upgrades"
+
+// foundLeft names what this program could not take away or put back. With such
+// a finding the removal never says that nothing is left.
+const foundLeft = "left"
 
 // emptiedPlaces are folders that go only when nothing is left in them.
 var emptiedPlaces = []string{rancherDir, kubeletDir, volumesDir, "/etc/systemd/resolved.conf.d"}
@@ -45,6 +58,11 @@ var clusterInterface = regexp.MustCompile(`^(cilium_[a-z0-9]+|lxc_health|lxc[0-9
 
 // remove takes away what the record says and what the cluster made.
 func (m *machine) remove(ctx context.Context, erase bool) ([]string, error) {
+	return m.removeOf(ctx, "", erase)
+}
+
+// removeOf is remove, only when the machine is the named installation's.
+func (m *machine) removeOf(ctx context.Context, installation string, erase bool) ([]string, error) {
 	unlock, err := m.lock()
 	if err != nil {
 		return nil, err
@@ -54,13 +72,20 @@ func (m *machine) remove(ctx context.Context, erase bool) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if installation != "" && rec != nil && rec.Installation != installation {
+		return nil, fmt.Errorf("the machine carries the installation %q, not %q, so nothing was removed", rec.Installation, installation)
+	}
 	f := &findings{}
 	if rec == nil {
 		f.add("record", findingStated, "", "this program has changed nothing on this machine, so it takes nothing away", "")
 		return append(f.lines(), machineRemoved+": nothing was changed"), nil
 	}
+	if fault := m.foreign(rec); fault != "" {
+		f.add("record", findingRefused, "", fault+": nothing was removed", foreignRepair)
+		return f.lines(), errors.New(fault + ", so nothing was removed")
+	}
 	if !rec.Kept {
-		rec.Ready = false
+		rec.Ready, rec.Removing = false, true
 		if err := m.save(rec); err != nil {
 			return nil, err
 		}
@@ -87,10 +112,10 @@ func (m *machine) remove(ctx context.Context, erase bool) ([]string, error) {
 		}
 		f.add("data", findingStated, strings.Join(names, " "), "the data of the Applications' volumes is still there (file system kube-volumes), and the record "+machineRecord+" names it"+seal,
 			"when it is not needed any more: machine-remove --erase-data")
-		if err := m.keepOnly(&record{NodeIP: rec.NodeIP, Installation: rec.Installation, Before: rec.Before, Disks: rec.Disks, Kept: true}, true); err != nil {
+		if err := m.keepOnly(&record{Machine: rec.Machine, NodeIP: rec.NodeIP, Installation: rec.Installation, Before: rec.Before, Disks: rec.Disks, Kept: true}, true); err != nil {
 			return f.lines(), err
 		}
-		return append(f.lines(), machineRemoved+": the cluster is gone, the data is kept"), nil
+		return append(f.lines(), removedLine(f, "the cluster is gone, the data is kept")), nil
 	}
 	if m.exists(sealDir) {
 		f.add("data", findingStated, "", "the key of the secret store ("+sealDir+") is deleted with the data", "")
@@ -104,7 +129,15 @@ func (m *machine) remove(ctx context.Context, erase bool) ([]string, error) {
 			return f.lines(), err
 		}
 	}
-	return append(f.lines(), machineRemoved+": nothing of the cluster is left"), nil
+	return append(f.lines(), removedLine(f, "nothing of the cluster is left")), nil
+}
+
+// removedLine ends a removal with clean, or with less when a finding says so.
+func removedLine(f *findings, clean string) string {
+	if slices.ContainsFunc(*f, func(x finding) bool { return x.Check == foundLeft }) {
+		clean = "the cluster is gone, and the findings \"" + foundLeft + "\" name what this program did not take away"
+	}
+	return machineRemoved + ": " + clean
 }
 
 func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) error {
@@ -147,7 +180,7 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 			return err
 		}
 	}
-	restart, err := m.undo(ctx, rec)
+	restart, err := m.undo(ctx, f, rec)
 	if err != nil {
 		return err
 	}
@@ -159,6 +192,9 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 		}
 	}
 	if left := m.leftovers(ctx, rec); left != nil {
+		for _, x := range left {
+			f.add(foundLeft, findingRefused, x, "it is left of the cluster", "run machine-remove again; when it stays, look for what uses it, end that and run it once more")
+		}
 		return fmt.Errorf("this is left of the cluster: %s", strings.Join(left, ", "))
 	}
 	reason := "kernel modules that were loaded, kernel settings and the network's policy routes (ip rule) stay in memory until the next restart"
@@ -359,6 +395,9 @@ func (m *machine) interfaces() []string {
 	return out
 }
 
+// toClear tells whether the part still holds the cluster's own state.
+func (p recordPart) toClear() bool { return p.Formatted && p.Mount != volumesDir && !p.Cleared }
+
 // releaseDisks deletes the cluster's own state from the disks, leaves the
 // volumes' file system as it is, and takes all of them out of the machine.
 func (m *machine) releaseDisks(ctx context.Context, f *findings, rec *record) error {
@@ -366,13 +405,19 @@ func (m *machine) releaseDisks(ctx context.Context, f *findings, rec *record) er
 		r := &rec.Disks[i]
 		d, err := m.disk(r.Name)
 		if err != nil {
-			f.add("disk", findingStated, r.Name, "the machine does not have it any more: what is on it was not deleted", "")
+			f.add(foundLeft, findingStated, r.Name, "the machine does not have this disk any more: what is on it was not deleted", "")
 			continue
+		}
+		if slices.ContainsFunc(r.Parts, func(p recordPart) bool { return p.toClear() }) {
+			if fault := m.diskFault(ctx, d, *r); fault != "" {
+				f.add("disk", findingRefused, r.Name, fault+": nothing on it was written", "bring the installation's own disk back, or take this one out of the machine, and run machine-remove again")
+				return fmt.Errorf("%s: %s, so nothing on it was deleted", r.Name, fault)
+			}
 		}
 		for j := range r.Parts {
 			p := &r.Parts[j]
 			kernel := partitionName(d.kernel, j+1)
-			if p.Formatted && p.Mount != volumesDir && !p.Cleared {
+			if p.toClear() {
 				if err := m.mountPart(ctx, kernel, *p, "UUID="+p.UUID, m.path(p.Mount)); err != nil {
 					return err
 				}
@@ -400,7 +445,7 @@ func (m *machine) releaseDisks(ctx context.Context, f *findings, rec *record) er
 
 // undo puts back what the preparation changed, and tells whether the machine
 // needs a restart for it.
-func (m *machine) undo(ctx context.Context, rec *record) (bool, error) {
+func (m *machine) undo(ctx context.Context, f *findings, rec *record) (bool, error) {
 	for _, file := range []string{"/etc/fstab", "/etc/sysctl.conf"} {
 		if _, err := m.edit(file, func(l string) string { return strings.TrimPrefix(l, muted) }); err != nil {
 			return false, err
@@ -421,7 +466,11 @@ func (m *machine) undo(ctx context.Context, rec *record) (bool, error) {
 			return false, fmt.Errorf("%s: %w", k.Path, err)
 		}
 	}
-	restart, err := m.undoKernelLine(ctx, rec)
+	if !rec.has(updatesFile) && m.exists(updatesFile) {
+		f.add(foundLeft, findingStated, updatesFile, "the cluster switches the machine's own updates off in this file, and the program that prepared the machine did not write down what it said before",
+			"look into it, and switch the updates on again when you want them")
+	}
+	restart, err := m.undoKernelLine(ctx, f, rec)
 	if err != nil {
 		return false, err
 	}
@@ -462,6 +511,9 @@ func (m *machine) restore(k keptFile) error {
 		return nil
 	}
 	if k.Link == "" {
+		if st, err := os.Lstat(p); err == nil && st.Mode() == k.Mode && m.text(k.Path) == string(k.Data) {
+			return nil // as it was
+		}
 		return replaceFile(p, k.Data, k.Mode)
 	}
 	if at, err := os.Readlink(p); err == nil && at == k.Link {
@@ -515,52 +567,6 @@ func (m *machine) dropUntouched(rec *record) error {
 	}
 	rec.Disks = keep
 	return m.save(rec)
-}
-
-// eraseDisks writes the installation's own disks with zeros, so that they are
-// empty again. A disk that is not as this program left it is not touched.
-func (m *machine) eraseDisks(ctx context.Context, f *findings, rec *record) error {
-	for len(rec.Disks) > 0 {
-		r := &rec.Disks[0]
-		d, err := m.disk(r.Name)
-		if err != nil {
-			f.add("disk", findingStated, r.Name, "the machine does not have it any more: it was not erased", "")
-		} else {
-			if d.bytes != r.Bytes {
-				return fmt.Errorf("%s: another disk stands in its place, it was not erased", r.Name)
-			}
-			for _, k := range append([]string{d.kernel}, m.partitions(d.kernel)...) {
-				use, err := m.diskUse(k)
-				if err != nil {
-					return err
-				}
-				if use != "" {
-					return fmt.Errorf("%s: %s: %s, it was not erased", r.Name, k, use)
-				}
-			}
-			if _, reason, _ := m.unfitDisk(r.Name); reason != "" {
-				if !r.Erasing && !m.ownParts(d, r.Parts) {
-					return fmt.Errorf("%s: it carries something this program did not make, or a partition table that was not written to its end, so it was not erased. When nothing on it is needed, erase it yourself: blkdiscard --zeroout %s, then run machine-remove again", r.Name, r.Name)
-				}
-				r.Erasing = true
-				if err := m.save(rec); err != nil {
-					return err
-				}
-				if err := m.run(ctx, "blkdiscard", "--force", "--zeroout", m.path(r.Name)); err != nil {
-					return err
-				}
-				if err := m.reread(ctx, m.path(r.Name)); err != nil {
-					return err
-				}
-			}
-			f.add("disk", findingStated, r.Name, "it was written with zeros and is empty", "")
-		}
-		rec.Disks = rec.Disks[1:]
-		if err := m.save(rec); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // keepOnly leaves nothing in the program's own folder but the record and, with

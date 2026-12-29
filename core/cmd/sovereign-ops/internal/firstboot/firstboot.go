@@ -167,9 +167,11 @@ func runBoot(ctx context.Context, b *boot, want string) ([]string, error) {
 	if _, err := os.Stat(b.path(doneDir + "/complete")); err == nil {
 		return []string{"first boot already complete"}, nil
 	}
-	if _, err := b.givenMachine(); err != nil {
+	release, err := b.hold()
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 	if b.doc != nil || b.docBody != nil {
 		version, err := b.placeDocument(ctx)
 		if err != nil {

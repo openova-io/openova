@@ -359,11 +359,11 @@ func TestTheMenuIsLeftAloneWhenVersionTwoStays(t *testing.T) {
 		"the system's default":                {false, oldMenu, findingOK},
 		"the system's default, no menu":       {false, "", findingOK},
 		"the system's default, menu apart":    {false, "blscfg\n", findingOK},
-		"the word is in the menu":             {true, with(kernelWord), findingOK},
-		"the word in another form":            {true, with(hierarchyKey + "yes"), findingOK},
+		"the word is in the menu":             {true, with(kernelWord), findingStated},
+		"the word in another form":            {true, with(hierarchyKey + "yes"), findingStated},
 		"the word, and the menu lies apart":   {true, "blscfg\n", findingStated},
 		"the word in the menu from now on":    {false, with(kernelWord), findingOK},
-		"the last word of the line is for it": {true, with(hierarchyKey + "0 " + kernelWord), findingOK},
+		"the last word of the line is for it": {true, with(hierarchyKey + "0 " + kernelWord), findingStated},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newStandIn(t)
