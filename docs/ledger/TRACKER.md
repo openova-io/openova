@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-29T15:45:03Z` |
+| Last refreshed | `2026-12-29T16:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-29T15:55 | [#11760](https://github.com/openova-io/openova/pull/11760) | #7087 | fix(openbao): the store's Pod template carries the policy la |
 | 2026-12-29T15:21 | [#11759](https://github.com/openova-io/openova/pull/11759) | #7087 | docs(plan): four rows from an install: kit values in the typ |
 | 2026-12-29T14:36 | [#11758](https://github.com/openova-io/openova/pull/11758) | #7087 | docs(plan): the tasks merged in the early hours of 29 Decemb |
 | 2026-12-29T14:25 | [#11757](https://github.com/openova-io/openova/pull/11757) | #7087 | docs(plan): a row for the key store's Pod template and the l |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-28T14:54 | [#11731](https://github.com/openova-io/openova/pull/11731) | #7087 | fix(cutover): a repeated step proves its nodes again (SOV-67 |
 | 2026-12-28T15:37 | [#11730](https://github.com/openova-io/openova/pull/11730) | #7087 | fix(contract): the variables contract lists the two route ke |
 | 2026-12-28T14:06 | [#11729](https://github.com/openova-io/openova/pull/11729) | #7087 | docs(plan): rows for a cutover that ends by itself and prove |
-| 2026-12-28T12:51 | [#11728](https://github.com/openova-io/openova/pull/11728) | #7087 | fix(nodes): a node asks the origin before the registry that  |
 
 ---
 
