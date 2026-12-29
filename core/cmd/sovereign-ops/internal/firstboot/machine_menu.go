@@ -125,6 +125,56 @@ func (m *machine) defaultEntry(menu, text string) (*menuItem, error) {
 	return found, nil
 }
 
+// hierarchyWord is the word of a kernel line that chooses the version of the
+// control groups; "" leaves it to the system's default. The last one counts.
+//
+// The rule for the word: the menu decides the next start, and the running
+// state decides only whether a restart is needed. So a machine is ready when
+// it runs version 2 and its next start brings version 2 as well.
+func hierarchyWord(words []string) string {
+	last := ""
+	for _, w := range words {
+		if strings.HasPrefix(w, hierarchyKey) {
+			last = w
+		}
+	}
+	return last
+}
+
+// startsVersionTwo reads the word's value as systemd does.
+func startsVersionTwo(word string) bool {
+	v := strings.ToLower(strings.TrimPrefix(word, hierarchyKey))
+	return slices.Contains([]string{"1", "yes", "y", "true", "t", "on"}, v)
+}
+
+// nextHierarchyWord is the hierarchyWord of the entry that starts by default.
+func (m *machine) nextHierarchyWord() (string, error) {
+	menu, err := m.menuFile()
+	if err != nil {
+		return "", err
+	}
+	entry, err := m.defaultEntry(menu, m.text(menu))
+	if err != nil {
+		return "", err
+	}
+	var words []string
+	for _, l := range entry.lines {
+		if w := strings.Fields(l); len(w) > 1 && strings.HasPrefix(w[0], "linux") {
+			words = append(words, w[1:]...)
+		}
+	}
+	return hierarchyWord(words), nil
+}
+
+// losesVersionTwo tells whether the machine runs version 2 only by a word that
+// its menu lacks: after a removal without the restart it asks for, or when
+// somebody typed the word for one start. Without a word on the running line
+// version 2 is the system's default and stays.
+func (m *machine) losesVersionTwo() bool {
+	next, err := m.nextHierarchyWord()
+	return err == nil && next == "" && hierarchyWord(strings.Fields(m.text("/proc/cmdline"))) != ""
+}
+
 // bootFile tells whether a file an entry names is there: the names begin at
 // the file system of /boot, which may be the system's own.
 func (m *machine) bootFile(p string) bool {
@@ -252,7 +302,7 @@ func (m *machine) writeMenu(ctx context.Context, rec *record, menu string, word 
 }
 
 func (m *machine) prepareKernelLine(ctx context.Context, _ machinePlan, rec *record) error {
-	if m.exists("/sys/fs/cgroup/cgroup.controllers") {
+	if m.exists("/sys/fs/cgroup/cgroup.controllers") && !m.losesVersionTwo() {
 		return nil
 	}
 	menu, err := m.bootMenu()

@@ -233,6 +233,176 @@ func TestTheRemovalEndsAfterTheOwnerEditedTheKernelLine(t *testing.T) {
 	}
 }
 
+// controlGroups is the one finding of the check about control groups.
+func (s *standIn) controlGroups() finding {
+	s.t.Helper()
+	f := s.m.check(context.Background(), testPlan(diskA), nil)
+	i := slices.IndexFunc(f, func(x finding) bool { return x.Check == "control-groups" })
+	if i < 0 {
+		s.t.Fatal("no finding about control groups")
+	}
+	return f[i]
+}
+
+// restartsOnVersionTwo starts the machine again; only its menu can give it
+// version 2.
+func (s *standIn) restartsOnVersionTwo() {
+	s.t.Helper()
+	s.versionOne()
+	s.restart()
+	if !s.m.exists("/sys/fs/cgroup/cgroup.controllers") {
+		s.t.Fatal("the machine that was ready came back with version 1")
+	}
+}
+
+// A removal took the word out of the menu, and the machine was not restarted:
+// it still runs version 2, and its next start would bring version 1.
+func TestAMachineThatLosesVersionTwoWithItsNextStartIsNotReady(t *testing.T) {
+	s := newStandIn(t)
+	s.versionOne()
+	p := testPlan(diskA)
+	before := s.state("/proc", "/sys", "/usr/local")
+	_, err := s.m.prepare(context.Background(), p)
+	s.must(err)
+	s.restart()
+	s.ready(p)
+	_, err = s.m.remove(context.Background(), true)
+	s.must(err)
+
+	if x := s.controlGroups(); x.State != findingChange || !strings.Contains(x.Reason, "lacks") {
+		t.Errorf("%+v", x)
+	}
+	s.ready(p) // in this one run, without a restart
+	if !strings.Contains(s.read(testMenu), kernelWord) || !strings.Contains(s.read("/etc/default/grub"), kernelWord) {
+		t.Error("the word is not in the menu and its source")
+	}
+	if s.read(testMenu+".before-kube") != oldMenu {
+		t.Error("the old menu is not kept")
+	}
+	if x := s.controlGroups(); x.State != findingOK {
+		t.Errorf("%+v", x)
+	}
+	s.restartsOnVersionTwo()
+	s.ready(p)
+	if _, err := s.m.remove(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if d := diff(before, s.state("/proc", "/sys", "/usr/local")); d != nil {
+		t.Errorf("this is left: %v", d)
+	}
+}
+
+// oneStart makes it a machine whose word was typed at the boot prompt.
+func (s *standIn) oneStart() {
+	s.put("/proc/cmdline", strings.TrimSpace(s.read("/proc/cmdline"))+" "+kernelWord+"\n")
+}
+
+// The menu for the next start is judged as strictly as the one for a restart.
+func TestTheWordOfOneStartIsNotWrittenIntoAMenuThatDiffers(t *testing.T) {
+	for name, c := range map[string]struct {
+		reason string
+		make   func(*standIn)
+	}{
+		"the new menu differs": {"root=UUID=aa", func(s *standIn) { s.badMenu = true }},
+		"the menu starts another kernel": {"7.0.0", func(s *standIn) {
+			s.put(testMenu, strings.Replace(oldMenu, "/vmlinuz-6.6.0-test", "/vmlinuz-7.0.0-test", 1))
+		}},
+		"its program is missing": {"grub2-mkconfig", func(s *standIn) {
+			s.must(os.Remove(filepath.Join(s.root, "/usr/bin/grub2-mkconfig")))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStandIn(t)
+			s.oneStart()
+			c.make(s)
+			before := s.state()
+			if _, err := s.m.prepare(context.Background(), testPlan(diskA)); err == nil || !strings.Contains(err.Error(), c.reason) {
+				t.Errorf("%v", err)
+			}
+			if d := diff(before, s.state()); d != nil {
+				t.Errorf("the machine was changed: %v", d)
+			}
+		})
+	}
+}
+
+func TestARunThatBrokeOffBeforeTheMenuIsFinishedOnVersionTwo(t *testing.T) {
+	for n := 0; ; n++ {
+		s := newStandIn(t)
+		s.oneStart()
+		before := s.state("/proc", "/sys", "/usr/local")
+		s.stopAt = n
+		_, err := s.m.prepare(context.Background(), testPlan(diskA))
+		if err == nil {
+			break
+		}
+		s.stopAt = -1
+		s.ready(testPlan(diskA))
+		s.restartsOnVersionTwo()
+		if _, err := s.m.remove(context.Background(), true); err != nil {
+			t.Fatal(err)
+		}
+		if d := diff(before, s.state("/proc", "/sys", "/usr/local")); d != nil {
+			t.Fatalf("broken off at %d, this is left: %v", n, d)
+		}
+	}
+}
+
+// Nothing is written where the next start brings version 2 already, and where
+// the menu cannot be read the owner is told and not refused.
+func TestTheMenuIsLeftAloneWhenVersionTwoStays(t *testing.T) {
+	with := func(word string) string { return strings.Replace(oldMenu, "console=tty0", "console=tty0 "+word, 1) }
+	for name, c := range map[string]struct {
+		typed       bool
+		menu, state string
+	}{
+		"the system's default":                {false, oldMenu, findingOK},
+		"the system's default, no menu":       {false, "", findingOK},
+		"the system's default, menu apart":    {false, "blscfg\n", findingOK},
+		"the word is in the menu":             {true, with(kernelWord), findingOK},
+		"the word in another form":            {true, with(hierarchyKey + "yes"), findingOK},
+		"the word, and the menu lies apart":   {true, "blscfg\n", findingStated},
+		"the word in the menu from now on":    {false, with(kernelWord), findingOK},
+		"the last word of the line is for it": {true, with(hierarchyKey + "0 " + kernelWord), findingOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStandIn(t)
+			s.put(testMenu, c.menu)
+			if c.typed {
+				s.oneStart()
+			}
+			source := s.read("/etc/default/grub")
+			if x := s.controlGroups(); x.State != c.state {
+				t.Errorf("%+v", x)
+			}
+			s.ready(testPlan(diskA))
+			if s.read(testMenu) != c.menu || s.read("/etc/default/grub") != source || s.m.exists(testMenu+".before-kube") {
+				t.Error("the menu or its source was written")
+			}
+		})
+	}
+}
+
+// The mirror case: the owner's menu asks for version 1 from the next start on.
+func TestAMenuThatAsksForVersionOneIsRefused(t *testing.T) {
+	for _, typed := range []bool{false, true} {
+		for _, value := range []string{"0", "no", "false"} {
+			s := newStandIn(t)
+			s.put(testMenu, strings.Replace(oldMenu, "console=tty0", "console=tty0 "+hierarchyKey+value, 1))
+			if typed {
+				s.oneStart()
+			}
+			before := s.state()
+			if _, err := s.m.prepare(context.Background(), testPlan(diskA)); err == nil || !strings.Contains(err.Error(), hierarchyKey+value) {
+				t.Errorf("%v %s: %v", typed, value, err)
+			}
+			if d := diff(before, s.state()); d != nil {
+				t.Errorf("the machine was changed: %v", d)
+			}
+		}
+	}
+}
+
 // A kernel before 5.14 has no cgroup.kill.
 func TestTheContainersAreEndedOnEveryKernel(t *testing.T) {
 	s := newStandIn(t)

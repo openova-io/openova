@@ -3913,6 +3913,9 @@ again after a run that broke off.
   are empty again, and the key of the secret store is deleted. This cannot be undone and can take hours on a large disk. A
   disk that is not as the program left it is not touched; the answer names the
   command with which you erase it yourself.
+  It writes the zeros over the whole of each given disk, which took about 24
+  minutes for 500 GB on a test machine. It removes the program's own file too, so
+  a later preparation needs the program laid onto the machine again.
 - Kernel modules, kernel settings and the network's policy routes (`ip rule`)
   stay until the next restart. When the machine has no program `tc`, the
   network's filters on its card stay until then as well. When the kernel line was

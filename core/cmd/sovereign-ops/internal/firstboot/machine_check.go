@@ -147,7 +147,7 @@ func (m *machine) checkControlGroups(f *findings, rec *record) {
 				return
 			}
 		}
-		f.add(c, findingOK, "version 2", "", "")
+		m.checkNextStart(f, c)
 		return
 	}
 	menu, err := m.bootMenu()
@@ -172,6 +172,43 @@ func (m *machine) checkControlGroups(f *findings, rec *record) {
 	f.add(c, findingChange, "version 1", "the word "+kernelWord+" is added to the kernel line in "+menu+", when the new menu differs in nothing else; the machine needs one restart", "")
 }
 
+// checkNextStart judges a machine that runs version 2 by its next start: see
+// hierarchyWord for the rule.
+func (m *machine) checkNextStart(f *findings, c string) {
+	const two = "version 2"
+	runs := hierarchyWord(strings.Fields(m.text("/proc/cmdline")))
+	next, err := m.nextHierarchyWord()
+	switch {
+	case err != nil && runs != "":
+		// Not a refusal: where the entries lie in files of their own, an owner
+		// who wrote the word himself, as this check asks for, could never pass.
+		f.add(c, findingStated, two, "the machine runs it by the word "+runs+" on its kernel line, and this program cannot read whether the next start has the word too: "+err.Error(),
+			"make sure that the entry that starts by default holds the word "+kernelWord)
+	case next != "" && !startsVersionTwo(next):
+		// The owner wrote this word, or his system did. This program adds one
+		// word and takes the same one out again; it never takes out or turns
+		// round a word of somebody else, and beside it its own word would
+		// leave a line that says both. So he is asked, before anything changes.
+		f.add(c, findingRefused, next, "the machine runs version 2, and its boot menu starts it with version 1 the next time, which Kubernetes does not run on",
+			"take the word "+next+" out of /etc/default/grub and of the boot menu")
+	case runs == "" || next != "":
+		f.add(c, findingOK, two, "", "")
+	default:
+		menu, err := m.bootMenu()
+		if err == nil {
+			if fault := m.menuFault(menu, m.text(menu), false, true); fault != "" {
+				err = errors.New(fault)
+			}
+		}
+		if err != nil {
+			f.add(c, findingRefused, two, "the machine runs it by the word "+runs+" on its kernel line, the boot menu lacks the word, so the next start brings version 1, and this program cannot write the menu: "+err.Error(),
+				"put the word "+kernelWord+" into the kernel line of the entry that starts by default yourself")
+			return
+		}
+		f.add(c, findingChange, two, "the boot menu lacks the word "+kernelWord+" that the machine runs with, so the next start would bring version 1: it is added to the kernel line in "+menu+", when the new menu differs in nothing else; no restart is needed", "")
+	}
+}
+
 func (m *machine) bootID() string {
 	return strings.TrimSpace(m.text("/proc/sys/kernel/random/boot_id"))
 }
@@ -188,9 +225,9 @@ func (m *machine) menuProgram() string {
 
 var grubLine = regexp.MustCompile(`^GRUB_CMDLINE_LINUX="(.*)"\s*$`)
 
-// bootMenu is the one file the machine starts from, when this program can
-// write it. A file that only points to another one is not it.
-func (m *machine) bootMenu() (string, error) {
+// menuFile is the one file the machine starts from. A file that only points to
+// another one is not it.
+func (m *machine) menuFile() (string, error) {
 	files := []string{"/boot/grub2/grub.cfg", "/boot/grub/grub.cfg"}
 	for _, dir := range []string{"/boot/efi/EFI", "/boot/EFI"} {
 		list, _ := os.ReadDir(m.path(dir))
@@ -211,6 +248,15 @@ func (m *machine) bootMenu() (string, error) {
 	if len(found) != 1 {
 		return "", fmt.Errorf("%d menus were found, one is expected", len(found))
 	}
+	return found[0], nil
+}
+
+// bootMenu is the menuFile, when this program can write it.
+func (m *machine) bootMenu() (string, error) {
+	menu, err := m.menuFile()
+	if err != nil {
+		return "", err
+	}
 	if m.menuProgram() == "" {
 		return "", errors.New("the program grub2-mkconfig is missing")
 	}
@@ -223,7 +269,7 @@ func (m *machine) bootMenu() (string, error) {
 	if n != 1 {
 		return "", errors.New(`/etc/default/grub has not exactly one line GRUB_CMDLINE_LINUX="..."`)
 	}
-	return found[0], nil
+	return menu, nil
 }
 
 func (m *machine) checkModules(ctx context.Context, f *findings) {
