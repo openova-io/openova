@@ -320,6 +320,20 @@ spec:
   # nothing the Cluster and the other objects do not say themselves, and those
   # are still waited on. Lockstep 16a/16c/16d, each with its own name; evaluated
   # by tests/e2e/bootstrap-kit/shared_pg_application_wait_test.go.
+  #
+  # The fourth expression: nor does the wait wait on a Continuum nobody governs.
+  # Once the parent switches the database pair on, and until the region file
+  # brings the openova.topology contract, the primary's render holds the
+  # Continuum dr-<instance>, which names no Git region files
+  # (spec.transition.repo). The continuum-controller moves only Git-delivered
+  # Applications and says so on every other one: Ready Unknown, reason
+  # NotGitDelivered (ADR-0015 D8). That is its final word, but kstatus reads it
+  # as InProgress, so the upgrade that builds the pair timed out and was rolled
+  # back to one instance (Continuum/shared-data/dr-shared-pg status:
+  # 'InProgress'); and the contract comes from the Sovereign's own Gitea, which
+  # dependsOn this release. A Continuum that names its region files is still
+  # waited on until it is Ready. Lockstep 16a/16c/16d; evaluated by
+  # tests/e2e/bootstrap-kit/shared_pg_continuum_wait_test.go.
   healthCheckExprs:
     - apiVersion: external-secrets.io/v1alpha1
       kind: PushSecret
@@ -335,6 +349,11 @@ spec:
       kind: Application
       current: >-
         (spec.bootstrap == true && spec.helmRelease.name == 'bp-postgres-shared' && spec.helmRelease.namespace == 'flux-system')
+        || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+    - apiVersion: dr.openova.io/v1
+      kind: Continuum
+      current: >-
+        !has(spec.transition) || !has(spec.transition.repo)
         || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
   # ADR-0015 D8 + ADR-0027 R5 — the ONE per-region delta, delivered from Git,
   # as for shared-pg-b and shared-pg-c. shared-pg holds no Gitea database any

@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-29T13:30:04Z` |
+| Last refreshed | `2026-12-29T15:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,11 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-29T15:21 | [#11759](https://github.com/openova-io/openova/pull/11759) | #7087 | docs(plan): four rows from an install: kit values in the typ |
+| 2026-12-29T14:36 | [#11758](https://github.com/openova-io/openova/pull/11758) | #7087 | docs(plan): the tasks merged in the early hours of 29 Decemb |
+| 2026-12-29T14:25 | [#11757](https://github.com/openova-io/openova/pull/11757) | #7087 | docs(plan): a row for the key store's Pod template and the l |
+| 2026-12-29T13:43 | [#11756](https://github.com/openova-io/openova/pull/11756) | #7087 | fix(bootstrap-kit): the shared databases do not wait on a Co |
+| 2026-12-29T13:43 | [#11755](https://github.com/openova-io/openova/pull/11755) | #7087 | fix(kyverno): a slow first image pull no longer ends the fir |
 | 2026-12-29T13:03 | [#11754](https://github.com/openova-io/openova/pull/11754) | #7087 | docs(plan): rows for the policy engine's first install and t |
 | 2026-12-29T02:54 | [#11752](https://github.com/openova-io/openova/pull/11752) | #7087 | docs(plan): rows for a calling job the runner did not see an |
 | 2026-12-29T02:18 | [#11751](https://github.com/openova-io/openova/pull/11751) | #7087 | docs(plan): rows for a wipe that the parent broke off, the o |
@@ -332,11 +337,6 @@ flowchart LR
 | 2026-12-28T15:37 | [#11730](https://github.com/openova-io/openova/pull/11730) | #7087 | fix(contract): the variables contract lists the two route ke |
 | 2026-12-28T14:06 | [#11729](https://github.com/openova-io/openova/pull/11729) | #7087 | docs(plan): rows for a cutover that ends by itself and prove |
 | 2026-12-28T12:51 | [#11728](https://github.com/openova-io/openova/pull/11728) | #7087 | fix(nodes): a node asks the origin before the registry that  |
-| 2026-12-28T13:20 | [#11727](https://github.com/openova-io/openova/pull/11727) | #7087 | fix(kit): no release holds a helm-controller place while it  |
-| 2026-12-28T16:31 | [#11726](https://github.com/openova-io/openova/pull/11726) | #7087 | fix(databases): every database archives from its birth, also |
-| 2026-12-28T14:29 | [#11725](https://github.com/openova-io/openova/pull/11725) | #7087 | docs(plan): 14 more tasks merged on 28 December carry their  |
-| 2026-12-28T14:51 | [#11724](https://github.com/openova-io/openova/pull/11724) | #7087 | fix(closure-copy): copy every artifact of a release, each fr |
-| 2026-12-28T11:18 | [#11721](https://github.com/openova-io/openova/pull/11721) | #7087 | fix(openbao): a pass of the store's configuration keeps its  |
 
 ---
 
