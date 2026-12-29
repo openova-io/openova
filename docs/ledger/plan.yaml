@@ -69622,3 +69622,121 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "No part of the kit is missing on an ARM machine without a word. Most projects publish arm64 images; a measurement over all images of the kit found few that do not. The registry is INF-638 and the model servers are PRD-611. Left are the filter on the edge, whose program is the same for every architecture and only its wrapper is not, the registry's link to the scanner and the image of one chart test. Now each has an image for both: a release of its authors that has one, or one built by us from the same source and offered to them. Proof: a guard reads every image that the kit installs and fails for one without arm64 that is not on a list with its reason and its row; it is red before. On an ARM machine a request that the filter must refuse is refused. The last part needs an installation with such a machine."
+- id: SOV-699
+  title: "The parent's API stays up while its engine removes or creates an installation"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - docs/RUNBOOKS.md
+  - products/catalyst/chart/templates/api-deployment*.yaml
+  - products/catalyst/chart/tests/**
+  - products/catalyst/chart/values.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A sovereign-admin's wipe or create is never broken off by the parent itself. Seen on a parent: while the engine removed an installation on two clouds, its programs used nearly all of the two processors that the API's container may use and most of its memory, the API answered no request for 49 seconds, and its health check, which allows one second three times in a row, restarted it. The wipe stood still. Now the API keeps answering its health check while the engine works at its limit: the check allows for a busy container, and the limits leave the engine room beside the API. Proof: a render test for the check's times and the limits in both forms of the Deployment, and the removal of an installation on two clouds during which the API's container does not restart. The last part needs an installation."
+- id: SOV-701
+  title: "A wipe that a restart of the parent broke off goes on, or says that it failed"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-631]
+  touches:
+  - docs/RUNBOOKS.md
+  - products/catalyst/bootstrap/api/cmd/api/resume*.go
+  - products/catalyst/bootstrap/api/internal/handler/deployments*.go
+  - products/catalyst/bootstrap/api/internal/handler/wipe*.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A sovereign-admin never sees a wipe that stands still for ever. Before, seen on a parent and read in the code: when the API restarted during a wipe, the record stayed in the state of a running wipe, the start counted the record and took nothing up, nothing was shown as failed, and only a new request by hand went on. Now the API takes such a wipe up again at its start, since a wipe is safe to repeat, and a wipe that cannot go on is shown as failed with its reason in plain words. Proof: a test ends the process in the middle of a wipe and starts it again, and the wipe ends without a new request; a test in which the access to one cloud is missing shows the record as failed with that reason; a second request during a wipe that was taken up is refused as today."
+- id: FND-654
+  title: "A release that raises the version of a product's image builds in one pass"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/catalyst-build.yaml
+  - .github/workflows/warmup-bastion-harbor.yaml
+  - docs/RUNBOOKS.md
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A release whose commit raises the version of a product's image builds without a second run and without a hand. Seen at a release: the platform's own build stands first in the runner's order, and its copy step refuses when an image that the commit names is not published yet; the build that publishes this image stands later in the same list. The runner's second run of the workflow passed, because it copied only what was new and did not ask again the question that had failed. Now a build that publishes an image runs before the build that asks for it, and a second run asks every question of the first. Proof: a test of the order with a commit that raises such a version, and a test in which the copy step's second run fails as the first did while the image is missing."
+- id: INF-644
+  title: "The engine installs a Sovereign on a given server from the request to the hand-over"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: SUBSTRATE
+  depends_on: [INF-635]
+  after: []
+  touches:
+  - core/cmd/sovereign-ops/internal/cloudopening/**
+  - core/cmd/sovereign-ops/internal/releasebuild/**
+  - docs/RUNBOOKS.md
+  - products/catalyst/bootstrap/api/internal/cloudprofile/**
+  - products/catalyst/bootstrap/api/internal/provisioner/**
+  - scripts/check-no-local-path.sh
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A sovereign-admin who names a server that exists already gets a whole Sovereign on it from one request. INF-635 brings the pack for such a server and the program that prepares the machine. Read in the code: the engine does not hand the results of the base to the step that follows it, it asks every pack for an object store outside the Sovereign, and seven lists of the packs' names do not know the new one. Now the engine hands the results on, a pack may bring its object store inside the Sovereign, and each list holds the pack or is drawn from the packs' own descriptions. Proof: the engine's tests install the pack against a server that the test stands in for, from the request to the hand-over, and the guards that count the packs pass with it. The last part needs a real server."
