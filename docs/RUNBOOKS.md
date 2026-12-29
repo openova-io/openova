@@ -3915,12 +3915,22 @@ again after a run that broke off.
   Before the first write the program proves that the disk is the one it prepared:
   the machine's identity, what the disk itself says it is, the identifier of the
   partition table and those of the file systems must be the ones in the record. A
-  disk that differs in one of them is not touched; the answer says what differs and
-  what you can do, for example the command with which you erase it yourself. After
-  a run that broke off, the next one goes on with the same disk and with no other.
+  disk that differs in one of them is not touched, also when it is empty; the
+  answer says what differs and what you can do, for example the command with which
+  you erase it yourself. The same holds for each partition: when one of them holds
+  anything but the file system the record names, or nothing, it is yours, and
+  nothing on that disk is written. A repeated `machine-prepare` looks in the same
+  way before it formats.
   It writes the zeros over the whole of each given disk, which took about 24
-  minutes for 500 GB on a test machine. It removes the program's own file too, so
-  a later preparation needs the program laid onto the machine again.
+  minutes for 500 GB on a test machine. It does so in steps of 1 GiB. When the run
+  is ended (Ctrl-C, `kill`, or the end of its terminal unless it was started with
+  `nohup`), the step that has begun is ended, about three seconds on that machine,
+  and nothing is written after it. An SSH command without a terminal is not ended
+  with its connection: use `ssh -t`. The next run looks at the disk again and
+  starts the zeros from the beginning, on the same disk and on no other. The
+  tokens and values of the first boot are deleted before the first zero is written.
+  The removal takes the program's own file away too, so a later preparation needs
+  the program laid onto the machine again.
 - The last line says "nothing of the cluster is left" only when that is so. A
   finding `left` names what this program could not take away or put back: a disk
   that is gone, a boot menu that could not be written (the machine then starts as

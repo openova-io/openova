@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -270,12 +271,24 @@ type machine struct {
 	sleep    func(context.Context, time.Duration) error
 	uuid     func() (string, error)
 	kill     func(pid int) error
+	fill     int64 // the bytes one step of an erase writes
 }
 
 func newMachine(root string, log io.Writer) *machine {
 	return &machine{root: root, r: execRunner{log: log}, log: log, arch: runtime.GOARCH, pageSize: os.Getpagesize(), cpus: runtime.NumCPU(),
 		addrs: machineAddrs, hostname: os.Hostname, free: freeBytes, answers: serverAnswers, sleep: sleepCtx, uuid: newUUID,
-		kill: func(pid int) error { return unix.Kill(pid, unix.SIGKILL) }}
+		kill: func(pid int) error { return unix.Kill(pid, unix.SIGKILL) }, fill: fillStep}
+}
+
+// hangUp ends ctx also when the terminal of the run goes away, as an SSH session
+// that breaks takes it: what runs then stops as it does at Ctrl-C, instead of
+// going on with nobody to tell. A run that was told to outlive its terminal
+// (nohup) does.
+func hangUp(ctx context.Context) (context.Context, context.CancelFunc) {
+	if signal.Ignored(unix.SIGHUP) {
+		return context.WithCancel(ctx)
+	}
+	return signal.NotifyContext(ctx, unix.SIGHUP)
 }
 
 func (m *machine) path(p string) string { return filepath.Join(m.root, p) }
@@ -636,6 +649,8 @@ func machineMain(ctx context.Context, action string, args []string, stderr io.Wr
 	if !slices.Contains([]string{"machine-check", "machine-prepare", machineContent, "machine-remove"}, action) {
 		return nil, errors.New(machineUsage)
 	}
+	ctx, stop := hangUp(ctx)
+	defer stop()
 	m := newMachine(*root, stderr)
 	if *owner != "" && action != "machine-remove" {
 		return nil, errors.New(machineUsage)

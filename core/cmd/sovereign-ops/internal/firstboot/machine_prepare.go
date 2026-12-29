@@ -269,7 +269,8 @@ func (m *machine) reread(ctx context.Context, name string) error {
 
 // prepareDisks claims the disks in the record first. A disk is partitioned
 // only while it is still empty, and a partition is formatted until the record
-// says so; it is mounted only after that, so a second formatting meets no data.
+// says so. It is mounted only after that, so a second formatting meets no data
+// of the cluster; whether it meets the owner's is looked at each time.
 func (m *machine) prepareDisks(ctx context.Context, p machinePlan, rec *record) error {
 	if len(rec.Disks) == 0 {
 		var disks []recordDisk
@@ -316,8 +317,11 @@ func (m *machine) prepareDisks(ctx context.Context, p machinePlan, rec *record) 
 			if use == "" {
 				use = m.tableFault(ctx, d, *r)
 			}
+			if use == "" {
+				_, use = m.partsFault(ctx, d, *r)
+			}
 			if use != "" {
-				return fmt.Errorf("%s: the partition %s is not as this program left it (%s): it is not formatted", r.Name, kernel, use)
+				return fmt.Errorf("%s: the disk is not as this program left it, so the partition %s is not formatted: %s. When nothing on the disk is needed, erase it yourself (blkdiscard --zeroout %s), run machine-remove --erase-data and prepare the machine again", r.Name, kernel, use, r.Name)
 			}
 			if err := m.run(ctx, "mkfs.ext4", "-q", "-F", "-m", "1", "-U", part.UUID, "-L", part.Label, m.path("/dev/"+kernel)); err != nil {
 				return err

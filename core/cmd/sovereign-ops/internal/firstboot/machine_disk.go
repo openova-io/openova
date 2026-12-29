@@ -2,8 +2,11 @@ package firstboot
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"slices"
+	"io"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -13,6 +16,18 @@ import (
 // disk says it is, by the identifier of the table this program chose for it,
 // and by those of the file systems it made. All of them are in the record
 // before the first write.
+//
+// That proves whose the table is, not whose the partitions are: the owner can
+// have taken the disk back and put a file system of his own into one of them.
+// So nothing is written to a partition that holds anything but the file system
+// the record names, or nothing at all, and nothing to a disk with such a one.
+
+// fillStep is how much of a disk one command writes with zeros. The kernel ends
+// a command that has begun, whatever happens to the program, and every buffered
+// read of the disk waits for it. A GiB takes about three seconds on a disk that
+// takes 350 MB/s: so long at most is anything written after a run broke off.
+// And even 16 TB are no more than 16,000 commands.
+const fillStep = gib
 
 // hardwareFiles are where the kernel shows what a disk itself says it is.
 var hardwareFiles = []string{"wwid", "device/wwid", "serial", "device/serial"}
@@ -28,14 +43,54 @@ func (m *machine) hardware(kernel string) string {
 	return ""
 }
 
-// probe reads an identifier from the disk itself, past every cache; "" is none.
-func (m *machine) probe(ctx context.Context, kernel, tag string) string {
-	out, err := m.ask(ctx, "blkid", "-p", "-s", tag, "-o", "value", m.path("/dev/"+kernel))
+// look reads what is on a disk or a partition from the device itself, past
+// every cache: the names and the values that blkid gives it. None is nothing.
+func (m *machine) look(ctx context.Context, kernel string) (map[string]string, error) {
+	device := m.path("/dev/" + kernel)
+	out, err := m.ask(ctx, "blkid", "-p", "-o", "export", device)
 	if err != nil {
-		return ""
+		var exit interface{ ExitCode() int }
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+			return nil, fmt.Errorf("blkid: %w", err) // 8: more than one thing is on it
+		}
+		// It says 2 when there is nothing, and also when it cannot read.
+		if err := readable(device); err != nil {
+			return nil, err
+		}
 	}
-	return out
+	found := map[string]string{}
+	for _, l := range strings.Split(out, "\n") {
+		name, value, ok := strings.Cut(l, "=")
+		// The entry in the disk's table is not on the partition.
+		if ok && name != "DEVNAME" && !strings.HasPrefix(name, "PART_ENTRY_") {
+			found[name] = value
+		}
+	}
+	return found, nil
 }
+
+// readable reads both ends of a device, where whatever is on it begins or ends.
+func readable(device string) error {
+	const end = int64(4) << 20
+	f, err := os.Open(filepath.Clean(device)) // #nosec G304 -- a disk of the machine or a partition of it
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	size, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	for _, at := range []int64{0, max(0, size-end)} {
+		if _, err := io.Copy(io.Discard, io.NewSectionReader(f, at, end)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// same compares two identifiers. Nothing is none, so it is never the same.
+func same(a, b string) bool { return a != "" && strings.EqualFold(a, b) }
 
 // anotherDisk says why the disk d is not the one the record claimed, without a
 // look at what is on it; "" when nothing speaks against it.
@@ -44,7 +99,7 @@ func (m *machine) anotherDisk(d disk, r recordDisk) string {
 		return fmt.Sprintf("another disk stands in its place: it has %d bytes, the installation's own has %d", d.bytes, r.Bytes)
 	}
 	if file, _, _ := strings.Cut(r.Hardware, "="); r.Hardware != "" {
-		if now := file + "=" + m.sysBlock(d.kernel, file); now != r.Hardware {
+		if now := file + "=" + m.sysBlock(d.kernel, file); now != r.Hardware || now == file+"=" {
 			return "another disk stands in its place: it says " + now + ", the installation's own says " + r.Hardware
 		}
 	}
@@ -60,38 +115,56 @@ func (m *machine) tableFault(ctx context.Context, d disk, r recordDisk) string {
 	if !m.ownParts(d, r.Parts) {
 		return "it carries something this program did not make, or a partition table that was not written to its end"
 	}
-	if r.Table != "" {
-		if now := m.probe(ctx, d.kernel, "PTUUID"); !strings.EqualFold(now, r.Table) {
-			return fmt.Sprintf("its partition table has the identifier %q, the one this program wrote has %q", now, r.Table)
-		}
+	on, err := m.look(ctx, d.kernel)
+	if err != nil {
+		return "what is on it cannot be read: " + err.Error()
+	}
+	if r.Table != "" && !same(on["PTUUID"], r.Table) {
+		return fmt.Sprintf("its partition table has the identifier %q, the one this program wrote has %q", on["PTUUID"], r.Table)
+	}
+	if on["TYPE"] != "" {
+		return fmt.Sprintf("beside the partition table it holds something this program did not make (%s)", on["TYPE"])
 	}
 	return ""
 }
 
-// diskFault says why d is not proven to be the disk this program prepared.
-// While an erasing is under way the file systems are gone, and the table,
-// which goes last, is the proof.
+// partsFault says why a partition of d must not be written: it holds something
+// that is not the file system the record names for it. made tells whether one
+// of the file systems this program made is there.
+func (m *machine) partsFault(ctx context.Context, d disk, r recordDisk) (made bool, fault string) {
+	for i, p := range r.Parts {
+		kernel := partitionName(d.kernel, i+1)
+		on, err := m.look(ctx, kernel)
+		switch {
+		case err != nil:
+			return false, fmt.Sprintf("what is on its partition %s cannot be read: %v", kernel, err)
+		case same(on["UUID"], p.UUID) && on["PTTYPE"] == "":
+			made = made || p.Formatted
+		case len(on) > 0:
+			what := on["TYPE"]
+			if what == "" {
+				what = on["PTTYPE"]
+			}
+			return false, fmt.Sprintf("its partition %s (%s) holds something this program did not make (%s, with the identifier %q; the program's own has %q)", kernel, p.Label, what, on["UUID"], p.UUID)
+		case p.Formatted && !r.Erasing:
+			return false, fmt.Sprintf("the file system %s that this program made is not on it any more", p.Label)
+		}
+	}
+	return made, ""
+}
+
+// diskFault says why d is not proven to be the disk this program prepared, or
+// must not be written although it is. While an erasing is under way the file
+// systems go one after the other, and the table, which goes last, is the proof.
 func (m *machine) diskFault(ctx context.Context, d disk, r recordDisk) string {
 	if fault := m.tableFault(ctx, d, r); fault != "" {
 		return fault
 	}
-	if r.Erasing && r.Table != "" {
-		return ""
-	}
-	proven := r.Table != ""
-	for i, p := range r.Parts {
-		if !p.Formatted {
-			continue
-		}
-		if now := m.probe(ctx, partitionName(d.kernel, i+1), "UUID"); !strings.EqualFold(now, p.UUID) {
-			return fmt.Sprintf("the file system %s on it has the identifier %q, the one this program made has %q", p.Label, now, p.UUID)
-		}
-		proven = true
-	}
-	if !proven {
+	made, fault := m.partsFault(ctx, d, r)
+	if fault == "" && !made && r.Table == "" {
 		return "the record names nothing that proves it is the installation's own"
 	}
-	return ""
+	return fault
 }
 
 // eraseDisks writes the installation's own disks with zeros, so that they are
@@ -130,17 +203,29 @@ func (m *machine) eraseDisk(ctx context.Context, f *findings, rec *record, r *re
 	if err := m.reread(ctx, device); err != nil {
 		return err
 	}
-	if _, reason, _ := m.unfitDisk(r.Name); reason == "" {
-		return nil
+	// Another disk can be empty too: which disk it is comes first.
+	fault := m.anotherDisk(d, *r)
+	if fault == "" {
+		if _, reason, _ := m.unfitDisk(r.Name); reason != "" {
+			fault = m.diskFault(ctx, d, *r)
+		} else if r.Hardware == "" && r.Partitioned && !r.Erasing {
+			fault = "it is empty, and no identity of its own tells whether it is the installation's disk or another one"
+		} else {
+			return nil
+		}
 	}
-	if fault := m.diskFault(ctx, d, *r); fault != "" {
+	if fault != "" {
 		f.add("disk", findingRefused, r.Name, fault+": nothing on it was written",
-			"bring the installation's own disk back and run machine-remove --erase-data again; or, when nothing on this one is needed, erase it yourself (blkdiscard --zeroout "+r.Name+") and run it again; or, when this disk is needed, move the folder "+catalystDir+" away: then this program knows of no disk any more")
+			"bring the installation's own disk back and run machine-remove --erase-data again; or, when nothing on this one is needed, erase it yourself (blkdiscard --zeroout "+r.Name+") and run it again; or, when this disk is needed or is empty already, move the folder "+catalystDir+" away: then this program knows of no disk any more")
 		return fmt.Errorf("%s: %s, so it was not erased", r.Name, fault)
 	}
 	if !r.Erasing || r.Table == "" {
 		if r.Table == "" {
-			if r.Table = m.probe(ctx, d.kernel, "PTUUID"); r.Table == "" {
+			on, err := m.look(ctx, d.kernel)
+			if err != nil {
+				return fmt.Errorf("%s: %w", r.Name, err)
+			}
+			if r.Table = on["PTUUID"]; r.Table == "" {
 				return fmt.Errorf("%s: its partition table has no identifier, so it was not erased", r.Name)
 			}
 		}
@@ -149,13 +234,8 @@ func (m *machine) eraseDisk(ctx context.Context, f *findings, rec *record, r *re
 			return err
 		}
 	}
-	// The first MiB holds the table and no file system. It goes last: a run
-	// that breaks off before leaves the disk provable.
-	const head = "1048576"
-	for _, part := range [][]string{{"--offset", head}, {"--offset", "0", "--length", head}} {
-		if err := m.run(ctx, "blkdiscard", slices.Concat([]string{"--force", "--zeroout"}, part, []string{device})...); err != nil {
-			return err
-		}
+	if err := m.fillDisk(ctx, r.Name, device, d.bytes); err != nil {
+		return err
 	}
 	if err := m.reread(ctx, device); err != nil {
 		return err
@@ -164,6 +244,32 @@ func (m *machine) eraseDisk(ctx context.Context, f *findings, rec *record, r *re
 		return fmt.Errorf("%s was written with zeros, and still %s", r.Name, reason)
 	}
 	return nil
+}
+
+// fillDisk writes zeros over the whole disk, a step at a time, and none after
+// ctx has ended. The first MiB holds the table and no file system. It goes last:
+// a run that breaks off before leaves the disk provable, and the next one starts
+// from the beginning. Where this one stood is not written down: the disk may
+// have been used since, and what a step wrote may not have outlived a power cut.
+func (m *machine) fillDisk(ctx context.Context, name, device string, size int64) error {
+	const head = int64(1) << 20
+	m.logf("%s: writing zeros over %d GiB, this can take hours", name, size/gib)
+	fill := func(at, length int64) error {
+		err := ctx.Err()
+		if err == nil {
+			err = m.run(ctx, "blkdiscard", "--force", "--zeroout", "--offset", strconv.FormatInt(at, 10), "--length", strconv.FormatInt(length, 10), device)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: the erase broke off at %d of %d GiB, and nothing writes to the disk any more; the next machine-remove --erase-data starts it from the beginning: %w", name, at/gib, size/gib, err)
+		}
+		return nil
+	}
+	for at := head; at < size; at += m.fill {
+		if err := fill(at, min(m.fill, size-at)); err != nil {
+			return err
+		}
+	}
+	return fill(0, head)
 }
 
 // machineID is the identity the system gave itself at its installation.

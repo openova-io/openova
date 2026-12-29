@@ -50,7 +50,14 @@ type standIn struct {
 	badMenu bool
 	boots   int
 	formats []string
+	after   func(line string) // looks at every command that has run; nil: nobody
 }
+
+// exitCode is the error of a command that ended with it.
+type exitCode int
+
+func (c exitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) }
+func (c exitCode) ExitCode() int { return int(c) }
 
 func (s *standIn) put(p, data string) { put(s.t, s.root, p, data) }
 
@@ -120,6 +127,7 @@ func newStandIn(t *testing.T) *standIn {
 		answers:  func(context.Context, string) error { return nil },
 		kill:     func(int) error { return nil },
 		sleep:    func(context.Context, time.Duration) error { return nil },
+		fill:     600 * gib,
 		uuid:     func() (string, error) { return fmt.Sprintf("uuid-%d", time.Now().UnixNano()), nil }}
 	return s
 }
@@ -131,7 +139,10 @@ func testPlan(disks ...string) machinePlan {
 
 func (s *standIn) Start(Cmd) error { return errors.New("nothing of the preparation outlives it") }
 
-func (s *standIn) Run(_ context.Context, c Cmd) ([]byte, error) {
+func (s *standIn) Run(ctx context.Context, c Cmd) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err // as a command that is not started any more
+	}
 	args := slices.Clone(c.Args)
 	for i := range args {
 		args[i] = strings.TrimPrefix(args[i], s.root)
@@ -143,6 +154,9 @@ func (s *standIn) Run(_ context.Context, c Cmd) ([]byte, error) {
 	}
 	if s.broken[line] || (s.failing != "" && strings.HasPrefix(line, s.failing)) {
 		return nil, errors.New("exit status 32")
+	}
+	if s.after != nil {
+		defer s.after(line)
 	}
 	no := errors.New("exit status 1")
 	last := ""
@@ -201,14 +215,11 @@ func (s *standIn) Run(_ context.Context, c Cmd) ([]byte, error) {
 			for _, p := range s.m.partitions(kernel) {
 				s.must(os.RemoveAll(filepath.Join(s.root, "/sys/class/block", kernel, p)))
 				s.must(os.RemoveAll(filepath.Join(s.root, "/sys/class/block", p)))
+				s.must(os.Remove(filepath.Join(s.root, "/dev", p)))
 			}
 		}
 	case "blkid":
-		file := map[string]string{"UUID": "fsuuid", "PTUUID": "ptuuid"}[args[2]]
-		if text := s.read("/sys/class/block/" + filepath.Base(last) + "/" + file); text != "" {
-			return []byte(text + "\n"), nil
-		}
-		return nil, errors.New("exit status 2")
+		return s.blkid("/sys/class/block/" + filepath.Base(last))
 	case "grub2-mkconfig":
 		word := ""
 		for _, l := range strings.Split(s.read("/etc/default/grub"), "\n") {
@@ -249,6 +260,28 @@ func (s *standIn) Run(_ context.Context, c Cmd) ([]byte, error) {
 	return nil, nil
 }
 
+// blkid tells what is on a disk or a partition: a file system by its identifier,
+// a partition table by its own, and whatever else a test wrote down there.
+func (s *standIn) blkid(sys string) ([]byte, error) {
+	other := s.read(sys + "/other")
+	if other == "two things" {
+		return nil, exitCode(8)
+	}
+	if id := s.read(sys + "/fsuuid"); id != "" && other == "" {
+		other += "UUID=" + id + "\nTYPE=ext4\n"
+	}
+	if id := s.read(sys + "/ptuuid"); id != "" {
+		other += "PTUUID=" + id + "\nPTTYPE=gpt\n"
+	}
+	if s.m.exists(sys + "/partition") {
+		other += "PART_ENTRY_SCHEME=gpt\nPART_ENTRY_UUID=x\n"
+	}
+	if other == "" || !s.m.exists("/dev/"+filepath.Base(sys)) {
+		return nil, exitCode(2)
+	}
+	return []byte("DEVNAME=/dev/x\n" + other), nil
+}
+
 // discard writes zeros to the disk, or to the part of it that is named. The
 // kernel shows the partitions until it reads the table again.
 func (s *standIn) discard(args []string) {
@@ -268,7 +301,15 @@ func (s *standIn) discard(args []string) {
 		return n
 	}
 	at := value("--offset", 0)
-	s.must(unix.Fallocate(int(f.Fd()), unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, at, value("--length", st.Size()-at))) // #nosec G115 -- a file descriptor is a small number
+	length := value("--length", st.Size()-at)
+	s.must(unix.Fallocate(int(f.Fd()), unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, at, length)) // #nosec G115 -- a file descriptor is a small number
+	for _, p := range s.m.partitions(kernel) {
+		start, err := strconv.ParseInt(s.read("/sys/class/block/"+p+"/start"), 10, 64)
+		s.must(err)
+		if start *= 512; start >= at && start < at+length {
+			_ = os.Remove(filepath.Join(s.root, "/sys/class/block", p, "fsuuid"))
+		}
+	}
 	if at == 0 {
 		s.zeroed[kernel] = true
 		_ = os.Remove(filepath.Join(s.root, "/sys/class/block", kernel, "ptuuid"))
@@ -289,7 +330,7 @@ func (s *standIn) sfdisk(name, table string) error {
 	s.must(err)
 	s.must(f.Close())
 	s.zeroed[kernel] = false
-	n := 0
+	n, start := 0, int64(1)<<20
 	for _, l := range strings.Split(table, "\n") {
 		if id, ok := strings.CutPrefix(l, "label-id: "); ok {
 			s.put("/sys/class/block/"+kernel+"/ptuuid", strings.ToUpper(id))
@@ -299,6 +340,11 @@ func (s *standIn) sfdisk(name, table string) error {
 			p := partitionName(kernel, n)
 			s.put("/sys/class/block/"+kernel+"/"+p+"/partition", fmt.Sprint(n))
 			s.put("/sys/class/block/"+p+"/partition", fmt.Sprint(n))
+			s.put("/sys/class/block/"+p+"/start", fmt.Sprint(start/512))
+			s.put("/dev/"+p, "")
+			var gibs int64
+			_, _ = fmt.Sscanf(l, "size=%dGiB", &gibs)
+			start += gibs * gib
 			s.put("/sys/class/block/"+p+"/uevent", "PARTN=1\nPARTNAME="+label+"\n")
 			s.put("/sys/class/block/"+p+"/dev", s.read("/sys/class/block/"+kernel+"/dev")+fmt.Sprint(n))
 		}

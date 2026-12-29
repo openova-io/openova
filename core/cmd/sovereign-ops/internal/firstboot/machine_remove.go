@@ -168,6 +168,11 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 	if err := m.removeNetwork(ctx); err != nil {
 		return err
 	}
+	// The first boot's tokens and values. They must not wait for the disks: one
+	// can be refused, and an erase takes hours and can break off.
+	if err := m.keepOnly(rec, true); err != nil {
+		return err
+	}
 	if err := m.releaseDisks(ctx, f, rec); err != nil {
 		return err
 	}
@@ -556,7 +561,7 @@ func (m *machine) dropUntouched(rec *record) error {
 	var keep []recordDisk
 	for _, r := range rec.Disks {
 		if !r.Partitioned && !r.Erasing {
-			if _, reason, _ := m.unfitDisk(r.Name); reason == "" {
+			if d, reason, _ := m.unfitDisk(r.Name); reason == "" && m.anotherDisk(d, r) == "" {
 				continue
 			}
 		}
