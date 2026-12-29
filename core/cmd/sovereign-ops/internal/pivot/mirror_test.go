@@ -15,7 +15,7 @@ import (
 const mirrorFix = "registry.t42.omani.works"
 
 // kitCLIConfig is the kit's OpenTofu CLI configuration as Flux substitutes it
-// with REGISTRY_HOST host.
+// with REGISTRY_HOST host and the contract's path of the mirror.
 func kitCLIConfig(t *testing.T, host string) string {
 	t.Helper()
 	var cm struct{ Data map[string]string }
@@ -25,7 +25,8 @@ func kitCLIConfig(t *testing.T, host string) string {
 
 func substituteHost(t *testing.T, text, host string) string {
 	t.Helper()
-	out := strings.ReplaceAll(strings.ReplaceAll(text, "${REGISTRY_HOST:=ghcr.io}", host), "$$", "$")
+	out := strings.NewReplacer("${REGISTRY_HOST:=ghcr.io}", host,
+		"${REGISTRY_PATH_TOFU_PROVIDERS:=openova-io/tofu-providers}", "openova-io/tofu-providers", "$$", "$").Replace(text)
 	if !strings.Contains(out, `"`+host+"/") {
 		t.Fatalf("the CLI configuration does not follow REGISTRY_HOST: %s", text)
 	}

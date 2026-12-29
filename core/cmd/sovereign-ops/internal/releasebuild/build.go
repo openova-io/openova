@@ -294,7 +294,7 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	kitDigest, err := writeKit(in, lay, v["REGISTRY_PATH_RELEASE"], note)
+	kitDigest, err := writeKit(in, lay, v, note)
 	if err != nil {
 		return nil, err
 	}

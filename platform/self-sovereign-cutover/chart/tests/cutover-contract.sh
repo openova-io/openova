@@ -2767,14 +2767,14 @@ for c98_ctl in '(.volumes[] | select(.name == "tree") | .emptyDir.medium) = "Mem
   [ -n "$(c98_gap "$TMP/c98-ctl.yaml")" ] || { echo "FAIL: CONTROL — the change $c98_ctl was not caught" >&2; exit 1; }
 done
 # The configurations are the kit's opentofu-cli-config: the rotation's word for
-# word, the step's with the host of the Sovereign's registry in the place of the
-# kit variable, as Flux substitutes it after upstream-flip.
+# word, the step's with the host of the Sovereign's registry and the contract's
+# path in the place of the kit variables, as Flux substitutes it after upstream-flip.
 yq '.data[".tofurc"]' "$CHART_DIR/../../../clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml" >"$TMP/c98-kit"
 yq 'select(.kind == "ConfigMap" and .metadata.name == "credential-rotation-tofu-cli") | .data[".tofurc"]' "$c98_rot" | grep -vx -- --- >"$TMP/c98-rot" || true
 helm template ssc "$CHART_DIR" --set sovereign.fqdn=t42.omani.works --set sovereign.harborPublicURL=https://registry.t42.omani.works >"$TMP/c98-render.yaml"
 c98_host=registry.t42.omani.works
 yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-03x-ownership-pivot") | .data[".tofurc"]' "$TMP/c98-render.yaml" | grep -vx -- --- >"$TMP/c98-tofurc" || true
-sed -e "s/\${REGISTRY_HOST:=ghcr\.io}/$c98_host/g" -e 's/\$\$/$/g' "$TMP/c98-kit" >"$TMP/c98-want"
+sed -e "s/\${REGISTRY_HOST:=ghcr\.io}/$c98_host/g" -e 's/\${REGISTRY_PATH_TOFU_PROVIDERS:=\([^}]*\)}/\1/g' -e 's/\$\$/$/g' "$TMP/c98-kit" >"$TMP/c98-want"
 grep -qF "\"$c98_host/openova-io/tofu-providers/\${namespace}/\${type}\"" "$TMP/c98-want" || { echo "FAIL: the kit's configuration does not follow REGISTRY_HOST" >&2; exit 1; }
 if ! diff -B "$TMP/c98-want" "$TMP/c98-tofurc" >&2 || ! diff -B "$TMP/c98-kit" "$TMP/c98-rot" >&2; then
   echo "FAIL: the CLI configuration of the step (first) or of the rotation (second) is not the kit's opentofu-cli-config" >&2

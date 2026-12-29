@@ -56,7 +56,7 @@ PY
 }
 
 PUBLIC_DEFAULT="nvidia proxy-dockerhub proxy-ecr proxy-gcr proxy-ghcr proxy-k8s proxy-quay proxy-xpkg"
-PRIVATE_DEFAULT="node-artifacts openova-io tofu-providers"
+PRIVATE_DEFAULT="node-artifacts openova-io"
 
 echo "[registry-projects] Case 1: default render"
 render > "$TMP/1.yaml"
