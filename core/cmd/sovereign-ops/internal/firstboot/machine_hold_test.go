@@ -350,6 +350,7 @@ func TestAnEmptyDiskWithoutAnIdentityDoesNotCountAsErased(t *testing.T) {
 	s.must(err)
 	s.emptyByHand()
 	s.notErased(diskA)
+	s.notErased("--erase-data again (it erases every disk")
 	if rec, err := s.m.loadRecord(); err != nil || rec == nil || len(rec.Disks) != 1 {
 		t.Errorf("the record does not name the disk any more: %+v, %v", rec, err)
 	}
@@ -372,7 +373,7 @@ func TestTheWayOutOfARefusedPreparationEnds(t *testing.T) {
 			}
 		}
 	}
-	if _, err := s.m.prepare(context.Background(), testPlan(diskA)); err == nil || len(s.formats) != 1 {
+	if _, err := s.m.prepare(context.Background(), testPlan(diskA)); err == nil || len(s.formats) != 1 || !strings.Contains(err.Error(), "--erase-data (it erases every disk") {
 		t.Fatalf("formatted %v: %v", s.formats, err)
 	}
 	s.after = nil
@@ -383,6 +384,101 @@ func TestTheWayOutOfARefusedPreparationEnds(t *testing.T) {
 	}
 	if d := diff(before, s.state("/proc", "/sys", "/usr/local")); d != nil {
 		t.Errorf("this is left: %v", d)
+	}
+}
+
+// refusedRelease removes without --erase-data, wants a refusal of the disk
+// diskA, and gives what it says to do.
+func (s *standIn) refusedRelease() string {
+	s.t.Helper()
+	out, err := s.m.remove(context.Background(), false)
+	if err == nil {
+		s.t.Fatalf("no error: %v", out)
+	}
+	for _, l := range out {
+		var x finding
+		if json.Unmarshal([]byte(l), &x) == nil && x.State == findingRefused && x.Subject == diskA {
+			return x.Repair
+		}
+	}
+	s.t.Fatalf("no refusal of %s: %v", diskA, out)
+	return ""
+}
+
+// The first of two disks lost its file system. Its owner erases that one by
+// hand and keeps what the Applications have on the other: --erase-data would
+// erase both.
+func TestTheWayOutForOneDiskKeepsTheDataOnTheOther(t *testing.T) {
+	s := newStandIn(t)
+	s.ready(testPlan(diskA, diskB))
+	s.install()
+	rec, err := s.m.loadRecord()
+	s.must(err)
+	volumes := rec.Disks[1].Parts[1]
+	if volumes.Mount != volumesDir || s.read("/sys/class/block/sdb2/fsuuid") != volumes.UUID {
+		t.Fatalf("the volumes are not on the second disk: %+v", rec.Disks)
+	}
+	const data = "of an Application"
+	s.write("sdb2", gib, []byte(data))
+	s.must(s.umount(rancherDir))
+	s.unsigned("nvme0n1p1")
+
+	repair := s.refusedRelease()
+	if strings.Count(repair, "--erase-data") != 1 || !strings.Contains(repair, "run machine-remove again, with --erase-data only when the data on every disk of the installation may go") {
+		t.Errorf("it names --erase-data and not that every disk is erased: %s", repair)
+	}
+	if !strings.Contains(repair, "unmount its partitions first") {
+		t.Errorf("it does not say to unmount the disk first: %s", repair)
+	}
+
+	s.emptyByHand()
+	s.cmds, s.formats = nil, nil
+	out, err := s.m.remove(context.Background(), false)
+	if err != nil || !strings.HasPrefix(out[len(out)-1], machineRemoved) {
+		t.Fatalf("%v, %v", out, err)
+	}
+	if s.erased() || s.formats != nil {
+		t.Errorf("a disk was written: %v", s.cmds)
+	}
+	f, err := os.Open(filepath.Join(s.root, "/dev/sdb2"))
+	s.must(err)
+	defer func() { _ = f.Close() }()
+	got := make([]byte, len(data))
+	_, err = f.ReadAt(got, gib)
+	s.must(err)
+	if string(got) != data || s.read("/sys/class/block/sdb2/fsuuid") != volumes.UUID {
+		t.Errorf("the second disk is not as it was: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(s.store, volumes.UUID, "pvc-one/data")); err != nil {
+		t.Errorf("the volume is gone: %v", err)
+	}
+}
+
+// Without an identity of its own the disk is refused also when its owner has
+// erased it. Then the one way on is without the disk, and the refusal says so.
+func TestTheWayOutForADiskWithoutAnIdentityIsWithoutIt(t *testing.T) {
+	s := newStandIn(t)
+	s.must(os.Remove(filepath.Join(s.root, sysDiskA+"/wwid")))
+	s.ready(testPlan(diskA))
+	s.install()
+	s.must(s.umount(rancherDir))
+	s.unsigned("nvme0n1p1")
+	says := func() {
+		t.Helper()
+		if repair := s.refusedRelease(); !strings.Contains(repair, "take this one out of the machine, and run machine-remove again") ||
+			!strings.Contains(repair, "to erase it yourself is no way on") || strings.Contains(repair, "blkdiscard") {
+			t.Errorf("it does not name the way on: %s", repair)
+		}
+	}
+	says()
+	for _, d := range dataDirs {
+		_ = s.umount(d) // the first is unmounted already
+	}
+	s.emptyByHand()
+	says()
+	s.must(os.Remove(filepath.Join(s.root, diskA)))
+	if out, err := s.m.remove(context.Background(), false); err != nil || !strings.HasPrefix(out[len(out)-1], machineRemoved) {
+		t.Errorf("%v, %v", out, err)
 	}
 }
 

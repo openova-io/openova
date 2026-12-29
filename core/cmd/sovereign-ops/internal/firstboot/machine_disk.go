@@ -253,7 +253,7 @@ const nothingWritten = "nothing on it was written"
 
 func notErased(f *findings, name, fault, written string) error {
 	f.add("disk", findingRefused, name, fault+": "+written,
-		"bring the installation's own disk back, end what uses it, and run machine-remove --erase-data again; or, when nothing on this one is needed, erase it yourself (blkdiscard --zeroout "+name+") and run it again; or, when this disk is needed or is empty already, move the folder "+catalystDir+" away: then this program knows of no disk any more")
+		"bring the installation's own disk back, end what uses it, and run machine-remove --erase-data again (it erases every disk of the installation); or, when nothing on this one is needed, erase it yourself (blkdiscard --zeroout "+name+") and run it again; or, when this disk is needed or is empty already, move the folder "+catalystDir+" away: then this program knows of no disk any more")
 	return fmt.Errorf("%s: %s, so it was not erased: %s", name, fault, written)
 }
 

@@ -3923,17 +3923,26 @@ again after a run that broke off.
   without a header, a raw store), a partition that cannot be read, and a file
   system of this program that was mounted before the record says it is made. A
   large partition is not read whole: the program looks at the first and the last
-  64 MiB and at 64 places of 1 MiB between. After an erase that broke off it looks
-  only at the first 16 MiB of a partition whose file system it had made and has
-  begun to erase, because the installation's own data can still lie behind them.
+  64 MiB and at 64 places of 1 MiB between. Once the erase of a disk has begun,
+  it looks only at the first 16 MiB of each partition of that disk whose file system
+  it had made, also of one the zeros have not reached yet, because the
+  installation's own data can still lie behind them.
   **Data that has no name and lies only between these places is not seen, and is
   lost.** A repeated `machine-prepare` looks in the same way before it formats.
   The program can also refuse a state it left itself: after a power cut or a disk
   error inside a step of the erase, or when `machine-prepare` was ended inside a
-  format. Nothing is written then. When nothing on the disk is needed, erase it
-  yourself with `blkdiscard --zeroout <disk>` and do what the refusal says next. If
-  `blkdiscard` refuses because of what is on the disk, add `--force`; never do that
+  format. Nothing is written then. When nothing on the disk is needed, unmount
+  its partitions, erase it yourself with `blkdiscard --zeroout <disk>` and do what
+  the refusal says next. At a terminal `blkdiscard` refuses a disk that still has a
+  partition table (measured on a real disk): add `--force` then; never do that
   when it says that the disk is in use, because `--force` switches that check off too.
+  **`--erase-data` erases every disk of the installation, not only the one the
+  refusal names.** When another disk holds data you need, run `machine-remove`
+  without it after the erase by hand: that keeps the other disk's data.
+  A disk without an identity of its own (no serial number, no WWID) cannot be told,
+  empty, from another one. When `machine-remove` refuses such a disk while it still
+  removes the cluster, an erase by hand does not help: take the disk out of the
+  machine and run `machine-remove` again. The program has no other way on there.
   It writes the zeros over the whole of each given disk, which took about 24
   minutes for 500 GB on a test machine. It does so in steps of at most 1 GiB, and
   keeps the disk open for itself alone from the proof to the last step: a disk that
