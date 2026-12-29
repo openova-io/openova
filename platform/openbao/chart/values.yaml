@@ -38,6 +38,18 @@ openbao:
     # SEC-130). The update strategy stays OnDelete: a new pod spec rolls only
     # when the pod is deleted.
     podManagementPolicy: Parallel
+    # The two labels that the mutating policies of bp-kyverno-policies add to a
+    # Pod template that lacks them (stamp-cilium-enforced-label and
+    # app-label-mutate, which copies app.kubernetes.io/instance, the release
+    # name openbao). The kit installs this chart without waiting for the
+    # policies. Stamped at a later upgrade, the template would get a revision
+    # that no pod runs, because the set updates OnDelete, and the cutover's
+    # pre-flight would wait for it without end. The subchart puts extraLabels
+    # on the Pod template alone, never on the selector, which is immutable.
+    # Held by tests/seal-render.sh (S5) and tools/guards/cmd/kit-policies.
+    extraLabels:
+      catalyst.openova.io/application: openbao
+      policy.cilium.io/enforced: "true"
     # SEC-162 — seal, self-initialisation and audit. The server loads every
     # .hcl file of ConfigMap openbao-seal-config (templates/seal-config.yaml)
     # as an extra configuration directory, and reads its seal key from the

@@ -26,6 +26,7 @@ func (f refusal) label() string {
 type verdict struct {
 	enforcing, mutating, exceptions, known int
 	refusals                               []refusal
+	mutations                              []mutation
 }
 
 // policySet is what the guard gives the CLI: the enforcing and the mutating
@@ -196,6 +197,9 @@ func (e *env) judge(objects []obj) (*verdict, error) {
 		for _, r := range results {
 			if f, ok := ps.refusal(r); ok {
 				v.refusals = append(v.refusals, f)
+			}
+			if m, ok := ps.mutation(r); ok {
+				v.mutations = append(v.mutations, m)
 			}
 		}
 	}
