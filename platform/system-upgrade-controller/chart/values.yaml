@@ -74,7 +74,7 @@ nodeSSHTrust:
   # The Plan names the image with this tag, and a new tag runs it again.
   image:
     repository: ghcr.io/openova-io/openova/sovereign-ops
-    tag: "28b6b46"  # sovereign-ops pin
+    tag: "3fa92a2"  # sovereign-ops pin
   imagePullSecrets:
     - name: ghcr-pull
   # The account a session logs in as, and the one principal its certificate
