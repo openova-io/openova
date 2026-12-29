@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-29T23:00:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
+| Last refreshed | `2026-12-29T23:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-29T23:05 | [#11768](https://github.com/openova-io/openova/pull/11768) | #7087 | fix(cutover): eight faults that the cutover of a two-region  |
 | 2026-12-29T20:45 | [#11767](https://github.com/openova-io/openova/pull/11767) | #7087 | docs(plan): rows for five faults that the cutover of a two-r |
 | 2026-12-29T19:55 | [#11764](https://github.com/openova-io/openova/pull/11764) | #7087 | fix(dns): only the zone's writer region writes records, and  |
 | 2026-12-29T18:14 | [#11763](https://github.com/openova-io/openova/pull/11763) | #7087 | docs(plan): rows for a state store that holds nothing yet, t |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-28T17:51 | [#11737](https://github.com/openova-io/openova/pull/11737) | #7087 | fix(crossregion): the wiring between two regions converges b |
 | 2026-12-28T16:18 | [#11736](https://github.com/openova-io/openova/pull/11736) | #7087 | fix(catalyst-api): a Sovereign that is a parent takes a chil |
 | 2026-12-28T18:27 | [#11735](https://github.com/openova-io/openova/pull/11735) | #7087 | fix(controllers): the releases of every Organization follow  |
-| 2026-12-28T17:38 | [#11734](https://github.com/openova-io/openova/pull/11734) | #7087 | fix(cutover): each region's egress hold opens that region's  |
 
 ---
 
