@@ -49,8 +49,10 @@ continuum:
     writerRegionID: ""
     # Explicit override of the Gitea API base URL.
     apiURL: ""
-    # Token with write access to every Org's catalyst-tenant repo. In a
-    # follower region the shared PAT must be distributed into this namespace.
+    # Token with write access to every Org's catalyst-tenant repo, mounted as a
+    # file and read per request. It is a token of the WRITER's Git server; the
+    # Sovereign's API copies the Secret into each follower region
+    # (products/catalyst/bootstrap/api/internal/crossregion/inputs.go).
     tokenSecret:
       name: catalyst-gitea-token
       key: token

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	kfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 )
@@ -599,6 +601,67 @@ func TestHealReleases_SecretArrivalCombinations(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// TestInputSync_AFollowersContinuumGetsTheWritersGitToken: Continuum runs in
+// every region and reads the writer's Git server with the Secret its chart
+// names. A follower has no other source of it. Without the token a follower
+// takes no part in a move of the Primary, which then waits twenty minutes.
+func TestInputSync_AFollowersContinuumGetsTheWritersGitToken(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../continuum/chart/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Continuum struct {
+			Git struct {
+				TokenSecret struct{ Name, Key string }
+			}
+		}
+	}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatal(err)
+	}
+	ref := values.Continuum.Git.TokenSecret
+	if ref.Name == "" || ref.Key == "" {
+		t.Fatalf("the Continuum chart names no token Secret: %+v", ref)
+	}
+
+	ctx := context.Background()
+	primary, follower := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
+	const ns = "catalyst-system"
+	_, _ = primary.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{})
+	_, _ = follower.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{})
+	src := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Namespace: ns, Annotations: map[string]string{
+		"helm.sh/hook": "pre-install",
+		"reflector.v1.k8s.emberstack.com/reflection-auto-enabled": "true",
+	}}, Data: map[string][]byte{ref.Key: {}}}
+	if _, err := primary.CoreV1().Secrets(ns).Create(ctx, src, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var copied []*corev1.Secret
+	sync := newSync(primary, follower, fakeRegion(t), &Deliveries{})
+	sync.Copy = func(ctx context.Context, s *corev1.Secret, dst kubernetes.Interface, namespace string) (bool, error) {
+		copied = append(copied, s)
+		return plainCopy(ctx, s, dst, namespace)
+	}
+
+	// The chart creates the Secret empty and mints the token later: the pass
+	// after the mint delivers it.
+	sync.Run(ctx)
+	src.Data[ref.Key] = []byte("the-writers-token")
+	if _, err := primary.CoreV1().Secrets(ns).Update(ctx, src, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	sync.Run(ctx)
+	if got, ok := secretValue(t, follower, ns, ref.Name, ref.Key); got != "the-writers-token" {
+		t.Errorf("the follower's %s/%s %s = %q (exists %v), want the writer's token", ns, ref.Name, ref.Key, got, ok)
+	}
+	for _, s := range copied {
+		if s.Name == ref.Name && len(s.Annotations) != 0 {
+			t.Errorf("the copy carries the source's annotations %v: they are hooks and a mirror of the primary's chart", s.Annotations)
 		}
 	}
 }

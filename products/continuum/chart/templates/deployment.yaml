@@ -62,12 +62,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "continuum.labels" . | nindent 4 }}
-  annotations:
-    # GITEA_TOKEN is read once at start. On a fresh install slot 13 creates
-    # catalyst-gitea-token empty and its mint Job patches the token in later;
-    # Reloader (slot 28) restarts the controller on that change, as it does the
-    # environment, application and organization controllers of the umbrella.
-    secret.reloader.stakater.com/reload: {{ .Values.continuum.git.tokenSecret.name | quote }}
 spec:
   replicas: {{ .Values.continuum.replicas | default 1 }}
   selector:
@@ -108,12 +102,8 @@ spec:
               value: {{ include "continuum.regionsJson" . | quote }}
             - name: GITEA_API_URL
               value: {{ $giteaURL | quote }}
-            - name: GITEA_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.continuum.git.tokenSecret.name | quote }}
-                  key: {{ .Values.continuum.git.tokenSecret.key | quote }}
-                  optional: true
+            - name: GITEA_TOKEN_FILE
+              value: "/var/run/continuum/git/token"
             - name: OBSERVATIONS_ADDR
               value: ":{{ .Values.continuum.observations.port }}"
             - name: PEER_URL_TEMPLATE
@@ -188,21 +178,36 @@ spec:
             capabilities:
               drop: ["ALL"]
             readOnlyRootFilesystem: true
-          {{- if $lease }}
           volumeMounts:
+            - name: git-token
+              mountPath: /var/run/continuum/git
+              readOnly: true
+            {{- if $lease }}
             - name: witness
               mountPath: /var/run/continuum/witness
               readOnly: true
-          {{- end }}
-      {{- if $lease }}
+            {{- end }}
       volumes:
+        # The controller reads the token per request. The Secret may come, or
+        # get its value, after the Pod has started: in the primary region a Job
+        # of the platform chart writes the token, in a follower region the
+        # Sovereign's API copies it. The kubelet then updates the file, and no
+        # restart is needed. Only the token's key is mounted.
+        - name: git-token
+          secret:
+            secretName: {{ .Values.continuum.git.tokenSecret.name | quote }}
+            optional: true
+            items:
+              - key: {{ .Values.continuum.git.tokenSecret.key | quote }}
+                path: token
+        {{- if $lease }}
         - name: witness
           csi:
             driver: secrets-store.csi.k8s.io
             readOnly: true
             volumeAttributes:
               secretProviderClass: continuum-witness
-      {{- end }}
+        {{- end }}
       {{- with .Values.continuum.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

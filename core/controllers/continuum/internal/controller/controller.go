@@ -116,6 +116,8 @@ type Controller struct {
 	localReboot *transition.RebootStatus
 	holdWanted  bool
 	holdUnknown bool
+	// heldUp is, per group, what was last logged to hold it up.
+	heldUp map[string]string
 }
 
 func (c *Controller) now() time.Time {
@@ -602,10 +604,42 @@ func (c *Controller) statusAll(ctx context.Context, members []member, st groupSt
 		st.hold = transition.HoldOf(st.outcome, st.record, c.Region, c.RebootWait, c.now())
 	}
 	c.noteHold(st)
+	c.logHeldUp(st)
 	for _, pm := range members {
 		c.writeStatus(ctx, pm, st)
 	}
 	return nil
+}
+
+// logHeldUp logs what holds a group up (it is Blocked, or a move waits for
+// something outside it), once each time that changes, and once when nothing
+// holds it up any more.
+func (c *Controller) logHeldUp(st groupStatus) {
+	why := ""
+	switch {
+	case st.outcome == transition.OutcomeBlocked:
+		why = st.message
+	case st.interruption != nil:
+		why = st.interruption.Message
+	}
+	c.mu.Lock()
+	was := c.heldUp[st.group]
+	if c.heldUp == nil {
+		c.heldUp = map[string]string{}
+	}
+	if why == "" {
+		delete(c.heldUp, st.group)
+	} else {
+		c.heldUp[st.group] = why
+	}
+	c.mu.Unlock()
+	switch why {
+	case was:
+	case "":
+		c.log().Info("group no longer held up", "group", st.group, "outcome", st.outcome)
+	default:
+		c.log().Warn("group held up", "group", st.group, "outcome", st.outcome, "why", why)
+	}
 }
 
 func phaseFor(outcome string) (phase, ready, reason string) {

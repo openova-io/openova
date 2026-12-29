@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -373,6 +375,60 @@ func TestMove_DoesNotStartWhileANodeIsDrained_AndSaysSoOnTheContinuum(t *testing
 	for _, r := range []string{regionA, regionB} {
 		if c := interrupted(t, w.ctl[r]); c != nil {
 			t.Fatalf("%s: a converged move carries no Interrupted condition, got %v", r, c)
+		}
+	}
+}
+
+// readFails is a writer Gitea this region cannot read while fail is set (no
+// token, for one).
+type readFails struct {
+	*fakeStore
+	fail *bool
+}
+
+func (s readFails) Read(ctx context.Context, repo Repo, path string) ([]byte, string, bool, error) {
+	if *s.fail {
+		return nil, "", false, fmt.Errorf("the token source gave an empty token")
+	}
+	return s.fakeStore.Read(ctx, repo, path)
+}
+
+// A region that cannot read the writer Gitea does not hold its reboot agent,
+// so the move waits for it. Both regions say so in their log, once and not on
+// every tick, and the move runs as soon as the region can read.
+func TestMove_APeerThatCannotReadGitHoldsItUp_AndBothRegionsLogWhy(t *testing.T) {
+	w := newHoldWorld(t)
+	blind := true
+	logs := map[string]*bytes.Buffer{}
+	for r, c := range w.ctl {
+		logs[r] = &bytes.Buffer{}
+		c.Log = slog.New(slog.NewTextHandler(logs[r], nil))
+	}
+	w.ctl[regionB].Store = readFails{w.store, &blind}
+	for i := 0; i < 12; i++ {
+		w.round(t)
+	}
+	if n := w.fileCommits(); n != 0 {
+		t.Fatalf("the move committed %d region files although region B does not hold its reboot agent", n)
+	}
+	for r, want := range map[string]string{
+		regionA: "region " + regionB + " does not hold its reboot agent yet",
+		regionB: "the token source gave an empty token",
+	} {
+		if n := strings.Count(logs[r].String(), want); n != 1 {
+			t.Errorf("%s logged %q %d times in 12 ticks, want once:\n%s", r, want, n, logs[r])
+		}
+	}
+	blind = false
+	for i := 0; i < 40; i++ {
+		w.round(t)
+	}
+	if !w.s.dbs[regionB].primary || w.fileCommits() != 2 {
+		t.Fatalf("the move did not run once region B could read: %+v commits=%d", w.s.dbs[regionB], w.fileCommits())
+	}
+	for r := range w.ctl {
+		if !strings.Contains(logs[r].String(), "group no longer held up") {
+			t.Errorf("%s does not log that nothing holds the group up any more:\n%s", r, logs[r])
 		}
 	}
 }

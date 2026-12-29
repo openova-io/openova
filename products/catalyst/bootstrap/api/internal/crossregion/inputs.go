@@ -69,6 +69,11 @@ func (cs CopiedSecret) source() CopiedSecret {
 // templates/admin-secret.yaml, keys username and password).
 var giteaAdmin = CopiedSecret{Namespace: "gitea", Name: "gitea-admin-secret"}
 
+// giteaToken is the token of the primary's Git server that the primary's
+// platform chart mints
+// (products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml).
+var giteaToken = CopiedSecret{Namespace: "catalyst-system", Name: "catalyst-gitea-token"}
+
 // CopiedSecrets lists them. Each entry says why the follower cannot make
 // the value itself.
 //
@@ -109,6 +114,16 @@ var CopiedSecrets = []CopiedSecret{
 	// secret and the webhook path (a digest of the token) of the primary's
 	// token. The platform chart that births it is suspended in a follower.
 	{Namespace: helmwatch.FluxNamespace, Name: "gitea-webhook-token"},
+	// The token Continuum reads and writes the WRITER region's Git server
+	// with (products/continuum/chart, continuum.git.tokenSecret). Continuum
+	// runs in every region; the token is a row of the writer's database, and
+	// the platform chart that mints it runs in no follower. Without the copy
+	// a follower's Continuum can read neither a region file nor a lease: it
+	// takes no part in a move of the Primary, and the writer region waits
+	// for it until the bound of the reboot gate. Data only (From): the
+	// source's annotations are Helm hooks and a mirror into more namespaces,
+	// which a follower has no use for.
+	{Namespace: giteaToken.Namespace, Name: giteaToken.Name, From: &giteaToken},
 	// Defect 5. platform/harbor/chart/templates/admin-secret.yaml mints a
 	// random admin password per cluster. Harbor's `admin` row lives in the
 	// shared database with the PRIMARY's password, so the follower's own

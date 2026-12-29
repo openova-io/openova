@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -234,6 +235,34 @@ func SharedTokenSource(token string) TokenSource {
 	return sharedTokenSource{value: token}
 }
 
+type sharedTokenFile struct {
+	path string
+}
+
+func (s sharedTokenFile) Token(context.Context, string) (string, error) {
+	b, err := os.ReadFile(s.path)
+	if err != nil {
+		return "", fmt.Errorf("read the token file: %w", err)
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+// SharedTokenFile is SharedTokenSource for a token in a mounted file. The file
+// is read for each request, so a token that is written or changed after the
+// process started is used without a restart.
+func SharedTokenFile(path string) TokenSource {
+	return sharedTokenFile{path: path}
+}
+
+// oneToken says whether every robot gets the same token from s.
+func oneToken(s TokenSource) bool {
+	switch s.(type) {
+	case sharedTokenSource, sharedTokenFile:
+		return true
+	}
+	return false
+}
+
 // Config configures a Client.
 type Config struct {
 	BaseURL     string        // Gitea base URL, in-cluster; required
@@ -272,8 +301,7 @@ func New(cfg Config) (*Client, error) {
 	if cfg.MaxRetries == 0 {
 		cfg.MaxRetries = 3
 	}
-	_, shared := cfg.Tokens.(sharedTokenSource)
-	return &Client{cfg: cfg, hc: &http.Client{Timeout: cfg.HTTPTimeout, Transport: cfg.Transport}, shared: shared}, nil
+	return &Client{cfg: cfg, hc: &http.Client{Timeout: cfg.HTTPTimeout, Transport: cfg.Transport}, shared: oneToken(cfg.Tokens)}, nil
 }
 
 // crockford is the alphabet of a ULID.
