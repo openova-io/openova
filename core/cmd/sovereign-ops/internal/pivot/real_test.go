@@ -23,6 +23,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasebuild"
 )
 
 const (
@@ -160,9 +162,10 @@ func findTofu(t *testing.T) string {
 	return tofu
 }
 
-// packModule is the pack's module at v1.4.0, the bootstrap run's, which reads
-// a file of its sibling folder _shared as the packs do; each other tag of
-// packTags changes it in one way.
+// packModule is the source of the pack's module at v1.4.0, the bootstrap run's,
+// which reads a file of its sibling folder _shared as the packs do; each other
+// tag of packTags changes it in one way. The pack repository holds each as the
+// release builder packs it, and nothing beside the pack, as pack-push writes it.
 const packModule = `variable "huawei_access_key" { sensitive = true }
 variable "huawei_secret_key" { sensitive = true }
 variable "huawei_project_id" {}
@@ -206,20 +209,23 @@ func newRealRig(t *testing.T) *realRig {
 	must(t, os.WriteFile(r.tofurc, nil, 0o600))
 	must(t, os.WriteFile(r.jwt, []byte(saJWT+"\n"), 0o600))
 	must(t, os.MkdirAll(filepath.Dir(r.bucket), 0o700))
-	must(t, os.MkdirAll(filepath.Join(r.repo, "infra/providers/huawei"), 0o700))
-	must(t, os.MkdirAll(filepath.Join(r.repo, "infra/providers/_shared"), 0o700))
-	must(t, os.WriteFile(filepath.Join(r.repo, "infra/providers/_shared/marker.txt"), []byte(stateMarker+"\n"), 0o600))
-	must(t, os.MkdirAll(filepath.Join(r.repo, "infra/providers/huawei/workspaces"), 0o700))
+	source, pack := filepath.Join(root, "source/infra/providers"), filepath.Join(r.repo, "infra/providers/huawei")
+	must(t, os.MkdirAll(filepath.Dir(pack), 0o700))
+	must(t, os.MkdirAll(filepath.Join(source, "_shared"), 0o700))
+	must(t, os.WriteFile(filepath.Join(source, "_shared/marker.txt"), []byte(stateMarker+"\n"), 0o600))
+	must(t, os.MkdirAll(filepath.Join(source, "huawei/workspaces"), 0o700))
 	for name, body := range map[string]string{"seed.tf": "variable \"admin_seed\" {\n  sensitive = true\n}\n",
 		"workspaces/base.yaml": baseFix, "workspaces/cloud-values.yaml": valuesFix} {
-		must(t, os.WriteFile(filepath.Join(r.repo, "infra/providers/huawei", name), []byte(body), 0o600))
+		must(t, os.WriteFile(filepath.Join(source, "huawei", name), []byte(body), 0o600))
 	}
 	// The pack repository, one commit and tag per case.
 	genv := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.test",
 		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.test"}
 	runProgram(t, r.repo, genv, "git", "init", "-q")
 	for _, p := range packTags {
-		must(t, os.WriteFile(filepath.Join(r.repo, "infra/providers/huawei/main.tf"), []byte(strings.Replace(packModule, p.from, p.to, 1)), 0o600))
+		must(t, os.WriteFile(filepath.Join(source, "huawei/main.tf"), []byte(strings.Replace(packModule, p.from, p.to, 1)), 0o600))
+		must(t, os.RemoveAll(pack))
+		must(t, releasebuild.PackTree(filepath.Join(source, "huawei"), pack))
 		runProgram(t, r.repo, genv, "git", "add", "-A")
 		runProgram(t, r.repo, genv, "git", "commit", "-q", "--no-gpg-sign", "-m", p.tag)
 		runProgram(t, r.repo, genv, "git", "tag", p.tag)

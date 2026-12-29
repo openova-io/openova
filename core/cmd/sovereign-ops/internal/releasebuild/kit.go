@@ -17,12 +17,18 @@ import (
 // providerPacks packs the tree of every provider pack (infra/providers/<name>
 // with a pack.yaml, a name not starting with _) as an artifact of lay, and
 // lists the artifact and the OpenTofu providers of its tofu-providers.txt.
-// Each source of the pack's spec.tofuProviders must have its line there.
+// Each source of the pack's spec.tofuProviders must have its line there. The
+// artifact holds the pack as PackTree writes it.
 func providerPacks(tree string, v map[string]string, version string, lay *layout, note map[string]string) ([]release.Artifact, error) {
 	packs, err := providerPackDirs(tree)
 	if err != nil {
 		return nil, err
 	}
+	work, err := os.MkdirTemp("", "release-build-packs-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(work) }()
 	var out []release.Artifact
 	for _, dir := range packs {
 		name := filepath.Base(dir)
@@ -51,7 +57,11 @@ func providerPacks(tree string, v map[string]string, version string, lay *layout
 			}
 			out = append(out, a)
 		}
-		digest, err := lay.artifact(dir, v["REGISTRY_PATH_PROVIDER_PACKS"]+"/"+name, version, note)
+		packed := filepath.Join(work, name)
+		if err := PackTree(dir, packed); err != nil {
+			return nil, err
+		}
+		digest, err := lay.artifact(packed, v["REGISTRY_PATH_PROVIDER_PACKS"]+"/"+name, version, note)
 		if err != nil {
 			return nil, err
 		}

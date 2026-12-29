@@ -103,8 +103,8 @@ const varsName = "tofu.auto.tfvars.json"
 
 // planGate plans the bootstrap module of the running revision on the pushed
 // state, with the own key in place of the bootstrap key, and applies nothing.
-// It fetches the whole tree: a pack reads ${path.module}/../_shared, which a
-// fetch of the pack's folder alone leaves out. Each further cloud is planned
+// It fetches the whole tree, which holds the packs of every cloud, each with
+// the files its module reads (releasebuild.PackTree). Each further cloud is planned
 // the same way (planGroup); one that does not pass stops the step with its name.
 func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error) {
 	if p.own == nil {
