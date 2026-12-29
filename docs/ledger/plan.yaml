@@ -69793,3 +69793,61 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "The build of the installer program does not fail by chance. Seen at a release: the test of the copy that counts its failures by kind failed once with the report of a data race, because several workers of the copy write into one log at the same time. A file takes that, a buffer in memory does not, and the lines can mix. Now the copy writes each line of its log whole and one at a time. Proof: the package's tests pass fifty times in a row with the race detector."
+- id: SOV-703
+  title: "A slow first image pull does not end the policy engine's first install"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - clusters/_template/bootstrap-kit/27-kyverno.yaml
+  - platform/kyverno/chart/values.yaml
+  - tests/e2e/bootstrap-kit/kyverno_first_install_test.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The policy engine installs on a new Sovereign also when the image of its first check is pulled slowly. Seen at an install: the check Job that runs before the engine is installed has a deadline of 120 seconds that counts from the creation of the Job, the first pull of its image took 110 seconds, the Job was ended, Flux undid the install, the Job of the removal ran as a ServiceAccount that the install had never made, and the release stayed recorded as uninstalling, a state that Flux does not leave by itself."
+- id: SOV-704
+  title: "The shared databases do not wait on a Continuum nobody governs"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - clusters/_template/bootstrap-kit/16a-bp-postgres-shared.yaml
+  - clusters/_template/bootstrap-kit/16c-bp-postgres-shared-b.yaml
+  - clusters/_template/bootstrap-kit/16d-bp-postgres-shared-c.yaml
+  - tests/e2e/bootstrap-kit/shared_pg_continuum_wait_test.go
+  - tests/e2e/bootstrap-kit/shared_pg_peer_wait_test.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "On a new two-region Sovereign the shared database releases of the primary region finish the upgrade that builds the database pair. Seen at an install: until the region file brings the placement, the render of the primary holds a Continuum that names no Git region files; the controller says of it, as its final word, Ready Unknown with the reason NotGitDelivered; the wait of the release read that as in progress, the upgrade timed out and was rolled back, and the placement comes from the Gitea of the Sovereign, which depends on these releases."
