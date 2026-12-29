@@ -103,6 +103,7 @@ The rest is set by the platform or by an operator, in `chart/values.yaml`:
 | `toolIdentity.serviceAccount` | `agenity` | The account the workspace runs as; catalyst-api admits it for its own Organization. |
 | `toolIdentity.ttlSeconds` | `3600` | The bearer's life, 60 to 3600 s; renewed every third of it. |
 | `toolIdentity.actingPerson` | `""` | The person the agent acts for; empty = the Organization's owner. |
+| `toolIdentity.readOnly` | `false` | `true`: the agents' tools read what the Organization has and change nothing (tier viewer, no acting person). |
 | `persistence.state.size` | `5Gi` | Runtime state and the workspace home (CSI default class — **local-path forbidden**, #3971). |
 
 ## Image

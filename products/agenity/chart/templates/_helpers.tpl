@@ -226,10 +226,12 @@ from spec.owners of the Organization object (orgs.openova.io/v1, named by the
 slug), the same object catalyst-api reads the person's role from at every issue.
 The one-year bearer this replaces was minted for that owner too. Empty when
 neither gives a person: the token then carries no acting person, its tier stays
-developer and create_application is not offered.
+developer and create_application is not offered. Always empty with
+toolIdentity.readOnly.
 */ -}}
 {{- define "agenity.actingPerson" -}}
-{{- if .Values.toolIdentity.actingPerson -}}
+{{- if .Values.toolIdentity.readOnly -}}
+{{- else if .Values.toolIdentity.actingPerson -}}
 {{- .Values.toolIdentity.actingPerson | lower | trim -}}
 {{- else if .Capabilities.APIVersions.Has "orgs.openova.io/v1/Organization" -}}
 {{- include "agenity.ownerOf" (lookup "orgs.openova.io/v1" "Organization" "" (include "agenity.organization" .)) -}}
@@ -260,14 +262,17 @@ agenity.toolIdentityRequest — the body the sidecar sends to
 POST /api/v1/internal/agent-tokens (docs/contracts/model-contract.md section
 2.2): the Organization, the agent and tier the default entry of
 agentTokens.callers admits for the account agenity, the life, and the acting
-person when there is one.
+person when there is one. With toolIdentity.readOnly the tier is viewer.
 */ -}}
 {{- define "agenity.toolIdentityRequest" -}}
 {{- $life := int .Values.toolIdentity.ttlSeconds -}}
 {{- if or (lt $life 60) (gt $life 3600) -}}
 {{- fail (printf "toolIdentity.ttlSeconds is %d: a tool identity lives 60 to 3600 seconds" $life) -}}
 {{- end -}}
-{{- $body := dict "organization" (include "agenity.organization" .) "agent" .Values.toolIdentity.agent "tier" .Values.toolIdentity.tier "ttlSeconds" $life -}}
+{{- if not (kindIs "bool" .Values.toolIdentity.readOnly) -}}
+{{- fail "toolIdentity.readOnly is true or false: any other word would leave the tools their writes" -}}
+{{- end -}}
+{{- $body := dict "organization" (include "agenity.organization" .) "agent" .Values.toolIdentity.agent "tier" (ternary "viewer" .Values.toolIdentity.tier (eq .Values.toolIdentity.readOnly true)) "ttlSeconds" $life -}}
 {{- $person := include "agenity.actingPerson" . -}}
 {{- if $person -}}{{- $_ := set $body "actingPerson" $person -}}{{- end -}}
 {{- $body | toJson -}}
