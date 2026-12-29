@@ -70083,3 +70083,115 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "An Organization lets its agents read what it has and change nothing, with one value of the agent workspace. With the value set the token of the agents' tools is asked for with the tier viewer and without an acting person, whatever the other values say, so the control plane refuses every write with it, also one that goes past the tool server."
+- id: SOV-713
+  title: "The step that takes over a Sovereign's state unpacks each provider once, on its disk folder"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SOV-712]
+  touches:
+  - core/cmd/sovereign-ops/internal/pivot/**
+  - platform/self-sovereign-cutover/chart/DESIGN.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The cutover of a Sovereign passes the check of the states it took over, whatever providers they name. Seen at an install: a sub-step that is recorded as done is checked again, the step makes one folder per state in its memory folder and OpenTofu unpacks into each every provider that the state names; the three states of a Sovereign on two clouds need more than 900 MiB there, the folder holds 512 MiB, and the step stopped with no space left on the device. The first try had passed only because the states were new and named no provider yet. A Sovereign on one cloud whose provider is that large meets the same at the first repeat of the step."
+- id: SOV-714
+  title: "A provider pack of a release carries every file its infrastructure code reads"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SOV-713]
+  touches:
+  - core/cmd/sovereign-ops/**
+  - infra/providers/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After the cutover a Sovereign plans and applies its own infrastructure from the provider pack in its own Git server. Seen at an install: the release packs each provider pack from its own folder alone, and the infrastructure code of three packs reads two templates of a shared folder beside it; the plan of the fourth step of the cutover stopped with no file at that path. The parent never met it because its image holds the whole folder, and the step's own test built its tree with the shared folder. A Workspace fetches the folder of one pack alone, so the files have to lie inside each pack."
+- id: SOV-715
+  title: "The step that releases a Sovereign from its parent finds every region of a pair by one name"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SOV-714]
+  touches:
+  - core/cmd/sovereign-ops/**
+  - core/controllers/pkg/regions/**
+  - tools/guards/cmd/installation-literals/register.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The cutover of a Sovereign on two regions passes the first sub-step of its fifth step. Seen at an install: the step names a peer region by the file name of its login, which is the cloud's region name with a number, and looks up that region's cloud by the canonical name of the region; the lookup is empty on every Sovereign of two regions, and the step stopped before it changed anything. The step's tests named the peer by one short word in both places. The scheduled rotation of the cloud key has the mirror of the same fault."
+- id: SOV-716
+  title: "A Sovereign's own infrastructure units can fetch the provider pack from its Git server"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [SOV-715]
+  touches:
+  - clusters/_template/**
+  - platform/crossplane/**
+  - platform/gitea/**
+  - platform/network-policies/**
+  - platform/self-sovereign-cutover/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After the cutover a Sovereign plans its own infrastructure, and the unit that closes the parent's way to its API server runs. Seen at an install: the two units that the fourth step of the cutover commits never synced; the infrastructure provider could not connect to the Sovereign's Git server, whose network policy admits no pod of the provider's namespace, and behind that the repository of the pack is private and the provider holds no login. The step's own pod had fetched the same address minutes before, from a namespace the policy admits. While that unit cannot sync, the parent's rule at the cloud stays although the fifth step reports the access as removed."
