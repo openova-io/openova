@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-29T14:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
+| Last refreshed | `2026-12-29T14:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-29T14:25 | [#11757](https://github.com/openova-io/openova/pull/11757) | #7087 | docs(plan): a row for the key store's Pod template and the l |
 | 2026-12-29T13:43 | [#11756](https://github.com/openova-io/openova/pull/11756) | #7087 | fix(bootstrap-kit): the shared databases do not wait on a Co |
 | 2026-12-29T13:43 | [#11755](https://github.com/openova-io/openova/pull/11755) | #7087 | fix(kyverno): a slow first image pull no longer ends the fir |
 | 2026-12-29T13:03 | [#11754](https://github.com/openova-io/openova/pull/11754) | #7087 | docs(plan): rows for the policy engine's first install and t |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-28T12:51 | [#11728](https://github.com/openova-io/openova/pull/11728) | #7087 | fix(nodes): a node asks the origin before the registry that  |
 | 2026-12-28T13:20 | [#11727](https://github.com/openova-io/openova/pull/11727) | #7087 | fix(kit): no release holds a helm-controller place while it  |
 | 2026-12-28T16:31 | [#11726](https://github.com/openova-io/openova/pull/11726) | #7087 | fix(databases): every database archives from its birth, also |
-| 2026-12-28T14:29 | [#11725](https://github.com/openova-io/openova/pull/11725) | #7087 | docs(plan): 14 more tasks merged on 28 December carry their  |
 
 ---
 
