@@ -368,6 +368,41 @@ generatedSecrets:
       data:
         username: gitea_admin
         password: "{{ .password }}"
+  # provider-pack-reader (SOV-716) — the password of the Git user
+  # platformRepos.reader.username, which may read the repositories of
+  # platformRepos.reader.repos and nothing else. The Job platform-repos sets it
+  # in Gitea (the volume git-reader), and the OpenTofu provider of namespace
+  # crossplane-system clones the modules of the Sovereign's Workspaces with it:
+  # the seed Job writes the reader copy
+  # openova/apps/crossplane-system/provider-pack-reader/e1, from which
+  # clusters/_template/infrastructure/base/provider-pack-reader.yaml makes the
+  # provider's .git-credentials. One value in every region, as above: a region
+  # that is promoted to writer makes the user with the same password.
+  provider-pack-reader:
+    delivery: synced
+    registerId: gitea-provider-pack-reader
+    epoch: 1
+    seedFrom: {name: provider-pack-reader, key: password}
+    template:
+      data:
+        password: "{{ .password }}"
+    readers:
+      - namespace: crossplane-system
+        name: provider-pack-reader
+        keys: [.git-credentials]
+        chart: bp-crossplane
+
+# openova.secrets.birthReaders (SOV-716) — the reader copies this chart's seed
+# Job writes as role secrets-birth-readers-gitea, the same list as kit slot 08
+# gives bp-openbao birthReaders for namespace gitea, which makes that role for
+# exactly these paths; a peer region's render fails when a reader of
+# generatedSecrets is missing here.
+openova:
+  secrets:
+    birthReaders:
+      - namespace: gitea
+        readers:
+          - crossplane-system/provider-pack-reader
 
 # secretRegions (SEC-233) — where generatedSecrets are born
 # (templates/generated-secrets.yaml). Kit slot 10 sets the three from the
@@ -426,6 +461,18 @@ platformRepos:
   repos:
     - sovereign-regions
     - provider-pack
+  # The Git user of the OpenTofu provider (SOV-716): Gitea answers no request
+  # without a login (REQUIRE_SIGNIN_VIEW) and the repositories are private, so
+  # the clone of a Workspace's module needs one. The Job makes the user, a
+  # restricted one (it sees only what it is given), sets its password from
+  # Secret secretName (key password; a key of generatedSecrets, the render
+  # fails otherwise) and makes it a collaborator with permission read on each
+  # repository of repos, which must be repositories of the list above.
+  reader:
+    username: provider-pack-reader
+    secretName: provider-pack-reader
+    repos:
+      - provider-pack
   follower: false
   regionId: ""
   writerRegionId: ""
