@@ -44,7 +44,7 @@
 //	place                         form       key       when the key cannot be read
 //	custody bundle in OpenBao     as stored  OpenBao's read only here; the run never writes it
 //	work folder (--workdir)       clear      none      must be in memory (tmpfs), else the run refuses before it reads the bundle
-//	tree folder (--tree-dir)      no secret  none      may be on a disk: the pack's tree, its providers, and links to and paths of files of the work folder
+//	tree folder (--tree-dir)      no secret  none      may be on a disk: the pack's tree, the providers, and links to and paths of files of the work folder
 //	push, OpenTofu to the bucket  encrypted  own key   OpenTofu exits non-zero and sends nothing; the sub-step fails with its sentence
 //	object in the bucket          encrypted  own key   nothing is written; an object already there is left as it was
 //	plan file in the work folder  encrypted  own key   no plan file; the plan is not known and the gate refuses
@@ -484,7 +484,7 @@ func flags(cfg *config, stderr io.Writer) (*flag.FlagSet, *string, *string) {
 	fs.SetOutput(stderr)
 	fs.StringVar(&cfg.statusName, "status-configmap", "self-sovereign-cutover-status", "the cutover's status ConfigMap, in the Pod's namespace")
 	fs.StringVar(&cfg.workdir, "workdir", "/work", "the work folder, an emptyDir of medium Memory")
-	fs.StringVar(&cfg.treeDir, "tree-dir", "", "the folder of the pack's tree and of the OpenTofu providers its plan installs (some 800 MiB), which hold no credential: an emptyDir on the disk; empty is the work folder")
+	fs.StringVar(&cfg.treeDir, "tree-dir", "", "the folder of the pack's tree and of the OpenTofu providers a run installs (some 900 MiB), which hold no credential: an emptyDir on the disk; empty is the work folder")
 	fs.StringVar(&cfg.baoAddr, "openbao-addr", "https://openbao.openbao.svc.cluster.local:8202", "the address of the Sovereign's OpenBao")
 	fs.StringVar(&cfg.caFile, "openbao-ca-file", storetls.DefaultCAFile, "the listener CA of the Sovereign's OpenBao (ConfigMap openbao-listener-ca), trusted over https")
 	fs.StringVar(&cfg.peerCAFile, "openbao-peer-ca-file", storetls.DefaultPeerCAFile, "the listener CA of each peer region (ConfigMap openbao-listener-peer-ca), trusted when present")
@@ -611,15 +611,21 @@ type pivot struct {
 
 // env is the environment of every program a run starts, besides PATH: the
 // run's folder as HOME, a folder of it as TMPDIR, so that no program writes
-// a temporary file to a disk, and, once gitLogin wrote it, git's credential
-// helper, which reads the Gitea's login from a file. It holds paths only.
+// a temporary file to a disk, the one folder OpenTofu unpacks each provider
+// into, and, once gitLogin wrote it, git's credential helper, which reads the
+// Gitea's login from a file. It holds paths only.
 func (p *pivot) env() []string {
-	env := []string{"HOME=" + p.work, "TMPDIR=" + filepath.Join(p.work, "tmp")}
+	env := []string{"HOME=" + p.work, "TMPDIR=" + filepath.Join(p.work, "tmp"), "TF_PLUGIN_CACHE_DIR=" + p.providers()}
 	if p.gitFile != "" {
 		env = append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=store --file="+p.gitFile)
 	}
 	return env
 }
+
+// providers is the folder of the providers of every state and plan of a run.
+// Each OpenTofu folder holds links to it: a state names the providers of its
+// resources, so without it each state folder would unpack them into memory.
+func (p *pivot) providers() string { return filepath.Join(p.trees, "providers") }
 
 // step is one sub-step: holds tells whether a sub-step marked done still
 // stands, do runs it and returns its evidence and status facts.
@@ -825,7 +831,12 @@ func (p *pivot) workFolder() (func(), error) {
 			return nil, fmt.Errorf("make a folder in the tree folder %s: %w", p.cfg.treeDir, err)
 		}
 	}
-	return func() { _ = os.RemoveAll(p.trees); cleanup() }, nil
+	cleanAll := func() { _ = os.RemoveAll(p.trees); cleanup() }
+	if err := os.Mkdir(p.providers(), 0o700); err != nil {
+		cleanAll()
+		return nil, fmt.Errorf("make the folder of the providers: %w", err)
+	}
+	return cleanAll, nil
 }
 
 // readFolder reads each file of dir as one value, named by the file. With

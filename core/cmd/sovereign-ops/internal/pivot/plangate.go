@@ -138,11 +138,7 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 		return "", nil, err
 	}
 	for _, g := range groups {
-		// The providers of the module planned before go: the folder of the tree
-		// has the room of one pack. A plan may outlive a token, so each has its own.
-		if err := os.RemoveAll(filepath.Join(dir, ".terraform")); err != nil {
-			return "", nil, fmt.Errorf("remove the providers of the plan before: %w", err)
-		}
+		// A plan may outlive a token, so each has its own.
 		if err := p.logIn(ctx); err != nil {
 			return "", nil, err
 		}

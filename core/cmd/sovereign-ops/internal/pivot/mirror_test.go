@@ -137,6 +137,15 @@ func (f *folderCheck) run(ctx context.Context, dir string, env []string, stdin [
 		if err != nil || !strings.Contains(string(vars), ownKeyFix["secret_key"]) {
 			t.Errorf("the plan does not see the variables: %v", err)
 		}
+		cache := ""
+		for _, e := range env {
+			if v, ok := strings.CutPrefix(e, "TF_PLUGIN_CACHE_DIR="); ok {
+				cache = v
+			}
+		}
+		if st, err := os.Stat(cache); err != nil || !st.IsDir() || !strings.HasPrefix(cache, f.tree+string(filepath.Separator)) {
+			t.Errorf("OpenTofu's provider folder %q is not a folder below the tree folder: %v", cache, err)
+		}
 		// No regular file of the tree folder holds a credential.
 		must(t, filepath.WalkDir(f.tree, func(p string, d os.DirEntry, err error) error {
 			if err != nil || !d.Type().IsRegular() {
