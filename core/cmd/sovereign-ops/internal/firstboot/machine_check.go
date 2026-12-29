@@ -1,11 +1,9 @@
 package firstboot
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/netip"
 	"os"
 	"path"
@@ -713,29 +711,11 @@ func (m *machine) diskUse(kernel string) (string, error) {
 // whether all of it is zero. No file system, partition table, volume group or
 // array leaves these places untouched. The disk is opened for reading only.
 func emptyDisk(p string, size int64) (bool, error) {
-	const mib = int64(1) << 20
-	f, err := os.Open(filepath.Clean(p)) // #nosec G304 -- the disk the owner named
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = f.Close() }()
-	var spots []int64
+	var places []int64
 	for i := int64(0); i < 64; i++ {
-		spots = append(spots, i*mib, size-(i+1)*mib, size/mib*(i+1)/65*mib)
+		places = append(places, i*mib, size-(i+1)*mib, size/mib*(i+1)/65*mib)
 	}
-	buf, zero := make([]byte, mib), make([]byte, mib)
-	for _, at := range spots {
-		if at < 0 {
-			continue
-		}
-		if _, err := io.ReadFull(io.NewSectionReader(f, at, mib), buf); err != nil {
-			return false, fmt.Errorf("the read at %d: %w", at, err)
-		}
-		if !bytes.Equal(buf, zero) {
-			return false, nil
-		}
-	}
-	return true, nil
+	return zeros(p, places)
 }
 
 const eraseText = "name an empty disk; or, when nothing on this one is needed, erase it yourself: blkdiscard --zeroout "

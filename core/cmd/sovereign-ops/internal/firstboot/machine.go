@@ -55,6 +55,7 @@ const (
 	kernelWord = "systemd.unified_cgroup_hierarchy=1"
 	// muted stands before a line of the owner that the program switched off.
 	muted = "#kube# "
+	mib   = int64(1) << 20
 	gib   = int64(1) << 30
 )
 
@@ -272,12 +273,13 @@ type machine struct {
 	uuid     func() (string, error)
 	kill     func(pid int) error
 	fill     int64 // the bytes one step of an erase writes
+	hold     func(device string) (heldDisk, error)
 }
 
 func newMachine(root string, log io.Writer) *machine {
 	return &machine{root: root, r: execRunner{log: log}, log: log, arch: runtime.GOARCH, pageSize: os.Getpagesize(), cpus: runtime.NumCPU(),
 		addrs: machineAddrs, hostname: os.Hostname, free: freeBytes, answers: serverAnswers, sleep: sleepCtx, uuid: newUUID,
-		kill: func(pid int) error { return unix.Kill(pid, unix.SIGKILL) }, fill: fillStep}
+		kill: func(pid int) error { return unix.Kill(pid, unix.SIGKILL) }, fill: fillStep, hold: holdDisk}
 }
 
 // hangUp ends ctx also when the terminal of the run goes away, as an SSH session

@@ -50,7 +50,8 @@ type standIn struct {
 	badMenu bool
 	boots   int
 	formats []string
-	after   func(line string) // looks at every command that has run; nil: nobody
+	after   func(line string) // looks at every command and every step of zeros that has run; nil: nobody
+	held    map[string]bool   // disks that a run has for itself alone
 }
 
 // exitCode is the error of a command that ended with it.
@@ -89,7 +90,7 @@ func newStandIn(t *testing.T) *standIn {
 	t.Helper()
 	s := &standIn{t: t, root: t.TempDir(),
 		routes: "default via 192.0.2.1 dev eth0 proto static\n192.0.2.0/24 dev eth0 proto kernel scope link src 192.0.2.10\nlocal 127.0.0.0/8 dev lo table local proto kernel\n",
-		store:  t.TempDir(), stopAt: -1, broken: map[string]bool{}, zeroed: map[string]bool{},
+		store:  t.TempDir(), stopAt: -1, broken: map[string]bool{}, zeroed: map[string]bool{}, held: map[string]bool{},
 		units: map[string]bool{"NetworkManager": true}, enabled: map[string]bool{}, missing: map[string]bool{}}
 	s.put("/proc/cmdline", "BOOT_IMAGE=/vmlinuz-6.6.0-test root=UUID=aa ro console=tty0\n")
 	s.put("/proc/sys/kernel/osrelease", "6.6.0-test\n")
@@ -128,6 +129,7 @@ func newStandIn(t *testing.T) *standIn {
 		kill:     func(int) error { return nil },
 		sleep:    func(context.Context, time.Duration) error { return nil },
 		fill:     600 * gib,
+		hold:     s.hold,
 		uuid:     func() (string, error) { return fmt.Sprintf("uuid-%d", time.Now().UnixNano()), nil }}
 	return s
 }
@@ -197,9 +199,7 @@ func (s *standIn) Run(ctx context.Context, c Cmd) ([]byte, error) {
 		if on := s.mountOf(last); on != "" {
 			s.t.Errorf("%s was formatted while mounted at %s", last, on)
 		}
-		s.must(os.RemoveAll(filepath.Join(s.store, args[5])))
-		s.must(os.MkdirAll(filepath.Join(s.store, args[5]), 0o750))
-		s.put("/sys/class/block/"+filepath.Base(last)+"/fsuuid", args[5])
+		s.mkfs(filepath.Base(last), args[5])
 	case "mount":
 		id := ""
 		if len(args) > 1 {
@@ -208,9 +208,12 @@ func (s *standIn) Run(ctx context.Context, c Cmd) ([]byte, error) {
 		return nil, s.mount(id, last)
 	case "umount":
 		return nil, s.umount(last)
-	case "blkdiscard":
+	case zeroStep:
 		s.discard(args)
 	case "blockdev":
+		if s.held[s.kernel(last)] {
+			return nil, no
+		}
 		if kernel := s.kernel(last); s.zeroed[kernel] {
 			for _, p := range s.m.partitions(kernel) {
 				s.must(os.RemoveAll(filepath.Join(s.root, "/sys/class/block", kernel, p)))
@@ -308,12 +311,73 @@ func (s *standIn) discard(args []string) {
 		s.must(err)
 		if start *= 512; start >= at && start < at+length {
 			_ = os.Remove(filepath.Join(s.root, "/sys/class/block", p, "fsuuid"))
+			s.blank(p)
 		}
 	}
 	if at == 0 {
 		s.zeroed[kernel] = true
 		_ = os.Remove(filepath.Join(s.root, "/sys/class/block", kernel, "ptuuid"))
 	}
+}
+
+// zeroStep is how the stand-in writes a step of zeros down among its commands.
+const zeroStep = "zeros"
+
+// standInDisk is a disk of the stand-in that a run has for itself alone.
+type standInDisk struct {
+	s              *standIn
+	device, kernel string
+	dev            string
+}
+
+// hold refuses a disk that is mounted, or a partition of which is, as O_EXCL does.
+func (s *standIn) hold(device string) (heldDisk, error) {
+	kernel := filepath.Base(device)
+	if s.held[kernel] || s.m.diskUsed(kernel) != "" {
+		return nil, unix.EBUSY
+	}
+	s.held[kernel] = true
+	return standInDisk{s, device, kernel, s.read("/sys/class/block/" + kernel + "/dev")}, nil
+}
+
+func (h standInDisk) number() (string, error) { return h.dev, nil }
+
+func (h standInDisk) zero(at, length int64) error {
+	_, err := h.s.Run(context.Background(), Cmd{Name: zeroStep, Args: []string{"--offset", fmt.Sprint(at), "--length", fmt.Sprint(length), h.device}})
+	return err
+}
+
+func (h standInDisk) Close() error {
+	delete(h.s.held, h.kernel)
+	return nil
+}
+
+// blank makes a partition read as zeros.
+func (s *standIn) blank(kernel string) {
+	n, err := strconv.ParseInt(s.read("/sys/class/block/"+kernel+"/size"), 10, 64)
+	s.must(err)
+	s.put("/dev/"+kernel, "")
+	s.must(os.Truncate(filepath.Join(s.root, "/dev", kernel), n*512))
+}
+
+// mkfs makes the file system id, with the superblock of one never mounted.
+func (s *standIn) mkfs(kernel, id string) {
+	s.must(os.RemoveAll(filepath.Join(s.store, id)))
+	s.must(os.MkdirAll(filepath.Join(s.store, id), 0o750))
+	s.put("/sys/class/block/"+kernel+"/fsuuid", id)
+	s.blank(kernel)
+	s.write(kernel, 1024+0x38, []byte{0x53, 0xEF})
+}
+
+// used counts a mount in the superblock, as the kernel does.
+func (s *standIn) used(kernel string) { s.write(kernel, 1024+0x34, []byte{1}) }
+
+func (s *standIn) write(kernel string, at int64, data []byte) {
+	f, err := os.OpenFile(filepath.Join(s.root, "/dev", kernel), os.O_WRONLY, 0) // #nosec G304 -- the test's own folder
+	s.must(err)
+	_, err = f.WriteAt(data, at)
+	s.must(err)
+	s.must(f.Close())
 }
 
 func (s *standIn) kernel(name string) string {
@@ -330,6 +394,8 @@ func (s *standIn) sfdisk(name, table string) error {
 	s.must(err)
 	s.must(f.Close())
 	s.zeroed[kernel] = false
+	st, err := os.Stat(filepath.Join(s.root, "/dev", kernel))
+	s.must(err)
 	n, start := 0, int64(1)<<20
 	for _, l := range strings.Split(table, "\n") {
 		if id, ok := strings.CutPrefix(l, "label-id: "); ok {
@@ -341,10 +407,14 @@ func (s *standIn) sfdisk(name, table string) error {
 			s.put("/sys/class/block/"+kernel+"/"+p+"/partition", fmt.Sprint(n))
 			s.put("/sys/class/block/"+p+"/partition", fmt.Sprint(n))
 			s.put("/sys/class/block/"+p+"/start", fmt.Sprint(start/512))
-			s.put("/dev/"+p, "")
+			size := st.Size() - start - mib // the second table lies at the end
 			var gibs int64
-			_, _ = fmt.Sscanf(l, "size=%dGiB", &gibs)
-			start += gibs * gib
+			if _, err := fmt.Sscanf(l, "size=%dGiB", &gibs); err == nil {
+				size = gibs * gib
+			}
+			s.put("/sys/class/block/"+p+"/size", fmt.Sprint(size/512))
+			s.blank(p)
+			start += size
 			s.put("/sys/class/block/"+p+"/uevent", "PARTN=1\nPARTNAME="+label+"\n")
 			s.put("/sys/class/block/"+p+"/dev", s.read("/sys/class/block/"+kernel+"/dev")+fmt.Sprint(n))
 		}
@@ -376,6 +446,7 @@ func (s *standIn) mount(id, point string) error {
 		for _, f := range list {
 			kernel := filepath.Base(filepath.Dir(f))
 			if s.read("/sys/class/block/"+kernel+"/fsuuid") == id {
+				s.used(kernel)
 				s.must(os.Remove(filepath.Join(s.root, point)))
 				s.must(os.Rename(filepath.Join(s.store, id), filepath.Join(s.root, point)))
 				s.addMount(s.read("/sys/class/block/"+kernel+"/dev"), point, "/dev/"+kernel)
@@ -624,11 +695,7 @@ func TestEveryUnfitStateIsRefusedAndNothingChanges(t *testing.T) {
 }
 
 func (s *standIn) dirty(kernel string, at int64) {
-	f, err := os.OpenFile(filepath.Join(s.root, "/dev", kernel), os.O_WRONLY, 0) // #nosec G304 -- the test's own folder
-	s.must(err)
-	_, err = f.WriteAt([]byte{1}, at)
-	s.must(err)
-	s.must(f.Close())
+	s.write(kernel, at, []byte{1})
 }
 
 func TestCheckNamesEveryRefusalAtOnce(t *testing.T) {
@@ -794,7 +861,7 @@ func TestDataIsKeptWithoutTheWord(t *testing.T) {
 		t.Errorf("volumes kept %v, the cluster's own state left %v", data, state)
 	}
 	for _, l := range s.cmds {
-		if strings.HasPrefix(l, "blkdiscard") {
+		if strings.HasPrefix(l, zeroStep) {
 			t.Error("a disk was erased without the word")
 		}
 	}

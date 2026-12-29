@@ -270,7 +270,8 @@ func (m *machine) reread(ctx context.Context, name string) error {
 // prepareDisks claims the disks in the record first. A disk is partitioned
 // only while it is still empty, and a partition is formatted until the record
 // says so. It is mounted only after that, so a second formatting meets no data
-// of the cluster; whether it meets the owner's is looked at each time.
+// of the cluster; whether it meets the owner's is looked at each time, also in a
+// file system that this program made and did not write down.
 func (m *machine) prepareDisks(ctx context.Context, p machinePlan, rec *record) error {
 	if len(rec.Disks) == 0 {
 		var disks []recordDisk
@@ -321,7 +322,11 @@ func (m *machine) prepareDisks(ctx context.Context, p machinePlan, rec *record) 
 				_, use = m.partsFault(ctx, d, *r)
 			}
 			if use != "" {
-				return fmt.Errorf("%s: the disk is not as this program left it, so the partition %s is not formatted: %s. When nothing on the disk is needed, erase it yourself (blkdiscard --zeroout %s), run machine-remove --erase-data and prepare the machine again", r.Name, kernel, use, r.Name)
+				next := "run machine-remove --erase-data"
+				if r.Hardware == "" { // the removal cannot tell it, empty, from another empty disk
+					next = "move the folder " + catalystDir + " away (what this program changed on the system disk then stays)"
+				}
+				return fmt.Errorf("%s: the disk is not as this program left it, so the partition %s is not formatted: %s. When nothing on the disk is needed, erase it yourself (blkdiscard --zeroout %s), %s and prepare the machine again", r.Name, kernel, use, r.Name, next)
 			}
 			if err := m.run(ctx, "mkfs.ext4", "-q", "-F", "-m", "1", "-U", part.UUID, "-L", part.Label, m.path("/dev/"+kernel)); err != nil {
 				return err
@@ -345,6 +350,9 @@ func (m *machine) partition(ctx context.Context, r *recordDisk) error {
 	d, err := m.disk(r.Name)
 	if err != nil {
 		return err
+	}
+	if fault := m.anotherDisk(d, *r); fault != "" {
+		return errors.New(fault + ". It was not written")
 	}
 	if m.tableFault(ctx, d, *r) == "" {
 		return nil

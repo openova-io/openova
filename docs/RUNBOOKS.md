@@ -3917,12 +3917,24 @@ again after a run that broke off.
   partition table and those of the file systems must be the ones in the record. A
   disk that differs in one of them is not touched, also when it is empty; the
   answer says what differs and what you can do, for example the command with which
-  you erase it yourself. The same holds for each partition: when one of them holds
-  anything but the file system the record names, or nothing, it is yours, and
-  nothing on that disk is written. A repeated `machine-prepare` looks in the same
-  way before it formats.
+  you erase it yourself. The same holds for each partition. It may hold the file
+  system the record names, or zeros. Everything else is yours, and nothing on that
+  disk is written: another file system, data that has no name (an encrypted volume
+  without a header, a raw store), a partition that cannot be read, and a file
+  system of this program that was mounted before the record says it is made. A
+  large partition is not read whole: the program looks at the first and the last
+  64 MiB and at 64 places between, and after an erase that broke off at the first
+  16 MiB of each partition without a file system, because the installation's own
+  data can still lie behind them. A repeated `machine-prepare` looks in the same way
+  before it formats; when it was ended inside a format, it can refuse its own half
+  made file system, and says how to go on.
   It writes the zeros over the whole of each given disk, which took about 24
-  minutes for 500 GB on a test machine. It does so in steps of 1 GiB. When the run
+  minutes for 500 GB on a test machine. It does so in steps of at most 1 GiB, and
+  keeps the disk open for itself alone from the proof to the last step: a disk that
+  somebody uses is refused, and nobody can mount it or a partition of it meanwhile.
+  Before each step it proves the disk again: which one it is, its table, what is on
+  its partitions, and that nobody uses it. When one of these changed it writes
+  nothing more and says how far it came; what was written until then is gone. When the run
   is ended (Ctrl-C, `kill`, or the end of its terminal unless it was started with
   `nohup`), the step that has begun is ended, about three seconds on that machine,
   and nothing is written after it. An SSH command without a terminal is not ended

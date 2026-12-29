@@ -23,7 +23,7 @@ func halfErased(t *testing.T) *standIn {
 	s := newStandIn(t)
 	s.ready(testPlan(diskA))
 	s.install()
-	s.failing = "blkdiscard"
+	s.failing = zeroStep
 	if _, err := s.m.remove(context.Background(), true); err == nil {
 		t.Fatal("no error")
 	}
@@ -111,7 +111,7 @@ func TestTheTokensGoBeforeTheErase(t *testing.T) {
 	for _, p := range append(tokens, sealDir+"/openbao-seal.key") {
 		s.put(p, "a secret")
 	}
-	s.failing = "blkdiscard"
+	s.failing = zeroStep
 	if _, err := s.m.remove(context.Background(), true); err == nil {
 		t.Fatal("no error")
 	}
@@ -152,7 +152,7 @@ func TestAnEraseStopsBetweenTwoSteps(t *testing.T) {
 	defer cancel()
 	var steps []string
 	s.after = func(line string) {
-		if strings.HasPrefix(line, "blkdiscard") {
+		if strings.HasPrefix(line, zeroStep) {
 			if steps = append(steps, line); len(steps) == 3 {
 				cancel()
 			}
@@ -171,7 +171,7 @@ func TestAnEraseStopsBetweenTwoSteps(t *testing.T) {
 
 	steps = nil
 	s.after = func(line string) {
-		if strings.HasPrefix(line, "blkdiscard") {
+		if strings.HasPrefix(line, zeroStep) {
 			steps = append(steps, line)
 		}
 	}

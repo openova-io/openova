@@ -415,6 +415,9 @@ func (m *machine) releaseDisks(ctx context.Context, f *findings, rec *record) er
 		}
 		if slices.ContainsFunc(r.Parts, func(p recordPart) bool { return p.toClear() }) {
 			if fault := m.diskFault(ctx, d, *r); fault != "" {
+				if m.emptied(ctx, d, *r) {
+					continue // the owner erased it himself, as this program told him
+				}
 				f.add("disk", findingRefused, r.Name, fault+": nothing on it was written", "bring the installation's own disk back, or take this one out of the machine, and run machine-remove again")
 				return fmt.Errorf("%s: %s, so nothing on it was deleted", r.Name, fault)
 			}
@@ -446,6 +449,19 @@ func (m *machine) releaseDisks(ctx context.Context, f *findings, rec *record) er
 		}
 	}
 	return nil
+}
+
+// emptied tells whether d is the installation's own disk, by what the disk says
+// it is, and nothing is on it any more.
+func (m *machine) emptied(ctx context.Context, d disk, r recordDisk) bool {
+	if r.Hardware == "" || m.anotherDisk(d, r) != "" || m.diskUsed(d.kernel) != "" {
+		return false
+	}
+	if err := m.reread(ctx, m.path("/dev/"+d.kernel)); err != nil {
+		return false
+	}
+	_, reason, _ := m.unfitDisk(r.Name)
+	return reason == ""
 }
 
 // undo puts back what the preparation changed, and tells whether the machine

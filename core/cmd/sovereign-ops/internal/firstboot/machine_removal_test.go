@@ -14,7 +14,7 @@ import (
 // The removal: which disk it may write, what it takes away, what it says.
 
 func (s *standIn) erased() bool {
-	return slices.ContainsFunc(s.cmds, func(l string) bool { return strings.HasPrefix(l, "blkdiscard") })
+	return slices.ContainsFunc(s.cmds, func(l string) bool { return strings.HasPrefix(l, zeroStep) })
 }
 
 // notErased removes with --erase-data and wants a refusal that holds want.
@@ -53,7 +53,7 @@ func TestAfterABrokenEraseOnlyTheSameDiskIsWritten(t *testing.T) {
 			s := newStandIn(t)
 			s.ready(testPlan(diskA))
 			s.install()
-			s.failing = "blkdiscard"
+			s.failing = zeroStep
 			if _, err := s.m.remove(context.Background(), true); err == nil {
 				t.Fatal("no error")
 			}
