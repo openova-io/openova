@@ -3865,6 +3865,7 @@ the act that repairs it:
 | Name servers | None is usable, one does not answer, or one lies in the cluster's networks |
 | Room, ports | Less than `minimum`; another program listens on a port of the cluster |
 | Disks | Not named by a lasting name, not whole, in use, with partitions, not empty, under 100 GiB |
+| Record | It is that of another machine; a removal has begun here and has not ended |
 
 "Empty" is read, not assumed: the first and the last 64 MiB and 64 places
 between them must all be zero. It is no proof that no byte is anywhere on the
@@ -3873,8 +3874,8 @@ disk. Name only a disk you do not need.
 **`machine-prepare` looks again** and changes something only when nothing is
 refused. It writes each change into `/var/lib/catalyst/firstboot/machine.json`
 before it makes it. When a run breaks off, run it again: it goes on where it
-stopped. Two runs at once are not possible: the second one is refused. The last
-line is one of two:
+stopped. Two runs at once are not possible, the first boot (`run`) counts as one:
+the second one is refused. The last line is one of two:
 
 - `restart-needed`: the machine ran control groups version 1. Restart it once,
   then run the same command again. The new boot menu was taken only because the
@@ -3905,17 +3906,29 @@ and looks once more. It fails and names what is left when anything is. Run it
 again after a run that broke off.
 
 - **Without `--erase-data`** the volumes of the Applications stay on their disk,
-  untouched (file system `kube-volumes`). The record stays too and names the
-  disk. **The key of the secret store stays in `/var/lib/catalyst/seal`: save it
+  untouched (file system `kube-volumes`). The record stays too, and names the
+  disk and what proves it. **The key of the secret store stays in `/var/lib/catalyst/seal`: save it
   with the data, without it nobody can open that store.** The control plane's store and the images are deleted. A new installation
   is refused while kept data is there.
 - **With `--erase-data`** the installation's own disks are written with zeros and
-  are empty again, and the key of the secret store is deleted. This cannot be undone and can take hours on a large disk. A
-  disk that is not as the program left it is not touched; the answer names the
-  command with which you erase it yourself.
+  are empty again, and the key of the secret store is deleted. This cannot be undone and can take hours on a large disk.
+  Before the first write the program proves that the disk is the one it prepared:
+  the machine's identity, what the disk itself says it is, the identifier of the
+  partition table and those of the file systems must be the ones in the record. A
+  disk that differs in one of them is not touched; the answer says what differs and
+  what you can do, for example the command with which you erase it yourself. After
+  a run that broke off, the next one goes on with the same disk and with no other.
   It writes the zeros over the whole of each given disk, which took about 24
   minutes for 500 GB on a test machine. It removes the program's own file too, so
   a later preparation needs the program laid onto the machine again.
+- The last line says "nothing of the cluster is left" only when that is so. A
+  finding `left` names what this program could not take away or put back: a disk
+  that is gone, a boot menu that could not be written (the machine then starts as
+  it runs), or `/etc/apt/apt.conf.d/20auto-upgrades` on a machine that an older
+  program prepared. The cluster switches the machine's own updates off in that
+  file, and the removal puts back what was there before.
+- A removal that has begun has to end: until its last line begins with `removed`
+  no preparation and no first boot is accepted.
 - Kernel modules, kernel settings and the network's policy routes (`ip rule`)
   stay until the next restart. When the machine has no program `tc`, the
   network's filters on its card stay until then as well. When the kernel line was
