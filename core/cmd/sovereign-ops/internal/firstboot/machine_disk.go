@@ -132,7 +132,7 @@ func (m *machine) partsFault(ctx context.Context, d disk, r recordDisk) (made bo
 		case p.Formatted && !r.Erasing:
 			return false, fmt.Sprintf("the file system %s that this program made is not on it any more", p.Label)
 		default:
-			if fault := m.unnamedFault(kernel, r.Erasing); fault != "" {
+			if fault := m.unnamedFault(kernel, r.Erasing && (p.Formatted || p.Made)); fault != "" {
 				return false, fmt.Sprintf("its partition %s (%s) %s", kernel, p.Label, fault)
 			}
 		}
@@ -144,8 +144,9 @@ func (m *machine) partsFault(ctx context.Context, d disk, r recordDisk) (made bo
 // written. An encrypted volume, a raw store or a file system newer than blkid
 // has no name either, so only zeros are nothing: they were there before the disk
 // was partitioned. An erase writes them from the front to the back, and begins a
-// step where a partition begins: behind them the installation's own data can
-// still lie, and only the first 16 MiB can tell.
+// step where a partition begins: behind them what the installation had there can
+// still lie, and only the first 16 MiB can tell. That is so only where a file
+// system of this program was: for such a partition of a begun erase, erasing is set.
 func (m *machine) unnamedFault(kernel string, erasing bool) string {
 	device := m.path("/dev/" + kernel)
 	var empty bool
@@ -315,6 +316,14 @@ func (m *machine) eraseHeld(ctx context.Context, f *findings, rec *record, r *re
 			if r.Table = on["PTUUID"]; r.Table == "" {
 				return fmt.Errorf("%s: its partition table has no identifier, so it was not erased", r.Name)
 			}
+		}
+		for i := range r.Parts {
+			on, err := m.look(ctx, partitionName(d.kernel, i+1))
+			if err != nil {
+				return fmt.Errorf("%s: %w", r.Name, err)
+			}
+			p := &r.Parts[i]
+			p.Made = p.Made || !p.Formatted && same(on["UUID"], p.UUID)
 		}
 		r.Erasing = true
 		if err := m.save(rec); err != nil {

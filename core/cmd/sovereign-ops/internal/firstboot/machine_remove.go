@@ -418,7 +418,11 @@ func (m *machine) releaseDisks(ctx context.Context, f *findings, rec *record) er
 				if m.emptied(ctx, d, *r) {
 					continue // the owner erased it himself, as this program told him
 				}
-				f.add("disk", findingRefused, r.Name, fault+": nothing on it was written", "bring the installation's own disk back, or take this one out of the machine, and run machine-remove again")
+				repair := "bring the installation's own disk back, or take this one out of the machine, and run machine-remove again"
+				if r.Hardware != "" { // see emptied
+					repair += "; or, when nothing on this one is needed, also no data of the Applications, erase it yourself (blkdiscard --zeroout " + r.Name + "; add --force only when it refuses because of what is on the disk, never when the disk is in use) and run machine-remove --erase-data"
+				}
+				f.add("disk", findingRefused, r.Name, fault+": nothing on it was written", repair)
 				return fmt.Errorf("%s: %s, so nothing on it was deleted", r.Name, fault)
 			}
 		}

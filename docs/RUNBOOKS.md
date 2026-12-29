@@ -3923,17 +3923,28 @@ again after a run that broke off.
   without a header, a raw store), a partition that cannot be read, and a file
   system of this program that was mounted before the record says it is made. A
   large partition is not read whole: the program looks at the first and the last
-  64 MiB and at 64 places between, and after an erase that broke off at the first
-  16 MiB of each partition without a file system, because the installation's own
-  data can still lie behind them. A repeated `machine-prepare` looks in the same way
-  before it formats; when it was ended inside a format, it can refuse its own half
-  made file system, and says how to go on.
+  64 MiB and at 64 places of 1 MiB between. After an erase that broke off it looks
+  only at the first 16 MiB of a partition whose file system it had made and has
+  begun to erase, because the installation's own data can still lie behind them.
+  **Data that has no name and lies only between these places is not seen, and is
+  lost.** A repeated `machine-prepare` looks in the same way before it formats.
+  The program can also refuse a state it left itself: after a power cut or a disk
+  error inside a step of the erase, or when `machine-prepare` was ended inside a
+  format. Nothing is written then. When nothing on the disk is needed, erase it
+  yourself with `blkdiscard --zeroout <disk>` and do what the refusal says next. If
+  `blkdiscard` refuses because of what is on the disk, add `--force`; never do that
+  when it says that the disk is in use, because `--force` switches that check off too.
   It writes the zeros over the whole of each given disk, which took about 24
   minutes for 500 GB on a test machine. It does so in steps of at most 1 GiB, and
   keeps the disk open for itself alone from the proof to the last step: a disk that
-  somebody uses is refused, and nobody can mount it or a partition of it meanwhile.
+  is mounted, is swap or carries another device (a volume group, an array) is
+  refused, and nobody can mount it or a partition of it meanwhile. A program that
+  has the raw disk open without claiming it, for example `dd` or a virtual machine
+  that was given the disk, is not seen: end it first.
+  `machine-prepare` does not hold the disk: `sfdisk` and `mkfs.ext4` open it by its
+  name right after the look, so do not change or use the disk while it runs.
   Before each step it proves the disk again: which one it is, its table, what is on
-  its partitions, and that nobody uses it. When one of these changed it writes
+  its partitions, and that nobody uses it in one of these ways. When one of these changed it writes
   nothing more and says how far it came; what was written until then is gone. When the run
   is ended (Ctrl-C, `kill`, or the end of its terminal unless it was started with
   `nohup`), the step that has begun is ended, about three seconds on that machine,

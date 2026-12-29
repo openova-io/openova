@@ -254,6 +254,7 @@ type recordPart struct {
 	GiB       int64  `json:"gib,omitempty"` // 0: the rest of the disk
 	Formatted bool   `json:"formatted,omitempty"`
 	Cleared   bool   `json:"cleared,omitempty"` // by a removal
+	Made      bool   `json:"made,omitempty"`    // not written down as formatted, and there when an erase began
 }
 
 // machine is the given machine; the fields that are functions are the reads a

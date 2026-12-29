@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -89,6 +90,94 @@ func TestAnEraseThatBrokeOffAfterSomeStepsIsEnded(t *testing.T) {
 		s.cmds = nil
 		if out, err := s.m.remove(context.Background(), true); err != nil || !s.erased() || s.m.exists(machineRecord) {
 			t.Errorf("after %d steps: %v, %v", n, out, err)
+		}
+	}
+}
+
+// No format reached the third partition, so nothing of the installation lies
+// behind its first zeros, also when an erase has begun.
+func TestDataBehindZerosInAPartitionNeverFormattedIsNotErased(t *testing.T) {
+	s := halfPrepared(t)
+	s.failing = zeroStep
+	if _, err := s.m.remove(context.Background(), true); err == nil {
+		t.Fatal("no error")
+	}
+	s.failing = ""
+	s.write("nvme0n1p3", 20*mib, []byte("owner"))
+	s.notErased("")
+}
+
+// mkfs ended, the record did not get to say so, and the erase took the file
+// system's front: what mkfs wrote further back is the program's own.
+func TestAnEraseGoesOnOverAFileSystemThatIsNotWrittenDown(t *testing.T) {
+	for name, ended := range map[string]bool{"in one run": false, "after a run that was ended": true} {
+		t.Run(name, func(t *testing.T) {
+			s := halfPrepared(t)
+			s.mkfs("nvme0n1p3", s.firstDisk().Parts[2].UUID)
+			s.m.fill = 100 * gib
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			n := 0
+			s.after = func(line string) {
+				if !strings.HasPrefix(line, zeroStep) {
+					return
+				}
+				if n++; n == 6 { // the first one in the third partition
+					s.write("nvme0n1p3", 500*gib-3*mib, []byte("of mkfs"))
+					if ended {
+						cancel()
+					}
+				}
+			}
+			_, err := s.m.remove(ctx, true)
+			if ended {
+				if err == nil || n != 6 {
+					t.Fatalf("it did not break off after 6 steps but %d: %v", n, err)
+				}
+				_, err = s.m.remove(context.Background(), true)
+			}
+			if err != nil || s.m.exists(machineRecord) {
+				t.Errorf("the erase does not end, %d steps: %v", n, err)
+			}
+		})
+	}
+}
+
+// failingStep is a held disk that cannot write one of the steps.
+type failingStep struct {
+	heldDisk
+	steps *int
+	fails int
+}
+
+func (h failingStep) zero(at, length int64) error {
+	if *h.steps++; *h.steps == h.fails {
+		return unix.EIO
+	}
+	return h.heldDisk.zero(at, length)
+}
+
+// The disk does not take one of the eleven steps: the first, one between, the last.
+func TestAStepThatFailsEndsTheErase(t *testing.T) {
+	for _, fails := range []int{1, 3, 11} {
+		s := newStandIn(t)
+		s.ready(testPlan(diskA))
+		s.install()
+		s.m.fill = 100 * gib
+		steps := 0
+		s.m.hold = func(device string) (heldDisk, error) {
+			h, err := s.hold(device)
+			return failingStep{h, &steps, fails}, err
+		}
+		out, err := s.m.remove(context.Background(), true)
+		if !errors.Is(err, unix.EIO) || steps != fails {
+			t.Errorf("step %d failed, %d were begun: %v", fails, steps, err)
+		}
+		if strings.Contains(strings.Join(out, "\n"), `"check":"disk"`) {
+			t.Errorf("step %d failed, and the disk counts as erased: %v", fails, out)
+		}
+		if !s.m.exists(machineRecord) || !s.firstDisk().Erasing || len(s.held) != 0 {
+			t.Errorf("step %d failed: the record does not name the disk any more, or it is still held", fails)
 		}
 	}
 }
@@ -223,6 +312,18 @@ func TestAFileSystemThatIsNotWrittenDown(t *testing.T) {
 			s.notErased("nvme0n1p3")
 		})
 	}
+}
+
+// A check of the file system sets the count of its mounts back to zero, and
+// leaves the time of the last one.
+func TestTheTimeOfAMountAloneTellsThatAFileSystemWasUsed(t *testing.T) {
+	s := halfPrepared(t)
+	s.mkfs("nvme0n1p3", s.firstDisk().Parts[2].UUID)
+	s.write("nvme0n1p3", 1024+0x2C, []byte{1})
+	if _, err := s.m.prepare(context.Background(), testPlan(diskA)); err == nil || s.formats != nil {
+		t.Errorf("formatted %v: %v", s.formats, err)
+	}
+	s.notErased("")
 }
 
 // The disk itself holds something, beside a table that is the program's.
