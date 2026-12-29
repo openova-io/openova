@@ -13,7 +13,7 @@
 # test cannot read is no pass.
 #
 # Usage: bash tests/closure-copy-has-a-work-folder.sh [CHART_DIR]
-set -uo pipefail
+set -euo pipefail
 
 CHART_DIR="${1:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)}"
 CHART_DIR="$(cd "${CHART_DIR}" && pwd)"
@@ -23,75 +23,51 @@ trap 'rm -rf "${TMP}"' EXIT
 helm template ssc "${CHART_DIR}" --namespace catalyst --set sovereign.fqdn=sov.example.test --set closureCopy.version=1.2.3 \
   --set secondaryRegions.replicaRegion=region-b >"${TMP}/all.yaml" 2>"${TMP}/err" \
   || { echo "helm template failed:"; cat "${TMP}/err"; exit 1; }
+yq -o=json -I=0 '.' "${TMP}/all.yaml" >"${TMP}/all.json"
 
-cat >"${TMP}/judge.py" <<'PY'
-import json
-import os
-import sys
+# Each script a ConfigMap of the render holds, and whether it runs the program.
+jq -c 'select(.kind? == "ConfigMap") | .metadata.name as $n | (.data // {}) | to_entries[] | select(.key | endswith(".sh"))
+  | {name: $n, key, runs: (.value | contains("sovereign-ops closure-copy"))}' "${TMP}/all.json" >"${TMP}/scripts.json"
 
-import yaml
+# One line {where, doc} per object: the objects of the render, then the YAML texts of its ConfigMaps.
+jq -c 'select(. != null and .kind? != "ConfigMap") | {where: "\(.kind)/\(.metadata.name)", doc: .}' "${TMP}/all.json" >"${TMP}/docs.json"
+jq -r 'select(.kind? == "ConfigMap") | .metadata.name as $n | (.data // {}) | to_entries[]
+  | select((.key | endswith(".sh") | not) and (.value | contains("containers:"))) | "\($n) \(.key)"' "${TMP}/all.json" >"${TMP}/texts"
+while read -r name key; do
+  jq -r --arg n "${name}" --arg k "${key}" 'select(.kind? == "ConfigMap" and .metadata.name == $n) | .data[$k]' "${TMP}/all.json" >"${TMP}/text.yaml"
+  yq -o=json -I=0 '.' "${TMP}/text.yaml" >"${TMP}/text.json" || { echo "  FAIL — ${name} (${key}) is not YAML"; exit 1; }
+  jq -c --arg w "${name} (${key})" '{where: $w, doc: .}' "${TMP}/text.json" >>"${TMP}/docs.json"
+done <"${TMP}/texts"
 
-docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
-maps = [d for d in docs if d.get("kind") == "ConfigMap"]
-# file name -> True when a ConfigMap's script of that name runs the program
-scripts = {}
-for m in maps:
-    for key, text in (m.get("data") or {}).items():
-        if key.endswith(".sh"):
-            scripts.setdefault((m["metadata"]["name"], key), "sovereign-ops closure-copy" in text)
+# <ok or FAIL> <container> <what was found>, one line per container that runs the program.
+jq -r --slurpfile scripts "${TMP}/scripts.json" '
+  ([$scripts[].name] | unique) as $known
+  | .where as $where
+  | .doc | .. | objects | select((.containers? | type) == "array") | . as $pod
+  | [$pod.volumes[]? | .configMap.name? // empty] as $mounted
+  | (($mounted - $known) | length > 0) as $stepMade   # a ConfigMap a step makes, from a script of the same file name
+  | (($pod.initContainers // []) + $pod.containers)[] | . as $c
+  | select(($c | tojson | contains("sovereign-ops closure-copy"))
+      or any((($c.command // []) + ($c.args // []))[] | strings | select(startswith("/")) | split("/") | last; . as $file
+        | any($scripts[]; . as $s | $s.runs and $s.key == $file and ($stepMade or ($mounted | index($s.name) != null)))))
+  | [$c.volumeMounts[]? | select(.mountPath | rtrimstr("/") == "/tmp")] as $tmp
+  | [$pod.volumes[]? | select(has("emptyDir")) | .name] as $empty
+  | (if ($tmp | length) > 0
+      then (if any($tmp[]; . as $m | $m.readOnly != true and ($empty | index($m.name) != null))
+        then ["ok", "an emptyDir at /tmp"] else ["FAIL", "no writable emptyDir at /tmp"] end)
+      elif $c.securityContext.readOnlyRootFilesystem == true then ["FAIL", "a read-only root and no writable /tmp"]
+      else ["ok", "a writable root"] end) as [$verdict, $why]
+  | "\($verdict) \($c.name) \($where): \($why)"' "${TMP}/docs.json" >"${TMP}/found"
 
-
-def pods(node):
-    """every mapping with a list of containers, below node"""
-    if isinstance(node, dict):
-        if isinstance(node.get("containers"), list):
-            yield node
-        for v in node.values():
-            yield from pods(v)
-    elif isinstance(node, list):
-        for v in node:
-            yield from pods(v)
-
-
-def runs(pod, c):
-    if "sovereign-ops closure-copy" in json.dumps(c):
-        return True
-    mounted = {v["configMap"].get("name") for v in pod.get("volumes") or [] if "configMap" in v}
-    known = {name for name, _ in scripts}
-    for word in (c.get("command") or []) + (c.get("args") or []):
-        key = os.path.basename(word) if word.startswith("/") else ""
-        for (name, k), yes in scripts.items():
-            # a ConfigMap the render does not hold is made by a step from a script of the same file name
-            if yes and k == key and (name in mounted or mounted - known):
-                return True
-    return False
-
-
-found, bad = [], 0
-sources = [(f"{d['kind']}/{d['metadata']['name']}", d) for d in docs if d.get("kind") != "ConfigMap"]
-for m in maps:
-    for key, text in (m.get("data") or {}).items():
-        if "containers:" not in text or key.endswith(".sh"):
-            continue
-        sources += [(f"{m['metadata']['name']} ({key})", d) for d in yaml.safe_load_all(text)]
-for where, doc in sources:
-    for pod in pods(doc):
-        volumes = {v["name"]: v for v in pod.get("volumes") or []}
-        for c in (pod.get("initContainers") or []) + pod["containers"]:
-            if not runs(pod, c):
-                continue
-            found.append(c["name"])
-            root = not (c.get("securityContext") or {}).get("readOnlyRootFilesystem", False)
-            tmp = [m for m in c.get("volumeMounts") or [] if m["mountPath"].rstrip("/") == "/tmp"]
-            ok = any(not m.get("readOnly") and "emptyDir" in volumes.get(m["name"], {}) for m in tmp) if tmp else root
-            why = "an emptyDir at /tmp" if tmp and ok else "a writable root" if ok else "a read-only root and no writable /tmp"
-            print(f"  {'ok   —' if ok else 'FAIL —'} {where}, container {c['name']}: {why}")
-            bad += not ok
-for want in ("harbor-prewarm", "secondary-harbor-prewarm", "release", "egress-block-test"):
-    if want not in found:
-        print(f"  FAIL — the container {want} is not among those that run closure-copy: {found}")
-        bad += 1
-sys.exit(1 if bad else 0)
-PY
-if ! python3 "${TMP}/judge.py" "${TMP}/all.yaml"; then echo "[closure-copy-work-folder] FAILED"; exit 1; fi
+FAILURES=0
+while read -r verdict container rest; do
+  echo "  ${verdict} — container ${container} of ${rest}"
+  [ "${verdict}" = ok ] || FAILURES=$((FAILURES + 1))
+done <"${TMP}/found"
+for want in harbor-prewarm secondary-harbor-prewarm release egress-block-test; do
+  grep -qE "^(ok|FAIL) ${want} " "${TMP}/found" && continue
+  echo "  FAIL — the container ${want} is not among those that run closure-copy"
+  FAILURES=$((FAILURES + 1))
+done
+if [ "${FAILURES}" -gt 0 ]; then echo "[closure-copy-work-folder] ${FAILURES} check(s) FAILED"; exit 1; fi
 echo "[closure-copy-work-folder] all checks passed"
