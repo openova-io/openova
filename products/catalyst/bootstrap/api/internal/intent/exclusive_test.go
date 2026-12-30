@@ -15,6 +15,17 @@ import (
 // patience is how long a test waits for what must come.
 const patience = 20 * time.Second
 
+// exclusive is Exclusive of a context that does not end while it waits.
+func exclusive(t *testing.T, ctx context.Context, org, name string) (context.Context, func()) {
+	t.Helper()
+	held, release, err := Exclusive(ctx, org, name)
+	if err != nil {
+		t.Error(err)
+		return ctx, func() {}
+	}
+	return held, release
+}
+
 // ordinary are the writes of Application files that ask for nothing: each is
 // one commit. The files of "other", "gone" and "a-objects" stand.
 func ordinary(t *testing.T, d Deps) map[string]func(ctx context.Context) error {
@@ -63,7 +74,7 @@ func newOrdinary(t *testing.T) (*flux, Deps) {
 // that does not write the file it was given for leaves the others out.
 func TestExclusiveKeepsEveryOtherCommitOut(t *testing.T) {
 	f, d := newOrdinary(t)
-	ctx, release := Exclusive(context.Background(), "acme", "site")
+	ctx, release := exclusive(t, context.Background(), "acme", "site")
 	defer release()
 	ended := make(chan error, 8)
 	writes := ordinary(t, d)
@@ -76,7 +87,7 @@ func TestExclusiveKeepsEveryOtherCommitOut(t *testing.T) {
 			ended <- err
 		}()
 	}
-	_, free := Exclusive(context.Background(), "globex", "site")
+	_, free := exclusive(t, context.Background(), "globex", "site")
 	free()
 	alone := func(when string, commits int) {
 		t.Helper()
@@ -117,7 +128,7 @@ func TestNobodyWaitsForAnothersSync(t *testing.T) {
 	f.off = true
 	first, end := context.WithCancel(context.Background())
 	defer end()
-	ctx, release := Exclusive(first, "acme", "site")
+	ctx, release := exclusive(t, first, "acme", "site")
 	defer release()
 	slow, landed := d, make(chan struct{})
 	slow.SyncWait = 10 * patience
@@ -134,7 +145,7 @@ func TestNobodyWaitsForAnothersSync(t *testing.T) {
 		for _, write := range writes {
 			others <- write(context.Background())
 		}
-		_, next := Exclusive(context.Background(), "acme", "next") // the next one that decides
+		_, next := exclusive(t, context.Background(), "acme", "next") // the next one that decides
 		next()
 		others <- nil
 	}()
@@ -153,11 +164,11 @@ func TestNobodyWaitsForAnothersSync(t *testing.T) {
 	end()
 	<-landed
 	release() // a second end is none
-	_, again := Exclusive(context.Background(), "acme", "site")
+	_, again := exclusive(t, context.Background(), "acme", "site")
 	again()
 }
 
-// TestNoCommitTakesTheLockTwice: a second share of a sync.RWMutex waits for a
+// TestNoCommitTakesTheLockTwice: a second share of the lock waits for a
 // request that waits for the first one, so a commit that took it twice would
 // stop the Organization's writes for good. Inside an Exclusive no write waits
 // for itself, and beside a line of them each ends.
@@ -177,7 +188,7 @@ func TestNoCommitTakesTheLockTwice(t *testing.T) {
 	}
 	_, d := newOrdinary(t)
 	for name, write := range ordinary(t, d) {
-		ctx, release := Exclusive(context.Background(), "acme", "none-of-them")
+		ctx, release := exclusive(t, context.Background(), "acme", "none-of-them")
 		ends(name+" inside an Exclusive", func() error { return write(ctx) })
 		release()
 		ends(name+" after its end", func() error { return ignoreExisting(write(ctx)) })
@@ -193,7 +204,7 @@ func TestNoCommitTakesTheLockTwice(t *testing.T) {
 			case <-stop:
 				return
 			default:
-				_, release := Exclusive(context.Background(), "acme", "next")
+				_, release := exclusive(t, context.Background(), "acme", "next")
 				release()
 			}
 		}
@@ -216,4 +227,41 @@ func ignoreExisting(err error) error {
 		return nil
 	}
 	return err
+}
+
+// TestWhoHasGoneLeavesTheLine: a request that waits for the Application files
+// and whose caller goes, or whose deadline passes, ends at once and writes
+// nothing, one that decides and one that commits; whoever comes after it gets
+// the files as if it had never been there.
+func TestWhoHasGoneLeavesTheLine(t *testing.T) {
+	f, d := newOrdinary(t)
+	_, release := exclusive(t, context.Background(), "acme", "site")
+	ctx, leave := context.WithCancel(context.Background())
+	ended := make(chan error, 8)
+	writes := ordinary(t, d)
+	for _, write := range writes {
+		go func() { ended <- write(ctx) }()
+	}
+	go func() {
+		_, _, err := Exclusive(ctx, "acme", "next")
+		ended <- err
+	}()
+	time.Sleep(100 * time.Millisecond) // they wait
+	leave()
+	for range len(writes) + 1 {
+		select {
+		case err := <-ended:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("a request that has gone ends with %v, want context.Canceled", err)
+			}
+		case <-time.After(patience):
+			t.Fatal("a request that has gone still waits")
+		}
+	}
+	if n := len(f.Commits()); n != 0 {
+		t.Errorf("%d commits of requests that have gone, want none", n)
+	}
+	release()
+	_, last := exclusive(t, context.Background(), "acme", "site")
+	last()
 }

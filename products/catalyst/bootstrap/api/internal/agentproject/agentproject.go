@@ -218,7 +218,11 @@ func (g *Gate) Create(next http.HandlerFunc) http.HandlerFunc {
 				g.refuse(w, claims, body.Name, "parameter-refused", refused)
 				return
 			}
-			ctx, release := intent.Exclusive(r.Context(), org, body.Name)
+			ctx, release, err := intent.Exclusive(r.Context(), org, body.Name)
+			if err != nil {
+				intent.WriteRefusal(w, err)
+				return
+			}
 			defer release()
 			r = r.WithContext(ctx)
 			code, refused, err := nameRefusal(ctx, d, org, claims.Project.Name, body.BlueprintRef.Name, body.Name)
@@ -258,7 +262,11 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 			intent.WriteRefusal(w, err)
 			return
 		}
-		ctx, release := intent.Exclusive(r.Context(), org, name)
+		ctx, release, err := intent.Exclusive(r.Context(), org, name)
+		if err != nil {
+			intent.WriteRefusal(w, err)
+			return
+		}
 		defer release()
 		r = r.WithContext(ctx)
 		live := d.Cache.Get(d.ClusterID, "application", org, name)
