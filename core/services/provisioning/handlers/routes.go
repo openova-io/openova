@@ -27,6 +27,10 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /provisioning/apps/install", h.ApplyAppInstall)
 	mux.HandleFunc("POST /provisioning/apps/uninstall", h.ApplyAppUninstall)
 
+	// Internal — the tenant service asks whether a name is free before it takes
+	// an order, with the ordering person's identity.
+	mux.HandleFunc("GET "+organizationNamePath+"{slug}", h.CheckOrganizationName)
+
 	// Day-2 jobs — install / uninstall records the console Jobs page renders
 	// alongside the initial provision.
 	mux.HandleFunc("GET /provisioning/jobs", h.ListJobs)
