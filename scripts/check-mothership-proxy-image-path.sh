@@ -64,6 +64,9 @@
 #                origin lacks is an Organization that does not start;
 #        phase0  what cloud-init pulls before Flux: the cilium chart version
 #                it installs (infra/providers/_shared/cloudinit-control-plane.tftpl).
+#      An image above the size limit of core/controllers/pkg/release/ondemand.tsv
+#      is in no list, also not in one given with --images, and is named: the
+#      parent registry does not carry it, an installation fetches it at its origin.
 #      A line of a source that is not an image reference FAILS the list (exit 2)
 #      and is named with its source and file: a list that holds a non-image is
 #      not the list. It is read after the `images:` overrides, so an image whose
@@ -192,6 +195,8 @@ PROBE_FILL_MAX_BYTES="${PROBE_FILL_MAX_BYTES:-16777216}"
 MIRROR_TF="${MIRROR_TF:-${REPO_ROOT}/infra/providers/huawei/main.tf}"
 MODULE_REL="$(dirname "${MIRROR_TF#"${REPO_ROOT}"/}")"   # the module folder, under the repository root
 CACHE_SOURCE="products/catalyst/bootstrap/api/internal/providers/$(basename "$(dirname "$MIRROR_TF")")/origin_registry.go"
+# shellcheck source=scripts/lib/image-origin.sh
+. "${SCRIPT_DIR}/lib/image-origin.sh"
 FIRST_PARTY_RE='^(ghcr\.io|[a-z0-9.-]+/proxy-ghcr)/openova-io/'
 # An image reference: [host[:port]/]path[:tag][@sha256:digest]. Each part of the
 # path starts and ends with a letter or a digit, so a YAML document separator,
@@ -445,7 +450,30 @@ build_image_list() {
     mv "${out}.fp" "$out"
     [ -s "$out" ] || { echo "IMAGE-PATH FAIL 0/0: no first-party image in the list" >> "${WORK}/counts"; return 2; }
   fi
-  return 0
+  leave_to_origin "$out" >> "${WORK}/counts"
+}
+
+# leave_to_origin <list> — takes out of the list the images above the size limit
+# (release.OnDemand of core/controllers/pkg/release, the table ondemand.tsv),
+# at whichever host they are named, and prints how many and which. The parent
+# registry does not carry them: a question about one would make it fetch
+# gigabytes, so neither the walk nor a copy that takes this list names it.
+leave_to_origin() {
+  local list="$1" table="${LIST_ROOT}/core/controllers/pkg/release/ondemand.tsv" large ref host repo at names="" n=0
+  [ -f "$table" ] || table="${REPO_ROOT}/core/controllers/pkg/release/ondemand.tsv"   # a root older than the table
+  [ -s "$table" ] || { echo "IMAGE-PATH FAIL 0/0: no table of the images above the size limit at $table"; return 2; }
+  large=" $(cut -f1 "$table" | tr '\n' ' ')"
+  : > "${list}.kept"
+  while IFS= read -r ref; do
+    read -r host repo at < <(image_split "$ref")
+    read -r host repo < <(image_origin "$host" "$repo") || true
+    case "$large" in
+      *" ${host}/${repo} "*) n=$((n + 1)); names="${names} ${ref}" ;;
+      *) printf '%s\n' "$ref" >> "${list}.kept" ;;
+    esac
+  done < "$list"
+  mv "${list}.kept" "$list"
+  [ "$n" -eq 0 ] || echo "  ℹ not carried by the parent registry, fetched at their origin: ${n} image(s) above the size limit:${names}"
 }
 
 # release_commit <candidate id> — the commit --root stands on, which must be the
@@ -855,6 +883,19 @@ YAML
   expect "a reference with neither tag nor digest FAILS the list" 2 "$rc" "^IMAGE-PATH FAIL 0/0: ghcr.io/openova-io/openova/fixture-bare has neither tag nor digest" "$out"
   rm "$F/clusters/_template/fixture-raw/forms.yaml" "$F/clusters/_template/fixture-raw/bare.yaml"
 
+  echo "== self-test: an image above the size limit is in no list, whichever host names it =="
+  # shellcheck disable=SC2059
+  printf "${pod}"'    - image: %s\n    - image: %s\n    - image: %s\n    - image: %s\n' vllm/vllm-openai:v1 "docker.io/michaelf34/infinity:1@${dg}" "${IMAGE_PARENT_REGISTRY}/proxy-ghcr/speaches-ai/speaches:1" docker.io/library/fixture-small:1 > "$F/clusters/_template/fixture-raw/large.yaml"
+  out="$(ls1)"; rc=$?
+  expect "the list holds the small image beside them" 0 "$rc" "^docker.io/library/fixture-small:1$" "$out"
+  for img in vllm/vllm-openai docker.io/michaelf34/infinity "${IMAGE_PARENT_REGISTRY}/proxy-ghcr/speaches-ai/speaches"; do lacks "  and not ${img}" "^${img}[:@]" "$out"; done
+  expect "  and names the ones it leaves to their origin" 0 "$rc" "^  ℹ not carried by the parent registry, fetched at their origin: 3 image(s) above the size limit: .*vllm/vllm-openai:v1" "$out"
+  rm "$F/clusters/_template/fixture-raw/large.yaml"
+  printf 'docker.io/vllm/vllm-openai:v1\n' > "${WORK}/large.txt"
+  jq '{variables: .}' "$HWDOC" > "${WORK}/tfvars.json"
+  out="$(HW_TFVARS="${WORK}/tfvars.json" HARBOR_ROBOT_TOKEN=stub bash "$0" --images "${WORK}/large.txt" 2>&1)"; rc=$?
+  expect "a list of --images that holds such an image alone probes nothing" 2 "$rc" "^IMAGE-PATH FAIL 0/0: no images extracted" "$out"
+
   echo "== self-test: a line that is not an image reference is never in the list =="
   # shellcheck disable=SC2059
   printf "${pod}"'    - image: %s\n---\n'"${pod}"'    - image: %s\n' ghcr.io/openova-io/openova/fixture-doc-a:1 localhost:5000/fixture/doc-b:1 > "$F/clusters/_template/fixture-raw/two-documents.yaml"
@@ -1024,6 +1065,7 @@ if [ "$MODE" = "resolve" ]; then "$TOOL" resolve "$RESOLVE_REF"; exit $?; fi
 if [ -n "$IMAGES_FILE" ]; then
   [ -s "$IMAGES_FILE" ] || { echo "IMAGE-PATH FAIL 0/0: no images extracted (--images file '$IMAGES_FILE' is empty or missing)"; exit 2; }
   sed '/^$/d' "$IMAGES_FILE" | sort -u > "$LIST"
+  leave_to_origin "$LIST" || exit 2
 else
   take_image_list "$LIST"; rc=$?
   cat "${WORK}/counts"
