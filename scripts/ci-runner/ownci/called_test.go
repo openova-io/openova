@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -23,15 +24,27 @@ const (
 	calledEnd   = `done > "$run/called-$stem.txt" || {`
 )
 
-// calledList runs run-workflow.sh's own list of called jobs for the workflow file of tree.
+// calledList runs run-workflow.sh's own list of called jobs for the workflow file of tree, with
+// the runner's yq and, where the host has another one (pinned_test.go), with that too: the list
+// is the same.
 func calledList(t *testing.T, tree, file string) map[string]*workflowCall {
 	t.Helper()
-	if _, err := exec.LookPath("yq"); err != nil {
-		t.Skipf("yq is not on this host: %v", err)
+	calls := calledListWith(t, os.Getenv("PATH"), tree, file)
+	if hostPath != "" {
+		if err := exec.Command("/usr/bin/env", "PATH="+hostPath, "yq", "--version").Run(); err == nil { // #nosec G204 -- the host's own yq
+			if other := calledListWith(t, hostPath, tree, file); !reflect.DeepEqual(calls, other) {
+				t.Errorf("the called jobs of %s differ between the runner's yq and this host's", file)
+			}
+		}
 	}
+	return calls
+}
+
+func calledListWith(t *testing.T, path, tree, file string) map[string]*workflowCall {
+	t.Helper()
 	run := t.TempDir()
 	cmd := exec.Command("/bin/sh", "-c", "set -eu\n"+scriptPart(t, calledStart, calledEnd)+"\nexit 1\n}") // #nosec G204 -- a part of run-workflow.sh of this tree
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "run=" + run, "SRC=" + tree, "file=" + file, "stem=w", "wf=w.yaml"}
+	cmd.Env = []string{"PATH=" + path, "run=" + run, "SRC=" + tree, "file=" + file, "stem=w", "wf=w.yaml"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the called jobs of %s: %v\n%s", file, err, out)
 	}
@@ -196,5 +209,27 @@ func TestEveryCallerOfTheRepositoryHasItsCalledJobs(t *testing.T) {
 	}
 	if n == 0 {
 		t.Error("no caller found: the test reads nothing")
+	}
+}
+
+// Before the second attempt the containers and volumes of the first one are gone: act gives a
+// called job's container the same name in both.
+func TestTheSecondAttemptFindsNoContainerOfTheFirst(t *testing.T) {
+	bin := t.TempDir()
+	put(t, filepath.Join(bin, "docker"), "#!/bin/sh\necho \"docker $*\" >> \"$said\"\n[ \"$1\" != ps ] || echo c1\n", 0o700)
+	text := slurp(t, "../run-workflow.sh")
+	names, said := filepath.Join(bin, "names"), filepath.Join(bin, "said")
+	put(t, names, "act-copy-called-build\n", 0o600)
+	script := "set -eu\nplay() { echo play >> \"$said\"; }\nsweep_services() { :; }\nsweep_leftovers() { :; }\nyq() { :; }\n" +
+		part(t, text, "remove_containers() {", "}") + "\n" + part(t, text, `if [ "$rc" -eq 75 ]; then`, "fi")
+	out, code := runScript(script, bin, "said="+said, "names_file="+names, "label=ownci.run=r-w", "rc=75", "uses_kind=false",
+		"wf=w.yaml", "WF_NAME=w", "PR=0", "HEAD_SHA=0000000", "file=w.yaml")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	want := "docker ps -aq --filter label=ownci.run=r-w\ndocker rm -f c1\n" +
+		"docker volume rm act-copy-called-build\ndocker volume rm act-copy-called-build-env\nplay\n"
+	if got := slurp(t, said); got != want {
+		t.Errorf("before the second attempt:\n%s\nwant\n%s", got, want)
 	}
 }

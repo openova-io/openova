@@ -183,12 +183,13 @@ yq -r '.jobs | to_entries[] | .key + " " + ((.value."timeout-minutes" // "") | t
 # The jobs of the local reusable workflows this one calls: act prints a called job's lines under
 # its own id, and ownci watch gives them to the calling job by the names (ownci/called.go). A
 # called job has 90 minutes when it sets no timeout-minutes; one that sets an expression (of the
-# caller's inputs) has the run's limit only.
+# caller's inputs) has the run's limit only. The tab comes from the shell: yq 4.44.3 writes "\t"
+# as a backslash and a t.
 callers="$(yq -r '.jobs | to_entries[] | select((.value.uses // "") | test("^\./")) | .key + " " + .value.uses' "$file")" || exit 1
 printf '%s\n' "$callers" | while read -r id uses; do
   [ -n "$id" ] || continue
   # shellcheck disable=SC2016 # $n is yq's
-  ID="$id" BASE="${uses##*/}" yq -r '(.name // strenv(BASE)) as $n | .jobs | to_entries[] | [strenv(ID), $n, .key, .value."timeout-minutes" // 90] | join("\t")' "${SRC:-$run/src}/$uses" || exit 1
+  ID="$id" BASE="${uses##*/}" TAB="$(printf '\t')" yq -r '(.name // strenv(BASE)) as $n | .jobs | to_entries[] | [strenv(ID), $n, .key, .value."timeout-minutes" // 90] | join(strenv(TAB))' "${SRC:-$run/src}/$uses" || exit 1
 done > "$run/called-$stem.txt" || {
   echo "run-workflow: the jobs of a workflow that $wf calls could not be read: $wf does not run"
   exit 1
@@ -309,6 +310,23 @@ pack_leftovers() {
   done
 }
 
+# remove_containers: this run's job containers go, and the two volumes of each (<name>,
+# <name>-env): act removes them when it ends a job itself, a stopped run or a job act could not
+# clean up left them (152 held 94 GB of ci-runner-1 on 3 December). Also before a second attempt:
+# act names a called job's container without the run's unique name (<caller>/<called
+# workflow>/<job>), so one the first attempt left would be in the way of the second.
+remove_containers() {
+  ids="$(docker ps -aq --filter "label=$label" 2> /dev/null || true)"
+  # shellcheck disable=SC2086 # a list of ids
+  [ -z "$ids" ] || docker rm -f $ids > /dev/null 2>&1 || true
+  if [ -s "${names_file:-}" ]; then
+    while read -r c; do
+      docker volume rm "$c" > /dev/null 2>&1 || true
+      docker volume rm "$c-env" > /dev/null 2>&1 || true
+    done < "$names_file"
+  fi
+}
+
 # A stop (a new head supersedes this one, poll.sh) or an end: the ticket goes, the containers
 # of this run's jobs go, and on the machine (host) the machines of the local pack.
 cleanup() {
@@ -317,19 +335,8 @@ cleanup() {
   [ -z "${port_locks:-}" ] || rm -rf $port_locks
   [ -z "${SRC:-}" ] || rm -rf "$SRC"
   [ -z "${metrics_pid:-}" ] || kill "$metrics_pid" 2> /dev/null || true
-  ids="$(docker ps -aq --filter "label=$label" 2> /dev/null || true)"
-  # shellcheck disable=SC2086 # a list of ids
-  [ -z "$ids" ] || docker rm -f $ids > /dev/null 2>&1 || true
-  # The two volumes of each job container (<name>, <name>-env): act removes them when it ends a
-  # job itself, a stopped run or a job act could not clean up left them (152 held 94 GB of
-  # ci-runner-1 on 3 December).
+  remove_containers
   [ -z "${events_pid:-}" ] || kill "$events_pid" 2> /dev/null || true
-  if [ -s "${names_file:-}" ]; then
-    while read -r c; do
-      docker volume rm "$c" > /dev/null 2>&1 || true
-      docker volume rm "$c-env" > /dev/null 2>&1 || true
-    done < "$names_file"
-  fi
   [ -z "${names_file:-}" ] || rm -f "$names_file"
   # Only a host run that held the machine may clear the pack's machines: a run still waiting in
   # the queue that is stopped must not touch the machines of the install that runs (it did once,
@@ -539,6 +546,7 @@ if [ "$rc" -eq 75 ]; then
       printf '%s\n' "$before" | grep -q -x -F -- "$c" || kind delete cluster --name "$c" > /dev/null 2>&1 || true
     done
   fi
+  remove_containers
   sweep_services
   sweep_leftovers
   play || rc=$?

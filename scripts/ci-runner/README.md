@@ -457,6 +457,9 @@ without its checkouts, never over a file that is newer here. For each new machin
    above and fills the new machine's registry caches and act's caches from its own, over the
    private network. The release keys never leave the first machine: releases run there alone.
 
+The tests of `ownci` run the scripts' yq calls with the yq of `versions.env`: a host that has
+another version fetches that one (checked) into its cache folder. A runner machine tests with its own.
+
 `install.sh` installs Docker, act, Go, Helm, yq, kubectl, OpenTofu, kind, Node at the versions
 of `versions.env` (each checked against its published checksum), sets the DNS resolvers and
 pip's system install, builds `ownci` (Go, standard library only) and the job image
