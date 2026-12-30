@@ -222,6 +222,12 @@ play() {
       copts="$copts -v $run/dispatch:/ownci-dispatch"
     fi
   fi
+  # The machine's stored OpenTofu, read only, for a light job of a push or a dispatch: the
+  # workflows of a release take it from there (stored-tofu.sh, which checks it). A job on the
+  # machine sees it as it is. Without the file docker would make a folder of that name.
+  if [ "$EVENT" != pull_request ] && [ "$onhost" != true ] && [ -f /usr/local/bin/tofu ]; then
+    copts="$copts -v /usr/local/bin/tofu:/usr/local/bin/tofu:ro"
+  fi
   if [ -n "${LOCAL_PACK_REGISTRY_MIRROR:-}" ]; then
     set -- "$@" --env "LOCAL_PACK_REGISTRY_MIRROR=$LOCAL_PACK_REGISTRY_MIRROR"
   fi

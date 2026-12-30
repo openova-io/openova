@@ -277,11 +277,9 @@ jobs:
           [ "$RESUME" = true ] || bash scripts/sovereign-lifecycle.sh rules week "$STARTED" "$STAGE_EXIT" "$commit" "$BIRTH_COMMIT" "$INSTALLS"
           { echo "id=$id"; echo "commit=$commit"; } >> "$GITHUB_OUTPUT"
           echo "Candidate: rc/$id at $commit" >> "$GITHUB_STEP_SUMMARY"
-      - name: Install OpenTofu (the cloud-init render)
+      - name: OpenTofu from the check machine's store (the cloud-init render)
         if: github.event_name == 'workflow_dispatch'
-        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
-        with:
-          tofu_version: 1.11.6
+        run: sh scripts/ci-runner/stored-tofu.sh
       - name: "Flight: the cloud-init size gate on the candidate (32 KiB of node start-up data)"
         id: size
         if: github.event_name == 'workflow_dispatch'
