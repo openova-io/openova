@@ -364,12 +364,8 @@ func isLeftOut(r ref) bool {
 	return false
 }
 
-// valuesImages returns the images the values file of a chart names: each map
-// with a repository and a tag or a digest, joined, with its registry in front
-// when it has one, and each text that is a whole reference (handedImage). They
-// are the images the chart can start, whatever its switches say today. A chart
-// without the file names none.
-func valuesImages(file string) ([]string, error) {
+// readValues reads the values file of a chart; a chart without one has none.
+func readValues(file string) (map[string]interface{}, error) {
 	raw, err := os.ReadFile(file) // #nosec G304 -- the values of the chart just fetched
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -378,9 +374,14 @@ func valuesImages(file string) ([]string, error) {
 		return nil, err
 	}
 	var values map[string]interface{}
-	if err := yaml.Unmarshal(raw, &values); err != nil {
-		return nil, err
-	}
+	return values, yaml.Unmarshal(raw, &values)
+}
+
+// valuesImages returns the images the values of a chart name: each map
+// with a repository and a tag or a digest, joined, with its registry in front
+// when it has one, and each text that is a whole reference (handedImage). They
+// are the images the chart can start, whatever its switches say today.
+func valuesImages(values map[string]interface{}) []string {
 	var out []string
 	var walk func(v interface{})
 	walk = func(v interface{}) {
@@ -403,7 +404,7 @@ func valuesImages(file string) ([]string, error) {
 		}
 	}
 	walk(values)
-	return out, nil
+	return out
 }
 
 // pairedImage joins the registry, repository, tag and digest of one map of a
@@ -431,13 +432,9 @@ func pairedImage(m map[string]interface{}) string {
 // ownImages are the images of valuesImages that name their registry, without
 // those of leftOut. A name without one gets its registry from another value of
 // the chart, which only a rendering joins: it is no reference by itself.
-func ownImages(file string) ([]string, error) {
-	all, err := valuesImages(file)
-	if err != nil {
-		return nil, err
-	}
+func ownImages(values map[string]interface{}) ([]string, error) {
 	var out []string
-	for _, im := range all {
+	for _, im := range valuesImages(values) {
 		host, _, _ := strings.Cut(im, "/")
 		r, err := parseRef(im)
 		if err != nil {

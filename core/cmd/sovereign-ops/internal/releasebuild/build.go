@@ -27,8 +27,9 @@
 // whoever publishes it, which is the image of the Jobs and Pods a controller
 // starts (refs.go, handedImages; one that is named and cannot be a member
 // fails the build);
-// every image the values.yaml of a chart names, whether a rendering starts it
-// or not, save those of leftOut (refs.go, ownImages);
+// every image the values.yaml of a chart names, with the values of its slot over
+// it, whether a rendering starts it or not, save those of leftOut (refs.go,
+// ownImages);
 // every image of its Chart.yaml annotation
 // artifacthub.io/images, of the kit's plain manifests and of its image
 // overrides; every Crossplane package of the kit;
@@ -347,16 +348,10 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 	for _, im := range annotated {
 		out = append(out, found{im, j.where + ": " + j.r.String() + " Chart.yaml"})
 	}
-	// A rendering shows only what its values switch on. A chart may start more
-	// on an installation (a binding, a switch, the form an Organization gets of
-	// a chart that is also a slot): its own values name those images.
 	where := j.where + ": " + j.r.String() + " values.yaml"
-	own, err := ownImages(filepath.Join(dir, "values.yaml"))
+	defaults, err := readValues(filepath.Join(dir, "values.yaml"))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", where, err)
-	}
-	for _, im := range own {
-		out = append(out, found{im, where})
 	}
 	type rendering struct {
 		release, namespace, where string
@@ -381,6 +376,24 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 	}
 	if len(j.slots) == 0 {
 		todo = append(todo, rendering{path.Base(j.r.Repo), "default", j.where + " rendered with its defaults", nil})
+	}
+	// A rendering shows only what its values switch on. A chart may start more
+	// on an installation (a binding, a switch, the form an Organization gets of
+	// a chart that is also a slot): the values it is installed with, the slot's
+	// over its own, name those images. A default that every slot replaces is
+	// pulled by nothing.
+	seen := map[string]bool{}
+	for _, t := range todo {
+		own, err := ownImages(mergeValues(defaults, t.values))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", where, err)
+		}
+		for _, im := range own {
+			if !seen[im] {
+				seen[im] = true
+				out = append(out, found{im, where})
+			}
+		}
 	}
 	for i, t := range todo {
 		file := ""

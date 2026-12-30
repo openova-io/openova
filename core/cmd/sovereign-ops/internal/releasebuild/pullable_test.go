@@ -307,11 +307,11 @@ func (p *pullable) judge(t *testing.T, name string, j *chartJob, choices []choic
 		p.list(t, f.value)
 	}
 	file := filepath.Join(chart, "values.yaml")
-	own, err := valuesImages(file)
+	own, err := readValues(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, im := range own {
+	for _, im := range valuesImages(own) {
 		p.name(t, im, name+" values.yaml")
 	}
 	bases := []map[string]interface{}{nil}
