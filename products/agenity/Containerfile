@@ -146,14 +146,16 @@ RUN pip3 install --no-cache-dir --only-binary :all: --require-hashes -r /opt/age
 # at /usr/bin/claude (the path internal/ptyhost/agentcatalog expects) so a
 # BareExec spawn of the `claude-code` flavor works out of the box. node 22 is
 # the floor for the modern agent CLIs (#741). The checksum is the one that nodejs.org
-# publishes for this archive in SHASUMS256.txt.
+# publishes for this archive in SHASUMS256.txt. The archive names an owner by number, and root's
+# tar would keep it: --no-same-owner gives the files to root, so that no user who ever gets
+# that number owns the programs here.
 ARG NODE_VERSION=22.14.0
 ARG NODE_SHA256=9d942932535988091034dc94cc5f42b6dc8784d6366df3a36c4c9ccb3996f0c2
 RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz" \
       -o /tmp/node.tar.gz \
  && echo "${NODE_SHA256}  /tmp/node.tar.gz" | sha256sum -c - \
  && mkdir -p /opt/node \
- && tar -xzf /tmp/node.tar.gz -C /opt/node --strip-components=1 \
+ && tar -xzf /tmp/node.tar.gz --no-same-owner -C /opt/node --strip-components=1 \
  && rm /tmp/node.tar.gz \
  && ln -sf /opt/node/bin/node /usr/local/bin/node \
  && ln -sf /opt/node/bin/npm  /usr/local/bin/npm \

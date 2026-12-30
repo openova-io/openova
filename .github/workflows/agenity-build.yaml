@@ -161,9 +161,10 @@ jobs:
           [ "$who" = 1000:1000 ] || { echo "FAIL: the image runs as ${who}, not as its user 1000:1000"; exit 1; }
           "${run[@]}" --entrypoint sh "$IMG" -c 'touch "$HOME/.local/state/chepherd/try" "$HOME/try"' \
             || { echo "FAIL: the user of the image cannot write in its home"; exit 1; }
-          # The agents' programs, the page that the daemon serves, and the daemon itself.
+          # The agents' programs and the Node runtime under them (all of /opt), the page
+          # that the daemon serves, and the daemon itself.
           # An owner can make a read-only file writable again, so the owner counts too.
-          loose="$("${run[@]}" --entrypoint find "$IMG" /opt/agent-tools /app /usr/local/bin \
+          loose="$("${run[@]}" --entrypoint find "$IMG" /opt /app /usr/local/bin \
             \( ! -user 0 -o ! -type l -writable \) -print -quit)" \
             || { echo "FAIL: cannot look through the programs and the page of the image"; exit 1; }
           [ -z "$loose" ] || { echo "FAIL: an agent could change ${loose}"; exit 1; }
