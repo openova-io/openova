@@ -21,8 +21,26 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/oidcprovider"
 )
+
+// newOIDCProvider is the provider for its one client, Keycloak's identity
+// broker: the client id is the alias of the identity provider in the realm, and
+// the broker's endpoint for that alias is the only address a code is sent to.
+func newOIDCProvider(issuerURL, clientSecret string, signer *handoverjwt.Signer, organizationConsole func(host string) bool, log *slog.Logger) *oidcprovider.Provider {
+	clientID := env("CATALYST_PIN_BROKER_CLIENT_ID", "catalyst-pin")
+	return &oidcprovider.Provider{
+		IssuerURL:                issuerURL,
+		ExpectedClientID:         clientID,
+		RedirectURI:              auth.BrokerRedirectURI(clientID),
+		ExpectedClientSecret:     clientSecret,
+		Signer:                   signer,
+		SessionSubjectFromCookie: makeSessionValidator(signer, handler.SessionIssuer(), log),
+		OrganizationConsole:      organizationConsole,
+	}
+}
 
 // makeSessionValidator returns a closure satisfying
 // oidcprovider.Provider.SessionSubjectFromCookie.

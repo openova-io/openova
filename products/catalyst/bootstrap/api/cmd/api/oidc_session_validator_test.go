@@ -61,3 +61,19 @@ func TestMakeSessionValidator_AcceptsOnlyASession(t *testing.T) {
 		}
 	}
 }
+
+// The provider the binary runs accepts the address the realm import gives
+// Keycloak's broker, and asks the index it is handed for the consoles.
+func TestNewOIDCProvider_IsWiredToTheRealmsBroker(t *testing.T) {
+	t.Setenv("SOVEREIGN_FQDN", "sovereign.example")
+	t.Setenv("CATALYST_KC_PUBLIC_ADDR", "")
+	t.Setenv("CATALYST_KC_REALM", "acme")
+	t.Setenv("CATALYST_PIN_BROKER_CLIENT_ID", "")
+	p := newOIDCProvider("https://api.sovereign.example", "test-only", nil, func(host string) bool { return host == "console.a.example" }, slog.Default())
+	if want := "https://auth.sovereign.example/realms/acme/broker/catalyst-pin/endpoint"; p.RedirectURI != want {
+		t.Errorf("RedirectURI %q, want %q", p.RedirectURI, want)
+	}
+	if p.ExpectedClientID != "catalyst-pin" || !p.OrganizationConsole("console.a.example") || p.OrganizationConsole("console.b.example") {
+		t.Errorf("client %q, or the index of consoles is not asked", p.ExpectedClientID)
+	}
+}

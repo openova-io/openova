@@ -598,15 +598,7 @@ func main() {
 		}
 		clientSecret := secretfile.ReadOrWarn(secretfile.ClientSecretKey, log.Warn)
 		if signer := h.GetHandoverSigner(); signer != nil && issuerURL != "" && clientSecret != "" {
-			oidcProv = &oidcprovider.Provider{
-				IssuerURL:                issuerURL,
-				ExpectedClientID:         env("CATALYST_PIN_BROKER_CLIENT_ID", "catalyst-pin"),
-				RedirectURI:              auth.BrokerRedirectURI(env("CATALYST_PIN_BROKER_CLIENT_ID", "catalyst-pin")),
-				ExpectedClientSecret:     clientSecret,
-				Signer:                   signer,
-				SessionSubjectFromCookie: makeSessionValidator(signer, handler.SessionIssuer(), log),
-				OrganizationConsole:      tenants.ServesSignInStep,
-			}
+			oidcProv = newOIDCProvider(issuerURL, clientSecret, signer, tenants.ServesSignInStep, log)
 			log.Info("oidc-provider: routes wired", "issuer", issuerURL)
 		} else {
 			log.Warn("oidc-provider: env set but signer / issuer / secret missing — routes NOT wired",
