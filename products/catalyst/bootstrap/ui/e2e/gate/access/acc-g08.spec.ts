@@ -1,5 +1,6 @@
-// Gate check ACC-G08, a database session without a visible credential (ACC-132), in the primary region and a
-// namespace of its own. A PostgreSQL instance of bp-postgres (tests/acceptance/sovereign/fixtures/access/db-target.yaml)
+// Gate check ACC-G08, a database session without a visible credential (ACC-132), in the primary region and the
+// namespace of an Organization of its own. A PostgreSQL instance of bp-postgres
+// (tests/acceptance/sovereign/fixtures/access/db-target.yaml)
 // binds its database app to OpenBao for the service account access-session, in modes ro and rw; its target of kind
 // database offers ro and rw. The target is Ready with no OpenBao role and no finalizer; a grant for a mode the target
 // does not offer is Invalid; a grant for ro, opened from /connect, runs the typed query as an OpenBao user that is a
@@ -16,7 +17,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, expect, consoleURL, openHost, pressInCanvas, typeIntoCanvas } from '../fixtures.ts'
-import { apply, kubectl, read } from './helpers.ts'
+import { apply, askOrganization, databaseReady, kubectl, organizationDone, read, removeOrganization } from './helpers.ts'
 
 const REGION = 'a' // the controller runs in the primary region only (decision A21)
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../..')
@@ -36,7 +37,7 @@ interface Container {
 }
 
 test('ACC-G08 A database session without a visible credential: the target of kind database is Ready with no OpenBao role, a grant for a mode it does not offer is Invalid, a session under a grant for ro runs the typed query as an OpenBao user of app_ro alone under its own application name, its tool container holds no credential, mounts nothing and has no shell, its policy reaches the instance on 5432 and the exec gateway on 8443 alone, and the end closes it and removes its pod; the database user, whose password the person set inside, is gone after the person ends a session and after a session pod is deleted, and that password is refused', async ({ page }) => {
-  test.setTimeout(25 * 60_000)
+  test.setTimeout(55 * 60_000) // the Organization may take 30 of them
   const run = `g08${Date.now().toString(36)}`
   const ns = `acc-g08-${run}`
   const marker = `acc-g08-${run}`
@@ -90,16 +91,13 @@ test('ACC-G08 A database session without a visible credential: the target of kin
     await expect(elsewhere(s.user, password, 'select 1'), `${kind}: the password set inside, after the close`)
       .rejects.toThrow(`password authentication failed for user "${s.user}"`)
   }
-  await kubectl(REGION, ['create', 'namespace', ns])
+  let passed = false
   try {
-    // The tier from which OpenBao is reached on 8200 and to which it sends on 5432 (platform/network-policies).
-    await kubectl(REGION, ['label', 'namespace', ns, 'openova.io/tier=org'])
+    // The namespace of an Organization of the check's own: its tier is the one from which OpenBao is reached and to
+    // which it sends on 5432 (platform/network-policies), and only the platform sets it.
+    await organizationDone(page, REGION, ns, (await askOrganization(page, ns)).id)
     await kubectl(REGION, [FLUX, 'apply', '--server-side', '--field-manager=acc-g08', '-l', 'acc-g08/part=database', '-f', file])
-    await expect.poll(async () => [
-      await jsonpath('helmrelease', CLUSTER, '.status.conditions[?(@.type=="Ready")].status'),
-      await jsonpath('clusters.postgresql.cnpg.io', CLUSTER, '.status.readyInstances'),
-      (await kubectl(REGION, ['-n', ns, 'get', 'jobs', '-l', `secrets.openova.io/db-cluster=${CLUSTER}`, '-o', 'jsonpath={.items[*].status.succeeded}'])).trim(),
-    ], { message: 'the release Ready, its one instance ready and its OpenBao binder done', timeout: 600_000 }).toEqual(['True', '1', '1'])
+    await expect.poll(() => databaseReady(REGION, ns, CLUSTER), { message: 'the release Ready, its one instance ready and its OpenBao binder done', timeout: 600_000 }).toEqual(['True', '1', '1'])
     await kubectl(REGION, [FLUX, 'apply', '--server-side', '--field-manager=acc-g08', '-l', 'acc-g08/part=target', '-f', file])
     await expect.poll(async () => (await read(REGION, 'accesstarget', 'g08-db', ns))?.status?.conditions?.find((c) => c.type === 'Ready')?.status,
       { message: 'the target Ready', timeout: 120_000 }).toBe('True')
@@ -187,7 +185,9 @@ test('ACC-G08 A database session without a visible credential: the target of kin
     await expect.poll(async () => (await read(REGION, 'accesssession', name2, ns))?.status, { message: 'the session whose pod was deleted', timeout: 120_000 })
       .toMatchObject({ phase: 'Closed', endReason: 'pod-failed' })
     await ended('the pod deleted', second, `${run}-pod`)
+    passed = true
   } finally {
-    await kubectl(REGION, ['delete', 'namespace', ns, '--wait=false', '--ignore-not-found'])
+    const left = await removeOrganization(page, REGION, ns, 'acc-g08/part=database')
+    if (passed) expect(left, 'what the check could not delete').toEqual([])
   }
 })

@@ -1069,6 +1069,7 @@ jobs:
               second) want="sovereign-admins sovereign-viewers" ;; # the realm's default group is sovereign-viewers
               viewer) want="sovereign-viewers" ;;
             esac
+            tier=owner; [ "$role" != viewer ] || tier=viewer
             user="gate-$GATE_RUN-$role@$fqdn"
             uid="$(kc create users -r sovereign -s "username=$user" -s "email=$user" -s enabled=true -s emailVerified=true -i)" \
               || stop "the user $user could not be created"
@@ -1085,7 +1086,7 @@ jobs:
             # 3. Its console session, minted with the Sovereign's own signer as for FND-G07. It lives as long as the
             # harness may run (the time limit in 4), and twenty minutes for the two installs before it.
             ( umask 077; kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
-                | "$bin" mint-session --key - --issuer "$issuer" --email "$user" --ttl "$((${GATE_HARNESS_MINUTES:-140} + 20))m" > "$d/sessions/$role" ) \
+                | "$bin" mint-session --key - --issuer "$issuer" --email "$user" --ttl "$((${GATE_HARNESS_MINUTES:-140} + 20))m" --tier "$tier" > "$d/sessions/$role" ) \
               || stop "the session of $user could not be minted"
             [ -s "$d/sessions/$role" ] || stop "the session of $user is empty"
           done

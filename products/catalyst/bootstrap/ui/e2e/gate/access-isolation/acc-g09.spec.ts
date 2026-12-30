@@ -20,8 +20,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { APIRequestContext, BrowserContext, Page } from '@playwright/test'
 import { test, expect, consoleURL, hostURL, openHost, pressInCanvas, typeIntoCanvas } from '../fixtures.ts'
-import { deleteOrg, mintSession, selfId, sessionContext, until, waitGone, whoami } from '../organizations/lib.ts'
-import { apply, kubectl, read } from '../access/helpers.ts'
+import { deleteOrg, mintSession, selfId, sessionContext, waitGone, whoami } from '../organizations/lib.ts'
+import { apply, askOrganization, databaseReady, kubectl, organizationDone, read } from '../access/helpers.ts'
 
 const REGION = 'a' // the access controller runs in the primary region only (decision A21)
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../..')
@@ -150,8 +150,6 @@ test('ACC-G09 Organization isolation: an identity of Organization A sees no targ
       targetRef: { name: target }, subject: { email: subject.toLowerCase() }, account: 'ro',
       reason: 'Gate check ACC-G09, Organization isolation', window: { notBefore: at(-1), notAfter: at(45) },
       approvals: [{ by: 'acc-g09-approver@example.org', at: at(-1) }] } })
-  const jsonpath = async (o: Org, kind: string, name: string, path: string) =>
-    (await kubectl(REGION, ['-n', o.namespace, 'get', kind, name, '-o', `jsonpath={${path}}`])).trim()
   // The address of the primary instance of an Organization, read with the pod asserted Ready at that moment: a timeout
   // towards an instance that does not listen proves nothing (ACC-G05 refuses such a dial for that reason).
   const primaryIP = async (o: Org) => {
@@ -203,26 +201,8 @@ test('ACC-G09 Organization isolation: an identity of Organization A sees no targ
   let passed = false
   try {
     // The two Organizations, through the console API, as the network area's isolation journey creates them.
-    for (const o of orgs) {
-      const r = await page.request.post(consoleURL('/api/v1/organizations'), { headers: { 'Content-Type': 'application/json' },
-        data: { subdomain: o.slug, admin_email: `${o.slug}@acceptance.invalid`, kind: 'internal', plan_slug: 'm' }, timeout: 120_000 })
-      expect(r.status(), `POST /api/v1/organizations (${o.label}, ${o.slug}): ${(await r.text()).slice(0, 300)}`).toBe(202)
-      const v = (await r.json()) as { org_tenant_id?: string; tenant_namespace?: string }
-      o.id = v.org_tenant_id ?? ''
-      o.namespace = v.tenant_namespace ?? ''
-      expect([o.id, o.namespace], `the id and the tenant namespace of ${o.label}`).toEqual([expect.stringMatching(/./), expect.stringMatching(/./)])
-    }
-    for (const o of orgs) {
-      const state = await until(`the Organization ${o.slug} done or failed`, async () => {
-        const r = await page.request.get(consoleURL(`/api/v1/organizations/${encodeURIComponent(o.id)}`), { headers: { Accept: 'application/json' }, timeout: 120_000 })
-        if (r.status() !== 200) return null
-        const v = (await r.json()) as { state?: string; last_error?: string }
-        return v.state === 'done' || v.state === 'failed' ? v : null
-      }, 30 * 60_000, 10_000)
-      expect(state, `the Organization ${o.label} (${o.slug})`).toMatchObject({ state: 'done' })
-      expect((await kubectl(REGION, ['get', 'namespace', o.namespace, '-o', 'jsonpath={.metadata.labels.openova\\.io/organization}'])).trim(),
-        `the Organization of the namespace ${o.namespace}`).toBe(o.slug)
-    }
+    for (const o of orgs) Object.assign(o, await askOrganization(page, o.slug))
+    for (const o of orgs) await organizationDone(page, REGION, o.slug, o.id)
 
     // The database and its target in each Organization.
     for (const o of orgs) {
@@ -235,11 +215,7 @@ test('ACC-G09 Organization isolation: an identity of Organization A sees no targ
       await kubectl(REGION, [FLUX, 'apply', '--server-side', '--field-manager=acc-g09', '-l', 'acc-g09/part=database', '-f', o.file])
     }
     for (const o of orgs) {
-      await expect.poll(async () => [
-        await jsonpath(o, 'helmrelease', CLUSTER, '.status.conditions[?(@.type=="Ready")].status'),
-        await jsonpath(o, 'clusters.postgresql.cnpg.io', CLUSTER, '.status.readyInstances'),
-        (await kubectl(REGION, ['-n', o.namespace, 'get', 'jobs', '-l', `secrets.openova.io/db-cluster=${CLUSTER}`, '-o', 'jsonpath={.items[*].status.succeeded}'])).trim(),
-      ], { message: `${o.label}: the release Ready, its one instance ready and its OpenBao binder done`, timeout: 600_000 }).toEqual(['True', '1', '1'])
+      await expect.poll(() => databaseReady(REGION, o.namespace, CLUSTER), { message: `${o.label}: the release Ready, its one instance ready and its OpenBao binder done`, timeout: 600_000 }).toEqual(['True', '1', '1'])
       await kubectl(REGION, [FLUX, 'apply', '--server-side', '--field-manager=acc-g09', '-l', 'acc-g09/part=target', '-f', o.file])
       await expect.poll(async () => (await read(REGION, 'accesstarget', o.target, o.namespace))?.status?.conditions?.find((c) => c.type === 'Ready')?.status,
         { message: `the target of ${o.label} Ready`, timeout: 120_000 }).toBe('True')

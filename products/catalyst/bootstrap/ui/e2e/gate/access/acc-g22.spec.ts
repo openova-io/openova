@@ -1,5 +1,6 @@
-// Gate check ACC-G22, the graphical database tool (ACC-213), in the primary region and a namespace of its own. The
-// PostgreSQL instance of the fixture of ACC-G08 (tests/acceptance/sovereign/fixtures/access/db-target.yaml) binds
+// Gate check ACC-G22, the graphical database tool (ACC-213), in the primary region and the
+// namespace of an Organization of its own. The PostgreSQL instance of the fixture of ACC-G08
+// (tests/acceptance/sovereign/fixtures/access/db-target.yaml) binds
 // its database app to OpenBao in modes ro and rw; the check's own target of kind database names the tool desktop.
 // The target is Ready; a session under a grant for ro, opened from /connect, connects over VNC and shows the
 // graphical client (pgweb in a kiosk browser), which is logged in to the instance as an OpenBao user that is a member
@@ -19,7 +20,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, expect, consoleURL, openHost } from '../fixtures.ts'
-import { apply, kubectl, read } from './helpers.ts'
+import { apply, askOrganization, databaseReady, kubectl, organizationDone, read, removeOrganization } from './helpers.ts'
 
 const REGION = 'a' // the controller runs in the primary region only
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../..')
@@ -40,7 +41,7 @@ interface Container {
 }
 
 test('ACC-G22 A graphical database tool: a target of kind database that names the tool desktop is Ready, a session under a grant for ro connects over VNC to the graphical client, which is logged in as an OpenBao user of app_ro alone under the session\'s application name, its tool container runs the desktop image, holds no credential and mounts the session\'s /tmp alone, its policy reaches the instance on 5432 alone, and the end closes it and removes its pod', async ({ page }) => {
-  test.setTimeout(20 * 60_000)
+  test.setTimeout(50 * 60_000) // the Organization may take 30 of them
   const run = `g22${Date.now().toString(36)}`
   const ns = `acc-g22-${run}`
   const version = /^version:\s*(\S+)\s*$/m.exec(readFileSync(CHART, 'utf8'))?.[1]
@@ -64,20 +65,15 @@ test('ACC-G22 A graphical database tool: a target of kind database that names th
       targetRef: { name: 'g22-db' }, subject: { email: (me.email ?? '').toLowerCase() }, account: 'ro',
       reason: 'Gate check ACC-G22, a graphical database tool', window: { notBefore: at(-1), notAfter: at(30) },
       approvals: [{ by: 'acc-g22-approver@example.org', at: at(-1) }] } }
-  const jsonpath = async (kind: string, name: string, path: string) =>
-    (await kubectl(REGION, ['-n', ns, 'get', kind, name, '-o', `jsonpath={${path}}`])).trim()
   const superuser = async (sql: string) =>
     (await kubectl(REGION, ['-n', ns, 'exec', `${CLUSTER}-1`, '-c', 'postgres', '--', 'psql', '-d', 'app', '-tAX', '-c', sql])).trim()
-  await kubectl(REGION, ['create', 'namespace', ns])
+  let passed = false
   try {
-    // The tier from which OpenBao is reached on 8200 and to which it sends on 5432 (platform/network-policies).
-    await kubectl(REGION, ['label', 'namespace', ns, 'openova.io/tier=org'])
+    // The namespace of an Organization of the check's own: its tier is the one from which OpenBao is reached and to
+    // which it sends on 5432 (platform/network-policies), and only the platform sets it.
+    await organizationDone(page, REGION, ns, (await askOrganization(page, ns)).id)
     await kubectl(REGION, [FLUX, 'apply', '--server-side', '--field-manager=acc-g22', '-l', 'acc-g08/part=database', '-f', file])
-    await expect.poll(async () => [
-      await jsonpath('helmrelease', CLUSTER, '.status.conditions[?(@.type=="Ready")].status'),
-      await jsonpath('clusters.postgresql.cnpg.io', CLUSTER, '.status.readyInstances'),
-      (await kubectl(REGION, ['-n', ns, 'get', 'jobs', '-l', `secrets.openova.io/db-cluster=${CLUSTER}`, '-o', 'jsonpath={.items[*].status.succeeded}'])).trim(),
-    ], { message: 'the release Ready, its one instance ready and its OpenBao binder done', timeout: 600_000 }).toEqual(['True', '1', '1'])
+    await expect.poll(() => databaseReady(REGION, ns, CLUSTER), { message: 'the release Ready, its one instance ready and its OpenBao binder done', timeout: 600_000 }).toEqual(['True', '1', '1'])
     await apply(REGION, [target], true)
     await expect.poll(async () => (await read(REGION, 'accesstarget', 'g22-db', ns))?.status?.conditions?.find((c) => c.type === 'Ready')?.status,
       { message: 'the target that names the tool desktop, Ready', timeout: 120_000 }).toBe('True')
@@ -140,7 +136,9 @@ test('ACC-G22 A graphical database tool: a target of kind database that names th
     await expect.poll(async () => (await read(REGION, 'accesssession', name, ns))?.status, { message: 'the session', timeout: 60_000 })
       .toMatchObject({ phase: 'Closed', endReason: 'user' })
     await expect.poll(async () => read(REGION, 'pod', `access-${uid}`, ns), { message: 'the session pod', timeout: 60_000 }).toBeNull()
+    passed = true
   } finally {
-    await kubectl(REGION, ['delete', 'namespace', ns, '--wait=false', '--ignore-not-found'])
+    const left = await removeOrganization(page, REGION, ns, 'acc-g08/part=database')
+    if (passed) expect(left, 'what the check could not delete').toEqual([])
   }
 })

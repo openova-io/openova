@@ -1006,7 +1006,7 @@ kc() { # kcadm.sh inside region A's identity provider; the password never leaves
     exec "$k" "$@" --config "$c"' sh "$@"
 }
 
-mint() { # $1 the e-mail, or empty for the owner session as scripts/acceptance-sovereign.sh mints it
+mint() { # $1 the e-mail, or empty for the owner session as scripts/acceptance-sovereign.sh mints it; $2 the life, $3 the tier
   local issuer signer
   issuer="$(kubectl --kubeconfig "$KA" -n catalyst-system get deploy catalyst-api \
     -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="CATALYST_PIN_ISSUER")].value}')"
@@ -1016,7 +1016,7 @@ mint() { # $1 the e-mail, or empty for the owner session as scripts/acceptance-s
   signer="${signer:-/var/lib/catalyst/handover-jwt-private.pem}"
   if [ -n "${1:-}" ]; then
     kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
-      | sovereign-acceptance mint-session --key - --issuer "$issuer" --email "$1" --ttl "${2:-1h}"
+      | sovereign-acceptance mint-session --key - --issuer "$issuer" --email "$1" --ttl "${2:-1h}" --tier "${3:-owner}"
   else
     kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
       | sovereign-acceptance mint-session --key - --issuer "$issuer"
@@ -1374,6 +1374,7 @@ browser_prepare() { # the three users of the run and their sessions; on a failur
   for role in run second viewer; do
     # the realm puts every new user into its default group sovereign-viewers
     case "$role" in run) want="sovereign-admins sovereign-viewers" ;; second) want="sovereign-admins sovereign-viewers" ;; viewer) want="sovereign-viewers" ;; esac
+    tier=owner; [ "$role" != viewer ] || tier=viewer
     user="gate-$GATE_RUN-$role@$BROWSER_FQDN"
     BROWSER_WHY="the user gate-$GATE_RUN-$role could not be created"
     uid="$(kc create users -r sovereign -s "username=$user" -s "email=$user" -s enabled=true -s emailVerified=true -i < /dev/null)" || return 1
@@ -1389,7 +1390,7 @@ browser_prepare() { # the three users of the run and their sessions; on a failur
     [ "$have" = "$want " ] || return 1
     BROWSER_WHY="no session could be made for the user gate-$GATE_RUN-$role"
     # A session lives as long as browser_wait waits for the harness, and ten minutes for what lies before and after.
-    ( umask 077; mint "$user" "$((${GATE_BROWSER_MINUTES:-150} + 10))m" > "$SHARED/sessions/$role" ) < /dev/null || return 1
+    ( umask 077; mint "$user" "$((${GATE_BROWSER_MINUTES:-150} + 10))m" "$tier" > "$SHARED/sessions/$role" ) < /dev/null || return 1
     [ -s "$SHARED/sessions/$role" ] || return 1
   done
   BROWSER_WHY=""
@@ -2397,7 +2398,7 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
     ( set +e
       SHARED="$B/shared" SCRATCH="$B/scratch" SECRET_DIR="$B" ENV_LABEL=envone GATE_RUN=74 GATE_BROWSER_CHECKS="$CHECKS"
       GATE_BROWSER_START_SECONDS=0
-      mint() { [ "$2" = 160m ] && echo "session of $1"; }
+      mint() { echo "$1 $2 $3" >> "$B/log/mint"; echo "session of $1"; }
       kc() {
         local a="$*" id f
         echo "$a" >> "$B/log/kc"
@@ -2427,6 +2428,8 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
   ok $? "browser: a failed test's screenshot is printed, its trace with the session never is"
   [ "$(browser_left b1)" = "$KEPT" ] && [ "$(grep -c '^create users' "$T/b1/log/kc")" = 3 ] && [ ! -e "$T/b1/shared/sessions" ] && [ -e "$T/b1/shared/browser.go" ]
   ok $? "browser: the three users of the run and a left-over one are deleted, a user of another name is kept, no session file is left"
+  [ "$(sed 's/^gate-74-//; s/@[^ ]*//' "$T/b1/log/mint" | tr '\n' ',')" = "run 160m owner,second 160m owner,viewer 160m viewer," ]
+  ok $? "browser: each session lives ten minutes longer than the wait for the harness, and the viewer's has the tier viewer"
   browser_case b2 ':'
   grep -qx 'GATE-OUTPUT not_run=the browser container did not start' "$T/b2/out" && ! grep -q 'GATE-FILE-BEGIN results/' "$T/b2/out" && [ "$(browser_left b2)" = "$KEPT" ]
   ok $? "browser: a browser container that does not start is said as the reason, no result is printed, the users are deleted"
