@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T12:00:06Z` |
+| Last refreshed | `2026-12-30T12:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-30T12:01 | [#11813](https://github.com/openova-io/openova/pull/11813) | #7087 | docs(protocol): how a task is delivered, from an issue to a  |
 | 2026-12-30T11:49 | [#11811](https://github.com/openova-io/openova/pull/11811) | #7087 | docs(plan): rows for the repair of the check and delivery pi |
 | 2026-12-30T11:27 | [#11807](https://github.com/openova-io/openova/pull/11807) | #7087 | docs(plan): drop 17 not-started rows that no user would noti |
 | 2026-12-30T10:39 | [#11806](https://github.com/openova-io/openova/pull/11806) | #7087 | fix(guards): the wait of an Organization's change for the ch |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-30T02:11 | [#11776](https://github.com/openova-io/openova/pull/11776) | #7087 | docs(plan): rows for six faults that the acceptance suite's  |
 | 2026-12-30T03:49 | [#11775](https://github.com/openova-io/openova/pull/11775) | #7087 | fix(sovereign): Applications, compliance pages and a new Org |
 | 2026-12-30T01:55 | [#11774](https://github.com/openova-io/openova/pull/11774) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
-| 2026-12-30T04:20 | [#11773](https://github.com/openova-io/openova/pull/11773) | #7087 | fix(access): a recorded access session is stored, sealed and |
 
 ---
 
