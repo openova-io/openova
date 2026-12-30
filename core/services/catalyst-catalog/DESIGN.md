@@ -62,17 +62,29 @@ versions. This matches `docs/ARCHITECTURE.md` §5.4.
 
 ## Auth model
 
-Catalyst-catalog is intended to run **behind catalyst-api** (Cilium
-Gateway HTTPRoute proxy). Catalyst-api validates the Keycloak JWT
-against JWKS and forwards the request. Catalog-svc parses the JWT
-payload (3 base64url segments + `exp` check) for `Claims.Groups[]` /
-`Claims.Org` to compute the caller's visible Orgs.
+The service is reached in two ways: through catalyst-api, which passes the
+caller's own token on, and through the HTTPRoute `/api/v1/catalog` on the API's
+host. It checks the token itself on every request, as catalyst-api does; both
+use the packages `core/services/shared/sessions` and `endedsessions`:
 
-When `CATALOG_ANONYMOUS_READS=true`, anonymous callers may list public +
-sovereign-curated Blueprints (no per-Org private). Default: false.
+- the signature, issuer, kind, client or audience, and expiry. catalyst-api
+  publishes its check (its public key, its issuer, and the realm's key set,
+  issuers and client) as the entry `session-check.json` of the Secret
+  `catalyst-handover-jwt-public`, which holds public keys only. The chart mounts
+  that entry as a file (`CATALOG_SESSION_CHECK_FILE`); it is read at every
+  request, so a new key needs no restart.
+- the record of ended sessions in the Valkey of catalyst-api
+  (`CATALYST_SESSION_STORE_ADDR`), so a sign-out counts here at once.
 
-A future hardening slice can add an optional `CATALOG_JWKS_URL` env-var
-to do in-process JWKS validation (e.g. when deployed without the proxy).
+A token that is no session, or whose session has ended, gets 401. When the file,
+the realm's key set or the record cannot be read, the answer is 503
+(`session-check-unavailable`); no request is let through without the check.
+`Claims.Groups[]` and `Claims.Org` of a checked token give the Organizations
+whose private entries the caller sees.
+
+When `CATALOG_ANONYMOUS_READS=true`, a caller without a session lists the public
+and sovereign-curated Blueprints and no Organization's private ones. Default:
+false.
 
 ## Cache
 

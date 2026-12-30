@@ -287,9 +287,10 @@ var n164Edges = []n164Edge{
 	// of each one's own chart admits it.
 	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "ops-records/app.kubernetes.io/name=ops-records", port: 8081},
 	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "vm-migration-system/app.kubernetes.io/name=bp-vm-migration,app.kubernetes.io/component=controller", port: 8080},
-	// ACC-617: catalyst-api alone writes and reads the record of ended sign-in
-	// sessions in this region's Valkey.
+	// ACC-617: the record of ended sign-in sessions in this region's Valkey:
+	// catalyst-api writes and reads it, the catalog service reads it.
 	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "valkey", port: 6379},
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-catalog", to: "valkey", port: 6379},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 443},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 6443},
 	{from: "catalyst-system", to: "entity:remote-node", port: 6443},

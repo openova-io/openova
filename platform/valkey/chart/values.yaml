@@ -186,8 +186,8 @@ valkey:
   #     the `keyspaces[]` Context seeded by slot 17 (reflect.namespaces).
   #   - `notification` — the quota counters of the notice service
   #     (platform/notification, kit slot 13g; ADR-0044).
-  #   - `catalyst-system`, the catalyst-api pods alone: the record of ended
-  #     sign-in sessions that every request reads (ACC-617,
+  #   - `catalyst-system`, the catalyst-api and catalyst-catalog pods alone: the
+  #     record of ended sign-in sessions that every request reads (ACC-617,
   #     CATALYST_SESSION_STORE_ADDR of bp-catalyst-platform). The rule has a
   #     podSelector, because whoever writes here can delete such an entry.
   #   Corroborated by platform/plane-isolation/chart/values.yaml, whose
@@ -240,8 +240,10 @@ valkey:
               matchLabels:
                 kubernetes.io/metadata.name: catalyst-system
             podSelector:
-              matchLabels:
-                app.kubernetes.io/name: catalyst-api
+              matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values: [catalyst-api, catalyst-catalog]
     # Metrics stays at the upstream default (`metrics.allowExternal: true`)
     # because `metrics.enabled` is false below — no metrics rule renders at
     # all. An operator enabling the exporter must scope that port to the

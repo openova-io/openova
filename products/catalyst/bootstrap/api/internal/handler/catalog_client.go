@@ -9,13 +9,10 @@
 //                                                                   ▼
 //                                                          catalyst-catalog
 //
-// Why proxy: the UI presents one tier-prefixed origin; catalyst-api is
-// the single auth-enforcement seam (Keycloak JWT validation already
-// happens here). Adding a second cross-origin call from the browser to
-// catalyst-catalog would force CORS + duplicate token-handling for no
-// architectural gain. catalyst-catalog stays behind the catalyst-api
-// Cilium-Gateway HTTPRoute as designed in slice L's DESIGN.md §"Auth
-// model".
+// Why proxy: the UI presents one tier-prefixed origin, so the browser makes no
+// second cross-origin call. The caller's own token is passed on, and
+// catalyst-catalog checks it with the same rules, key and record of ended
+// sessions as this API (its DESIGN.md, "Auth model").
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md #4 the upstream URL is configurable
 // (CATALYST_CATALOG_URL env var); the in-cluster service FQDN

@@ -82,7 +82,7 @@ chart); catalyst-api alone (its pods entry) to the access controller of
 namespace guacamole on 8081, this region's (CATALYST_ACCESS_BROKER_URL, the
 disposition of a finding of a recorded access session, ACC-204), to Valkey of
 namespace valkey on 6379 (CATALYST_SESSION_STORE_ADDR, the record of ended
-sign-in sessions, ACC-617) and, where
+sign-in sessions, ACC-617; the catalog service has the same egress) and, where
 parentNotifyURL names it, to the notification service of the parent on 443
 (the sign-in codes in mail mode local, ADR-0045).
 Left denied: the parent's PowerDNS pdns.openova.io, since no workload of a
@@ -194,5 +194,9 @@ pods:
       - toFQDNs: [{matchName: {{ trimPrefix "https://" . | quote }}}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
 {{- end }}
+  - matchLabels: {app.kubernetes.io/name: catalyst-catalog}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: valkey}}]
+        toPorts: [{ports: [{port: "6379", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

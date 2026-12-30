@@ -85,6 +85,14 @@ spec:
                   name: sovereign-fqdn
                   key: fqdn
                   optional: true
+            # ACC-617: the service checks a session as catalyst-api does. The
+            # file is the entry catalyst-api publishes beside its public keys
+            # (public material only); the address is that of its record of ended
+            # sessions. Without either, every session is refused with 503.
+            - name: CATALOG_SESSION_CHECK_FILE
+              value: /etc/catalyst/session-check/session-check.json
+            - name: CATALYST_SESSION_STORE_ADDR
+              value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.sessionStoreAddr | default (printf "%s:%v" .Values.orgServices.valkey.host .Values.orgServices.valkey.port) }}{{ end }}'
             # #4525 — the Sovereign's configured regions (comma-separated)
             # so GET /catalog/regions returns the REAL region set the
             # marketplace BCP picker must offer. Same `sovereign-fqdn`
@@ -124,6 +132,20 @@ spec:
             capabilities:
               drop: ["ALL"]
             readOnlyRootFilesystem: true
+          volumeMounts:
+            # The whole directory, not a subPath: the kubelet refreshes it, so
+            # an entry that arrives or changes later needs no restart.
+            - name: session-check
+              mountPath: /etc/catalyst/session-check
+              readOnly: true
+      volumes:
+        - name: session-check
+          secret:
+            secretName: catalyst-handover-jwt-public
+            optional: true
+            items:
+              - key: session-check.json
+                path: session-check.json
       {{- with .Values.services.catalog.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

@@ -163,25 +163,8 @@ func newTestHandler(t *testing.T, fake *fakeGitea, anonymous bool) (*Handler, fu
 	}
 	c := cache.New(64, 30*time.Second)
 	r := source.NewResolver(gc, cfg.PublicCatalogOrg, cfg.SovereignCatalogOrg, cfg.OrgPrivateRepoSuffix, c)
-	h := New(cfg, r, c, slog.Default())
+	h := New(cfg, r, c, newSessionCheck(t), slog.Default())
 	return h, srv.Close
-}
-
-// makeJWT builds an unsigned JWT (signature is gibberish — catalog-svc
-// does not verify in-process; see auth/claims.go package doc).
-func makeJWT(t *testing.T, claims map[string]interface{}) string {
-	t.Helper()
-	header := map[string]string{"alg": "RS256", "typ": "JWT"}
-	hb, _ := json.Marshal(header)
-	if _, ok := claims["exp"]; !ok {
-		claims["exp"] = time.Now().Add(time.Hour).Unix()
-	}
-	pb, err := json.Marshal(claims)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	enc := base64.RawURLEncoding.EncodeToString
-	return fmt.Sprintf("%s.%s.%s", enc(hb), enc(pb), enc([]byte("sig")))
 }
 
 func blueprintYAML(name, version, title string, upgradeFrom ...string) []byte {

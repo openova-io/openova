@@ -1,11 +1,11 @@
 {{- /*
-CiliumNetworkPolicy — catalyst-api to Valkey, the record of ended sign-in
+CiliumNetworkPolicy — catalyst-api and the catalog service to Valkey, the record of ended sign-in
 sessions (ACC-617, CATALYST_SESSION_STORE_ADDR).
 
 `baseline-default-deny` of baseline-catalyst-system.yaml, this file's sibling,
 selects every pod of catalyst-system, and its egress list does not name
 namespace valkey. Its list opens every port to every pod of catalyst-system;
-here ONE workload needs ONE port, and a pod that can write to the store can
+here TWO workloads need ONE port, and a pod that can write to the store can
 delete an entry and so revive a session that was signed out. Hence a policy of
 its own (Cilium admits the union). Without it every request of a signed-in
 person is refused with 503. The store's side admits the same pods
@@ -22,16 +22,18 @@ metadata:
     openova.io/policy-tier: baseline
     catalyst.openova.io/component: api-session-store-cnp
   annotations:
-    policies.openova.io/title: Catalyst-API Egress To The Record Of Ended Sessions
+    policies.openova.io/title: Egress Of The Services That Check A Session To The Record Of Ended Sessions
     policies.openova.io/description: |
-      Lets the catalyst-api pods, and no other pod of catalyst-system, dial
-      Valkey of namespace valkey on 6379 for the record of ended sign-in
-      sessions (ACC-617).
+      Lets the catalyst-api and catalyst-catalog pods, and no other pod of
+      catalyst-system, dial Valkey of namespace valkey on 6379 for the record of
+      ended sign-in sessions (ACC-617).
 spec:
-  description: "catalyst-api -> valkey:6379 — the record of ended sign-in sessions (ACC-617)."
+  description: "catalyst-api, catalyst-catalog -> valkey:6379 — the record of ended sign-in sessions (ACC-617)."
   endpointSelector:
-    matchLabels:
-      app.kubernetes.io/name: catalyst-api
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [catalyst-api, catalyst-catalog]
   egress:
     - toEndpoints:
         - matchLabels:
