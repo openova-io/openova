@@ -181,6 +181,9 @@ var n164Edges = []n164Edge{
 	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "shared-data/cnpg.io/podRole=instance", port: 5432},
 	{from: "cnpg-system", to: "shared-data", port: 8000},
 	{from: "opentelemetry", to: "shared-data/cnpg.io/podRole=instance", port: 9187},
+	// Continuum reads the writer's own view of its standby in the other region
+	// there: a member that does not stream may not pin the writer (CTL-624).
+	{from: "catalyst-system/app.kubernetes.io/name=continuum-controller", to: "shared-data/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "shared-data", port: 8000},
 	// The archive and the scheduled backups, where the object store is the
 	// S3 gateway of SeaweedFS: the instance pods alone.

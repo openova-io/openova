@@ -161,6 +161,15 @@ type Policy struct {
 	// region of the move (a node it drains, or the hold it does not yet
 	// keep). Past it the move goes on and says so. 0 = DefaultRebootWait.
 	RebootWait time.Duration
+	// GitRegion is the region whose Git server Continuum commits to ("" = not
+	// known); GitWriterMoves says that the commits go to a surviving region
+	// by themselves once that one is lost: the writer lease has a witness and
+	// promotes automatically. A witness alone is not enough, it then waits for
+	// a person. SovereignRegions are the regions GitRegion may name (empty =
+	// not known, any).
+	GitRegion        string
+	GitWriterMoves   bool
+	SovereignRegions []string
 }
 
 // mayMoveOnLoss reports whether the loss of region lost may move a group off
@@ -297,6 +306,14 @@ type DBStatus struct {
 	// demoting the Cluster (fenced, waiting for the shutdown to read the
 	// token).
 	Switching bool `json:"switching,omitempty"`
+	// Standby — what the present primary itself reports of the connection of
+	// the peer region's Cluster. nil when this Cluster is not the writer or
+	// names no peer.
+	Standby *StandbyStream `json:"standby,omitempty"`
+	// PeerRule: the chart that rendered this Cluster knows the mark
+	// database.topology.peerStandby and declares it. Only such a member is
+	// judged by its standbys.
+	PeerRule bool `json:"peerRule,omitempty"`
 }
 
 // RebootStatus is a region's reboot agent (kured), read by that region from
@@ -374,6 +391,8 @@ type View struct {
 	Files map[string]map[string]FileView
 	// Regions: region id → view.
 	Regions map[string]RegionView
+	// Standbys: member key → writer region → clock of its standby readings.
+	Standbys map[string]map[string]StandbyClock
 }
 
 // Activity is one status.activity[] entry — the exact ADR-0015 D7 shape.
@@ -401,6 +420,10 @@ type Record struct {
 	// so data-primary can commit it even if the old region vanishes after
 	// publishing it.
 	Tokens map[string]string `json:"tokens,omitempty"`
+	// HandOver: member key → the demotion token of the move this one replaced,
+	// for a member that move had demoted and not promoted yet. Its last writes
+	// go to From with that token (handOver).
+	HandOver map[string]string `json:"handOver,omitempty"`
 	// Demotions: member key → its demotion issued again (see Demotion).
 	Demotions map[string]Demotion `json:"demotions,omitempty"`
 	// RebootWaitSince — when the move began waiting for a region's reboot
@@ -448,4 +471,10 @@ type Result struct {
 	// Interruption names what outside the transition holds it up (nil =
 	// nothing).
 	Interruption *Interruption
+	// StandbyReleased names every writer that does not wait for a standby in
+	// its peer region, and what is missing before it does again ("" = none).
+	StandbyReleased string
+	// StandbyWaiting names every writer whose writes may have been waiting for
+	// a standby for longer than StandbyHold, and what for ("" = none).
+	StandbyWaiting string
 }

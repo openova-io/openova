@@ -30,14 +30,23 @@ type world struct {
 	interrupt map[string]int
 	// reboot: region → its reboot agent report (nil = not reported).
 	reboot map[string]*RebootStatus
+	// standby: writer region → what its primary reports of the peer (nil = the
+	// truth: a replica of it in a region that is up streams).
+	standby map[string]*StandbyStream
+	members map[string]Member
+	clocks  map[string]map[string]StandbyClock
 }
 
 func newWorld(t *testing.T, regions []string, members []Member, primary string) *world {
 	w := &world{t: t, now: time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC), regions: regions,
 		down: map[string]time.Time{}, files: map[string]map[string]FileView{},
 		live: map[string]map[string]*MemberStatus{}, stateful: map[string]bool{},
-		interrupt: map[string]int{}, reboot: map[string]*RebootStatus{}}
+		interrupt: map[string]int{}, reboot: map[string]*RebootStatus{},
+		standby: map[string]*StandbyStream{}, members: map[string]Member{}, clocks: map[string]map[string]StandbyClock{}}
 	for _, m := range members {
+		// The writer's standby has followed for a while when a test begins.
+		since := w.now.Add(-StandbyHold)
+		w.members[m.Key()], w.clocks[m.Key()] = m, map[string]StandbyClock{primary: {CaughtUpSince: since, StreamsSince: since}}
 		w.stateful[m.Key()] = m.Stateful
 		w.files[m.Key()] = map[string]FileView{}
 		w.live[m.Key()] = map[string]*MemberStatus{}
@@ -78,12 +87,46 @@ func (w *world) view() View {
 			for k := range w.live {
 				if ms := w.live[k][r]; ms != nil {
 					rv.Members[k] = *ms
+					if ms.DB.Primary {
+						ms := rv.Members[k]
+						ms.DB.Standby = w.reading(k, r)
+						rv.Members[k] = ms
+					}
 				}
 			}
 		}
 		v.Regions[r] = rv
 	}
+	v.Standbys = w.clocks
+	for k, m := range w.members {
+		for _, r := range m.Regions {
+			w.clocks[k][r] = ClockOf(w.clocks[k][r], m, r, v)
+		}
+	}
 	return v
+}
+
+// reading is what the primary in region r reports of its standby.
+// Only a chart that declares the rule is read.
+func (w *world) reading(k, r string) *StandbyStream {
+	if !w.live[k][r].DB.PeerRule {
+		return nil
+	}
+	pinned := w.files[k][r].Fields.PeerStandby
+	if s := w.standby[r]; s != nil {
+		s := *s
+		s.Pinned = pinned
+		return &s
+	}
+	sr := standbyRegion(w.members[k], r)
+	if sr == "" {
+		return nil
+	}
+	s := &StandbyStream{Peer: "db-" + sr, Streams: False, Pinned: pinned}
+	if _, isDown := w.down[sr]; !isDown && w.live[k][sr].DB.Found && !w.live[k][sr].DB.Primary {
+		s.Streams = True
+	}
+	return s
 }
 
 func (w *world) commit(c Commit) {
@@ -176,7 +219,8 @@ func (w *world) run(g Group, rec *Record, p Policy, maxTicks int) (Result, *Reco
 	return res, rec
 }
 
-var policy = Policy{RegionLoss: 2 * time.Minute, PhaseTimeout: 5 * time.Minute}
+// Here the commits reach a surviving region also when any one is lost.
+var policy = Policy{RegionLoss: 2 * time.Minute, PhaseTimeout: 5 * time.Minute, GitWriterMoves: true}
 
 func wp(regions ...string) Member {
 	return Member{Name: "dr-wp", Namespace: "acme", App: "wp", Stateful: true, Regions: regions, DependsOn: []string{"dr-db"}}

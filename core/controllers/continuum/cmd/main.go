@@ -235,10 +235,11 @@ func lossDrill(p *writerlease.Promoter) *drill.Drill {
 	}
 }
 
-// wire gives the controller what the writer lease knows: the promoted region
+// wire gives the controller what the writer lease knows: the promoted region,
+// whether the commits move by themselves once the writer region is lost,
 // and the loss drill.
 func wire(c *controller.Controller, p *writerlease.Promoter) {
-	c.PromotedFrom = p.PromotedFrom
+	c.PromotedFrom, c.GitWriterMoves = p.PromotedFrom, p.Auto
 	c.Drill = lossDrill(p).Step
 }
 
@@ -329,6 +330,7 @@ func main() {
 	}
 	c := &controller.Controller{
 		Dyn:      dyn,
+		Events:   mgr.GetEventRecorderFor("continuum"),
 		Store:    store,
 		Local:    obs,
 		Peers:    peers,
@@ -339,6 +341,7 @@ func main() {
 		Log:      log,
 
 		RebootWait: envSeconds("REBOOT_WAIT_SECONDS", transition.DefaultRebootWait),
+		GitRegion:  env("GIT_WRITER_REGION_ID", ""),
 	}
 	if agent != nil {
 		c.Reboot = agent
