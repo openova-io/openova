@@ -14,7 +14,7 @@ import (
 // driver gave it are sent back with the Sovereign's one added, and a second
 // run changes nothing.
 func TestLabelAttachedVolumes_KeepsTheOtherLabels(t *testing.T) {
-	const fqdn = "test.omantel.example.com"
+	const fqdn = "test-adopt-volumes.example.com"
 	labels := map[string]string{"managed-by": "csi-driver"}
 	changes := 0
 	mux := http.NewServeMux()
