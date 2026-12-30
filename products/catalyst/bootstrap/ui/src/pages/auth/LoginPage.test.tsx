@@ -203,6 +203,70 @@ describe('LoginPage — the return address is never shown', () => {
     expect(screen.getByTestId('login-from-application').textContent).toBe(FROM_APPLICATION)
   })
 
+  async function renderAnswered(body: unknown, next = OIDC_NEXT) {
+    searchState.current = { next }
+    vi.spyOn(global, 'fetch').mockImplementation(async () => Response.json(body))
+    const page = render(<LoginPage />)
+    await act(() => new Promise((done) => setTimeout(done, 20)))
+    return page
+  }
+
+  it.each([
+    ['with its name', { name: 'Agenity', address: 'https://app.example.test/' }, 'Back to Agenity (app.example.test)'],
+    ['without a name', { name: '', address: 'https://app.example.test/' }, 'Back to the application (app.example.test)'],
+    ['with a port', { name: 'Agenity', address: 'https://app.example.test:8443/' }, 'Back to Agenity (app.example.test:8443)'],
+    ['on a page below the start page', { name: 'Agenity', address: 'https://app.example.test/about/the-app' }, 'Back to Agenity (app.example.test)'],
+    ['whose name is another host', { name: 'console.example.test', address: 'https://app.example.test/' }, 'Back to console.example.test (app.example.test)'],
+  ])('leads back to the registered page of the application, %s', async (_name, body, text) => {
+    await renderAnswered(body)
+    const links = screen.getAllByRole('link')
+    expect(links).toHaveLength(1)
+    expect(links[0]!.textContent).toBe(text)
+    expect(links[0]!.getAttribute('href')).toBe(body.address)
+    // The address of this page holds the state of the sign-in.
+    expect(links[0]!.getAttribute('referrerpolicy')).toBe('no-referrer')
+  })
+
+  it.each([
+    ['none', ''],
+    ['a missing one', undefined],
+    ['no text', { href: 'https://app.example.test/' }],
+    ['a list', ['https://app.example.test/']],
+    ['a script', 'javascript:alert(1)'],
+    ['data', 'data:text/html,hello'],
+    ['no TLS', 'http://app.example.test/'],
+    ['a path', '/oidc/auth'],
+    ['a host without a scheme', '//foreign.example.test/'],
+    ['a user part', 'https://app.example.test@foreign.example.test/'],
+    ['a backslash', 'https:\\\\foreign.example.test/'],
+    ['a backslash in the host', 'https://foreign.example.test\\.example.test/'],
+    ['an encoded letter', 'https://%66oreign.example.test/'],
+    ['a wildcard', 'https://*'],
+    ['a host without a path', 'https://app.example.test'],
+    ['a page with a query', 'https://app.example.test/about?to=x'],
+    ['a page with a mark', 'https://app.example.test/about#x'],
+    ['a step upwards', 'https://app.example.test/about/../login'],
+    ['an encoded step upwards', 'https://app.example.test/%2e%2e/login'],
+    ['an encoded letter in the path', 'https://app.example.test/%6cogin'],
+    ['two slashes in the path', 'https://app.example.test//foreign.example.test/'],
+    ['a line break', 'https://app.example.test\n/'],
+  ])('shows no way back when the address of the server is %s', async (_name, address) => {
+    await renderAnswered({ name: 'Agenity', address })
+    expect(screen.getByTestId('login-from-application').textContent).toContain('Agenity')
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('takes the way back never from the address of the page', async () => {
+    const next = `/oidc/auth?state=a.b.c&address=${encodeURIComponent('https://foreign.example.test/')}&redirect_uri=${encodeURIComponent('https://foreign.example.test/')}`
+    const none = await renderAnswered({ name: 'Agenity', address: '' }, next)
+    expect(none.container.innerHTML).not.toContain('foreign')
+    expect(screen.queryByRole('link')).toBeNull()
+    none.unmount()
+    const one = await renderAnswered({ name: 'Agenity', address: 'https://app.example.test/' }, next)
+    expect(one.container.innerHTML).not.toContain('foreign')
+    expect(screen.getByRole('link').getAttribute('href')).toBe('https://app.example.test/')
+  })
+
   it.each([undefined, '/jobs/timeline?state=a.b.c', '/oidc/auth?client_id=x'])(
     'does not ask the server when no application can be known: %s',
     (next) => {

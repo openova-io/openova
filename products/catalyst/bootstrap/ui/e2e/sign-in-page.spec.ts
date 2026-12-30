@@ -77,6 +77,58 @@ for (const width of [1280, 390]) {
       )
     })
 
+    test('leads back to the page of the application, also by keyboard', async ({ page }) => {
+      await page.route('**/api/v1/auth/application?*', (route) =>
+        route.fulfill({ json: { name: 'Agenity', address: 'https://app.example.test/' } }),
+      )
+      const next = `/oidc/auth?state=made-up-state&redirect_uri=${encodeURIComponent('https://foreign.example.test/')}`
+      const outside = await openSignIn(page, `?next=${encodeURIComponent(next)}`)
+      const back = page.getByRole('link', { name: 'Back to Agenity (app.example.test)', exact: true })
+      await expect(back).toBeVisible()
+      await expect(page.getByRole('link')).toHaveCount(1)
+      expect((await back.boundingBox())!.height).toBeGreaterThanOrEqual(24)
+      expect(outside).toEqual([])
+
+      await page.route('https://app.example.test/', (route) =>
+        route.fulfill({ contentType: 'text/html', body: '<h1>The application</h1>' }),
+      )
+      // The button is off without an address, so the link is the next stop.
+      await page.getByTestId('login-email').focus()
+      await page.keyboard.press('Tab')
+      await expect(back).toBeFocused()
+      expect(await back.evaluate((link) => getComputedStyle(link).outlineStyle)).not.toBe('none')
+      await page.keyboard.press('Enter')
+      await expect(page.getByRole('heading', { name: 'The application' })).toBeVisible()
+      expect(page.url()).toBe('https://app.example.test/')
+    })
+
+    test('shows the whole host of the way back, also a long one', async ({ page }) => {
+      // No hyphen: a browser breaks a line at a hyphen by itself.
+      const host = `${'a'.repeat(60)}.${'b'.repeat(60)}.example.test`
+      await page.route('**/api/v1/auth/application?*', (route) =>
+        route.fulfill({ json: { name: 'Agenity', address: `https://${host}/` } }),
+      )
+      await openSignIn(page, `?next=${encodeURIComponent('/oidc/auth?state=made-up-state')}`)
+      const back = page.getByRole('link', { name: host })
+      await expect(back).toBeVisible()
+      // The box of the link never grows past the form, so its text is measured.
+      expect(await back.evaluate((link) => link.scrollWidth - link.clientWidth)).toBeLessThanOrEqual(0)
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      )
+      expect(overflow).toBe(0)
+    })
+
+    test('has no way back without a registered address', async ({ page }) => {
+      await page.route('**/api/v1/auth/application?*', (route) =>
+        route.fulfill({ json: { name: 'Agenity', address: '' } }),
+      )
+      const next = `/oidc/auth?state=made-up-state&redirect_uri=${encodeURIComponent('https://foreign.example.test/')}`
+      await openSignIn(page, `?next=${encodeURIComponent(next)}`)
+      await expect(page.getByTestId('login-from-application')).toContainText('Agenity')
+      await expect(page.getByRole('link')).toHaveCount(0)
+    })
+
     test('says that the code is on its way, and then that its mail failed', async ({ page }) => {
       await openSignIn(page)
       let failed = false

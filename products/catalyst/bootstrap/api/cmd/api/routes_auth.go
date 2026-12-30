@@ -19,7 +19,7 @@ func registerPublicAuth(r chi.Router, d routeDeps) {
 	// (looks like phishing, 2026-05-03):
 	//   POST /api/v1/auth/pin/issue   — generate + email a 6-digit code
 	//   GET  /api/v1/auth/pin/issue/{requestId} — did that mail fail since
-	//   GET  /api/v1/auth/application — the name of the application to go on to
+	//   GET  /api/v1/auth/application — the application to go on to: its name and its own page
 	//   POST /api/v1/auth/pin/verify  — validate code + set session cookie
 	//
 	// The legacy /auth/callback and /auth/magic routes are kept as 302
