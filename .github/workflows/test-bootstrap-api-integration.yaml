@@ -47,9 +47,9 @@ jobs:
     timeout-minutes: 30
     services:
       gitea:
-        image: gitea/gitea:1.22
+        image: gitea/gitea:1.27.3
         env:
-          # 1.22 supports the env-var bootstrap path used below.
+          # The version bp-gitea runs; it supports the env-var bootstrap path used below.
           GITEA__database__DB_TYPE: sqlite3
           GITEA__database__PATH: /data/gitea/gitea.db
           GITEA__security__INSTALL_LOCK: "true"
@@ -117,7 +117,7 @@ jobs:
           # root, so we exec as the `git` user (UID 1000 in the
           # official image) — that's the user the running server
           # process itself runs as.
-          GITEA_CID=$(docker ps -q --filter ancestor=gitea/gitea:1.22)
+          GITEA_CID=$(docker ps -q --filter ancestor=gitea/gitea:1.27.3)
           if [ -z "$GITEA_CID" ]; then
             echo "::error::no running gitea container found"
             docker ps -a
