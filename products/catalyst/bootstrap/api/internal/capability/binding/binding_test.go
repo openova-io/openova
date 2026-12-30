@@ -104,7 +104,7 @@ func TestReuseRefusesAnOlderInstance(t *testing.T) {
 			t.Errorf("%s at %q: a refusal changed %v", what, version, target.Object)
 		}
 	}
-	for _, version := range []string{"0.2.54", "0.1.99", ""} {
+	for _, version := range []string{"0.2.55", "0.1.99", ""} {
 		var p Plan
 		target := db(version)
 		older("instance", p.Reuse(target, "databases", "PostgresDatabase", entry("vault")), target, version)
@@ -115,13 +115,13 @@ func TestReuseRefusesAnOlderInstance(t *testing.T) {
 			t.Errorf("a shared Context at %q: %+v", version, r)
 		}
 	}
-	for _, version := range []string{"0.2.55", "0.3.0", "0.10.0-rc.1", "1.0.0"} {
+	for _, version := range []string{"0.2.56", "0.3.0", "0.10.0-rc.1", "1.0.0"} {
 		var p Plan
 		if r := p.Reuse(db(version), "databases", "PostgresDatabase", entry("vault")); r != nil {
 			t.Fatalf("instance at %q: %+v", version, r)
 		}
-		file := db("0.2.54")
-		older("file", p.Writes()[0].AppendTo(file), file, "0.2.54")
+		file := db("0.2.55")
+		older("file", p.Writes()[0].AppendTo(file), file, "0.2.55")
 	}
 }
 

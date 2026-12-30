@@ -49,7 +49,7 @@ func moveDB(blueprint, path, previous, account string) unstructured.Unstructured
 		consumer["serviceAccount"] = account
 	}
 	return ready(map[string]interface{}{"metadata": map[string]interface{}{"name": "db", "namespace": "acme"},
-		"spec": map[string]interface{}{"blueprintRef": map[string]interface{}{"name": blueprint, "version": "0.2.55"}, "parameters": map[string]interface{}{"databases": []interface{}{
+		"spec": map[string]interface{}{"blueprintRef": map[string]interface{}{"name": blueprint, "version": "0.2.56"}, "parameters": map[string]interface{}{"databases": []interface{}{
 			map[string]interface{}{"name": "other", "binding": map[string]interface{}{"path": "mounted/data/acme/shared/binding-sql/e1"}, "consumer": map[string]interface{}{}},
 			map[string]interface{}{"name": "wiki", "alias": "sql", "binding": held, "consumer": consumer}}}}})
 }
@@ -194,7 +194,7 @@ func TestPlanMovesRefusesAnOlderProvider(t *testing.T) {
 		return db
 	}
 	wiki := moveWiki(sharedE3)
-	for _, version := range []string{"0.2.54", "0.1.99", "", "latest"} {
+	for _, version := range []string{"0.2.55", "0.1.99", "", "latest"} {
 		moves, r := PlanMoves(&wiki, sqlFor("vault"), []unstructured.Unstructured{at(version)}, nil)
 		if r == nil || r.Status != http.StatusConflict || r.Code != "provider-update-required" || !strings.Contains(r.Message, `"db"`) || len(moves.Live()) != 0 {
 			t.Errorf("provider at %q: %+v, moves %+v; want 409 provider-update-required that names db", version, r, moves)
@@ -204,16 +204,16 @@ func TestPlanMovesRefusesAnOlderProvider(t *testing.T) {
 		}
 	}
 	back, old := moveWiki(vaultE7), moveDB("bp-postgres", vaultE7, "", "vault")
-	_ = unstructured.SetNestedField(old.Object, "0.2.54", "spec", "blueprintRef", "version")
+	_ = unstructured.SetNestedField(old.Object, "0.2.55", "spec", "blueprintRef", "version")
 	if moves, r := PlanMoves(&back, sqlFor(""), []unstructured.Unstructured{old}, nil); r != nil || len(moves.Live()) != 1 {
 		t.Errorf("back to shared on an older provider: %+v, moves %+v", r, moves)
 	}
 
-	moves, refusal := PlanMoves(&wiki, sqlFor("vault"), []unstructured.Unstructured{at("0.2.55")}, nil)
+	moves, refusal := PlanMoves(&wiki, sqlFor("vault"), []unstructured.Unstructured{at("0.2.56")}, nil)
 	if refusal != nil {
 		t.Fatal(refusal)
 	}
-	file := at("0.2.54")
+	file := at("0.2.55")
 	before := file.DeepCopy()
 	var r *Refusal
 	if err := moves.Providers()[0].Mutate(&file); !errors.As(err, &r) || r.Code != "provider-update-required" || !reflect.DeepEqual(file.Object, before.Object) {

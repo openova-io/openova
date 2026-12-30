@@ -74,7 +74,7 @@ const (
 
 // lastWithoutAccounts is the last released chart of accountImplementation that refuses a binding for one service
 // account: every release after it keeps one. An installed Application stays on its version until its own update.
-var lastWithoutAccounts = []int{0, 2, 54}
+var lastWithoutAccounts = []int{0, 2, 55}
 
 // KeepsAccountBindings reports whether accountImplementation at this version keeps a binding for one service
 // account. A version it cannot read does not.

@@ -232,9 +232,9 @@ func TestBuildRefuses(t *testing.T) {
 // parts are compared as numbers, and a version that cannot be read keeps none.
 func TestKeepsAccountBindings(t *testing.T) {
 	for version, want := range map[string]bool{
-		"0.2.55": true, "0.2.100": true, "0.3.0": true, "0.10.0": true, "1.0.0": true, "0.2.55-rc.1": true,
-		"0.2.54": false, "0.2.54-rc.1": false, "0.2.9": false, "0.1.99": false, "0.0.0": false,
-		"": false, "latest": false, "0.2": false, "0.2.55.1": false, "0.2.x": false, "0.-2.55": false, "1..0": false,
+		"0.2.56": true, "0.2.100": true, "0.3.0": true, "0.10.0": true, "1.0.0": true, "0.2.56-rc.1": true,
+		"0.2.55": false, "0.2.55-rc.1": false, "0.2.9": false, "0.1.99": false, "0.0.0": false,
+		"": false, "latest": false, "0.2": false, "0.2.56.1": false, "0.2.x": false, "0.-2.55": false, "1..0": false,
 	} {
 		if got := KeepsAccountBindings(version); got != want {
 			t.Errorf("KeepsAccountBindings(%q) = %v, want %v", version, got, want)

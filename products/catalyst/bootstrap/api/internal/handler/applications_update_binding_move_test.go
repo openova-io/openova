@@ -27,7 +27,7 @@ func TestUpdateMovesABindingToOneServiceAccount(t *testing.T) {
 	}{
 		{"moved", "bp-postgres", "1.0.0", http.StatusOK, ""},
 		{"a provider without such bindings", "bp-postgres-managed", "1.0.0", http.StatusUnprocessableEntity, "service-account-not-supported"},
-		{"a provider that must be updated first", "bp-postgres", "0.2.54", http.StatusConflict, "provider-update-required"},
+		{"a provider that must be updated first", "bp-postgres", "0.2.55", http.StatusConflict, "provider-update-required"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, client, sim, base := intentFixture(t, false)
