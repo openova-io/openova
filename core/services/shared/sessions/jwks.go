@@ -72,7 +72,7 @@ func (c *JWKSCache) Keys(ctx context.Context) ([]JWK, error) {
 	if err != nil {
 		return nil, fmt.Errorf("jwks: fetch %s: %w", c.url, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("jwks: unexpected status %d from %s", resp.StatusCode, c.url)
 	}
