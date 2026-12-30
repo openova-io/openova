@@ -63,7 +63,19 @@ type ManifestCheck struct {
 	// Implementation is the repository path of the code that proves the
 	// check. It is empty while the state is not-built.
 	Implementation string `json:"implementation"`
+	// Part says which part of a run in two parts judges the check: PartOne,
+	// PartTwo or partBoth. Empty means PartOne.
+	Part string `json:"part"`
 }
+
+// The parts of a gate run that judges an installation twice: part one inside
+// the pause before the parent's release, with the access the run has then; part
+// two after the end of the hand-over, without a login to the clusters.
+const (
+	PartOne  = "one"
+	PartTwo  = "two"
+	partBoth = "both"
+)
 
 // inSuite reports whether the implementation of e is a Go file of this suite.
 func (e ManifestCheck) inSuite() bool {
@@ -210,6 +222,37 @@ func SelectChecks(m *Manifest, r RunIn) ([]Check, error) {
 			return nil, fmt.Errorf("%w: no registered check for %s", ErrManifest, e.ID)
 		}
 		out = append(out, c)
+	}
+	return out, nil
+}
+
+// SelectPart returns the checks of SelectChecks that part judges: every one for
+// the empty part (a run that is not in two parts), the entries of part one or
+// both, or without a part, for PartOne, and those of part two or both for PartTwo. It returns
+// an error for a part it does not know, in the call or in any entry, and for a
+// part two that no check judges: a part that judged nothing is never a pass.
+func SelectPart(m *Manifest, r RunIn, part string) ([]Check, error) {
+	for _, e := range m.Checks {
+		if !slices.Contains([]string{"", PartOne, PartTwo, partBoth}, e.Part) {
+			return nil, fmt.Errorf("%w: %s names the part %q, not %s, %s or %s", ErrManifest, e.ID, e.Part, PartOne, PartTwo, partBoth)
+		}
+	}
+	all, err := SelectChecks(m, r)
+	if err != nil || part == "" {
+		return all, err
+	}
+	if part != PartOne && part != PartTwo {
+		return nil, fmt.Errorf("%w: the run asks for the part %q, not %s or %s", ErrManifest, part, PartOne, PartTwo)
+	}
+	out := []Check{}
+	for _, c := range all {
+		p := m.entry(c.ID()).Part
+		if p == part || p == partBoth || (p == "" && part == PartOne) {
+			out = append(out, c)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: no check is judged by part %s", ErrManifest, part)
 	}
 	return out, nil
 }

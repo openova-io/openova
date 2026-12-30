@@ -64,6 +64,21 @@ func journeyL1Data(set map[string]string, drop ...string) string {
 	return kubeList(obj{"metadata": kubeMeta("catalyst", "self-sovereign-cutover-status"), "data": data})
 }
 
+// journeyL1Pause is set with the keys of a pause of 14 hours that began at hhmm
+// on the day of the create call.
+func journeyL1Pause(hhmm string, set map[string]string) map[string]string {
+	at, err := time.Parse(time.RFC3339, "2026-12-01T"+hhmm+":00Z")
+	if err != nil {
+		panic(err)
+	}
+	out := map[string]string{"releaseHold.startedAt": at.Format(time.RFC3339),
+		"releaseHold.until": at.Add(14 * time.Hour).Format(time.RFC3339), "releaseHold.requestedHours": "14"}
+	for k, v := range set {
+		out[k] = v
+	}
+	return out
+}
+
 func init() {
 	// During the hold step 08 has written no region verdict yet.
 	handedOver := map[string]string{"phase": "HandedOver", "cutoverComplete": "false", "currentStep": "egress-block-test",
@@ -99,6 +114,16 @@ func init() {
 		"handover-no-finish":           journeyL1Data(nil, "cutoverFinishedAt"),
 		"handover-bad-finish":          journeyL1Data(map[string]string{"cutoverFinishedAt": "soon"}),
 		"handover-no-record":           kubeList(),
+		// An installation that asked for a pause of 14 hours before the parent's release: held from 09:45.
+		"handover-pause-held":     journeyL1Data(journeyL1Pause("09:45", handedOver), "cutoverFinishedAt", "step.egress-block-test.region."),
+		"handover-pause":          journeyL1Data(journeyL1Pause("09:45", map[string]string{"cutoverFinishedAt": "2026-12-02T00:20:00Z"})),
+		"handover-pause-deadline": journeyL1Data(journeyL1Pause("09:45", map[string]string{"cutoverFinishedAt": "2026-12-02T02:00:00Z"})),
+		"handover-pause-late":     journeyL1Data(journeyL1Pause("09:45", map[string]string{"cutoverFinishedAt": "2026-12-02T02:00:01Z"})),
+		"handover-pause-longer": journeyL1Data(journeyL1Pause("09:45", map[string]string{"cutoverFinishedAt": "2026-12-02T00:50:00Z",
+			"releaseHold.until": "2026-12-01T23:45:01Z"})),
+		"handover-pause-cut-short": journeyL1Data(journeyL1Pause("09:45", nil)), // ended at 10:15
+		"handover-pause-earlier":   journeyL1Data(journeyL1Pause("07:59", map[string]string{"cutoverFinishedAt": "2026-12-01T22:30:00Z"})),
+		"handover-pause-no-until":  journeyL1Data(journeyL1Pause("09:45", nil), "releaseHold.until"),
 	} {
 		fakeAnswers[scenario] = map[string]string{"a configmaps catalyst": answer}
 	}
@@ -323,6 +348,18 @@ func TestZeroTouchHandoverCheck_WaitsFromTheCreateCall(t *testing.T) {
 		"the hand-over ended at the deadline": {record: true, pass: true,
 			run: journeyL1Run{scenario: "handover-at-deadline", start: 270 * time.Minute}, reads: 1,
 			deadline: "2026-12-01T12:00:00Z", from: fromRecord, finished: "2026-12-01T12:00:00Z"},
+		"a recorded pause of 14 hours moves the deadline by 14 hours": {record: true, pass: true,
+			run: journeyL1Run{scenario: "handover-pause", start: 17 * time.Hour}, reads: 1,
+			deadline: "2026-12-02T02:00:00Z", from: fromRecord, finished: "2026-12-02T00:20:00Z"},
+		"the hand-over ended at the deadline the pause moved": {record: true, pass: true,
+			run: journeyL1Run{scenario: "handover-pause-deadline", start: 20 * time.Hour}, reads: 1,
+			deadline: "2026-12-02T02:00:00Z", from: fromRecord, finished: "2026-12-02T02:00:00Z"},
+		"held past the four hours, then Independent: the wait goes on through the pause": {record: true, pass: true,
+			run: journeyL1Run{scenario: "handover-pause-held", after: map[int]string{13: "handover-pause"}, start: 4 * time.Hour}, reads: 14, sleeps: 13,
+			deadline: "2026-12-02T02:00:00Z", from: fromRecord, finished: "2026-12-02T00:20:00Z"},
+		"held and never Independent: the wait ends four hours and the pause after the create call": {record: true,
+			run: journeyL1Run{scenario: "handover-pause-held", start: 17 * time.Hour}, reads: 2, sleeps: 1,
+			deadline: "2026-12-02T02:00:00Z", from: fromRecord},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cc := &CheckContext{}
@@ -410,6 +447,21 @@ func TestZeroTouchHandoverCheck_Fails(t *testing.T) {
 			want: []string{`step.egress-block-test.region.region-a.result is "failed", not success`}},
 		"the hand-over ended after the deadline": {cc: clean, run: journeyL1Run{scenario: "handover-late", start: 5 * time.Hour},
 			want: []string{"the hand-over ended at 2026-12-01T12:30:00Z, after the deadline 2026-12-01T12:00:00Z"}},
+		"a pause: the hand-over's own time is over four hours by one second": {cc: clean, run: journeyL1Run{scenario: "handover-pause-late", start: 20 * time.Hour},
+			want: []string{"the hand-over ended at 2026-12-02T02:00:01Z, after the deadline 2026-12-02T02:00:00Z"}},
+		"a pause longer than requested": {cc: clean, run: journeyL1Run{scenario: "handover-pause-longer", start: 20 * time.Hour},
+			want: []string{"the recorded pause of 14h0m1s is longer than the 14h0m0s requested"}},
+		"a pause that was not waited out": {cc: clean, run: journeyL1Run{scenario: "handover-pause-cut-short", start: 3 * time.Hour},
+			want: []string{"the hand-over ended at 2026-12-01T10:15:00Z, before its recorded pause was over at 2026-12-01T23:45:00Z: " +
+				"somebody ended the pause, or the record is not true"}},
+		"a pause of an earlier Sovereign": {cc: clean, run: journeyL1Run{scenario: "handover-pause-earlier", start: 20 * time.Hour},
+			want: []string{"the recorded pause began at 2026-12-01T07:59:00Z, before the create call at 2026-12-01T08:00:00Z: " +
+				"the status record is of an earlier Sovereign"}},
+		"a pause without its end": {cc: clean, run: journeyL1Run{scenario: "handover-pause-no-until", start: 3 * time.Hour},
+			want: []string{"the recorded pause is not whole: the status record holds no releaseHold.until"}},
+		"held until four hours and the pause were over": {cc: clean, run: journeyL1Run{scenario: "handover-pause-held", start: 18 * time.Hour},
+			want: []string{`phase is HandedOver, not Independent, 4h0m0s and the recorded pause of 14h0m0s after the create call ` +
+				`(current step "egress-block-test", failed step "", last error "")`, incomplete, running, keyB}},
 		"the status record is of an earlier Sovereign": {cc: clean, run: journeyL1Run{scenario: "handover-earlier"},
 			want: []string{"the hand-over ended at 2026-11-30T10:00:00Z, not after the create call at 2026-12-01T08:00:00Z: " +
 				"the status record is of an earlier Sovereign"}},
@@ -474,6 +526,40 @@ func TestZeroTouchHandoverCheck_Fails(t *testing.T) {
 				t.Fatalf("want SOV-G02 FAIL for %q, got %+v", c.want[0], got)
 			}
 		})
+	}
+}
+
+// A pause is subtracted only when the record holds all of it, and never more of it than was requested.
+func TestZeroTouchHandoverPause(t *testing.T) {
+	whole := journeyL1Pause("09:45", nil)
+	with := func(k, v string) map[string]string {
+		out := journeyL1Pause("09:45", nil)
+		out[k] = v
+		return out
+	}
+	for name, c := range map[string]struct {
+		data map[string]string
+		want time.Duration
+		err  string
+	}{
+		"no pause":                    {data: map[string]string{"phase": "Independent"}},
+		"no record":                   {},
+		"14 hours":                    {data: whole, want: 14 * time.Hour},
+		"shorter than requested":      {data: with(zeroTouchHoldUntil, "2026-12-01T20:45:00Z"), want: 11 * time.Hour},
+		"longer than requested":       {data: with(zeroTouchHoldRequested, "13"), err: "the recorded pause of 14h0m0s is longer than the 13h0m0s requested"},
+		"no start":                    {data: with(zeroTouchHoldStarted, ""), err: "holds no releaseHold.startedAt"},
+		"no requested hours":          {data: with(zeroTouchHoldRequested, ""), err: "holds no releaseHold.requestedHours"},
+		"requested 0":                 {data: with(zeroTouchHoldRequested, "0"), err: `releaseHold.requestedHours is "0", not a whole number of hours from 1 to 24`},
+		"requested 25":                {data: with(zeroTouchHoldRequested, "25"), err: `is "25"`},
+		"requested 14h":               {data: with(zeroTouchHoldRequested, "14h"), err: `is "14h"`},
+		"a start that is not a time":  {data: with(zeroTouchHoldStarted, "soon"), err: `releaseHold.startedAt of the status record is "soon", not a time`},
+		"an end that is not a time":   {data: with(zeroTouchHoldUntil, "later"), err: `releaseHold.until of the status record is "later", not a time`},
+		"an end that is not after it": {data: with(zeroTouchHoldUntil, "2026-12-01T09:45:00Z"), err: "not after its start"},
+	} {
+		got, err := zeroTouchHandoverPause(c.data)
+		if got != c.want || (err == nil) != (c.err == "") || (err != nil && !strings.Contains(err.Error(), c.err)) {
+			t.Errorf("%s: got %s, %v; want %s, %q", name, got, err, c.want, c.err)
+		}
 	}
 }
 

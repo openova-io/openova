@@ -144,7 +144,7 @@ CANDIDATE_ID = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}$")
 TIME = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?Z$")
 TOP_FIELDS = ("schema", "pass_rule", "retired_ids", "checks")
 CHECK_FIELDS = ("id", "title", "owner", "state", "runs_in", "destructive", "needs", "proof", "asserts",
-                "implementation", "implemented_by", "delivered_by")
+                "implementation", "implemented_by", "delivered_by", "part")
 # Rule 3: the kinds of implementation path.
 GO_SUITE = "tests/acceptance/sovereign/"
 BROWSER_ROOTS = ("products/catalyst/bootstrap/ui/e2e/gate/", "core/marketplace/e2e/gate/")
@@ -332,6 +332,8 @@ def rule1(m):
                     bad(f"{cid}: needs value {x} is not in the closed list")
         if not isinstance(c.get("proof"), str) or c["proof"] not in PROOFS:
             bad(f"{cid}: proof must be one of {', '.join(PROOFS)}")
+        if c.get("part", "one") not in ("one", "two", "both"):   # absent is one: tests/acceptance/sovereign/README.md
+            bad(f"{cid}: part must be one of one, two, both")
         if not isinstance(c.get("asserts"), str) or not c["asserts"].strip():
             bad(f"{cid}: asserts must be a sentence")
         if "implementation" in c and (not isinstance(c["implementation"], str) or not c["implementation"].strip()):
@@ -533,6 +535,8 @@ def not_counting(rec, facts):
         return "it is not a JSON object"
     if rec.get("schema") != RECORD_SCHEMA:
         return "the schema is not version 2"
+    if "part" in rec:
+        return "it is a partial record: it judged one part of the installation only"
     if rec.get("run_in") != "cloud":
         return "run_in is not cloud"
     producer = rec.get("producer")
@@ -565,7 +569,7 @@ def counting_records(records, facts, notes=None):
     """Pass rule 1. records is a list of (name, record). Returns the records that count, the oldest first."""
     counting = []
     for name, rec in records:
-        why = not_counting(rec, facts)
+        why = "it is the file of a partial record" if name.endswith(".partial.json") else not_counting(rec, facts)
         if why is not None:
             if notes is not None:
                 notes.append(f"{name} does not count: {why}")
@@ -712,11 +716,9 @@ def load_records(root):
     out = []
     for p in sorted(glob.glob(os.path.join(root, RECORDS, "*.json"))):
         try:
-            with open(p, encoding="utf-8") as fh:
-                rec = json.load(fh)
-        except (OSError, ValueError):
-            rec = None
-        out.append((os.path.basename(p), rec))
+            out.append((os.path.basename(p), read_json(p)[0]))
+        except OSError:
+            out.append((os.path.basename(p), None))
     return out
 
 
@@ -779,6 +781,8 @@ def validate_record(rec, m):
         return ["the record is not a JSON object"]
     if rec.get("schema") != RECORD_SCHEMA:
         return [f"schema: must be {RECORD_SCHEMA}"]
+    if "part" in rec:
+        return ["part: this is a partial record; only the record that joins both parts is valid"]
     check_value(rec, RECORD, "", out)
     if out:
         return out          # the rules below need a well-formed record
@@ -1035,6 +1039,10 @@ def self_test():
         check("rule 1: the proof value sometimes is refused", has(r, "rule 1: FND-G01: proof must be"), r)
         r = run(manifest(dict(g1, proof="fresh")), None, "Work-Package: PLAN")
         check("CONTROL: the proof value fresh is accepted", r == [], r)
+        r = run(manifest(dict(g1, part="three")), None, "Work-Package: PLAN")
+        check("rule 1: a part other than one, two and both is refused", has(r, "rule 1: FND-G01: part must be"), r)
+        r = run(manifest(dict(g1, part="both")), None, "Work-Package: PLAN")
+        check("CONTROL: a check that both parts judge is accepted", r == [], r)
         r = run(manifest(g1, retired=["FND-G01"]), None, "Work-Package: PLAN")
         check("rule 1: a retired id may not come back", has(r, "never used again"), r)
         # rule 2
@@ -1111,6 +1119,8 @@ def self_test():
         check("rule 7: a change of asserts without PLAN is refused", has(r, "a change of asserts"), r)
         r = run(manifest(dict(g1, proof="fresh"), g2, g3), good, "Work-Package: FND-080")
         check("rule 7: a change of proof without PLAN is refused", has(r, "a change of proof"), r)
+        r = run(manifest(dict(g1, part="two"), g2, g3), good, "Work-Package: FND-080")
+        check("rule 7: a change of the part without PLAN is refused", has(r, "a change of part"), r)
         r = run(dict(good, pass_rule={"consecutive": 2, "max_age_days": 90}), good, "Work-Package: FND-080")
         check("rule 7: a change of pass_rule without PLAN is refused", has(r, "a change of pass_rule"), r)
         m2 = json.loads(export_json(good))
@@ -1269,13 +1279,12 @@ def self_test():
     check("rule 2: the pair is the newest record with the newest older record that makes it valid",
           p is not None and [p[0][0], p[1][0]] == ["r2.json", "r3.json"], (p and [p[0][0], p[1][0]], why))
     v = rows([r1, r2, with_check(in_place(b3, "deployment-3"), "FND-G08", "FAIL")], f=facts3)
-    check("rule 3: a newer record of an installation that was not fresh does not fail a fresh check",
-          v["FND-G08"]["green"], v["FND-G08"])
+    check("rule 3: a newer record of an installation that was not fresh does not fail a fresh check", v["FND-G08"]["green"], v["FND-G08"])
     v = rows([r1, up, b3], f=facts3)
-    check("rule 3: a newer record in which the check did not apply changes nothing",
-          v["FND-G14"]["green"], v["FND-G14"])
+    check("rule 3: a newer record in which the check did not apply changes nothing", v["FND-G14"]["green"], v["FND-G14"])
     for label, change in (
             ("a version 1 record does not count", {"schema": "openova.io/acceptance-sovereign/v1"}),
+            ("a partial record does not count", {"part": "one"}),
             ("a record of a local run does not count", {"run_in": "local"}),
             ("a manual record does not count", {"producer": {"kind": "manual"}}),
             ("a record with an empty candidate id does not count", {"candidate": {"id": "", "commit": commit}}),
@@ -1287,6 +1296,8 @@ def self_test():
     check("rule 1: a record whose candidate ref points elsewhere does not count", why is not None and "origin/rc/" in why, why)
     why = not_counting(r2, FakeFacts({commit}, {}))
     check("rule 1: a record whose candidate ref is gone does not count", why is not None, why)
+    r = counting_records([("hw900-a.partial.json", r2)], facts)
+    check("rule 1: a record in a file of a partial record does not count, whatever its fields say", r == [], r)
     check("CONTROL: the record of the pair counts", not_counting(r2, facts) is None, not_counting(r2, facts))
     check("CONTROL: a record of a provision that was not fresh counts", not_counting(u2, facts) is None, not_counting(u2, facts))
     check("rule 1: a record of a provision that was not fresh is not a record of a fresh installation",
@@ -1338,6 +1349,8 @@ def self_test():
     check("CONTROL: result PASS with a required check skipped for unmet needs is valid", r == [], r)
     r = validate_record(dict(valid, not_a_field=1), mv)
     check("record: a field that is not in the schema is refused", has(r, "not_a_field: unknown field"), r)
+    r = validate_record(dict(valid, part="one"), mv)
+    check("record: a partial record is refused with its reason", has(r, "part: this is a partial record"), r)
     r = validate_record({k: x for k, x in valid.items() if k != "candidate"}, mv)
     check("record: a missing required field is refused", has(r, "candidate: missing"), r)
     r = validate_record(dict(valid, schema="openova.io/acceptance-sovereign/v1"), mv)
@@ -1374,8 +1387,7 @@ def self_test():
     check("record: a pre-flight count that is not a whole number is refused",
           has(r, "provision.preflight.kinds[0].used: must be a whole number"), r)
     r = validate_record(flown([{"kind": "networks", "free": 4}]), mv)
-    check("record: a pre-flight field that is not in the schema is refused",
-          has(r, "provision.preflight.kinds[0].free: unknown field"), r)
+    check("record: a pre-flight field that is not in the schema is refused", has(r, "provision.preflight.kinds[0].free: unknown field"), r)
     r = validate_record(flown(counted, at="before the fire"), mv)
     check("record: pre-flight numbers without the time they were read are refused",
           has(r, "provision.preflight.measured_at: must be a time"), r)
@@ -1507,11 +1519,8 @@ def cmd_validate(args):
         raise Stop(f"--base {args.base}: not a commit of this repository")
     shown = git(REPO, "show", f"{args.base}:{MANIFEST}")
     base = parse_yaml(shown.stdout, f"{args.base}:{MANIFEST}") if shown.returncode == 0 else None
-    try:
-        with open(args.body_file, encoding="utf-8", errors="replace", newline="") as fh:
-            body = fh.read()
-    except OSError as e:
-        raise Stop(f"--body-file {args.body_file}: {e.strerror}")
+    with open(args.body_file, encoding="utf-8", errors="replace", newline="") as fh:
+        body = fh.read()
     plan_text = read_text(REPO, PLAN)
     plan = parse_yaml(plan_text, PLAN) if plan_text is not None else None
     lines = validate_manifest(now, base, body, plan, REPO)
@@ -1546,40 +1555,31 @@ def cmd_verdict(args):
     return 0
 
 
+def read_json(path):
+    """(the parsed JSON of a file, None), or (None, the reason); a file that cannot be opened is an OSError."""
+    with open(path, encoding="utf-8") as fh:
+        try:
+            return json.load(fh), None
+        except ValueError:
+            return None, f"{path}: not JSON"
+
+
 def cmd_validate_record(args):
-    try:
-        with open(args.file, encoding="utf-8") as fh:
-            rec = json.load(fh)
-    except OSError as e:
-        raise Stop(f"{args.file}: {e.strerror}")
-    except ValueError:
-        print(f"{args.file}: not JSON")
-        return 1
-    lines = validate_record(rec, load_manifest(REPO))
-    for ln in lines:
-        print(f"{args.file}: {ln}")
-    if not lines:
-        print(f"{args.file}: valid")
+    rec, problem = read_json(args.file)
+    lines = [problem] if problem else [f"{args.file}: {ln}" for ln in validate_record(rec, load_manifest(REPO))]
+    print("\n".join(lines or [f"{args.file}: valid"]))
     return 1 if lines else 0
 
 
 def cmd_merge_check(args):
-    try:
-        with open(args.record, encoding="utf-8") as fh:
-            rec = json.load(fh)
-    except OSError as e:
-        raise Stop(f"{args.record}: {e.strerror}")
-    except ValueError:
-        print(f"{args.record}: not JSON")
+    rec, problem = read_json(args.record)
+    if problem:
+        print(problem)
         return 1
-    result, problem = None, None
     try:
-        with open(args.result, encoding="utf-8") as fh:
-            result = json.load(fh)
+        result, problem = read_json(args.result)
     except OSError as e:
-        problem = f"{args.result}: {e.strerror}"
-    except ValueError:
-        problem = f"{args.result}: not JSON"
+        result, problem = None, f"{args.result}: {e.strerror}"
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         added = merge_check(rec, result, problem, args.check, load_manifest(REPO), now)
@@ -1627,8 +1627,8 @@ def main(argv):
     args = ap.parse_args(argv[1:])
     try:
         return args.run(args)
-    except Stop as e:
-        print(f"acceptance-gate.py: {e}", file=sys.stderr)
+    except (Stop, OSError) as e:
+        print(f"acceptance-gate.py: {f'{e.filename}: {e.strerror}' if isinstance(e, OSError) else e}", file=sys.stderr)
         return 2
 
 
