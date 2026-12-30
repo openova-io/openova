@@ -63,6 +63,9 @@ spec:
       namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
     - name: bp-cert-manager
       namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
+    # Its masters, volume servers and filers bind volumes (slot 15b).
+    - name: storage-ready
+      namespace: flux-system
   chart:
     spec:
       chart: bp-seaweedfs
@@ -81,7 +84,7 @@ spec:
       #   replicated buckets (see `values.crossRegion` below).
       # 1.3.1 — ADR-0015 D6b / #7067: seaweedfs-s3-secret marked
       #   reflection-allowed (bp-wordpress-tenant 0.6.0 media store).
-      version: 1.3.10
+      version: 1.3.11
       sourceRef:
         kind: HelmRepository
         name: bp-seaweedfs

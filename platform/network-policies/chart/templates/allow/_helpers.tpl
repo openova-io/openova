@@ -281,6 +281,35 @@ specs:
 {{- end }}
 {{- end -}}
 {{/*
+network-policies.closureEgress: the egress rules, at indentation 0, of a pod
+that runs `sovereign-ops closure-copy`, to the registries it reads the
+artifacts of other registries at, beside the origin: each endpoint of
+.Values.originProxyEndpoints (a JSON object, registry to address); and, for the
+artifacts no endpoint serves, xpkg.upbound.io (the Crossplane packages) and
+nvcr.io (the image nvidia/tritonserver, which the release lists with this
+source), each with the host its blobs redirect to. Called with the root context.
+A registry has no buckets in front of its name: only the name itself is admitted.
+*/}}
+{{- define "network-policies.closureEgress" -}}
+{{- $urls := list -}}
+{{- with .Values.originProxyEndpoints -}}
+{{- $map := . -}}
+{{- if not (kindIs "map" .) -}}
+{{- $map = fromJson (toString .) -}}
+{{- if hasKey $map "Error" -}}
+{{- fail "originProxyEndpoints is not a JSON object" -}}
+{{- end -}}
+{{- end -}}
+{{- $urls = values $map | uniq | sortAlpha -}}
+{{- end -}}
+{{- range $urls }}
+{{- with include "network-policies.urlEgress" . }}
+{{ regexReplaceAll ", {matchPattern: [^}]*}" . "" }}
+{{- end }}
+{{- end }}
+- {toFQDNs: [{matchName: "xpkg.upbound.io"}, {matchName: "d3qrbvrml4iuq4.cloudfront.net"}, {matchName: "nvcr.io"}, {matchName: "layers.nvcr.io"}], toPorts: [{ports: [{port: "443", protocol: TCP}]}]}
+{{- end -}}
+{{/*
 network-policies.urlEgress: one egress rule of an allow file to the host of a
 URL, for a chart value that names a service outside the cluster by its URL
 (the object storage endpoint, a registry). It is called with the URL, a

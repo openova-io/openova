@@ -163,6 +163,42 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+// TestTheReleaseThePackNames: b depends on ${DRIVER:=unset}, a release only the pack names.
+func TestTheReleaseThePackNames(t *testing.T) {
+	vars := func(line string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: provider-variables\ndata:\n  OTHER: x\n" + line
+	}
+	for _, c := range []struct {
+		name, vars, want string // want: the error of an exit 2, or ""
+		slotF            bool   // whether 06-f.yaml, a file no root needs, is written
+	}{
+		{"a release of the pack's own files", vars("  DRIVER: own\n"), "", false},
+		{"a release of a slot file", vars("  DRIVER: f\n"), "", true},
+		{"a release nobody defines", vars("  DRIVER: gone\n"), "b depends on gone, which no listed slot file defines", false},
+		{"a name the pack does not fill", vars(""), "does not set DRIVER, which b of", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := tree(t)
+			put(t, root, kitDir+"/04-b.yaml", slot("HelmRelease", "b", "c", "${DRIVER:=unset}"))
+			put(t, root, packKit+"/own.yaml", slot("HelmRelease", "own"))
+			put(t, root, packVars, c.vars)
+			code, out, errs := runIn(root, false)
+			if c.want != "" {
+				if code != 2 || !strings.Contains(errs, c.want) {
+					t.Fatalf("exit %d, want 2 with %q: %s%s", code, c.want, out, errs)
+				}
+				return
+			}
+			if code != 0 {
+				t.Fatalf("exit %d: %s%s", code, out, errs)
+			}
+			if got := strings.Contains(written(t, root), "/06-f.yaml"); got != c.slotF {
+				t.Fatalf("06-f.yaml written: %v, want %v:\n%s", got, c.slotF, written(t, root))
+			}
+		})
+	}
+}
+
 func TestInputErrors(t *testing.T) {
 	cases := []struct {
 		name, file, text, want string

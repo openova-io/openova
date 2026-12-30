@@ -34,10 +34,10 @@ import (
 // refused the database-pair switch for ever, with a message that named a
 // map nobody writes any more.
 //
-// The orchestrator still WRITES its own keys inline (a JSON merge patch
-// creates the map), which is correct: an inline value wins over a source
-// value, so a key it sets overrides the boot-time value and leaves the
-// ConfigMap, which the boot template owns, untouched.
+// The orchestrator writes its own keys into a ConfigMap of their own, which
+// the boot template names as a source (WriteWiring, SOV-650). Inline values
+// are read on top all the same: Flux lets them win, and an installation of an
+// older release still holds its wiring there.
 //
 // A source marked optional may be absent. Any other read failure is
 // returned: the caller must not decide from a partial map (a missing

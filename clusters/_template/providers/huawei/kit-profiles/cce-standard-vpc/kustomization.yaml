@@ -10,6 +10,7 @@
 # every slot file of the kit in the kit's order, unchanged, except:
 #   01-cilium.yaml (network plug-in): from the first boot
 #   01a-gateway-api.yaml (network plug-in): from the first boot
+#   15b-storage-ready.yaml: waits for no storage driver, the managed service brings the class
 #   50-cluster-autoscaler-source.yaml (control plane and node pools): left out
 # A slot left out installs what the managed service runs itself. The
 # field kind of the class file decides these slots and no other: every
@@ -91,3 +92,12 @@ resources:
   - ../../../../bootstrap-kit/86-bp-kagent.yaml
   - ../../../../bootstrap-kit/95-bp-stalwart-sovereign.yaml
   - ../../../../bootstrap-kit/99-bp-conformance.yaml
+patches:
+  - target:
+      kind: HelmRelease
+      name: storage-ready
+    patch: |-
+      - op: replace
+        path: /spec/dependsOn
+        value:
+          - name: bp-flux

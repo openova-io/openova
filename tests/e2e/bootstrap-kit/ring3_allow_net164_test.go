@@ -13,7 +13,7 @@ package bootstrapkit
 // test value (n164Render), and holds:
 //
 //  1. slot 26 passes providerAPICIDRs from PROVIDER_API_CIDRS_YAML, the key
-//     slot 06a gives the deny-egress hold, and parentDomains from
+//     the deny-egress hold reads in each region, and parentDomains from
 //     PARENT_DOMAINS_YAML, the key slot 11 reads; with the ring enforced each
 //     namespace has one allow object;
 //  2. every edge (n164Edges, and the edges step 6 reads from the values and
@@ -1112,14 +1112,22 @@ var n164Also = map[string][]string{
 	"registry-1.docker.io": {"auth.docker.io", "production.cloudflare.docker.com"},
 	"index.docker.io":      {"auth.docker.io", "production.cloudflare.docker.com"},
 	"ghcr.io":              {"pkg-containers.githubusercontent.com"},
+	"xpkg.upbound.io":      {"d3qrbvrml4iuq4.cloudfront.net"},
+	"nvcr.io":              {"layers.nvcr.io"},
 }
+
+// n164Endpoints is ORIGIN_PROXY_ENDPOINTS_JSON on a Sovereign whose parent's
+// registry serves every other registry but the one of the Crossplane packages.
+const n164Endpoints = `{"docker.io":"https://parent.example.test","quay.io":"https://parent.example.test","xpkg.upbound.io":"https://xpkg.upbound.io"}`
 
 // n164CutoverDialers are the pods of namespace catalyst that dial the
 // outside source each key of the cutover's values names (the reference text
 // of the key in the pod's template in brackets): the release fetches the
 // upstream (upstream.repoURL, release-region.sh); harbor-prewarm and the
 // release (which runs the candidate's step 03 as its prewarm) copy from the
-// origin registry with sovereign-ops closure-copy (closureCopy.originHost).
+// origin registry with sovereign-ops closure-copy (closureCopy.originHost), and
+// the artifacts of other registries from the endpoints the nodes pull them at
+// or, without one, from their own (closureCopy.originProxyEndpointsJSON).
 // The CronJob pack-push of the kit is no template of the cutover, but its pod
 // runs in the same namespace and reads the provider pack from the same origin
 // (ORIGIN_REGISTRY_HOST) until the cutover.
@@ -1127,8 +1135,9 @@ var n164Also = map[string][]string{
 // allow-catalyst for its label admits no edge and fails step 3. The test Job of egress-block-test is in no row:
 // what it must find closed is a row of intended-denials.yaml.
 var n164CutoverDialers = map[string][]string{
-	"upstream.repoURL":       {"app.kubernetes.io/component=sovereign-release"},
-	"closureCopy.originHost": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release", n164PackPush},
+	"upstream.repoURL":                     {"app.kubernetes.io/component=sovereign-release"},
+	"closureCopy.originHost":               {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release", n164PackPush},
+	"closureCopy.originProxyEndpointsJSON": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release"},
 }
 
 // n164PackPush is the pod label by which allow-catalyst selects pack-push.
@@ -1137,8 +1146,9 @@ const n164PackPush = "app.kubernetes.io/name=pack-push"
 // n164Reference is the text by which a template of the cutover reads each
 // key of n164CutoverDialers.
 var n164Reference = map[string]string{
-	"upstream.repoURL":       "upstream.repoURL",
-	"closureCopy.originHost": "closureCopy.originHost",
+	"upstream.repoURL":                     "upstream.repoURL",
+	"closureCopy.originHost":               "bp-self-sovereign-cutover.closureCopyEnv",
+	"closureCopy.originProxyEndpointsJSON": "closureCopy.originProxyEndpointsJSON",
 }
 
 // n164Denied are the rows of intended-denials.yaml: per namespace and
@@ -1211,7 +1221,7 @@ func n164Hold(t *testing.T, root, helmBin string, allowCIDRs []string) n164Polic
 		t.Fatal("08-egress-block-test-job.yaml holds no default-deny branch that writes /work/egress-deny.yaml: the hold is not judged")
 	}
 	cmd := exec.Command("sh", "-c", strings.Join(lines[start:end], "\n")) //nolint:gosec // G204: a block of a chart of this repository
-	cmd.Env = append(os.Environ(), "ALLOW_CIDRS="+strings.Join(allowCIDRs, " "), "PROVIDER_API_CIDRS="+n164Ranges, "FRONT_DOOR_HOSTS=", "SOVEREIGN_FQDN="+n164FQDN)
+	cmd.Env = append(os.Environ(), "ALLOW_CIDRS="+strings.Join(allowCIDRs, " "), "FRONT_DOOR_HOSTS=", "SOVEREIGN_FQDN="+n164FQDN)
 	doc, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("the default-deny branch of step egress-block-test does not run: %v", err)
@@ -1234,13 +1244,18 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	}
 
 	// 1. The slot's values and one allow object each.
-	if got, hold := n164HelmValue(t, root, "26-network-policies.yaml", "providerAPICIDRs"), n164HelmValue(t, root, "06a-bp-self-sovereign-cutover.yaml", "egressTest", "allowProviderCIDRs"); got != "${PROVIDER_API_CIDRS_YAML:=[]}" || got != hold {
-		t.Errorf("slot 26 sets providerAPICIDRs to %v and slot 06a the deny-egress hold's allowProviderCIDRs to %v; both must read the kit key ${PROVIDER_API_CIDRS_YAML:=[]}", got, hold)
+	if got := n164HelmValue(t, root, "26-network-policies.yaml", "providerAPICIDRs"); got != "${PROVIDER_API_CIDRS_YAML:=[]}" {
+		t.Errorf("slot 26 sets providerAPICIDRs to %v; it must read the kit key ${PROVIDER_API_CIDRS_YAML:=[]}", got)
 	}
 	if got, zones := n164HelmValue(t, root, "26-network-policies.yaml", "parentDomains"), n164HelmValue(t, root, "11-powerdns.yaml", "zones"); got != "${PARENT_DOMAINS_YAML:=[]}" || zones != "${PARENT_DOMAINS_YAML}" {
 		t.Errorf("slot 26 sets parentDomains to %v and slot 11 its zones to %v; both must read the kit key PARENT_DOMAINS_YAML", got, zones)
 	}
-	allow, enforced, failed := n164Render(t, root, helmBin, nil)
+	for _, slot := range [][]string{{"26-network-policies.yaml", "originProxyEndpoints"}, {"06a-bp-self-sovereign-cutover.yaml", "closureCopy", "originProxyEndpointsJSON"}} {
+		if got := n164HelmValue(t, root, slot[0], slot[1:]...); got != "${ORIGIN_PROXY_ENDPOINTS_JSON:=}" {
+			t.Errorf("%s sets %v to %v; the copy and the rules that let it out must both read ORIGIN_PROXY_ENDPOINTS_JSON", slot[0], slot[1:], got)
+		}
+	}
+	allow, enforced, failed := n164Render(t, root, helmBin, map[string]any{"originProxyEndpoints": n164Endpoints})
 	if failed != "" {
 		t.Fatalf("helm template bp-network-policies with the ring enforced: %s", failed)
 	}
@@ -1284,8 +1299,9 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		t.Fatal(err)
 	}
 	urls := map[string][]string{
-		"upstream.repoURL":       {c.Upstream.RepoURL},
-		"closureCopy.originHost": {c.ClosureCopy.OriginScheme + "://" + c.ClosureCopy.OriginHost},
+		"upstream.repoURL":                     {c.Upstream.RepoURL},
+		"closureCopy.originHost":               {c.ClosureCopy.OriginScheme + "://" + c.ClosureCopy.OriginHost},
+		"closureCopy.originProxyEndpointsJSON": {"https://parent.example.test", "https://xpkg.upbound.io", "https://nvcr.io"},
 	}
 	if c.ClosureCopy.OriginHost == "" || c.ClosureCopy.OriginScheme == "" {
 		urls["closureCopy.originHost"] = nil
@@ -1388,9 +1404,11 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	}
 	// The outside hosts other pods of namespace catalyst are granted (the
 	// release fetches github.com; harbor-prewarm, the release and pack-push
-	// read ghcr.io): the pods of egress-block-test must find
+	// read ghcr.io, the first two also the registries of the artifacts of others):
+	// the pods of egress-block-test must find
 	// them closed too.
-	grantedElsewhere := []string{"github.com", "ghcr.io", "pkg-containers.githubusercontent.com"}
+	grantedElsewhere := []string{"github.com", "ghcr.io", "pkg-containers.githubusercontent.com",
+		"xpkg.upbound.io", "d3qrbvrml4iuq4.cloudfront.net", "nvcr.io", "layers.nvcr.io"}
 	for _, h := range append(append([]string{}, holdHosts...), grantedElsewhere...) {
 		dynamicNot = append(dynamicNot, n164Edge{from: testJob, to: "dns:" + h, port: 443})
 		if !n164DeniedFor(denials, "catalyst", h, "egress-block-test") {

@@ -489,16 +489,49 @@ grep -q 'name: shared-pg-mesh-rw' "$TMP/preflip-primary.yaml" \
 grep -q 'name: shared-pg-mesh' "$TMP/preflip-primary.yaml" || fail "#4460 pre-flip primary missing the -mesh read alias"
 grep -q 'service.cilium.io/global: "true"' "$TMP/preflip-primary.yaml" || fail "#4460 pre-flip primary -mesh alias missing the global annotation"
 grep -qE '^        - selectorType: rw$' "$TMP/preflip-primary.yaml" || fail "#4460 pre-flip primary -mesh-rw not selectorType rw (real backends)"
-# Secondary side (pre-flip): renders the singleton Cluster locally (side gate is
-# $ahs-false → not the replica follower) BUT the -mesh/-mesh-rw STUB owns the
-# global names (zero-backend cross-mesh), NOT the local managed Services — so the
-# secondary's writes cross the mesh to region-A, never to its own pre-flip DB.
+# Secondary side (pre-flip): renders NO Cluster of its own (SOV-649) and the
+# -mesh/-mesh-rw STUB owns the global names (zero-backend cross-mesh), so the
+# secondary's writes cross the mesh to region-A, never to a database here.
 helm template shared-pg . -f "$TMP/preflip.values.yaml" --namespace shared-data \
   --set topology.side=secondary \
   --api-versions postgresql.cnpg.io/v1 > "$TMP/preflip-secondary.yaml" 2>&1 || fail "#4460 pre-flip secondary render errored"
 grep -q 'name: shared-pg-mesh-rw' "$TMP/preflip-secondary.yaml" \
   || fail "#4460 pre-flip SECONDARY MISSING the -mesh-rw stub (root-cause NXDOMAIN: keycloak/gitea/harbor host baked to -mesh-rw resolves nothing)"
 grep -q 'name: shared-pg-mesh' "$TMP/preflip-secondary.yaml" || fail "#4460 pre-flip secondary missing the -mesh stub"
+# SOV-649: the secondary renders no ordinary Cluster before the flip, nor any
+# object that needs one: CNPG would issue it an authority `shared-pg-ca`, the
+# very name the primary region's authority is copied to for the replica. Every
+# switch that adds such an object is on here; the primary with the same switches
+# is the control, and the flipped secondary renders the replica Cluster alone.
+cat > "$TMP/sov649.values.yaml" <<'YAML'
+backup:
+  region: region-a
+  objectStore: { bucket: sov-bucket, endpoint: "https://s3.example.test" }
+bootstrapOwned: { enabled: true }
+databaseCredentials:
+  dynamic:
+    - { serviceAccount: app, database: registry, mode: ro }
+YAML
+sov649_kinds() { # <values of topology...>: the Cluster-bound objects, kind/name
+  helm template shared-pg . -f "$TMP/preflip.values.yaml" -f "$TMP/sov649.values.yaml" --namespace shared-data \
+    --api-versions postgresql.cnpg.io/v1 --api-versions apps.openova.io/v1 "$@" > "$TMP/sov649.yaml" 2> "$TMP/sov649.err" \
+    || fail "SOV-649 render errored ($*): $(tail -n 3 "$TMP/sov649.err")"
+  yq -N 'select(.kind != null) | .kind + "/" + .metadata.name' "$TMP/sov649.yaml" > "$TMP/sov649.objects" \
+    || fail "SOV-649: yq could not read the render"
+  sed -nE 's#^(Cluster|Database|ScheduledBackup|Application)/.*#\1#p
+    s#^Job/openbao-db-bind-.*#binder#p
+    s#^NetworkPolicy/shared-pg-allow-cnpg-operator-probe$#probe#p' "$TMP/sov649.objects" | LC_ALL=C sort -u | paste -sd' ' -
+}
+got="$(sov649_kinds)"
+[ "$got" = "Application Cluster Database ScheduledBackup binder probe" ] \
+  || fail "SOV-649 CONTROL: the pre-flip primary renders '$got', so an empty secondary proves nothing"
+got="$(sov649_kinds --set topology.side=secondary)"
+[ -z "$got" ] \
+  || fail "SOV-649: the pre-flip SECONDARY renders '$got': an ordinary Cluster here is issued an authority the flip replaces under running instances, and the operator then trusts none of them"
+got="$(sov649_kinds --set topology.side=secondary --set topology.mode=active-hot-standby --set topology.crossRegion=true --set secretRegions.selfRegion=rb --set-string 'secretRegions.regions=["ra"\,"rb"]')"
+case " $got " in *" Cluster "*) ;; *) fail "SOV-649: the flipped secondary renders no Cluster ('$got')" ;; esac
+[ "$(yq ea '[select(.kind == "Cluster") | .metadata.name] | join(",")' "$TMP/sov649.yaml")" = shared-pg-replica ] \
+  || fail "SOV-649: the flipped secondary does not render exactly the Cluster shared-pg-replica"
 grep -q 'catalyst.openova.io/role: write-endpoint' "$TMP/preflip-secondary.yaml" || fail "#4460 pre-flip secondary -mesh-rw stub missing write-endpoint label"
 # The secondary's -mesh-rw must be the zero-backend STUB, NOT a managed Service
 # under the local Cluster's managed.services.additional (which would bind local
@@ -583,8 +616,8 @@ fi
 # THE CONTRADICTION (#6016, chart 0.2.18): cluster.yaml's
 # `bootstrap.initdb.secret.name` resolves to bp-postgres.roleSecretName, whose
 # ONLY producer is role-secrets.yaml — gated `not isReplicaSide`. On the
-# pre-flip secondary (side=secondary AND activeHotStandby=false, the window in
-# which renderReplicaHalf is still false so this template DOES render) the
+# pre-flip secondary (side=secondary AND activeHotStandby=false, where this
+# template rendered a placeholder Cluster until SOV-649) the
 # reference was emitted and the Secret was not. CNPG projects that name into
 # the initdb Job as `APP_USERNAME <- secretKeyRef{key: username}` with
 # `optional: false`, so the Pod cannot be configured — a POD-FATAL dangle,
@@ -628,10 +661,10 @@ PY
 
 read -r pf_clusters pf_refs pf_dangling < <(sharedpg_dangle_report "$TMP/preflip-secondary.yaml") \
   || fail "#6016: dangle report failed on the pre-flip secondary render"
-# Non-vacuity: the fixture must actually contain the placeholder Cluster. If the
-# render ever stops emitting one here, this case would pass on nothing.
-[ "${pf_clusters:-0}" -ge 1 ] \
-  || fail "#6016 VACUOUS: pre-flip secondary rendered ZERO Clusters — the fixture no longer exercises this template"
+# SOV-649: no Cluster renders here at all, so there is no initdb Job to wedge.
+# The primary control below keeps the extractor honest.
+[ "${pf_clusters:-1}" -eq 0 ] \
+  || fail "SOV-649: pre-flip secondary rendered $pf_clusters Cluster(s) — it must render none before the pair is switched on"
 [ "${pf_dangling:-0}" -eq 0 ] \
   || fail "#6016: pre-flip SECONDARY references $pf_dangling role Secret(s) it never renders — CNPG projects these into the initdb Job with optional:false, so the Pod wedges in CreateContainerConfigError (hw293 region-B, 139m, 8 HelmReleases behind it)"
 
@@ -1671,8 +1704,9 @@ fi
   || fail "#6114 CONTROL VACUOUS: the primary fixture minted no hub Secret, so 'sentinel absent here' proves nothing"
 
 # 21f — the gate is isReplicaSide, NOT renderReplicaHalf. The hw293 wedge lived
-# in the PRE-FLIP window (side=secondary AND activeHotStandby=false), where the
-# placeholder singleton Cluster renders and renderReplicaHalf is still false.
+# in the PRE-FLIP window (side=secondary AND activeHotStandby=false), where
+# renderReplicaHalf is still false and a region of an older chart still runs
+# the placeholder Cluster.
 # A sentinel gated on the flip would not exist during the outage it reports.
 grep -qE '^  name: "shared-pg-replica-hub-sentinel"$' "$TMP/preflip-secondary.yaml" \
   || fail "#6114 the sentinel is ABSENT from the pre-flip secondary render — that is precisely the window the initdb wedge lives in (#4460 placeholder)"
@@ -2105,12 +2139,12 @@ def matches(sel, labels):
 
 fails = []
 
-# (0) VACUITY — the fixture really is the window: the pre-flip secondary renders
-#     exactly the placeholder singleton Cluster `shared-pg` (and no -replica).
+# (0) The pre-flip secondary renders no Cluster (SOV-649). (1) still judges the
+#     selectors against the Pod labels of a placeholder an older chart left.
 sd = load(preflip_sec)
 names = [d["metadata"]["name"] for d in sd if d.get("kind") == "Cluster"]
-if names != ["shared-pg"]:
-    fails.append(f"VACUOUS: expected exactly the placeholder Cluster ['shared-pg'] on the pre-flip secondary, got {names}")
+if names:
+    fails.append(f"expected no Cluster on the pre-flip secondary, got {names}")
 
 # (1) THE FIX — neither stub selector is satisfiable by the placeholder primary Pod.
 for nm in ("shared-pg-mesh", "shared-pg-mesh-rw"):
@@ -2616,3 +2650,72 @@ old_name="$(yq ea -N 'select(.kind == "Cluster") | .metadata.name' "$TMP/c24-old
 grep -qx postgres <<<"$old_name" \
   || fail "a release without instance.name no longer renders the Cluster postgres: an upgrade would replace a running server by an empty one"
 echo "  PASS (no kind/name in common; a release without a name keeps the Cluster postgres)"
+
+# ── Case 25: the server's own credentials are never mirrored ─────────────────
+# CNPG copies spec.inheritedMetadata onto the Secrets it generates, among them
+# <instance>-superuser. "true" without a list of namespaces makes bp-reflector
+# copy them into EVERY namespace. An absent annotation fails too: CNPG merges
+# and never removes, so an installed server would keep "true" and its copies.
+# The -replica Cluster never carried the annotations: absent is right there.
+# Shapes: the platform's shared server (single region, two regions, the
+# topology contract) and the install of a single Organization.
+echo "[render] Case 25: the superuser and app Secrets of a server are never mirrored to another namespace"
+no_mirror() { # $1 render, $2 shape
+  local rows name allowed auto
+  rows="$(yq ea -N 'select(.kind == "Cluster") | [.metadata.name, .spec.inheritedMetadata.annotations["reflector.v1.k8s.emberstack.com/reflection-allowed"] // "absent", .spec.inheritedMetadata.annotations["reflector.v1.k8s.emberstack.com/reflection-auto-enabled"] // "absent"] | join(" ")' "$1")"
+  [ -n "$rows" ] || fail "$2: no Cluster in the render, the check would prove nothing"
+  while read -r name allowed auto; do
+    case "$name:$allowed:$auto" in
+      *:false:false|*-replica:absent:absent) ;;
+      *) fail "$2: Cluster $name hands its credential Secrets to the mirroring controller (reflection-allowed=$allowed reflection-auto-enabled=$auto, want false and false): the superuser password lands in every namespace" ;;
+    esac
+  done <<<"$rows"
+}
+for r in shared ahs c23-a-primary c23-b-standby c23-a-demoting c23-b-promote c23-a-back c23-legacy; do
+  no_mirror "$TMP/$r.yaml" "shared server ($r)"
+done
+for r in c23-org-nocontract c23-org-contract c24-shop-db c24-old; do
+  no_mirror "$TMP/$r.yaml" "server of a single Organization ($r)"
+done
+echo "  PASS (8 renders of the shared server, 4 of a single Organization: no credential Secret of a server is mirrored)"
+
+# ── Case 26: a password CNPG generated opens no shared server ────────────────
+# Case 25 removes the copies; this case holds that the values themselves are
+# worth nothing.
+#   superuser: enableSuperuserAccess must be false on EVERY Cluster. CNPG
+#     v1.29.0 then deletes the generated <cluster>-superuser Secret
+#     (internal/controller/cluster_create.go reconcileSuperuserSecret) and runs
+#     ALTER ROLE postgres WITH PASSWORD NULL once, on the primary only
+#     (pkg/management/postgres/utils/roles.go DisableSuperuserPassword).
+#   application owner: on a shared server the bootstrap owner either takes its
+#     password from the consumer's role Secret in both places CNPG reads
+#     (bootstrap and managed.roles), or it is retired and must not log in. The
+#     generated <cluster>-app is then no key in either state.
+echo "[render] Case 26: no password generated by CNPG opens a shared server"
+for r in shared ahs c23-a-primary c23-b-standby c23-a-demoting c23-b-promote c23-a-back c23-legacy \
+         c23-org-nocontract c23-org-contract c24-shop-db c24-old; do
+  rows="$(yq ea -N 'select(.kind == "Cluster") | .metadata.name + " " + (.spec.enableSuperuserAccess | tostring) + " " + (.spec | has("superuserSecret") | tostring)' "$TMP/$r.yaml")"
+  [ -n "$rows" ] || fail "$r: no Cluster in the render, the check would prove nothing"
+  while read -r name access named; do
+    [ "$access:$named" = "false:false" ] \
+      || fail "$r: Cluster $name keeps a superuser password (enableSuperuserAccess=$access, superuserSecret named=$named): one that was handed out before the repair still opens the server"
+  done <<<"$rows"
+done
+helm template shared-pg . --namespace shared-data -f "$TMP/c23-slot.yaml" --set rolePasswords.retired=true \
+  --set topology.crossRegion=false --set topology.demoted=false \
+  --api-versions postgresql.cnpg.io/v1 > "$TMP/c26-retired.yaml"
+owner_key() { # prints "<owner> <bootstrap Secret> <login> <managed.roles Secret>" of each Cluster in $1
+  yq ea -N 'select(.kind == "Cluster") | (.spec.bootstrap.initdb // .spec.bootstrap.pg_basebackup) as $b
+    | (([.spec.managed.roles[] | select(.name == $b.owner)] | .[0]) // {"login": "undeclared"}) as $m
+    | $b.owner + " " + ($b.secret.name // "generated") + " " + ($m.login | tostring) + " " + ($m.passwordSecret.name // "none")' "$1"
+}
+for want in \
+  "shared|harbor shared-pg-harbor true shared-pg-harbor" \
+  "c23-a-primary|harbor shared-pg-harbor true shared-pg-harbor" \
+  "c23-a-back|harbor shared-pg-harbor true shared-pg-harbor" \
+  "c23-b-promote|harbor shared-pg-harbor undeclared none" \
+  "c26-retired|harbor generated false none"; do
+  got="$(owner_key "$TMP/${want%%|*}.yaml")"
+  [ "$got" = "${want#*|}" ] || fail "${want%%|*}: the bootstrap owner is keyed '$got', want '${want#*|}': the generated <cluster>-app password would open the server"
+done
+echo "  PASS (12 renders: no superuser password; the bootstrap owner takes the consumer's Secret or cannot log in)"

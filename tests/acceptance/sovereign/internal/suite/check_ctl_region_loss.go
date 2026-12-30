@@ -21,12 +21,15 @@ import (
 //  1. the Sovereign has a follower region, the one that survives a loss;
 //  2. Git (R2): in every region the Git server's database is its own cluster
 //     gitea-pg of namespace gitea, which is ready, and not the database pair
-//     shared-pg that a lost writer region takes with it;
+//     shared-pg that a lost writer region takes with it. The host is read from
+//     the configuration the running server uses: a HelmRelease names it only
+//     where it differs from the default of the chart;
 //  3. Git (R2): no region runs the one-minute copy job gitea/region-git-sync;
 //  4. Git, at most 60 seconds of commits lost: the check reads the head of
 //     the default branch of every repository on the writer's Git server,
 //     waits 60 seconds and reads the heads on each follower: each follower
-//     holds the head the writer had, or the writer's head of after the wait;
+//     holds the head the writer had, or the writer's head of after the wait.
+//     regionLossNotMirrored is left out: the writer does not push it;
 //  5. database pair at dataDurability required, nothing lost: every CNPG
 //     cluster of the writer region that declares it streams to at least as
 //     many synchronous standbys as it declares, each a replica cluster of a
@@ -38,9 +41,9 @@ import (
 //     minutes, the survivor of a database pair is writable within 15 minutes,
 //     the survivor's edge answers the name of an Application within 2
 //     minutes) are measured from a loss of the writer region and the
-//     promotion commit of R4. No loss drill exists yet, so this step fails
-//     and says why: the check stays expected-fail until the package that
-//     implements promotion by commit adds the drill and sets it to required.
+//     promotion commit of R4. The check never causes that loss: it judges the
+//     record of a drill the installation's owner declared
+//     (check_ctl_region_loss_drill.go), and without one it fails and says so.
 //
 // etcd and the domain events have no number of recovery to judge (R1). Every
 // step runs whatever an earlier one gave, except that a Sovereign of one
@@ -48,15 +51,19 @@ import (
 const (
 	regionLossID         = "CTL-G10"
 	regionLossGitNS      = "gitea"
-	regionLossGitHR      = "bp-gitea" // flux-system/bp-gitea, bootstrap-kit slot 10
 	regionLossGitOwnHost = "gitea-pg-rw.gitea.svc.cluster.local:5432"
 	regionLossGitDB      = "gitea-pg"
 	regionLossSyncJob    = "region-git-sync"
 	regionLossGitPods    = "app.kubernetes.io/name=gitea"
 	regionLossGitBox     = "gitea"
 	regionLossGitLag     = 60 * time.Second
-	regionLossCNPG       = "clusters.postgresql.cnpg.io"
-	regionLossReplSQL    = "SELECT application_name || ' ' || sync_state FROM pg_stat_replication"
+	// regionLossNotMirrored is the one repository the push mirrors leave out
+	// (notMirrored in core/controllers/pkg/gitea/followers.go, mirror.skipRepos
+	// in platform/gitea/chart/values.yaml): the cutover copies it into every
+	// region and rewrites it there, so its heads differ between the regions.
+	regionLossNotMirrored = "openova/openova.git"
+	regionLossCNPG        = "clusters.postgresql.cnpg.io"
+	regionLossReplSQL     = "SELECT application_name || ' ' || sync_state FROM pg_stat_replication"
 )
 
 // regionLossHeads prints one line "<owner>/<name>.git <head>" for every
@@ -69,10 +76,9 @@ for d in */*.git; do
   echo "$d $h"
 done`
 
-// regionLossNoDrill is the reason of step 7.
-const regionLossNoDrill = "no loss drill measures the recovery times yet: the survivor's Git accepting commits within 10 minutes, " +
-	"its database pair writable within 15 minutes and its edge answering an Application's name within 2 minutes need a lost " +
-	"writer region and the promotion commit of decision record 0027 R4, which the package that implements promotion by commit brings"
+// regionLossGitHost prints the database HOST of the configuration file the Git
+// server runs with, and nothing else of that file: it also holds passwords.
+const regionLossGitHost = `sed -n '/^\[database\]/,/^\[/{s/^HOST[[:space:]]*=[[:space:]]*//p;}' "${GITEA_APP_INI:-/data/gitea/conf/app.ini}"`
 
 type regionLossCheck struct {
 	kubectl kubectlFunc
@@ -114,8 +120,8 @@ func (c regionLossCheck) Run(ctx context.Context, cc *CheckContext, rec StepReco
 	checkStep(rec, regionLossID, 6, "every region's OpenBao serves its own store", func(ev Evidence) error {
 		return regionLossEach(cc.Regions, ev, func(r kube.Region, ev Evidence) error { return c.ownBao(ctx, r, ev) })
 	})
-	checkStep(rec, regionLossID, 7, "the recovery times after a loss of the writer region are measured", func(Evidence) error {
-		return errors.New(regionLossNoDrill)
+	checkStep(rec, regionLossID, 7, "the recovery times after a loss of the writer region are measured", func(ev Evidence) error {
+		return c.drilled(ctx, cc.Regions, ev)
 	})
 	return nil
 }
@@ -151,12 +157,12 @@ func (c regionLossCheck) object(ctx context.Context, r kube.Region, args ...stri
 }
 
 func (c regionLossCheck) ownGitDB(ctx context.Context, r kube.Region, ev Evidence) error {
-	hr, err := c.object(ctx, r, hrResource, regionLossGitHR, "-n", "flux-system")
+	pod, out, err := c.inGitPod(ctx, r, regionLossGitHost)
 	if err != nil {
-		return err
+		return fmt.Errorf("reading the database host of the Git server: %v", err)
 	}
-	host := hr.Str("spec", "values", "gitea", "gitea", "config", "database", "HOST")
-	ev["database_host"] = host
+	host := strings.TrimSpace(string(out))
+	ev["pod"], ev["database_host"] = pod, host
 	if host != regionLossGitOwnHost {
 		return fmt.Errorf("the Git server's database is %q, not its own cluster %s", host, regionLossGitOwnHost)
 	}
@@ -188,12 +194,12 @@ func (c regionLossCheck) noSyncJob(ctx context.Context, r kube.Region, ev Eviden
 	return nil
 }
 
-// heads reads the default-branch head of every repository of the region's Git
-// server. A repository without a commit is left out.
-func (c regionLossCheck) heads(ctx context.Context, r kube.Region) (map[string]string, error) {
+// inGitPod runs a read-only script in the first running pod of the region's
+// Git server and returns the name of the pod and what the script printed.
+func (c regionLossCheck) inGitPod(ctx context.Context, r kube.Region, script string) (string, []byte, error) {
 	pods, err := c.object(ctx, r, "pods", "-n", regionLossGitNS, "-l", regionLossGitPods)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	running := []string{}
 	for _, p := range pods.Objects("items") {
@@ -202,19 +208,29 @@ func (c regionLossCheck) heads(ctx context.Context, r kube.Region) (map[string]s
 		}
 	}
 	if len(running) == 0 {
-		return nil, fmt.Errorf("no Git server pod (%s) runs in namespace %s", regionLossGitPods, regionLossGitNS)
+		return "", nil, fmt.Errorf("no Git server pod (%s) runs in namespace %s", regionLossGitPods, regionLossGitNS)
 	}
 	sort.Strings(running)
-	out, err := c.kubectl(r, ctx, nil, "exec", "-n", regionLossGitNS, running[0], "-c", regionLossGitBox, "--", "sh", "-c", regionLossHeads)
+	out, err := c.kubectl(r, ctx, nil, "exec", "-n", regionLossGitNS, running[0], "-c", regionLossGitBox, "--", "sh", "-c", script)
 	if err != nil {
-		return nil, fmt.Errorf("reading the heads in pod %s: %v", running[0], err)
+		return "", nil, fmt.Errorf("pod %s: %v", running[0], err)
+	}
+	return running[0], out, nil
+}
+
+// heads reads the default-branch head of every repository of the region's Git
+// server. A repository without a commit is left out.
+func (c regionLossCheck) heads(ctx context.Context, r kube.Region) (map[string]string, error) {
+	pod, out, err := c.inGitPod(ctx, r, regionLossHeads)
+	if err != nil {
+		return nil, fmt.Errorf("reading the heads: %v", err)
 	}
 	heads := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		f := strings.Fields(line)
 		if len(f) != 2 {
 			if line != "" {
-				return nil, fmt.Errorf("pod %s printed %q, not \"<repository> <head>\"", running[0], line)
+				return nil, fmt.Errorf("pod %s printed %q, not \"<repository> <head>\"", pod, line)
 			}
 			continue
 		}
@@ -234,9 +250,13 @@ func (c regionLossCheck) gitLag(ctx context.Context, writer kube.Region, followe
 	if err != nil {
 		return fmt.Errorf("writer %s: %v", writer.ID, err)
 	}
+	if _, ok := before[regionLossNotMirrored]; ok {
+		ev["not_mirrored"] = regionLossNotMirrored
+		delete(before, regionLossNotMirrored)
+	}
 	ev["repositories"], ev["lag_seconds"] = len(before), lag.Seconds()
 	if len(before) == 0 {
-		return fmt.Errorf("writer %s: its Git server holds no repository with a commit; nothing is measured", writer.ID)
+		return fmt.Errorf("writer %s: its Git server holds no mirrored repository with a commit; nothing is measured", writer.ID)
 	}
 	select {
 	case <-ctx.Done():
@@ -288,7 +308,7 @@ func regionLossShort(h string) string {
 // syncPairs counts, for every pair of the writer, the synchronous standbys
 // that are a replica cluster of a follower region: a row of pg_stat_replication
 // counts when its application_name is the name (CNPG's streaming default) or
-// an instance of a cluster with spec.replica.enabled on a follower, and no
+// an instance of a replica cluster (regionLossReplica) on a follower, and no
 // cluster of the writer region has that name or instance.
 func (c regionLossCheck) syncPairs(ctx context.Context, writer kube.Region, followers []kube.Region, ev Evidence) error {
 	list, err := c.object(ctx, writer, regionLossCNPG, "-A")
@@ -309,7 +329,7 @@ func (c regionLossCheck) syncPairs(ctx context.Context, writer kube.Region, foll
 		}
 	}
 	for _, cl := range list.Objects("items") {
-		if cl.Str("spec", "postgresql", "synchronous", "dataDurability") != "required" || cl.Get("spec", "replica", "enabled") == true {
+		if cl.Str("spec", "postgresql", "synchronous", "dataDurability") != "required" || regionLossReplica(cl) {
 			continue
 		}
 		key := cl.Namespace() + "/" + cl.Name()
@@ -346,12 +366,28 @@ func (c regionLossCheck) syncPairs(ctx context.Context, writer kube.Region, foll
 	return nil
 }
 
+// regionLossReplica says whether CNPG runs the cluster as a replica cluster:
+// spec.replica.enabled decides where it is set; without it (the distributed
+// topology) the cluster is a replica when spec.replica.primary names a cluster
+// other than itself (spec.replica.self, by default its own name).
+func regionLossReplica(cl kube.Object) bool {
+	if enabled, ok := cl.Get("spec", "replica", "enabled").(bool); ok {
+		return enabled
+	}
+	self := cl.Str("spec", "replica", "self")
+	if self == "" {
+		self = cl.Name()
+	}
+	primary := cl.Str("spec", "replica", "primary")
+	return primary != "" && primary != self
+}
+
 // regionLossNames is the set of the names and instance names of the CNPG
-// clusters of a list; with replicas only those with spec.replica.enabled.
+// clusters of a list; with replicas only those that are a replica cluster.
 func regionLossNames(list kube.Object, replicas bool) map[string]bool {
 	names := map[string]bool{}
 	for _, cl := range list.Objects("items") {
-		if replicas && cl.Get("spec", "replica", "enabled") != true {
+		if replicas && !regionLossReplica(cl) {
 			continue
 		}
 		names[cl.Name()] = true

@@ -186,7 +186,7 @@ spec:
       #   trusting it into /ui/vault/secrets, instead of trusting a
       #   client-side-only tokenExpirationEpoch that can't see a server-side
       #   revoke — closes the "no login form but 403 on mounts" gap.
-      version: 1.2.132
+      version: 1.2.134
       sourceRef:
         kind: HelmRepository
         name: bp-openbao
@@ -372,6 +372,12 @@ spec:
           - catalyst-system/catalyst-api-server
           - sso-bridge/catalyst-api-server
           - sso-bridge/keycloak-admin
+      # gitea (slot 10, SOV-716): the password of the Git user with which the
+      # OpenTofu provider clones the Workspaces' modules
+      # (infrastructure/base/provider-pack-reader.yaml).
+      - namespace: gitea
+        readers:
+          - crossplane-system/provider-pack-reader
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)
     # SEC-181 — the six-hourly snapshot to the bucket (SEC-180) and its

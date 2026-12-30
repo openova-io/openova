@@ -1,6 +1,6 @@
 # FND-142: the seed Job reads, with the verb get only, the objects a region's
-# root is made of (the ConfigMap sovereign-variables, the OCIRepository catalog
-# and the root Kustomizations) and the Gitea token. A follower's objects are
+# root is made of (the ConfigMaps sovereign-variables and sovereign-wiring, the
+# OCIRepository catalog and the root Kustomizations) and the Gitea token. A follower's objects are
 # read in the follower's cluster with the kubeconfig of the Secret
 # catalyst/cutover-secondary-kubeconfigs, the peer access of the last cutover
 # step; nothing here grants a read of that Secret: it is mounted.
@@ -18,7 +18,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [sovereign-variables]
+    resourceNames: [sovereign-variables, sovereign-wiring]
     verbs: [get]
   - apiGroups: [source.toolkit.fluxcd.io]
     resources: [ocirepositories]

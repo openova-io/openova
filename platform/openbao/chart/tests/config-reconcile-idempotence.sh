@@ -33,7 +33,9 @@
 #       for all its ops, and the tick applies everything else;
 #   I11 a second region whose authority nobody signed yet: role cert-manager-pki
 #       alone waits (cert-manager's login is refused, so its requests wait) and
-#       every other op is applied; the first tick after the signing writes it.
+#       every other op is applied; the first tick after the signing writes it;
+#   I12 a token with less than two minutes left is not used for the next op: the
+#       tick logs in again before it; one with more left is reused (I2, 15 min).
 #
 set -euo pipefail
 
@@ -55,7 +57,7 @@ helm template openbao . --namespace openbao -f "$TMP/v.json" --set pki.enabled=t
 cat > "$TMP/fake.py" <<'PYEOF'
 import json, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-CTL = {"login_ok": True, "fail": set(), "authority": False}
+CTL = {"login_ok": True, "fail": set(), "authority": False, "lease": 900}
 K8S = {"kubernetes/": {"accessor": "auth_kubernetes_f00d", "type": "kubernetes"}}
 BASE_SMOUNTS = {"cubbyhole/": {"type": "cubbyhole"}, "identity/": {"type": "identity"}, "sys/": {"type": "system"}}
 STATE, MOUNTS, SMOUNTS, LOG = {}, dict(K8S), dict(BASE_SMOUNTS), []
@@ -84,7 +86,7 @@ class H(BaseHTTPRequestHandler):
         body = self.rfile.read(n).decode()
         p = self.path
         if p.startswith("/ctl/"):
-            c = json.loads(body); CTL["login_ok"] = c.get("login_ok", True); CTL["fail"] = set(c.get("fail", [])); CTL["authority"] = c.get("authority", False)
+            c = json.loads(body); CTL["login_ok"] = c.get("login_ok", True); CTL["fail"] = set(c.get("fail", [])); CTL["authority"] = c.get("authority", False); CTL["lease"] = c.get("lease", 900)
             STATE.clear(); LOG.clear(); MOUNTS.clear(); SMOUNTS.clear(); SMOUNTS.update(BASE_SMOUNTS)
             if not c.get("no_k8s"): MOUNTS.update(K8S)
             return self._send(204)
@@ -92,7 +94,7 @@ class H(BaseHTTPRequestHandler):
             LOG.append(("login", ""))
             j = json.loads(body)
             if CTL["login_ok"] and j.get("role") == "openbao-config-admin" and j.get("jwt") == "sa-jwt":
-                return self._send(200, {"auth": {"client_token": "t1"}})
+                return self._send(200, {"lease_duration": 0, "auth": {"client_token": "t1", "lease_duration": CTL["lease"], "renewable": True}})
             return self._send(400, {"errors": ["role not found"]})
         if self.headers.get("X-Vault-Token") != "t1": return self._send(403, {"errors": ["denied"]})
         api = p[len("/v1/"):]
@@ -186,6 +188,12 @@ assert sum(1 for l in s2["log"] if l[0] == "write") == 2 * sum(1 for l in s1["lo
 PYEOF
   then pass "I2 tick 2 is idempotent (same state, no auth or secrets re-mount, one login)"; else bad "I2 second tick was not idempotent"; fi
 else bad "I2 two ticks did not converge"; fi
+
+# I12
+ctl '{"lease": 119}'
+if run "$TMP/desired-up" 1 && [ "$(state | grep -oF '["login",""]' | wc -l)" = "$((OPS + 1))" ]; then
+  pass "I12 a token with less than two minutes left: a new login before each op"
+else bad "I12 an op was sent with a token that has less than two minutes left"; fi
 
 # I3
 ctl '{}'

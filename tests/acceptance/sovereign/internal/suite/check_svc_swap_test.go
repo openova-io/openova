@@ -476,9 +476,11 @@ func TestSvcSwapReaders(t *testing.T) {
 		case line == "-n seaweedfs create token object-bucket --duration=10m --audience=openbao":
 			return []byte("d.e.f\n"), nil
 		case line == "-n openbao exec -i openbao-0 -c openbao -- sh -s" && strings.Contains(in, "role='producer-binding'"):
+			wantBaoTLS(t, in)
 			write = in
 			return []byte("refused\n"), nil
 		case line == "-n openbao exec -i openbao-0 -c openbao -- sh -s":
+			wantBaoTLS(t, in)
 			read = in
 			return []byte("ok bp-object-bucket\nabsent\n"), nil
 		}

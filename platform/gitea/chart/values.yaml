@@ -275,6 +275,29 @@ gitea:
     annotations:
       secret.reloader.stakater.com/reload: "gitea-admin-secret"
       configmap.reloader.stakater.com/reload: "gitea-mirror"
+    # CTL-615: git runs the hooks of ConfigMap gitea-mirror-hooks
+    # (templates/mirror-hooks.yaml): no push mirror overwrites a follower region
+    # that holds commits this Git server lacks. The path is the mountPath below;
+    # the mount is not optional, because a missing folder would switch off
+    # Gitea's own receive hooks.
+    env:
+      - name: GIT_CONFIG_COUNT
+        value: "1"
+      - name: GIT_CONFIG_KEY_0
+        value: core.hooksPath
+      - name: GIT_CONFIG_VALUE_0
+        value: /etc/gitea-mirror-hooks
+  extraVolumes:
+    - name: mirror-hooks
+      configMap:
+        name: gitea-mirror-hooks
+        defaultMode: 0555
+  # The init containers get the same environment, so they get the folder too.
+  extraInitVolumeMounts: &mirrorHooksMount
+    - name: mirror-hooks
+      mountPath: /etc/gitea-mirror-hooks
+      readOnly: true
+  extraContainerVolumeMounts: *mirrorHooksMount
   # The upstream connection test Pod gitea-test-connection — OFF (CMP-067).
   # Kit slot 10 enables the release's tests, so helm-controller creates it
   # after each install and upgrade, and it pulls busybox:latest directly with
@@ -345,6 +368,41 @@ generatedSecrets:
       data:
         username: gitea_admin
         password: "{{ .password }}"
+  # provider-pack-reader (SOV-716) — the password of the Git user
+  # platformRepos.reader.username, which may read the repositories of
+  # platformRepos.reader.repos and nothing else. The Job platform-repos sets it
+  # in Gitea (the volume git-reader), and the OpenTofu provider of namespace
+  # crossplane-system clones the modules of the Sovereign's Workspaces with it:
+  # the seed Job writes the reader copy
+  # openova/apps/crossplane-system/provider-pack-reader/e1, from which
+  # clusters/_template/infrastructure/base/provider-pack-reader.yaml makes the
+  # provider's .git-credentials. One value in every region, as above: a region
+  # that is promoted to writer makes the user with the same password.
+  provider-pack-reader:
+    delivery: synced
+    registerId: gitea-provider-pack-reader
+    epoch: 1
+    seedFrom: {name: provider-pack-reader, key: password}
+    template:
+      data:
+        password: "{{ .password }}"
+    readers:
+      - namespace: crossplane-system
+        name: provider-pack-reader
+        keys: [.git-credentials]
+        chart: bp-crossplane
+
+# openova.secrets.birthReaders (SOV-716) — the reader copies this chart's seed
+# Job writes as role secrets-birth-readers-gitea, the same list as kit slot 08
+# gives bp-openbao birthReaders for namespace gitea, which makes that role for
+# exactly these paths; a peer region's render fails when a reader of
+# generatedSecrets is missing here.
+openova:
+  secrets:
+    birthReaders:
+      - namespace: gitea
+        readers:
+          - crossplane-system/provider-pack-reader
 
 # secretRegions (SEC-233) — where generatedSecrets are born
 # (templates/generated-secrets.yaml). Kit slot 10 sets the three from the
@@ -403,6 +461,18 @@ platformRepos:
   repos:
     - sovereign-regions
     - provider-pack
+  # The Git user of the OpenTofu provider (SOV-716): Gitea answers no request
+  # without a login (REQUIRE_SIGNIN_VIEW) and the repositories are private, so
+  # the clone of a Workspace's module needs one. The Job makes the user, a
+  # restricted one (it sees only what it is given), sets its password from
+  # Secret secretName (key password; a key of generatedSecrets, the render
+  # fails otherwise) and makes it a collaborator with permission read on each
+  # repository of repos, which must be repositories of the list above.
+  reader:
+    username: provider-pack-reader
+    secretName: provider-pack-reader
+    repos:
+      - provider-pack
   follower: false
   regionId: ""
   writerRegionId: ""
@@ -441,7 +511,7 @@ postgres:
     # Step-04's containerd mirror redirects harbor.openova.io → local Harbor.
     # The tag is set separately via pgVersion.
     imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
-    pgVersion: "16"
+    pgVersion: "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a"
     database: gitea
     owner: gitea
     storageSize: 5Gi

@@ -54,6 +54,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
+	"github.com/openova-io/openova/core/controllers/pkg/upstreamwatch"
 )
 
 // TenantEventPublisher is the narrow publish seam the deletion path uses to
@@ -191,13 +192,18 @@ type Reconciler struct {
 	VClusterHelmRepoName      string
 	VClusterHelmRepoNamespace string
 
-	// VClusterImageRegistry is the Sovereign-local Harbor host the
-	// per-Org vCluster images pull through (proxy-cache). Default
-	// the mothership's registry. Per Inviolable Principle #4 it's read from
-	// env (CATALYST_VCLUSTER_IMAGE_REGISTRY), never hardcoded — cutover
-	// Step-04 flips it to harbor.<sovereign-fqdn>. See gitops.Inputs
-	// for the harbor-proxy-pull admission rationale (#3760).
+	// VClusterImageRegistry is the configured registry host the per-Org
+	// vCluster images pull through (env CATALYST_VCLUSTER_IMAGE_REGISTRY): the
+	// origin's. It holds until the cutover has moved this region to the
+	// Sovereign's own registry; Registry says when. See gitops.Inputs for the
+	// harbor-proxy-pull admission rationale (#3760).
 	VClusterImageRegistry string
+
+	// Registry answers the registry host a reconcile renders
+	// (image_registry.go). SetupWithManager sets the watch of
+	// flux-system/sovereign-variables when it is nil; nil in a test reads
+	// VClusterImageRegistry.
+	Registry upstreamwatch.Source
 
 	// OrgFenceAllowNamespaces are the namespaces outside its own that a pod
 	// synced out of an Organization's vCluster may reach (flag
@@ -467,7 +473,8 @@ type httpDoer interface {
 // Certificates labelled with an Organization (CTL-204) and the retired source
 // flux-system/org-tenants (CTL-208), and the committed offer
 // catalyst-system/commerce-offer, whose change enqueues every Organization
-// (offer_source.go, BSS-103).
+// (offer_source.go, BSS-103). So does a change of the image registry in
+// flux-system/sovereign-variables (image_registry.go).
 //
 // The Organization's space on the agent platform of kit slot 86 (AIP-204) is
 // not written here but by AgentSpaceReconciler in a Pod of its own
@@ -477,6 +484,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b, err := r.watchCommittedOffer(mgr, r.withDependencyWatches(ctrl.NewControllerManagedBy(mgr).
 		For(&orgapi.Organization{})))
 	if err != nil {
+		return err
+	}
+	if b, err = r.watchImageRegistry(mgr, b); err != nil {
 		return err
 	}
 	return b.Complete(r)
@@ -837,6 +847,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		msg := "the committed offer is unknown, nothing written: " + err.Error()
 		return r.holdStatus(ctx, &org, statusCondition("Ready", "OfferUnknown", msg))
 	}
+	// The same rule for the registry: written from a guess, the origin's host
+	// would go back into Git after the cutover.
+	imageRegistry, err := r.vclusterImageRegistry()
+	if err != nil {
+		msg := "the image registry is unknown, nothing written: " + err.Error()
+		return r.holdStatus(ctx, &org, statusCondition("Ready", registryHoldReason, msg))
+	}
 	manifests, err := gitops.Render(gitops.Inputs{
 		Offer:                     committed,
 		OrgTenant:                 tenantInputs,
@@ -861,7 +878,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		VClusterChartVersion:      r.VClusterChartVersion,
 		VClusterHelmRepoName:      r.VClusterHelmRepoName,
 		VClusterHelmRepoNamespace: r.VClusterHelmRepoNamespace,
-		VClusterImageRegistry:     r.VClusterImageRegistry,
+		VClusterImageRegistry:     imageRegistry,
 		OrgFenceAllowNamespaces:   r.OrgFenceAllowNamespaces,
 		AuthzListener:             authzListener,
 		OpenBaoAddr:               r.OpenBaoAddr,

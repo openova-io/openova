@@ -873,10 +873,14 @@ func TestInUseCountsAgainstARealCache(t *testing.T) {
 		{"two clusters for three folders", map[string][]string{"dep": {"other"}, "dep-b": nil}, nil, 503, "not-counted"},
 		{"three synced, the image unused", map[string][]string{"dep": {"other"}, "dep-b": nil, "dep-c": {""}}, nil, 202, ""},
 		{"three synced, a machine of the third names it", map[string][]string{"dep": {"other"}, "dep-b": nil, "dep-c": {"u"}}, nil, 409, "image-in-use"},
+		{"a child's cluster stands for no folder", map[string][]string{"dep": nil, "dep-b": nil, "child": nil}, nil, 503, "not-counted"},
+		{"a child's machine is not the parent's", map[string][]string{"dep": nil, "dep-b": nil, "dep-c": nil, "child-b": {"u"}}, nil, 202, ""},
+		{"a child's cluster not synced", map[string][]string{"dep": nil, "dep-b": nil, "dep-c": nil, "child": nil}, []string{"child"}, 202, ""},
 		{"three clusters, the third not synced", map[string][]string{"dep": nil, "dep-b": nil, "dep-c": {"u"}}, []string{"dep-c"}, 503, "not-counted"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := realCache(t, c.clusters, c.down...)
+			f.SetChildren(func() []string { return []string{"child"} })
 			im := Register(chi.NewRouter(), nil, func() *k8scache.Factory { return f }, env, noGit)
 			w := fake.New()
 			t.Cleanup(w.Close)

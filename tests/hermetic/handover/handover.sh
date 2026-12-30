@@ -266,7 +266,7 @@ value_of() { sed -n "s/^$2=//p" "$1" | tail -n 1; }
 
 # source_of <kind> <path> <value set>: the reference (host/repository) an artifact of release.yaml
 # is copied from. A chart: REGISTRY_HOST/<path>. A Crossplane package: xpkg.upbound.io under
-# REGISTRY_PATH_XPKG. An OpenTofu provider: ghcr.io/openova-io/<path>, where the workflow
+# REGISTRY_PATH_XPKG. An OpenTofu provider: ghcr.io/<path>, where the workflow
 # mirror-tofu-providers publishes it. An image: the host whose proxy project (the value of
 # REGISTRY_PROXY_PROJECTS_JSON, the first host in name order when two share one) is the first part of
 # the path, then the rest of the path; a first-party image (openova-io/openova/...) is ghcr.io. Exit 1
@@ -277,7 +277,7 @@ source_of() {
     chart) echo "$(value_of "$set" REGISTRY_HOST)/$p" ;;
     xpkg) first=$(value_of "$set" REGISTRY_PATH_XPKG); [ -n "$first" ] && [ "${p#"$first"/}" != "$p" ] || return 1
       echo "xpkg.upbound.io/${p#"$first"/}" ;;
-    tofu-provider) echo "ghcr.io/openova-io/$p" ;;
+    tofu-provider) echo "ghcr.io/$p" ;;
     image)
       case "$p" in openova-io/openova/*) echo "ghcr.io/$p"; return 0 ;; esac
       first=${p%%/*}; rest=${p#*/}
@@ -1152,7 +1152,7 @@ self_test() {
   same "source_of: an image of a proxy project comes from its host" "quay.io/jetstack/cert-manager-controller" source_of image proxy-quay/jetstack/cert-manager-controller "$t/set.env"
   same "source_of: a first-party image comes from ghcr.io at its path" "ghcr.io/openova-io/openova/catalyst-api" source_of image openova-io/openova/catalyst-api "$t/set.env"
   same "source_of: a Crossplane package comes from xpkg.upbound.io" "xpkg.upbound.io/crossplane-contrib/provider-helm" source_of xpkg proxy-xpkg/crossplane-contrib/provider-helm "$t/set.env"
-  same "source_of: an OpenTofu provider comes from the mirror of the workflow mirror-tofu-providers" "ghcr.io/openova-io/tofu-providers/hashicorp/random" source_of tofu-provider tofu-providers/hashicorp/random "$t/set.env"
+  same "source_of: an OpenTofu provider comes from the mirror of the workflow mirror-tofu-providers" "ghcr.io/openova-io/tofu-providers/hashicorp/random" source_of tofu-provider openova-io/tofu-providers/hashicorp/random "$t/set.env"
   expect 1 "source_of: an image under no proxy project is refused" source_of image proxy-nowhere/x/y "$t/set.env"
   expect 1 "source_of: a one-part image path is refused" source_of image busybox "$t/set.env"
   expect 1 "source_of: a Crossplane package outside REGISTRY_PATH_XPKG is refused" source_of xpkg other/x "$t/set.env"

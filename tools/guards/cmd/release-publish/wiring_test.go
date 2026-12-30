@@ -847,7 +847,7 @@ func TestTheFlightHandsTheGateEveryInput(t *testing.T) {
 	}
 	line, _, _ = strings.Cut(line, "\n")
 	for _, name := range inputs {
-		if name == "discovery" { // the choice of the person who dispatches the gate
+		if name == "discovery" || name == "child_walk" { // the choices of the person who dispatches the gate
 			continue
 		}
 		if !strings.Contains(" "+line, " "+name+"=") {

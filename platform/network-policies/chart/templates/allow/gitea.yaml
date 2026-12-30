@@ -21,7 +21,10 @@ GITEA_INTERNAL_URL); after step upstream-flip the source
 controller of Flux follows that repository here, and a follower region's source controller follows it
 through gitea.<sovereign FQDN> and the gateway when the follower has no Gitea
 copy of its own; the Gitea pods of the peer
-region (their push mirrors). The CNPG operator reads the status of gitea-pg
+region (their push mirrors); the provider pod of namespace crossplane-system
+(label pkg.crossplane.io/provider=provider-opentofu), which clones the module of
+every Workspace of source Remote from the repository provider-pack at
+gitea-http.gitea.svc:3000 (allow-crossplane-system lets it out). The CNPG operator reads the status of gitea-pg
 on 8000; the kubelet probes 3000 and 8000.
 Out: Keycloak of namespace keycloak on 8080 and the sign-on endpoints of
 auth.<sovereignFQDN> by its DNS name and through the in-cluster gateway on
@@ -48,6 +51,8 @@ ingress:
   - fromEntities: [ingress, host, remote-node]
     toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: flux-system}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst}}]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: crossplane-system, pkg.crossplane.io/provider: provider-opentofu}}]
     toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: gitea}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
