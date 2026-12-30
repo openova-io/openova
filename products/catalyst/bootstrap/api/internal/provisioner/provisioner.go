@@ -960,6 +960,12 @@ type Request struct {
 	CloudCredentialMode string        `json:"cloudCredentialMode,omitempty"`
 	CloudIdentity       CloudIdentity `json:"-"`
 
+	// CloudCredentialShared is the mark of the cloud key: false says that it serves this Sovereign alone, so that the
+	// Sovereign may replace and end it; true or absent says that something else may use it. CloudCredentialFingerprint
+	// names the key of each provider the mark speaks of (package cloudkeyuse): written by the parent, never by a body.
+	CloudCredentialShared      *bool             `json:"cloudCredentialShared,omitempty"`
+	CloudCredentialFingerprint map[string]string `json:"-"`
+
 	// OwnDoc holds the result of the one read of this parent's own variables
 	// document (ReadParentDocument) that the create handler, Provision, Destroy
 	// and cmd/tfvars-regenerate make before they decide or write anything:
@@ -3913,7 +3919,7 @@ func legacyOwnVariables(apiURL string) (string, upstream.Variables, error) {
 		PathRelease:       "openova-io/release",
 		PathProviderPacks: "openova-io/provider-packs",
 		PathXpkg:          "proxy-xpkg",
-		PathTofuProviders: "tofu-providers",
+		PathTofuProviders: "openova-io/tofu-providers",
 		PathNodeArtifacts: "node-artifacts",
 		ProxyProjects: map[string]string{
 			"docker.io":            "proxy-dockerhub",
@@ -4176,6 +4182,11 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 	v.CloudCredentialMode = "supplied"
 	if req.CloudCredentialMode == CredentialModeMinted {
 		v.CloudCredentialMode = CredentialModeMinted // SOV-405: the child holds a minted key
+	}
+	// SOV-674: the mark travels with the key it speaks of; without that key it says nothing, and the key reads as shared.
+	v.CloudCredentialShared, v.CloudCredentialFingerprint = "true", ""
+	if print := req.CloudCredentialFingerprint[ResolveProvider(&req)]; req.CloudCredentialShared != nil && !*req.CloudCredentialShared && print != "" {
+		v.CloudCredentialShared, v.CloudCredentialFingerprint = "false", print
 	}
 	originRegistry := legacyOriginRegistry
 	if address := OriginRegistryByProvider[strings.ToLower(strings.TrimSpace(req.Provider))]; address != "" {

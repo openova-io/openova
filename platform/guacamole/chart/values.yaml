@@ -132,6 +132,14 @@ access:
       toolDbDesktop:
         repository: ghcr.io/openova-io/openova/access-tool-db-desktop
         digest: "sha256:fa4ce882a7b60df170f0dc7efd5597190db63ffd7c8465c8036428bb4b32fc57"
+    # The login every session pod pulls these images with, as for the
+    # controller's own Pod (access.controller.imagePullSecrets): a Secret of
+    # the pod's namespace, which is the release's for a session of kind pod and
+    # the target's for every other kind. ghcr-pull is mirrored into every
+    # namespace. The controller reads the names as ACCESS_SESSION_PULL_SECRETS
+    # and names them in the session pods it builds; an empty list names none.
+    imagePullSecrets:
+      - name: ghcr-pull
     # A target in one of these namespaces is not Ready (reason
     # NamespaceNotAllowed). The one exception is a target of a cluster node
     # (ssh.node, access.nodes below): it lives in the release namespace alone.
@@ -182,12 +190,14 @@ access:
   # the Context guacamole of kit slot 63, as files at /bindings/recordings
   # of the controller alone, through OpenBao role workload, with no Secret
   # object. A binding not of the form binding-recordings/e<N> fails the
-  # render. The controller signs each manifest with transitKey, logged in
-  # to openbaoAddress as openbaoRole with a projected token of audience
-  # openbao. Without the address, role or key the controller does not
-  # start: no session runs unrecorded.
+  # render. A new epoch rolls the controller and the frame renderer. The
+  # epoch e2 is the binding of the bucket with object lock. The controller
+  # signs each manifest with transitKey, logged in to openbaoAddress as
+  # openbaoRole with a projected token of audience openbao. Without the
+  # address, role or key the controller does not start: no session runs
+  # unrecorded.
   recording:
-    binding: binding-recordings/e1
+    binding: binding-recordings/e2
     # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
     openbaoAddress: ""
     openbaoRole: access-binder

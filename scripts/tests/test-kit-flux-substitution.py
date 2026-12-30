@@ -52,6 +52,7 @@ KIT = "clusters/_template/bootstrap-kit"
 BOOT = "clusters/_template/root/base-primary/bootstrap-kit.yaml"
 FIXTURE = "tests/fixtures/variables/today.env"
 REGISTRY_GO = "products/catalyst/bootstrap/api/internal/lifecycle/network_registry.go"
+WIRING, PEERS, OLDER_PEER, WIRED_PEER = ("ConfigMap", "sovereign-wiring"), "SOVEREIGN_PEER_CLUSTERMESH_NAMES", "older-peer", "wired-peer"  # SOV-650: the wiring between two regions
 DISABLED = "kustomize.toolkit.fluxcd.io/substitute"
 FIELDS = {"apiVersion", "kind", "resources", "patches"}
 VAR_NAME = re.compile(r"[_A-Za-z][_A-Za-z0-9]*")
@@ -191,7 +192,7 @@ def registry_keys():
 def sources(region_values):
     """What each ConfigMap a Kustomization of the kit may substitute from holds when it exists; provider-variables is the one ConfigMap of the region's pack (CLD-202)."""
     (doc_key, rev_key), w, me, (pack,) = registry_keys(), region_values.get("SOVEREIGN_WRITER_REGION_ID", ""), region_values.get("SOVEREIGN_REGION_ID", ""), [d for d in load("clusters/_template/providers/%s/variables/provider-variables.yaml" % region_values.get("PROVIDER", "")) if d.get("kind") == "ConfigMap" and (d.get("metadata") or {}).get("name") == "provider-variables"]
-    return {("ConfigMap", "provider-variables"): {k: str(v) for k, v in (pack.get("data") or {}).items()},("ConfigMap", "sovereign-variables"): region_values, ("ConfigMap", "sovereign-writer"): {"SOVEREIGN_WRITER_REGION_ID": w, "SECONDARY_HR_SUSPEND": str(me != w).lower(), "SECONDARY_EDGE_SUSPEND": str(me == w).lower()},
+    return {("ConfigMap", "provider-variables"): {k: str(v) for k, v in (pack.get("data") or {}).items()},("ConfigMap", "sovereign-variables"): region_values, WIRING: {PEERS: '["%s"]' % WIRED_PEER}, ("ConfigMap", "sovereign-writer"): {"SOVEREIGN_WRITER_REGION_ID": w, "SECONDARY_HR_SUSPEND": str(me != w).lower(), "SECONDARY_EDGE_SUSPEND": str(me == w).lower()},
             ("ConfigMap", "sovereign-network-registry"): {doc_key: '{"regions": [{"code": "a"}]}', rev_key: "3f2a9c1b0d4e"}, ("ConfigMap", "sovereign-release"): {"RELEASE_RUNNING_VERSION": "1.4.0", "GITOPS_REVISION": "v1.4.0"}}
 
 
@@ -296,9 +297,9 @@ def main():
         check(False, "F1 %s" % e)
         return 1
     bspec = boot.get("spec") or {}
-    check(bspec.get("path") == "./" + KIT and (bspec.get("postBuild") or {}).get("substituteFrom") == [{"kind": "ConfigMap", "name": "provider-variables"}, {"kind": "ConfigMap", "name": "sovereign-variables"}, {"kind": "ConfigMap", "name": "sovereign-writer", "optional": True}, {"kind": "ConfigMap", "name": "sovereign-release", "optional": True}],
-          "F1 the root's child Kustomization bootstrap-kit applies ./%s and substitutes from the ConfigMaps provider-variables and sovereign-variables, then the optional sovereign-writer and sovereign-release" % KIT)
-    primary = env(FIXTURE)
+    check(bspec.get("path") == "./" + KIT and (bspec.get("postBuild") or {}).get("substituteFrom") == [{"kind": "ConfigMap", "name": "provider-variables"}, {"kind": "ConfigMap", "name": "sovereign-variables"}, {"kind": "ConfigMap", "name": "sovereign-wiring", "optional": True}, {"kind": "ConfigMap", "name": "sovereign-writer", "optional": True}, {"kind": "ConfigMap", "name": "sovereign-release", "optional": True}],
+          "F1 the root's child Kustomization bootstrap-kit applies ./%s and substitutes from the ConfigMaps provider-variables and sovereign-variables, then the optional sovereign-wiring, sovereign-writer and sovereign-release" % KIT)
+    primary = dict(env(FIXTURE), **{PEERS: '["%s"]' % OLDER_PEER})
     follower = dict(primary, SOVEREIGN_REGION_ROLE="secondary", SECONDARY_HR_SUSPEND="true", SOVEREIGN_REGION_ID="secondary")
     for region, region_values in (("primary", primary), ("follower", follower)):
         try:
@@ -309,11 +310,9 @@ def main():
         except CannotJudge as e:
             check(False, "F2 %s: %s" % (region, e))
             continue
-        rendered, left = [], []
-        for d in kit:
-            out, lines = flux_render(d, post, values)
-            rendered.append(out)
-            left += lines
+        without, pairs = [[flux_render(d, post, v) for d in kit] for v in (flux_vars(post, models, {WIRING}), values)]
+        rendered, left = [out for out, _ in pairs], [line for _, lines in without + pairs for line in lines]
+        check([peer in str(docs) for docs in (without, pairs) for peer in (OLDER_PEER, WIRED_PEER)] == [True, False, False, True], "F2 %s: %s of sovereign-wiring wins over sovereign-variables where the ConfigMap exists, and only there" % (region, PEERS))
         for line in left:
             check(False, "F2 %s, the bootstrap kit: %s" % (region, line))
         if not left:

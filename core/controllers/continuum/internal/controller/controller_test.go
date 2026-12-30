@@ -20,20 +20,29 @@ import (
 
 // ── fake Git (compare-and-swap on a per-file version) ─────────────────────
 
+// A file on a branch other than main has the key "<branch>:<path>".
 type fakeStore struct {
 	mu      sync.Mutex
 	files   map[string][]byte
 	ver     map[string]int
-	commits []string // "<path> <message>"
+	commits []string // "<key> <message>"
+}
+
+func storeKey(repo Repo, path string) string {
+	if repo.Branch == "" || repo.Branch == "main" {
+		return path
+	}
+	return repo.Branch + ":" + path
 }
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{files: map[string][]byte{}, ver: map[string]int{}}
 }
 
-func (s *fakeStore) Read(_ context.Context, _ Repo, path string) ([]byte, string, bool, error) {
+func (s *fakeStore) Read(_ context.Context, repo Repo, path string) ([]byte, string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	path = storeKey(repo, path)
 	d, ok := s.files[path]
 	if !ok {
 		return nil, "", false, nil
@@ -41,9 +50,10 @@ func (s *fakeStore) Read(_ context.Context, _ Repo, path string) ([]byte, string
 	return append([]byte(nil), d...), fmt.Sprintf("v%d", s.ver[path]), true, nil
 }
 
-func (s *fakeStore) Write(_ context.Context, _ Repo, path string, data []byte, sha, msg string) error {
+func (s *fakeStore) Write(_ context.Context, repo Repo, path string, data []byte, sha, msg string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	path = storeKey(repo, path)
 	_, exists := s.files[path]
 	cur := ""
 	if exists {
@@ -114,10 +124,14 @@ func (s *sim) step(t *testing.T) {
 
 func (s *sim) status(region string) transition.MemberStatus {
 	db := s.dbs[region]
+	running := transition.False
+	if db.primary {
+		running = transition.True
+	}
 	return transition.MemberStatus{
 		Observed: true, AppliedPrimary: s.fields(region).Primary, ReleaseReady: true,
 		DB: transition.DBStatus{Found: true, Cluster: "wordpress-db-" + region, Primary: db.primary, Ready: true,
-			DemotionToken: db.demTok, LastPromotionToken: db.lastProm, Phase: "Cluster in healthy state"},
+			DemotionToken: db.demTok, LastPromotionToken: db.lastProm, RunningPrimary: running, Phase: "Cluster in healthy state"},
 	}
 }
 
@@ -244,7 +258,7 @@ func TestTwoRegions_PlannedMove_OneActorPerTransition(t *testing.T) {
 	}
 
 	// The lease is released and the record says Converged.
-	ld, _, _, _ := store.Read(ctx, Repo{}, regionfile.LeasePath("acme--dr-wp"))
+	ld, _, _, _ := store.Read(ctx, Repo{}.Leases(), regionfile.LeasePath("acme--dr-wp"))
 	lease, err := transition.ParseLease(ld)
 	if err != nil || lease.Holder != "" || lease.Transition == nil || lease.Transition.Outcome != transition.OutcomeConverged {
 		t.Fatalf("lease after transition: %+v %v", lease, err)

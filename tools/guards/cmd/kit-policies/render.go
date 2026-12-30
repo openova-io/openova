@@ -35,6 +35,7 @@ type env struct {
 	helmRepos        string
 	configMaps       []obj    // those of the kit, substituted
 	duplicates       []string // mappings of a render that hold a key twice
+	types            []string // values a chart does not take in the type Flux delivers (valuetypes.go)
 	switchedOff      []string // patches this value set switches off (targetsSelect)
 }
 
@@ -189,15 +190,14 @@ func (e *env) renderKit() ([]release, error) {
 		if len(bytes.TrimSpace(text)) == 0 {
 			continue
 		}
-		sub, err := e.cmd(text, "", nil, e.imagePath, append([]string{"subst"}, vargs...)...)
+		hrs, written, err := e.substitute(text, vargs)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %v", f, err)
 		}
-		hrs, err := e.objects(sub)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %v", f, err)
-		}
-		for _, hr := range hrs {
+		for i, hr := range hrs {
+			if err := e.judgeTypes(f, written[i], hr, charts); err != nil {
+				return nil, err
+			}
 			if dig(hr, "spec", "suspend") == true {
 				continue
 			}
@@ -260,8 +260,8 @@ func chartDirs(root string) (map[string]string, error) {
 	return out, nil
 }
 
-// render renders one HelmRelease as Flux installs it.
-func (e *env) render(file string, hr obj, charts map[string]string) (release, error) {
+// template returns the release of a HelmRelease and the text Helm renders for it.
+func (e *env) template(file string, hr obj, charts map[string]string) (release, []byte, error) {
 	r := release{file: file, name: str(dig(hr, "metadata", "name")), namespace: str(dig(hr, "metadata", "namespace")),
 		chart: str(dig(hr, "spec", "chart", "spec", "chart"))}
 	if r.namespace == "" {
@@ -280,22 +280,22 @@ func (e *env) render(file string, hr obj, charts map[string]string) (release, er
 	}
 	dir := charts[r.chart]
 	if dir == "" {
-		return r, fmt.Errorf("%s: no chart folder for %q", file, r.chart)
+		return r, nil, fmt.Errorf("%s: no chart folder for %q", file, r.chart)
 	}
 	if err := e.dependencies(dir); err != nil {
-		return r, fmt.Errorf("%s: the dependencies of %s cannot be built: %v", file, r.chart, err)
+		return r, nil, fmt.Errorf("%s: the dependencies of %s cannot be built: %v", file, r.chart, err)
 	}
 	merged, err := fluxvalues.Of(hr, e.configMaps, e.objects)
 	if err != nil {
-		return r, fmt.Errorf("%s: %s: %v", file, r.chart, err)
+		return r, nil, fmt.Errorf("%s: %s: %v", file, r.chart, err)
 	}
 	values, err := json.Marshal(merged)
 	if err != nil {
-		return r, err
+		return r, nil, err
 	}
 	vfile := filepath.Join(e.work, "values.json")
 	if err := os.WriteFile(vfile, values, 0o600); err != nil {
-		return r, err
+		return r, nil, err
 	}
 	// The flags of the kit render, scripts/check-freshprov-image-registry.sh render_chart
 	// (its RENDER_CLUSTER: the Kubernetes of a Sovereign and the seven Gateway API kinds
@@ -304,7 +304,16 @@ func (e *env) render(file string, hr obj, charts map[string]string) (release, er
 		"--api-versions", "postgresql.cnpg.io/v1", "--api-versions", "cilium.io/v2",
 		"--kube-version", "v1.35.10", "--api-versions", "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy", "--skip-schema-validation")
 	if err != nil {
-		return r, fmt.Errorf("%s: chart %s does not render: %v", file, r.chart, err)
+		return r, nil, fmt.Errorf("%s: chart %s does not render: %v", file, r.chart, err)
+	}
+	return r, text, nil
+}
+
+// render renders one HelmRelease as Flux installs it.
+func (e *env) render(file string, hr obj, charts map[string]string) (release, error) {
+	r, text, err := e.template(file, hr, charts)
+	if err != nil {
+		return r, err
 	}
 	dup, err := e.duplicateKeys(file, r.chart, text)
 	if err != nil {

@@ -11,7 +11,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
 )
@@ -55,6 +57,26 @@ func onSovereign(check func(http.Handler) http.Handler) func(http.Handler) http.
 				return
 			}
 			checked.ServeHTTP(w, r)
+		})
+	}
+}
+
+// childRegions lets a Sovereign that is itself a parent take the calls of its
+// children's regions on a route its own parent calls too. In mode mothership a
+// request whose bearer token is no JWT reaches the handler marked, and the
+// handler compares the token with the one of the record the call names
+// (internal/deploymentbearer: hexadecimal, never a dot). Every other request
+// goes to parent.
+func childRegions(isMothership func() bool, parent func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		fromParent := parent(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			token := deploymentbearer.Token(r.Header.Get("Authorization"))
+			if token != "" && !strings.Contains(token, ".") && isMothership() {
+				next.ServeHTTP(w, kubeconfigroute.AsChildRegion(r))
+				return
+			}
+			fromParent.ServeHTTP(w, r)
 		})
 	}
 }

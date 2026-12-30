@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """gate-outside-dial.py - what the API port of a Sovereign answers from outside.
 
-  python3 scripts/gate-outside-dial.py addresses <nodes.json> [<nodes.json> ...]
+  bash scripts/gate-parent-job.sh region-addresses <region>.json ... | python3 scripts/gate-outside-dial.py addresses
   python3 scripts/gate-outside-dial.py dial <address>,<address>,...
   python3 scripts/gate-outside-dial.py dial-peer <address>,<address>,...
   python3 scripts/gate-outside-dial.py --self-test
 The workflow .github/workflows/foundation-gate.yaml runs it for gate checks NET-G02 and NET-G01.
 
-addresses  runs on the gate runner. Each file is the output of `kubectl get nodes -o json` of one
-           region. It prints, on one line and joined by commas, the ExternalIP addresses of the
-           nodes with the label catalyst.openova.io/role=control-plane, sorted, each once. A
-           file without such an address, and an address that is not an IP address, is an error.
+addresses  runs on the gate runner. Its input is one line of JSON for each region, {"region": <name>,
+           "addresses": [...]}, which `gate-parent-job.sh region-addresses` reads out of the
+           installation (its text says from where). It prints, on one line and joined by commas,
+           those addresses, sorted, each once. A region without one is an error that names it,
+           and so is an address that is not an IP address.
 dial       runs on a runner hosted by GitHub, whose address is in no list of the firewall. It
            opens a TCP connection to port 6443 of each address and prints
            <address>=<outcome>,<address>=<outcome> on one line: the value of the suite's flag
@@ -28,7 +29,6 @@ import ipaddress, json, socket, sys
 
 PORT, TIMEOUT, ATTEMPTS = 6443, 5.0, 3
 PEER_PORTS = (2379, 12379)
-ROLE_LABEL = "catalyst.openova.io/role"
 
 
 class Bad(Exception):
@@ -42,20 +42,23 @@ def ip(text):
         raise Bad("%r is not an IP address" % text)
 
 
-def addresses(lists):
-    """lists: pairs of a name and the parsed output of `kubectl get nodes -o json`."""
+def addresses(text):
+    """text: a line of JSON for each region, see the text above."""
+    try:
+        regions = [(r["region"], r["addresses"]) for r in map(json.loads, text.splitlines())]
+    except (ValueError, KeyError, TypeError) as e:
+        raise Bad("the addresses of the regions cannot be read: %r" % e)
+    if not regions:
+        raise Bad("the addresses of no region were given")
     out = set()
-    for name, nodes in lists:
-        found = set()
-        for node in nodes.get("items") or []:
-            if ((node.get("metadata") or {}).get("labels") or {}).get(ROLE_LABEL) != "control-plane":
-                continue
-            for a in (node.get("status") or {}).get("addresses") or []:
-                if a.get("type") == "ExternalIP" and a.get("address"):
-                    found.add(ip(a["address"]))
+    for name, found in regions:
         if not found:
-            raise Bad("%s: no control-plane node has an ExternalIP address" % name)
-        out |= found
+            raise Bad("region %s: no control-plane node has an ExternalIP address, and the ConfigMap flux-system/"
+                      "sovereign-network-registry names no siteTunnel.endpoint for the region" % name)
+        try:
+            out |= {ip(a) for a in found}
+        except Bad as e:
+            raise Bad("region %s: %s" % (name, e))
     return sorted(out)
 
 
@@ -112,19 +115,17 @@ def self_test():
         except Bad as e:
             return "Bad: %s" % e
 
-    def node(role, *pairs):
-        return {"metadata": {"labels": {ROLE_LABEL: role} if role else {}},
-                "status": {"addresses": [{"type": t, "address": a} for t, a in pairs]}}
-    a = {"items": [node("control-plane", ("InternalIP", "10.20.0.5"), ("ExternalIP", "203.0.113.9")),
-                   node("", ("ExternalIP", "198.51.100.9"))]}
-    b = {"items": [node("control-plane", ("ExternalIP", "203.0.113.2")), node("control-plane", ("ExternalIP", "203.0.113.2")),
-                   node("control-plane", ("ExternalIP", "203.0.113.10"))]}
-    got = bad(addresses, [("a", a), ("b", b)])
-    check("addresses: control-plane ExternalIP only, each once, sorted", got == ["203.0.113.10", "203.0.113.2", "203.0.113.9"], got)
-    got = bad(addresses, [("a", a), ("b", {"items": [node("control-plane", ("InternalIP", "10.30.0.5")), node("", ("ExternalIP", "198.51.100.8"))]})])
-    check("addresses: a region without an address is refused", got == "Bad: b: no control-plane node has an ExternalIP address", got)
-    got = bad(addresses, [("a", {"items": [node("control-plane", ("ExternalIP", "cp.example.org"))]})])
-    check("addresses: a name is refused", str(got).startswith("Bad: 'cp.example.org' is not an IP address"), got)
+    a, b = '{"region": "a", "addresses": ["203.0.113.9"]}\n', '{"region": "b", "addresses": ["203.0.113.2", "203.0.113.2", "203.0.113.10"]}\n'
+    got = bad(addresses, a + b)
+    check("addresses: of every region, each once, sorted", got == ["203.0.113.10", "203.0.113.2", "203.0.113.9"], got)
+    got = bad(addresses, a + '{"region": "b", "addresses": []}\n')
+    check("addresses: a region without an address is refused by name", got == "Bad: region b: no control-plane node has an ExternalIP address, and the "
+          "ConfigMap flux-system/sovereign-network-registry names no siteTunnel.endpoint for the region", got)
+    got = bad(addresses, a + '{"region": "b", "addresses": ["cp.example.org"]}\n')
+    check("addresses: a name is refused", got == "Bad: region b: 'cp.example.org' is not an IP address", got)
+    for text in ("", "{", "[]\n", '{"region": "a"}\n'):
+        got = bad(addresses, text)
+        check("addresses: the input %r is refused" % text, str(got).startswith("Bad: the addresses of "), got)
     for error, want in ((None, "open"), (socket.timeout("timed out"), "timeout"), (TimeoutError(110, "Connection timed out"), "timeout"),
                         (ConnectionRefusedError(111, "Connection refused"), "refused"), (OSError(101, "Network is unreachable"), "error"),
                         (ConnectionResetError(104, "Connection reset by peer"), "error")):
@@ -189,15 +190,8 @@ def main(argv):
     try:
         if argv == ["--self-test"]:
             return self_test()
-        if len(argv) >= 2 and argv[0] == "addresses":
-            lists = []
-            for path in argv[1:]:
-                try:
-                    with open(path) as f:
-                        lists.append((path, json.load(f)))
-                except (OSError, ValueError) as e:
-                    raise Bad("%s cannot be read: %s" % (path, e))
-            print(",".join(addresses(lists)))
+        if argv == ["addresses"]:
+            print(",".join(addresses(sys.stdin.read())))
             return 0
         if len(argv) == 2 and argv[0] == "dial":
             print(dial(argv[1]))
@@ -208,7 +202,7 @@ def main(argv):
     except Bad as e:
         print("gate-outside-dial: %s" % e, file=sys.stderr)
         return 2
-    print("usage: python3 scripts/gate-outside-dial.py addresses <nodes.json>... | dial <address>,<address>,... | dial-peer <address>,<address>,... | --self-test", file=sys.stderr)
+    print("usage: python3 scripts/gate-outside-dial.py addresses < <lines> | dial <address>,<address>,... | dial-peer <address>,<address>,... | --self-test", file=sys.stderr)
     return 2
 
 

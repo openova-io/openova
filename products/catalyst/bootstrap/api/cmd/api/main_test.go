@@ -13,10 +13,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	clientgofeatures "k8s.io/client-go/features"
@@ -170,6 +176,123 @@ func TestRunBakeTimeOwnerSeed_IdempotentReRun(t *testing.T) {
 	// success — the second goroutine reports it auto-seeded too).
 	if !strings.Contains(bufB.String(), "owner auto-seeded at bake-time") {
 		t.Errorf("expected converged log on second run; got %s", bufB.String())
+	}
+}
+
+// lateGit gives deps an error until ready has passed since the call: a Git
+// service, or its token, that comes up after this process.
+func lateGit(deps func(context.Context) (intent.Deps, error), ready time.Duration) func(context.Context) (intent.Deps, error) {
+	start := time.Now()
+	return func(ctx context.Context) (intent.Deps, error) {
+		if time.Since(start) < ready {
+			return intent.Deps{}, errors.New("the Git service is not ready")
+		}
+		return deps(ctx)
+	}
+}
+
+// TestRunBakeTimeOwnerSeed_SeedsWhenGitIsLate proves the owner's grant is
+// committed however late the Git service answers (SOV-658), exactly once, and
+// soon after it does: the wait between two tries has a ceiling.
+func TestRunBakeTimeOwnerSeed_SeedsWhenGitIsLate(t *testing.T) {
+	t.Setenv("SOVEREIGN_FQDN", "omantel.omani.works")
+	t.Setenv("OPERATOR_EMAIL", "emrah.baysal@openova.io")
+
+	for _, ready := range []time.Duration{3 * time.Minute, 20 * time.Minute, 6 * time.Hour} {
+		synctest.Test(t, func(t *testing.T) {
+			deps, w := bakeTimeSeedDeps(t)
+			log, buf := captureLogger()
+			start := time.Now()
+
+			runBakeTimeOwnerSeed(t.Context(), log, lateGit(deps, ready))
+
+			commits := w.Commits()
+			if len(commits) != 1 || len(commits[0].Paths) != 1 || commits[0].Paths[0] != ownerSeedPath {
+				t.Fatalf("Git ready after %s: commits = %+v; want one of %s; log: %s", ready, commits, ownerSeedPath, buf.String())
+			}
+			// The ceiling, its jitter and the commit itself.
+			if late := time.Since(start) - ready; late > settingRetryMax+settingRetryMax/5+time.Second {
+				t.Errorf("Git ready after %s: the grant came %s later; want at most one capped wait", ready, late)
+			}
+		})
+	}
+}
+
+// TestRunBakeTimeOwnerSeed_StopsWithTheServer proves the retry ends with the
+// context it was given, without waiting for its next try and without a commit.
+func TestRunBakeTimeOwnerSeed_StopsWithTheServer(t *testing.T) {
+	t.Setenv("SOVEREIGN_FQDN", "omantel.omani.works")
+	t.Setenv("OPERATOR_EMAIL", "emrah.baysal@openova.io")
+
+	synctest.Test(t, func(t *testing.T) {
+		deps, w := bakeTimeSeedDeps(t)
+		log, buf := captureLogger()
+		const stopAfter = 30 * time.Minute
+		ctx, cancel := context.WithTimeout(t.Context(), stopAfter)
+		defer cancel()
+		start := time.Now()
+
+		runBakeTimeOwnerSeed(ctx, log, lateGit(deps, 24*time.Hour))
+
+		if ran := time.Since(start); ran != stopAfter {
+			t.Errorf("the seed ended after %s; want %s, the end of its context", ran, stopAfter)
+		}
+		if n := len(w.Commits()); n != 0 {
+			t.Errorf("%d commits; want none", n)
+		}
+		if !strings.Contains(buf.String(), "stopped with the server") {
+			t.Errorf("expected the stop in the log; got %s", buf.String())
+		}
+	})
+}
+
+// testServer is a server for setK8sCache that shuts down when the test ends.
+func testServer(t *testing.T) *http.Server {
+	t.Helper()
+	srv := &http.Server{ReadHeaderTimeout: time.Second}
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	return srv
+}
+
+// TestMainStopsTheOwnerSeedWithTheServer holds the call sites the tests above
+// cannot see: main hands setK8sCache the server it runs, and setK8sCache gives
+// the seed a context that ends when that server shuts down.
+func TestMainStopsTheOwnerSeedWithTheServer(t *testing.T) {
+	for _, c := range []struct{ file, fn, call, arg string }{
+		{"network_registry_wire.go", "setK8sCache", "runBakeTimeOwnerSeed", "serverCtx"},
+		{"network_registry_wire.go", "setK8sCache", "RegisterOnShutdown", "stop"},
+		{"main.go", "main", "setK8sCache", "srv"},
+	} {
+		file, err := parser.ParseFile(token.NewFileSet(), c.file, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Name.Name != c.fn {
+				continue
+			}
+			ast.Inspect(fn, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) == 0 {
+					return true
+				}
+				name := ""
+				switch f := call.Fun.(type) {
+				case *ast.Ident:
+					name = f.Name
+				case *ast.SelectorExpr:
+					name = f.Sel.Name
+				}
+				arg, ok := call.Args[0].(*ast.Ident)
+				found = found || (name == c.call && ok && arg.Name == c.arg)
+				return true
+			})
+		}
+		if !found {
+			t.Errorf("%s: %s does not call %s with %s: the owner's seed would outlive the server", c.file, c.fn, c.call, c.arg)
+		}
 	}
 }
 

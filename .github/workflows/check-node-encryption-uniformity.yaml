@@ -25,6 +25,7 @@ on:
     paths:
       - 'scripts/check-live-node-encryption.sh'
       - 'scripts/verify-sovereign-convergence.sh'
+      - 'scripts/tests/test-verify-sovereign-convergence.sh'
       - 'platform/cilium/**'
       - 'docs/SECURITY.md'
       - '.github/workflows/check-node-encryption-uniformity.yaml'
@@ -32,6 +33,7 @@ on:
     paths:
       - 'scripts/check-live-node-encryption.sh'
       - 'scripts/verify-sovereign-convergence.sh'
+      - 'scripts/tests/test-verify-sovereign-convergence.sh'
       - 'platform/cilium/**'
       - 'docs/SECURITY.md'
       - '.github/workflows/check-node-encryption-uniformity.yaml'
@@ -73,6 +75,9 @@ jobs:
           grep -q 'check-live-node-encryption.sh' scripts/verify-sovereign-convergence.sh \
             || { echo "::error title=Guard unwired::verify-sovereign-convergence.sh no longer calls the node-encryption guard"; exit 1; }
           echo "verify-sovereign-convergence.sh calls the guard"
+
+      - name: The battery reads the wiring of both regions
+        run: bash scripts/tests/test-verify-sovereign-convergence.sh
 
       - name: Declared posture matches the documented posture
         # EXPECTED_OPT_OUT_SELECTOR in the guard and the selector stated in

@@ -19,7 +19,7 @@ import (
 
 // The seams as the built program sets them, taken before TestMain points
 // them at a cluster without a variables document.
-var builtParentIssuer, builtChartBase = parentIssuer, chartBase
+var builtParentIssuer, builtChartBase, builtImageRegistryOf = parentIssuer, chartBase, imageRegistryOf
 
 // TestSeamsAreTheVariablesReaders: the seams the tests replace are, in the
 // built program, the readers of the variables document.
@@ -30,6 +30,7 @@ func TestSeamsAreTheVariablesReaders(t *testing.T) {
 	}{
 		{"parentIssuer", builtParentIssuer, handoverjwt.ParentIssuer},
 		{"chartBase", builtChartBase, sovvars.ChartBase},
+		{"imageRegistryOf", builtImageRegistryOf, sovvars.ImageRegistry},
 	} {
 		if reflect.ValueOf(tc.seam).Pointer() != reflect.ValueOf(tc.src).Pointer() {
 			t.Errorf("%s is not wired to its reader of the variables document", tc.name)

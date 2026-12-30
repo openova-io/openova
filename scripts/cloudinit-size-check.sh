@@ -188,7 +188,7 @@ fixture_cp_common() {
       REGISTRY_PATH_RELEASE              = "openova-io/release"
       REGISTRY_PATH_PROVIDER_PACKS       = "openova-io/provider-packs"
       REGISTRY_PATH_XPKG                 = "proxy-xpkg"
-      REGISTRY_PATH_TOFU_PROVIDERS       = "tofu-providers"
+      REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers"
       REGISTRY_PATH_NODE_ARTIFACTS       = "node-artifacts"
       REGISTRY_PATH_VULN_DB              = "proxy-vulndb/aquasecurity/trivy-db"
       REGISTRY_PROXY_PROJECTS_JSON       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"public.ecr.aws\":\"proxy-ecr\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"proxy-xpkg\"}"
@@ -236,7 +236,7 @@ fixture_cp_common() {
     load_balancer_ipv4                = "203.0.113.10"
     console_load_balancer_ipv4        = "203.0.113.11"
     sovereign_region_role             = "primary"
-    # #5017 keystone — provider API CIDRs (inline-YAML array) for the step-08
+    # #5017 keystone — provider API CIDRs (inline-YAML array) for the egress-block-test
     # deny-egress allow-list; every real templatefile() map supplies it.
     provider_api_cidrs_yaml           = "[]"
 HCL

@@ -320,6 +320,13 @@ spec:
   # same way. Closes TC-338 (qa-loop iter-8 Cluster-A): without this
   # block the operator returns "cannot proceed with the backup as the
   # cluster has no backup section" on every ScheduledBackup tick.
+  {{- /* The archiver's S3 client sends a checksum only where the operation demands one,
+       see bp-catalyst-platform.cnpgBackupSpec. */}}
+  env:
+    - name: AWS_REQUEST_CHECKSUM_CALCULATION
+      value: when_required
+    - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+      value: when_required
   backup:
     barmanObjectStore:
       destinationPath: {{ printf "s3://%s/cluster-primary" (.Values.qaFixtures.cnpgBackupBucket | default "qa-fixtures") | quote }}

@@ -47,16 +47,27 @@ spec:
   {{- if eq (int (.Values.postgres.cluster.instances | default 1)) 1 }}
   enablePDB: false
   {{- end }}
-  imageName: {{ .Values.postgres.cluster.imageName | default "harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql" }}:{{ .Values.postgres.cluster.pgVersion | default "16" }}
+  imageName: {{ .Values.postgres.cluster.imageName | default "harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql" }}:{{ .Values.postgres.cluster.pgVersion | default "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a" }}
 
   {{- /* Two or more instances are spread by NODE: the nodes of one regional
   cluster all carry the same region value, so a spread by region separates
   nothing. See bp-gitea cnpg-cluster.yaml for the full rationale. */ -}}
-  {{- if ge (int (.Values.postgres.cluster.instances | default 1)) 2 }}
+  {{- $spread := ge (int (.Values.postgres.cluster.instances | default 1)) 2 }}
+  {{- if or $spread .Values.postgres.cluster.tolerations }}
   affinity:
+    {{- if $spread }}
     topologyKey: {{ (default dict .Values.postgres.cluster.affinity).topologyKey | default "kubernetes.io/hostname" | quote }}
     podAntiAffinityType: {{ (default dict .Values.postgres.cluster.affinity).podAntiAffinityType | default "preferred" | quote }}
+    {{- end }}
+    {{- with .Values.postgres.cluster.tolerations }}
+    tolerations:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
   {{- end }}
+  {{- with .Values.postgres.cluster.priorityClassName }}
+  priorityClassName: {{ . }}
+  {{- end }}
+  imagePullPolicy: IfNotPresent
 
   # Annotations CNPG propagates onto every Secret it generates
   # (pdns-pg-app, pdns-pg-superuser, etc) so Reflector mirrors

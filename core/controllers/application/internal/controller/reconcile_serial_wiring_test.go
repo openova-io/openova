@@ -102,6 +102,7 @@ func TestSetupWithManager_WiresEveryWatch(t *testing.T) {
 	}
 	fg := newFakeGitea()
 	r := newReconciler(t, fg) // no Application exists: every pass is one GET
+	r.Registry = &variablesDocument{}
 	dyn := r.Dynamic.(*dynamicfake.FakeDynamicClient)
 	if err := (&Runner{R: r}).SetupWithManager(mgr); err != nil {
 		t.Fatalf("SetupWithManager: %v", err)

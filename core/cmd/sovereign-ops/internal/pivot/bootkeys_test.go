@@ -2,10 +2,13 @@ package pivot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/openova-io/openova/core/controllers/pkg/cloudkey"
 )
 
 // refusingStatus is the world's cluster whose status ConfigMap refuses a
@@ -18,25 +21,13 @@ func (refusingStatus) patchConfigMap(context.Context, string, string, map[string
 
 // TestPivotReadsBootFromRecord: once the hand-over wrote the own key into the
 // bootstrap Secret, the bootstrap key is the one recorded in the store. A run
-// that read it from the Secret would count the own key as the bootstrap key:
-// credential-install would refuse the own key (mode supplied) and the plan
-// would replace the own key by itself. With the record, the run passes as on
-// the first day, and it records the pack's bring-up readers.
+// that read it from the Secret would count the own key as the bootstrap key,
+// say that the Sovereign runs on its first key, and forget the one still in
+// use beside it. With the record, the run passes as on the first day, and it
+// records the pack's bring-up readers.
 func TestPivotReadsBootFromRecord(t *testing.T) {
-	w := newWorld(t, "huawei", "supplied")
 	gone := filepath.Join(t.TempDir(), "not-mounted")
-	w.cfg.bootstrapCreds, w.cfg.bucketCreds = gone, gone
-	w.cfg.bootstrapSecret, w.cfg.bucketSecret = "flux-system/cloud-credentials", "flux-system/object-storage"
-	w.secrets = map[string]map[string]string{
-		"flux-system/cloud-credentials": {"huawei-ak": ownKeyFix["access_key"], "huawei-sk": ownKeyFix["secret_key"], "huawei-project-id": ownKeyFix["project_id"]},
-		"flux-system/object-storage":    {"s3-access-key": bucketKey["access-key"], "s3-secret-key": bucketKey["secret-key"]},
-	}
-	w.setOwnKey(ownKeyFix)
-	// Without the record the own key is taken for the bootstrap key.
-	if _, err := w.run(); err == nil {
-		t.Fatal("a run that read the own key as the bootstrap key passed")
-	}
-	w = newWorld(t, "huawei", "supplied")
+	w := newWorld(t, "huawei", "supplied")
 	w.cfg.bootstrapCreds, w.cfg.bucketCreds = gone, gone
 	w.cfg.bootstrapSecret, w.cfg.bucketSecret = "flux-system/cloud-credentials", "flux-system/object-storage"
 	w.secrets = map[string]map[string]string{
@@ -49,6 +40,11 @@ func TestPivotReadsBootFromRecord(t *testing.T) {
 	ev, err := w.run()
 	if err != nil || len(ev) != 5 {
 		t.Fatalf("a run with the bootstrap key recorded: %v %q", err, ev)
+	}
+	var prints map[string]string
+	must(t, json.Unmarshal([]byte(w.status()[KeyCloudKeyFingerprints]), &prints))
+	if prints["old"] != cloudkey.Fingerprint("huawei", bootKey) || w.status()[KeyCloudKeyState] == CloudKeyFirst {
+		t.Errorf("the own key was read as the bootstrap key: %v, state %q", prints, w.status()[KeyCloudKeyState])
 	}
 	if f, err := ObjectStorageFields(w.status()); err != nil || f["access-key"] != "access_key" {
 		t.Errorf("the record of the object storage's key pair: %v %v", f, err)

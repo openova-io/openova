@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -350,6 +352,32 @@ func TestCommitIdentity(t *testing.T) {
 	if s.CommitterName != gitwrite.SharedRobot || s.CommitterEmail != "catalyst-shared@robots."+fqdn || s.AuthorName != gitwrite.SharedRobot || s.Token != "shared-value" ||
 		!strings.Contains(s.Message, "\nRequested-By: catalyst-shared\n") {
 		t.Errorf("shared commit = %+v", s)
+	}
+}
+
+// A token file is read for each request: a token that arrives after the client
+// was made is used without a restart, and the committer is the shared robot.
+func TestSharedTokenFile_ATokenThatArrivesLaterIsUsed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	d, c := setup(t, gitwrite.SharedTokenFile(path), 0)
+	ch := func() gitwrite.Change { return change(upsert(p("a.yaml"), "a: 1\n")) }
+	if _, err := c.Commit(context.Background(), ch()); err == nil || !strings.Contains(err.Error(), "read the token file") {
+		t.Fatalf("without the file: err = %v, want one that names the token file", err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Commit(context.Background(), ch()); err == nil || !strings.Contains(err.Error(), "empty token") {
+		t.Fatalf("with an empty file: err = %v, want the empty token refused", err)
+	}
+	if err := os.WriteFile(path, []byte("late-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Commit(context.Background(), ch()); err != nil {
+		t.Fatalf("with the token written: %v", err)
+	}
+	if got := d.Commits(); len(got) != 1 || got[0].Token != "late-value" || got[0].CommitterName != gitwrite.SharedRobot {
+		t.Errorf("commits = %+v, want one with the late token by the shared robot", got)
 	}
 }
 

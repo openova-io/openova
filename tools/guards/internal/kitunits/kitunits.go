@@ -20,6 +20,11 @@ const (
 	// packKit is the kit of one pack, the path its bootstrap-kit Kustomization
 	// is patched to; %s is the pack's folder name.
 	packKit = "clusters/_template/providers/%s/kit/kustomization.yaml"
+	// packVariables is the ConfigMap provider-variables of a pack, which the kit's
+	// Kustomizations read before the installation's own values; packOverlay lists
+	// the releases that only this pack runs (the Kustomization provider-pack).
+	packVariables = "clusters/_template/providers/%s/variables/provider-variables.yaml"
+	packOverlay   = "clusters/_template/providers/%s/kustomization.yaml"
 	// BaseVars is the value set every kit check renders with; SecondaryVars is
 	// laid over it for a region of a two-region install.
 	BaseVars      = "tests/fixtures/variables/today.env"
@@ -30,6 +35,9 @@ const (
 type Unit struct {
 	Kit, Pack, Role string
 	Vars            []string // value files, later files win
+	// Overlay is the pack's kustomization of its own releases, applied beside
+	// the kit; empty when the pack has none.
+	Overlay string
 }
 
 func (u Unit) String() string {
@@ -43,6 +51,8 @@ func (u Unit) String() string {
 var (
 	// KEY: "value" of a provider-substitutes.yaml.tftpl.
 	reYAMLEntry = regexp.MustCompile(`^([A-Z][A-Z0-9_]*):\s*"([^"]*)"\s*$`)
+	// KEY: "value" of the data of a provider-variables.yaml.
+	reDataEntry = regexp.MustCompile(`^\s+([A-Z][A-Z0-9_]*):\s*"([^"]*)"\s*$`)
 	// KEY = "value" inside the block pack_substitutes of a main.tf.
 	reHCLEntry = regexp.MustCompile(`^\s*"?([A-Z][A-Z0-9_]*)"?\s*=\s*"([^"]*)"\s*$`)
 	reHCLBlock = regexp.MustCompile(`^\s*pack_substitutes\s*=`)
@@ -81,7 +91,7 @@ func Plan(root, work string) ([]Unit, error) {
 	sort.Strings(packs)
 	applied := map[string]bool{}
 	var out []Unit
-	add := func(kit, pack, file string) {
+	add := func(kit, pack, file, overlay string) {
 		applied[kit] = true
 		for _, role := range []string{"primary", "secondary"} {
 			vars := []string{filepath.Join(root, BaseVars)}
@@ -91,7 +101,7 @@ func Plan(root, work string) ([]Unit, error) {
 			if file != "" {
 				vars = append(vars, file)
 			}
-			out = append(out, Unit{Kit: kit, Pack: pack, Role: role, Vars: vars})
+			out = append(out, Unit{Kit: kit, Pack: pack, Role: role, Vars: vars, Overlay: overlay})
 		}
 	}
 	for _, p := range packs {
@@ -107,6 +117,17 @@ func Plan(root, work string) ([]Unit, error) {
 		if err != nil {
 			return nil, err
 		}
+		// The pack's constants first: a key of the installation's values, for which
+		// the substitutes stand, wins.
+		constants, err := yamlEntries(filepath.Join(root, fmt.Sprintf(packVariables, name)), reDataEntry)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(constants, entries...)
+		overlay := fmt.Sprintf(packOverlay, name)
+		if st, err := os.Stat(filepath.Join(root, overlay)); err != nil || !st.Mode().IsRegular() {
+			overlay = ""
+		}
 		file := ""
 		if len(entries) > 0 {
 			file = filepath.Join(work, "pack-"+name+".env")
@@ -114,14 +135,34 @@ func Plan(root, work string) ([]Unit, error) {
 				return nil, err
 			}
 		}
-		add(kit, name, file)
+		add(kit, name, file, overlay)
 	}
 	for _, k := range kits {
 		if !applied[k] {
-			add(k, "", "")
+			add(k, "", "", "")
 		}
 	}
 	return out, nil
+}
+
+// yamlEntries reads the literal entries KEY: "value" of a file, KEY=value each;
+// none when the file is not there.
+func yamlEntries(path string, entry *regexp.Regexp) ([]string, error) {
+	b, err := os.ReadFile(path) // #nosec G304 -- a file of the tree
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	for sc.Scan() {
+		if m := entry.FindStringSubmatch(sc.Text()); m != nil && literal(m[2]) {
+			out = append(out, m[1]+"="+m[2])
+		}
+	}
+	return out, sc.Err()
 }
 
 // PackSubstitutes reads the literal substitutes of one pack, KEY=value each:
@@ -130,20 +171,11 @@ func Plan(root, work string) ([]Unit, error) {
 // entry of a key wins). A value the pack computes (one that holds ${ or %{, or
 // is not a quoted string) is left out, so the base value stands for it.
 func PackSubstitutes(dir string) ([]string, error) {
-	var out []string
-	b, err := os.ReadFile(filepath.Join(dir, "provider-substitutes.yaml.tftpl")) // #nosec G304 -- a file of the tree
-	switch {
-	case err == nil:
-		sc := bufio.NewScanner(bytes.NewReader(b))
-		for sc.Scan() {
-			if m := reYAMLEntry.FindStringSubmatch(sc.Text()); m != nil && literal(m[2]) {
-				out = append(out, m[1]+"="+m[2])
-			}
-		}
-	case !errors.Is(err, fs.ErrNotExist):
+	out, err := yamlEntries(filepath.Join(dir, "provider-substitutes.yaml.tftpl"), reYAMLEntry)
+	if err != nil {
 		return nil, err
 	}
-	b, err = os.ReadFile(filepath.Join(dir, "main.tf")) // #nosec G304 -- a file of the tree
+	b, err := os.ReadFile(filepath.Join(dir, "main.tf")) // #nosec G304 -- a file of the tree
 	switch {
 	case err == nil:
 		in, opened, depth := false, false, 0

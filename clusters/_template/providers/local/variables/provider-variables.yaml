@@ -14,3 +14,13 @@ data:
   CONSOLE_GATEWAY_HTTP_PORT: "8080"
   SOVEREIGN_GATEWAY_HTTPS_PORT: "443"
   SOVEREIGN_GATEWAY_HTTP_PORT: "80"
+  # The release of this pack that brings the default StorageClass; storage-ready
+  # (slot 15b) waits for it.
+  STORAGE_DRIVER_RELEASE: "local-path"
+  # The deny-egress hold of the cutover leaves nothing open to a cloud here:
+  # local machines have no cloud API, and the object storage runs in the cluster
+  # (SOV-679). The empty list says so; without the key the step refuses to begin.
+  PROVIDER_API_ENDPOINTS_YAML: '[]'
+  # The kit requests 3755m of its one machine's 4000m, 100m of it the API's
+  # (infra/providers/local/kit-exclude.txt); the default would leave 95m free.
+  CATALYST_API_CPU_REQUEST: "100m"

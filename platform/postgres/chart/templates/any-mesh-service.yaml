@@ -49,8 +49,9 @@ and the selector is static.
                              on purpose — it is a region-A liveness probe, NOT a
                              consumer alias, so it does not follow
                              consumerAliasCluster (#6753).
-  - PRE-FLIP secondary     : the #4460 placeholder singleton `<instance>` runs
-                             LOCALLY and carries this very label, so — exactly as
+  - PRE-FLIP secondary     : a #4460 placeholder singleton `<instance>` of a
+                             chart before SOV-649 may still run LOCALLY while
+                             the upgrade removes it, and carries this very label, so — exactly as
                              replica-mesh-service.yaml does since #6796 — the
                              selector gains a term no Pod ever carries, making the
                              local endpoint set empty by construction.

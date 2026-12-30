@@ -27,7 +27,11 @@ networkPolicy.ingress.allowGatewayEntity so a non-Cilium overlay can opt
 out.
 
 With the sign-in gate the gateway calls the gate, and only the gate calls the
-workspace, which asks nobody who he is (daemon.authMode none). The
+workspace, whose page (service.port) asks nobody who he is (daemon.authMode
+none). The port of the agents' tools (service.mcpPort) answers a call without
+a credential with 401 in every mode. While agents have Pods of their own
+(agentPods.enabled) this policy leaves these Pods out, and
+templates/agent-pods.yaml closes every port but that one to them. The
 Organization's own policy admits every Pod of the namespace and the gateway to
 every Pod, so an allow rule cannot close this: with the gate this policy denies
 in place of admitting, and a deny wins. Not closed: a Pod that carries the
@@ -95,6 +99,12 @@ spec:
               operator: NotIn
               values:
                 - {{ printf "oidc-gate-%s" (include "agenity.gateClientId" .) | quote }}
+            {{- if .Values.agentPods.enabled }}
+            - key: app.kubernetes.io/component
+              operator: NotIn
+              values:
+                - agent-pod
+            {{- end }}
     # The agents' tools are for the agents in this Pod, not for the gate.
     - fromEndpoints:
         - matchExpressions:
@@ -102,6 +112,12 @@ spec:
               operator: Exists
             - key: io.cilium.k8s.policy.cluster
               operator: Exists
+            {{- if .Values.agentPods.enabled }}
+            - key: app.kubernetes.io/component
+              operator: NotIn
+              values:
+                - agent-pod
+            {{- end }}
       toPorts:
         - ports:
             - port: {{ include "agenity.mcpPort" . | quote }}

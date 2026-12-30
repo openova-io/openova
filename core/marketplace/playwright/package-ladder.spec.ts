@@ -41,7 +41,7 @@ import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ICON_ORIGIN, MARKETPLACE_ORIGIN, atMarketplaceHost, readFixture, recordCatalogReads, stubOffer } from './offer-stub'
+import { ICON_ORIGIN, MARKETPLACE_ORIGIN, atMarketplaceHost, readFixture, recordCatalogReads, stubOffer, stubPoolDomains } from './offer-stub'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
 const FIXTURE_V2 = readFixture('public-packages-v2.json')
@@ -65,6 +65,7 @@ async function mockCatalog(page: Page): Promise<void> {
   await page.route('**/api/catalog/regions', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ key: 'me-east-215-a', label: 'Region A' }, { key: 'me-east-215-b', label: 'Region B' }]) }),
   )
+  await stubPoolDomains(page)
   await page.route('**/api/tenant/check-slug/**', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ available: true }) }),
   )
@@ -1315,6 +1316,9 @@ test.describe('one continuous table: unbroken columns, aligned cards, a sticky h
     await page.getByTestId('package-sticky-choose-plan.l').click()
     await page.waitForURL(/\/apps/, { timeout: 10_000 })
     expect((await readCart(page)).packageSku).toBe('plan.l')
+    // The next page still asks for files after its load event, and
+    // atMarketplaceHost answers them: end the test when none is on its way.
+    await page.waitForLoadState('networkidle')
   })
 
   test('at 400 px: the cards follow the subtitle, each column still runs unbroken in its scroll box, the feature names stay pinned, and the page body never scrolls sideways', async ({ page }) => {

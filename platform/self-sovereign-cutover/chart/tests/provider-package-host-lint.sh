@@ -147,7 +147,7 @@ ALLOW="" got=$(run_case "provider-opentofu harbor.${FQDN}/proxy-xpkg/upbound/pro
 expect "live hw292 digest-pinned pivoted package" PASS "${got}"
 
 # 5. IMPLICIT-REGISTRY SHAPE — a package literal with NO explicit host
-#    segment. This is the discriminator against run_podspec_refhost_lint's
+#    segment. This is the discriminator against sovereign-ops image-hosts'
 #    design: that lint skips a bare "org/name[:tag]" because the kubelet's
 #    containerd default-registry mirror redirects it to the local proxy.
 #    Crossplane's package manager never traverses containerd (step-11's own

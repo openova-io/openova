@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // stateOutput is one output of an OpenTofu state: value, type, sensitive.
@@ -13,7 +15,8 @@ type stateOutput map[string]json.RawMessage
 // into one, the first group's state as the base. The resources of every group
 // follow one another in group order. An output only a later group has is
 // added. network_registry (a JSON object as text) gets the regions of every
-// group concatenated in group order and the smallest mtu. day2_facts (a map
+// group concatenated in group order, the smallest mtu and the separation of
+// the joined regions (provisioner.RegionSeparation). day2_facts (a map
 // of strings) gets, for a key whose values are JSON objects (the per-region
 // keys), the union of the objects, the first group's entries winning. Every
 // other value is the first group's.
@@ -96,8 +99,8 @@ func mergeStateOutput(name string, a, b stateOutput) (stateOutput, error) {
 }
 
 // mergeRegistryValue merges two values of the output network_registry, each a
-// JSON object as text: regions concatenated, the smallest mtu, any other key
-// the first value's.
+// JSON object as text: regions concatenated, the smallest mtu, the separation
+// of the concatenated regions, any other key the first value's.
 func mergeRegistryValue(a, b json.RawMessage) (json.RawMessage, error) {
 	var as, bs string
 	if err := json.Unmarshal(a, &as); err != nil {
@@ -133,6 +136,13 @@ func mergeRegistryValue(a, b json.RawMessage) (json.RawMessage, error) {
 			return nil, err
 		}
 		ao["regions"] = regions
+		var joined []any
+		if err := json.Unmarshal(regions, &joined); err != nil {
+			return nil, fmt.Errorf("regions: %w", err)
+		}
+		if ao["regionSeparation"], err = json.Marshal(provisioner.RegionSeparation(joined)); err != nil {
+			return nil, err
+		}
 	}
 	if bm, ok := bo["mtu"]; ok {
 		var x, y float64

@@ -1,6 +1,7 @@
 // Command published-pins fails a build workflow that publishes an image a
 // chart, a kit slot or a kustomization names by a moving pin, when no step of
-// that workflow holds that pin.
+// that workflow holds that pin, or that publishes an image of the bootstrap kit
+// and does not end with its copy in the parent registry.
 //
 // A build never publishes what it will not pin. A moving pin is a reference to
 // one of our images (ghcr.io/openova-io/...) by a commit-shaped tag (7 to 40
@@ -25,6 +26,15 @@
 //	    that is not upstream of it. A deploy job that needs two builds leaves
 //	    the first build's published image unpinned when the second build fails.
 //
+// For every image such a step publishes that the bootstrap kit names (in a chart
+// a slot of the kit installs or in clusters/_template, by a pin of any shape and
+// also behind a switch):
+//
+//	R3  a job of the same workflow calls the copy step
+//	    (.github/workflows/warmup-bastion-harbor.yaml), waits for the publishing
+//	    job and on no job that is not upstream of it, and is handed an output of
+//	    the publishing job, the reference it has just published (copies.go).
+//
 // Pins are read from the files of a chart folder (any path with a chart/
 // segment), from clusters/ and from kustomization files. A pin is the image
 // line itself (repository:tag or repository@digest) or a tag:, newTag: or
@@ -40,8 +50,9 @@
 //
 //	go run ./cmd/published-pins [--root <repository root>]
 //
-// Exit 0 when every moving pin of every published image is held, 1 with a
-// finding per unheld pin, 2 when the tree cannot be read.
+// Exit 0 when every moving pin of every published image is held and every
+// published image of the kit is copied, 1 with a finding for each that is not, 2
+// when the tree cannot be read.
 package main
 
 import (
@@ -79,6 +90,8 @@ type Report struct {
 	Findings []Finding
 	// Held lists every moving pin a publishing job holds.
 	Held []string
+	// Copied lists every published image of the kit a job copies.
+	Copied []string
 }
 
 type step struct {
@@ -128,7 +141,7 @@ var (
 	siteRefRE  = regexp.MustCompile(`(?:^|[^a-z0-9._-])(openova-io/[a-z0-9._/-]*[a-z0-9])`)
 	movingRE   = regexp.MustCompile(`^(?::[0-9a-f]{7,40}(?:@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})(?:["'\s]|$)`)
 	pinKeyRE   = regexp.MustCompile(`^\s*(?:- )?(?:tag|newTag|digest):\s*["']?(?:[0-9a-f]{7,40}|sha256:[0-9a-f]{64})["']?\s*(?:#.*)?$`)
-	pushRE     = regexp.MustCompile(`(?:^|[\s;&|(])(?:(?:docker|podman|buildah) (?:image )?push|docker buildx imagetools create|crane (?:push|copy|cp|tag)|oras push|--push)(?:\s|$)`)
+	pushRE     = regexp.MustCompile(`(?:^|[\s;&|(])(?:(?:docker|podman|buildah) (?:image )?push|docker buildx imagetools create|crane (?:push|copy|cp|tag)|oras push|--push)(?:\s|$)|\btype=(?:image|registry)[^\s"']*,push=(?:true|"?\$)`)
 	jobsRE     = regexp.MustCompile(`^jobs:\s*(#.*)?$`)
 )
 
@@ -138,6 +151,10 @@ func Check(root string) (Report, error) { return check(os.DirFS(root)) }
 func check(fsys fs.FS) (Report, error) {
 	var r Report
 	sites, err := pinSites(fsys)
+	if err != nil {
+		return r, err
+	}
+	kit, err := kitImages(fsys)
 	if err != nil {
 		return r, err
 	}
@@ -158,12 +175,20 @@ func check(fsys fs.FS) (Report, error) {
 		}
 		w := parse(file, string(b))
 		holds := w.holds()
+		copies := w.copyJobs()
 		for _, jn := range w.order {
 			j := w.jobs[jn]
 			for si, s := range j.steps {
 				at := w.publishLine(s)
 				if at < 0 {
 					continue
+				}
+				for _, repo := range w.published(j, s, kit) {
+					key := file + "|" + jn + "|" + repo
+					if !seen[key] {
+						seen[key] = true
+						w.judgeCopy(&r, j, at, repo, kit[repo], copies)
+					}
 				}
 				for _, repo := range w.repos(j, s) {
 					for _, st := range sites[repo] {
@@ -749,13 +774,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		for _, f := range r.Findings {
 			say(stdout, "%s\n", f)
 		}
-		say(stdout, "published-pins: FAIL — %d published image pin(s) no step holds: a build never publishes what it will not pin; hold the pin with the deploy-bump action in the publishing job or in a job that needs only it and its upstream jobs\n", len(r.Findings))
+		say(stdout, "published-pins: FAIL — %d finding(s). R1, R2: a build never publishes what it will not pin; hold the pin with the deploy-bump action in the publishing job or in a job that needs only it and its upstream jobs. R3: the build of an image of the kit ends with its copy in the parent registry; call %s in a job that needs only the publishing job and hand it the published reference\n", len(r.Findings), CopyUses)
 		return 1
 	}
 	for _, h := range r.Held {
 		say(stdout, "held: %s\n", h)
 	}
-	say(stdout, "published-pins: ok — %d moving pin(s) of published images, every one held\n", len(r.Held))
+	for _, c := range r.Copied {
+		say(stdout, "copied: %s\n", c)
+	}
+	say(stdout, "published-pins: ok — %d moving pin(s) of published images, every one held; %d published image(s) of the kit, every one copied\n", len(r.Held), len(r.Copied))
 	return 0
 }
 

@@ -189,6 +189,64 @@ func TestTheCutRunsTheCoherenceCheckBeforeThePush(t *testing.T) {
 	}
 }
 
+// SOV-672: a listed OpenTofu provider package that the origin lacks, or that could not be read
+// there, stops the cut before its first publish, and the log names it. The guard is the line of
+// scripts/release-candidate.sh itself; a stand-in of go answers for the release builder.
+func TestTheCutAsksForTheProviderPackagesBeforeThePush(t *testing.T) {
+	needTools(t, "bash")
+	const line = "cd core/cmd/sovereign-ops && GOTOOLCHAIN=auto CGO_ENABLED=0 go run . release-build --repo ../../.. --commit HEAD --version 0.0.0 --tofu-providers >&2"
+	if guards := cutGuards(t); !contains(guards, line) {
+		t.Fatalf("CUT_GUARDS does not ask for the provider packages: %q", guards)
+	}
+	bin := t.TempDir()
+	writeFile(t, bin, "go", `#!/bin/sh
+[ "$GOTOOLCHAIN $*" = "auto run . release-build --repo ../../.. --commit HEAD --version 0.0.0 --tofu-providers" ] || exit 9
+[ "$(git -C ../../.. rev-parse HEAD)" = "$CUT_COMMIT" ] || exit 8
+echo "$ANSWER"
+exit "$CODE"
+`)
+	if err := os.Chmod(filepath.Join(bin, "go"), 0o700); err != nil { //nolint:gosec // G302: the stand-in go the guard runs, so executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, c := range []struct {
+		name, answer, code string
+		refused            bool
+	}{
+		{"all there", "the origin holds all 7 listed OpenTofu provider packages", "0", false},
+		{"absent", "acme/shared 1.0.0 linux/amd64: the origin does not hold it", "1", true},
+		{"not read", "acme/shared 1.0.0 linux/amd64: not read at the origin, so not known to be there", "75", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("ANSWER", c.answer)
+			t.Setenv("CODE", c.code)
+			f := cutFixture(t, appPR, "1.0.0")
+			f.onMain(t, "feat: the release builder", map[string]string{"core/cmd/sovereign-ops/main.go": "package main\n"})
+			before := f.ref(t, "main")
+			o := f.options(t)
+			var log bytes.Buffer
+			o.guards, o.stderr = []string{line}, &log
+			_, err := cut(o)
+			if !strings.Contains(log.String(), c.answer) {
+				t.Errorf("the log lacks the builder's words %q:\n%s", c.answer, log.String())
+			}
+			if !c.refused {
+				if err != nil || len(f.reg.order) == 0 {
+					t.Fatalf("cut returned %v and published %q, want the cut to go on", err, f.reg.order)
+				}
+				return
+			}
+			var r refusal
+			if !errors.As(err, &r) {
+				t.Fatalf("cut returned %v, want a refusal", err)
+			}
+			if main := f.ref(t, "main"); main != before || len(f.reg.order) != 0 {
+				t.Errorf("main is %s (was %s), published %q; want nothing pushed or published", main, before, f.reg.order)
+			}
+		})
+	}
+}
+
 // The registry gives 1000 tags a page: the runner's answer to the packages API follows the pages,
 // or the version of a chart with more versions looks unpublished. A page that is not whole fails
 // the read: a shorter list is never given as the list.

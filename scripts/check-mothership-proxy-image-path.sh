@@ -80,9 +80,9 @@
 #      upstream.Variables.RegistriesYAML), so this check builds the same map the
 #      same way (node_map below): the document is `.variables` of HW_TFVARS, the
 #      hosted rewrites are the module's `node_registry_hosted_rewrites`
-#      (MIRROR_TF). Every entry lists the Sovereign's own registry first; before
-#      the fire that registry does not exist, so the node pulls through the next
-#      endpoint, the origin. A host no mirror of the map serves has no path.
+#      (MIRROR_TF). Every entry lists the origin first and the Sovereign's own
+#      registry last; before the fire that registry does not exist, so the node
+#      pulls through the origin (SOV-654). A host no mirror of the map serves has no path.
 #   3. The credential is the one the node is given: the login of the `configs`
 #      of that map, `robot$openova-bot` (read from MIRROR_TF; HARBOR_ROBOT_USER
 #      overrides it) with HARBOR_ROBOT_TOKEN from the environment, else the
@@ -177,7 +177,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 CLOUDINIT="${CLOUDINIT:-${LIST_ROOT}/infra/providers/_shared/cloudinit-control-plane.tftpl}"
-VALUE_SETS="${KIT_VALUE_SETS:-tests/fixtures/variables/today.env tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env}"
+VALUE_SETS="${KIT_VALUE_SETS:-tests/fixtures/variables/today.env tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env tests/fixtures/variables/today.env+tests/fixtures/variables/model-plane.env}"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -193,11 +193,11 @@ fi
 # SOV-132: `registry_mirror_yaml_<provider>` of infra/providers/<provider>/
 # main.tf is built from the variables document by the rule of
 # upstream.Variables.RegistriesYAML. NODE_MAP_JQ is that rule for `mirrors`:
-# each proxy name N with project path P lists the local registry, then (while
-# SOVEREIGN_CONSUME is origin) ORIGIN_PROXY_ENDPOINTS_JSON[N] or the default
-# origin, with the module's hosted rewrite of N, else "(.*)" -> "P/$1" when P
+# each proxy name N with project path P lists (while SOVEREIGN_CONSUME is
+# origin) ORIGIN_PROXY_ENDPOINTS_JSON[N] or the default origin, then the local
+# registry, with the module's hosted rewrite of N, else "(.*)" -> "P/$1" when P
 # is not empty; then LOCAL_REGISTRY_HOST (local only), ORIGIN_REGISTRY_HOST
-# (local, origin; only while origin and when it is not a proxy name) and "*"
+# (origin, local; only while origin and when it is not a proxy name) and "*"
 # (local only). With $prefire "1" the local registry, which the fire creates,
 # is dropped from every entry: what is left is what a node can pull through
 # before the fire.
@@ -208,11 +208,11 @@ NODE_MAP_JQ='. as $d
   | ($d.ORIGIN_PROXY_ENDPOINTS_JSON | fromjson) as $origins
   | ($d.ORIGIN_REGISTRY_SCHEME + "://" + $d.ORIGIN_REGISTRY_HOST) as $origin
   | (($projects | to_entries | map(.key as $n | .value as $p | {($n): (
-        {endpoint: ([$local] + (if $on then [($origins[$n] // "") | if . == "" then $origin else . end] else [] end))}
+        {endpoint: ((if $on then [($origins[$n] // "") | if . == "" then $origin else . end] else [] end) + [$local])}
         + (if ($hosted | has($n)) then {rewrite: $hosted[$n]} elif $p != "" then {rewrite: {"(.*)": ($p + "/$1")}} else {} end))})
       | add) // {})
     + {($d.LOCAL_REGISTRY_HOST): {endpoint: [$local]}}
-    + (if $on and (($projects | has($d.ORIGIN_REGISTRY_HOST)) | not) then {($d.ORIGIN_REGISTRY_HOST): {endpoint: [$local, $origin]}} else {} end)
+    + (if $on and (($projects | has($d.ORIGIN_REGISTRY_HOST)) | not) then {($d.ORIGIN_REGISTRY_HOST): {endpoint: [$origin, $local]}} else {} end)
     + {"*": {endpoint: [$local]}}
   | if $prefire == "1" then map_values(.endpoint |= map(select(. != $local))) else . end'
 
@@ -508,7 +508,7 @@ if [ "$MODE" = "self-test" ]; then
   F="${WORK}/fixture"
   mkdir -p "$F/clusters/_template/bootstrap-kit" "$F/clusters/_template/fixture-raw" "$F/platform/fixture/chart/templates" \
     "$F/products" "$F/${MODULE_REL}" "$F/infra/providers/_shared/k3s-images" "$F/tests/fixtures/variables"
-  printf 'resources:\n  - 01-fixture.yaml\n  - 02-fixture-base.yaml\n  - 03-fixture-defaults.yaml\n  - 12b-raw.yaml\n' > "$F/clusters/_template/bootstrap-kit/kustomization.yaml"
+  printf 'resources:\n  - 01-fixture.yaml\n  - 02-fixture-base.yaml\n  - 03-fixture-defaults.yaml\n  - 04-fixture-model.yaml\n  - 12b-raw.yaml\n' > "$F/clusters/_template/bootstrap-kit/kustomization.yaml"
   cat > "$F/clusters/_template/bootstrap-kit/01-fixture.yaml" <<'YAML'
 # ${A comment the substitution never sees}
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -546,6 +546,26 @@ spec:
   values:
     enabled: true
     image: ghcr.io/openova-io/openova/fixture-base:kit1
+    package: xpkg.upbound.io/crossplane-contrib/fixture-base-provider:kit1
+YAML
+  # A release only the key of a model capability switches on, as slots 42 and 85
+  # are: neither today.env nor the two-region overlay holds the key.
+  cat > "$F/clusters/_template/bootstrap-kit/04-fixture-model.yaml" <<'YAML'
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-fixture-model
+  namespace: flux-system
+spec:
+  releaseName: fixture-model
+  targetNamespace: fixture
+  chart:
+    spec:
+      chart: bp-fixture
+      version: 1.0.0
+  values:
+    enabled: ${FIXTURE_MODEL_ENABLED:-false}
+    image: ghcr.io/openova-io/openova/fixture-model:kit1
     package: xpkg.upbound.io/crossplane-contrib/fixture-base-provider:kit1
 YAML
   # A release only a values document of the kit switches on (valuesFrom without a
@@ -644,6 +664,7 @@ YAML
   # (false in today.env): the default value sets must lay the overlay on.
   printf '# the single-region primary: the fixture component is off here\nFIXTURE_ENABLED=false\n' > "$F/tests/fixtures/variables/today.env"
   printf '# a region of a two-region install: only this overlay switches the fixture component on\nFIXTURE_ENABLED=true\n' > "$F/tests/fixtures/variables/two-region-secondary.env"
+  printf '# the model capabilities of a creation: only this overlay switches the fixture model on\nFIXTURE_MODEL_ENABLED=true\n' > "$F/tests/fixtures/variables/model-plane.env"
   ls1() { env -u KIT_VALUE_SETS bash "$0" --list-only --root "$F" "$@" 2>&1; }
   out="$(ls1)"; rc=$?
   for img in ghcr.io/openova-io/openova/fixture-app:kit1 ghcr.io/openova-io/openova/fixture-ops:raw1 docker.io/rancher/mirrored-pause:3.6 quay.io/cilium/cilium:v9.9.9 \
@@ -651,6 +672,7 @@ YAML
     expect "the list holds $img" 0 "$rc" "^${img}$" "$out"
   done
   expect "the list holds the image of a release only a values document of the kit switches on" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-store:kit1$" "$out"
+  expect "the list holds the image of a release only a model capability's key switches on" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-model:kit1$" "$out"
   lacks "  and spec.values wins over that document" "fixture-store:document" "$out"
   lacks "  but not the package of a kind that is not a Crossplane package" "fixture-not-an-image" "$out"
   expect "a Plan's name-only image is listed at the Plan's version, as the node pulls it" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-plan:v1.0.0-fx1$" "$out"
@@ -667,8 +689,10 @@ YAML
   expect "with today.env alone the list still builds" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-base:kit1$" "$out"
   lacks "  but loses the component only the overlay switches on" "fixture-app:kit1" "$out"
   lacks "  and its Crossplane package" "fixture-provider:kit1" "$out"
+  lacks "  and the release only a model capability's key switches on" "fixture-model:kit1" "$out"
   out="$(cd "$F" && env -u KIT_VALUE_SETS ROOT="$F" IMAGE_PATH_BIN="$TOOL" bash "${SCRIPT_DIR}/check-freshprov-image-registry.sh" --list-images 2>&1)"; rc=$?
   expect "the renderer's own default value sets lay the overlay on too" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-app:kit1$" "$out"
+  expect "  and the one of the model capabilities" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-model:kit1$" "$out"
   store="$F/clusters/_template/bootstrap-kit/03-fixture-defaults.yaml"; cp "$store" "${WORK}/store.keep"
   sed -i 's/^  name: fixture-defaults$/  name: fixture-elsewhere/' "$store"
   out="$(ls1)"; rc=$?
