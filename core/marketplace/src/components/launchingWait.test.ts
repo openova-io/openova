@@ -157,15 +157,12 @@ describe('the wait for the console', () => {
     expect(forwards).toHaveLength(1);
   });
 
-  it('lets the customer open the console by hand only after the expected time', async () => {
+  it('never offers a way around the wait: a console that does not answer is not opened (SOV-659)', async () => {
     await open();
-    const button = () => document.querySelector<HTMLButtonElement>('[data-testid="launching-open-anyway"]');
-    await wait(7 * MIN);
-    expect(button()).toBeNull();
-    await wait(2 * MIN);
-    button()!.click();
-    await settle();
-    expect(forwards).toEqual([forwardOf('tok-hand')]);
+    await wait(9 * MIN);
+    expect(text()).toContain('taking longer than usual');
+    expect(document.querySelectorAll('button')).toHaveLength(0);
+    expect(forwards).toEqual([]);
   });
 
   it('shows no invented step while no status is known, and still forwards', async () => {

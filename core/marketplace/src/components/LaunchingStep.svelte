@@ -19,11 +19,14 @@
   // wait, preserving the #4182/#4186 contract (token → HttpOnly cookie
   // server-side; never logged; refresh token never in a URL).
   //
-  // BSS-610: the wait has no end of its own. The page used to stop asking
-  // after five minutes, while the console answered 6 to 8 minutes after the
-  // order (its certificate comes last), so no customer was ever forwarded. It
-  // now asks until the console answers, however long that takes, and forwards
-  // by itself. Only a failed provision ends the wait.
+  // BSS-610, SOV-659: the wait has no end of its own and no way around it. The
+  // page used to stop asking after five minutes, while the console answered 6
+  // to 8 minutes after the order (its certificate comes last), and offered
+  // "Open console anyway": the customer who took it met a connection error
+  // seconds before the certificate stood. The page now asks until the console
+  // answers over https with a valid certificate, which is exactly what
+  // `ready:true` means (see console_ready.go), and forwards by itself. Only a
+  // failed provision ends the wait.
   //
   // #5205 — the readiness probe used to `fetch(console.<slug>.<sov>/healthz,
   // {mode:'no-cors'})` DIRECTLY from the browser. A no-cors cross-origin
@@ -334,13 +337,6 @@
     start();
   }
 
-  // Manual "open anyway" — for the rare case the host is up but the probe is
-  // blocked. Offered only after the expected time. Forwards to the handoff
-  // directly.
-  function openAnyway() {
-    if (params) void forward(params);
-  }
-
   $effect(() => {
     start();
     return () => { cancelled = true; cleanup(); };
@@ -380,14 +376,6 @@
             This is taking longer than usual. We keep checking, and your console
             still opens by itself the moment it answers.
           </p>
-          <button
-            type="button"
-            onclick={openAnyway}
-            data-testid="launching-open-anyway"
-            class="mt-3 inline-flex items-center justify-center rounded-xl border border-[var(--color-border)] px-5 py-2.5 text-sm font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface-hover)]"
-          >
-            Open console anyway
-          </button>
         </div>
       {/if}
       {#if phase === 'provisioning' && elapsedMs >= 5000}

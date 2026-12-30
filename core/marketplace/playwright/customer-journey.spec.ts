@@ -947,6 +947,52 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
     expect(page.url(), 'stays on the marketplace-origin /launching page').toContain('/launching')
   })
 
+  test('19c launching interstitial never offers a console that does not answer yet, however long it takes (SOV-659)', async ({ page }) => {
+    await page.clock.install()
+    let ready = false
+    let probes = 0
+    await page.route('**/api/provisioning/console-ready**', async (route) => {
+      probes += 1
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ready }) })
+    })
+    const consoleHost = 'https://console.slow-cert.example.test'
+    const opened: string[] = []
+    await page.route(`${consoleHost}/**`, async (route) => {
+      opened.push(route.request().url())
+      await route.fulfill({ status: 200, contentType: 'text/html', body: '<h1>console</h1>' })
+    })
+
+    await page.goto(`/launching?host=${encodeURIComponent(consoleHost)}&token=tok-659`)
+    await expect(page.getByRole('heading', { name: /Setting up your console/i })).toBeVisible()
+
+    // Past the 8 minutes after which the page says that it takes longer.
+    for (let i = 0; i < 55; i += 1) {
+      await page.clock.runFor(10_000)
+      // Let the answer of the page's question arrive between two steps.
+      await page.evaluate(() => fetch('/favicon.svg').then(() => undefined, () => undefined))
+    }
+    // The customer clicks whatever offers the console: nothing may open it.
+    const offer = page.getByRole('button', { name: /open console/i })
+    if (await offer.count()) {
+      await offer.click()
+      await page.waitForLoadState()
+    }
+    expect(opened, 'a console that does not answer yet was opened').toEqual([])
+    await expect(page.getByTestId('launching-longer')).toBeVisible()
+    await expect(page.getByRole('heading', { name: /Setting up your console/i })).toBeVisible()
+    await expect(page.getByRole('main').getByRole('button')).toHaveCount(0)
+
+    // It still asks, and opens the console by itself once that answers.
+    const before = probes
+    ready = true
+    await expect(async () => {
+      await page.clock.runFor(10_000)
+      expect(opened.length).toBeGreaterThan(0)
+    }).toPass({ timeout: 20_000 })
+    expect(probes).toBeGreaterThan(before)
+    expect(opened[0]).toBe(`${consoleHost}/auth/org-handover?token=tok-659`)
+  })
+
   test('20 launching interstitial rejects a missing/invalid host param (no open-redirect, honest error)', async ({ page }) => {
     // A non-console host (open-redirect attempt) or a missing host must NOT be
     // forwarded to — the interstitial surfaces an honest error instead.
