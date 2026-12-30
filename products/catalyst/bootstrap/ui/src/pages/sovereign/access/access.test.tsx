@@ -689,6 +689,21 @@ describe('My access', () => {
 })
 
 describe('Sessions', () => {
+  it('says of a recording whose keeping time has ended that it is no longer kept for replay, and of no other', async () => {
+    const s = (name: string, startedAt: string, retainUntil: string): AccessSessionObject => ({
+      metadata: { namespace: 'shop', name, uid: `uid-${name}` },
+      spec: { targetRef: { name: 'db' }, grantRef: { name: 'g1' }, subject: { email: 'bo@example.org' }, controls: { keystrokes: true } },
+      status: { phase: 'Closed', startedAt, recording: { state: 'sealed', retainUntil } },
+    })
+    routes['GET /k8s/accesssession'] = ok({ items: [s('kept', '2026-12-08T09:00:00Z', '2999-01-01T00:00:00Z'), s('ended', '2026-12-01T09:00:00Z', '2026-12-02T09:00:00Z')] })
+    renderAt('/access/sessions')
+    const rows = await screen.findAllByTestId('access-session-row')
+    expect(rows.map((r) => [r.getAttribute('data-key'), r.querySelectorAll('td')[7].textContent])).toEqual([
+      ['shop/kept', 'keystrokes recorded'],
+      ['shop/ended', 'no longer kept for replay: its keeping time has ended'],
+    ])
+  })
+
   it('lists the sessions newest first with the person, the grant, the start, the end and the recording', async () => {
     // Sessions as the controller of bp-guacamole leaves them: end() sets Closing, the end reason and endedAt; the seal then sets Closed.
     const s = (name: string, email: string, grantName: string, keystrokes: boolean, status: AccessSessionObject['status']): AccessSessionObject => ({
@@ -785,6 +800,19 @@ describe('Session review', () => {
     expect(screen.getAllByTestId('access-review-jump').map((a) => a.getAttribute('href'))).toEqual(['https://guacamole.x.example/replay/uid-s1?t=5'])
     expect(within(rows[1]).getByTestId('access-review-disposition').textContent).toBe('confirmed by cy@example.orgseen')
     expect(within(rows[1]).queryByTestId('access-review-confirm')).toBeNull()
+  })
+
+  it.each([
+    ['2026-12-02T09:00:00Z', 0, ['The recording is no longer kept for replay: its keeping time ended on 2026-12-02 09:00 UTC. Its removal is due by 2026-12-03 09:00 UTC.']],
+    ['2999-01-01T00:00:00Z', 1, []],
+  ])('offers the recording only inside its keeping time (kept until %s)', async (retainUntil, links, sentences) => {
+    const s = reviewed([MODEL])
+    s.status!.recording!.retainUntil = retainUntil
+    routes['GET /k8s/accesssession'] = ok({ items: [s], continue: '' })
+    renderAt('/access/sessions/shop/s1')
+    await screen.findByTestId('access-review-finding')
+    expect(screen.queryAllByTestId('access-review-jump')).toHaveLength(links)
+    expect(screen.queryAllByTestId('access-review-not-kept').map((p) => p.textContent)).toEqual(sentences)
   })
 
   it('sends a disposition through catalyst-api and shows it committed until the controller writes it', async () => {

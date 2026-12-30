@@ -228,7 +228,7 @@ same "the ConfigMap's rules.yaml is files/review-rules.yaml" \
   "$(yq -N ".data[\"rules.yaml\"] == load_str(\"$chart_dir/files/review-rules.yaml\")" "$TMP/rules-cm.yaml")" "true"
 same "the keys of the rules ConfigMap" "$(yq -N -o=json -I=0 '.data | keys' "$TMP/rules-cm.yaml")" '["rules.yaml"]'
 same "the pod's annotations" "$(yq -N -o=json -I=0 '.spec.template.metadata.annotations' "$TMP/deploy.yaml")" \
-  "{\"checksum/review-rules\":\"$(sha256sum "$chart_dir/files/review-rules.yaml" | cut -d' ' -f1)\"}"
+  "{\"checksum/review-rules\":\"$(sha256sum "$chart_dir/files/review-rules.yaml" | cut -d' ' -f1)\",\"secrets.openova.io/recordings-binding\":\"mounted/data/guacamole/shared/binding-recordings/e2\"}"
 # The accounts each namespace may lend (ACC-222): empty by default (fails closed).
 rdp_of() { yq -N 'select(.kind == "ConfigMap" and .metadata.name == "access-rdp-accounts") | .data["accounts.yaml"]' "$1"; }
 same "the accounts.yaml of the values of slot 52" "$(rdp_of "$TMP/slot-render.yaml")" "{}"
@@ -528,12 +528,14 @@ same "the mount class of the recordings, but its objects" "$(yq -N -o=json -I=0 
 # The path slot 63 writes the binding to, for the Context of namespace guacamole.
 bucket_path="$(yq -N 'select(.kind == "HelmRelease") | .spec.values.buckets[] | select(.consumer.namespace == "guacamole") | .binding.path' \
   "$repo_root/clusters/_template/bootstrap-kit/63-bp-object-bucket.yaml")"
-same "the binding of slot 63 for namespace guacamole" "$bucket_path" "mounted/data/guacamole/shared/binding-recordings/e1"
+same "the binding of slot 63 for namespace guacamole" "$bucket_path" "mounted/data/guacamole/shared/binding-recordings/e2"
 same "the files the mount class mounts" "$(yq -N '.spec.parameters.objects | from_yaml | .[] | .objectName + " " + .secretPath + " " + .secretKey' "$TMP/spc.yaml")" \
   "$(for k in endpoint region bucket path-style access-key-id secret-access-key; do echo "$k $bucket_path $k"; done)"
-render "$TMP/binding-e2.yaml" --set access.recording.binding=binding-recordings/e2
-same "the paths with the binding's version e2" "$(yq -N 'select(.kind == "SecretProviderClass") | .spec.parameters.objects | from_yaml | .[] | .secretPath' "$TMP/binding-e2.yaml" | LC_ALL=C sort -u)" \
-  "mounted/data/guacamole/shared/binding-recordings/e2"
+render "$TMP/binding-e3.yaml" --set access.recording.binding=binding-recordings/e3
+same "the paths with the binding's version e3" "$(yq -N 'select(.kind == "SecretProviderClass") | .spec.parameters.objects | from_yaml | .[] | .secretPath' "$TMP/binding-e3.yaml" | LC_ALL=C sort -u)" \
+  "mounted/data/guacamole/shared/binding-recordings/e3"
+same "the controller's Pod rolls with the binding's version" "$(yq -N 'select(.kind == "Deployment" and .metadata.name == "access-controller") | .spec.template.metadata.annotations["secrets.openova.io/recordings-binding"]' "$TMP/binding-e3.yaml")" \
+  "mounted/data/guacamole/shared/binding-recordings/e3"
 for bad in binding-evidence/e1 binding-recordings/e0 binding-recordings/e1/x ../binding-recordings/e1 ""; do
   if render "$TMP/bad-binding.yaml" --set "access.recording.binding=$bad" 2> "$TMP/bad-binding.err"; then
     fail "the binding [$bad] rendered"
@@ -605,6 +607,8 @@ same "the renderer's image" "$(fr '.containers[0].image')" "\"ghcr.io/openova-io
 same "the renderer's flags" "$(fr '.containers[0].args')" \
   '["--address=:8090","--recording-binding-dir=/bindings/recordings","--caller=system:serviceaccount:guacamole:access-controller"]'
 same "the renderer's replicas and strategy" "$(yq -N '(.spec.replicas | tostring) + " " + .spec.strategy.type' "$TMP/frame-deploy.yaml")" "1 Recreate"
+same "the renderer's Pod rolls with the binding's version" "$(yq -N -o=json -I=0 '.spec.template.metadata.annotations' "$TMP/frame-deploy.yaml")" \
+  '{"secrets.openova.io/recordings-binding":"mounted/data/guacamole/shared/binding-recordings/e2"}'
 same "the renderer's account" "$(fr '.serviceAccountName')" '"access-frame-renderer"'
 same "the renderer's memory limit" "$(fr '.containers[0].resources.limits.memory')" '"1Gi"'
 same "the renderer's container security" "$(fr '.containers[0].securityContext')" \
@@ -636,7 +640,8 @@ fi
 grep -qF 'access.frameRenderer.image.digest is "latest", not sha256:<64 hex digits>' "$TMP/bad-frame.err" || fail "the renderer's digest latest failed for another reason: $(cat "$TMP/bad-frame.err")"
 echo "PASS: the renderer's digest latest fails the render"
 # Its network rules (bp-network-policies): the controller and the kubelet in on
-# 8090, out to the S3 gateway alone; the S3 gateway lets in this pod of guacamole.
+# 8090, out to the S3 gateway alone; the S3 gateway lets in the controller, which writes
+# and seals the recordings, and this pod of guacamole, and no other of its pods.
 helm template t "$repo_root/platform/network-policies/chart" --skip-tests --set "enforcedNamespaces={guacamole,seaweedfs}" > "$TMP/allow-frame.yaml" \
   || fail "the network policies did not render for guacamole and seaweedfs"
 same "the renderer's network rules" "$(yq -N -o=json -I=0 'select(.metadata.name == "allow-guacamole") | .specs[] |
@@ -646,7 +651,11 @@ same "the renderer's network rules" "$(yq -N -o=json -I=0 'select(.metadata.name
     '"egress":[{"toEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"seaweedfs"}}],"toPorts":[{"ports":[{"port":"8333","protocol":"TCP"}]}]}]}')"
 same "who of guacamole reaches the S3 gateway" "$(yq -N -o=json -I=0 'select(.metadata.name == "allow-seaweedfs") | .spec.ingress[] |
   select(.fromEndpoints[]?.matchLabels["io.kubernetes.pod.namespace"] == "guacamole") | .fromEndpoints' "$TMP/allow-frame.yaml")" \
-  '[{"matchLabels":{"app.kubernetes.io/name":"access-frame-renderer","io.kubernetes.pod.namespace":"guacamole"}}]'
+  '[{"matchLabels":{"app.kubernetes.io/name":"access-controller","io.kubernetes.pod.namespace":"guacamole"}},{"matchLabels":{"app.kubernetes.io/name":"access-frame-renderer","io.kubernetes.pod.namespace":"guacamole"}}]'
+same "the controller's way to the S3 gateway" "$(yq -N -o=json -I=0 'select(.metadata.name == "allow-guacamole") | .specs[] |
+  select(.endpointSelector.matchLabels["app.kubernetes.io/name"] == "access-controller") | .egress[] |
+  select(.toEndpoints[]?.matchLabels["io.kubernetes.pod.namespace"] == "seaweedfs")' "$TMP/allow-frame.yaml")" \
+  '{"toEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"seaweedfs"}}],"toPorts":[{"ports":[{"port":"8333","protocol":"TCP"}]}]}'
 
 # 14. The nodes of the cluster (ACC-240).
 targets() { yq -N 'select(.kind == "AccessTarget") | .metadata.namespace + "/" + .metadata.name' "$1"; }

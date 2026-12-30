@@ -18,7 +18,9 @@
 #      regions; the brokers of both regions, this region's audience
 #   2. secondary + a peer, regions as ids, a host override, writer region-a:
 #      controller and Services, no Application; its own audience and the
-#      overridden host; only its own region's Service is shared
+#      overridden host; only its own region's Service is shared; apart from
+#      the regional arguments and label its controller is the primary's, so
+#      it stores and removes the recordings of its own region
 #   3. crossRegion off, role secondary, a peer: controller, Application, no
 #      regional argument, no global Service, no region label
 #   4. primary, no peer, no regions: this region's broker only, no global
@@ -87,6 +89,13 @@ render() {
 regional() {
   yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(test("^--(regional-hostnames|token-region-audience)="))' "$TMP/$1.yaml"
 }
+# controller <case>: the controller's Deployment without the regional arguments
+# and label, and the binding of the recordings bucket it mounts.
+controller() {
+  yq -N -o=json -I=0 'select((.kind == "Deployment" or .kind == "SecretProviderClass") and .metadata.namespace == "guacamole")
+    | del(.spec.template.metadata.labels["access.openova.io/region"])
+    | del(.spec.template.spec.containers[]?.args[] | select(test("^--(region-id|regional-hostnames|token-region-audience)=")))' "$TMP/$1.yaml"
+}
 # mesh <case>: each global Service, its annotations, its region selector and
 # its ports, one a line, sorted by name.
 mesh() {
@@ -126,6 +135,10 @@ same "the global Services of the secondary, writer region-a" "$(mesh secondary)"
   meshline access-controller-region-a false region-a
   meshline access-controller-region-b true region-b)"
 same "the region label of the secondary's controller" "$(podregion secondary)" "region-b"
+secondary="$(controller secondary)"
+[[ "$secondary" == *--recording-binding-dir=* ]] || fail "the secondary's controller has no recordings bucket"
+[ "$secondary" = "$(controller primary)" ] || fail "the secondary's controller differs from the primary's in more than the region: $(diff <(controller primary | yq -P) <(controller secondary | yq -P))"
+echo "PASS: the secondary's controller stores and removes recordings as the primary's does"
 
 # 7. A promotion: the ConfigMap sovereign-writer names region-b; the roles stay.
 render promoted-a "$(printf '%s\n' "$CONTROLLER" "$ALWAYS" "$APP" "$MESH")" -f "$TMP/objects.yaml" --set access.regionID=region-a \

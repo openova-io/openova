@@ -138,10 +138,13 @@ type SignVerifier interface {
 
 // IntegrityError says a recording is not what its manifest and chain say.
 // Tampered says the store holds a manifest or a signature the seal did not
-// write.
+// write. Short says the store's list lacks a chunk: a list alone proves no
+// loss, as a store that restarts may answer one empty or short and no error,
+// so only a later list decides.
 type IntegrityError struct {
 	Detail   string
 	Tampered bool
+	Short    bool
 }
 
 func (e *IntegrityError) Error() string { return "integrity-failed: " + e.Detail }
@@ -152,10 +155,19 @@ func tampered(format string, a ...any) error {
 	return &IntegrityError{Detail: "tampered: " + fmt.Sprintf(format, a...), Tampered: true}
 }
 
+func short(format string, a ...any) error {
+	return &IntegrityError{Detail: fmt.Sprintf(format, a...), Short: true}
+}
+
 // ErrUnrecorded says the manifest Seal built is not the one whose digest the
 // caller recorded: the caller records Digest of the bytes Seal gave and
 // seals again. Nothing was written.
 var ErrUnrecorded = errors.New("the digest of the manifest built is not recorded yet")
+
+// ErrNothingRecorded says the store lists no chunk and no manifest of the
+// recording, and the caller knows of none. Nothing was written. One such list
+// is no proof (IntegrityError.Short): the caller asks once more, later.
+var ErrNothingRecorded = errors.New("the store lists no chunk of the recording")
 
 // Digest is the SHA-256 of a manifest's bytes, in hex.
 func Digest(b []byte) string {
@@ -208,11 +220,27 @@ func parse(prefix string, objs []Object) (layout, error) {
 		sort.Slice(l.streams[name], func(i, j int) bool { return l.streams[name][i].Key < l.streams[name][j].Key })
 		for i, n := range s {
 			if n != i+1 {
-				return l, broken("stream %s has no chunk %d", name, i+1)
+				return l, short("stream %s has no chunk %d", name, i+1)
 			}
 		}
 	}
 	return l, nil
+}
+
+// holds says whether the list has every chunk of stored, the count of chunks
+// of each stream the caller knows to be stored.
+func (l layout) holds(stored map[string]int64) error {
+	names := make([]string, 0, len(stored))
+	for n := range stored {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if got := int64(len(l.streams[n])); got < stored[n] {
+			return short("the store lists %d of the %d chunks stored of stream %s", got, stored[n], n)
+		}
+	}
+	return nil
 }
 
 func (l layout) names() []string {
@@ -238,9 +266,17 @@ func read(ctx context.Context, st Store, o Object, limit int64) ([]byte, map[str
 }
 
 // Seal writes the manifest of the recording under prefix and its signature,
-// each locked until retainUntil, and gives the manifest's bytes. The streams
-// are taken from the store: each stream's chunks, their bytes and the chain
-// value the last one carries.
+// each locked until lockUntil, and gives the manifest's bytes. The manifest
+// states m.RetainUntil as the end of the recording's keeping time, and
+// lockUntil when the caller left that empty: the two differ only for a seal
+// that comes after the keeping time, as a store takes no lock that ends in the
+// past. The streams are taken from the store: each stream's chunks, their
+// bytes and the chain value the last one carries. A recording without a chunk
+// is not sealed (ErrNothingRecorded).
+//
+// stored is the count of chunks of each stream the store acknowledged, as far
+// as the caller knows. Seal writes and signs only over a list that has them
+// all without a gap; any other list is an IntegrityError with Short set.
 //
 // digest is the Digest the caller recorded of the manifest it built, before
 // any manifest was written. When the manifest built here does not have it,
@@ -252,13 +288,16 @@ func read(ctx context.Context, st Store, o Object, limit int64) ([]byte, map[str
 // key version and the transit key accepts it over those bytes. Anything else
 // in their place is a tampered recording: Seal signs nothing and gives an
 // IntegrityError with Tampered set.
-func Seal(ctx context.Context, st Store, sv SignVerifier, prefix, digest string, m *Manifest, retainUntil time.Time) ([]byte, string, error) {
+func Seal(ctx context.Context, st Store, sv SignVerifier, prefix, digest string, stored map[string]int64, m *Manifest, lockUntil time.Time) ([]byte, string, error) {
 	objs, err := st.List(ctx, prefix)
 	if err != nil {
 		return nil, "", err
 	}
 	l, err := parse(prefix, objs)
 	if err != nil {
+		return nil, "", err
+	}
+	if err := l.holds(stored); err != nil {
 		return nil, "", err
 	}
 	var b []byte
@@ -274,7 +313,13 @@ func Seal(ctx context.Context, st Store, sv SignVerifier, prefix, digest string,
 			return nil, "", broken("the stored manifest is not JSON: %v", err)
 		}
 	} else {
-		m.Schema, m.RetainUntil, m.Streams = Schema, retainUntil.UTC().Format(time.RFC3339), []Stream{}
+		if len(l.streams) == 0 {
+			return nil, "", ErrNothingRecorded
+		}
+		m.Schema, m.Streams = Schema, []Stream{}
+		if m.RetainUntil == "" {
+			m.RetainUntil = lockUntil.UTC().Format(time.RFC3339)
+		}
 		for _, name := range l.names() {
 			chunks, size := l.streams[name], int64(0)
 			for _, c := range chunks {
@@ -295,7 +340,7 @@ func Seal(ctx context.Context, st Store, sv SignVerifier, prefix, digest string,
 		if Digest(b) != digest {
 			return b, "", ErrUnrecorded
 		}
-		if err := st.Put(ctx, prefix+ManifestKey, b, nil, retainUntil); err != nil {
+		if err := st.Put(ctx, prefix+ManifestKey, b, nil, lockUntil); err != nil {
 			return nil, "", err
 		}
 	}
@@ -324,7 +369,7 @@ func Seal(ctx context.Context, st Store, sv SignVerifier, prefix, digest string,
 	if v, ok := SignatureVersion(sig); !ok || v != m.KeyVersion {
 		return nil, "", fmt.Errorf("the transit key signed with key version %d, not %d, the one of the manifest", v, m.KeyVersion)
 	}
-	if err := st.Put(ctx, prefix+SignatureKey, []byte(sig+"\n"), nil, retainUntil); err != nil {
+	if err := st.Put(ctx, prefix+SignatureKey, []byte(sig+"\n"), nil, lockUntil); err != nil {
 		return nil, "", err
 	}
 	return b, sig, nil
