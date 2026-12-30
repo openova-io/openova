@@ -319,7 +319,7 @@ export interface App {
   config_schema?: ConfigField[];
 }
 export interface Industry { id: string; slug: string; name: string; icon: string; description: string; app_ids: string[]; }
-export interface Tenant { id: string; name: string; slug: string; plan_id: string; status: string; created_at: string; member_count: number; }
+export interface Tenant { id: string; name: string; slug: string; plan_id: string; status: string; failure_reason?: string; launch_given_up?: boolean; created_at: string; member_count: number; }
 export interface Revenue { total_mrr_baisa: number; total_customers: number; active_subscriptions: number; }
 export interface Order {
   id: string;

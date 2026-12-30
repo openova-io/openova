@@ -192,9 +192,9 @@ func (r *SettlementLaunchReconciler) Sweep(ctx context.Context) int {
 		return 0
 	}
 
-	// De-duplicate by tenant: several settled orders can belong to one Org
-	// (an add-on purchased after the first plan), and offering the launch once
-	// per order would multiply the calls for no extra effect.
+	// De-duplicate by tenant: CreditOnlyCheckout lets one order of a tenant be
+	// paid, but orders from before that rule can share one. The newest is
+	// offered, and once: more calls would have no extra effect.
 	seen := make(map[string]bool, len(orders))
 	delivered := 0
 	for _, o := range orders {

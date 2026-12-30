@@ -1,5 +1,6 @@
 <script lang="ts">
   import PortalShell from './PortalShell.svelte';
+  import { ADDRESS_UNKNOWN, orgAddress } from '../lib/orgAddress';
   import { updateOrg, deleteOrg, logout, logoutAll, type User, type Org } from '../lib/api';
 
   let saving = $state(false);
@@ -115,11 +116,10 @@
             <div class="flex items-center gap-2">
               <input
                 type="text"
-                value={org.slug}
+                value={orgAddress(org) ?? ADDRESS_UNKNOWN}
                 disabled
                 class="flex-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-4 py-2.5 text-sm text-[var(--color-text-dim)] opacity-60"
               />
-              <span class="text-sm text-[var(--color-text-dim)]">.omani.rest</span>
             </div>
           </div>
         </div>

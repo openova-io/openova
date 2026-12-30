@@ -55,7 +55,23 @@ metadata:
     secretproviderclass.reloader.stakater.com/reload: organizations-db
   {{- end }}
 spec:
+  # One Pod, and a roll takes the old one down before it starts the new one.
+  # Both can run for the moment the old one needs to end (its grace time). That
+  # is safe: a change of an Organization's record first claims its number under
+  # a unique key in the database, so of two processes one makes the change
+  # (core/services/tenant/store/organization_change.go). One process is still
+  # the rule, because there the changes wait for each other in memory instead
+  # of meeting in the database.
+  # Not Recreate: an installation that runs the default strategy keeps its
+  # rollingUpdate through a server-side apply, and the API server forbids the
+  # two together (tests/organization-upgrade-over-deployed.sh).
+  # tests/organization-one-writer.sh keeps these lines.
   replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app: org-organizations

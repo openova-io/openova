@@ -11,24 +11,6 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// AllowedTLDs lists the TLDs available for free subdomains.
-var AllowedTLDs = []string{
-	"omani.rest",
-	"omani.works",
-	"omani.trade",
-	"omani.homes",
-}
-
-// IsAllowedTLD returns true if the TLD is in the allowed list.
-func IsAllowedTLD(tld string) bool {
-	for _, t := range AllowedTLDs {
-		if t == tld {
-			return true
-		}
-	}
-	return false
-}
-
 // Domain represents a registered subdomain or custom (BYOD) domain.
 type Domain struct {
 	ID        string    `bson:"_id" json:"id"`

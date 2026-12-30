@@ -15,7 +15,12 @@ import (
 )
 
 // oneProvision is a store that holds the provision p1 of the Organization org-a.
-type oneProvision struct{ p *store.Provision }
+// The two reads are all it answers: the embedded store is nil, so any other
+// call fails the test.
+type oneProvision struct {
+	provisionStore
+	p *store.Provision
+}
 
 func (s oneProvision) GetProvision(_ context.Context, id string) (*store.Provision, error) {
 	if id == s.p.ID {
@@ -78,7 +83,7 @@ func TestProvisionReads_TheRecordOnlyForAMember(t *testing.T) {
 			{"the owner, the tenant service is down", bearerOf(t, "u-owner"), down.URL, http.StatusBadGateway, false},
 			{"no token, the tenant service is down", "", down.URL, http.StatusOK, false},
 		} {
-			h := &Handler{Provisions: oneProvision{p}, TenantURL: c.tenantURL}
+			h := &Handler{Provisions: oneProvision{p: p}, TenantURL: c.tenantURL}
 			req := httptest.NewRequest(http.MethodGet, path, nil)
 			if c.bearer != "" {
 				req.Header.Set("Authorization", c.bearer)
@@ -108,7 +113,7 @@ func TestProvisionReads_TheRecordOnlyForAMember(t *testing.T) {
 // The waiting page and the gate test read the steps as a list, also before the
 // first one is written; an unknown provision is a 404.
 func TestProvisionReads_NoStepsAndNoProvision(t *testing.T) {
-	h := &Handler{Provisions: oneProvision{&store.Provision{ID: "p1", TenantID: "org-a", Status: "pending"}}}
+	h := &Handler{Provisions: oneProvision{p: &store.Provision{ID: "p1", TenantID: "org-a", Status: "pending"}}}
 	for path, want := range map[string]string{
 		"/provisioning/tenant/org-a": `{"status":"pending","steps":[]}`,
 		"/provisioning/tenant/org-b": `{"error":"provision not found for tenant"}`,

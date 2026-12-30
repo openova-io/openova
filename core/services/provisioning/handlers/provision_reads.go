@@ -10,26 +10,12 @@ package handlers
 // and times) go to a member of the Organization and to the superadmin role.
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/openova-io/openova/core/services/provisioning/store"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
-
-// provisionStore is the part of the store the two reads use.
-type provisionStore interface {
-	GetProvision(ctx context.Context, id string) (*store.Provision, error)
-	GetProvisionByTenant(ctx context.Context, tenantID string) (*store.Provision, error)
-}
-
-func (h *Handler) provisions() provisionStore {
-	if h.Provisions != nil {
-		return h.Provisions
-	}
-	return h.Store
-}
 
 // GetStatus returns the provision status by ID.
 func (h *Handler) GetStatus(w http.ResponseWriter, r *http.Request) {
