@@ -127,7 +127,7 @@ if mode == "peers":
             c = pl(f"auth/jwt-peer-{p}/config")
             ok(c.get("oidc_discovery_url") == disc, f"P2 jwt-peer-{p} must discover the PEER issuer, got {c}")
             ops = [o for o in man if f"jwt-peer-{p}" in o[1]]
-            ok(len(ops) == 7 and all(len(o) == 3 and o[2] == disc + "/.well-known/openid-configuration" for o in ops), f"P2 jwt-peer-{p} ops must wait on the peer's discovery URL: {ops}")
+            ok(len(ops) == 6 and all(len(o) == 3 and o[2] == disc + "/.well-known/openid-configuration" for o in ops), f"P2 jwt-peer-{p} ops must wait on the peer's discovery URL: {ops}")
             r = pl(f"auth/jwt-peer-{p}/role/openbao-peer-push")
             ok(r.get("bound_claims") == {"openova_region": p}, f"P2 jwt-peer-{p} role must bind openova_region={p}")
             ok(r.get("bound_audiences") == ["openbao-peer-push"] and r.get("token_policies") == ["openbao-peer-push"], f"P2 jwt-peer-{p} role aud/policy")

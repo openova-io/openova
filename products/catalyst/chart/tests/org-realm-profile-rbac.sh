@@ -135,8 +135,8 @@ fi
 echo "[org-realm-profile-rbac] Case 3: no ClusterRole bound to the controller grants configmaps or \"*\", the list and watch of declared Git clients aside"
 cluster_grants "$TMP/all.yaml"
 cluster_grants "$TMP/default.yaml"
-got="$(yq -N -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "catalyst-organization-controller") | [.rules[] | select((.resources // []) | any_c(. == "configmaps"))]' "$TMP/default.yaml")"
-if [ "$got" != "[]" ]; then
+got="$(yq -N -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "catalyst-organization-controller") | .rules[] | select((.resources // []) | any_c(. == "configmaps"))' "$TMP/default.yaml")"
+if [ -n "$got" ]; then
   echo "FAIL: with the Git clients off the controller's ClusterRole grants configmaps: $got"
   fail=1
 fi
