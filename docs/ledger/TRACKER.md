@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T15:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-30T15:30:09Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-30T14:23 | [#11838](https://github.com/openova-io/openova/pull/11838) | #7087 | docs(plan): a row for the Gateway that two Kustomizations re |
 | 2026-12-30T13:41 | [#11833](https://github.com/openova-io/openova/pull/11833) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
+| 2026-12-30T15:21 | [#11832](https://github.com/openova-io/openova/pull/11832) | #7087 | feat(plan): a repair is booked by its merge (FND-665) |
 | 2026-12-30T13:22 | [#11831](https://github.com/openova-io/openova/pull/11831) | #7087 | docs(plan): the tickets of FND-656, FND-665 and FND-668 |
 | 2026-12-30T14:40 | [#11829](https://github.com/openova-io/openova/pull/11829) | #7087 | fix(ci-runner): a job that calls a reusable workflow is judg |
 | 2026-12-30T13:02 | [#11826](https://github.com/openova-io/openova/pull/11826) | #7087 | docs(plan): CTL-639 also covers a planned move that replaces |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-30T06:18 | [#11787](https://github.com/openova-io/openova/pull/11787) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 | 2026-12-30T05:13 | [#11786](https://github.com/openova-io/openova/pull/11786) | #7087 | docs(plan): rows from the first whole run of the acceptance  |
 | 2026-12-30T05:13 | [#11785](https://github.com/openova-io/openova/pull/11785) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
-| 2026-12-30T05:13 | [#11784](https://github.com/openova-io/openova/pull/11784) | #7087 | fix(gate): the browser tests run once, stay signed in and ju |
 
 ---
 
