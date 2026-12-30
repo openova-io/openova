@@ -39,6 +39,9 @@ a bucket; the SeaweedFS identity of the key has the bucket's name. With objectLo
 taken of <key>/locked: a lock is given only when a bucket is made, so a Context that asks for one
 after its bucket was made gets a new bucket, the old one is kept as it is (jobs.yaml removes its key
 and its binding), and the binding, at a new epoch or at the same path, then names the new bucket.
+With consumer.organizationId, the id an Organization gets once when it is made, the digest is taken of
+that id too: a second Organization of the same name never has the bucket name of the first. A Context
+without it (an Organization older than the id, and .Values.buckets) keeps the name its bucket has.
 */ -}}
 {{- define "objectBucket.contexts" -}}
 {{- $out := list }}
@@ -83,11 +86,49 @@ and its binding), and the binding, at a new epoch or at the same path, then name
 {{- if hasKey $seen $key }}{{ fail (printf "%s: the Context %s is listed twice" $at $key) }}{{ end }}
 {{- $_ := set $seen $key true }}
 {{- $digested := ternary (printf "%s/locked" $key) $key (eq (toString $e.objectLock) "true") }}
+{{- with $consumer.organizationId }}{{ $digested = printf "%s/%s" $digested (toString .) }}{{ end }}
 {{- $bucket := printf "%s-%s" (trunc 54 $name | trimSuffix "-") (sha256sum $digested | trunc 8) }}
 {{- $out = append $out (dict "key" $key "name" $name "alias" $alias "namespace" $ns "path" $path "bucket" $bucket "user" $bucket "versioning" $versioning "objectLock" ($e.objectLock | default false) "retentionDays" $days) }}
 {{- end }}
 {{- if and $out (ne .Release.Namespace .Values.seaweedfs.namespace) }}
 {{- fail (printf "bp-object-bucket: a release with Contexts runs in namespace %s (seaweedfs.namespace), not %s" .Values.seaweedfs.namespace .Release.Namespace) }}
+{{- end }}
+{{- toJson $out }}
+{{- end }}
+
+{{- /*
+objectBucket.gone: the buckets of the list the cluster holds (jobs.yaml) whose Context is gone from current
+(bucket -> Context), as a JSON list of {raw, old, delete, job, stays}: the entry as the list holds it, the
+entry as the new list holds it, whether its Job deletes the bucket too, whether it has a Job, whether it
+stays in the list. A namespace with a Context of .Values.buckets is the platform's own: no section of an
+Organization ever deletes a bucket of it.
+*/ -}}
+{{- define "objectBucket.gone" -}}
+{{- $root := .root }}
+{{- $current := .current }}
+{{- $previous := $root.Values.previousContexts }}
+{{- if not $previous }}
+{{- $previous = (lookup "v1" "ConfigMap" $root.Release.Namespace (printf "%s-contexts" $root.Release.Name)).data | default dict }}
+{{- end }}
+{{- $own := dict }}
+{{- range $e := ($root.Values.buckets | default list) }}
+{{- $_ := set $own (toString $e.consumer.namespace) true }}
+{{- end }}
+{{- $sections := $root.Values.organizationContexts | default dict }}
+{{- $out := list }}
+{{- range $bucket, $raw := $previous }}
+{{- if not (hasKey $current $bucket) }}
+{{- $old := fromJson $raw }}
+{{- if or (ne (toString $old.bucket) $bucket) (not $old.path) (not $old.key) }}
+{{- fail (printf "bp-object-bucket: ConfigMap %s-contexts holds a Context %s that is not a Context of this chart" $root.Release.Name $bucket) }}
+{{- end }}
+{{- $ns := toString $old.namespace }}
+{{- $removed := and (hasKey $sections $ns) (not (get $sections $ns)) (not (hasKey $own $ns)) }}
+{{- $delete := and $removed (ne (toString $old.objectLock) "true") }}
+{{- $kept := eq (toString $old.kept) "true" }}
+{{- $_ := set $old "kept" true }}
+{{- $out = append $out (dict "raw" $raw "old" $old "delete" $delete "job" (or $delete (not $kept)) "stays" (not $delete)) }}
+{{- end }}
 {{- end }}
 {{- toJson $out }}
 {{- end }}
@@ -101,7 +142,8 @@ catalyst.openova.io/blueprint: bp-object-bucket
 
 {{- /*
 objectBucket.job: the Job of one Context. Arguments: root (the chart context), ctx (an element of
-objectBucket.contexts), mode (create or remove), name, hook (a Helm hook or empty).
+objectBucket.contexts), mode (create or remove), name, hook (a Helm hook or empty), deleteBucket (true: a
+removal deletes the bucket with its objects too).
 */ -}}
 {{- define "objectBucket.job" -}}
 {{- $root := .root }}
@@ -157,6 +199,9 @@ spec:
             - {{ $root.Files.Get "files/context.sh" | quote }}
           env:
             - {name: MODE, value: {{ .mode | quote }}}
+            {{- if .deleteBucket }}
+            - {name: DELETE_BUCKET, value: "true"}
+            {{- end }}
             - {name: CONTEXT, value: {{ $ctx.key | quote }}}
             - {name: BUCKET, value: {{ $ctx.bucket | quote }}}
             - {name: USER_NAME, value: {{ $ctx.user | quote }}}

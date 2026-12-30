@@ -13,7 +13,9 @@
 #                cas 0, so the store refuses a write on a path that already holds a binding, and
 #                nothing is overwritten. The install route gives each provider Application a path of
 #                its own (an epoch never handed out before), so the path's one writer is this Context.
-#   MODE=remove  delete the key and the binding; the bucket and its objects are kept.
+#   MODE=remove  delete the key and the binding; the bucket and its objects are kept. With
+#                DELETE_BUCKET=true (the Organization was removed) the bucket is deleted with its
+#                objects and its storage rule, and the run ends only when it is gone.
 #
 # weed shell exits 0 even when its command fails; its line "error: ..." on stderr is the failure.
 # No key value is ever printed. The last line is "OBJECT-BUCKET <pass|fail> <context> <what>".
@@ -66,6 +68,19 @@ user_exists() {
   return 1
 }
 
+# bucket_exists: 0 when SeaweedFS lists the bucket, 1 when it does not.
+bucket_exists() {
+  wsh "$W/buckets" s3.bucket.list || fail "list buckets: $(oneline "$W/err")"
+  grep -q -F -e "$(printf '  %s\t' "$BUCKET")" "$W/buckets"
+}
+
+# read_rule: the filer's rule of /buckets/$BUCKET/ in $W/rule, empty for none. fs.configure prints the
+# rules as indented JSON, each rule one object of plain values.
+read_rule() {
+  wsh "$W/conf" fs.configure || fail "read the storage rules: $(oneline "$W/err")"
+  tr -d ' \t\r\n' <"$W/conf" | tr '}' '\n' | grep -F "\"locationPrefix\":\"/buckets/$BUCKET/\"," >"$W/rule" || :
+}
+
 META_PATH=mounted/metadata/${BINDING_PATH#mounted/data/}
 login
 
@@ -82,7 +97,27 @@ if [ "$MODE" = remove ]; then
   404) binding=absent ;;
   *) fail "delete binding $BINDING_PATH: HTTP $code $(oneline "$W/curl")" ;;
   esac
-  say pass "key of $USER_NAME $key, binding $BINDING_PATH $binding, bucket $BUCKET kept"
+  bucket=kept
+  if [ "${DELETE_BUCKET:-false}" = true ]; then
+    bucket=absent
+    if bucket_exists; then
+      wsh /dev/null s3.bucket.delete -name "$BUCKET" || fail "delete bucket $BUCKET: $(oneline "$W/err")"
+      ! bucket_exists || fail "delete bucket $BUCKET: SeaweedFS still lists it"
+      bucket="deleted with its objects"
+    fi
+    # Another Job's write of the same rule file can bring the rule back (see rule_holds below).
+    writes=0
+    read_rule
+    while [ -s "$W/rule" ]; do
+      [ "$writes" -lt 5 ] || fail "storage rule of bucket $BUCKET: still held by the filer after $writes writes"
+      wsh /dev/null fs.configure -locationPrefix="/buckets/$BUCKET/" -delete -apply ||
+        fail "drop the storage rule of bucket $BUCKET: $(oneline "$W/err")"
+      writes=$((writes + 1))
+      sleep "${RULE_SETTLE_SECONDS:-5}"
+      read_rule
+    done
+  fi
+  say pass "key of $USER_NAME $key, binding $BINDING_PATH $binding, bucket $BUCKET $bucket"
   exit 0
 fi
 [ "$MODE" = create ] || fail "MODE is $MODE, want create or remove"
@@ -99,8 +134,7 @@ false) ;;
 *) fail "objectLock $OBJECT_LOCK is not true or false" ;;
 esac
 
-wsh "$W/buckets" s3.bucket.list || fail "list buckets: $(oneline "$W/err")"
-if grep -q -F -e "$(printf '  %s\t' "$BUCKET")" "$W/buckets"; then
+if bucket_exists; then
   bucket=kept
 else
   # -withLock makes the bucket with its lock and versioning in one write, so a run that stops here
@@ -130,9 +164,7 @@ fi
 ttl=
 [ "$RETENTION_DAYS" -gt 0 ] && ttl=${RETENTION_DAYS}d
 rule_holds() {  # the filer's rule of /buckets/$BUCKET/ has one volume per growth and time to live $ttl
-  wsh "$W/conf" fs.configure || fail "read the storage rules: $(oneline "$W/err")"
-  # fs.configure prints the rules as indented JSON, each rule one object of plain values.
-  tr -d ' \t\r\n' <"$W/conf" | tr '}' '\n' | grep -F "\"locationPrefix\":\"/buckets/$BUCKET/\"," >"$W/rule" || :
+  read_rule
   grep -q -F "\"ttl\":\"$ttl\"," "$W/rule" && grep -q -F '"volumeGrowthCount":1,' "$W/rule"
 }
 writes=0
