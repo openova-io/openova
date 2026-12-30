@@ -1471,10 +1471,12 @@ jobs:
           STORE: /dev/shm/ownci-train/flight
         run: |
           set -euo pipefail
-          PART="$RUNNER_TEMP/part-two" # every step below reads it from the environment of the job
-          echo "PART=$PART" >> "$GITHUB_ENV"
+          # Every step below reads both from the environment of the job. The mailbox and the logins stay in memory.
+          PART="$RUNNER_TEMP/part-two"
+          { echo "PART=$PART"; echo "PART_KEYS=/dev/shm/ownci-train/part-two"; } >> "$GITHUB_ENV"
           p="$(bash scripts/gate-parent-job.sh unseal --out "$PART/one" --deployment "$DEPLOYMENT_ID" --candidate "$CANDIDATE_ID" --store "$STORE" --run "$FLIGHT_RUN")"
-          { echo "partial=$p"; echo "born=$(jq -r '.provision.created_at // ""' "$p")"; } >> "$GITHUB_OUTPUT"
+          sha="$(cat "$PART/one/partial_sha256")" # the one seal: the suite compares the bytes it reads with it
+          { echo "partial=$p"; echo "sha256=$sha"; echo "born=$(jq -r '.provision.created_at // ""' "$p")"; } >> "$GITHUB_OUTPUT"
       - name: "Part two: the gate's mailbox and the logins that must be refused (never echoed)"
         env:
           KA: ${{ secrets.ACCEPTANCE_KUBECONFIG_A }}
@@ -1486,16 +1488,16 @@ jobs:
           for v in KA KB MAILBOX; do
             if [ -z "${!v}" ]; then echo "::error::A secret of part two is not set: $v (ACCEPTANCE_KUBECONFIG_A, _B, ACCEPTANCE_OWNER_MAILBOX)"; exit 2; fi
           done
-          umask 077; mkdir -p "$PART/key/old"
+          umask 077; mkdir -p "$PART_KEYS/old"
           # Each old login gets the name of the region that part one read with it: the partial record holds its digest.
           for v in KA KB; do
-            printf '%s' "${!v}" | base64 -d > "$PART/key/login"
-            sum="sha256:$(sha256sum < "$PART/key/login" | cut -d ' ' -f 1)"
+            printf '%s' "${!v}" | base64 -d > "$PART_KEYS/login"
+            sum="sha256:$(sha256sum < "$PART_KEYS/login" | cut -d ' ' -f 1)"
             id="$(jq -r --arg s "$sum" '[(.logins // {}) | to_entries[] | select(.value == $s) | .key] | if length == 1 then .[0] else "" end' "$PARTIAL")"
             if ! [[ "$id" =~ ^[a-z0-9][a-z0-9.-]*$ ]]; then echo "::error::Part one read no region, or not exactly one, with the login $v: it proves nothing about this installation."; exit 2; fi
-            mv "$PART/key/login" "$PART/key/old/$id.kubeconfig"
+            mv "$PART_KEYS/login" "$PART_KEYS/old/$id.kubeconfig"
           done
-          printf '%s' "$MAILBOX" | base64 -d > "$PART/key/mailbox"
+          printf '%s' "$MAILBOX" | base64 -d > "$PART_KEYS/mailbox"
       - name: "Part two: wait as the owner for the end of the cutover, judge it and join the parts"
         id: suite
         working-directory: candidate
@@ -1508,13 +1510,14 @@ jobs:
           ACCEPT_PREVIOUS_WIPE_ORPHANS: ${{ inputs.previous_wipe_orphans }}
           ACCEPT_CHAIN_WAIT: 7h
           ACCEPT_PARTIAL: ${{ steps.sealed.outputs.partial }}
+          ACCEPT_PARTIAL_SHA256: ${{ steps.sealed.outputs.sha256 }}
           MORE_CAPABILITIES: ${{ inputs.capabilities }}
           ENV_LABEL: ${{ inputs.env }}
         run: |
           set +e
           set -uo pipefail
-          export ACCEPT_MANIFEST="$PART/gates.json" ACCEPT_REPO_ROOT="$PWD" ACCEPT_OLD_LOGINS="$PART/key/old" \
-            ACCEPT_OWNER_MAILBOX_FILE="$PART/key/mailbox"
+          export ACCEPT_MANIFEST="$PART/gates.json" ACCEPT_REPO_ROOT="$PWD" ACCEPT_OLD_LOGINS="$PART_KEYS/old" \
+            ACCEPT_OWNER_MAILBOX_FILE="$PART_KEYS/mailbox"
           # The parent's console, where the owner reads the custody report: the lifecycle script holds the one address.
           ACCEPT_PARENT_CONSOLE="$(sed -n 's#^API="\(https://.*\)/api/v1/deployments"$#\1#p' "$GITHUB_WORKSPACE/scripts/sovereign-lifecycle.sh")"
           [ -n "$ACCEPT_PARENT_CONSOLE" ] || { echo "::error::scripts/sovereign-lifecycle.sh names no address of the parent's console"; exit 1; }
@@ -1528,7 +1531,7 @@ jobs:
           mkdir -p "$PART/record"
           python3 scripts/acceptance-gate.py export > "$ACCEPT_MANIFEST" || exit 1
           ( cd tests/acceptance/sovereign && go build -o "$PART/sovereign-acceptance" ./cmd/sovereign-acceptance ) || exit 1
-          "$PART/sovereign-acceptance" run --env "$ENV_LABEL" --record --record-dir "$PART/record" --part two --partial "$ACCEPT_PARTIAL" | tee "$PART/acceptance.log"
+          "$PART/sovereign-acceptance" run --env "$ENV_LABEL" --record --record-dir "$PART/record" --part two --partial "$ACCEPT_PARTIAL" --partial-sha256 "$ACCEPT_PARTIAL_SHA256" | tee "$PART/acceptance.log"
           rc=${PIPESTATUS[0]}
           # The suite read the end of the cutover with the owner's session. No word is no end that anybody saw.
           chain="$(cat "$PART/record/chain" 2> /dev/null)"
@@ -1556,7 +1559,7 @@ jobs:
       - name: "Part two: shred the mailbox and the logins"
         if: always()
         run: |
-          [ ! -d "$RUNNER_TEMP/part-two/key" ] || find "$RUNNER_TEMP/part-two/key" -type f -exec shred -fu -- {} +
+          [ ! -d /dev/shm/ownci-train/part-two ] || find /dev/shm/ownci-train/part-two -type f -exec shred -fu -- {} +
       - name: "Part two: upload record + log"
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

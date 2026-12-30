@@ -321,7 +321,9 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `GITHUB_TOKEN` line keeps the API token from a dry cut. A dry cut is handed
   `OWNCI_REGISTRY_TOKEN` and nothing else: its chart registry login reads the versions the
   registry holds, and every step that pushes, signs or writes a branch is skipped by its own
-  `!inputs.dry_run` condition. A read-only registry credential for dry runs is owed. Any other
+  `!inputs.dry_run` condition. A read-only registry credential for dry runs is owed. In the same way
+  `unless-part-two`, on a line of `release-gate.yaml` only, leaves the login of the parent out of a
+  dispatch whose input `part` is `two`: the first job of the run before it shredded that file. Any other
   run without a listed file stops before it starts ("is missing").
   `ownci secrets` (for `run-workflow.sh`) and `ownci publishes` read the list with one parser
   (`parseSecrets`). The leak check runs on every

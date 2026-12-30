@@ -81,16 +81,19 @@
 #        the workflows; empty: today's whole run). In part one the wait ends in the state held: the cutover stands in
 #        its pause. Part two runs on the check machine and never in a Job on the parent.
 #   gate-parent-job.sh seal --record <partial record> --until <time> --store <flight store> --run <flight run>
-#        The end of part one: keeps the partial record, compressed, with its SHA-256 and the end of the pause in the
-#        flight store. Exit 0 sealed; 3 part one ended later than PART_ONE_MARGIN_MINUTES before the end of the
+#        The last step of part one, after every row is in the record: keeps it, compressed, with the SHA-256 of its
+#        bytes and the end of the pause in the flight store. That digest is the one seal: the file carries none itself. Exit 0 sealed; 3 part one ended later than PART_ONE_MARGIN_MINUTES before the end of the
 #        pause: nothing is kept; 1 the file is not one partial record of part one, or cannot be kept.
 #   gate-parent-job.sh unseal --out <dir> --deployment <id> --candidate <id> --store <flight store> --run <flight run>
-#        The start of part two: writes that record into <dir> and prints its path; refused (exit 1) when it is not
-#        there, not the bytes that were sealed, or of another deployment or candidate.
+#        The start of part two: writes that record into <dir>, its digest beside it (partial_sha256, which the suite
+#        compares with the bytes it reads: --partial-sha256), and prints the record's path; refused (exit 1) when it is
+#        not there, not the bytes that were sealed, or of another deployment or candidate. The fact part_two_began in
+#        the store says that part two came this far: before it, the end of a dispatch keeps the store.
 #   gate-parent-job.sh joined <partial record> <record>
-#        Refuses (exit 1, each reason on a line) a record that is not the partial record carried on: another run,
-#        installation, candidate or release, a check of part one that is missing, or one that part one did not pass
-#        and the record calls PASS.
+#        Refuses (exit 1, each reason on a line) a record that is not the partial record carried on: any field of the
+#        run that differs (its installation, candidate, release, capabilities, provision, ...), a step of part
+#        one that is missing or has another result, a check or journey of part one that is missing or has a better one
+#        (PASS before SKIP before FAIL: it may only get worse), or a FAIL of part one that became another result.
 #   A discovery run (GATE_DISCOVERY=true: the input discovery of foundation-gate.yaml) does not wait:
 #        live_wait reads the chain's state once, the suite runs at once in every state but unreachable,
 #        and plan prints commit=false, result=NOT-MEASURED (FAIL for unreachable) and the line
@@ -1639,6 +1642,7 @@ cmd_unseal() {
   part_flags "$@"
   [ -n "$OUT_DIR" ] || usage
   mkdir -p "$OUT_DIR" || die "the folder $OUT_DIR cannot be written"
+  now | store_put part_two_began || die "the start of part two could not be noted in the flight store of $RUN_OF_FLIGHT"
   for f in partial_record partial_sha256; do
     ownci flight get -store "$STORE" -run "$RUN_OF_FLIGHT" -name "$f" -to "$OUT_DIR/$f" || die "no sealed record of part one: $f is not in the flight store of $RUN_OF_FLIGHT"
   done
@@ -1649,7 +1653,7 @@ cmd_unseal() {
     || die "the sealed record of part one is of another deployment or candidate than this run names"
   name="$(jq -r '"\(.env)-\(.run_id)"' "$OUT_DIR/partial.json")"
   [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "the sealed record names no run"
-  mv "$OUT_DIR/partial.json" "$OUT_DIR/$name.partial.json" && rm -f "$OUT_DIR/partial_record" "$OUT_DIR/partial_sha256"
+  mv "$OUT_DIR/partial.json" "$OUT_DIR/$name.partial.json" && rm -f "$OUT_DIR/partial_record"
   echo "$OUT_DIR/$name.partial.json"
 }
 
@@ -1659,13 +1663,22 @@ cmd_joined() {
   local bad
   [ $# = 2 ] || usage
   bad="$(jq -rn --slurpfile p "$1" --slurpfile r "$2" '
-    $p[0] as $p | $r[0] as $r | ($r.checks | map({(.id): .status}) | add // {}) as $now
+    def rank: {"PASS": 0, "SKIP": 1, "FAIL": 2}[tostring] // -1;       # an unknown word is better than no result
+    def counted: group_by([.journey, .id, .name, .status]) | map({key: (.[0] | [.journey, .id, .name, .status] | map(tostring) | join(" ")), value: length}) | from_entries;
+    # What part two adds to: every other field of the run is one of part one. The first five are the partial record alone.
+    ["part", "regions", "region_ips", "logins", "unmet_needs", "checks", "steps", "journeys", "result", "finished_at"] as $grows
+    | $p[0] as $p | $r[0] as $r | [$r.checks[]?] as $checks | ([$r.steps[]?] | counted) as $steps
     | (if $p.part != "one" then "the first file is not a partial record of part one" else empty end),
       (if $r | has("part") then "the record is a partial one" else empty end),
-      (("env", "run_id", "deployment_id", "candidate", "suite_git_sha", "artifacts") as $k
-        | select($p[$k] != $r[$k]) | "\($k) is not the one of part one"),
-      ($p.checks[] | select($now[.id] == null) | "\(.id) of part one is missing"),
-      ($p.checks[] | select(.status != "PASS" and $now[.id] == "PASS") | "\(.id) was \(.status) in part one and is PASS in the record")')" \
+      (([$p, $r] | map(keys) | add | unique)[] as $k | select(($grows | index([$k])) == null and $p[$k] != $r[$k]) | "\($k) is not the one of part one"),
+      ($p.checks[] as $c | [$checks[] | select(.id == $c.id)] as $now
+        | if ($now | length) != 1 then "\($c.id) of part one is missing or there more than once"
+          elif $now[0].state_at_run != $c.state_at_run then "\($c.id) was \($c.state_at_run) in part one and is \($now[0].state_at_run) in the record"
+          elif ($now[0].status | rank) < ($c.status | rank) then "\($c.id) was \($c.status) in part one and is \($now[0].status) in the record"
+          else empty end),
+      ([$p.steps[]?] | counted | to_entries[] | select(($steps[.key] // 0) < .value) | "the step \(.key) of part one is missing or has another result"),
+      (($p.journeys // {}) | to_entries[] | select(($r.journeys[.key] | rank) < (.value | rank)) | "the journey \(.key) was \(.value) in part one and is \($r.journeys[.key] // "missing") in the record"),
+      (select($p.result != "PASS" and $r.result != "FAIL") | "part one was \($p.result) and the record is \($r.result)")')" \
     || die "the two records could not be compared"
   [ -z "$bad" ] || { sed 's/^/gate-parent-job: joined: /' <<< "$bad" >&2; return 1; }
   echo "the record carries part one on"
@@ -2040,7 +2053,9 @@ STUB
   local p="$T/part/envone-r1.partial.json" st="$T/part/store" u
   mkdir -p "$st"; echo flight-1 > "$st/.run"
   jq -n '{part: "one", env: "envone", run_id: "r1", deployment_id: "d1", candidate: {id: "c1", commit: "0a"}, suite_git_sha: "0a", artifacts: {release: "sha256:1"},
-    result: "PASS", checks: [{id: "SOV-G01", status: "PASS"}, {id: "SOV-G02", status: "FAIL"}, {id: "SOV-G03", status: "SKIP"}]}' > "$p"
+    capabilities: ["multi-region", "second-cloud"], provision: {fresh: false, created_at: "2025-11-20T00:00:00Z"}, finished_at: "a", result: "FAIL", journeys: {J1: "PASS", J2: "FAIL"},
+    steps: [{journey: "J1", id: "J1.1", name: "opens", status: "PASS"}, {journey: "J2", id: "J2.1", name: "installs", status: "FAIL"}],
+    checks: [{id: "SOV-G01", status: "PASS"}, {id: "SOV-G02", status: "FAIL"}, {id: "SOV-G03", status: "SKIP"}] | map(.state_at_run = "required")}' > "$p"
   sealed() { ( export ACCEPT_PART="${PART-one}"; now() { date -u -d 2025-11-20T02:00:00Z +%s; }; cmd_seal --record "$1" --until "$2" --store "$st" --run "${3:-flight-1}" ) > "$T/part/out" 2>&1; }
   opened() { ( cmd_unseal --out "$T/part/two" --deployment "$1" --candidate "$2" --store "$st" --run "${3:-flight-1}" ) > "$T/part/out" 2>&1; }
   sealed "$p" 2025-11-20T04:59:00Z; [ $? = 3 ] && [ ! -e "$st/partial_record" ] && grep -q 'the run is halted and its partial record is not kept' "$T/part/out"
@@ -2056,8 +2071,14 @@ STUB
   ok $? "seal: an unreadable end, a whole run, a discovery run, a whole record, a record without its part and another flight's store are refused (case $u)"
   ! opened d1 c1 && grep -q 'no sealed record of part one' "$T/part/out"; ok $? "unseal: without a sealed part one there is no part two"
   sealed "$p" 2025-11-20T05:00:00Z && opened d1 c1 && [ "$(cat "$T/part/out")" = "$T/part/two/envone-r1.partial.json" ] && cmp -s "$p" "$T/part/two/envone-r1.partial.json" \
-    && [ "$(cat "$st/hold_until")" = 2025-11-20T05:00:00Z ]
-  ok $? "seal and unseal: part two reads the bytes part one wrote, sealed at the latest three hours before the end of the pause"
+    && [ "$(cat "$st/hold_until")" = 2025-11-20T05:00:00Z ] && [ "$(cat "$T/part/two/partial_sha256")" = "$(sha256sum < "$p" | cut -d ' ' -f 1)" ]
+  ok $? "seal and unseal: part two reads the bytes part one wrote, with their digest for the suite, sealed at the latest three hours before the end of the pause"
+  # The seal is the last step of part one: the workflow's own rows come in before it, and none after it.
+  u="$(awk '/^  part_two:/ {exit} /merge-check/ {m = NR} /gate-parent-job.sh seal / {s = NR} END {print (m && s > m) ? "last" : "not last"}' "$TOOLS/.github/workflows/foundation-gate.yaml")"
+  jq '.checks += [{id: "FND-G07", state_at_run: "required", status: "PASS"}]' "$p" > "$T/part/more" && cp "$p" "$T/part/kept" && cp "$T/part/more" "$p"
+  sealed "$p" 2025-11-20T05:00:00Z && opened d1 c1 && cmp -s "$T/part/more" "$T/part/two/envone-r1.partial.json" && [ "$u" = last ]
+  ok $? "seal: a record that got the workflow's rows after the suite wrote it is what part two opens; the seal comes after the last of them ($u)"
+  cp "$T/part/kept" "$p"; sealed "$p" 2025-11-20T05:00:00Z
   u=0
   opened d2 c1 && u=1
   opened d1 c2 && u=2
@@ -2066,46 +2087,70 @@ STUB
   jq '.checks[1].status = "PASS"' "$p" | gzip -nc > "$st/partial_record"; opened d1 c1 && u=5
   [ "$u" = 0 ]; ok $? "unseal: another deployment, another candidate, none, another flight and changed bytes are refused (case $u)"
   joins() { jq "$1" "$p" > "$T/part/r.json"; ( cmd_joined "$p" "$T/part/r.json" ) > "$T/part/out" 2>&1; }
-  joins 'del(.part) | .checks += [{id: "SOV-G05", status: "PASS"}] | .checks[0].status = "FAIL"'
-  ok $? "joined: the record with every check of part one, one of part two and one that failed the second time is accepted"
+  joins 'del(.part) | .finished_at = "b" | .checks += [{id: "SOV-G05", status: "PASS"}] | .checks[0].status = "FAIL" | .checks[2].status = "FAIL" | .steps += [.steps[0], {journey: "P2", id: "P2.1", name: "opens", status: "PASS"}] | .journeys.P2 = "PASS"'
+  ok $? "joined: the record with every check and step of part one, more of part two and two checks that got worse is accepted"
   u=''
   for o in '.' 'del(.part) | .run_id = "r2"' 'del(.part) | .deployment_id = "d2"' 'del(.part) | .env = "envtwo"' 'del(.part) | .candidate.commit = "0b"' \
     'del(.part) | .suite_git_sha = "0b"' 'del(.part) | .artifacts.release = "sha256:2"' 'del(.part) | del(.checks[0])' \
-    'del(.part) | .checks[1].status = "PASS"' 'del(.part) | .checks[2].status = "PASS"' 'del(.part) | del(.checks)'; do
+    'del(.part) | .checks[1].status = "PASS"' 'del(.part) | .checks[2].status = "PASS"' 'del(.part) | del(.checks)' \
+    'del(.part) | .checks[1].status = "SKIP"' 'del(.part) | .checks[1].status = "ABSENT"' 'del(.part) | .checks[1].state_at_run = "expected-fail"' 'del(.part) | .checks += [.checks[0]]' \
+    'del(.part) | .capabilities = ["multi-region"]' 'del(.part) | del(.capabilities)' 'del(.part) | .provision.fresh = true' 'del(.part) | .anything = 1' \
+    'del(.part) | del(.steps[0])' 'del(.part) | .steps[1].status = "PASS"' 'del(.part) | .journeys.J2 = "PASS"' 'del(.part) | del(.journeys.J1)' \
+    'del(.part) | .result = "PASS"' 'del(.part) | del(.result)'; do
     ! joins "$o" || u="$u [$o]"
   done
-  [ -z "$u" ]; ok $? "joined: a partial record, another run, installation, candidate, suite or release, a missing check and a PASS that part one did not give are refused$u"
+  [ -z "$u" ]; ok $? "joined: a partial record, another run, installation, candidate, suite or release, fewer capabilities, an installation called fresh, a missing check, step or journey, a FAIL turned SKIP, any better result and another field are refused$u"
   # The store of release-gate.yaml between the parts: the texts of its steps, run as GitHub runs them.
-  local rg="$TOOLS/.github/workflows/release-gate.yaml" gs="$T/part/gs" refuse keep logins
+  local rg="$TOOLS/.github/workflows/release-gate.yaml" gs="$T/part/gs" refuse keep gone logins
   step_body() { awk -v n="      - name: $1" '$0 == n {f = 1; next} f && /^(      - |  [a-z])/ {exit} f && r {sub(/^          /, ""); print} f && $0 == "        run: |" {r = 1}' "$rg"; }
-  refuse="$(step_body 'Refuse a store of another flight')" keep="$(step_body 'Shred the parent kubeconfig and end the flight store')"
+  refuse="$(step_body 'Refuse a store of another flight')" gone="$(step_body 'Shred the parent kubeconfig')" keep="$(step_body 'Shred the mailbox file and end the flight store')"
   facts() { rm -rf "$gs"; mkdir -p "$gs/held"; echo flight-1 > "$gs/.run"; touch "$gs/held/parent-kubeconfig" "$gs/held/owner-mailbox"; while [ $# -gt 1 ]; do printf '%s' "$2" > "$gs/$1"; shift 2; done; }
   gated() { # gated PART: the job store of a dispatch with it
-    ( export PART="$1" FLIGHT_RUN=flight-1 ID=d1 CANDIDATE_ID=c1 LABEL=envone HOLD_HOURS="${HOURS-15}" OWNCI_FLIGHT_STORE="$gs"; bash --noprofile --norc -eo pipefail -c "$refuse" ) > "$T/part/out" 2>&1
+    ( export PART="$1" FLIGHT_RUN=flight-1 ID=d1 CANDIDATE_ID=c1 LABEL=envone HOLD_HOURS="${HOURS-15}" CAPABILITIES="${CAPS-two-clouds}" PREVIOUS_ID="${PREV-}" PREVIOUS_ORPHANS="" PREFLIGHT="" NODES="${NODES-}" PROVIDERS="" DISCOVERY="${DISC-false}" OWNCI_FLIGHT_STORE="$gs"; bash --noprofile --norc -eo pipefail -c "$refuse" ) > "$T/part/out" 2>&1
   }
   at() { date -u -d "@$(( $(date +%s) + $1 * 60 ))" +%Y-%m-%dT%H:%M:%SZ; }
-  local flight=(deployment_id d1 candidate_id c1 env envone hold_hours 15)
+  local flight=(deployment_id d1 candidate_id c1 env envone hold_hours 15 capabilities two-clouds)
   u=''
-  [ -n "$refuse" ] && [ -n "$keep" ] || u="$u no-text"
-  facts "${flight[@]}"; gated '' || u="$u whole"; gated two && u="$u two-without-one"
+  [ -n "$refuse" ] && [ -n "$keep" ] && [ -n "$gone" ] || u="$u no-text"
+  facts "${flight[@]}"; gated one && u="$u one-without-a-pause"; gated '' || u="$u whole"; gated two && u="$u two-without-one"
   facts "${flight[@]}" part one; gated '' && u="$u whole-of-two-parts"; gated one || u="$u one"; gated two && u="$u two-first"
   HOURS=14 gated one && u="$u other-hours"; HOURS='' gated one && u="$u no-hours"
   facts "${flight[@]}" part one partial_sha256 0a hold_until "$(at 200)" partial_record x; gated one && u="$u one-twice"; gated two || u="$u two"; gated three && u="$u three"
+  DISC=true gated two && u="$u two-as-discovery"; grep -q 'discovery=true with part=two' "$T/part/out" || u="$u two-as-discovery-unsaid"; CAPS='' gated two && u="$u other-capabilities"
   facts "${flight[@]}" part one partial_sha256 0a hold_until "$(at 300)" partial_record x; gated two && u="$u two-too-early"
   facts "${flight[@]}" part one partial_sha256 0a hold_until soon partial_record x; gated two && u="$u two-without-end"
   facts deployment_id d2 candidate_id c1 env envone hold_hours 15 partial_sha256 0a hold_until "$(at 100)"; gated two && u="$u two-of-another"
-  [ -z "$u" ]; ok $? "release-gate: a whole run of an installation in two parts, a second part one, and a part two without part one, too early, of another installation or with other hours than the flight sent are refused$u"
-  ended() { ( export PART="$1" FLIGHT_RUN=flight-1 OWNCI_FLIGHT_STORE="$gs" KEYS="$gs/held" RUNNER_TEMP="$T/part"; bash --noprofile --norc -eo pipefail -c "$keep" ) > "$T/part/out" 2>&1 || return 2; [ -e "$gs/.ended" ] && [ ! -e "$gs/held/parent-kubeconfig" ] && [ ! -e "$gs/held/owner-mailbox" ]; }
+  [ -z "$u" ]; ok $? "release-gate: a whole run of an installation in two parts, a second part one, and a part two without part one, too early, of another installation or with other hours than the flight sent are refused, and so are part one without a pause and part two as a discovery run$u"
+  u='' # every fact that the flight did not hand over and the dispatch names
+  facts deployment_id d1 candidate_id c1 env envone hold_hours 15; gated '' && u="$u capabilities"; CAPS='' gated '' || u="$u none-named"
+  facts deployment_id d1 env envone hold_hours 15 capabilities two-clouds; gated '' && u="$u candidate"
+  facts deployment_id d1 candidate_id c1 hold_hours 15 capabilities two-clouds; gated '' && u="$u label"
+  facts deployment_id d1 candidate_id c1 env envone capabilities two-clouds; gated '' && u="$u hours"
+  facts "${flight[@]}"; PREV=d0 gated '' && u="$u previous"; NODES=3 gated '' && u="$u nodes"; grep -q 'names nodes_requested 3 and the flight handed over none' "$T/part/out" || u="$u unsaid"
+  facts; gated '' || u="$u alone"
+  [ -z "$u" ]; ok $? "release-gate: a fact that the dispatch names and the flight did not hand over is refused; only a store without a flight is a gate alone$u"
+  # The parent's login: the first job shreds it, so whatever ends the run later (a failure, a cancelled job, a kill) finds it gone.
+  accepted() { ( export KEYS="$gs/held"; bash --noprofile --norc -eo pipefail -c "$gone" ) > "$T/part/out" 2>&1; }
+  u="$(awk '/^  store:/ {j = 1} /^  gate:/ {exit} j && /^      - name: / {print}' "$rg" | tail -n 1)"
+  [ "$u" = "      - name: Shred the parent kubeconfig" ] && u='' || u=" [$u is the last step of store]"
+  awk '/^  gate:/ {g = 1} /^  end:/ {exit} g' "$rg" | grep -q '^    needs: store$\|^    needs: \[store\]$' || u="$u the-gate-does-not-wait"
+  for o in one two ''; do
+    facts "${flight[@]}"; accepted && [ ! -e "$gs/held/parent-kubeconfig" ] && [ -e "$gs/held/owner-mailbox" ] && accepted || u="$u part-$o"
+  done
+  facts "${flight[@]}"; rm "$gs/held/parent-kubeconfig"; mkdir "$gs/held/parent-kubeconfig"; accepted && u="$u not-shredded"
+  [ -z "$u" ]; ok $? "release-gate: the parent kubeconfig is gone before the gate starts, a second time is no fault, and a file that stays stops the run$u"
+  ended() { ( export PART="$1" FLIGHT_RUN=flight-1 OWNCI_FLIGHT_STORE="$gs" KEYS="$gs/held" RUNNER_TEMP="$T/part"; bash --noprofile --norc -eo pipefail -c "$keep" ) > "$T/part/out" 2>&1 || return 2; [ -e "$gs/.ended" ] && [ ! -e "$gs/held/parent-kubeconfig" ] && [ ! -e "$gs/held/owner-mailbox" ] && [ -z "$(find "$gs/held" -type f)" ]; }
+  stays() { ! ended "$1" && [ ! -e "$gs/.ended" ] && [ ! -e "$gs/held/parent-kubeconfig" ] && [ -e "$gs/held/owner-mailbox" ]; }
   u=''
   facts "${flight[@]}" part one; ended one || u="$u one-not-sealed"
-  facts "${flight[@]}" part one partial_record x; ended one && u="$u one-sealed"; [ -e "$gs/held/parent-kubeconfig" ] && [ -e "$gs/held/owner-mailbox" ] && [ ! -e "$gs/.ended" ] || u="$u one-sealed-lost"
-  ended two || u="$u two"
+  facts "${flight[@]}" part one partial_record x; stays one || u="$u one-sealed"; stays two || u="$u two-not-begun"
+  printf 1 > "$gs/part_two_began"; mkdir -p "$gs/held/part-two/old"; touch "$gs/held/part-two/mailbox" "$gs/held/part-two/old/r.kubeconfig"; ended two || u="$u two"
   facts "${flight[@]}"; ended '' || u="$u whole"
-  [ -z "$u" ]; ok $? "release-gate: only a sealed part one keeps the store, the parent kubeconfig and the mailbox file; every other end shreds all three$u"
+  [ -z "$u" ]; ok $? "release-gate: only a sealed part one, and a part two that did not open it, keep the store and the mailbox file; the parent kubeconfig stays at no end, and every other end shreds everything$u"
   logins="$(rg="$TOOLS/.github/workflows/foundation-gate.yaml" step_body "\"Part two: the gate's mailbox and the logins that must be refused (never echoed)\"")"
   named() { # named PARTIAL-JSON: the step that lays the old logins down for part two
-    rm -rf "$T/part/two"; printf '%s' "$1" > "$T/part/logins.json"
-    ( export PART="$T/part/two" PARTIAL="$T/part/logins.json" KA KB MAILBOX
+    rm -rf "$T/part/two"; mkdir -p "$T/part/two"; printf '%s' "$1" > "$T/part/logins.json"
+    ( export PART_KEYS="$T/part/two/key" PARTIAL="$T/part/logins.json" KA KB MAILBOX
       KA="$(printf one | base64)" KB="$(printf two | base64)" MAILBOX="$(printf m | base64)"
       bash --noprofile --norc -eo pipefail -c "$logins" ) > "$T/part/out" 2>&1
   }

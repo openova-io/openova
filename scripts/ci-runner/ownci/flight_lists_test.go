@@ -10,7 +10,7 @@ import (
 
 const (
 	flightWorkflow = "release-flight.yaml"
-	gateWorkflow   = "release-gate.yaml"
+	gateWorkflow   = gateOfAnInstallation
 )
 
 // The names that can wipe or reach a Sovereign: the mothership's key and the kubeconfigs of the
@@ -29,7 +29,7 @@ func TestTheFlightAndTheGateArePlannedWithTheirNamedSecrets(t *testing.T) {
 	lines := readSecretsList(t, "push-secrets.txt")
 	all := func(string) bool { return true }
 	for wf, want := range flightAndGateSecrets {
-		plan, left, err := planSecrets(lines, wf, false, all)
+		plan, left, err := planSecrets(lines, wf, nil, all)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -57,8 +57,9 @@ func TestAWipeCapableSecretGoesToTheFlightAndTheGateOnly(t *testing.T) {
 		if !strings.HasPrefix(l.file, "/dev/shm/ownci-train/") {
 			t.Errorf("push-secrets.txt reads %s of %s from %s: a wipe-capable secret is a file of one run under /dev/shm/ownci-train", l.name, l.workflow, l.file)
 		}
-		if l.unlessDryRun {
-			t.Errorf("%s of %s carries unless-dry-run", l.name, l.workflow)
+		// The parent's login alone may be left out, of part two of the gate: nothing reads it there.
+		if want := map[bool]string{true: unlessPartTwo}[l.workflow == gateWorkflow && l.name == "ACCEPTANCE_PARENT_KUBECONFIG"]; l.mark != want {
+			t.Errorf("%s of %s carries the mark %q, want %q", l.name, l.workflow, l.mark, want)
 		}
 	}
 }
@@ -75,7 +76,7 @@ func TestTheFlightAndTheGateAreRefusedWhenAFileIsMissing(t *testing.T) {
 	var list []string
 	for _, l := range lines {
 		if l.workflow == "*" || l.workflow == flightWorkflow || l.workflow == gateWorkflow {
-			list = append(list, l.workflow+" "+l.name+" "+local(l.file))
+			list = append(list, strings.TrimSpace(l.workflow+" "+l.name+" "+local(l.file)+" "+l.mark))
 		}
 	}
 	listFile := filepath.Join(dir, "push-secrets.txt")
@@ -103,7 +104,7 @@ func TestTheFlightAndTheGateAreRefusedWhenAFileIsMissing(t *testing.T) {
 		if got := strings.Join(plannedNames(toPlanned(names)), " "); got != want {
 			t.Errorf("%s with every file receives %q, want %q", wf, got, want)
 		}
-		plan, _, err := planSecrets(lines, wf, false, func(string) bool { return true })
+		plan, _, err := planSecrets(lines, wf, nil, func(string) bool { return true })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -127,6 +128,59 @@ func TestTheFlightAndTheGateAreRefusedWhenAFileIsMissing(t *testing.T) {
 				}
 			}
 			writeFile(t, f, "x")
+		}
+	}
+}
+
+// Part two of a judgment is dispatched after part one has shredded the parent's login: it starts
+// without that file, is not handed the secret when the file is there, and needs every other file.
+// Part one, a whole run and any other value of the input need it.
+func TestPartTwoOfTheGateNeedsNoLoginOfTheParent(t *testing.T) {
+	const parent = "ACCEPTANCE_PARENT_KUBECONFIG"
+	lines := readSecretsList(t, "push-secrets.txt")
+	without := func(name string) func(string) bool {
+		return func(f string) bool {
+			for _, l := range lines {
+				if l.workflow == gateWorkflow && l.name == name && l.file == f {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	want := strings.Replace(flightAndGateSecrets[gateWorkflow], parent+" ", "", 1)
+	for _, gone := range []string{parent, ""} {
+		plan, left, err := planSecrets(lines, gateWorkflow, inputs{"part": "two"}, without(gone))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(plannedNames(plan), " "); got != want || strings.Join(left, " ") != parent {
+			t.Errorf("part two without %q receives %q and leaves %q; want %q", gone, got, left, want)
+		}
+	}
+	for _, part := range []string{"", "one", "Two", "two "} {
+		if _, _, err := planSecrets(lines, gateWorkflow, inputs{"part": part}, without(parent)); err == nil || !strings.HasSuffix(err.Error(), "/parent-kubeconfig is missing") {
+			t.Errorf("part %q starts without the login of the parent: %v", part, err)
+		}
+	}
+	for _, name := range strings.Fields(want) {
+		if name == "GITHUB_TOKEN" || name == "OWNCI_REGISTRY_TOKEN" {
+			continue // of the "*" lines
+		}
+		if _, _, err := planSecrets(lines, gateWorkflow, inputs{"part": "two"}, without(name)); err == nil {
+			t.Errorf("part two starts without the file of %s", name)
+		}
+	}
+	// Through the command, as run-workflow.sh calls it: the file is not there, and the run is told so.
+	dir := t.TempDir()
+	list, event := filepath.Join(dir, "push-secrets.txt"), filepath.Join(dir, "event.json")
+	writeFile(t, list, gateWorkflow+" "+parent+" "+filepath.Join(dir, "gone")+" "+unlessPartTwo+"\n")
+	for part, rc := range map[string]int{"two": 0, "one": 2} {
+		writeFile(t, event, `{"inputs":{"part":"`+part+`"}}`)
+		var out, errOut bytes.Buffer
+		got := runSecrets([]string{"-file", list, "-workflow", gateWorkflow, "-event", event}, &out, &errOut)
+		if got != rc || out.Len() != 0 || part == "two" && errOut.String() != "run-workflow: "+gateWorkflow+" runs as part two and is not handed "+parent+"\n" {
+			t.Errorf("part %s without the file: exit %d, stdout %q, stderr %q; want exit %d", part, got, out.String(), errOut.String(), rc)
 		}
 	}
 }
