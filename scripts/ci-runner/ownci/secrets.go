@@ -15,7 +15,9 @@ package main
 // marked GITHUB_TOKEN line keeps the API token from a dry cut while every other workflow is
 // given it by "*"; a dry cut is handed the registry credential only. Every other line selected
 // must have its file, or the workflow does not
-// start ("is missing"). The files are never opened here: only their size is read.
+// start ("is missing"). A file that holds white space alone, so a line end alone, is missing too:
+// the runner reads the value without its line end and would pass on an empty one. The value itself
+// is never printed.
 
 import (
 	"bufio"
@@ -121,10 +123,11 @@ func dispatchedDry(eventFile string) bool {
 	return ok && v == "true"
 }
 
-// fileHasContent is the test run-workflow.sh made of a secret's file ([ -s file ]).
+// fileHasContent tells whether a secret's file holds a value: more than white space, because
+// run-workflow.sh reads it without its line end.
 func fileHasContent(path string) bool {
-	fi, err := os.Stat(path)
-	return err == nil && fi.Size() > 0
+	b, err := os.ReadFile(path) //nolint:gosec // G304: a file the secrets list names
+	return err == nil && len(bytes.TrimSpace(b)) > 0
 }
 
 // runSecrets prints one "<name> <file>" line per secret the workflow receives. Exit 2 refuses

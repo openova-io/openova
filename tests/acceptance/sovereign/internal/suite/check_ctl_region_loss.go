@@ -5,19 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
-// Check CTL-G10, region loss: recovery within the numbers of decision record
-// 0027 (docs/adr/0027-region-loss-contract.md, decision R1). The check reads
-// only. The writer region is the first region of the run, the primary
-// (ADR-0021); every other region is a follower. Each step is one data class of
-// R1 and judges, on the live Sovereign, the quantity that bounds its number:
+// Check CTL-G10, region loss: the copies and the separation that a recovery
+// within the numbers of decision record 0027 (docs/adr/0027-region-loss-contract.md,
+// decision R1) needs. The check reads only. The writer region is the first
+// region of the run, the primary (ADR-0021); every other region is a follower.
+// Each step is one data class of R1 and judges, on the live Sovereign, the
+// quantity that bounds its number:
 //  1. the Sovereign has a follower region, the one that survives a loss;
 //  2. Git (R2): in every region the Git server's database is its own cluster
 //     gitea-pg of namespace gitea, which is ready, and not the database pair
@@ -30,22 +33,24 @@ import (
 //     waits 60 seconds and reads the heads on each follower: each follower
 //     holds the head the writer had, or the writer's head of after the wait.
 //     regionLossNotMirrored is left out: the writer does not push it;
-//  5. database pair at dataDurability required, nothing lost: every CNPG
-//     cluster of the writer region that declares it streams to at least as
-//     many synchronous standbys as it declares, each a replica cluster of a
-//     follower region. A writer region with no such cluster, or a cluster
-//     without instance names, has nothing measured, and fails;
+//  5. database pair at dataDurability required, nothing lost: for every CNPG
+//     cluster of the writer region that declares it, a replica cluster of a
+//     follower region streams synchronously, and the list the primary runs with
+//     (synchronous_standby_names) names fewer standbys outside the follower
+//     regions than a commit waits for, so that no commit is confirmed without a
+//     follower region, whichever standby is away. As many standbys stream
+//     synchronously as declared; with fewer every commit waits. A synchronous
+//     standby in the writer region is named in the evidence and counts for
+//     nothing: it is lost with its region. Every cluster this step does not
+//     judge is named in the evidence with the reason. A writer region with no
+//     cluster to judge, or a cluster without instance names, has nothing
+//     measured, and fails;
 //  6. OpenBao, recovery takes no time: in every region openbao-0 is
-//     initialised and unsealed, so each region serves its own store;
-//  7. the recovery times (the survivor's Git accepts commits within 10
-//     minutes, the survivor of a database pair is writable within 15 minutes,
-//     the survivor's edge answers the name of an Application within 2
-//     minutes) are measured from a loss of the writer region and the
-//     promotion commit of R4. The check never causes that loss: it judges the
-//     record of a drill the installation's owner declared
-//     (check_ctl_region_loss_drill.go), and without one it fails and says so.
+//     initialised and unsealed, so each region serves its own store.
 //
-// etcd and the domain events have no number of recovery to judge (R1). Every
+// The recovery times need a loss that happened. They are check CTL-G13
+// (check_ctl_region_loss_drill.go, docs/adr/0063-*.md), not a step here. etcd
+// and the domain events have no number of recovery to judge (R1). Every
 // step runs whatever an earlier one gave, except that a Sovereign of one
 // region stops after step 1.
 const (
@@ -63,7 +68,11 @@ const (
 	// region and rewrites it there, so its heads differ between the regions.
 	regionLossNotMirrored = "openova/openova.git"
 	regionLossCNPG        = "clusters.postgresql.cnpg.io"
-	regionLossReplSQL     = "SELECT application_name || ' ' || sync_state FROM pg_stat_replication"
+	// regionLossReplSQL prints the two settings the primary runs with and then
+	// one row "<application_name> <sync_state>" for each standby.
+	regionLossReplSQL = "SELECT 'synchronous_commit ' || current_setting('synchronous_commit');\n" +
+		"SELECT 'synchronous_standby_names ' || current_setting('synchronous_standby_names');\n" +
+		"SELECT application_name || ' ' || sync_state FROM pg_stat_replication"
 )
 
 // regionLossHeads prints one line "<owner>/<name>.git <head>" for every
@@ -119,9 +128,6 @@ func (c regionLossCheck) Run(ctx context.Context, cc *CheckContext, rec StepReco
 	})
 	checkStep(rec, regionLossID, 6, "every region's OpenBao serves its own store", func(ev Evidence) error {
 		return regionLossEach(cc.Regions, ev, func(r kube.Region, ev Evidence) error { return c.ownBao(ctx, r, ev) })
-	})
-	checkStep(rec, regionLossID, 7, "the recovery times after a loss of the writer region are measured", func(ev Evidence) error {
-		return c.drilled(ctx, cc.Regions, ev)
 	})
 	return nil
 }
@@ -195,8 +201,9 @@ func (c regionLossCheck) noSyncJob(ctx context.Context, r kube.Region, ev Eviden
 }
 
 // inGitPod runs a read-only script in the first running pod of the region's
-// Git server and returns the name of the pod and what the script printed.
-func (c regionLossCheck) inGitPod(ctx context.Context, r kube.Region, script string) (string, []byte, error) {
+// Git server, with args as $1 and on, and returns the name of the pod and what
+// the script printed.
+func (c regionLossCheck) inGitPod(ctx context.Context, r kube.Region, script string, args ...string) (string, []byte, error) {
 	pods, err := c.object(ctx, r, "pods", "-n", regionLossGitNS, "-l", regionLossGitPods)
 	if err != nil {
 		return "", nil, err
@@ -211,7 +218,11 @@ func (c regionLossCheck) inGitPod(ctx context.Context, r kube.Region, script str
 		return "", nil, fmt.Errorf("no Git server pod (%s) runs in namespace %s", regionLossGitPods, regionLossGitNS)
 	}
 	sort.Strings(running)
-	out, err := c.kubectl(r, ctx, nil, "exec", "-n", regionLossGitNS, running[0], "-c", regionLossGitBox, "--", "sh", "-c", script)
+	command := []string{"exec", "-n", regionLossGitNS, running[0], "-c", regionLossGitBox, "--", "sh", "-c", script}
+	if len(args) > 0 {
+		command = append(append(command, "sh"), args...)
+	}
+	out, err := c.kubectl(r, ctx, nil, command...)
 	if err != nil {
 		return "", nil, fmt.Errorf("pod %s: %v", running[0], err)
 	}
@@ -305,18 +316,18 @@ func regionLossShort(h string) string {
 	return h
 }
 
-// syncPairs counts, for every pair of the writer, the synchronous standbys
-// that are a replica cluster of a follower region: a row of pg_stat_replication
-// counts when its application_name is the name (CNPG's streaming default) or
-// an instance of a replica cluster (regionLossReplica) on a follower, and no
-// cluster of the writer region has that name or instance.
+// syncPairs judges every cluster of the writer region at dataDurability
+// required. A standby is in a follower region when its application_name is the
+// name (CNPG's streaming default) or an instance of a replica cluster
+// (regionLossReplica) on a follower, and no cluster of the writer region has
+// that name or instance.
 func (c regionLossCheck) syncPairs(ctx context.Context, writer kube.Region, followers []kube.Region, ev Evidence) error {
 	list, err := c.object(ctx, writer, regionLossCNPG, "-A")
 	if err != nil {
 		return fmt.Errorf("writer %s: %v", writer.ID, err)
 	}
-	pairs, faults := Evidence{}, []string{}
-	ev["pairs"] = pairs
+	pairs, notJudged, faults := Evidence{}, map[string]string{}, []string{}
+	ev["pairs"], ev["not_judged"] = pairs, notJudged
 	local, remote := regionLossNames(list, false), map[string]bool{}
 	for _, f := range followers {
 		fl, err := c.object(ctx, f, regionLossCNPG, "-A")
@@ -329,41 +340,119 @@ func (c regionLossCheck) syncPairs(ctx context.Context, writer kube.Region, foll
 		}
 	}
 	for _, cl := range list.Objects("items") {
-		if cl.Str("spec", "postgresql", "synchronous", "dataDurability") != "required" || regionLossReplica(cl) {
+		key := cl.Namespace() + "/" + cl.Name()
+		durability := cl.Str("spec", "postgresql", "synchronous", "dataDurability")
+		switch {
+		case regionLossReplica(cl):
+			notJudged[key] = "a replica cluster: it takes no commit"
+			continue
+		case durability != "required":
+			notJudged[key] = fmt.Sprintf("its dataDurability is %q, not \"required\": a commit may be lost with the region", durability)
 			continue
 		}
-		key := cl.Namespace() + "/" + cl.Name()
-		want := max(cl.Int("spec", "postgresql", "synchronous", "number"), 1)
 		if names, _ := cl.Get("status", "instanceNames").([]any); len(names) == 0 {
 			pairs[key] = Evidence{"error": "no status.instanceNames"}
 			faults = append(faults, fmt.Sprintf("%s names no instance in status.instanceNames; nothing is measured", key))
 			continue
 		}
-		rows, err := c.replication(ctx, writer, cl.Namespace(), cl.Str("status", "currentPrimary"))
+		primary := cl.Str("status", "currentPrimary")
+		s, err := c.replication(ctx, writer, cl.Namespace(), primary)
 		if err != nil {
 			pairs[key] = Evidence{"error": err.Error()}
 			faults = append(faults, fmt.Sprintf("%s: %v", key, err))
 			continue
 		}
-		outside := []string{}
-		for _, row := range rows {
-			if f := strings.Fields(row); len(f) == 2 && (f[1] == "sync" || f[1] == "quorum") && remote[f[0]] && !local[f[0]] {
-				outside = append(outside, f[0])
-			}
+		if s.commit == "local" || s.commit == "off" {
+			notJudged[key] = fmt.Sprintf("it runs with synchronous_commit %s: a commit waits for no standby and may be lost with the region", s.commit)
+			continue
 		}
-		pairs[key] = Evidence{"want": want, "synchronous_in_follower": outside, "replication": rows}
-		if len(outside) < want {
-			faults = append(faults, fmt.Sprintf("%s streams to %d synchronous standby(s) in a follower region, it declares %d: %v",
-				key, len(outside), want, rows))
+		pev := Evidence{}
+		pairs[key] = pev
+		if err := s.judge(max(cl.Int("spec", "postgresql", "synchronous", "number"), 1), primary, local, remote, pev); err != nil {
+			faults = append(faults, fmt.Sprintf("%s %v", key, err))
 		}
 	}
 	if len(pairs) == 0 {
-		return fmt.Errorf("writer %s has no database pair at dataDurability required; nothing is measured", writer.ID)
+		why := []string{}
+		for key, reason := range notJudged {
+			why = append(why, key+": "+reason)
+		}
+		sort.Strings(why)
+		faults = append(faults, fmt.Sprintf("writer %s has no database pair at dataDurability required whose commits wait for a standby; nothing is measured (not judged: %s)",
+			writer.ID, strings.Join(why, ", ")))
 	}
 	if len(faults) > 0 {
 		return errors.New(strings.Join(faults, "; "))
 	}
 	return nil
+}
+
+// regionLossStream is what the primary of a cluster says about its standbys.
+type regionLossStream struct {
+	commit   string   // synchronous_commit
+	standbys string   // synchronous_standby_names
+	rows     []string // pg_stat_replication, "<application_name> <sync_state>"
+}
+
+// judge says whether a follower region holds every confirmed commit, and
+// whether a commit can be confirmed at all. local and remote are the names of the
+// clusters and instances of the writer region and of the followers' replicas.
+func (s regionLossStream) judge(declared int, primary string, local, remote map[string]bool, ev Evidence) error {
+	inFollower := func(name string) bool { return remote[name] && !local[name] }
+	have, follower, own := 0, []string{}, []string{}
+	for _, row := range s.rows {
+		f := strings.Fields(row)
+		if len(f) != 2 || f[1] != "sync" && f[1] != "quorum" {
+			continue
+		}
+		have++
+		if inFollower(f[0]) {
+			follower = append(follower, f[0])
+		} else if local[f[0]] {
+			own = append(own, f[0])
+		}
+	}
+	ev["declared"], ev["synchronous_standby_names"], ev["replication"] = declared, s.standbys, s.rows
+	ev["synchronous_in_follower"], ev["synchronous_in_own_region"] = follower, own
+	if len(follower) == 0 {
+		return fmt.Errorf("streams to no synchronous standby in a follower region (synchronous in its own region: %v): %v", own, s.rows)
+	}
+	waits, listed, err := regionLossStandbys(s.standbys)
+	if err != nil {
+		return err
+	}
+	// The primary is no standby of its own, so its name in the list fills nothing.
+	fill := slices.DeleteFunc(listed, func(n string) bool { return inFollower(n) || n == primary })
+	if len(fill) >= waits || slices.Contains(fill, "*") {
+		return fmt.Errorf("can confirm a commit without a follower region: a commit waits for %d standby(s) and synchronous_standby_names lists %v outside the follower regions: %s",
+			waits, fill, s.standbys)
+	}
+	if need := max(declared, waits); have < need {
+		return fmt.Errorf("confirms no commit: %d of the %d synchronous standbys it waits for stream, so every commit waits: %v", have, need, s.rows)
+	}
+	return nil
+}
+
+// regionLossStandbyList is the form of synchronous_standby_names that CNPG
+// writes: FIRST or ANY, the number, the names in brackets.
+var regionLossStandbyList = regexp.MustCompile(`^(?i:FIRST|ANY)\s+([0-9]+)\s*\((.*)\)$`)
+
+// regionLossStandbys reads synchronous_standby_names: how many standbys a
+// commit waits for, and the names of those that can be one of them.
+func regionLossStandbys(setting string) (int, []string, error) {
+	m := regionLossStandbyList.FindStringSubmatch(strings.TrimSpace(setting))
+	if m == nil {
+		return 0, nil, fmt.Errorf("runs with synchronous_standby_names %q, which is not FIRST or ANY, a number and a list", setting)
+	}
+	waits, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0, nil, fmt.Errorf("runs with synchronous_standby_names %q: %v", setting, err)
+	}
+	names := []string{}
+	for _, n := range strings.Split(m[2], ",") {
+		names = append(names, strings.Trim(strings.TrimSpace(n), `"`))
+	}
+	return waits, names, nil
 }
 
 // regionLossReplica says whether CNPG runs the cluster as a replica cluster:
@@ -401,25 +490,32 @@ func regionLossNames(list kube.Object, replicas bool) map[string]bool {
 	return names
 }
 
-// replication reads pg_stat_replication on the primary pod of a cluster, in a
-// READ ONLY transaction, one row "<application_name> <sync_state>" a line.
-func (c regionLossCheck) replication(ctx context.Context, r kube.Region, ns, pod string) ([]string, error) {
+// replication reads the settings and pg_stat_replication on the primary pod of
+// a cluster, in a READ ONLY transaction.
+func (c regionLossCheck) replication(ctx context.Context, r kube.Region, ns, pod string) (regionLossStream, error) {
+	var s regionLossStream
 	if pod == "" {
-		return nil, errors.New("the cluster names no current primary")
+		return s, errors.New("the cluster names no current primary")
 	}
 	script := "BEGIN READ ONLY;\n" + regionLossReplSQL + ";\nROLLBACK;\n"
 	out, err := c.kubectl(r, ctx, strings.NewReader(script), "exec", "-n", ns, pod, "-i", "-c", "postgres", "--",
 		"psql", "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1", "-d", "postgres")
 	if err != nil {
-		return nil, fmt.Errorf("pg_stat_replication of pod %s: %v", pod, err)
+		return s, fmt.Errorf("pg_stat_replication of pod %s: %v", pod, err)
 	}
-	rows := []string{}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	commit, ok := strings.CutPrefix(lines[0], "synchronous_commit ")
+	if !ok || len(lines) < 2 || !strings.HasPrefix(lines[1], "synchronous_standby_names") {
+		return s, fmt.Errorf("pod %s printed %q, not its two settings and its standbys", pod, out)
+	}
+	s.commit, s.standbys = commit, strings.TrimSpace(strings.TrimPrefix(lines[1], "synchronous_standby_names"))
+	s.rows = []string{}
+	for _, line := range lines[2:] {
 		if line = strings.TrimSpace(line); line != "" {
-			rows = append(rows, line)
+			s.rows = append(s.rows, line)
 		}
 	}
-	return rows, nil
+	return s, nil
 }
 
 func (c regionLossCheck) ownBao(ctx context.Context, r kube.Region, ev Evidence) error {

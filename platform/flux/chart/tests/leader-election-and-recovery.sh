@@ -20,7 +20,8 @@
 #       trigger condition is much rarer.
 #   (2) RECOVERY: a CronJob that detects HRs stuck in Ready=Unknown for
 #       >threshold where the underlying Helm release is Status=deployed,
-#       and asks helm-controller for a retry without touching its spec.
+#       and asks helm-controller for a retry without touching its spec
+#       or its status (SOV-651, SOV-640).
 #
 # Usage: bash tests/leader-election-and-recovery.sh [CHART_DIR]
 
@@ -156,115 +157,224 @@ if ! grep -q '"15m"' "$TMP/render-15m.yaml"; then
 fi
 echo "  PASS: stuckThreshold operator override flows through"
 
-# ── Case 7 — TBD-A66 deployed-but-unknown-Ready branch is present ────────
-# The recovery script must include the second detection branch added in
-# bp-flux 1.2.3 (TBD-A66 / issue #1989): HRs where Ready=Unknown but
-# `.status.history[0].status=deployed` get a direct status-subresource
-# patch instead of a requested retry (which doesn't work on slow-secondary-
-# CP apiserver-flap stuck state).
-echo "[leader-election-925] Case 7: TBD-A66 deployed-but-unknown-Ready branch present in recovery script"
-# 7a — the ConfigMap script references the history[0].status check.
-if ! grep -q '\.status\.history\[0\]\.status' "$TMP/render.yaml"; then
-  echo "FAIL: recovery script missing .status.history[0].status check (TBD-A66 branch removed?)." >&2
-  exit 1
-fi
-echo "  PASS: history[0].status check present"
-# 7b — the script issues a status-subresource patch.
-if ! grep -q -- '--subresource=status' "$TMP/render.yaml"; then
-  echo "FAIL: recovery script missing 'kubectl patch --subresource=status' (TBD-A66 fix path broken)." >&2
-  exit 1
-fi
-echo "  PASS: status-subresource patch present"
-# 7c — the script stamps the audit/idempotency annotation.
-if ! grep -q 'stuck-hr-recovery.openova.io/auto-corrected-at' "$TMP/render.yaml"; then
-  echo "FAIL: audit annotation 'stuck-hr-recovery.openova.io/auto-corrected-at' missing (idempotency guard removed?)." >&2
-  exit 1
-fi
-echo "  PASS: audit/idempotency annotation present"
-# 7d — RBAC grants helmreleases/status patch verb.
-if ! grep -q '"helmreleases/status"' "$TMP/render.yaml"; then
-  echo "FAIL: ClusterRole missing helmreleases/status resource (status subresource patch will 403)." >&2
-  exit 1
-fi
-echo "  PASS: ClusterRole grants helmreleases/status verbs"
-# 7e — Ready=True message references TBD-A66 (audit trail traceability).
-if ! grep -q 'auto-corrected from deployed-but-unknown-Ready' "$TMP/render.yaml"; then
-  echo "FAIL: Ready=True message doesn't carry the TBD-A66 audit string (operators won't be able to grep)." >&2
-  exit 1
-fi
-echo "  PASS: Ready=True message carries TBD-A66 audit string"
-
-# ── Case 8 — TBD-A66-followup (#1995) observability: structured [A66] logs ──
-# The 1.2.3 implementation swallowed `kubectl patch --subresource=status`
-# stderr via `2>&1` to /dev/null, so silent failures looked identical to
-# silent successes. 1.2.4 captures stderr to a temp file and emits three
-# structured log lines that operators / agents can grep:
-#   detection: `[A66] HR <ns>/<name> Ready=Unknown for <age>s, history[0]=deployed → attempting patch`
-#   success:   `[A66] HR <ns>/<name> patched to Ready=True`
-#   failure:   `[A66] HR <ns>/<name> patch FAILED: <stderr captured>`
-# Asserting on the static literal fragments here is enough — the ${var}
-# expansions are runtime-substituted by the script at execution time.
-echo "[leader-election-925] Case 8: TBD-A66-followup #1995 structured [A66] log lines + stderr capture"
-# 8a — detection log line is emitted before the patch.
-if ! grep -q '\[A66\] HR .* Ready=Unknown for .* history\[0\]=deployed → attempting patch' "$TMP/render.yaml"; then
-  echo "FAIL: detection log line '[A66] HR ... Ready=Unknown ... history[0]=deployed → attempting patch' missing (followup #1995 regressed)." >&2
-  exit 1
-fi
-echo "  PASS: detection log line present"
-# 8b — success log line follows a successful patch.
-if ! grep -q '\[A66\] HR .* patched to Ready=True' "$TMP/render.yaml"; then
-  echo "FAIL: success log line '[A66] HR ... patched to Ready=True' missing (followup #1995 regressed)." >&2
-  exit 1
-fi
-echo "  PASS: success log line present"
-# 8c — failure log line carries captured stderr (the literal stem
-# 'patch FAILED:' is the operator/agent grep target; the appended
-# stderr is runtime-bound).
-if ! grep -q '\[A66\] HR .* patch FAILED:' "$TMP/render.yaml"; then
-  echo "FAIL: failure log line '[A66] HR ... patch FAILED: <stderr>' missing — stderr is silently swallowed again (followup #1995 regressed)." >&2
-  exit 1
-fi
-echo "  PASS: failure log line present"
-# 8d — the `2>&1` stderr-to-stdout-then-discard pattern on the critical
-# kubectl patch is gone. We allow `2>` (redirect to file) and `>&1` in
-# unrelated contexts, but the specific `2>&1` IMMEDIATELY following
-# `kubectl patch ... --subresource=status` would re-introduce the bug.
-if grep -E 'kubectl patch hr [^|]*--subresource=status[^|]*>/dev/null 2>&1' "$TMP/render.yaml"; then
-  echo "FAIL: kubectl patch --subresource=status still pipes stderr to /dev/null via 2>&1 — followup #1995 regressed." >&2
-  exit 1
-fi
-echo "  PASS: status-subresource patch no longer discards stderr via 2>&1"
-# 8e — stderr is captured to a tempfile so multi-line apiserver errors
-# survive intact (the followup explicitly mktemps under /tmp).
-if ! grep -q 'mktemp /tmp/a66-patch-err' "$TMP/render.yaml"; then
-  echo "FAIL: stderr capture tempfile 'mktemp /tmp/a66-patch-err.XXXXXX' missing — failure stderr will not be logged." >&2
-  exit 1
-fi
-echo "  PASS: stderr is captured via mktemp under /tmp"
-
-# ── Case 9 — SOV-651: the recovery asks for a retry, never writes a spec ──
-# The spec of a HelmRelease has one writer; the intent lock refuses any
-# other. The recovery sets helm-controller's own two annotations instead.
-echo "[leader-election-925] Case 9: SOV-651 recovery asks for a retry and writes no spec"
-script_doc=$(grep -l '^  name: bp-flux-stuck-hr-recovery-script$' "$TMP/docs"/*.yaml || true)
-if [ -z "$script_doc" ] || ! grep -q '^  recover.sh: |$' "$script_doc"; then
-  echo "FAIL: could not locate recover.sh in the rendered ConfigMap." >&2
-  exit 1
-fi
-# 9a — no patch of a spec, by any key of it.
-if grep -nE '"spec"[[:space:]]*:|/spec/' "$script_doc" >&2; then
-  echo "FAIL: recovery script writes the spec of a HelmRelease (the intent lock refuses it)." >&2
-  exit 1
-fi
-echo "  PASS: recovery script holds no patch of a spec"
-# 9b — both annotations, in one patch with one token.
-retry_patch=$(grep -F 'kubectl patch hr' "$script_doc" | grep -F '"metadata":{"annotations":{' || true)
-for annotation in requestedAt resetAt; do
-  if ! grep -qF "\"reconcile.fluxcd.io/${annotation}\":\"'\"\$RETRY_TOKEN\"'\"" <<<"$retry_patch"; then
-    echo "FAIL: recovery script does not set reconcile.fluxcd.io/${annotation} to the retry token." >&2
+# ── Case 7 — SOV-640: the recovery reports no state it has not measured ──
+# Only helm-controller says that a release is Ready. The recovery once wrote
+# Ready=True into the status itself; neither the write nor the right to it
+# may come back.
+echo "[leader-election-925] Case 7: SOV-640 recovery writes no status and has no right to"
+for forbidden in '--subresource' 'helmreleases/status' 'helmreleases/*' 'auto-corrected'; do
+  if grep -nF -- "$forbidden" <(grep -vE '^[[:space:]]*#' "$TMP/render.yaml") >&2; then
+    echo "FAIL: the render holds '$forbidden': the recovery may not write the status of a HelmRelease." >&2
     exit 1
   fi
 done
-echo "  PASS: requestedAt and resetAt are set in one patch with one token"
+echo "  PASS: no write of a status, and no right to one"
 
-echo "[leader-election-925] All issue #925 + TBD-A66 + TBD-A66-followup #1995 + SOV-651 mitigation gates green."
+# ── Case 8 — SOV-640: what recover.sh does, with the tools of its image ──
+# The job's image is Alpine: its shell, date, sort and tail are busybox's, and
+# that date does not read the time format of Kubernetes. So the script itself
+# runs here against a stand-in of kubectl, once with this machine's tools and
+# once with busybox's. The workflow flux-stuck-recovery.yaml runs the same job
+# in the image itself, against the real helm-controller.
+echo "[leader-election-925] Case 8: SOV-640 recover.sh asks for exactly the stuck releases"
+run_dir="$TMP/run"
+mkdir -p "$run_dir/bin" "$run_dir/busybox"
+script_doc=$(grep -l '^  name: bp-flux-stuck-hr-recovery-script$' "$TMP/docs"/*.yaml)
+sed -n '/^  recover.sh: |$/,$p' "$script_doc" | sed -e 1d -e 's/^    //' \
+  -e "s#/config/stuck-threshold#$run_dir/stuck-threshold#" > "$run_dir/recover.sh"
+echo 5m > "$run_dir/stuck-threshold"
+
+# One row per release, in the order of the fields the script itself reads.
+read -ra fields <<<"$(sed -n "s/.*while IFS='|' read -r \(.*\); do\$/\1/p" "$run_dir/recover.sh")"
+hr_row() { # name, suspended, Ready, since when, Secret of spec.kubeConfig
+  local field row=""
+  for field in "${fields[@]}"; do
+    case "$field" in
+      NS) row+="org-a" ;;
+      NAME) row+="$1" ;;
+      SUSPENDED) row+="$2" ;;
+      READY_STATUS) row+="$3" ;;
+      READY_TRANSITION) row+="$4" ;;
+      KUBE_CONFIG) row+="${5:-}" ;;
+    esac
+    row+="|"
+  done
+  echo "${row%|}"
+}
+long_ago=$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+just_now=$(date -u -d '1 minute ago' +%Y-%m-%dT%H:%M:%SZ)
+{
+  hr_row stuck "" Unknown "$long_ago"
+  hr_row suspended true Unknown "$long_ago"
+  hr_row recent "" Unknown "$just_now"
+  hr_row ready "" True "$long_ago"
+  hr_row in-flight "" Unknown "$long_ago"
+  hr_row bad-time "" Unknown "not-a-time"
+  hr_row other-cluster "" Unknown "$long_ago" vc-org-a
+  hr_row resumed false Unknown "$long_ago"
+} > "$run_dir/releases"
+# The stand-in answers the two reads. The newest revision is 10, listed before
+# 9, as the API server sorts them by name. The release that goes into another
+# cluster has its Helm secret there, not here.
+# Every other call is judged by what the API would receive, not by how the line
+# is written (SOV-641): only a merge patch whose parsed document holds nothing
+# but the two annotations, with one token, is a request for a retry. Any other
+# call is noted as a write that does not belong to the job, also one that the
+# stand-in does not know.
+cat > "$run_dir/bin/kubectl" <<'EOF'
+#!/usr/bin/env bash
+here="${0%/*}/.."
+case "$1 $2 $*" in
+  "get hr "*) exec cat "$here/releases" ;;
+  "get secret "*" -l owner=helm,name=other-cluster "*) exit 0 ;;
+  "get secret "*" -l owner=helm,name=in-flight "*) printf '10|pending-upgrade\n9|deployed\n'; exit 0 ;;
+  "get secret "*" -l owner=helm,name="*) printf '10|deployed\n9|superseded\n'; exit 0 ;;
+esac
+other() { echo "${0##*/} $*" >> "$here/others"; exit 0; }
+[ "${0##*/} $1 $2" = "kubectl patch hr" ] || other "$@"
+call=("$@") ns="" name="" type="" patch=""
+shift 2
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -n) ns="$2"; shift ;;
+    -p) patch="$2"; shift ;;
+    --type=*) type="${1#*=}" ;;
+    --field-manager=*) ;;
+    -*) other "${call[@]}" ;;
+    *) [ -z "$name" ] || other "${call[@]}"; name="$1" ;;
+  esac
+  shift
+done
+[ "$type" = merge ] || other "${call[@]}"
+token=$(jq -ers 'def retry($t): {metadata: {annotations: {
+    "reconcile.fluxcd.io/requestedAt": $t, "reconcile.fluxcd.io/resetAt": $t}}};
+  .[0].metadata.annotations["reconcile.fluxcd.io/requestedAt"] as $t
+  | if ($t | type) == "string" and $t != "" and . == [retry($t)] then $t else empty end' \
+  <<<"$patch" 2>/dev/null) || other "${call[@]}"
+echo "$ns/$name $token" >> "$here/requests"
+[ "$name" != "${REFUSE:-}" ]
+EOF
+chmod +x "$run_dir/bin/kubectl"
+# No other client that can reach the API belongs to the job.
+for client in flux helm curl wget nc openssl python3; do
+  ln -s kubectl "$run_dir/bin/$client"
+done
+
+check_recovery() { # label, PATH, command...
+  local label="$1" path="$2"
+  shift 2
+  : > "$run_dir/requests"
+  : > "$run_dir/others"
+  if ! PATH="$path" "$@" "$run_dir/recover.sh" > "$run_dir/out" 2>&1; then
+    echo "FAIL: recover.sh ended red with $label:" >&2
+    cat "$run_dir/out" >&2
+    exit 1
+  fi
+  if [ -s "$run_dir/others" ]; then
+    echo "FAIL: with $label recover.sh does more than ask for a retry (only its two annotations, with one token):" >&2
+    cat "$run_dir/others" >&2
+    exit 1
+  fi
+  local asked
+  asked=$(cut -d ' ' -f 1 "$run_dir/requests" | xargs)
+  if [ "$asked" != "org-a/stuck org-a/resumed" ]; then
+    echo "FAIL: with $label recover.sh must ask for 'stuck' and 'resumed' once each and for nothing else; it asked for:" >&2
+    cat "$run_dir/requests" "$run_dir/out" >&2
+    exit 1
+  fi
+  local line
+  for line in 'skip org-a/suspended: suspended' 'skip org-a/bad-time: cannot read the time not-a-time' \
+    'skip org-a/in-flight: helm revision 10 is pending-upgrade' \
+    'skip org-a/other-cluster: it installs through spec.kubeConfig, this job does not see its Helm storage'; do
+    if ! grep -qF "$line" "$run_dir/out"; then
+      echo "FAIL: with $label recover.sh does not say '$line':" >&2
+      cat "$run_dir/out" >&2
+      exit 1
+    fi
+  done
+  echo "  PASS: with $label the two stuck releases are asked for, the other six are left alone"
+}
+if busybox_bin=$(command -v busybox); then
+  for tool in sh date sort tail cat; do
+    ln -s "$busybox_bin" "$run_dir/busybox/$tool"
+  done
+  check_recovery "busybox's tools" "$run_dir/busybox:$run_dir/bin:$PATH" "$run_dir/busybox/sh"
+else
+  echo "  NOT RUN: no busybox here; flux-stuck-recovery.yaml runs the job in its own image"
+fi
+check_recovery "this machine's tools" "$run_dir/bin:$PATH" sh
+# One refused request does not keep the others from theirs, and the run ends red.
+# It runs a second later: helm-controller acts only on a token it has not seen.
+mv "$run_dir/requests" "$run_dir/requests-before"
+: > "$run_dir/requests"
+sleep 1
+if REFUSE=stuck PATH="$run_dir/bin:$PATH" sh "$run_dir/recover.sh" > "$run_dir/out" 2>&1; then
+  echo "FAIL: recover.sh ends green although a request was refused:" >&2
+  cat "$run_dir/out" >&2
+  exit 1
+fi
+if [ -s "$run_dir/others" ] || ! grep -q '^org-a/resumed ' "$run_dir/requests" || ! grep -qF 'REFUSED org-a/stuck' "$run_dir/out"; then
+  echo "FAIL: after a refused request recover.sh must name it and still ask for 'resumed', with nothing else:" >&2
+  cat "$run_dir/others" "$run_dir/requests" "$run_dir/out" >&2
+  exit 1
+fi
+if grep -xFf "$run_dir/requests-before" "$run_dir/requests" >&2; then
+  echo "FAIL: a later run asks with the same token; helm-controller would not act on it." >&2
+  exit 1
+fi
+echo "  PASS: a refused request is named, the next release is still asked for"
+# The stand-in answers no jsonpath, so its fields are compared here, in the
+# order in which the script reads them.
+want=""
+for field in "${fields[@]}"; do
+  case "$field" in
+    NS) want+='{.metadata.namespace}' ;;
+    NAME) want+='{.metadata.name}' ;;
+    STORAGE_NS) want+='{.spec.storageNamespace}' ;;
+    RELEASE_NAME) want+='{.spec.releaseName}' ;;
+    KUBE_CONFIG) want+='{.spec.kubeConfig.secretRef.name}{.spec.kubeConfig.configMapRef.name}' ;;
+    SUSPENDED) want+='{.spec.suspend}' ;;
+    READY_STATUS) want+='{range .status.conditions[?(@.type=="Ready")]}{.status}' ;;
+    READY_TRANSITION) want+='{.lastTransitionTime}{end}' ;;
+  esac
+  want+="|"
+done
+if ! grep -qF "{range .items[*]}${want%|}{\"\\n\"}{end}" "$run_dir/recover.sh"; then
+  echo "FAIL: the list of recover.sh does not hold, in the order it is read: ${want%|}" >&2
+  exit 1
+fi
+echo "  PASS: the list holds the fields in the order in which they are read"
+
+# ── Case 9 — SOV-651, SOV-641: the recovery never writes a spec ──────────
+# The spec of a HelmRelease has one writer; the intent lock refuses any
+# other. Case 8 has shown that recover.sh only asks for retries. Here each
+# known form of a write of the spec is added to it, and Case 8 must turn red.
+echo "[leader-election-925] Case 9: SOV-651 recovery asks for a retry and writes no spec, in any form"
+cp "$run_dir/recover.sh" "$run_dir/recover-rendered.sh"
+while IFS='|' read -r form line; do
+  { cat "$run_dir/recover-rendered.sh"; echo "NS=org-a NAME=stuck; { $line; } >/dev/null 2>&1 || true"; } > "$run_dir/recover.sh"
+  if (check_recovery "$form" "$run_dir/bin:$PATH" sh) > "$run_dir/judged" 2>&1 \
+    || ! grep -qF "does more than ask for a retry" "$run_dir/judged"; then
+    echo "FAIL: a write of the spec passes Case 8 in this form: $form" >&2
+    cat "$run_dir/judged" >&2
+    exit 1
+  fi
+  echo "  PASS: refused: $form"
+done <<'EOF'
+a merge patch|kubectl patch hr -n "$NS" "$NAME" --type=merge -p '{"spec":{"suspend":true}}'
+escaped quotes|kubectl patch hr -n "$NS" "$NAME" --type=merge -p "{\"spec\":{\"suspend\":true}}"
+a key put together|K=sp; kubectl patch hr -n "$NS" "$NAME" --type=merge -p "{\"${K}ec\":{\"suspend\":true}}"
+a removed key|kubectl patch hr -n "$NS" "$NAME" --type=merge -p '{"spec":{"suspend":null}}'
+a patch in YAML|kubectl patch hr -n "$NS" "$NAME" --type=merge -p 'spec: {suspend: true}'
+beside the two annotations|kubectl patch hr -n "$NS" "$NAME" --type=merge -p '{"metadata":{"annotations":{"reconcile.fluxcd.io/requestedAt":"1","reconcile.fluxcd.io/resetAt":"1"}},"spec":{"suspend":false}}'
+a JSON patch|kubectl patch hr -n "$NS" "$NAME" --type=json -p '[{"op":"add","path":"/spec/suspend","value":true}]'
+a patch from a file|kubectl patch hr -n "$NS" "$NAME" --type=merge --patch-file /config/patch.yaml
+a replaced object|kubectl get hr -n "$NS" "$NAME" -o json | kubectl replace -f -
+an applied object|kubectl apply --server-side -f /config/release.yaml
+an edited object|EDITOR=/config/edit.sh kubectl edit hr -n "$NS" "$NAME"
+the raw API|kubectl replace --raw "/apis/helm.toolkit.fluxcd.io/v2/namespaces/$NS/helmreleases/$NAME" -f /config/release.json
+the client of Flux|flux suspend hr -n "$NS" "$NAME"
+an HTTP client|curl -X PATCH "https://kubernetes.default.svc/apis/helm.toolkit.fluxcd.io/v2/namespaces/$NS/helmreleases/$NAME" -d @/config/patch.json
+EOF
+
+echo "[leader-election-925] All issue #925 + SOV-651 + SOV-640 + SOV-641 mitigation gates green."

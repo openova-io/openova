@@ -19,6 +19,9 @@
 # without the cloud API domain and region); the fire runs every check.
 # PREFLIGHT_PRODUCT_ROOT (default: this tree) is the tree of the product a fire installs; check 7 builds its image
 # list from it (--root of scripts/check-mothership-proxy-image-path.sh), so a flight walks the candidate's images.
+# PREFLIGHT_RELEASE (default: none) is the id of the release candidate that tree is of (<UTC time>-<7 hex>): check 7
+# then reads the image list the release train signed with it (--release of the same script) instead of building it,
+# and is red when that list does not verify or is of another candidate or commit.
 #
 # 🛑 ONE ENVIRONMENT AT A TIME (founder, 2026-07-15, #5111): "You are allowed
 # to create 1 environment at a time and that is the exact definition of flight
@@ -439,13 +442,13 @@ pass "6. bucket: ${BUCKET} (caller must confirm it is fresh/unused)"
 #    first-party image MISSING AT THE ORIGIN is pushed by
 #    .github/workflows/warmup-bastion-harbor.yaml (by hand, for the ref).
 if [ -n "${HW_TFVARS:-}" ] && [ -s "${HW_TFVARS}" ]; then
-  ip7_out="$(HW_TFVARS="$HW_TFVARS" bash "$(dirname "$0")/check-mothership-proxy-image-path.sh" --root "${PREFLIGHT_PRODUCT_ROOT:-$(dirname "$0")/..}" 2>&1)"; ip7_rc=$?
+  ip7_out="$(HW_TFVARS="$HW_TFVARS" bash "$(dirname "$0")/check-mothership-proxy-image-path.sh" --root "${PREFLIGHT_PRODUCT_ROOT:-$(dirname "$0")/..}" ${PREFLIGHT_RELEASE:+--release "$PREFLIGHT_RELEASE"} 2>&1)"; ip7_rc=$?
   ip7_line="$(printf '%s\n' "$ip7_out" | grep -E '^IMAGE-PATH ' | tail -1)"
   ip7_info="$(printf '%s\n' "$ip7_out" | grep -E '^  (ℹ|⚠) ' | tr '\n' ' ')"
   if [ "$ip7_rc" -eq 0 ] && [ -n "$ip7_line" ]; then
     pass "7. ${ip7_line} ${ip7_info}"
   else
-    bad "7. ${ip7_line:-check-mothership-proxy-image-path.sh exit ${ip7_rc} with no IMAGE-PATH summary} — a fresh Sovereign WILL ImagePullBackOff on these (hw306/hw307, #6778). Repair what the lines below name (a damaged cache entry registry-side, SOV-162; a first-party image missing at the origin by the warmup workflow for the ref), re-run, and fire only on IMAGE-PATH PASS. ${ip7_info}"
+    bad "7. ${ip7_line:-check-mothership-proxy-image-path.sh exit ${ip7_rc} with no IMAGE-PATH summary} — a fresh Sovereign WILL ImagePullBackOff on these (hw306/hw307, #6778). Repair what the lines below name (a damaged cache entry registry-side, SOV-162; a first-party image missing at the origin by the warmup workflow for the ref; STILL FILLING needs no repair, the cache is still fetching: run it again), re-run, and fire only on IMAGE-PATH PASS. ${ip7_info}"
     printf '%s\n' "$ip7_out" | grep -E '^FAIL ' | head -10 | sed 's/^/       /'
   fi
 else bad "7. HW_TFVARS unset — cannot walk the Phase-1 image path through the mothership proxy (needs harbor_robot_token; #6778)"; fi
