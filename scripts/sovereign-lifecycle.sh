@@ -263,7 +263,8 @@ target() {
 # the owner's list as `standing` prints it; the weekly run names none) in the records docs/ledger/acceptance/*.json;
 # prints "<candidate id> <commit> <created> <installs>", where
 # <installs> counts the deployments in a row, ordered by their first fresh record and ending with <id>, whose fresh
-# record names that commit: the flights of one candidate in a row. "- - - 0" when no fresh record names <id>.
+# record names that commit: the flights of one candidate in a row. A partial record (it has a part) is no record.
+# "- - - 0" when no fresh record names <id>.
 # Exit 3 when the records cannot be read, or, without an id, the list cannot be read or names not one live deployment.
 record() {
   local dep="${1:-}" dir="${REPO_ROOT}/docs/ledger/acceptance" s n
@@ -276,7 +277,7 @@ record() {
   fi
   set -- "$dir"/*.json; [ -e "$1" ] || { echo "RECORDS NOT MEASURED: no record in ${dir}" >&2; return 3; }
   jq -ers --arg dep "$dep" '
-    ([.[] | select((.deployment_id | strings) and (.started_at | strings))] | sort_by(.started_at)) as $all
+    ([.[] | select(has("part") | not) | select((.deployment_id | strings) and (.started_at | strings))] | sort_by(.started_at)) as $all
     | [$all[] | select(.provision.fresh == true)] as $fresh
     | ([$fresh[] | select(.deployment_id == $dep)] | first) as $b
     | if $b == null then "- - - 0"
@@ -1043,7 +1044,10 @@ self_test() {
   rec D3 2026-11-15T10:00:00Z true 2026-11-15T08:00:00Z c1 "$x1" > "$d/rec/docs/ledger/acceptance/4.json"
   rec D4 2026-11-22T10:00:00Z true 2026-11-22T08:00:00Z c1 "$x1" > "$d/rec/docs/ledger/acceptance/5.json"
   rec D4 2026-11-23T10:00:00Z false 2026-11-22T08:00:00Z c9 "$x2" > "$d/rec/docs/ledger/acceptance/6.json"
+  rec D4 2026-11-22T09:00:00Z true 2026-11-22T08:00:00Z c2 "$x2" | jq -c '.part = "one"' > "$d/rec/docs/ledger/acceptance/7.partial.json"
+  rec D5 2026-11-24T09:00:00Z true 2026-11-24T08:00:00Z c1 "$x1" | jq -c '.part = "one"' > "$d/rec/docs/ledger/acceptance/8.partial.json"
   rq() { [ "$(REPO_ROOT="$d/rec" record "$1")" = "$2" ]; }
+  case_ "record: a partial record of the gate names no installation" 0 "" rq D5 "- - - 0"
   case_ "record: the second flight in a row of a candidate counts 2" 0 "" rq D4 "c1 $x1 2026-11-22T08:00:00Z 2"
   case_ "record: a flight of the candidate after another candidate counts 1, not every install of it" 0 "" rq D3 "c1 $x1 2026-11-15T08:00:00Z 1"
   # Without an id (the weekly run): the standing deployment of the owner's list, D3, not D4 of the newest record.

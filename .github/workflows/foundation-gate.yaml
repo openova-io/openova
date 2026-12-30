@@ -87,6 +87,16 @@ name: foundation-gate
 #              suite/reach.go): the suite writes no record, the sign-in check is not run, nothing
 #              is committed, the job fails with the annotation "Gate run NOT MEASURED", and its
 #              output result is NOT-MEASURED. Such a run is not one of the two runs the gate needs.
+#   part_two   the second part of the judgment of an installation with a pause before the release (input part, below).
+# The two parts (input part): an installation created with releaseAfterHours stands still before the step in which the
+# parent gives its access up. part=one runs the job live inside that pause: the wait ends in the state held (gate-parent-job.sh
+# live_wait), the suite judges the checks of part one (field part of docs/ledger/gates.yaml), and the PARTIAL record goes into the
+# flight store of flight_run (gate-parent-job.sh seal), at the latest three hours before the end of the pause; later
+# the run is halted and keeps nothing. No partial record is committed, and none is a verdict: the result is PARTIAL.
+# part=two runs the job part_two alone, on the machine of the job, without a login to the installation that works: the suite
+# waits as the owner for the end of the cutover, judges the checks of part two and joins both parts into ONE record,
+# which is committed only for a complete cutover and only when gate-parent-job.sh joined finds that it carries part one on.
+# Empty: one whole run, as before.
 # The nightly record (AIP-135): the schedule runs the jobs above at 23:00 UTC on the environment that
 # the repository variable GATE_NIGHTLY_ENV names, the Sovereign that holds the sign-in of the
 # simulation back end, with the capability model-simulation, so the checks whose needs hold it run.
@@ -148,6 +158,14 @@ on:
         description: "Run the child walk of gate check SOV-G15: the Sovereign under test creates a second Sovereign of its own on its cloud account (it stays), and the run needs up to 750 minutes more. Off: SOV-G15 fails before it changes anything, and no other check is affected."
         type: boolean
         default: false
+      part:
+        description: "The part of the judgment of an installation with a pause before the release: one (inside the pause, seals a partial record) or two (after it, writes the one record). Empty: a whole run."
+        type: choice
+        options: ['', one, two]
+        default: ''
+      flight_run:
+        description: The run the flight store belongs to that keeps the partial record between the two parts. Needed with part.
+        default: ''
   workflow_call:
     inputs:
       env:
@@ -186,6 +204,12 @@ on:
       child_walk:
         type: boolean
         default: false
+      part:
+        type: string
+        default: ''
+      flight_run:
+        type: string
+        default: ''
       # The bound of the job live, in minutes. A caller whose runner kills the whole run at a limit (release-gate.yaml:
       # 12 hours) passes less than the default, so that its own last job still runs.
       live_minutes:
@@ -193,8 +217,8 @@ on:
         default: 1080
     outputs:
       result:
-        description: The result of the record, PASS or FAIL; NOT-MEASURED when the discovery could not reach the Sovereign (no record), the hand-over chain was not complete (halted, failed or not ended; the record is not committed) or the run is a discovery run (the record is never committed); FAIL when no valid record was written
-        value: ${{ jobs.live.outputs.result }}
+        description: The result of the record, PASS or FAIL; NOT-MEASURED when the discovery could not reach the Sovereign (no record), the hand-over chain was not complete (halted, failed or not ended; the record is not committed) or the run is a discovery run (the record is never committed); FAIL when no valid record was written; PARTIAL when part one is sealed, which is no verdict
+        value: ${{ jobs.live.outputs.result || jobs.part_two.outputs.result }}
     secrets:
       ACCEPTANCE_KUBECONFIG_A:
         required: false
@@ -203,6 +227,8 @@ on:
       ACCEPTANCE_CATALYST_SESSION:
         required: false
       ACCEPTANCE_PARENT_KUBECONFIG:
+        required: false
+      ACCEPTANCE_OWNER_MAILBOX: # part two alone: the gate's own mailbox, which gets the owner's sign-in code (base64 of its file)
         required: false
       RELEASE_WRITER_KEY:
         required: false
@@ -442,7 +468,7 @@ jobs:
     name: control-plane addresses of ${{ inputs.env || github.event_name == 'schedule' && vars.GATE_NIGHTLY_ENV || '' }}
     needs: [unit, candidate]
     if: >-
-      ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' &&
+      ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' && inputs.part != 'two' &&
       (github.event_name != 'schedule' || vars.GATE_NIGHTLY_ENV != '') && needs.unit.result == 'success' &&
       (needs.candidate.result == 'success' || (inputs.candidate_id == '' && needs.candidate.result == 'skipped')) }}
     runs-on: ubuntu-latest
@@ -595,13 +621,14 @@ jobs:
     name: live gate run on ${{ inputs.env || github.event_name == 'schedule' && vars.GATE_NIGHTLY_ENV || '' }}
     needs: [unit, candidate, addresses, outside]
     if: >-
-      ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' &&
+      ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' && inputs.part != 'two' &&
       (github.event_name != 'schedule' || vars.GATE_NIGHTLY_ENV != '') && needs.unit.result == 'success' &&
       (needs.candidate.result == 'success' || (inputs.candidate_id == '' && needs.candidate.result == 'skipped')) }}
     runs-on: ubuntu-latest
     environment: gate
     env:
       GATE_DISCOVERY: ${{ inputs.discovery == true }}
+      ACCEPT_PART: ${{ inputs.part }} # empty (a whole run) or one: read by gate-parent-job.sh and the suite
     # 330 minutes for the wait of the hand-over chain, the suite and the steps after it, plus 750 for
     # the worst case of gate check SOV-G15, the child walk, from its own budgets (check_child_walk.go,
     # two regions): 45 for mothership mode, 40 for the egress policy and its probe, 240 until the child
@@ -616,7 +643,8 @@ jobs:
       contents: read
       packages: write
     outputs:
-      result: ${{ steps.run.outputs.not_measured == 'true' && 'NOT-MEASURED' || steps.record.outputs.result || steps.run.outputs.plan_result || 'FAIL' }}
+      # PARTIAL comes from the step that sealed part one, never from the plan: a part one that is not sealed is no part one.
+      result: ${{ steps.run.outputs.not_measured == 'true' && 'NOT-MEASURED' || steps.record.outputs.result || steps.seal.outputs.result || (steps.run.outputs.plan_result != 'PARTIAL' && steps.run.outputs.plan_result) || 'FAIL' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Check out the commit under test
@@ -676,7 +704,8 @@ jobs:
           bash scripts/gate-parent-job.sh wait --out "$RUNNER_TEMP/hosted-wait" || exit 1
           cat "$RUNNER_TEMP/hosted-wait/outputs" >> "$GITHUB_OUTPUT"
           chain="$(sed -n 's/^chain=//p' "$RUNNER_TEMP/hosted-wait/outputs" | tail -n 1)"
-          if [ "$(bash scripts/gate-parent-job.sh plan "$chain" | sed -n 's/^suite=//p')" != true ]; then exit 1; fi
+          # In part one the step "Run the suite" says why no suite runs.
+          if [ -z "$ACCEPT_PART" ] && [ "$(bash scripts/gate-parent-job.sh plan "$chain" | sed -n 's/^suite=//p')" != true ]; then exit 1; fi
       - name: Export the manifest of the commit under test
         working-directory: candidate
         run: python3 scripts/acceptance-gate.py export > "$RUNNER_TEMP/gates.json"
@@ -784,6 +813,7 @@ jobs:
             rm -f "$RUNNER_TEMP/parent/session"
             if [ "$prc" != 0 ]; then echo "::error::The Job on the parent did not finish its work; its log is above."; exit 1; fi
             echo "born=$(sed -n 's/^born=//p' "$o/outputs")" >> "$GITHUB_OUTPUT"
+            echo "hold_until=$(sed -n 's/^hold_until=//p' "$o/outputs" | tail -n 1)" >> "$GITHUB_OUTPUT"
             plan_outputs "$(sed -n 's/^chain=//p' "$o/outputs" | tail -n 1)" "$(sed -n 's/^chain_state=//p' "$o/outputs" | tail -n 1)" || exit 1
             rc="$(sed -n 's/^suite_rc=//p' "$o/outputs" | tail -n 1)"
             if ! [[ "$rc" =~ ^[0-9]+$ ]]; then
@@ -807,6 +837,7 @@ jobs:
             rc=${PIPESTATUS[0]}
           fi
           set -e
+          [ "$ACCEPT_PART" != one ] || printf '%s\n\n' 'Part one of two: the table below is NO verdict on this installation. The one record is written by part two.' >> "$GITHUB_STEP_SUMMARY"
           { echo '### Gate run'; echo; echo '```'; sed -n '/^ACCEPTANCE /,$p' "$RUNNER_TEMP/acceptance.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "suite exit code: $rc"
           # Exit code 4: the discovery could not reach the Sovereign after its retries (NOT MEASURED).
@@ -1232,6 +1263,34 @@ jobs:
               || echo "::warning::The browser Job of this run or its Secrets could not be deleted; the Job deletes itself an hour after it ended."
           fi
           rm -f "$p" "$RUNNER_TEMP/parent/session"
+      - name: "Part one: seal the partial record in the flight store"
+        id: seal
+        if: inputs.part == 'one' && steps.run.outputs.plan_result == 'PARTIAL' && steps.run.outputs.not_measured != 'true'
+        env:
+          HOLD_UNTIL: ${{ steps.born.outputs.hold_until || steps.run.outputs.hold_until }}
+          FLIGHT_RUN: ${{ inputs.flight_run }}
+          STORE: /dev/shm/ownci-train/flight
+        run: |
+          set -uo pipefail
+          # Every session of part one was minted before this step, and the longest lives three hours: seal
+          # refuses (3) when less than that is left of the pause. The partial record leaves the folder of the records first.
+          files="$(git -C candidate ls-files --others --exclude-standard -- docs/ledger/acceptance/)"
+          n="$(printf '%s' "$files" | grep -c .)"
+          if [ "$n" != 1 ]; then echo "::error::The suite wrote $n records, not 1. Part one is not sealed."; exit 1; fi
+          mkdir -p "$RUNNER_TEMP/part-one"
+          rec="$RUNNER_TEMP/part-one/$(basename "$files")"
+          mv "candidate/$files" "$rec"
+          rc=0
+          bash scripts/gate-parent-job.sh seal --record "$rec" --until "$HOLD_UNTIL" --store "$STORE" --run "$FLIGHT_RUN" | tee "$RUNNER_TEMP/seal.txt" || rc=$?
+          case "$rc" in
+            0) echo "result=PARTIAL" >> "$GITHUB_OUTPUT"
+               { echo '### Part one is sealed'; echo; cat "$RUNNER_TEMP/seal.txt"; echo; echo "Dispatch part two (docs/RUNBOOKS.md section 0.9). Nothing is committed yet."; } >> "$GITHUB_STEP_SUMMARY" ;;
+            3) echo "result=NOT-MEASURED" >> "$GITHUB_OUTPUT"
+               msg="Part one ended too late: less than three hours before the end of the pause ($HOLD_UNTIL). The run is halted, no record is written, and this installation is not judged."
+               { echo '### NOT MEASURED'; echo; echo "$msg"; } >> "$GITHUB_STEP_SUMMARY"
+               echo "::error title=Gate run NOT MEASURED::$msg"; exit 4 ;;
+            *) echo "::error::The partial record could not be sealed; this installation is not judged."; exit 1 ;;
+          esac
       - name: "NOT MEASURED: the discovery could not reach the Sovereign"
         if: steps.run.outputs.not_measured == 'true'
         run: |
@@ -1247,7 +1306,7 @@ jobs:
           exit 4
       - name: Validate the record
         id: record
-        if: steps.run.outputs.not_measured != 'true'
+        if: steps.run.outputs.not_measured != 'true' && inputs.part != 'one'
         env:
           CHAIN: ${{ steps.run.outputs.chain }}
         run: |
@@ -1268,7 +1327,7 @@ jobs:
           # script holds the commit steps below to this one output.
           bash scripts/gate-parent-job.sh plan "$CHAIN" "$rec" >> "$GITHUB_OUTPUT"
       - name: Name the record of this run
-        if: always()
+        if: always() && inputs.part != 'one'
         run: |
           set -uo pipefail
           # The artifact holds every record committed in the candidate's tree beside the one this run wrote.
@@ -1343,10 +1402,192 @@ jobs:
           if [ "$DISCOVERY" = true ]; then
             why="discovery run; the hand-over chain: $STATE"
             msg="A discovery run: the hand-over chain was read once, without waiting for it to end ($STATE), and the suite ran at once. The record of a discovery run is never committed to docs/ledger/acceptance/, whatever the chain's state, so this record is an artifact of this run, and its checks are in the table of the step Run the suite."
+          elif [ "$ACCEPT_PART" = one ]; then
+            why="part one; the hand-over chain: $STATE"
+            msg="Part one judges an installation inside the pause before its release, and this one is not there: $STATE. No suite ran and no record is written: this installation is not judged."
           else
             why="the hand-over chain: $STATE"
             msg="The hand-over chain: $STATE. This run measured nothing that counts: only the record of an install whose hand-over chain is complete is committed to docs/ledger/acceptance/, so this record is an artifact of this run, and its checks are in the table of the step Run the suite."
           fi
           { echo '### NOT MEASURED'; echo; echo "Result: NOT-MEASURED ($why)"; echo; echo "$msg"; } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=Gate run NOT MEASURED::$msg"
+          exit 4
+
+  # The second part of the judgment. No job of the first part runs beside it, and nothing here can enter the installation:
+  # the two region logins it holds are the ones the release revoked, given to the suite to be refused.
+  part_two:
+    name: part two, after the release, on ${{ inputs.env }}
+    needs: [unit, candidate]
+    if: >-
+      ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.event_name != 'schedule' &&
+      inputs.part == 'two' && needs.unit.result == 'success' &&
+      (needs.candidate.result == 'success' || (inputs.candidate_id == '' && needs.candidate.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    environment: gate
+    env:
+      ACCEPT_PART: two
+    # The wait of the suite for the end of the cutover (ACCEPT_CHAIN_WAIT, 7 hours) and two hours for its checks.
+    timeout-minutes: ${{ inputs.live_minutes || 540 }}
+    concurrency: # the group of the job live: one run per Sovereign
+      group: foundation-gate-${{ inputs.env }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.one_record.outputs.result || steps.suite.outputs.plan_result || 'FAIL' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Check out the commit under test
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.candidate.outputs.commit || github.sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          cache: false
+          go-version: '1.23'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+      - name: "Part two: open the sealed record of part one"
+        id: sealed
+        env:
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          CANDIDATE_ID: ${{ inputs.candidate_id }}
+          FLIGHT_RUN: ${{ inputs.flight_run }}
+          STORE: /dev/shm/ownci-train/flight
+        run: |
+          set -euo pipefail
+          PART="$RUNNER_TEMP/part-two" # every step below reads it from the environment of the job
+          echo "PART=$PART" >> "$GITHUB_ENV"
+          p="$(bash scripts/gate-parent-job.sh unseal --out "$PART/one" --deployment "$DEPLOYMENT_ID" --candidate "$CANDIDATE_ID" --store "$STORE" --run "$FLIGHT_RUN")"
+          { echo "partial=$p"; echo "born=$(jq -r '.provision.created_at // ""' "$p")"; } >> "$GITHUB_OUTPUT"
+      - name: "Part two: the gate's mailbox and the logins that must be refused (never echoed)"
+        env:
+          KA: ${{ secrets.ACCEPTANCE_KUBECONFIG_A }}
+          KB: ${{ secrets.ACCEPTANCE_KUBECONFIG_B }}
+          KP: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
+          MAILBOX: ${{ secrets.ACCEPTANCE_OWNER_MAILBOX }}
+        run: |
+          set -euo pipefail
+          for v in KA KB KP MAILBOX; do
+            if [ -z "${!v}" ]; then echo "::error::A secret of part two is not set: $v (ACCEPTANCE_KUBECONFIG_A, _B, ACCEPTANCE_PARENT_KUBECONFIG, ACCEPTANCE_OWNER_MAILBOX)"; exit 2; fi
+          done
+          umask 077; mkdir -p "$PART/key/old"
+          printf '%s' "$KA" | base64 -d > "$PART/key/old/a.kubeconfig"
+          printf '%s' "$KB" | base64 -d > "$PART/key/old/b.kubeconfig"
+          printf '%s' "$KP" | base64 -d > "$PART/key/parent.yaml"
+          printf '%s' "$MAILBOX" | base64 -d > "$PART/key/mailbox"
+      - name: "Part two: wait as the owner for the end of the cutover, judge it and join the parts"
+        id: suite
+        working-directory: candidate
+        env:
+          ACCEPT_CONSOLE: https://console.${{ inputs.env }}.omani.works
+          ACCEPT_RUN_IN: cloud
+          ACCEPT_CANDIDATE_ID: ${{ inputs.candidate_id }}
+          ACCEPT_DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          ACCEPT_PREVIOUS_DEPLOYMENT_ID: ${{ inputs.previous_deployment_id }}
+          ACCEPT_PREVIOUS_WIPE_ORPHANS: ${{ inputs.previous_wipe_orphans }}
+          ACCEPT_CHAIN_WAIT: 7h
+          ACCEPT_PARTIAL: ${{ steps.sealed.outputs.partial }}
+          MORE_CAPABILITIES: ${{ inputs.capabilities }}
+          ENV_LABEL: ${{ inputs.env }}
+        run: |
+          set +e
+          set -uo pipefail
+          export ACCEPT_MANIFEST="$PART/gates.json" ACCEPT_REPO_ROOT="$PWD" ACCEPT_OLD_LOGINS="$PART/key/old" \
+            ACCEPT_OWNER_MAILBOX_FILE="$PART/key/mailbox" ACCEPT_PARENT_KUBECONFIG="$PART/key/parent.yaml"
+          caps=multi-region
+          if [ -n "$ACCEPT_PREVIOUS_DEPLOYMENT_ID" ]; then caps="$caps,previous-wipe"; fi
+          if [ -n "$MORE_CAPABILITIES" ]; then caps="$caps,$MORE_CAPABILITIES"; fi
+          GITHUB_SHA="$(git rev-parse HEAD)"
+          export GITHUB_SHA ACCEPT_CAPABILITIES="$caps"
+          unset KUBECONFIG
+          mkdir -p "$PART/record"
+          python3 scripts/acceptance-gate.py export > "$ACCEPT_MANIFEST" || exit 1
+          ( cd tests/acceptance/sovereign && go build -o "$PART/sovereign-acceptance" ./cmd/sovereign-acceptance ) || exit 1
+          "$PART/sovereign-acceptance" run --env "$ENV_LABEL" --record --record-dir "$PART/record" --part two --partial "$ACCEPT_PARTIAL" | tee "$PART/acceptance.log"
+          rc=${PIPESTATUS[0]}
+          # The suite read the end of the cutover with the owner's session. No word is no end that anybody saw.
+          chain="$(cat "$PART/record/chain" 2> /dev/null)"
+          { echo "chain=${chain:-unknown}"; while IFS= read -r l; do echo "plan_$l"; done < <(bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" plan "$chain"); } >> "$GITHUB_OUTPUT"
+          { echo '### Part two of the gate run'; echo; echo "The hand-over chain: ${chain:-not read}"; echo; echo '```'; sed -n '/^ACCEPTANCE /,$p' "$PART/acceptance.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "suite exit code: $rc"
+          case "$rc" in 0 | 1) ;; *) echo "::error::Part two ended with exit code $rc and wrote no record; nothing is committed."; exit 1 ;; esac
+      - name: "Part two: the one record is valid and carries part one on"
+        id: one_record
+        env:
+          CHAIN: ${{ steps.suite.outputs.chain }}
+          PARTIAL: ${{ steps.sealed.outputs.partial }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          set -- "$PART"/record/*.json
+          if [ "$#" != 1 ]; then echo "::error::Part two wrote $# records, not 1."; exit 1; fi
+          rec="docs/ledger/acceptance/$(basename "$1")"
+          if [ -e "$rec" ]; then echo "::error::$rec is there already: one installation gives one record."; exit 1; fi
+          cp "$1" "$rec"
+          echo "file=$rec" >> "$GITHUB_OUTPUT"
+          python3 scripts/acceptance-gate.py validate-record "$rec" || { echo "::error::The record is not valid; it is not committed."; exit 1; }
+          bash scripts/gate-parent-job.sh joined "$PARTIAL" "$rec" || { echo "::error::The record does not carry part one on; it is not committed."; exit 1; }
+          bash scripts/gate-parent-job.sh plan "$CHAIN" "$rec" >> "$GITHUB_OUTPUT"
+      - name: "Part two: shred the mailbox and the logins"
+        if: always()
+        run: |
+          [ ! -d "$RUNNER_TEMP/part-two/key" ] || find "$RUNNER_TEMP/part-two/key" -type f -exec shred -fu -- {} +
+      - name: "Part two: upload record + log"
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gate-part-two-${{ inputs.env }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/part-two/record/*.json
+            ${{ runner.temp }}/part-two/acceptance.log
+          if-no-files-found: warn
+      - name: "Part two: push with the release-writer key"
+        if: steps.one_record.outputs.commit == 'true'
+        uses: ./.github/actions/use-release-writer
+        with:
+          key: ${{ secrets.RELEASE_WRITER_KEY }}
+      - name: "Part two: commit the one record (PASS or FAIL)"
+        if: steps.one_record.outputs.commit == 'true'
+        env:
+          REC: ${{ steps.one_record.outputs.file }}
+          RESULT: ${{ steps.one_record.outputs.result }}
+          ENV_LABEL: ${{ inputs.env }}
+        run: |
+          set -euo pipefail
+          git config user.name hatiyildiz
+          git config user.email 269457768+hatiyildiz@users.noreply.github.com
+          git add -- "$REC"
+          git commit -m "docs(acceptance): $ENV_LABEL gate run $RESULT [skip ci]"
+          for i in 1 2 3 4 5; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            sleep $((i * 5))
+          done
+          echo "::error::could not push the gate record"; exit 1
+      - name: "Part two: judge the run on this environment"
+        if: steps.one_record.outputs.commit == 'true'
+        working-directory: candidate
+        env:
+          REC: ${{ steps.one_record.outputs.file }}
+          BORN: ${{ steps.sealed.outputs.born }}
+        run: |
+          set -uo pipefail
+          python3 "$GITHUB_WORKSPACE/scripts/gate-run-outcome.py" --record "$GITHUB_WORKSPACE/$REC" --born "$BORN" | tee "$PART/outcome.txt"
+          rc=${PIPESTATUS[0]}
+          { echo '### Outcome on this environment'; echo; echo '```'; cat "$PART/outcome.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: "NOT MEASURED: the cutover did not end complete after its pause"
+        if: always() && steps.suite.outputs.plan_result == 'NOT-MEASURED'
+        env:
+          CHAIN: ${{ steps.suite.outputs.chain }}
+        run: |
+          msg="The cutover did not end complete after its pause ($CHAIN). No record is committed: this installation is not judged."
+          { echo '### NOT MEASURED'; echo; echo "$msg"; } >> "$GITHUB_STEP_SUMMARY"
           echo "::error title=Gate run NOT MEASURED::$msg"
           exit 4

@@ -256,7 +256,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   wipe, says in one line why it stopped, wipes nothing and ends green) and
   `release-gate.yaml` (the gate of an installation that runs, with or without a flight before
   it: `flight_run=<run> env=<label>`; it refuses a flight store another run began, and a store
-  of another flight), each with its own lines of `push-secrets.txt` and a bound of 12 hours.
+  of another flight; an installation that pauses before its release gets two dispatches, `part=one` and
+  `part=two`, and the store stays between them: `docs/RUNBOOKS.md` section 0.9), each with its own lines of `push-secrets.txt` and a bound of 12 hours.
   So does `release-train.yaml` with `candidate_id=<id>`, for one given candidate: it verifies it,
   runs the cloud-init size gate, stages its release and signs what it staged, and installs
   nothing. Without `candidate_id` it cuts nothing: the step that gives a new cut the release

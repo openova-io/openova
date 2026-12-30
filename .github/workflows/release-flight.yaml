@@ -73,6 +73,11 @@ concurrency:
 # product-ai-hub; kit key KEYCLOAK_OPEN_BANKING, the open-banking profile of Keycloak, capability product-open-banking);
 # tools/guards/cmd/release-publish/train_request_test.go holds the pairs. Reverting a pair is the rollback of every check
 # that needs its capability.
+# releaseAfterHours is THE one place that says how long an installation of the gate pauses before the release, the step in
+# which the parent gives its access up: 14 hours. Inside them part one of the gate reads the clusters with that access: the
+# job live of release-gate.yaml has 9 hours at most (live_minutes 540), the jobs before it 2.5, and part one ends 3 hours before the
+# pause does (PART_ONE_MARGIN_MINUTES of scripts/gate-parent-job.sh); a usual part one needs about 5 of the 9.
+# 0, or no key: no pause, and the gate judges in one whole run.
 env:
   TRAIN_CAPABILITIES: multi-region,model-transcription,product-ai-hub,product-open-banking
   TRAIN_PROVISION_REQUEST: |
@@ -80,6 +85,7 @@ env:
       "enableSharedPostgres": true,
       "qaTestEnabled": false,
       "fireCutoverOnHandover": true,
+      "releaseAfterHours": 14,
       "kitKeys": {"KEYCLOAK_OPEN_BANKING": "true", "MODEL_PLANE_EMBEDDINGS": "true", "MODEL_PLANE_TRANSCRIPTION": "true"},
       "regions": [{"workerCount": 5}, {"workerCount": 5}]
     }
@@ -620,8 +626,13 @@ jobs:
           for r in a b; do base64 -w0 "$RUN/key/$r.yaml" | ownci flight put -store "$OWNCI_FLIGHT_STORE" -run "$OWNCI_FLIGHT_RUN" -name "kubeconfig-$r" -from - > /dev/null; done
           put deployment_id "$ID"; put candidate_id "$CANDIDATE_ID"; put env "$LABEL"; put previous_deployment_id "$PREV_ID"
           put previous_wipe_orphans "$LEFTOVERS"; put preflight "$PREFLIGHT"; put nodes_requested "$NODES"; put providers_requested "$PROVIDERS"; put capabilities "$CAPS"
+          # An installation that pauses before its release is judged in two parts (docs/RUNBOOKS.md section 0.9); the pause
+          # is the one of the request this flight fired with.
+          part=""; [ "$(jq -r '.releaseAfterHours // 0' <<< "$TRAIN_PROVISION_REQUEST")" = 0 ] || part=one
+          put part "$part"
           { echo "### The gate of this flight: a separate dispatch"; echo '```'
-            echo "sh scripts/ci-runner/run-push.sh -dispatch release-gate.yaml flight_run=$OWNCI_FLIGHT_RUN env=$LABEL deployment_id=$ID candidate_id=$CANDIDATE_ID previous_deployment_id=$PREV_ID previous_wipe_orphans='$LEFTOVERS' preflight='$PREFLIGHT' nodes_requested='$NODES' providers_requested='$PROVIDERS' capabilities='$CAPS'"
+            echo "sh scripts/ci-runner/run-push.sh -dispatch release-gate.yaml flight_run=$OWNCI_FLIGHT_RUN env=$LABEL deployment_id=$ID candidate_id=$CANDIDATE_ID previous_deployment_id=$PREV_ID previous_wipe_orphans='$LEFTOVERS' preflight='$PREFLIGHT' nodes_requested='$NODES' providers_requested='$PROVIDERS' capabilities='$CAPS' part=$part"
+            [ -z "$part" ] || echo "# once part one is sealed, from 4 hours before the end of the pause on: the same line with part=two"
             echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   end:

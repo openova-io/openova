@@ -1989,6 +1989,7 @@ while [ $# -gt 1 ]; do case "$1" in -store) s="$2" ;; -run) r="$2" ;; -name) n="
 [ "$(cat "$s/.run")" = "$r" ] || { echo "ownci flight: refused" >&2; exit 2; }
 case "$v" in put) cat > "$s/$n" ;; get) [ -e "$s/$n" ] || exit 3; cp "$s/$n" "$f" ;; esac
 STUB
+  sed -i 's/^\[ "\$(cat/[ "$v" != end ] || { : > "$s\/.ended"; exit; }\n&/' "$T/bin/ownci"
   chmod +x "$T/bin/ownci"
   local p="$T/part/envone-r1.partial.json" st="$T/part/store" u
   mkdir -p "$st"; echo flight-1 > "$st/.run"
@@ -2028,6 +2029,32 @@ STUB
     ! joins "$o" || u="$u [$o]"
   done
   [ -z "$u" ]; ok $? "joined: a partial record, another run, installation, candidate, suite or release, a missing check and a PASS that part one did not give are refused$u"
+  # The store of release-gate.yaml between the parts: the texts of its steps, run as GitHub runs them.
+  local rg="$TOOLS/.github/workflows/release-gate.yaml" gs="$T/part/gs" refuse keep
+  step_body() { awk -v n="      - name: $1" '$0 == n {f = 1; next} f && /^(      - |  [a-z])/ {exit} f && r {sub(/^          /, ""); print} f && $0 == "        run: |" {r = 1}' "$rg"; }
+  refuse="$(step_body 'Refuse a store of another flight')" keep="$(step_body 'Shred the parent kubeconfig and end the flight store')"
+  facts() { rm -rf "$gs"; mkdir -p "$gs/keys"; echo flight-1 > "$gs/.run"; touch "$gs/keys/parent-kubeconfig"; while [ $# -gt 1 ]; do printf '%s' "$2" > "$gs/$1"; shift 2; done; }
+  gated() { # gated PART: the job store of a dispatch with it
+    ( export PART="$1" FLIGHT_RUN=flight-1 ID=d1 CANDIDATE_ID=c1 LABEL=envone OWNCI_FLIGHT_STORE="$gs"; bash --noprofile --norc -eo pipefail -c "$refuse" ) > "$T/part/out" 2>&1
+  }
+  at() { date -u -d "@$(( $(date +%s) + $1 * 60 ))" +%Y-%m-%dT%H:%M:%SZ; }
+  local flight=(deployment_id d1 candidate_id c1 env envone)
+  u=''
+  [ -n "$refuse" ] && [ -n "$keep" ] || u="$u no-text"
+  facts "${flight[@]}"; gated '' || u="$u whole"; gated two && u="$u two-without-one"
+  facts "${flight[@]}" part one; gated '' && u="$u whole-of-two-parts"; gated one || u="$u one"; gated two && u="$u two-first"
+  facts "${flight[@]}" part one partial_sha256 0a hold_until "$(at 200)" partial_record x; gated one && u="$u one-twice"; gated two || u="$u two"; gated three && u="$u three"
+  facts "${flight[@]}" part one partial_sha256 0a hold_until "$(at 300)" partial_record x; gated two && u="$u two-too-early"
+  facts "${flight[@]}" part one partial_sha256 0a hold_until soon partial_record x; gated two && u="$u two-without-end"
+  facts deployment_id d2 candidate_id c1 env envone partial_sha256 0a hold_until "$(at 100)"; gated two && u="$u two-of-another"
+  [ -z "$u" ]; ok $? "release-gate: a whole run of an installation in two parts, a second part one, and a part two without part one, too early or of another installation are refused$u"
+  ended() { ( export PART="$1" FLIGHT_RUN=flight-1 OWNCI_FLIGHT_STORE="$gs" KEYS="$gs/keys" RUNNER_TEMP="$T/part"; bash --noprofile --norc -eo pipefail -c "$keep" ) > "$T/part/out" 2>&1 || return 2; [ -e "$gs/.ended" ] && [ ! -e "$gs/keys/parent-kubeconfig" ]; }
+  u=''
+  facts "${flight[@]}" part one; ended one || u="$u one-not-sealed"
+  facts "${flight[@]}" part one partial_record x; ended one && u="$u one-sealed"; [ -e "$gs/keys/parent-kubeconfig" ] && [ ! -e "$gs/.ended" ] || u="$u one-sealed-lost"
+  ended two || u="$u two"
+  facts "${flight[@]}"; ended '' || u="$u whole"
+  [ -z "$u" ]; ok $? "release-gate: only a sealed part one keeps the store and the parent kubeconfig; every other end shreds both$u"
   # The same states in a discovery run (GATE_DISCOVERY=true, the input discovery of the workflow), with the
   # deadline of 180 minutes and a status that reads complete from its second reading on: the status is read
   # once and nothing pauses, the suite runs at once with its inputs of today in every state but unreachable,
@@ -2120,8 +2147,20 @@ STUB
   # A discovery run is the input discovery of both triggers (boolean, default false), set as GATE_DISCOVERY in
   # the environment of the whole job live, so every plan of the job and the Job on the parent see the same value.
   [ "$(awk '$0 == "      discovery:" {f = 1; n++; next} f && !/^        / {f = 0} f && ($0 == "        type: boolean" || $0 == "        default: false") {c++} END {print n + 0 "/" c + 0}' "$wf")" = 2/4 ] \
-    && [ "$(awk '$0 == "  live:" {j = 1; next} j && /^  [^ ]/ {exit} j && $0 == "    env:" {e = 1; next} e && !/^      / {e = 0} e' "$wf")" = "      GATE_DISCOVERY: \${{ inputs.discovery == true }}" ]
-  ok $? "workflow: the input discovery (boolean, default false) is GATE_DISCOVERY of the whole job live"
+    && [ "$(awk '$0 == "  live:" {j = 1; next} j && /^  [^ ]/ {exit} j && $0 == "    env:" {e = 1; next} e && !/^      / {e = 0} e' "$wf")" = "      GATE_DISCOVERY: \${{ inputs.discovery == true }}
+      ACCEPT_PART: \${{ inputs.part }} # empty (a whole run) or one: read by gate-parent-job.sh and the suite" ]
+  ok $? "workflow: the input discovery (boolean, default false) is GATE_DISCOVERY of the whole job live, and the part its ACCEPT_PART"
+  # Part two commits on the plan of a complete cutover alone, after the record is valid and carries part one on;
+  # part one never reaches the step that offers a record to the commit; no job of part one runs in part two.
+  v="$(awk -v n='      - name: "Part two: the one record is valid and carries part one on"' '$0 == n {f = 1; next} f && /^      - / {exit} f' "$wf")"
+  want="steps.one_record.outputs.commit == 'true'"
+  [ "$(step_if '"Part two: commit the one record (PASS or FAIL)"')" = "$want" ] && [ "$(step_if '"Part two: push with the release-writer key"')" = "$want" ] \
+    && [ "$(step_if 'Validate the record')" = "steps.run.outputs.not_measured != 'true' && inputs.part != 'one'" ] \
+    && grep -q -F 'set -euo pipefail' <<< "$v" && ! grep -q -F 'commit=' <<< "$v" \
+    && [ "$(grep -n -F -e 'acceptance-gate.py validate-record' -e 'gate-parent-job.sh joined' -e 'gate-parent-job.sh plan' <<< "$v" | grep -o -e validate-record -e joined -e 'sh plan' | tr '\n' ' ')" = 'validate-record joined sh plan ' ] \
+    && [ "$(grep -F 'plan "$CHAIN" "$rec"' <<< "$v" | sed 's/^ *//')" = 'bash scripts/gate-parent-job.sh plan "$CHAIN" "$rec" >> "$GITHUB_OUTPUT"' ] \
+    && [ "$(grep -c -F "github.event_name != 'merge_group' && inputs.part != 'two' &&" "$wf")" = 2 ] && [ "$(grep -c -F "inputs.part == 'two' && needs.unit" "$wf")" = 1 ]
+  ok $? "workflow: part one offers no record to the commit; part two commits a valid record that carries part one on, for a complete cutover"
   reset_stub
   ( export STUB_FAIL_TIMES=2 GATE_UNREAD_MINUTES=5; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
     inner_setup; inner_addresses ) > "$T/w6.out" 2>&1

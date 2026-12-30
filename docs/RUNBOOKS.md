@@ -202,6 +202,35 @@ The workflow makes one flight from GitHub: the checklist of §0.7, the fire of a
 
 ---
 
+### 0.9 How a candidate is judged: two installations, each in two parts, one record each
+
+A candidate is judged on **two different fresh installations** (`scripts/acceptance-gate.py`, pass rule 1). Each gives **one** record in `docs/ledger/acceptance/`, whatever the number of runs it took.
+
+The cutover of an installation ends by deleting the parent's access to it. What only that access can read must be read before; what the cutover is for can be seen only after. So the flight asks for a pause before that step (`releaseAfterHours` in `TRAIN_PROVISION_REQUEST` of `release-flight.yaml`, the one place of the number: 14 hours), and the gate judges in two parts:
+
+| | Part one | Part two |
+|---|---|---|
+| When | inside the pause: the chain's state is `held` | after it: the cutover goes on by itself and ends |
+| Where, with what | a Job on the parent, with the access it still has; the outside dials and the zero-change plan on the check machine | the check machine, signed in as the owner; no login to the installation that works |
+| Judges | the checks with `part: one` (or no `part`) and `both` in `docs/ledger/gates.yaml` | the checks with `part: two` and `both` |
+| Leaves | a **partial record** `<env>-<run>.partial.json`, sealed in the flight store: never committed, never counted, no verdict | the **one record**, committed PASS or FAIL when the cutover is complete |
+
+1. **Part one.** Dispatch the line the flight prints when its job `ready` ends (it carries `part=one`). It waits up to 180 minutes for `held`, runs, and seals. It must end **three hours before the pause does** (`PART_ONE_MARGIN_MINUTES` of `scripts/gate-parent-job.sh`, the longest life of a session the gate mints). The run's result is `PARTIAL`.
+2. **Part two.** Dispatch the same line with `part=two`, from 240 minutes before the end of the pause on (earlier is refused and changes nothing). It waits up to 7 hours for the end of the cutover, judges it, joins both parts and commits the record. The flight store, the logins in it and the parent kubeconfig are shredded at its end, whatever its result. Between the parts no other flight can start: the store is this flight's.
+3. **A check judged in both parts passes only when it passed twice.** A check that neither part can judge is in the record as not measured with its reason, never as passed.
+
+**What ends without a record, and what then:**
+
+| What the run says | Meaning | Then |
+|---|---|---|
+| `NOT MEASURED`, part one: the pause is over, ends within three hours, or the cutover is complete | part one came too late | this installation is not judged: the next flight |
+| `NOT MEASURED`, part one ended too late | it ran into the three hours before the end of the pause; nothing is kept | the same |
+| `NOT MEASURED`, part one: failed or halted at a step, or not ended | the cutover never reached its pause | read the step's log; the installation is a failed one |
+| `NOT MEASURED`, part two: `failed`, `halted` or `not-ended` | the cutover did not end complete after the pause | the same |
+| FAIL without a record, part two | the sealed record is not the one part one wrote, is of another installation or candidate, or the joined record does not carry it on | read the lines that begin `joined:` or `unseal:`; nothing is committed |
+
+A FAIL record of a complete cutover **is** committed and counts, like any other. An installation without a pause (no `releaseAfterHours`, or 0) is judged in one whole run: leave `part` out. A whole run of an installation that pauses is refused by the job `store` of `release-gate.yaml`.
+
 ## §1 — Fresh provisioning
 
 > **⚠ ALTERNATE-PROVIDER PATH (Hetzner).** The canonical provisioning substrate is **Huawei kom4dc — see [§0](#0--provisioning-on-huawei-kom4dc-canonical-substrate)**, whose protect-list, quota gates, pre-fire sequence, and fire-cadence cap are mandatory for every live fire. This section documents the Hetzner wizard path and is retained for the alternate-provider case only. Do NOT execute these mechanics against the Huawei estate.

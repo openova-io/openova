@@ -481,6 +481,14 @@ check is run; each is recorded **SKIP**. A `required` check that does not
 PASS fails the run, except a SKIP for `needs` that were not declared. An
 `expected-fail` check never fails the run. `discover` runs no check.
 
+**The two parts of a run.** An installation with a pause before its release is judged in two
+runs of the gate (`docs/RUNBOOKS.md` section 0.9). `--part` (`ACCEPT_PART`) names the part, and the
+field `part` of an entry says which part judges the check: `one` (also when the field is absent),
+`two` or `both`. Without `--part` every selected check runs and the field changes nothing. Part one
+writes a partial record, `<env>-<run>.partial.json`: the record's shape and `"part": "one"`.
+`scripts/acceptance-gate.py` refuses it as a record and never counts it. A value of `part` that is none of the three,
+and a part two that selects no check, stop the run with exit code `2`.
+
 **A check held in the local pack.** A run in local (`--run-in local`, the job
 `conformance-local`) reads `local-pack-expected-fail.txt` of this folder under
 `--repo-root` and runs each `required` check named there at `expected-fail`,
