@@ -122,27 +122,29 @@ read. It refuses to start with a login to a cluster (`--kubeconfig-a`, `-b`, a w
 | Variable (flag) | Default | Meaning |
 |---|---|---|
 | `ACCEPT_PART` (`--part`) | empty: the whole run | `one` or `two`. |
-| `ACCEPT_PARTIAL` (`--partial`) | — | The partial record of part one, `<env>-<run>.partial.json`. Same environment, same candidate, same run and sealed, or the run is refused. |
+| `ACCEPT_PARTIAL` (`--partial`) | — | The partial record of part one, `<env>-<run>.partial.json`. Same environment, candidate, run and capabilities, or the run is refused. |
+| `ACCEPT_PARTIAL_SHA256` (`--partial-sha256`) | — | The seal of that record: the SHA-256 of its bytes in 64 hexadecimal digits, made as the last step of part one, after the rows of the checks outside the suite. Other bytes are refused. |
 | `ACCEPT_OWNER_MAILBOX_FILE` (`--owner-mailbox`) | — | The file of the gate's mailbox, one JSON object: `address`, `imap` (`host:port`, TLS), `password`, and `user` (absent: the address) and `folder` (absent: `INBOX`). The folder is opened read only. No value of it is printed. |
-| `ACCEPT_OLD_LOGINS` (`--old-logins`) | — | The folder with the logins the parent had, one `*.kubeconfig` per region. Part two finds the region of a file by the digest part one recorded, uses it only for the one question whether it is refused, and deletes the files at its end. |
+| `ACCEPT_OLD_LOGINS` (`--old-logins`) | — | The folder with the logins the parent had, one `*.kubeconfig` per region, and `<region id>.peer.kubeconfig` for the second login the parent had to each further region. Part one is given the peer files too and records the digest of each one that works then. Part two finds a file by its digest, uses it only for the one question whether it is refused, and deletes the files at its end, also when it refuses to start. A run that is killed leaves them: the caller removes the folder. |
 | `ACCEPT_PARENT_CONSOLE` (`--parent-console`) | — | The parent's console with its path prefix. The owner signs in there too, with a code of its own, and reads the custody report. `--parent-custody <file>` takes its place. |
 | `ACCEPT_CHAIN_WAIT` (`--chain-wait`) | `2h` | How long part two waits for the end of the chain. |
 
 It writes the word of the chain to `<record dir>/chain`: `complete`, `failed`, `halted` or
 `not-ended`. With any word but `complete` it ends with exit code `3` and writes no record.
 Else it writes the one record of the run, `<env>-<run>.json`, joined by `record_join.go`: a check that both
-parts judged keeps the worse result. The step of a check is `<check>.P<n>`. A clause that cannot be judged
+parts judged keeps the worse result, a status that is not known is the worst, and a check that the manifest gives to
+`both` and that part one never judged is refused before the first sign-in. The step of a check is `<check>.P<n>`. A clause that cannot be judged
 from here is SKIP with `NOT JUDGED: <reason>`; the check is then not PASS, and a `required` check that is
 not PASS fails the run.
 
 | Check or step | Judged from | What must hold | NOT JUDGED |
 |---|---|---|---|
-| D0.21 to D0.23 the sign-in | `POST /api/v1/auth/pin/issue`, the mailbox, `POST /api/v1/auth/pin/verify`, `GET /api/v1/whoami` | The console mails the code and does not answer with it; the session is the owner's and names this installation | |
+| D0.21 to D0.23 the sign-in | `POST /api/v1/auth/pin/issue`, the mailbox, `POST /api/v1/auth/pin/verify`, `GET /api/v1/whoami` | The console mails the code, and its answer does not hold it: an answer with the code fails the step at once. The session is the owner's and names this installation. Only a mail that names this console counts (its sign-in page, or "sign in to" its domain); every new one is looked at. A refused or missing code is followed by a new one, three in all | |
 | D0.24, D0.25 the chain | `GET /api/v1/sovereign/cutover/status` | The chain ended complete; after its end a new code signs in, and the status is read with that session | |
-| D0.26 every region | The console's lists of clusters, HelmReleases and Nodes | Every region of part one is in the answer with its releases and Nodes, and no further one | |
-| D0.27 the same release | The HelmReleases | Every chart version is the one part one recorded | |
-| SOV-G02 | The status: `overall`, the six step records, `releaseHold.*`, `retryCalls`; `GET /settings` | Complete, no repeat by hand, the pause as requested, in time, part one ended before the parent release began | The time of the create call, when part one did not record it |
-| SOV-G05 | The parent's `GET /api/v1/deployments/{id}/custody`; the marks `release.*`, `sessionKey.id`, `custodyHolder`; the JWKS; a session of before; each old login at the API server of its region | The report is whole, later than the release and names no hold; every mark is `done` for every cloud; one session key, the new one; the old session is refused; each old login is refused | The first-boot unit that lets the parent in. An old login when its API server does not answer, does not prove itself by the login's own authority, or answers something that is neither yes nor no |
+| D0.26 every region | The console's lists of clusters, HelmReleases and Nodes | Every region of part one is in the answer with its releases, and no further one. Each region shows one Node that is Ready and whose kubelet was heard after `step.parent-release.finishedAt` and at most 15 minutes ago; it is read again for ten minutes. The list keeps the last rows of a region the console lost, so rows without that proof are not taken | |
+| D0.27 the same release | The HelmReleases | Every release that part one recorded is there with the same chart version. One that is gone fails, but in the namespace of an Organization as part one recorded them | |
+| SOV-G02 | The status: `overall`, the six step records, `releaseHold.*`, `retryCalls` | Complete, no repeat by hand, the pause as requested, in time, part one ended before the parent release began | The time of the create call, when part one did not record it |
+| SOV-G05 | The parent's `GET /api/v1/deployments/{id}/custody`; the marks `release.*`, `sessionKey.id`, `custodyHolder`; the JWKS; a session of before; each old login at the API server of its region, and the peer login of each further region | The report is whole, later than the release and names no hold; every mark is `done` for every cloud; one session key, the new one; the old session is refused; each old login is refused. A peer login that part one did not see work fails: it counts as still good | The first-boot unit that lets the parent in. An old login when its API server does not answer, does not prove itself by the login's own authority, or answers something that is neither yes nor no |
 | SOV-G07 | The status: `attempts`, `proof.*` | One attempt, every probe passed inside the hold, the hold covered every region for its floor or longer | The hold length this installation is set to; the pull Secrets |
 | SOV-G08 | The parent's custody report | No standing loop | The access log of the API servers |
 | FND-G04 | The HelmReleases and Pods of every region | Every release Ready, no crash loop | |
@@ -152,6 +154,9 @@ not PASS fails the run.
 An old login is **refused** only when the server first proves itself by the certificate authority inside that
 login and then answers HTTP 401 with a Kubernetes Status. HTTP 403 means the server still knows the login:
 that is a FAIL, as a 2xx is. A time-out or another server is never read as a refusal.
+
+A read of the console that gets no answer, HTTP 429 or 5xx is made again, three times in all, ten seconds
+apart. Any other answer is judged at once.
 
 SOV-G05, SOV-G07 and SOV-G08 each hold a clause that part two cannot see, so each ends as SKIP even when
 everything else in it holds.

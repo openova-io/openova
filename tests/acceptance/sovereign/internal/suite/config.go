@@ -69,13 +69,14 @@ type Config struct {
 	// deployment (see parseParentCustody). Check SOV-G08 reads it.
 	ParentCustody string
 
-	// Part is one, two or empty (the whole run). Partial is the sealed record of
-	// part one that part two joins (part_select.go, part_two.go).
-	Part, Partial string
+	// Part is one, two or empty (the whole run). Partial is the record of part one
+	// that part two joins, and PartialSHA256 its seal, the digest of its finished
+	// bytes (record_join.go).
+	Part, Partial, PartialSHA256 string
 	// OwnerMailbox is the file of the gate's own mailbox (owner_signin.go) and
 	// OldLogins the folder with the logins the parent had, one *.kubeconfig per
-	// region, found by the digest part one sealed (old_login.go). Part two only;
-	// both are paths, never a value.
+	// region, found by the digest part one sealed (old_login.go). Part one reads
+	// only the peer logins there (record_join.go). Both are paths, never a value.
 	OwnerMailbox, OldLogins string
 	// ParentConsole is the address of the parent's console with its path
 	// prefix. Part two signs in there as the owner to read the custody report.

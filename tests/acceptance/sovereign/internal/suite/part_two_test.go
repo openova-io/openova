@@ -64,7 +64,7 @@ func TestPartTwoJudgesACleanEnd(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"part", "seal", "logins", "region_ips"} {
+	for _, k := range []string{"part", "logins", "region_ips", "organization_namespaces", "peer_logins"} {
 		if _, there := doc[k]; there {
 			t.Errorf("the record carries the field %s of the partial record", k)
 		}
@@ -112,6 +112,12 @@ func TestPartTwoFindsEachFault(t *testing.T) {
 		{"region down for the session", "region rb refuses the session", Skip, "session of now", func(w *partTwoWorld) { w.regionDown["198.51.100.2"] = true }},
 		{"old login accepted", "API server of region ra refuses", Fail, "HTTP 200", func(w *partTwoWorld) { w.apiStatus, w.apiBody = 200, `{"kind":"NamespaceList"}` }},
 		{"old login known but forbidden", "API server of region rb refuses", Fail, "HTTP 403", func(w *partTwoWorld) { w.apiStatus = 403 }},
+		{"second login accepted", "refuses the login the parent had for the first region", Fail, "HTTP 200", func(w *partTwoWorld) { w.peerStatus = 200 }},
+		{"second login never seen to work", "refuses the login the parent had for the first region", Fail, "still good", func(w *partTwoWorld) {
+			w.editPartial(func(d map[string]any) { delete(d, "peer_logins") })
+			w.seal()
+		}},
+		{"the parent's console hands the code out", "names no hold", Fail, "the code itself", func(w *partTwoWorld) { w.echo = "console.parent.test" }},
 		{"401 that is not the API server's", "API server of region ra refuses", Skip, "not an answer of an API server", func(w *partTwoWorld) { w.apiBody = "<html>" }},
 		{"probe failed", "the probe " + independenceProbes[0], Fail, "not pass", set(independenceProbes[0], "7:fail")},
 		{"probe of an older attempt", "the probe " + independenceProbes[0], Fail, "another attempt", set(independenceProbes[0], "6:pass")},
@@ -183,6 +189,22 @@ func TestPartTwoNeedsEveryRegionAndTheSameRelease(t *testing.T) {
 			w.rows["helmrelease"], w.rows["node"] = w.rows["helmrelease"][:1], w.rows["node"][:1]
 		}},
 		"region without a node": {"no nodes of region rb", func(w *partTwoWorld) { w.rows["node"] = w.rows["node"][:1] }},
+		"a release gone": {"1 releases that part one recorded are gone: rb/flux-system/two", func(w *partTwoWorld) {
+			w.editPartial(func(d map[string]any) { addChart(d, "rb", "flux-system", "two") })
+			w.seal()
+		}},
+		"a release of an Organization gone, its namespace not recorded": {"rb/own/app", func(w *partTwoWorld) {
+			w.editPartial(func(d map[string]any) { addChart(d, "rb", "own", "app"); delete(d, "organization_namespaces") })
+			w.seal()
+		}},
+		"a Node that is not Ready": {"Ready=False", func(w *partTwoWorld) { w.rows["node"][1]["status"] = nodeStatus("False", w.clk) }},
+		"a Node not heard since":   {"before the parent release ended", func(w *partTwoWorld) { w.rows["node"][1]["status"] = nodeStatus("True", w.clk.Add(-7*time.Minute)) }},
+		"a Node that fell silent": {"not within 15m0s", func(w *partTwoWorld) {
+			w.silent = true
+			w.raw["step.parent-release.finishedAt"] = at(w.clk.Add(-time.Hour))
+			w.rows["node"][1]["status"] = nodeStatus("True", w.clk.Add(-20*time.Minute))
+		}},
+		"no end of the parent release": {"step.parent-release.finishedAt", func(w *partTwoWorld) { delete(w.raw, "step.parent-release.finishedAt") }},
 		"another version": {"1.2.3 -> 1.2.4", func(w *partTwoWorld) {
 			w.rows["helmrelease"][1]["status"].(map[string]any)["history"] = []any{map[string]any{"status": "deployed", "chartVersion": "1.2.4"}}
 		}},
@@ -278,24 +300,10 @@ func TestPartTwoDoesNotAskForAMailAtEveryRead(t *testing.T) {
 // before the first sign-in.
 func TestPartTwoRefusesAnotherPartOne(t *testing.T) {
 	edit := func(w *partTwoWorld, change func(map[string]any), seal bool) {
-		raw, err := os.ReadFile(w.cfg.Partial)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var doc map[string]any
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			t.Fatal(err)
-		}
-		change(doc)
+		w.editPartial(change)
 		if seal {
-			if raw, err = json.Marshal(doc); err != nil {
-				t.Fatal(err)
-			}
-			if doc["seal"], _, err = sealOf(raw); err != nil {
-				t.Fatal(err)
-			}
+			w.seal()
 		}
-		w.file(w.cfg.Partial, doc)
 	}
 	cases := map[string]func(*partTwoWorld){
 		"another candidate":   func(w *partTwoWorld) { w.cfg.CandidateID = "candidate-2" },
@@ -303,11 +311,16 @@ func TestPartTwoRefusesAnotherPartOne(t *testing.T) {
 		"changed on the way": func(w *partTwoWorld) {
 			edit(w, func(d map[string]any) { d["result"] = "PASS "; d["steps"] = nil }, false)
 		},
-		"without a seal": func(w *partTwoWorld) { edit(w, func(d map[string]any) { delete(d, "seal") }, false) },
-		"another run id": func(w *partTwoWorld) { edit(w, func(d map[string]any) { d["run_id"] = "run-2" }, true) },
-		"another suite":  func(w *partTwoWorld) { edit(w, func(d map[string]any) { d["suite_git_sha"] = "ff" }, true) },
-		"a whole record": func(w *partTwoWorld) { edit(w, func(d map[string]any) { delete(d, "part") }, true) },
-		"no file":        func(w *partTwoWorld) { w.cfg.Partial += "x" },
+		"without a seal":              func(w *partTwoWorld) { w.cfg.PartialSHA256 = "" },
+		"another run id":              func(w *partTwoWorld) { edit(w, func(d map[string]any) { d["run_id"] = "run-2" }, true) },
+		"another suite":               func(w *partTwoWorld) { edit(w, func(d map[string]any) { d["suite_git_sha"] = "ff" }, true) },
+		"a whole record":              func(w *partTwoWorld) { edit(w, func(d map[string]any) { delete(d, "part") }, true) },
+		"another set of capabilities": func(w *partTwoWorld) { w.cfg.Capabilities = "multi-region" },
+		"a check of both that part one never judged": func(w *partTwoWorld) {
+			w.file(w.cfg.Manifest, map[string]any{"schema": ManifestSchema, "checks": []any{map[string]any{"id": "FND-G04", "state": StateRequired,
+				"runs_in": []string{"cloud"}, "part": "both", "implementation": "tests/acceptance/sovereign/internal/suite/x.go"}}})
+		},
+		"no file": func(w *partTwoWorld) { w.cfg.Partial += "x" },
 	}
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -323,7 +336,8 @@ func TestPartTwoRefusesAnotherPartOne(t *testing.T) {
 
 // A check of both parts passes only when it passed in both.
 func TestJoinKeepsTheWorseResult(t *testing.T) {
-	for _, c := range []struct{ one, two, want string }{{Pass, Pass, Pass}, {Fail, Pass, Fail}, {Pass, Fail, Fail}, {Pass, Skip, Skip}, {Skip, Pass, Skip}} {
+	for _, c := range []struct{ one, two, want string }{{Pass, Pass, Pass}, {Fail, Pass, Fail}, {Pass, Fail, Fail}, {Pass, Skip, Skip}, {Skip, Pass, Skip},
+		{Pass, "ERROR", "ERROR"}, {"ERROR", Fail, "ERROR"}, {"NOT-MEASURED", Skip, "NOT-MEASURED"}} {
 		if got := worseCheck(CheckResult{Status: c.one}, CheckResult{Status: c.two}).Status; got != c.want {
 			t.Errorf("%s and %s give %s, want %s", c.one, c.two, got, c.want)
 		}
@@ -337,7 +351,7 @@ func TestPartTwoRefusesALoginToACluster(t *testing.T) {
 	if err := os.WriteFile(login, []byte("clusters:\n- cluster: {server: https://x}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	good := Config{Part: runPartTwo, Partial: "p", Manifest: "m", RunIn: string(RunInCloud)}
+	good := Config{Part: runPartTwo, Partial: "p", PartialSHA256: "s", Manifest: "m", RunIn: string(RunInCloud)}
 	none := func(string) string { return "" }
 	if err := checkPart(good, none); err != nil {
 		t.Fatalf("a part two without a login is refused: %v", err)
@@ -361,6 +375,7 @@ func TestPartTwoRefusesALoginToACluster(t *testing.T) {
 		"in a cluster":    {func(*Config) {}, env("KUBERNETES_SERVICE_HOST", "192.0.2.1")},
 		"a session":       {func(c *Config) { c.Session = "s" }, none},
 		"no partial":      {func(c *Config) { c.Partial = "" }, none},
+		"no seal":         {func(c *Config) { c.PartialSHA256 = "" }, none},
 		"in itself":       {func(c *Config) { c.RunIn = string(RunInSelf) }, none},
 	}
 	for name, c := range cases {
@@ -444,5 +459,105 @@ func TestSelectForPart(t *testing.T) {
 		if err != nil || len(got) != want {
 			t.Errorf("part %q: %d checks, %v; want %d", part, len(got), err, want)
 		}
+	}
+}
+
+// addChart adds a release to those part one recorded.
+func addChart(doc map[string]any, region, namespace, release string) {
+	art := doc["artifacts"].(map[string]any)
+	art["charts"] = append(art["charts"].([]any), map[string]any{"region": region, "namespace": namespace, "release": release, "chart": "c", "version": "1.0.0", "pinned": ""})
+}
+
+// What an Organization removed between the parts is no fault of the installation.
+func TestPartTwoExcusesAnOrganizationsOwnRelease(t *testing.T) {
+	w := newPartTwoWorld(t)
+	w.editPartial(func(d map[string]any) { addChart(d, "rb", "own", "app") })
+	w.seal()
+	run, _, err := w.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := w.step(run, "every region still runs"); s.Status != Pass || !slices.Equal(s.Evidence["gone_in_organizations"].([]string), []string{"rb/own/app"}) {
+		t.Errorf("%s %s %v", s.Status, s.Error, s.Evidence)
+	}
+}
+
+// A kubelet that speaks a few minutes later is waited for.
+func TestPartTwoWaitsForANodesNextWord(t *testing.T) {
+	w := newPartTwoWorld(t)
+	w.rows["node"][1]["status"] = nodeStatus("True", w.clk.Add(-7*time.Minute))
+	w.heardIn = 4 * time.Minute
+	run, _, err := w.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := w.step(run, "answers for every region"); s.Status != Pass {
+		t.Errorf("%s: %s", s.Status, s.Error)
+	}
+}
+
+// Both wordings of the mail are known; mails of others, a console that is busy
+// and a refused code do not end the only part two.
+func TestPartTwoSignsInPastDisturbances(t *testing.T) {
+	cases := map[string]struct {
+		codes  int
+		change func(*partTwoWorld)
+	}{
+		"the notification service's wording": {3, func(w *partTwoWorld) { w.form = "notice" }},
+		"mails of others all the time":       {3, func(w *partTwoWorld) { w.foreign = true }},
+		"the first code refused":             {4, func(w *partTwoWorld) { w.refuse = 1 }},
+		"no answer at first":                 {3, func(w *partTwoWorld) { w.busy = 2 }},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newPartTwoWorld(t)
+			w.readsToEnd = 0
+			w.kid = worldNewKey
+			c.change(w)
+			run, _, err := w.run()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := w.step(run, "after the end of the chain"); s.Status != Pass || w.n != c.codes {
+				t.Errorf("%s %s, %d codes, want %d", s.Status, s.Error, w.n, c.codes)
+			}
+		})
+	}
+}
+
+func TestNamesConsole(t *testing.T) {
+	const base = "https://console.a.test/sovereign"
+	for text, want := range map[string]bool{
+		"Enter it at https://console.a.test/sovereign/login\r\n":      true,
+		"<a>https://console.a.test/sovereign/login</a>":               true,
+		"at https://console.a.test/sovereign/login.":                  true,
+		"Someone asked to sign in to a.test with this mail address.":  true,
+		"Someone asked to sign in to A.test.":                         true,
+		"Someone asked to sign in to a.test.example with":             false,
+		"Someone asked to sign in to b.a.test with":                   false,
+		"Someone asked to sign in with this mail address, not a.test": false,
+		"at https://console.a.test/login":                             false,
+		"at https://console.a.test/sovereign/login/other":             false,
+		"at https://console.a.test/sovereign/login-other":             false,
+	} {
+		if got := namesConsole(text, base); got != want {
+			t.Errorf("%q: %t", text, got)
+		}
+	}
+}
+
+// A login is recorded only when the region takes it.
+func TestWorkingLogin(t *testing.T) {
+	w := newPartTwoWorld(t)
+	sleep := func(context.Context, time.Duration) error { return nil }
+	for status, want := range map[int]bool{http.StatusOK: true, http.StatusForbidden: true, http.StatusUnauthorized: false, http.StatusBadGateway: false} {
+		w.peerStatus = status
+		digest, why := workingLogin(context.Background(), w.cfg.OldLogins, "rb.peer.kubeconfig", sleep)
+		if (digest != "") != want || (why == "") != want {
+			t.Errorf("HTTP %d: digest %q, %q", status, digest, why)
+		}
+	}
+	if digest, why := workingLogin(context.Background(), w.cfg.OldLogins, "ra.peer.kubeconfig", sleep); digest != "" || why != "" {
+		t.Errorf("no file: %q %q", digest, why)
 	}
 }

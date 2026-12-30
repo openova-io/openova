@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,7 +42,19 @@ const (
 	signInMailWait  = 5 * time.Minute
 	signInMailEvery = 5 * time.Second
 	signInIssueWait = 2 * time.Minute // the longest pause the console may ask for
+
+	signInCodes    = 3 // the codes one sign-in asks for before it fails
+	signInCalls    = 4 // the calls for one code: a console that is busy answers 429 or 5xx
+	signInRefusals = 2 // the codes tried for one request: the console ends it at the third wrong one
 )
+
+// errCodeHandedOut is a finding about the console, never a reason to try again.
+var errCodeHandedOut = errors.New("the console answered the request for a sign-in code with the code itself: " +
+	"anybody who knows the owner's address could sign in as the owner")
+
+// sixDigits is a value of six digits in an answer: not a part of a longer
+// number, a name or a fraction of a second.
+var sixDigits = regexp.MustCompile(`(?:^|[^0-9A-Za-z_.-])[0-9]{6}(?:[^0-9A-Za-z_-]|$)`)
 
 // sleeper is a wait that ends with its context.
 type sleeper func(context.Context, time.Duration) error
@@ -92,53 +105,121 @@ type issuedCode struct {
 	requestID string
 }
 
-// issue asks the console behind c to mail a code.
+// issue asks the console behind c to mail a code. A console that gives no
+// answer, or says "later", is asked again, a bounded number of times.
 func (m ownerMailbox) issue(ctx context.Context, c *api.Client, sleep sleeper, ev Evidence) (issuedCode, error) {
-	before, _, err := m.box.SignInMail(ctx, m.folder, m.address, ^uint64(0))
-	if err != nil {
-		return issuedCode{}, err
+	var before uint64
+	for read := 1; ; read++ {
+		var err error
+		if before, _, err = m.box.SignInMails(ctx, m.folder, m.address, ^uint64(0)); err == nil {
+			break
+		}
+		if read == partTwoReads || sleep(ctx, partTwoReadAgain) != nil {
+			return issuedCode{}, err
+		}
 	}
-	for try := 1; ; try++ {
+	for call := 1; ; call++ {
+		ev["requests"] = call
+		wait := partTwoReadAgain
 		res, err := c.Do(ctx, http.MethodPost, "/api/v1/auth/pin/issue", map[string]string{"email": m.address})
 		if err != nil {
-			return issuedCode{}, withoutAddress(err)
-		}
-		ev["http"], ev["requests"] = res.Status, try
-		if wait := retryAfter(res.Header); res.Status == http.StatusTooManyRequests && try == 1 && wait <= signInIssueWait {
-			if err := sleep(ctx, wait); err != nil {
+			err = withoutAddress(err)
+		} else {
+			ev["http"] = res.Status
+			var got struct {
+				OK        bool   `json:"ok"`
+				RequestID string `json:"requestId"`
+				Pin       any    `json:"pin"`
+			}
+			bad := json.Unmarshal(res.Body, &got)
+			// The code itself is never used and never recorded.
+			handed := got.Pin != nil && got.Pin != "" || sixDigits.Match(res.Body)
+			ev["code_in_answer"] = handed
+			switch {
+			case handed:
+				return issuedCode{}, errCodeHandedOut
+			case res.Status == http.StatusOK && bad == nil && got.OK:
+				return issuedCode{before: before, requestID: got.RequestID}, nil
+			}
+			err = fmt.Errorf("the console did not issue a code: HTTP %d", res.Status)
+			if !tryLater(res.Status) {
 				return issuedCode{}, err
 			}
-			continue
+			if res.Status == http.StatusTooManyRequests {
+				wait = retryAfter(res.Header)
+			}
 		}
-		var got struct {
-			OK        bool    `json:"ok"`
-			RequestID string  `json:"requestId"`
-			Pin       *string `json:"pin"`
+		if call == signInCalls || wait > signInIssueWait || sleep(ctx, wait) != nil {
+			return issuedCode{}, err
 		}
-		if res.Status != http.StatusOK || json.Unmarshal(res.Body, &got) != nil || !got.OK {
-			return issuedCode{}, fmt.Errorf("the console did not issue a code: HTTP %d", res.Status)
-		}
-		// A console set up for tests may answer with the code itself. It is
-		// never used; the record says that it was there, for its reader.
-		ev["code_in_answer"] = got.Pin != nil && *got.Pin != ""
-		return issuedCode{before: before, requestID: got.RequestID}, nil
 	}
 }
 
-// verify reads the mailed code and exchanges it for a session.
+// verify waits for the mail that answers open and exchanges its code for a
+// session. It looks at every new mail and takes only those that name this
+// console; another installation's code would be refused and spend a try.
 func (m ownerMailbox) verify(ctx context.Context, c *api.Client, open issuedCode, sleep sleeper, ev Evidence) (string, error) {
-	code, err := m.waitForCode(ctx, open.before, ev, sleep)
-	if err != nil {
-		return "", err
+	var last error
+	seen, others, refused := map[uint64]bool{}, 0, 0
+	for reads := 1; reads <= int(signInMailWait/signInMailEvery); reads++ {
+		_, mails, err := m.box.SignInMails(ctx, m.folder, m.address, open.before)
+		if err != nil {
+			last = err
+		}
+		for _, mail := range mails {
+			if seen[mail.UID] {
+				continue
+			}
+			seen[mail.UID] = true
+			if !namesConsole(mail.Text, c.Base) {
+				others++
+				continue
+			}
+			if mail.Code == "" {
+				last = errors.New("a sign-in mail of this console holds no six-digit code")
+				continue
+			}
+			session, err := m.exchange(ctx, c, open.requestID, mail.Code, ev)
+			var u unread
+			switch {
+			case err == nil:
+				ev["mailbox_reads"], ev["mails_of_others"] = reads, others
+				return session, nil
+			case errors.As(err, &u):
+				seen[mail.UID] = false // it was not judged
+			default:
+				refused++
+			}
+			last = err
+			if refused == signInRefusals {
+				return "", err
+			}
+		}
+		ev["mailbox_reads"], ev["mails_of_others"] = reads, others
+		if err := sleep(ctx, signInMailEvery); err != nil {
+			return "", err
+		}
 	}
+	if last != nil {
+		return "", fmt.Errorf("no sign-in within %s: %w", signInMailWait, last)
+	}
+	return "", fmt.Errorf("no new sign-in mail that names this console reached the mailbox within %s (%d name another)", signInMailWait, others)
+}
+
+// exchange gives the console a mailed code and returns the session.
+func (m ownerMailbox) exchange(ctx context.Context, c *api.Client, requestID, code string, ev Evidence) (string, error) {
 	res, err := c.Do(ctx, http.MethodPost, "/api/v1/auth/pin/verify",
-		map[string]string{"email": m.address, "pin": code, "requestId": open.requestID})
+		map[string]string{"email": m.address, "pin": code, "requestId": requestID})
 	if err != nil {
-		return "", withoutAddress(err)
+		return "", unread{withoutAddress(err)}
 	}
 	ev["http"] = res.Status
 	if res.Status != http.StatusOK {
-		return "", fmt.Errorf("the console refused the mailed code: HTTP %d", res.Status)
+		err := fmt.Errorf("the console refused the mailed code: HTTP %d", res.Status)
+		if tryLater(res.Status) {
+			return "", unread{err}
+		}
+		return "", err
 	}
 	for _, k := range (&http.Response{Header: res.Header}).Cookies() {
 		if k.Name == "catalyst_session" && k.Value != "" {
@@ -148,33 +229,41 @@ func (m ownerMailbox) verify(ctx context.Context, c *api.Client, open issuedCode
 	return "", errors.New("the console accepted the code and gave no session")
 }
 
-// signIn is issue and verify in one.
+// namesConsole says whether a sign-in mail is of the console at base. The
+// console's own mail names the address of its sign-in page; the mail of a
+// notification service names the installation by its domain ("sign in to ...").
+func namesConsole(text, base string) bool {
+	u, err := url.Parse(base)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	page := regexp.QuoteMeta(strings.TrimRight(base, "/") + "/login")
+	domain := regexp.QuoteMeta(strings.TrimPrefix(u.Hostname(), "console."))
+	return regexp.MustCompile(`(?i)(?:^|[^\w.-])`+page+`(?:[^\w/-]|$)`).MatchString(text) ||
+		regexp.MustCompile(`(?i)\bsign in to\s+`+domain+`(?:[^\w.-]|\.\s|\.?$)`).MatchString(text)
+}
+
+// session is verify with a new code when one is refused or does not come.
+func (m ownerMailbox) session(ctx context.Context, c *api.Client, open issuedCode, sleep sleeper, ev Evidence) (string, error) {
+	for codes := 1; ; codes++ {
+		ev["codes"] = codes
+		session, err := m.verify(ctx, c, open, sleep, ev)
+		if err == nil || codes == signInCodes || ctx.Err() != nil {
+			return session, err
+		}
+		if open, err = m.issue(ctx, c, sleep, ev); err != nil {
+			return "", err
+		}
+	}
+}
+
+// signIn is a whole sign-in: a code asked for, read and exchanged.
 func (m ownerMailbox) signIn(ctx context.Context, c *api.Client, sleep sleeper, ev Evidence) (string, error) {
 	open, err := m.issue(ctx, c, sleep, ev)
 	if err != nil {
 		return "", err
 	}
-	return m.verify(ctx, c, open, sleep, ev)
-}
-
-// waitForCode reads the mailbox until a mail newer than before is there.
-func (m ownerMailbox) waitForCode(ctx context.Context, before uint64, ev Evidence, sleep sleeper) (string, error) {
-	var last error
-	for reads := 1; reads <= int(signInMailWait/signInMailEvery); reads++ {
-		ev["mailbox_reads"] = reads
-		_, code, err := m.box.SignInMail(ctx, m.folder, m.address, before)
-		if code != "" {
-			return code, nil
-		}
-		last = err
-		if err := sleep(ctx, signInMailEvery); err != nil {
-			return "", err
-		}
-	}
-	if last != nil {
-		return "", fmt.Errorf("no sign-in code within %s: %w", signInMailWait, last)
-	}
-	return "", fmt.Errorf("no new sign-in mail reached the mailbox within %s", signInMailWait)
+	return m.session(ctx, c, open, sleep, ev)
 }
 
 // whoami is the console's answer about a session.
@@ -193,7 +282,10 @@ func judgeOwner(ctx context.Context, c *api.Client, address, consoleURL, deploym
 	var who whoami
 	res, err := c.Do(ctx, http.MethodGet, "/api/v1/whoami", nil)
 	if err != nil {
-		return who, withoutAddress(err)
+		return who, unread{withoutAddress(err)}
+	}
+	if tryLater(res.Status) {
+		return who, unread{fmt.Errorf("GET /api/v1/whoami: HTTP %d", res.Status)}
 	}
 	if res.Status != http.StatusOK || json.Unmarshal(res.Body, &who) != nil {
 		return who, fmt.Errorf("the console does not know the session: HTTP %d", res.Status)

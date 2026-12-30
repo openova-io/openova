@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
@@ -44,7 +45,7 @@ func (p *partTwo) rows(ctx context.Context, kind string, ev Evidence) (rows []cl
 			Age      float64       `json:"ageSeconds"`
 			Clusters []string      `json:"clusters"`
 		}
-		if _, err := p.r.api.Get(ctx, path+q, &body); err != nil {
+		if _, err := p.get(ctx, path+q, &body); err != nil {
 			return nil, nil, err
 		}
 		ev[kind+"_age_seconds"] = body.Age
@@ -115,7 +116,7 @@ func (p *partTwo) perRegion(rows []clusterRow) (map[string]int, []string) {
 func (p *partTwo) regions(ctx context.Context) bool {
 	return p.r.step("D0", "D0.26", "the console's API answers for every region of part one: its releases and its nodes", func(ev Evidence) error {
 		path := "/api/v1/sovereigns/" + url.PathEscape(p.r.dep) + "/regions"
-		res, err := p.r.api.Get(ctx, path, nil)
+		res, err := p.get(ctx, path, nil)
 		if err != nil {
 			return err
 		}
@@ -133,24 +134,98 @@ func (p *partTwo) regions(ctx context.Context) bool {
 		if p.clusters, err = clustersOfRegions(p.r.dep, p.one.Regions, clusters); err != nil {
 			return err
 		}
-		nodes, _, err := p.rows(ctx, "node", ev)
-		if err != nil {
+		n, none := p.perRegion(p.releaseRows)
+		ev["releases"] = n
+		if len(none) > 0 {
+			return fmt.Errorf("no releases of region %s in the answer", strings.Join(none, ", "))
+		}
+		if err := p.heard(ctx, ev); err != nil {
 			return err
 		}
-		var errs []error
-		for kind, rows := range map[string][]clusterRow{"releases": p.releaseRows, "nodes": nodes} {
-			n, none := p.perRegion(rows)
-			ev[kind] = n
-			if len(none) > 0 {
-				errs = append(errs, fmt.Errorf("no %s of region %s in the answer", kind, strings.Join(none, ", ")))
+		// The releases are read again: the first rows may be older than that proof.
+		p.releaseRows, _, err = p.rows(ctx, "helmrelease", ev)
+		return err
+	})
+}
+
+// The console's list route keeps a region's last rows, without a word, after
+// it lost the region, and its ageSeconds is the time since the last change of
+// an object, not the age of the answer. So the rows must prove their own age:
+// a kubelet writes the time of its last word into the Ready condition of its
+// Node, at least every five minutes.
+const (
+	nodeHeardWithin = 15 * time.Minute
+	nodeClockAhead  = 5 * time.Minute // the clocks of a Node and of the gate may differ
+	nodeHeardWait   = 10 * time.Minute
+)
+
+// heard waits until every region shows one Node that is Ready and was heard
+// after the parent release ended, a few minutes ago at most.
+func (p *partTwo) heard(ctx context.Context, ev Evidence) error {
+	key := parentReleaseStep + "finishedAt"
+	released, err := time.Parse(time.RFC3339, p.status.Raw[key])
+	if err != nil {
+		return fmt.Errorf("%s of the status record is %q, not a time: no answer can be shown to be younger", key, p.status.Raw[key])
+	}
+	return p.until(ctx, nodeHeardWait, partTwoPoll, func() (bool, string) {
+		nodes, _, err := p.rows(ctx, "node", ev)
+		if err != nil {
+			return false, err.Error()
+		}
+		n, _ := p.perRegion(nodes)
+		ev["nodes"] = n
+		last, silent := map[string]string{}, []string{}
+		for _, r := range p.one.Regions {
+			why := "no nodes of region " + r + " in the answer"
+			for _, row := range nodes {
+				if p.clusters[row.cluster] != r {
+					continue
+				}
+				var at string
+				if at, why = nodeHeard(row.Object, released, p.now()); why == "" {
+					last[r] = at
+					break
+				}
+				why = "region " + r + ": Node " + row.Name() + " " + why
+			}
+			if why != "" {
+				silent = append(silent, why)
 			}
 		}
-		return errors.Join(errs...)
+		ev["last_heard"] = last
+		return len(silent) == 0, strings.Join(silent, "; ")
 	})
+}
+
+// nodeHeard says when the Node was last heard, and why that proves nothing: ""
+// when it is Ready and was heard after released and lately.
+func nodeHeard(node kube.Object, released, now time.Time) (at, why string) {
+	for _, c := range node.Objects("status", "conditions") {
+		if c.Str("type") != "Ready" {
+			continue
+		}
+		at = c.Str("lastHeartbeatTime")
+		t, err := time.Parse(time.RFC3339, at)
+		switch {
+		case c.Str("status") != "True":
+			return at, fmt.Sprintf("is Ready=%s, last heard at %q", c.Str("status"), at)
+		case err != nil:
+			return at, fmt.Sprintf("was last heard at %q, which is no time", at)
+		case !t.After(released):
+			return at, "was last heard at " + at + ", before the parent release ended"
+		case now.Sub(t) > nodeHeardWithin || t.Sub(now) > nodeClockAhead:
+			return at, "was last heard at " + at + ", not within " + nodeHeardWithin.String()
+		}
+		return at, ""
+	}
+	return "", "has no Ready condition"
 }
 
 // sameRelease holds the chart versions that run now against those part one
 // recorded: the two parts must have judged one installation of one release.
+// What must be there is part one's own sealed list of this installation. A
+// release of it that is gone fails, but in the namespace of an Organization,
+// which its people change at will; part one recorded those namespaces too.
 func (p *partTwo) sameRelease() bool {
 	return p.r.step("D0", "D0.27", "every region still runs the chart versions part one recorded", func(ev Evidence) error {
 		if p.one.Artifacts == nil || len(p.one.Artifacts.Charts) == 0 {
@@ -158,26 +233,30 @@ func (p *partTwo) sameRelease() bool {
 		}
 		now := map[string]string{}
 		for _, row := range p.releaseRows {
-			if v := deployedChartVersion(row.Object); v != "" {
-				now[p.clusters[row.cluster]+"/"+row.Namespace()+"/"+row.Name()] = v
-			}
+			now[p.clusters[row.cluster]+"/"+row.Namespace()+"/"+row.Name()] = deployedChartVersion(row.Object)
 		}
 		same := map[string]int{}
-		var other, gone []string
+		other, gone, theirs := []string{}, []string{}, []string{}
 		for _, c := range p.one.Artifacts.Charts {
 			key := c.Region + "/" + c.Namespace + "/" + c.Release
 			switch v, ok := now[key]; {
+			case !ok && slices.Contains(p.one.OrganizationNamespaces[c.Region], c.Namespace):
+				theirs = append(theirs, key)
 			case !ok:
 				gone = append(gone, key)
 			case v != c.Version:
-				other = append(other, key+" "+c.Version+" -> "+v)
+				other = append(other, key+" "+nonEmpty(c.Version, "none deployed")+" -> "+nonEmpty(v, "none deployed"))
 			default:
 				same[c.Region]++
 			}
 		}
 		slices.Sort(other)
 		slices.Sort(gone)
-		ev["same"], ev["not_found"], ev["other_version"] = same, gone, other
+		slices.Sort(theirs)
+		ev["same"], ev["gone"], ev["gone_in_organizations"], ev["other_version"] = same, gone, theirs, other
+		if len(gone) > 0 {
+			return fmt.Errorf("%d releases that part one recorded are gone: %s", len(gone), trunc(strings.Join(gone, "; "), 600))
+		}
 		if len(other) > 0 {
 			return fmt.Errorf("%d releases run another version than in part one: %s", len(other), strings.Join(other, "; "))
 		}
