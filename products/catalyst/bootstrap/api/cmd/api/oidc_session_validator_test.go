@@ -16,6 +16,8 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgconsole"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // TestMakeSessionValidator_AcceptsOnlyASession: the OpenID provider signs a
@@ -75,5 +77,16 @@ func TestNewOIDCProvider_IsWiredToTheRealmsBroker(t *testing.T) {
 	}
 	if p.ExpectedClientID != "catalyst-pin" || !p.OrganizationConsole("console.a.example") || p.OrganizationConsole("console.b.example") {
 		t.Errorf("client %q, or the index of consoles is not asked", p.ExpectedClientID)
+	}
+}
+
+// Without the cache of the regions' routes no Organization's console is asked.
+func TestSignInStep_WithoutTheCacheNoConsoleIsAsked(t *testing.T) {
+	x := orgconsole.New()
+	x.Replace([]store.TenantRegistration{{
+		Host: "console.acme.pool.test", TenantID: "tnt-acme", TenantKind: store.TenantKindOrg, OrganizationNamespace: "acme", ServesSignInStep: true,
+	}})
+	if !x.ServesSignInStep("console.acme.pool.test") || signInStep(x, nil)("console.acme.pool.test") {
+		t.Error("the console is asked although nobody knows which route answers there")
 	}
 }

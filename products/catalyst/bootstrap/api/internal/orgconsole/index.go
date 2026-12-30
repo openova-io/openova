@@ -82,9 +82,9 @@ func (x *Index) Get(host string) (store.TenantRegistration, bool) {
 	return t, ok
 }
 
-// ServesSignInStep says whether the sign-in bridge may send a browser to host:
-// host is written as the index writes it, is the console of an Organization,
-// and the Organization's object reports that this installation answers the
+// ServesSignInStep is the index's part of SignInStep: host is written as the
+// index writes it, is the console of an Organization, and the Organization's
+// object reports that this installation answers the
 // browser step there (servesSignInStep). A console known from a pipeline record
 // alone never qualifies: the platform writes no route for an Organization's own
 // domain, and its owner decides where that name points. It starts no rebuild:

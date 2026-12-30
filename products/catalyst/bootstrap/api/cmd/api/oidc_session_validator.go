@@ -17,12 +17,15 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
+	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/oidcprovider"
 )
 
@@ -40,6 +43,17 @@ func newOIDCProvider(issuerURL, clientSecret string, signer *handoverjwt.Signer,
 		SessionSubjectFromCookie: makeSessionValidator(signer, handler.SessionIssuer(), log),
 		OrganizationConsole:      organizationConsole,
 	}
+}
+
+// signInStep is what the provider asks before it sends a browser to the console
+// of an Organization: the console index and the routes the cache f holds of
+// every region. Without the cache no such console is asked.
+func signInStep(tenants *handler.TenantIndex, f *k8scache.Factory) func(host string) bool {
+	if f == nil {
+		return tenants.SignInStep(nil, 0)
+	}
+	regions := strings.FieldsFunc(os.Getenv("CATALYST_CONFIGURED_REGIONS"), func(c rune) bool { return c == ',' || c == ' ' })
+	return tenants.SignInStep(f, len(regions))
 }
 
 // makeSessionValidator returns a closure satisfying
