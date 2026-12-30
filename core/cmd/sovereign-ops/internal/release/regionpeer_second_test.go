@@ -21,8 +21,8 @@ type three struct {
 	c      map[string]*fakeCluster
 	fuse   *fuse
 	loses  func(data map[string]interface{}) bool // a write OpenBao confirms and does not keep
-	ended  map[string]time.Time // when a region ended the parent's login
-	copies map[string][]string  // the logins the parent's reads were given, by region
+	ended  map[string]time.Time                   // when a region ended the parent's login
+	copies map[string][]string                    // the logins the parent's reads were given, by region
 }
 
 // fuse lets left writes pass and fails the next one, before it takes effect or
