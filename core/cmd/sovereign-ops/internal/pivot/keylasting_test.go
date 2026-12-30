@@ -517,34 +517,50 @@ func TestNoKeyWorks(t *testing.T) {
 	}
 }
 
-// TestOvertakenRun: a run whose Lease ended while it rolled the nodes comes back
-// to a record that another run wrote, and stops.
+// TestOvertakenRun: a run whose Lease ended while it rolled the nodes, or in the
+// moment before a write of the record, comes back to a record that another run
+// wrote, and stops.
 func TestOvertakenRun(t *testing.T) {
-	c := newCkWorld(t)
-	c.unchecked = true
-	roll, nested := c.opts.roll, false
-	var rec string
-	c.opts.roll = func(ctx context.Context, args []string) (int, string, error) {
-		if !nested && c.saga().Step == 6 && c.saga().MovedAt != "" {
-			nested = true
-			c.now = c.now.Add(50 * time.Minute) // longer than the Lease of 38 minutes
-			c.knows(key3Fix, "entered", "u")
-			c.enter(key3Fix, false)
-			for i := 0; i < 3; i++ {
-				c.check()
-				c.now = c.now.Add(11 * time.Minute)
+	for _, where := range []string{"in the roll", "before a write"} {
+		t.Run(where, func(t *testing.T) {
+			c, nested, rec := newCkWorld(t), false, ""
+			c.unchecked = true
+			overtake := func() {
+				if nested || c.saga().Step != 6 || c.saga().MovedAt == "" {
+					return
+				}
+				nested = true
+				c.now = c.now.Add(50 * time.Minute) // longer than the Lease of 38 minutes
+				c.knows(key3Fix, "entered", "u")
+				c.enter(key3Fix, false)
+				for i := 0; i < 3; i++ {
+					c.check()
+					c.now = c.now.Add(11 * time.Minute)
+				}
+				rec = jsonOf(c.kv[c.ownPath()+"-minted"])
 			}
-			rec = jsonOf(c.kv[c.ownPath()+"-minted"])
-		}
-		return roll(ctx, args)
-	}
-	c.slot()
-	if !nested || c.saga().KeyID == "" || jsonOf(c.kv[c.ownPath()+"-minted"]) != rec {
-		t.Fatalf("the overtaken run wrote the record: %v", c.err)
-	}
-	c.unchecked = false
-	c.until(hour, 30*day, "settled", func() bool { return c.state() == ckSettled })
-	if c.inUse() != key3Fix["access_key"] || c.cloud.has() != "entered" {
-		t.Errorf("in use %s, the cloud has %s", c.cloud.name(c.inUse()), c.cloud.has())
+			if where == "in the roll" {
+				roll := c.opts.roll
+				c.opts.roll = func(ctx context.Context, args []string) (int, string, error) {
+					overtake()
+					return roll(ctx, args)
+				}
+			} else {
+				c.paused = func(path string) {
+					if path == c.ownPath()+"-minted" {
+						overtake()
+					}
+				}
+			}
+			c.slot()
+			if !nested || c.saga().KeyID == "" || jsonOf(c.kv[c.ownPath()+"-minted"]) != rec {
+				t.Fatalf("the overtaken run wrote the record (overtaken %v): %v", nested, c.err)
+			}
+			c.unchecked = false
+			c.until(hour, 30*day, "settled", func() bool { return c.state() == ckSettled })
+			if c.inUse() != key3Fix["access_key"] || c.cloud.has() != "entered" {
+				t.Errorf("in use %s, the cloud has %s", c.cloud.name(c.inUse()), c.cloud.has())
+			}
+		})
 	}
 }

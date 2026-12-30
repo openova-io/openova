@@ -227,6 +227,7 @@ type ckWorld struct {
 
 	failGet func(path string) bool
 	failPut func(path string, data map[string]interface{}) bool
+	paused  func(path string) // before a write reaches the store
 	onPut   func(path string, data map[string]interface{})
 
 	// die ends the process after the n-th effect; 0 never.
@@ -395,6 +396,9 @@ func (c *ckWorld) getVersion(ctx context.Context, path string) (map[string]inter
 
 func (c *ckWorld) put(ctx context.Context, path string, data map[string]interface{}) error {
 	c.alive()
+	if c.paused != nil {
+		c.paused(path)
+	}
 	if c.failPut != nil && c.failPut(path, data) {
 		return ops.Transient(errors.New("POST " + path + ": HTTP 503 sealed"))
 	}
@@ -407,6 +411,9 @@ func (c *ckWorld) put(ctx context.Context, path string, data map[string]interfac
 }
 
 func (c *ckWorld) putVersion(ctx context.Context, path string, data map[string]interface{}, version int) error {
+	if c.paused != nil {
+		c.paused(path)
+	}
 	if c.versions[path] != version {
 		return errVersion
 	}
