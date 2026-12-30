@@ -230,6 +230,9 @@ var variableClasses = map[string]varClass{
 	// The API's processor request (SVC-620): no module line writes it; the
 	// sovereign-admin sets one for the Sovereign, whose API may move to a new region.
 	"CATALYST_API_CPU_REQUEST": classCopied,
+	// The Secret the kit's object store takes its login from: one word for the
+	// Sovereign, whose object store is this one or is not.
+	"SEAWEEDFS_LOGIN_SECRET": classCopied,
 	// Another region's name, the same in every region and in no module line
 	// that counts or indexes the regions (crossRegionKeys).
 	"SOVEREIGN_WRITER_REGION_ID": classCopied, "QA_PRIMARY_REGION": classCopied,

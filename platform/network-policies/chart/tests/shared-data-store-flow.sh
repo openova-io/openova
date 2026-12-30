@@ -26,6 +26,11 @@
 #       object store of their backups: the host of objectStorageEndpoint on
 #       its port and the S3 gateway of SeaweedFS, which admits them. Without
 #       an endpoint only the gateway is named.
+#   F7  The other readers of the Secret object-storage reach that gateway too,
+#       each by its own label and none by its namespace: the snapshot and the
+#       restore drill of OpenBao, the provider pod of Crossplane, the instance
+#       pods of the ops-records database. Both sides are written: the gateway
+#       admits them, and the two namespaces with an egress rule let them out.
 #
 # Usage: bash tests/shared-data-store-flow.sh [CHART_DIR]
 # Needs: bash, helm, yq v4. No cluster.
@@ -143,6 +148,33 @@ got="$(yq ea -o=json -I=0 '[select(.metadata.name == "allow-seaweedfs") | (.spec
 want="$(printf '%s' "[{\"fromEndpoints\":[{\"matchLabels\":$instance}],\"toPorts\":[{\"ports\":[{\"port\":\"8333\",\"protocol\":\"TCP\"}]}]}]" | yq -o=json -I=0 'sort_keys(..)')"
 [ "$got" = "$want" ] && pass "F6 the S3 gateway admits exactly the instance pods of shared-data" \
   || fail "F6 the S3 gateway admits $got from shared-data, want $want"
+
+# F7 — the readers that are neither Harbor, Velero nor a shared database.
+render "seaweedfs,openbao,crossplane-system" "$TMP/readers.yaml"
+gwports='[{"ports":[{"port":"8333","protocol":"TCP"}]}]'
+snapshot='{"io.kubernetes.pod.namespace":"openbao","app.kubernetes.io/name":"openbao-backup"}'
+drill='{"io.kubernetes.pod.namespace":"openbao","app.kubernetes.io/name":"openbao-restore-drill"}'
+state='{"io.kubernetes.pod.namespace":"crossplane-system","pkg.crossplane.io/provider":"provider-opentofu"}'
+records='{"io.kubernetes.pod.namespace":"ops-records","cnpg.io/podRole":"instance"}'
+got="$(yq ea -o=json -I=0 '[select(.metadata.name == "allow-seaweedfs") | (.specs // [.spec])[] | .ingress[] | select(.toPorts[].ports[].port == "8333") | .fromEndpoints[].matchLabels | select(."io.kubernetes.pod.namespace" == "openbao" or ."io.kubernetes.pod.namespace" == "crossplane-system" or ."io.kubernetes.pod.namespace" == "ops-records")] | sort_keys(..) | sort_by(to_json)' "$TMP/readers.yaml")"
+want="$(printf '%s' "[$snapshot,$drill,$state,$records]" | yq -o=json -I=0 'sort_keys(..) | sort_by(to_json)')"
+[ "$got" = "$want" ] && pass "F7 the S3 gateway admits the four other readers, each by its label" \
+  || fail "F7 the S3 gateway admits $got from openbao, crossplane-system and ops-records, want $want"
+dials() { # <allow object> <label key> <label value>: the rules of that pod's own spec that dial the store
+  yq ea -o=json -I=0 "[select(.metadata.name == \"$1\") | .specs[] | select(.endpointSelector.matchLabels.\"$2\" == \"$3\") | .egress[] | select(.toEndpoints[].matchLabels.\"io.kubernetes.pod.namespace\" == \"seaweedfs\")] | sort_keys(..)" "$TMP/readers.yaml"
+}
+want="$(printf '%s' "[{\"toEndpoints\":[{\"matchLabels\":{\"io.kubernetes.pod.namespace\":\"seaweedfs\"}}],\"toPorts\":$gwports}]" | yq -o=json -I=0 'sort_keys(..)')"
+for line in "allow-openbao app.kubernetes.io/name openbao-backup" "allow-openbao app.kubernetes.io/name openbao-restore-drill" "allow-crossplane-system pkg.crossplane.io/provider provider-opentofu"; do
+  # shellcheck disable=SC2086 # three words on purpose
+  got="$(dials $line)"
+  [ "$got" = "$want" ] && pass "F7 ${line%% *}: ${line##* } may dial the S3 gateway on 8333" \
+    || fail "F7 ${line%% *}: ${line##* } may dial $got at the store, want $want"
+done
+for line in "allow-openbao 2" "allow-crossplane-system 1"; do
+  n="$(yq ea "[select(.metadata.name == \"${line% *}\") | .specs[] | .egress[] | .toEndpoints[] | select(.matchLabels.\"io.kubernetes.pod.namespace\" == \"seaweedfs\")] | length" "$TMP/readers.yaml")"
+  [ "$n" = "${line#* }" ] && pass "F7 ${line% *} names the store $n time(s): no other pod of the namespace may dial it" \
+    || fail "F7 ${line% *} names the store $n times, want ${line#* }"
+done
 
 if [ "$fails" -ne 0 ]; then
   printf '%d check(s) failed: the store does not reach the shared databases by exactly one flow\n' "$fails"

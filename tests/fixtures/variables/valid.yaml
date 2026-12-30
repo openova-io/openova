@@ -89,6 +89,7 @@ data:
   QA_PRIMARY_REGION: kit-value
   REGION_CLOUD_ROUTES: kit-value
   REGION_POD_CIDR: kit-value
+  SEAWEEDFS_LOGIN_SECRET: kit-value
   SECONDARY_EDGE_SUSPEND: kit-value
   SECONDARY_HR_SUSPEND: kit-value
   SOVEREIGN_BCP_TOPOLOGY: kit-value

@@ -190,6 +190,8 @@ var n164Edges = []n164Edge{
 	{from: "cnpg/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "org-services/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "chargeback/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "ate-system/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "ops-records/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "shared-data", to: "openbao", port: 8200},
 	{from: "shared-data", to: "openbao", port: 8202},
 	{from: "shared-data", to: "entity:kube-apiserver", port: 443},
