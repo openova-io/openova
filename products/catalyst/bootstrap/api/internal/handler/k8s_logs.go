@@ -12,14 +12,14 @@
 // string in the payload.
 //
 // Why a WebSocket and not SSE?
-//   1. SSE forces UTF-8 + line-buffered framing; binary log payloads
-//      (anything that prints a NUL or invalid UTF-8 byte) round-trips
-//      cleanly only on a binary WS frame.
-//   2. Browsers reconnect WS more aggressively than SSE; the
-//      `?since=<rfc3339>` query param lets the client resume without
-//      seeing duplicates.
-//   3. Symmetric framing — future control messages (e.g. "follow off
-//      now", "increase tailLines") naturally fit on the same channel.
+//  1. SSE forces UTF-8 + line-buffered framing; binary log payloads
+//     (anything that prints a NUL or invalid UTF-8 byte) round-trips
+//     cleanly only on a binary WS frame.
+//  2. Browsers reconnect WS more aggressively than SSE; the
+//     `?since=<rfc3339>` query param lets the client resume without
+//     seeing duplicates.
+//  3. Symmetric framing — future control messages (e.g. "follow off
+//     now", "increase tailLines") naturally fit on the same channel.
 //
 // Auth contract (REUSES `auth.RequireSession` middleware):
 //
@@ -54,6 +54,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	catauth "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sessionend"
 )
 
 // k8sLogsUpgrader is the package-level upgrader. CheckOrigin is
@@ -61,9 +62,9 @@ import (
 // here. The catalyst-api fronts a tightly-scoped HTTPRoute; the
 // browser SPA is the only legitimate caller.
 var k8sLogsUpgrader = websocket.Upgrader{
-	ReadBufferSize:  4096,
-	WriteBufferSize: 4096,
-	CheckOrigin:     func(*http.Request) bool { return true },
+	ReadBufferSize:   4096,
+	WriteBufferSize:  4096,
+	CheckOrigin:      func(*http.Request) bool { return true },
 	HandshakeTimeout: 10 * time.Second,
 }
 
@@ -195,7 +196,8 @@ func openLogStream(ctx context.Context, core kubernetes.Interface, ns, pod strin
 //   - kubelet returns EOF (clean close 1000)
 //   - kubelet returns error (close 1011 with error message)
 //   - WebSocket write fails (transport gone)
-//   - request context is cancelled (e.g. browser closed tab)
+//   - request context is cancelled (the browser closed the tab, or the key
+//     of the session was replaced: package sessionend)
 func pumpKubeletToWS(ctx context.Context, conn *websocket.Conn, stream io.ReadCloser, log logger) {
 	scanner := bufio.NewScanner(stream)
 	// Logs may carry long lines (stack traces, JSON blobs); bump
@@ -216,7 +218,7 @@ func pumpKubeletToWS(ctx context.Context, conn *websocket.Conn, stream io.ReadCl
 		}
 	}()
 
-	for scanner.Scan() {
+	for scanner.Scan() && ctx.Err() == nil {
 		line := scanner.Bytes()
 		// Append a trailing newline so the consumer can render
 		// log lines verbatim into a terminal without a per-line
@@ -229,7 +231,7 @@ func pumpKubeletToWS(ctx context.Context, conn *websocket.Conn, stream io.ReadCl
 			return
 		}
 	}
-	if err := scanner.Err(); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
+	if err := scanner.Err(); err != nil && ctx.Err() == nil && !errors.Is(err, io.EOF) {
 		if log != nil {
 			log.Warn("k8s logs: kubelet stream error", "err", err)
 		}
@@ -243,7 +245,7 @@ func pumpKubeletToWS(ctx context.Context, conn *websocket.Conn, stream io.ReadCl
 	// Clean EOF.
 	_ = conn.WriteControl(
 		websocket.CloseMessage,
-		websocket.FormatCloseMessage(websocket.CloseNormalClosure, "kubelet stream ended"),
+		sessionend.CloseFrame(ctx, websocket.CloseNormalClosure, "kubelet stream ended"),
 		time.Now().Add(time.Second),
 	)
 }

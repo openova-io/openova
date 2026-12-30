@@ -2003,6 +2003,7 @@ spec:
       # SOV-151: the hand-over switch is HANDOVER_AUTO of the variables; a Sovereign
       # whose variables predate that key keeps reading the kit key FIRE_CUTOVER_ON_HANDOVER.
       fireCutoverOnHandover: ${HANDOVER_AUTO:=${FIRE_CUTOVER_ON_HANDOVER:-true}}
+      cutoverReleaseAfterHours: ${PARENT_RELEASE_AFTER_HOURS:=0}
       # #4971 — keep catalyst-api OFF the driverless control-plane node on every
       # fresh Sovereign. catalyst-api mounts two RWO Huawei-EVS PVCs whose CSI
       # node-plugin (evs.csi.huaweicloud.com) runs ONLY on workers; with

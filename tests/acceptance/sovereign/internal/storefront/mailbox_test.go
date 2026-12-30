@@ -156,3 +156,35 @@ func TestCodeFrom(t *testing.T) {
 		}
 	}
 }
+
+// Every new sign-in mail is returned, the newest first, with its text: whose it
+// is, is the caller's to judge.
+func TestMailboxReturnsEveryNewSignInMail(t *testing.T) {
+	ctx := context.Background()
+	s := &imapServer{box: map[int][2]string{
+		1: {"owner@mail.test", "Your OpenOva sign-in code is:\r\n\r\n  111111\r\n"},
+		2: {"owner@mail.test", "Your sign-in code: 222222\r\nEnter it at https://console.a.te=\r\nst/login\r\n"},
+		3: {"another@mail.test", "Your sign-in code: 333333\r\n"},
+		4: {"owner@mail.test", "no code\r\n"},
+	}}
+	newest, mails, err := s.mailbox("pw").SignInMails(ctx, "OTP", "owner@mail.test", 1)
+	if err != nil || newest != 4 || len(mails) != 2 {
+		t.Fatalf("newest %d, %d mails, %v", newest, len(mails), err)
+	}
+	if mails[0].UID != 4 || mails[0].Code != "" || mails[1].Code != "222222" || !strings.Contains(mails[1].Text, "https://console.a.test/login") {
+		t.Errorf("mails: %+v", mails)
+	}
+	if newest, mails, err = s.mailbox("pw").SignInMails(ctx, "OTP", "owner@mail.test", ^uint64(0)); newest != 4 || len(mails) != 0 || err != nil {
+		t.Errorf("the highest UID alone: %d, %d mails, %v", newest, len(mails), err)
+	}
+	for i := 5; i < 40; i++ {
+		s.box[i] = [2]string{"owner@mail.test", "Your sign-in code: 444444\r\n"}
+	}
+	if newest, mails, err = s.mailbox("pw").SignInMails(ctx, "OTP", "owner@mail.test", 4); newest != 39 || len(mails) != signInMailsRead || mails[0].UID != 39 || err != nil {
+		t.Errorf("many: %d, %d mails, %v", newest, len(mails), err)
+	}
+	s.fail = "UID FETCH"
+	if _, _, err = s.mailbox("pw").SignInMails(ctx, "OTP", "owner@mail.test", 4); err == nil || strings.Contains(err.Error(), "owner@") {
+		t.Errorf("a refused FETCH: %v", err)
+	}
+}

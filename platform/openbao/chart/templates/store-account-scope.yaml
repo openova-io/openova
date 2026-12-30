@@ -23,8 +23,10 @@ Who is let in:
   - Flux: kustomize-controller and helm-controller;
   - the node upgrade controller (bp-system-upgrade-controller) for the Jobs
     of its own two plan accounts in kube-system, and for nothing else;
-  - the hand-over's account handover-peer in kube-system for a new token
-    Secret of itself (the hand-over renews it), and for nothing else;
+  - the accounts handover-peer and region-peer in kube-system for a new
+    token Secret of region-peer, and for nothing else: the release from the
+    parent makes the installation's own login of the region with the one and
+    makes it anew with the other;
   - the secret operator (kubernetesAuth.serviceAccountName in
     kubernetesAuth.serviceAccountNamespace) for a token of the account
     flux-system/eso-reader, with which the one SecretStore of these
@@ -139,12 +141,13 @@ spec:
         request.userInfo.username == 'system:serviceaccount:kube-system:system-upgrade' &&
         request.namespace == 'kube-system' && variables.resource == 'jobs' &&
         variables.account in ['node-ssh-trust', 'api-admission-gate']
-    - name: renewsHandoverPeer
+    - name: makesRegionPeer
       expression: >-
         request.operation == 'CREATE' &&
-        request.userInfo.username == 'system:serviceaccount:kube-system:handover-peer' &&
+        request.userInfo.username in ['system:serviceaccount:kube-system:handover-peer',
+        'system:serviceaccount:kube-system:region-peer'] &&
         request.namespace == 'kube-system' && variables.resource == 'secrets' &&
-        object.metadata.?annotations[?'kubernetes.io/service-account.name'].orValue('') == 'handover-peer'
+        object.metadata.?annotations[?'kubernetes.io/service-account.name'].orValue('') == 'region-peer'
     - name: readsForSecretOperator
       expression: >-
         variables.isToken && request.operation == 'CREATE' &&
@@ -154,7 +157,7 @@ spec:
     - expression: >-
         variables.resource != 'secrets' ||
         object.?type.orValue('') != 'kubernetes.io/service-account-token' ||
-        variables.letIn || variables.renewsHandoverPeer
+        variables.letIn || variables.makesRegionPeer
       reason: Forbidden
       messageExpression: >-
         'a service-account token Secret in namespace ' + request.namespace +

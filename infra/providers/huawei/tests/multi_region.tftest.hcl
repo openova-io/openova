@@ -1622,6 +1622,7 @@ run "worst_case_user_data_fits_the_api_limit" {
       "ORIGIN_REGISTRY_CA_B64"             = ""
       "ORIGIN_REGISTRY_HOST"               = "registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
       "ORIGIN_REGISTRY_SCHEME"             = "https"
+      "PARENT_RELEASE_AFTER_HOURS"         = "0"
       "REGISTRY_HOST"                      = "registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
       "REGISTRY_PATH_CHARTS"               = "openova-io"
       "REGISTRY_PATH_NODE_ARTIFACTS"       = "node-artifacts"

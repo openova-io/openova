@@ -39,9 +39,6 @@ const (
 	// a path outside it is refused after the parent has released, and the
 	// finalise call cannot be repeated.
 	reportPath = "catalyst/tofu/parent-report"
-	// peerTokenPath is where access-revoke keeps a peer region's re-issued
-	// handover-peer token.
-	peerTokenPath = "catalyst/tofu/handover-peer/"
 )
 
 // parentObjects are the API paths of the parent's bootstrap access, in every
@@ -112,6 +109,7 @@ func (r *releaser) steps() []step {
 	return []step{
 		{name: "credential-revoke", holds: r.credentialHolds, do: r.credentialRevoke},
 		{name: "access-revoke", holds: r.accessHolds, do: r.accessRevoke},
+		{name: "session-key-renew", holds: r.sessionKeyHolds, do: r.sessionKeyRenew},
 		{name: "release-call", holds: r.releaseHolds, do: r.releaseCall},
 		{name: "custody-proof", holds: r.proofHolds, do: r.custodyProof},
 	}
@@ -507,14 +505,13 @@ func (r *releaser) bringUpRegions(ctx context.Context) ([]bringup.Region, error)
 		default:
 			continue
 		}
-		rec, err := r.bao.get(ctx, peerTokenPath+g.name)
+		held, err := r.peerLogin(ctx, g.name)
 		if err != nil {
 			return nil, err
 		}
 		c := g.c
-		if tok, _ := rec["token"].(string); strings.TrimSpace(tok) != "" {
-			r.red.add(tok)
-			c = g.withToken(tok)
+		if held.token != "" {
+			c = g.withToken(held.token)
 		}
 		out = append(out, bringup.Region{Name: g.name, API: c})
 	}
@@ -703,14 +700,16 @@ func (r *releaser) credentialHolds(ctx context.Context) (bool, string, error) {
 	return false, "the cloud accepts the bootstrap key again", nil
 }
 
-// reached is a region reached with the token the Sovereign holds for it.
+// reached is a region reached with the token the Sovereign holds for it; the
+// token is empty for the own region.
 type reached struct {
-	name string
-	c    cluster
+	name  string
+	c     cluster
+	token string
 }
 
-// regions are the own region and every peer reached with its stored
-// handover-peer token; missing names the peers with no stored token.
+// regions are the own region and every peer reached with its own login
+// (regionpeer.go); missing names the peers with no stored one.
 func (r *releaser) regions(ctx context.Context) ([]reached, []region, []string, error) {
 	peers, err := r.d.peers(r.kit)
 	if err != nil {
@@ -719,36 +718,30 @@ func (r *releaser) regions(ctx context.Context) ([]reached, []region, []string, 
 	out := []reached{{name: r.kit.self, c: r.d.cluster}}
 	var missing []string
 	for _, g := range peers {
-		rec, err := r.bao.get(ctx, peerTokenPath+g.name)
+		held, err := r.peerLogin(ctx, g.name)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		tok, _ := rec["token"].(string)
-		if strings.TrimSpace(tok) == "" {
+		if held.token == "" {
 			missing = append(missing, g.name)
 			continue
 		}
-		r.red.add(tok)
-		out = append(out, reached{name: g.name, c: g.withToken(tok)})
+		out = append(out, reached{name: g.name, c: g.withToken(held.token), token: held.token})
 	}
 	return out, peers, missing, nil
 }
 
 func (r *releaser) accessRevoke(ctx context.Context) (string, map[string]string, error) {
-	_, peers, _, err := r.regions(ctx)
+	peers, err := r.d.peers(r.kit)
 	if err != nil {
 		return "", nil, err
 	}
-	all := []reached{{name: r.kit.self, c: r.d.cluster}}
-	var said []string
-	for _, g := range peers {
-		c, ev, err := r.reissue(ctx, g)
-		if err != nil {
-			return "", nil, fmt.Errorf("region %s: %w", g.name, err)
-		}
-		all = append(all, reached{name: g.name, c: c})
-		said = append(said, ev)
+	at, err := r.replacePeerLogins(ctx, peers)
+	if err != nil {
+		return "", nil, err
 	}
+	all := append([]reached{{name: r.kit.self, c: r.d.cluster}}, at...)
+	var said []string
 	for _, g := range all {
 		for _, p := range parentObjects {
 			if err := g.c.remove(ctx, p); err != nil {
@@ -757,6 +750,17 @@ func (r *releaser) accessRevoke(ctx context.Context) (string, map[string]string,
 		}
 	}
 	said = append(said, fmt.Sprintf("the parent-bootstrap ServiceAccount, its token and its binding are deleted in %d regions", len(all)))
+	if len(peers) > 0 {
+		ev, err := r.endFormerLogins(ctx, peers, at)
+		if err != nil {
+			return "", nil, err
+		}
+		said = append(said, ev)
+		if ev, err = r.renewPeerLogins(ctx, peers, at); err != nil {
+			return "", nil, err
+		}
+		said = append(said, ev)
+	}
 	// The parent's address list goes with the bootstrap unit's own managed
 	// Workspace, so the base Workspace is not re-applied for it.
 	g, units, err := r.accessGit(ctx)
@@ -771,62 +775,11 @@ func (r *releaser) accessRevoke(ctx context.Context) (string, map[string]string,
 	return strings.Join(said, "; "), nil, nil
 }
 
-// reissue gives a peer region a new handover-peer token and stores it in the
-// own OpenBao. The old kube-system/handover-peer-token is kept: the
-// Sovereign's own peer kubeconfigs carry it. A token an earlier run stored
-// that still reaches the region is kept.
-func (r *releaser) reissue(ctx context.Context, g region) (cluster, string, error) {
-	path := peerTokenPath + g.name
-	rec, err := r.bao.get(ctx, path)
-	if err != nil {
-		return nil, "", err
-	}
-	if tok, _ := rec["token"].(string); strings.TrimSpace(tok) != "" {
-		r.red.add(tok)
-		c := g.withToken(tok)
-		if _, err := c.exists(ctx, "/api/v1/namespaces/kube-system/serviceaccounts/handover-peer"); err == nil {
-			return c, "region " + g.name + ": the handover-peer token issued before is in OpenBao", nil
-		}
-	}
-	name := "handover-peer-token-" + r.d.now().UTC().Format("20060102150405")
-	body, err := json.Marshal(map[string]interface{}{
-		"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/service-account-token",
-		"metadata": map[string]interface{}{"name": name, "namespace": "kube-system",
-			"annotations": map[string]string{"kubernetes.io/service-account.name": "handover-peer"}},
-	})
-	if err != nil {
-		return nil, "", err
-	}
-	if err := g.c.create(ctx, "/api/v1/namespaces/kube-system/secrets", body); err != nil {
-		return nil, "", err
-	}
-	tok := ""
-	for i := 0; i < 30 && tok == ""; i++ {
-		data, err := g.c.secretData(ctx, "kube-system", name)
-		if err != nil {
-			return nil, "", err
-		}
-		if tok = data["token"]; tok == "" {
-			if err := r.d.sleep(ctx, 2*time.Second); err != nil {
-				return nil, "", err
-			}
-		}
-	}
-	if tok == "" {
-		return nil, "", ops.Transient(fmt.Errorf("the token controller has not filled kube-system/%s", name))
-	}
-	r.red.add(tok)
-	if err := r.bao.put(ctx, path, map[string]interface{}{"token": tok, "secret": name, "storedAt": r.d.now().UTC().Format(time.RFC3339)}); err != nil {
-		return nil, "", err
-	}
-	return g.withToken(tok), "region " + g.name + ": the handover-peer token is re-issued as kube-system/" + name + " and stored in OpenBao", nil
-}
-
-// parentAccessLeft names every parent-bootstrap object, every peer with no
-// stored token and every bootstrap unit whose committed address list is not
-// empty.
+// parentAccessLeft names every parent-bootstrap object, what is left of the
+// logins the parent held of the further regions and every bootstrap unit whose
+// committed address list is not empty.
 func (r *releaser) parentAccessLeft(ctx context.Context) ([]reached, []string, error) {
-	regs, _, missing, err := r.regions(ctx)
+	regs, left, err := r.peerLoginsLeft(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -834,13 +787,11 @@ func (r *releaser) parentAccessLeft(ctx context.Context) ([]reached, []string, e
 	if err != nil {
 		return nil, nil, err
 	}
-	left, err := pivot.AccessLeft(ctx, g, units)
+	listed, err := pivot.AccessLeft(ctx, g, units)
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, m := range missing {
-		left = append(left, "region "+m+" has no re-issued handover-peer token in OpenBao")
-	}
+	left = append(left, listed...)
 	for _, g := range regs {
 		for _, p := range parentObjects {
 			ok, err := g.c.exists(ctx, p)
@@ -863,7 +814,7 @@ func (r *releaser) accessHolds(ctx context.Context) (bool, string, error) {
 	if len(left) > 0 {
 		return false, strings.Join(left, "; "), nil
 	}
-	return true, "no parent-bootstrap object is left in any region and no bootstrap unit lists an address of the parent", nil
+	return true, "no parent-bootstrap object is left in any region, the parent's login of no further region is accepted, the installation's own was made after it had ended, and no bootstrap unit lists an address of the parent", nil
 }
 
 // report is the custody report of the parent, field for field the parent's
@@ -1436,6 +1387,13 @@ func (r *releaser) custodyProof(ctx context.Context) (string, map[string]string,
 		return "", nil, err
 	}
 	failed = append(failed, left...)
+	renewed, why, err := r.sessionKeyHolds(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if !renewed {
+		failed = append(failed, why)
+	}
 	for _, g := range regs {
 		items, err := g.c.secrets(ctx)
 		if err != nil {
@@ -1478,7 +1436,7 @@ func (r *releaser) custodyProof(ctx context.Context) (string, map[string]string,
 	if r.kit.mode == "minted" {
 		facts["rotation.lastSucceededAt"] = r.d.now().UTC().Format(time.RFC3339)
 	}
-	return said + fmt.Sprintf("no parent access is left in %d regions, no Secret carries a parent credential and the parent's report holds nothing%s; the custody bundle %s is kept for the steps after this one and its deletion is recorded as owed", len(regs), letGo(states), custodyPath), facts, nil
+	return said + fmt.Sprintf("no parent access is left in %d regions, the sessions are signed with the renewed key, no Secret carries a parent credential and the parent's report holds nothing%s; the custody bundle %s is kept for the steps after this one and its deletion is recorded as owed", len(regs), letGo(states), custodyPath), facts, nil
 }
 
 // keyDeletionOwed is the status key that names the custody bundle whose

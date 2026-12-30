@@ -34,6 +34,7 @@ import {
   buildInitialCutoverStatus,
   CUTOVER_STEPS,
   parseCutoverStatus,
+  parseCutoverStatusConfigMap,
   type CutoverStatus,
 } from '@/shared/types/cutover'
 
@@ -244,5 +245,78 @@ describe('SovereigntyCard — stream-level error', () => {
     )
     const err = screen.getByTestId('sovereignty-stream-error')
     expect(err.textContent).toMatch(/not yet available/)
+  })
+})
+
+describe('SovereigntyCard: the hold before the parent lets go', () => {
+  const until = '2031-03-04T05:06:00Z'
+  const body = (extra: Record<string, unknown> = {}) => ({
+    state: 'tethered',
+    cutoverComplete: false,
+    totalSteps: 6,
+    steps: ['harbor-prewarm', 'registry-pivot', 'upstream-flip', 'ownership-pivot'].map((name) => ({ name, result: 'success' })),
+    releaseHold: { startedAt: '2031-03-03T19:06:00Z', until, requestedHours: 10 },
+    ...extra,
+  })
+
+  it('says that the Sovereign stands complete and when its parent lets go, and offers no act', () => {
+    render(<SovereigntyCard override={makeResult({ status: parseCutoverStatus(body()) })} />)
+    const hold = screen.getByTestId('cutover-release-hold')
+    expect(hold.textContent).toMatch(/stands complete/)
+    const at = new Date(until)
+    const time = hold.querySelector('time')!
+    expect(time.getAttribute('datetime')).toBe(until)
+    expect(time.textContent).toContain(String(at.getFullYear()))
+    expect(time.textContent).toContain(at.toLocaleString(undefined, { month: 'long' }))
+    expect(time.textContent).toContain(':06')
+    expect(screen.getByTestId('cutover-release-hold-status').getAttribute('role')).toBe('status')
+    expect(screen.queryByTestId('cutover-resume-button')).toBeNull()
+    expect(screen.queryByTestId('cutover-start-button')).toBeNull()
+    expect(screen.queryByTestId('cutover-auto-retry')).toBeNull()
+  })
+
+  it('says that the release is due once the hour has passed and nothing has begun', () => {
+    render(<SovereigntyCard override={makeResult({ status: parseCutoverStatus(body({
+      releaseHold: { startedAt: '2021-03-03T19:06:00Z', until: '2021-03-04T05:06:00Z', requestedHours: 10 },
+    })) })} />)
+    const hold = screen.getByTestId('cutover-release-hold')
+    expect(hold.textContent).toMatch(/release is due and has not begun/)
+    expect(hold.textContent).not.toMatch(/lets go on/)
+    expect(hold.querySelector('time')!.getAttribute('datetime')).toBe('2021-03-04T05:06:00Z')
+  })
+
+  it('turns to due on an open page when the hour passes', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(Date.parse(until) - 10_000)
+      render(<SovereigntyCard override={makeResult({ status: parseCutoverStatus(body()) })} />)
+      expect(screen.getByTestId('cutover-release-hold').textContent).toMatch(/lets go on/)
+      act(() => { vi.advanceTimersByTime(15_000) })
+      expect(screen.getByTestId('cutover-release-hold').textContent).toMatch(/release is due and has not begun/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reads the hold from the flat map of the event stream too', () => {
+    const status = parseCutoverStatusConfigMap({
+      cutoverComplete: 'false',
+      'step.ownership-pivot.result': 'success',
+      'releaseHold.startedAt': '2031-03-03T19:06:00Z',
+      'releaseHold.until': until,
+      'releaseHold.requestedHours': '10',
+    })!
+    expect(status.releaseHold).toEqual({ startedAt: '2031-03-03T19:06:00Z', until, requestedHours: 10 })
+    render(<SovereigntyCard override={makeResult({ status })} />)
+    expect(screen.getByTestId('cutover-release-hold')).toBeTruthy()
+  })
+
+  it.each([
+    ['no hold is recorded', body({ releaseHold: undefined })],
+    ['the parent is letting go', body({ steps: [...body().steps, { name: 'parent-release', result: 'running' }] })],
+    ['the cutover is complete', body({ state: 'sovereign', cutoverComplete: true })],
+  ])('shows nothing of it when %s', (_, b) => {
+    render(<SovereigntyCard override={makeResult({ status: parseCutoverStatus(b) })} />)
+    expect(screen.queryByTestId('cutover-release-hold')).toBeNull()
   })
 })

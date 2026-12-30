@@ -849,6 +849,10 @@ spec:
             # internal Organization route here.
             - name: CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES
               value: ""
+            # The hours a Sovereign stands complete before its parent lets go
+            # (ADR-0061); a parent runs no cutover and holds nothing.
+            - name: CATALYST_CUTOVER_RELEASE_AFTER_HOURS
+              value: ""
             # SOVEREIGN_FQDN — Sovereign's public FQDN. The /auth/handover
             # validator (auth_handover.go) reads this to compute the expected
             # JWT audience claim ("https://console." + SOVEREIGN_FQDN). When

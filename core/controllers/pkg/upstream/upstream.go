@@ -27,6 +27,12 @@
 // CLOUD_CREDENTIAL_FINGERPRINT (default empty) is the mark of the cloud key the
 // Sovereign was created with and the key it speaks of; package cloudkey reads it.
 //
+// The optional key PARENT_RELEASE_AFTER_HOURS (default 0, at most 24) is the
+// number of hours the Sovereign stands complete before its parent lets go. It
+// is the one key ToMap leaves out at its default: a document, and with it the
+// first boot's user data, holds it only where a hold was asked for, and a
+// release that does not know the key reads every other document.
+//
 // The cross-field rules of the contract:
 //
 //  1. SOVEREIGN_CONSUME local requires REGISTRY_HOST == LOCAL_REGISTRY_HOST
@@ -135,11 +141,15 @@ const (
 	formerPathTofuProviders = "tofu-providers"
 )
 
+// ParentReleaseAfterHoursKey is the one key ToMap writes only when it is not 0.
+const ParentReleaseAfterHoursKey = "PARENT_RELEASE_AFTER_HOURS"
+
 // Variables is the contract part of the variables document, one field per key of contract C5.
 type Variables struct {
 	Mode, Consume                                                                              string
 	HandoverAuto                                                                               bool
 	HandoverHoldSeconds                                                                        int
+	ParentReleaseAfterHours                                                                    int
 	RegistryHost, RegistryScheme                                                               string
 	LocalRegistryHost                                                                          string
 	OriginRegistryHost, OriginRegistryScheme, OriginRegistryCAB64                              string
@@ -175,6 +185,8 @@ type field struct {
 	num  func(v *Variables) *int
 	obj  func(v *Variables) *map[string]string
 	list func(v *Variables) *[]string
+	// sparse: ToMap leaves the key out while the number is 0.
+	sparse bool
 }
 
 // fields lists every contract key once, in the order of the contract.
@@ -183,6 +195,7 @@ var fields = []field{
 	{key: "SOVEREIGN_CONSUME", str: func(v *Variables) *string { return &v.Consume }},
 	{key: "HANDOVER_AUTO", flag: func(v *Variables) *bool { return &v.HandoverAuto }},
 	{key: "HANDOVER_HOLD_SECONDS", num: func(v *Variables) *int { return &v.HandoverHoldSeconds }},
+	{key: ParentReleaseAfterHoursKey, num: func(v *Variables) *int { return &v.ParentReleaseAfterHours }, sparse: true},
 	{key: "REGISTRY_HOST", str: func(v *Variables) *string { return &v.RegistryHost }},
 	{key: "REGISTRY_SCHEME", str: func(v *Variables) *string { return &v.RegistryScheme }},
 	{key: "LOCAL_REGISTRY_HOST", str: func(v *Variables) *string { return &v.LocalRegistryHost }},
@@ -461,7 +474,8 @@ func decode(m map[string]string) (Variables, error) {
 	return v, nil
 }
 
-// ToMap renders every key of contract C5, defaults included. FromMap(ToMap(v)) == v.
+// ToMap renders every key of contract C5, defaults included, but
+// PARENT_RELEASE_AFTER_HOURS while it is 0. FromMap(ToMap(v)) == v.
 func (v Variables) ToMap() map[string]string {
 	out := make(map[string]string, len(fields))
 	for _, f := range fields {
@@ -471,7 +485,9 @@ func (v Variables) ToMap() map[string]string {
 		case f.flag != nil:
 			out[f.key] = strconv.FormatBool(*f.flag(&v))
 		case f.num != nil:
-			out[f.key] = strconv.Itoa(*f.num(&v))
+			if n := *f.num(&v); n != 0 || !f.sparse {
+				out[f.key] = strconv.Itoa(n)
+			}
 		case f.obj != nil:
 			m := *f.obj(&v)
 			if m == nil {

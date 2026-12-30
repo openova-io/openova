@@ -30,6 +30,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { API_BASE } from '@/shared/config/urls'
 import { loadTokens } from '@/shared/lib/oidc'
+import { openEventSource } from '@/shared/lib/sessionEnded'
 
 /**
  * Kinds the architecture graph subscribes to. The list lives at the
@@ -266,7 +267,7 @@ export function useK8sCacheStream(
     const url = `${API_BASE}/v1/sovereigns/${encodeURIComponent(
       deploymentId,
     )}/k8s/stream?${params.toString()}`
-    const es = new EventSource(url, { withCredentials: true })
+    const es = openEventSource(url, { withCredentials: true })
 
     es.onopen = () => {
       setState((prev) => ({ ...prev, status: 'open' }))
