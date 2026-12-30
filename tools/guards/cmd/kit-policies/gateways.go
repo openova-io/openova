@@ -65,11 +65,35 @@ func (e *env) renderGateways(releases []release) (r release, ok bool, err error)
 			return release{}, false, fmt.Errorf("%s/%s: %v", gatewayDir, f, err)
 		}
 		for _, o := range objects {
-			if str(o["kind"]) == "Gateway" && len(list(dig(o, "spec", "listeners"))) == 0 {
-				return release{}, false, fmt.Errorf("%s/%s: the Gateway %s holds no listener after the substitution", gatewayDir, f, str(dig(o, "metadata", "name")))
+			if err := checkListeners(o); err != nil {
+				return release{}, false, fmt.Errorf("%s/%s: %v", gatewayDir, f, err)
 			}
 		}
 		r.objects = append(r.objects, objects...)
 	}
 	return r, true, nil
+}
+
+// checkListeners holds what the policy route-host-ownership builds on: a
+// Gateway of the kit has listeners, and each admits routes of named namespaces
+// (Selector) or of the Gateway's own (Same, the plain-HTTP listeners whose only
+// route is the redirect to https; also the meaning of an absent field), never
+// of every namespace.
+func checkListeners(o obj) error {
+	if str(o["kind"]) != "Gateway" {
+		return nil
+	}
+	name := str(dig(o, "metadata", "name"))
+	listeners := list(dig(o, "spec", "listeners"))
+	if len(listeners) == 0 {
+		return fmt.Errorf("the Gateway %s holds no listener after the substitution", name)
+	}
+	for _, l := range listeners {
+		switch from := str(dig(l, "allowedRoutes", "namespaces", "from")); from {
+		case "Selector", "Same", "":
+		default:
+			return fmt.Errorf("the listener %s of the Gateway %s admits routes from %q; want Selector with the platform's namespaces, or Same", str(dig(l, "name")), name, from)
+		}
+	}
+	return nil
 }

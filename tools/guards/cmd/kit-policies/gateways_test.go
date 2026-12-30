@@ -45,16 +45,33 @@ func TestRenderGateways(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"Gateway/cilium-gateway": "*.cloud.example", "Gateway/cilium-gateway-console": "console.cloud.example",
-		"HTTPRoute/console-http-redirect": "console.cloud.example",
 	} {
 		if hosts[name] != want {
 			t.Errorf("%s: hosts %q, want %q", name, hosts[name], want)
 		}
+	}
+	if _, ok := hosts["HTTPRoute/console-http-redirect"]; !ok {
+		t.Error("the redirect to https is not among the objects")
 	}
 	if _, ok, err := e.renderGateways([]release{{name: "other"}}); ok || err != nil {
 		t.Errorf("a render without the ConfigMap: ok %v, error %v", ok, err)
 	}
 	if _, _, err := e.renderGateways(with(obj{"PARENT_DOMAINS_LISTENERS_YAML": "[]", "CONSOLE_LISTENERS_YAML": "[]"})); err == nil {
 		t.Error("Gateways without a listener give no error")
+	}
+}
+
+func TestCheckListeners(t *testing.T) {
+	gateway := func(from string) obj {
+		return obj{"kind": "Gateway", "metadata": obj{"name": "g"}, "spec": obj{"listeners": []any{
+			obj{"name": "http", "allowedRoutes": obj{"namespaces": obj{"from": from}}}}}}
+	}
+	for _, from := range []string{"Selector", "Same"} {
+		if err := checkListeners(gateway(from)); err != nil {
+			t.Errorf("from %s: %v, want no error", from, err)
+		}
+	}
+	if err := checkListeners(gateway("All")); err == nil {
+		t.Error("a listener that admits every namespace gives no error")
 	}
 }

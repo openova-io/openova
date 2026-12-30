@@ -1454,6 +1454,29 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
 
 **To restore from an earlier life**, take the name of its archive from the record: `kubectl -n <namespace> get configmap <cluster>-archives -o yaml` (one key per archive, its value is the `destinationPath`; the record stays when the Cluster and its release are gone). Without the namespace, the names are the folders below `database/<region>/<namespace>/` in the bucket. The name goes into `externalClusters[].barmanObjectStore.serverName` of the restored Cluster. The retention of 30 days works only on the archive of the life that runs: the archives of earlier lives stay until a person removes them.
 
+### 2.31 Before an upgrade that brings route-host-ownership
+
+The admission policy `route-host-ownership` (`platform/kyverno-policies`) admits a route of the platform's Gateways only when its namespace owns every host the route names (`docs/SECURITY.md`). A route that stands already keeps serving, but its next create or update is refused, also one that changes a label alone, and a refused object holds up the whole Flux Kustomization or HelmRelease it belongs to. So find such routes first. All three reads change nothing; the first two run in each region.
+
+1. The routes and their hosts:
+   ```
+   kubectl get httproutes.gateway.networking.k8s.io,grpcroutes.gateway.networking.k8s.io,tlsroutes.gateway.networking.k8s.io -A -o custom-columns=KIND:.kind,NS:.metadata.namespace,NAME:.metadata.name,HOSTS:.spec.hostnames
+   ```
+2. The owner of each zone: a listener `console-https-<label>` carries the zone of one Organization and names its namespace; every other listener carries hosts of the platform.
+   ```
+   kubectl -n kube-system get gateways.gateway.networking.k8s.io -o jsonpath='{range .items[*].spec.listeners[*]}{.name}{"\t"}{.hostname}{"\t"}{.allowedRoutes.namespaces.selector.matchExpressions[*].values}{"\n"}{end}'
+   ```
+3. The Organizations, beside the Sovereign's own name:
+   ```
+   kubectl get organizations.orgs.openova.io -A -o custom-columns=NAME:.metadata.name,PARENT:.spec.tenantPublic.parentDomain
+   ```
+
+A route of a namespace outside `compliancePolicies.routeHostOwnership.platformNamespaces` needs a change before the upgrade when it names no host, a wildcard, a host that begins with `console.`, or a host that read 2 gives to another owner. Set the host in the Application's parameters to `<name>.<zone>` of its Organization, or delete the route when nothing uses it.
+
+An Organization of read 3 whose `NAME.PARENT` is the Sovereign's own name has no zone of its own: every host there is the platform's. The Organization keeps running and can be changed, a new one of that name is refused, and the routes of its Applications under that zone are refused at their next change. Give those Applications hosts of a domain of its own before the upgrade.
+
+The proof after the upgrade: the check `route-host-ownership` on the compliance page of the console lists no route. Each line it lists names the route, the host and the owner of the host.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
