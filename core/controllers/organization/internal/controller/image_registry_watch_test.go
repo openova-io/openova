@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr/funcr"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
@@ -43,6 +44,7 @@ func TestSetupWithManager_TheRegistrySwitchEnqueuesEveryOrganization(t *testing.
 		certificateGVK:     &controllertest.FakeInformer{},
 		sourcehandover.GVK: &controllertest.FakeInformer{},
 		userAccessGVK:      &controllertest.FakeInformer{},
+		rbacv1.SchemeGroupVersion.WithKind("RoleBinding"): &controllertest.FakeInformer{},
 	}}
 	skip := true
 	mgr, err := manager.New(&rest.Config{Host: srv.URL()}, manager.Options{
