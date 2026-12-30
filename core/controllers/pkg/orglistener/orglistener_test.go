@@ -6,15 +6,15 @@ import (
 	"testing"
 )
 
-const wantAcme = `{"namespaces":{"from":"Selector","selector":{"matchExpressions":[` +
+const wantAcme = `{"kinds":[{"kind":"HTTPRoute"}],"namespaces":{"from":"Selector","selector":{"matchExpressions":[` +
 	`{"key":"kubernetes.io/metadata.name","operator":"In","values":["acme","catalyst-system"]}]}}}`
 
-// The admission is a selector on the namespace name label with exactly the
+// The admission is HTTPRoute alone, and a selector on the namespace name label with exactly the
 // two namespaces, in the order given; never every namespace.
 func TestAllowedRoutes_SelectsTheTwoNamespacesByName(t *testing.T) {
 	for _, tc := range []struct{ org, console, want string }{
 		{"acme", "catalyst-system", wantAcme},
-		{"finance", "console-routes", `{"namespaces":{"from":"Selector","selector":{"matchExpressions":[` +
+		{"finance", "console-routes", `{"kinds":[{"kind":"HTTPRoute"}],"namespaces":{"from":"Selector","selector":{"matchExpressions":[` +
 			`{"key":"kubernetes.io/metadata.name","operator":"In","values":["finance","console-routes"]}]}}}`},
 	} {
 		b, err := json.Marshal(AllowedRoutes(tc.org, tc.console))
