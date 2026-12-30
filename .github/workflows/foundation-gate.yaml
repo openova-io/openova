@@ -394,7 +394,7 @@ jobs:
     name: suite with the race detector, part ${{ matrix.part }} of 4 (no cluster)
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 75 # above the two test calls of part 1, 30 minutes each (scripts/acceptance-race.sh)
     strategy:
       fail-fast: false
       matrix:

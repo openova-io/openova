@@ -205,7 +205,7 @@ func TestEveryRuleCanFail(t *testing.T) {
 		{"rule 6: a known folder without a server", code(known, "package main\n"), false, 1,
 			"FAIL rule 6: core/cmd/projector has no HTTP server any more"},
 		{"rule 5: above the baseline", count(ratchet(0, "")), true, 1, "is above the baseline 0"},
-		{"rule 5: below the baseline", count(ratchet(2, "")), true, 1, "lower the baseline"},
+		{"rule 5: below the baseline", count(ratchet(2, "")), true, 0, table + ": at 1, baseline 2, room 1"},
 		{"rule 5: an allow entry is subtracted", count(ratchet(0, allowed("kept on purpose for a test"))), true, 0, "open_cluster_writers=1"},
 		{"rule 5: an allow entry needs a reason", count(ratchet(0, allowed("short"))), true, 1, "an allow entry of"},
 		{"rule 5: a baseline of another form", count(`{"counts": {}, "allow": []}`), true, 1, "must have exactly schema"},

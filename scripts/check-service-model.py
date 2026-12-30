@@ -14,14 +14,14 @@ The counts are compared with scripts/service-model-baseline.yaml:
 
 Rule G6 also keeps that named list: the charts of the HelmReleases in the kit slot files of the
 foundation ring (the slot numbers of FOUNDATION) whose chart folder ships no function test. The
-list must equal the tree. It may only lose names: a chart that gains a test or leaves the ring
-leaves the list in the same change, and no name may join it (--write-baseline refuses that too).
+list may only lose names: no name may join it (--write-baseline refuses that too). A name whose
+chart gained a test or left the ring may stay until the list is written again.
 
 Directions:
-  fall  may only go down. Above its entry: exit 1. Below its entry: exit 1 too, until the
-        entry is lowered in the same change. So the entry is always exact.
-  rise  may only go up. Below its entry: exit 1. Above its entry: exit 1 too, until the
-        entry is raised in the same change.
+  fall  may only go down. Above its entry: exit 1. Below its entry it passes, and one line
+        "slack ..." says by how much, so two changes need not edit the same number.
+  rise  may only go up. Below its entry: exit 1. Above its entry it passes, with the same
+        line. tools/guards/cmd/ratchet-slack writes both entries from main.
   cap   may not go above its entry. Below its entry it passes with a note. These are the
         storefront counts: only a rise is stopped.
 
@@ -38,7 +38,7 @@ Usage:
   --root <dir>  measure another checkout (default: the one this script lies in)
 
 --write-baseline refuses (exit 1) to move an existing entry against its direction.
-Exit codes: 0 every count agrees with the baseline; 1 a rule is broken; 2 the tree or the
+Exit codes: 0 no count moved against its direction; 1 a rule is broken; 2 the tree or the
 baseline cannot be read, so nothing was judged. Needs Python 3 and PyYAML.
 """
 import argparse
@@ -345,9 +345,7 @@ def judge(root, out):
         if d == "cap" and n < b:
             out.append("%s: note %s is at %d, below its baseline %d; only a rise fails" % (ME, metric, n, b))
         elif (d == "rise") == (n > b):
-            failed = True
-            out.append("%s: FAIL %s is at %d, its baseline is %d: %s the baseline to %d in the same change"
-                       % (ME, metric, n, b, "raise" if d == "rise" else "lower", n))
+            out.append("%s: slack %s: %s: at %d, baseline %d, room %d" % (ME, BASELINE, metric, n, b, abs(n - b)))
         else:
             failed = True
             out.append("%s: FAIL %s %s from %d to %d; it may only %s"
@@ -358,9 +356,7 @@ def judge(root, out):
         out.append("%s: FAIL %s gained %s: a foundation chart without a function test; the list may only lose names"
                    % (ME, UNTESTED, name))
     for name in sorted(set(listed) - set(names)):
-        failed = True
-        out.append("%s: FAIL %s still names %s, which has a function test or is no foundation chart now: "
-                   "remove it from the list in the same change" % (ME, UNTESTED, name))
+        out.append("%s: slack %s: %s names %s: at 0, baseline 1, room 1" % (ME, BASELINE, UNTESTED, name))
     return 1 if failed else 0
 
 
@@ -506,7 +502,6 @@ RULE_CASES = [
     ("G5 one more category label", "G5.label-category", lambda r: edit(r, B, "bp-beta\n", "bp-beta\n" + LABEL % "category")),
     ("G5 one more tier label", "G5.label-tier", lambda r: edit(r, B, "bp-beta\n", "bp-beta\n" + LABEL % "tier")),
     ("G5 one more section label", "G5.label-section", lambda r: edit(r, B, "bp-beta\n", "bp-beta\n" + LABEL % "section")),
-    ("G6 a function test without a baseline raise", "G6.function-test-charts", lambda r: put(r, FT, FUNCTION_TEST)),
     ("G7 one seed exclusion", "G7.seed-exclusions",
      lambda r: put(r, EXCLUSIONS, "exclusions:\n  - blueprint: bp-beta\n    reason: x\n")),
     ("G8 one more slot without a ring", "G8.slots-without-ring",
@@ -553,11 +548,11 @@ def self_test():
     case("the untouched fixture passes", lambda r: None, 0)
     for name, metric, change in RULE_CASES:
         case(name, change, 1, "FAIL %s " % metric)
-    case("fall: a count below its baseline fails until it is lowered", lambda r: edit(
-        r, "platform/alpha/blueprint.yaml", "  name: alpha\n", "  name: bp-alpha\n"), 1,
-        "lower the baseline to 0 in the same change")
-    case("rise: a count above its baseline fails until it is raised", lambda r: put(r, FT, FUNCTION_TEST), 1,
-         "raise the baseline to 1")
+    case("fall: a count below its baseline passes, and the slack is printed", lambda r: edit(
+        r, "platform/alpha/blueprint.yaml", "  name: alpha\n", "  name: bp-alpha\n"), 0,
+        "slack %s: G1.name-without-bp-prefix: at 0, baseline 1, room 1" % BASELINE)
+    case("rise: a count above its baseline passes, and the slack is printed", lambda r: put(r, FT, FUNCTION_TEST), 0,
+         "slack %s: G6.function-test-charts: at 1, baseline 0, room 1" % BASELINE)
     case("rise: a function test that is removed fails", lambda r: (put(r, FT, FUNCTION_TEST), run(r, "write"),
          os.remove(os.path.join(r, FT))), 1, "FAIL G6.function-test-charts fell")
     case("cap: generated rows count 0 and a count below its baseline is a note", lambda r: edit(r, SEED_GO,
@@ -565,8 +560,8 @@ def self_test():
     case("a missing source with a baseline above 0 judges nothing", lambda r: os.remove(os.path.join(r, APPS_GO)), 2,
          "a source it reads is missing")
     case("a missing baseline judges nothing", lambda r: os.remove(os.path.join(r, BASELINE)), 2, "does not exist")
-    case("a generated seed counts 0", lambda r: edit(r, HAND_SEED, "{{- /* seed */ -}}", "# generated by scripts/generate-catalog.py"), 1,
-         "FAIL G3.hand-seed-blueprints is at 0")
+    case("a generated seed counts 0", lambda r: edit(r, HAND_SEED, "{{- /* seed */ -}}", "# generated by scripts/generate-catalog.py"), 0,
+         "G3.hand-seed-blueprints: at 0")
     case("--write-baseline refuses a rise of a fall count", lambda r: edit(r, B, "name: bp-beta", "name: beta"), 1,
          "refused: G1.name-without-bp-prefix would move from 1 to 2", mode="write")
     case("a Blueprint file that is not YAML judges nothing", lambda r: put(r, B, "a: [\n"), 2, "cannot be read")
@@ -575,10 +570,10 @@ def self_test():
     third = slot("third", "foundation", [])
     case("G6 list: a foundation chart without a function test may not join the list",
          lambda r: put(r, KIT + "/03-third.yaml", third), 1, "FAIL %s gained bp-third" % UNTESTED)
-    case("G6 list: a listed chart that gains a function test must leave the list", first_gains_a_test, 1,
-         "FAIL %s still names bp-first" % UNTESTED)
-    case("G6 list: a listed chart whose slot leaves the foundation numbers must leave the list", lambda r: os.rename(
-        os.path.join(r, KIT, "02-second.yaml"), os.path.join(r, KIT, "20-second.yaml")), 1, "FAIL %s still names bp-second" % UNTESTED)
+    case("G6 list: a listed chart that gains a function test may stay in the list, as slack", first_gains_a_test, 0,
+         "slack %s: %s names bp-first: at 0, baseline 1, room 1" % (BASELINE, UNTESTED))
+    case("G6 list: a listed chart whose slot leaves the foundation numbers may stay in the list, as slack", lambda r: os.rename(
+        os.path.join(r, KIT, "02-second.yaml"), os.path.join(r, KIT, "20-second.yaml")), 0, "%s names bp-second: at 0" % UNTESTED)
     case("G6 list: slot 19c is not slot 19", lambda r: put(r, KIT + "/19c-other.yaml", slot("other", "observability", [])), 0)
     case("G6 list: --write-baseline refuses a name that joins", lambda r: put(r, KIT + "/03-third.yaml", third), 1,
          "refused: %s would gain bp-third" % UNTESTED, mode="write")
