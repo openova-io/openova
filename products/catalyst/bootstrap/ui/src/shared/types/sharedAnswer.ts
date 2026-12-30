@@ -1,6 +1,6 @@
 /**
  * The owner's answer to "Is this key used by anything else?" (ADR-0060). Only
- * an explicit "no" lets the Sovereign replace a key by itself.
+ * an explicit "no" lets the Sovereign replace a key by itself and end it.
  */
 export type SharedAnswer = 'yes' | 'no' | 'unknown'
 

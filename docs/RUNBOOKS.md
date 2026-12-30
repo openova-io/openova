@@ -1389,7 +1389,7 @@ Then run the hand-over again: the step goes on from where it stopped and sets `r
 - "You can delete the old key now", with the last four characters of its id, only after every reader runs on the new key (`cloudKey.replacedAt`) and never for a shared key. Delete nothing at the cloud before this line is there;
 - "Check now", which starts one run of the CronJob `catalyst/cloud-key-replacement`. It also runs by itself every ten minutes.
 
-*The question.* The create form and the form for a new key ask "Is this key used by anything else?". Only "No" lets the Sovereign replace that key by itself. It ends the old key only when it made that key itself (§2.31). With "Yes" or "I do not know" it never ends the key. If a key turns out to be used elsewhere, the owner says so under Settings; for that key this cannot be taken back.
+*The question.* The create form and the form for a new key ask "Is this key used by anything else?". Only "No" lets the Sovereign replace that key by itself and end it. With "Yes" or "I do not know" it never ends the key. If a key turns out to be used elsewhere, the owner says so under Settings; for that key this cannot be taken back.
 
 *The state `disabled`.* It occurs only for an old key that the Sovereign made itself. That key is switched off and is deleted after at least seven days. The page shows both dates. If something stops working in that time, press "Something still uses the old key: switch it on again". A key that the owner enters meanwhile is stored and waits until the old key is deleted.
 

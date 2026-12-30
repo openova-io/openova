@@ -1,7 +1,7 @@
 /**
  * SharedKeyQuestion — "Is this key used by anything else?" (ADR-0060).
  *
- * Only an explicit "No" lets the Sovereign replace a key, so no
+ * Only an explicit "No" lets the Sovereign replace a key and end it, so no
  * answer is preselected and the form around it cannot be sent without one.
  */
 
