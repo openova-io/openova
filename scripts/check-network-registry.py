@@ -5,7 +5,7 @@ The network registry is the output `network_registry` of every provider module
 under infra/providers/: a JSON object with the pod supernet, the MTU, the
 region separation, the control-plane access lists, and per region the cluster
 name and identifier, the node, pod and service ranges, the mesh endpoint, the
-edge address and the egress addresses. Its form is described in
+edge address, the egress addresses and the site tunnel. Its form is described in
 infra/providers/PROVIDER-INTERFACE.md, section 2.
 
 Usage:
@@ -34,7 +34,9 @@ A document that breaks document-shape is not checked by the other rules.
 
 --self-test: every file valid-*.json under scripts/tests/check-network-registry/
 must pass, and every file invalid/<rule>.json must fail with a line for
-<rule>. Each rule has such a file.
+<rule>. Each rule has such a file. The entry each pair pack publishes
+(infra/providers/_shared/testdata/*-entry.json) must pass document-shape, and
+must fail it with any one field of its siteTunnel missing or an unknown one.
 
 Exit codes: 0 valid (self-test: every case as expected), 1 violations
 (self-test: a case not as expected), 2 usage error or unreadable file.
@@ -72,13 +74,17 @@ REGION_KEYS = {
     "edgeAddress",
     "egressAddresses",
 }
-REGION_OPTIONAL = {"meshEndpoint"}
+REGION_OPTIONAL = {"meshEndpoint", "siteTunnel"}
 MESH_KEYS = {"ips", "port"}
+SITE_TUNNEL_KEYS = {"endpoint", "port", "gatewayAddress", "tunnelAddress", "mtu"}
 SEPARATIONS = ("none", "zone", "site")
 LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 RANGE_FIELDS = ("nodeCIDR", "podCIDR", "serviceCIDR")
 
 SELF_TEST_DIR = pathlib.Path(__file__).resolve().parent / "tests" / "check-network-registry"
+# One regions[] entry of each pair pack, as the pack publishes it: the packs'
+# own cross-feed tests hold these files to their real output.
+PUBLISHED_DIR = pathlib.Path(__file__).resolve().parent.parent / "infra" / "providers" / "_shared" / "testdata"
 
 
 def is_int(v):
@@ -207,6 +213,21 @@ def check_region_shape(i, r):
             port = m.get("port")
             if "port" in m and not (is_int(port) and 1 <= port <= 65535):
                 out.append(f"document-shape: {where}.meshEndpoint.port {port!r} is not a port number")
+    if "siteTunnel" in r:
+        t = r["siteTunnel"]
+        if not isinstance(t, dict):
+            out.append(f"document-shape: {where}.siteTunnel is not an object")
+        else:
+            check_keys(f"{where}.siteTunnel", t, SITE_TUNNEL_KEYS, set(), out)
+            for name in ("endpoint", "gatewayAddress", "tunnelAddress"):
+                if name in t and not ipv4_addr(t[name]):
+                    out.append(f"document-shape: {where}.siteTunnel.{name} {t[name]!r} is not an IPv4 address")
+            port = t.get("port")
+            if "port" in t and not (is_int(port) and 1 <= port <= 65535):
+                out.append(f"document-shape: {where}.siteTunnel.port {port!r} is not a port number")
+            mtu = t.get("mtu")
+            if "mtu" in t and not (is_int(mtu) and 1280 <= mtu <= 9000):
+                out.append(f"document-shape: {where}.siteTunnel.mtu {mtu!r} is not an integer from 1280 to 9000")
     return out
 
 
@@ -268,8 +289,34 @@ def load(path):
     return doc
 
 
-def self_test():
+def self_test_published():
+    """Hold the region shape to the entries the packs publish."""
+    entries = sorted(PUBLISHED_DIR.glob("*-entry.json"))
+    if not entries:
+        print(f"SELF-TEST FAIL: no *-entry.json under {PUBLISHED_DIR}")
+        return 1
     failed = 0
+    for f in entries:
+        entry = load(f)
+        lines = check_region_shape(0, entry)
+        if lines or "siteTunnel" not in entry:
+            failed += 1
+            print(f"SELF-TEST FAIL: the published entry {f.name} must pass and carry siteTunnel, got: {lines}")
+            continue
+        tunnel = entry["siteTunnel"]
+        broken = {f"without {k}": {n: v for n, v in tunnel.items() if n != k} for k in SITE_TUNNEL_KEYS}
+        broken["with an unknown field"] = {**tunnel, "unknown": 1}
+        accepted = sorted(what for what, t in broken.items() if not check_region_shape(0, {**entry, "siteTunnel": t}))
+        if accepted:
+            failed += 1
+            print(f"SELF-TEST FAIL: {f.name} must fail {', '.join(accepted)}")
+        else:
+            print(f"ok   the published entry {f.name} passes; a broken siteTunnel fails")
+    return failed
+
+
+def self_test():
+    failed = self_test_published()
     valid = sorted(SELF_TEST_DIR.glob("valid-*.json"))
     if not valid:
         print(f"SELF-TEST FAIL: no valid-*.json under {SELF_TEST_DIR}")
