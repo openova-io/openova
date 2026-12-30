@@ -2047,28 +2047,6 @@ secondaryRegions:
   mirrorJobWaitSeconds: 2100
   # Poll cadence (seconds) for the mirror-Job wait loop above.
   mirrorJobPollSeconds: 10
-  # #7834 — <namespace>/<name> of the copy of the catalyst-gitea-token PAT that
-  # step-01 writes into each follower region (key `token`). bp-continuum runs in
-  # every region (slot 62, ADR-0015 D8) and reads env GITEA_TOKEN from this Secret
-  # (products/continuum/chart values continuum.git.tokenSecret, optional: true);
-  # it calls the WRITER's Gitea (gitea-<writer-id>), whose database holds the PAT.
-  # In the primary region bp-catalyst-platform mints it; a follower runs no
-  # bp-catalyst-platform, so without the copy a follower's Continuum calls the
-  # writer Gitea with an empty token. MUST equal slot 62's targetNamespace and
-  # the continuum chart's tokenSecret.name (tests/step6490-secondary-gitea-mirror.sh).
-  # The namespace comes from slot 13's Namespace object, applied in every region.
-  #
-  # Empty = off.
-  followerGitTokenSecret: "catalyst-system/catalyst-gitea-token"
-  # SOV-240 — <namespace>/<name> of each follower Deployment that reads that
-  # Secret from env at its start (space-separated). The step that rolled the
-  # follower's continuum-controller, by writing slot 62's imageRegistry, is
-  # deleted; so step 01, after the copy, restarts it once per copied Secret
-  # version (catalyst.openova.io/git-token-version) and waits up to
-  # followerGitTokenRolloutSeconds for the rollout. The reloader cannot: the copy
-  # CREATES the Secret and the reloader runs with reloadOnCreate false. Empty = off.
-  followerGitTokenReaders: "catalyst-system/continuum-controller"
-  followerGitTokenRolloutSeconds: 300
   # #6764 — SECONDARY-region Harbor prewarm. A 2-region Sovereign runs bp-harbor
   # in BOTH regions, so region-B has its OWN empty local Harbor; step-03's
   # PRIMARY prewarm (Phase A/A2) populates region-A's Harbor only, so step-06

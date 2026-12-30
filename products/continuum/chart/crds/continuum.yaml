@@ -93,8 +93,12 @@ spec:
                       type: object
                       description: |
                         The repo holding the region files and the lease:
-                        <path>/regions/<region-id>/<folder>/<app>.yaml and
-                        <path>/continuum/transitions/<group>.yaml. An Org
+                        <path>/regions/<region-id>/<folder>/<app>.yaml on
+                        the branch below, and the lease
+                        <path>/continuum/transitions/<group>.yaml on the
+                        branch continuum-leases. The file of that path on the
+                        branch below is the mark that handed the lease over,
+                        or the lease itself while it is not marked. An Org
                         Application uses its Org repo (path "", folder apps);
                         a platform Application (installed by a bootstrap-kit
                         slot) uses the Sovereign region repo
