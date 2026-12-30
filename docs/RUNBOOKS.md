@@ -1452,7 +1452,7 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
 
 **To restore from an earlier life**, take the name of its archive from the record: `kubectl -n <namespace> get configmap <cluster>-archives -o yaml` (one key per archive, its value is the `destinationPath`; the record stays when the Cluster and its release are gone). Without the namespace, the names are the folders below `database/<region>/<namespace>/` in the bucket. The name goes into `externalClusters[].barmanObjectStore.serverName` of the restored Cluster. The retention of 30 days works only on the archive of the life that runs: the archives of earlier lives stay until a person removes them.
 
-### 2.31 People sign in again after the parent's release (session-key-renew)
+### 2.33 People sign in again after the parent's release (session-key-renew)
 
 The cutover step *parent-release* renews the key that signs the console's sessions, in the sub-step `session-key-renew` between *access-revoke* and *release-call*. A session signed before it is refused in every region, and **every person signs in to the console again**, also the one who watches the cutover. The cutover itself goes on without a session.
 
