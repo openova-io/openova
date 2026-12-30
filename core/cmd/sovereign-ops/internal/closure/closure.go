@@ -28,18 +28,24 @@
 // judge what either answers.
 //
 // The release lists artifacts of other registries too, by the path the
-// Sovereign's own registry serves them at. An origin that is a Sovereign's
-// registry holds them there; a registry such as ghcr.io does not. With
-// --proxy-projects, --origin-endpoints and --xpkg-path (contract C5:
-// REGISTRY_PROXY_PROJECTS_JSON, ORIGIN_PROXY_ENDPOINTS_JSON, REGISTRY_PATH_XPKG)
-// each is read where a node of the Sovereign pulls it before the cutover: at
-// the endpoint of its registry, at the same path (type sources). An artifact of
-// a registry without a project is read at the host the signed release records
-// for it (release.Artifact.Source), and one whose source nothing names is
-// refused by name, unless --to has it. Without --proxy-projects every artifact
-// but a candidate's three is read from --from at its path.
+// Sovereign's own registry serves them at. With --proxy-projects and --xpkg-path
+// (contract C5: REGISTRY_PROXY_PROJECTS_JSON, REGISTRY_PATH_XPKG) each is read at
+// its own registry, under its name there (type sources), and never through a
+// project of the registry the Sovereign was created from: the copy needs the
+// public origins, not that registry's cache, and leaves nothing in it. A registry
+// may have more than one place (--public-origins; docker.io has two): the next is
+// asked for what one refuses, throttles, does not hold or answers with other
+// content, and an artifact that no place hands out is named with the answer of
+// each. An artifact of a registry without a project is read at the host the
+// signed release records for it (release.Artifact.Source), and one whose source
+// nothing names is refused by name, unless --to has it. Without --proxy-projects
+// every artifact but a candidate's three is read from --from at its path.
 //
-// The hosts it dials are --from, --to, the kit's, the endpoints and the
+// With --platforms an image of another registry is copied for those platforms
+// only, unless it must stay whole (platforms.go says when and how such an image
+// is stored, pulled and checked). Without it every platform is copied.
+//
+// The hosts it dials are --from, --to, the kit's, the public places and the
 // recorded sources, and the addresses those name:
 // the token service of a Bearer challenge, the target of a redirect of a
 // read, the upload address of a write; with --pack-repo, that Gitea. No proxy
@@ -56,9 +62,10 @@
 // copies the cosign attachments the origin holds for that digest (the tags
 // sha256-<hex>.sig, .att and .sbom), then sets the tags release.yaml lists.
 // A tag on --to that holds another digest is refused: a tag of a release
-// never moves. Eight artifacts are copied at once; a transient failure (no
-// answer, HTTP 408, 429 or 5xx) is tried three times, then the run fails
-// counting the artifacts that were not copied by project and cause and naming
+// never moves; only an image's tag moves between the whole image and a cut of
+// it for some platforms. Eight artifacts are copied at once; a transient failure
+// (no answer, HTTP 408, 429 or 5xx) is tried again after growing pauses, or when
+// the registry says, until an hour after the start (places.go), then the run fails counting the artifacts that were not copied by project and cause and naming
 // each (many of them in the log only), and the bill is not copied, so a
 // registry that holds catalyst-bom:<version> holds the whole release. A run
 // again copies only what is missing and gives the same result.
@@ -78,7 +85,7 @@
 //
 // --list-charts <file> stops after the two signatures verify: it writes the
 // chart pins of the release ("<chart>\t<tag>" per line, sorted) to <file> and
-// copies nothing. Step 03 of the cutover reads its candidate release this way.
+// copies nothing. The cutover's harbor-prewarm reads its candidate release this way.
 package closure
 
 import (
@@ -90,9 +97,11 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
@@ -111,19 +120,33 @@ type Options struct {
 	ListCharts       string    // a file: write the chart pins of the release there and copy nothing
 	Pack             *packRepo // nil without --pack-repo
 	Workers          int       // artifacts copied at once
-	Attempts         int       // tries of one artifact before it fails
 	TempDir          string    // where a blob is held between its read and its write
 	Log              io.Writer
+	Platforms        map[string]bool // <os>/<architecture> an image of another registry is copied for; empty: all
+	Whole            map[string]bool // the digests of images that are copied whole all the same
+	Nodes            map[string]bool // <os>/<architecture> of the nodes that pull from To: what an image may not lack
+	WholeOut         string          // a file: write the digests of the images that --to holds whole there
+
+	named func() (map[string]bool, error) // the digests the release's charts, packs and kit name, read once
+	until time.Time                       // no pause of the copy ends later
+	large chan struct{}                   // held while a blob over largeBlob lies in TempDir
+	// holds one for each artifact that is copied at this moment, up to Workers
+	working chan struct{}
 }
 
-// item is one artifact of the closure. src and from: the registry and the
-// repository it is read from (closureOf); unknown: why there is none. signed: it
-// must carry a signature that verifies with the release key (the bill and the kit).
+// largeBlob is the size above which one blob alone lies in TempDir, so the room
+// it needs is one large layer and seven small ones, not eight large.
+const largeBlob = 256 << 20
+
+// item is one artifact of the closure. src: where it is read (closureOf);
+// unknown: why there is no such place; public: src is not --from but the
+// artifact's own registry. signed: it must carry a signature that verifies with
+// the release key (the bill and the kit).
 type item struct {
 	release.Artifact
-	src     *registry
-	from    string
+	src     places
 	unknown error
+	public  bool
 	signed  bool
 }
 
@@ -131,6 +154,7 @@ func (it item) String() string { return it.Path + "@" + it.Digest }
 
 // Run runs closure-copy and returns its evidence.
 func Run(ctx context.Context, o Options) ([]string, error) {
+	o.Log = shared(o.Log)
 	src := o.billSource()
 	bomRepo := o.ReleasePath + "/catalyst-bom"
 	rel, bomDigest, err := o.readRelease(ctx, src)
@@ -146,19 +170,22 @@ func Run(ctx context.Context, o Options) ([]string, error) {
 			rel.Version, rel.Channel, src, o.at(bomRepo), bomDigest, n, o.ListCharts)}, nil
 	}
 	items := o.closureOf(rel, bomRepo, bomDigest)
+	o.until, o.large = time.Now().Add(retryBound), make(chan struct{}, 1)
+	o.named = sync.OnceValues(func() (map[string]bool, error) { return o.namedDigests(ctx, items) })
 	ev := []string{fmt.Sprintf("release %s (channel %s): %s/%s@%s and the kit %s@%s verify with the release key; %d artifacts",
 		rel.Version, rel.Channel, src, o.at(bomRepo), bomDigest, o.at(rel.Kit.Path), rel.Kit.Digest, len(items))}
 	if !o.VerifyOnly {
 		e, err := o.copyAll(ctx, items)
-		ev = append(ev, e)
+		ev = append(ev, e+o.notReached())
 		if err != nil {
 			return ev, err
 		}
 	}
-	if err := o.verifyAll(ctx, items); err != nil {
+	some, err := o.verifyAll(ctx, items)
+	if err != nil {
 		return ev, err
 	}
-	ev = append(ev, fmt.Sprintf("on %s: all %d digests are present, every listed tag holds its digest, catalyst-bom and catalyst-kit verify with the release key", o.To, len(items)))
+	ev = append(ev, fmt.Sprintf("on %s: all %d digests are present, every listed tag holds its digest, catalyst-bom and catalyst-kit verify with the release key%s", o.To, len(items), some))
 	if o.Pack != nil {
 		copied := o
 		copied.Candidate = nil // pushPack reads --to, where the packs are at their release paths
@@ -171,7 +198,7 @@ func Run(ctx context.Context, o Options) ([]string, error) {
 	if o.SetChannel != "" {
 		kit, bom := items[len(items)-2], items[len(items)-1]
 		for _, it := range []item{kit, bom} {
-			if err := o.tag(ctx, it.Path, o.SetChannel, it.Digest, true); err != nil {
+			if err := o.tag(ctx, it.Path, o.SetChannel, it.Digest, it.Digest, true); err != nil {
 				return ev, err
 			}
 		}
@@ -241,8 +268,10 @@ func (o Options) readFrom(items []item) string {
 		more = append(more, fmt.Sprintf("catalyst-bom, catalyst-kit and the provider packs from %s/%s", o.billSource(), o.Candidate.repo))
 	}
 	for _, it := range items {
-		if it.src != nil && it.src != o.From && it.src != o.billSource() {
-			other = append(other, it.src.String())
+		for _, p := range it.src {
+			if p.reg != o.From && p.reg != o.billSource() {
+				other = append(other, p.reg.String())
+			}
 		}
 	}
 	if other = uniq(other); len(other) > 0 {
@@ -311,7 +340,7 @@ func readBom(ctx context.Context, r *registry, repo, tag string, key crypto.Publ
 // of kind chart the release lists (the chart is the last element of its path),
 // sorted, to file, and returns how many lines it wrote. It is the release's
 // answer to "which chart versions does this release run", which the settled-
-// roll pre-flight of step 03 reads for its delivery repair.
+// roll pre-flight of harbor-prewarm reads for its delivery repair.
 func listCharts(rel *release.Release, file string) (int, error) {
 	var lines []string
 	for _, a := range rel.Artifacts {
@@ -351,15 +380,15 @@ func (o Options) closureOf(rel *release.Release, bomRepo, bomDigest string) []it
 		switch {
 		case o.VerifyOnly: // nothing is read but on --to
 		case a.Kind == release.KindProviderPack:
-			it.src, it.from = o.billSource(), o.at(a.Path)
+			it.src = places{{o.billSource(), o.at(a.Path)}}
 		default:
-			it.src, it.from, it.unknown = o.Sources.of(a, o.From, o.ReleasePath)
+			it.src, it.public, it.unknown = o.Sources.of(a, o.From, o.ReleasePath)
 		}
 		out = append(out, it)
 	}
 	return append(out,
-		item{Artifact: release.Artifact{Path: rel.Kit.Path, Digest: rel.Kit.Digest, Tags: uniq(kitTags)}, src: o.billSource(), from: o.at(rel.Kit.Path), signed: true},
-		item{Artifact: release.Artifact{Path: bomRepo, Digest: bomDigest, Tags: []string{rel.Version}}, src: o.billSource(), from: o.at(bomRepo), signed: true})
+		item{Artifact: release.Artifact{Path: rel.Kit.Path, Digest: rel.Kit.Digest, Tags: uniq(kitTags)}, src: places{{o.billSource(), o.at(rel.Kit.Path)}}, signed: true},
+		item{Artifact: release.Artifact{Path: bomRepo, Digest: bomDigest, Tags: []string{rel.Version}}, src: places{{o.billSource(), o.at(bomRepo)}}, signed: true})
 }
 
 func uniq(in []string) []string {
@@ -374,34 +403,37 @@ func uniq(in []string) []string {
 	return out
 }
 
-// copyAll copies every item but the last on Workers goroutines, then, when
-// all succeeded, the last (the bill of materials).
+// result is what became of one item.
+type result struct {
+	copied bool
+	atts   int    // the attachments it carries
+	as     string // the digest --to holds it as: its own, or that of a cut index
+	err    error
+}
+
+// copyAll copies the images last, for the other artifacts say which of them
+// must stay whole (named), then, when all succeeded, the bill of materials. With
+// --platforms the images wait for the others to succeed.
 func (o Options) copyAll(ctx context.Context, items []item) (string, error) {
-	type result struct {
-		copied bool
-		atts   int
-		err    error
-	}
 	body, bom := items[:len(items)-1], items[len(items)-1]
 	res := make([]result, len(body))
-	next := make(chan int)
-	var wg sync.WaitGroup
-	for w := 0; w < max(o.Workers, 1); w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range next {
-				res[i].copied, res[i].atts, res[i].err = o.tryCopy(ctx, body[i])
-			}
-		}()
+	var images, others []int
+	for i, it := range body {
+		if it.Kind == release.KindImage {
+			images = append(images, i)
+		} else {
+			others = append(others, i)
+		}
 	}
-	for i := range body {
-		next <- i
+	o.copyEach(ctx, body, others, res)
+	if len(o.Platforms) > 0 && slices.ContainsFunc(res, func(r result) bool { return r.err != nil }) {
+		o.logf("closure-copy: the images are not copied: which of them must be whole is read from the artifacts that failed")
+	} else {
+		o.copyEach(ctx, body, images, res)
 	}
-	close(next)
-	wg.Wait()
-	copied, atts := 0, 0
+	copied, atts, cuts := 0, 0, 0
 	var failed []error
+	var whole []string
 	for i, r := range res {
 		if r.err != nil {
 			failed = append(failed, missed{body[i].Path, fmt.Errorf("%s: %w", body[i], r.err)})
@@ -412,119 +444,171 @@ func (o Options) copyAll(ctx context.Context, items []item) (string, error) {
 			copied++
 		}
 		atts += r.atts
+		switch {
+		case body[i].Kind != release.KindImage:
+		case r.as != body[i].Digest:
+			cuts++
+		default:
+			whole = append(whole, body[i].Digest)
+		}
 	}
 	if len(failed) > 0 {
 		return fmt.Sprintf("copied %d, failed %d of %d artifacts: %s", copied, len(failed), len(items), grouped(failed)), failedArtifacts(
 			fmt.Sprintf("%d of %d artifacts were not copied from %s to %s, so catalyst-bom was not copied", len(failed), len(items), o.readFrom(items), o.To), failed)
 	}
-	c, a, err := o.tryCopy(ctx, bom)
-	if err != nil {
-		return fmt.Sprintf("copied %d of %d artifacts; catalyst-bom failed", copied, len(items)), fmt.Errorf("%s: %w", bom, err)
+	last := o.tryCopy(ctx, bom)
+	if last.err != nil {
+		return fmt.Sprintf("copied %d of %d artifacts; catalyst-bom failed", copied, len(items)), fmt.Errorf("%s: %w", bom, last.err)
 	}
-	if c {
+	if last.copied {
 		copied++
 	}
-	atts += a
-	return fmt.Sprintf("from %s to %s: %d artifacts copied by digest, %d were present already, %d signature attachments carried",
-		o.readFrom(items), o.To, copied, len(items)-copied, atts), nil
-}
-
-// tryCopy copies one item, tried Attempts times while the failure is
-// transient. It reports whether the item's manifest was written and how many
-// attachments it carries.
-func (o Options) tryCopy(ctx context.Context, it item) (bool, int, error) {
-	var err error
-	for n := 1; n <= max(o.Attempts, 1); n++ {
-		var copied bool
-		var atts int
-		copied, atts, err = o.copyOne(ctx, it)
-		if err == nil {
-			return copied, atts, nil
+	atts += last.atts
+	if o.WholeOut != "" {
+		if err := os.WriteFile(o.WholeOut, []byte(strings.Join(whole, "\n")+"\n"), 0o600); err != nil {
+			return "", fmt.Errorf("--whole-out: %w", err)
 		}
-		if !errors.Is(err, ops.ErrTransient) || ctx.Err() != nil {
-			break
-		}
-		o.logf("closure-copy: %s: attempt %d of %d failed: %v", it, n, o.Attempts, err)
 	}
-	return false, 0, err
+	some := ""
+	if cuts > 0 {
+		some = fmt.Sprintf(", %d images are held for a part of their platforms", cuts)
+	}
+	return fmt.Sprintf("from %s to %s: %d artifacts copied by digest, %d were present already, %d signature attachments carried%s",
+		o.readFrom(items), o.To, copied, len(items)-copied, atts, some), nil
 }
 
-func (o Options) copyOne(ctx context.Context, it item) (bool, int, error) {
-	present, err := o.To.has(ctx, "manifests", it.Path, it.Digest)
+// copyEach copies the items of body at the places which, Workers at a time. An
+// item that pauses holds none of them up.
+func (o Options) copyEach(ctx context.Context, body []item, which []int, res []result) {
+	o.working = make(chan struct{}, max(o.Workers, 1))
+	var wg sync.WaitGroup
+	for _, i := range which {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res[i] = o.tryCopy(ctx, body[i])
+		}()
+	}
+	wg.Wait()
+}
+
+// tryCopy copies one item, tried until the bound of the copy while a further try
+// may end otherwise, with a pause before each.
+func (o Options) tryCopy(ctx context.Context, it item) result {
+	for n := 1; ; n++ {
+		if o.working != nil {
+			o.working <- struct{}{}
+		}
+		r := o.copyOne(ctx, it)
+		if o.working != nil {
+			<-o.working
+		}
+		if r.err == nil || !again(r.err) || ctx.Err() != nil {
+			return r
+		}
+		o.logf("closure-copy: %s: attempt %d failed: %v", it, n, r.err)
+		if !o.pause(ctx, n, it.src) {
+			return r
+		}
+	}
+}
+
+func (o Options) copyOne(ctx context.Context, it item) result {
+	as, err := o.held(ctx, it)
 	if err != nil {
-		return false, 0, err
+		return result{err: err}
+	}
+	present, whole := as != "", false
+	if present && it.unknown == nil && it.Kind == release.KindImage {
+		// An index that lost a manifest here is written again, in the form it has.
+		if _, err := o.complete(ctx, it, as); errors.Is(err, errNotFound) {
+			o.logf("closure-copy: %s is copied again: %v", it, err)
+			present, whole = false, as == it.Digest
+		} else if err != nil {
+			return result{err: err}
+		}
 	}
 	if it.unknown != nil {
 		if !present {
-			return false, 0, it.unknown
+			return result{err: it.unknown}
 		}
 		o.logf("closure-copy: %s is present; its signature attachments are not looked for: %v", it, it.unknown)
 	} else if !present {
-		if err := o.copyManifest(ctx, it.src, it.from, it.Path, it.Digest); err != nil {
-			return false, 0, err
+		if as, err = o.bring(ctx, it, whole); err != nil {
+			return result{err: err}
 		}
-		o.logf("closure-copy: copied %s", it)
+		if as == it.Digest {
+			o.logf("closure-copy: copied %s", it)
+		} else {
+			o.logf("closure-copy: copied %s for %s as %s, without its signature attachments: they name the whole image", it, platformList(o.Platforms), as)
+		}
 	}
 	atts := 0
 	for _, s := range attachmentSuffixes {
-		if it.unknown != nil {
+		if it.unknown != nil || as != it.Digest {
 			break
 		}
 		t := attachmentTag(it.Digest, s)
-		d, err := it.src.headTag(ctx, it.from, t)
+		d, err := o.attachment(ctx, it.src, t)
 		if err != nil {
-			return false, 0, err
+			return result{err: err}
 		}
 		if d == "" {
 			continue
 		}
-		if err := o.copyManifest(ctx, it.src, it.from, it.Path, d); err != nil {
-			return false, 0, fmt.Errorf("the attachment %s: %w", t, err)
+		if err := o.copyManifest(ctx, it.src, it.Path, d); err != nil {
+			return result{err: fmt.Errorf("the attachment %s: %w", t, err)}
 		}
 		// An attachment follows the origin: cosign rewrites the tag when it adds a signature.
-		if err := o.tag(ctx, it.Path, t, d, true); err != nil {
-			return false, 0, err
+		if err := o.tag(ctx, it.Path, t, d, d, true); err != nil {
+			return result{err: err}
 		}
 		atts++
 	}
 	for _, t := range it.Tags {
-		if err := o.tag(ctx, it.Path, t, it.Digest, false); err != nil {
-			return false, 0, err
+		if err := o.tag(ctx, it.Path, t, as, it.Digest, false); err != nil {
+			return result{err: err}
 		}
 	}
-	return !present, atts, nil
+	return result{copied: !present, atts: atts, as: as}
 }
 
 type descriptor struct {
 	MediaType string `json:"mediaType"`
 	Digest    string `json:"digest"`
+	Size      int64  `json:"size"`
 }
 
-// copyManifest copies from@d of src to repo@d of --to, with everything it
+// copyManifest copies the manifest d of src to repo@d of --to, with everything it
 // names: the manifests of an index, the config and layers of a manifest. Each
 // is skipped when --to has it, and the manifest is written last, so a manifest
 // on --to is whole.
-func (o Options) copyManifest(ctx context.Context, src *registry, from, repo, d string) error {
+func (o Options) copyManifest(ctx context.Context, src places, repo, d string) error {
 	if ok, err := o.To.has(ctx, "manifests", repo, d); err != nil || ok {
 		return err
 	}
-	b, mt, _, err := src.manifest(ctx, from, d)
+	b, mt, err := o.manifest(ctx, src, d)
 	if err != nil {
 		return err
 	}
+	return o.write(ctx, src, repo, d, mt, b)
+}
+
+// write writes the manifest b of digest d to repo of --to, after everything it names.
+func (o Options) write(ctx context.Context, src places, repo, d, mt string, b []byte) error {
 	var m struct {
 		Manifests []descriptor `json:"manifests"`
 		Config    *descriptor  `json:"config"`
 		Layers    []descriptor `json:"layers"`
 	}
 	if err := json.Unmarshal(b, &m); err != nil {
-		return fmt.Errorf("%s/%s@%s is not a manifest: %w", src, from, d, err)
+		return fmt.Errorf("%s@%s is not a manifest: %w", src[0], d, err)
 	}
 	for _, c := range m.Manifests {
 		if !digestRe.MatchString(c.Digest) {
-			return fmt.Errorf("%s/%s@%s names the manifest %q, not a sha256 digest", src, from, d, c.Digest)
+			return fmt.Errorf("%s@%s names the manifest %q, not a sha256 digest", src[0], d, c.Digest)
 		}
-		if err := o.copyManifest(ctx, src, from, repo, c.Digest); err != nil {
+		if err := o.copyManifest(ctx, src, repo, c.Digest); err != nil {
 			return err
 		}
 	}
@@ -537,35 +621,52 @@ func (o Options) copyManifest(ctx context.Context, src *registry, from, repo, d 
 			continue // a layer a registry never holds; the node reads it from where the manifest says
 		}
 		if !digestRe.MatchString(bl.Digest) {
-			return fmt.Errorf("%s/%s@%s names the blob %q, not a sha256 digest", src, from, d, bl.Digest)
+			return fmt.Errorf("%s@%s names the blob %q, not a sha256 digest", src[0], d, bl.Digest)
 		}
-		if err := o.copyBlob(ctx, src, from, repo, bl.Digest); err != nil {
+		if err := o.copyBlob(ctx, src, repo, bl); err != nil {
 			return err
 		}
 	}
 	return o.To.putManifest(ctx, repo, d, mt, b)
 }
 
-func (o Options) copyBlob(ctx context.Context, src *registry, from, repo, d string) error {
+func (o Options) copyBlob(ctx context.Context, src places, repo string, bl descriptor) error {
+	d := bl.Digest
 	if ok, err := o.To.has(ctx, "blobs", repo, d); err != nil || ok {
 		return err
 	}
-	p, err := src.fetchBlob(ctx, from, d, o.TempDir)
-	if err != nil {
+	if bl.Size > largeBlob && o.large != nil {
+		select {
+		case o.large <- struct{}{}:
+			defer func() { <-o.large }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	var p string
+	if err := o.ask(ctx, src, func(at place) (err error) {
+		p, err = at.reg.fetchBlob(ctx, at.repo, d, o.TempDir)
+		return err
+	}); err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(p) }()
 	return o.To.pushBlob(ctx, repo, d, p)
 }
 
-// tag makes repo:t on --to hold d. A tag that holds another digest is
-// refused unless move is set (an attachment, the channel).
-func (o Options) tag(ctx context.Context, repo, t, d string, move bool) error {
-	cur, err := o.To.tagDigest(ctx, repo, t)
-	if err != nil || cur == d {
+// tag makes repo:t on --to hold d, for the artifact of the digest whole (d
+// itself, or d is a cut of it). A tag that holds another digest is refused
+// unless move is set (an attachment, the channel) or it holds another form of
+// the same artifact: a cut that is not enough any more.
+func (o Options) tag(ctx context.Context, repo, t, d, whole string, move bool) error {
+	held, _, cur, err := o.To.manifest(ctx, repo, t)
+	if err != nil && !errors.Is(err, errNotFound) {
 		return err
 	}
-	if cur != "" && !move {
+	if cur == d {
+		return nil
+	}
+	if _, keep := cutOf(held, whole); cur != "" && !move && keep == nil {
 		return fmt.Errorf("%s/%s:%s holds %s, not %s: refused, a tag of a release never moves", o.To, repo, t, cur, d)
 	}
 	b, mt, _, err := o.To.manifest(ctx, repo, d)
@@ -575,29 +676,40 @@ func (o Options) tag(ctx context.Context, repo, t, d string, move bool) error {
 	return o.To.putManifest(ctx, repo, t, mt, b)
 }
 
-// verifyAll holds that --to has every item by digest, every listed tag at
-// its digest, and the signed items' signatures. It names every miss.
-func (o Options) verifyAll(ctx context.Context, items []item) error {
+// verifyAll holds that --to has every item by digest, an image with every
+// manifest its index lists, every listed tag at its digest, and the signed items'
+// signatures. An image may be there as a cut of its index instead, proven against
+// the bill's digest and with the platforms of --node-platforms that the release
+// has it for. It names every miss, and returns what it says of the cuts.
+func (o Options) verifyAll(ctx context.Context, items []item) (string, error) {
 	var bad []error
+	cuts := map[string]int{} // how many images are held for which platforms alone
 	for _, it := range items {
 		miss := func(err error) {
 			bad = append(bad, missed{it.Path, err})
 			o.logf("closure-copy: not whole on %s: %v", o.To, err)
 		}
-		ok, err := o.To.has(ctx, "manifests", it.Path, it.Digest)
+		as, err := o.held(ctx, it)
+		var index []byte
+		if err == nil && as != "" && it.Kind == release.KindImage {
+			index, err = o.complete(ctx, it, as)
+		}
 		if err != nil {
 			miss(fmt.Errorf("%s: %w", it, err))
 			continue
 		}
-		if !ok {
-			miss(&absent{it.String()})
+		if as == "" {
+			miss(o.miss(ctx, it))
 			continue
+		}
+		if as != it.Digest {
+			cuts[platformsIn(index)]++
 		}
 		for _, t := range it.Tags {
 			if d, err := o.To.tagDigest(ctx, it.Path, t); err != nil {
-				miss(fmt.Errorf("%s:%s does not hold %s (holds %q, %w)", it.Path, t, it.Digest, d, err))
-			} else if d != it.Digest {
-				miss(fmt.Errorf("%s:%s does not hold %s (holds %q, <nil>)", it.Path, t, it.Digest, d))
+				miss(fmt.Errorf("%s:%s does not hold %s (holds %q, %w)", it.Path, t, as, d, err))
+			} else if d != as {
+				miss(fmt.Errorf("%s:%s does not hold %s (holds %q, <nil>)", it.Path, t, as, d))
 			}
 		}
 		if it.signed {
@@ -607,9 +719,30 @@ func (o Options) verifyAll(ctx context.Context, items []item) error {
 		}
 	}
 	if len(bad) > 0 {
-		return failedArtifacts(fmt.Sprintf("the release is not whole on %s: %d of %d artifacts fail", o.To, len(bad), len(items)), bad)
+		return "", failedArtifacts(fmt.Sprintf("the release is not whole on %s: %d of %d artifacts fail", o.To, len(bad), len(items)), bad)
 	}
-	return nil
+	var some []string
+	for p, n := range cuts {
+		some = append(some, fmt.Sprintf("; %d images are held for %s alone", n, p))
+	}
+	slices.Sort(some)
+	return strings.Join(some, ""), nil
+}
+
+// complete holds that --to has the index as of it, whole or cut, and each manifest it lists, and returns it.
+func (o Options) complete(ctx context.Context, it item, as string) ([]byte, error) {
+	b, _, _, err := o.To.manifest(ctx, it.Path, as)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range childrenOf(b) {
+		if ok, err := o.To.has(ctx, "manifests", it.Path, c.Digest); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, &absent{it.Path + "@" + c.Digest}
+		}
+	}
+	return b, nil
 }
 
 // failedArtifacts is the one rule for a run whose artifacts failed, at the copy or at the check: its
@@ -656,6 +789,26 @@ type failure struct {
 
 func (e *failure) Error() string { return e.text }
 func (e *failure) Unwrap() error { return e.chain }
+
+// lines is a log that the workers of a copy write to at the same time.
+type lines struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+// shared makes w safe for several writers; nil stays nil.
+func shared(w io.Writer) io.Writer {
+	if _, ok := w.(*lines); ok || w == nil {
+		return w
+	}
+	return &lines{w: w}
+}
 
 func (o Options) logf(format string, args ...interface{}) {
 	if o.Log != nil {

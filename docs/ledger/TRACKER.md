@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T08:30:07Z` |
+| Last refreshed | `2026-12-30T09:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-30T09:11 | [#11798](https://github.com/openova-io/openova/pull/11798) | #7087 | feat(cutover): a Sovereign fills its registry from the image |
+| 2026-12-30T08:54 | [#11795](https://github.com/openova-io/openova/pull/11795) | #7087 | fix(platform): plain http goes to https on every host, a fai |
 | 2026-12-30T07:59 | [#11793](https://github.com/openova-io/openova/pull/11793) | #7087 | fix(sign-in): the way to the agent workspace counts regions  |
 | 2026-12-30T08:29 | [#11792](https://github.com/openova-io/openova/pull/11792) | #7087 | fix(powerdns): the name server is the last workload to leave |
 | 2026-12-30T07:59 | [#11789](https://github.com/openova-io/openova/pull/11789) | #7087 | fix(access): a session pod names the pull secret of its name |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-29T18:14 | [#11763](https://github.com/openova-io/openova/pull/11763) | #7087 | docs(plan): rows for a state store that holds nothing yet, t |
 | 2026-12-29T17:55 | [#11762](https://github.com/openova-io/openova/pull/11762) | #7087 | fix(cutover): take the registry rules in the type Flux deliv |
 | 2026-12-29T16:25 | [#11761](https://github.com/openova-io/openova/pull/11761) | #7087 | docs(plan): the tasks merged in the evening of 29 December c |
-| 2026-12-29T15:55 | [#11760](https://github.com/openova-io/openova/pull/11760) | #7087 | fix(openbao): the store's Pod template carries the policy la |
-| 2026-12-29T15:21 | [#11759](https://github.com/openova-io/openova/pull/11759) | #7087 | docs(plan): four rows from an install: kit values in the typ |
 
 ---
 

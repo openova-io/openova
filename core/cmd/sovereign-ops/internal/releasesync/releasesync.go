@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
@@ -35,15 +36,16 @@ type Closure interface {
 	// channel names, or present false when that tag does not exist; a bill
 	// that exists but cannot be read or verified is an error.
 	Local(ctx context.Context, channel string) (version string, present bool, err error)
-	// Copy copies and verifies a release's closure, moving no channel tag.
-	Copy(ctx context.Context, version string) error
+	// Copy copies and verifies a release's closure for nodes of platforms, moving no channel tag.
+	Copy(ctx context.Context, version string, platforms []string) error
 	// MoveChannel verifies the release in the region's registry and moves channel to it.
-	MoveChannel(ctx context.Context, version, channel string) error
+	MoveChannel(ctx context.Context, version, channel string, platforms []string) error
 }
 
-// Node is a node of the region and the kubelet version it reports.
+// Node is a node of the region with the kubelet version and the platform
+// (<os>/<architecture>) it reports.
 type Node struct {
-	Name, Kubelet string
+	Name, Kubelet, Platform string
 }
 
 // Cluster lists the region's nodes.
@@ -134,13 +136,18 @@ func Run(ctx context.Context, c Config, cl Closure, k Cluster, log io.Writer) ([
 		return refuse(log, "the release %s takes an upgrade only from [%s], and the running version %s is in none of these ranges",
 			rel.Version, strings.Join(rel.UpgradeFrom, ", "), c.Running)
 	}
-	if reason, err := outsideKubernetes(ctx, k, rel); err != nil || reason != "" {
+	nodes, err := k.Nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if reason, err := outsideKubernetes(nodes, rel); err != nil || reason != "" {
 		if err != nil {
 			return nil, err
 		}
 		return refuse(log, "%s", reason)
 	}
-	if err := cl.Copy(ctx, rel.Version); err != nil {
+	platforms := platformsOf(nodes)
+	if err := cl.Copy(ctx, rel.Version, platforms); err != nil {
 		return nil, err
 	}
 	evidence := []string{fmt.Sprintf("copied the release %s of the channel %s from %s to the region's registry and verified it there", rel.Version, c.Channel, c.Origin)}
@@ -150,7 +157,7 @@ func Run(ctx context.Context, c Config, cl Closure, k Cluster, log io.Writer) ([
 	if c.Auto != "true" {
 		return append(evidence, fmt.Sprintf("RELEASE_AUTO is false: the channel tag %s of the region's registry is not moved", c.Channel)), nil
 	}
-	if err := cl.MoveChannel(ctx, rel.Version, c.Channel); err != nil {
+	if err := cl.MoveChannel(ctx, rel.Version, c.Channel, platforms); err != nil {
 		return nil, err
 	}
 	return append(evidence, fmt.Sprintf("moved the channel tag %s of the region's registry to the release %s", c.Channel, rel.Version)), nil
@@ -207,9 +214,21 @@ func anyRange(ranges []string, v version) bool {
 	return false
 }
 
+// platformsOf are the platforms of the nodes, each once.
+func platformsOf(nodes []Node) []string {
+	var out []string
+	for _, n := range nodes {
+		if n.Platform != "" && !slices.Contains(out, n.Platform) {
+			out = append(out, n.Platform)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // outsideKubernetes names the first node outside the release's Kubernetes
 // [minimum, maximum], or is empty when every node fits.
-func outsideKubernetes(ctx context.Context, k Cluster, rel *release.Release) (string, error) {
+func outsideKubernetes(nodes []Node, rel *release.Release) (string, error) {
 	lo, err := kubeVersion(rel.Kubernetes.Minimum)
 	if err != nil {
 		return "", fmt.Errorf("the release %s, kubernetes.minimum: %w", rel.Version, err)
@@ -217,10 +236,6 @@ func outsideKubernetes(ctx context.Context, k Cluster, rel *release.Release) (st
 	hi, err := kubeVersion(rel.Kubernetes.Maximum)
 	if err != nil {
 		return "", fmt.Errorf("the release %s, kubernetes.maximum: %w", rel.Version, err)
-	}
-	nodes, err := k.Nodes(ctx)
-	if err != nil {
-		return "", err
 	}
 	if len(nodes) == 0 {
 		return "", errors.New("the region lists no node, so no Kubernetes version is checked")

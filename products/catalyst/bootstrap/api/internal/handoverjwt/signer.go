@@ -92,7 +92,7 @@ const (
 // the mothership origin as the `iss` claim, so downstream validation rejected
 // the token as foreign-issuer. Now it reads CATALYST_HANDOVER_JWT_ISSUER
 // first (the same env the chart api-deployment supplies from the per-Sovereign
-// runtime-config / cutover Step-07 pivot) and only falls back to the
+// runtime-config) and only falls back to the
 // mothership origin when that env is unset — keeping Catalyst-Zero unchanged.
 func DefaultIssuer() string {
 	if v := strings.TrimSpace(os.Getenv("CATALYST_HANDOVER_JWT_ISSUER")); v != "" {
