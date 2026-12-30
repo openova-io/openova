@@ -103,10 +103,9 @@ func (h *Handler) setStatus(w http.ResponseWriter, r *http.Request, s adminStore
 			switch from := t.Status; {
 			case status == statusProvisioning && from == statusPendingPayment:
 				instead = func() { h.launchIfPaid(w, r, s, id) }
-			case status == statusProvisioning && relaunchable(t) && namesAnOrder(t):
-				instead = func() { h.relaunchPaid(w, r, s, id, from) }
 			case status == statusProvisioning && relaunchable(t):
-				instead = func() { h.adminRelaunch(w, r, s, id, from, store.Commerce{}) }
+				named := namesAnOrder(t)
+				instead = func() { h.relaunch(w, r, s, id, from, named) }
 			case status == statusProvisioning && from == statusDeleted:
 				instead = conflict("this Organization was deleted; nothing was changed")
 			case status == statusProvisioning:
@@ -133,31 +132,45 @@ var errNoPlainWrite = errors.New("this status is not written as it is")
 // launchIfPaid launches an order that waits for billing, when billing says that
 // it is paid, with what was paid.
 func (h *Handler) launchIfPaid(w http.ResponseWriter, r *http.Request, s launchStore, id string) {
-	if paid := h.askForPaidOrder(w, r, id); paid != nil {
+	switch paid, ok := h.askForPaidOrder(w, r, id); {
+	case !ok:
+	case paid == nil:
+		notPaid(w)
+	default:
 		h.adminRelaunch(w, r, s, id, statusPendingPayment, launchCommerce(*paid))
 	}
 }
 
-// relaunchPaid launches an order again whose launch failed or got stuck, with
+// relaunch launches an Organization again whose launch failed or got stuck, with
 // what billing says was paid. The record is no statement of that: its owner can
-// change it.
-func (h *Handler) relaunchPaid(w http.ResponseWriter, r *http.Request, s launchStore, id, from string) {
-	if paid := h.askForPaidOrder(w, r, id); paid != nil {
+// change it, and it may lack its order. Where billing holds no paid order, a
+// record that names one (named) is not launched, and one that names none is
+// launched as it is: it was never sold.
+func (h *Handler) relaunch(w http.ResponseWriter, r *http.Request, s launchStore, id, from string, named bool) {
+	switch paid, ok := h.askForPaidOrder(w, r, id); {
+	case !ok:
+	case paid != nil:
 		h.adminRelaunch(w, r, s, id, from, launchedAlready(launchCommerce(*paid)))
+	case named:
+		notPaid(w)
+	default:
+		h.adminRelaunch(w, r, s, id, from, store.Commerce{})
 	}
 }
 
-// askForPaidOrder is paidOrder for a person: nil means that he has his answer.
-func (h *Handler) askForPaidOrder(w http.ResponseWriter, r *http.Request, id string) *launchRequest {
+// notPaid answers a launch of an order that billing does not hold as paid.
+func notPaid(w http.ResponseWriter) {
+	respond.Error(w, http.StatusConflict, "this order is not paid; nothing was changed")
+}
+
+// askForPaidOrder is paidOrder for a person: false means that billing did not
+// say, and that he is told so.
+func (h *Handler) askForPaidOrder(w http.ResponseWriter, r *http.Request, id string) (*launchRequest, bool) {
 	paid, err := h.paidOrder(r.Context(), r.Header.Get("Authorization"), id)
 	if err != nil {
 		slog.Error("launch: billing did not say whether the order is paid", "tenant_id", id, "error", err)
 		respond.Error(w, http.StatusServiceUnavailable, "billing did not say whether this order is paid; nothing was changed, try again")
-		return nil
+		return nil, false
 	}
-	if paid == nil {
-		respond.Error(w, http.StatusConflict, "this order is not paid; nothing was changed")
-		return nil
-	}
-	return paid
+	return paid, true
 }

@@ -419,7 +419,7 @@ func relaunchable(t *store.Tenant) bool {
 
 // adminRelaunch is the administrator's launch of an Organization that has the
 // status `from`, with the purchase c. An empty purchase launches what the record
-// holds: only for an Organization that names no order (setStatus).
+// holds: only for an Organization of which billing holds no paid order (relaunch).
 func (h *Handler) adminRelaunch(w http.ResponseWriter, r *http.Request, s launchStore, id, from string, c store.Commerce) {
 	ctx, cancel := context.WithTimeout(r.Context(), userWait)
 	defer cancel()

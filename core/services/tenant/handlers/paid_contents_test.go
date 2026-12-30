@@ -93,6 +93,49 @@ func TestSetStatus_ARecordsOwnClaimOfAPaymentIsNoPayment(t *testing.T) {
 	}
 }
 
+// A record can lack the order that billing holds as paid. Billing is asked at
+// every launch again: what it holds as paid is launched, a record that was never
+// sold is launched as it is, and without its word nothing is.
+func TestSetStatus_AsksBillingAlsoWhereTheRecordNamesNoOrder(t *testing.T) {
+	for name, tc := range map[string]struct {
+		code        int
+		body        string
+		want        int
+		plan, order string
+	}{
+		"paid":                  {http.StatusOK, paidPlanS, http.StatusOK, "s", "o-1"},
+		"never sold":            {http.StatusNotFound, `{"error":"no paid order"}`, http.StatusOK, "xl", ""},
+		"billing does not know": {http.StatusInternalServerError, "", http.StatusServiceUnavailable, "", ""},
+	} {
+		for _, from := range []string{statusFailed, statusProvisioning} {
+			t.Run(name+", "+from, func(t *testing.T) {
+				asked := 0
+				billing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					asked++
+					w.WriteHeader(tc.code)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer billing.Close()
+				s, prod := paidPlanSOrder(from), &recordingProducer{}
+				s.t.OrderID = ""
+				before := s.t
+				if code := setTo(&Handler{Producer: prod, BillingURL: billing.URL}, s, statusProvisioning); code != tc.want || asked != 1 {
+					t.Fatalf("launch again: %d with %d questions to billing, want %d with one", code, asked, tc.want)
+				}
+				if tc.want != http.StatusOK {
+					if len(prod.published) != 0 || !reflect.DeepEqual(s.t, before) {
+						t.Errorf("refused, and %d events went out and the record is %+v", len(prod.published), s.t)
+					}
+					return
+				}
+				if p := sentLaunch(t, prod); p.PlanID != tc.plan || p.OrderID != tc.order {
+					t.Errorf("launched plan %q of order %q, want %q of %q", p.PlanID, p.OrderID, tc.plan, tc.order)
+				}
+			})
+		}
+	}
+}
+
 // The next offer of the order announces what was paid too, when the process of
 // the launch ended before it did and the record was changed since.
 func TestLaunchPaid_FinishesWithWhatWasPaid(t *testing.T) {
