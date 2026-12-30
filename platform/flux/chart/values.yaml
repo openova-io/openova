@@ -49,8 +49,10 @@ catalyst:
   # CronJob in fluxNamespace that scans every HR cluster-wide every
   # `schedule`, finds those stuck in Ready=Unknown for longer than
   # `stuckThreshold` whose underlying Helm release secret already has
-  # status=deployed, and force-toggles spec.suspend to make
-  # helm-controller re-evaluate the HR's Ready status. See
+  # status=deployed, and asks helm-controller for one retry through its
+  # annotations reconcile.fluxcd.io/requestedAt + resetAt. The job writes
+  # neither the spec nor the status of a release: helm-controller measures
+  # it and sets Ready itself. See
   # templates/helm-release-stuck-recovery.yaml for the full incident
   # context.
   #
