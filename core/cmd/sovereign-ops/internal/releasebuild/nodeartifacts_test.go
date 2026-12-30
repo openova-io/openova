@@ -260,7 +260,7 @@ func TestDownload(t *testing.T) {
 	}))
 	defer s.Close()
 	rs := newResolver()
-	rs.wait = time.Millisecond
+	rs.Wait = time.Millisecond
 	if b, err := rs.Download(context.Background(), s.URL+"/file"); err != nil || string(b) != "text" {
 		t.Errorf("Download: %q %v", b, err)
 	}

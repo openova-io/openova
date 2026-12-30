@@ -106,13 +106,14 @@ func nodeArtifacts(ctx context.Context, d deps, tree string, v map[string]string
 // maxDownload is more than any install file holds.
 const maxDownload = 64 << 20
 
-// Download reads the file at url, asked again as a registry is (do).
+// Download reads the file at url, asked again as a registry is
+// (imageorigin.Asker.Do).
 func (rs *resolver) Download(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := rs.do(req)
+	resp, err := rs.Do(req)
 	if err != nil {
 		return nil, err
 	}
