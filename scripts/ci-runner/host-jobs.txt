@@ -1,13 +1,20 @@
-# A third word "install" marks the install check: ci-gate does not judge it (the install-after-merge
-# rule of README.md: the install is judged on main after merges); every other job here is judged.
+# A third word "install" marks an install check (the install-after-merge rule of README.md): it
+# is judged on main after merges; on a pull request it is skipped and ci-gate does not judge it,
+# unless the pull request changes its own inputs: its workflow file and the GitHub path filters
+# after the word (ownci installs). Then it runs on the head and ci-gate judges it. Every other job
+# here is judged.
 # Jobs that run on the machine itself (act -P ubuntu-latest=-self-hosted), one at a time,
 # because they need what a job container does not give: sudo on the machine, kernel modules,
 # privileged machines on the machine's own Docker, two regions of the local pack
 # (scripts/local-pack.sh up).
-# <workflow file> <job id>
+# <workflow file> <job id> [install [<own input>...]]
 conformance-local.yaml conformance-local install
-test-mesh-hermetic.yaml mesh-hermetic
-registry-drain.yaml registry-drain
+# The mesh test (45 to 50 minutes on a machine) takes only the Cilium and Gateway API charts from
+# the tree; a change to the kit's other paths gets it on main.
+test-mesh-hermetic.yaml mesh-hermetic install platform/cilium/** platform/gateway-api/** tests/hermetic/mesh/**
+# The registry drain (about 21 minutes): its script and folder are its own; a change to the kit
+# files it reads gets it on main.
+registry-drain.yaml registry-drain install scripts/check-registry-drain.sh tests/registry-drain/**
 # The hermetic tests start containers with bind mounts of the job's own folders (-v "$WORK/srv:/ept");
 # the machine's Docker resolves those on the machine, so from a job container they are empty
 # (9505: "/ept is empty, every fetch is refused"): they run on the machine.

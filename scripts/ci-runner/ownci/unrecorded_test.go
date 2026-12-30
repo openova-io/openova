@@ -447,27 +447,37 @@ func TestASharedGreenWithoutTheLedgerLeavesWhatANewerRunPosted(t *testing.T) {
 }
 
 // The contexts run-pr.sh and poll.sh give to ownci gate -exclude hold the mark of an install check
-// beside its own, and that of no other workflow, nor of one that has a judged job selected too.
+// beside its own, and that of no other workflow, nor of one that has a judged job selected too;
+// an install check whose own inputs the pull request changes (the run's install-own.txt) is
+// judged, with its mark.
 func TestTheMarkOfAnInstallCheckIsNotJudged(t *testing.T) {
 	line := regexp.MustCompile(`(?s)excl="\$\((awk .*?paste -s -d, -)\)"`)
 	dir := t.TempDir()
-	put(t, filepath.Join(dir, "host-jobs.txt"), "# text install\nin.yaml up install\nhost.yaml up\nhalf.yaml up install\n", 0o600)
+	put(t, filepath.Join(dir, "host-jobs.txt"), "# text install\nin.yaml up install\nhost.yaml up\nhalf.yaml up install tests/half/**\n", 0o600)
 	put(t, filepath.Join(dir, "sel.tsv"), "run\tin.yaml\tup\thost\tinstall it\nrun\thost.yaml\tup\thost\tmesh\nskip\tin.yaml\tother\tlight\tother\n"+
 		"run\thalf.yaml\tup\thost\tinstall half\nrun\thalf.yaml\thermetic\tlight\thermetic\n", 0o600)
-	for _, f := range []string{"run-pr.sh", "poll.sh"} {
-		m := line.FindStringSubmatch(slurp(t, filepath.Join("..", f)))
-		if m == nil {
-			t.Fatalf("%s: no list of contexts that are not judged", f)
+	for _, own := range []string{"", "in.yaml\n"} {
+		if own != "" {
+			put(t, filepath.Join(dir, "install-own.txt"), own, 0o600)
 		}
-		cmd := exec.Command("sh", "-c", `here="$1"; run="$1"; sel="$1/sel.tsv"; `+ //nolint:gosec // G204: the line of the script under test
-			strings.ReplaceAll(m[1], "$run/selection-all.tsv", "$sel"), "sh", dir)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("%s: %v %s", f, err, out)
-		}
-		got := contextSet(string(out))
-		if len(got) != 3 || !got["install it"] || !got["install half"] || !got[markContext("in.yaml")] {
-			t.Errorf("%s: not judged: %q", f, out)
+		for _, f := range []string{"run-pr.sh", "poll.sh"} {
+			m := line.FindStringSubmatch(slurp(t, filepath.Join("..", f)))
+			if m == nil {
+				t.Fatalf("%s: no list of contexts that are not judged", f)
+			}
+			cmd := exec.Command("sh", "-c", `here="$1"; run="$1"; sel="$1/sel.tsv"; `+ //nolint:gosec // G204: the line of the script under test
+				strings.ReplaceAll(m[1], "$run/selection-all.tsv", "$sel"), "sh", dir)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s: %v %s", f, err, out)
+			}
+			got := contextSet(string(out))
+			if own == "" && (len(got) != 3 || !got["install it"] || !got["install half"] || !got[markContext("in.yaml")]) {
+				t.Errorf("%s: not judged: %q", f, out)
+			}
+			if own != "" && (len(got) != 1 || !got["install half"]) {
+				t.Errorf("%s, with the own inputs of in.yaml changed: not judged: %q", f, out)
+			}
 		}
 	}
 }

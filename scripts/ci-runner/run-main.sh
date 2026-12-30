@@ -1,6 +1,9 @@
 #!/bin/sh
 # run-main.sh <workflow file> ... - runs workflows on the head of main as it is, posting no
 # status: to tell a red job of a pull request from one that is red on main already.
+# run-main.sh -install - runs every install check of host-jobs.txt (ownci installs) so: the
+# install-after-merge rule judges them on main after merges. The exit is 1 when a job of a
+# workflow it ran did not pass.
 #
 # The checkout is origin/main itself (no merge; HEAD^1 is main's parent). The event is a
 # pull_request whose head and base are main's head commit, built from OWNCI_EVENT_PR's pull
@@ -14,7 +17,11 @@ REPO="${OWNCI_REPO:-openova-io/openova}"
 CI=/var/lib/ci
 HEADER_FILE=/root/.config/ownci/auth.header
 api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
-[ "$#" -gt 0 ] || { echo "usage: run-main.sh <workflow file> ..."; exit 2; }
+if [ "$*" = -install ]; then
+  # shellcheck disable=SC2046 # one workflow file name per line, no blanks in a name
+  set -- $(ownci installs -host-jobs "$here/host-jobs.txt")
+fi
+[ "$#" -gt 0 ] || { echo "usage: run-main.sh -install | <workflow file> ..."; exit 2; }
 
 (
   flock 9
@@ -59,3 +66,4 @@ for wf in "$@"; do
   echo "run-main: $wf ended"
 done
 ownci results -file "$run/results.tsv" 2> /dev/null || true
+ownci results -file "$run/results.tsv" -select "$run/selection.tsv" -check > /dev/null 2>&1 || exit 1

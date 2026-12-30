@@ -307,7 +307,9 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
     [ ! -f "$f" ] || sel="$f" # the newest run: the folders carry the time
   done
   [ -n "$sel" ] || continue
-  excl="$(awk 'NR == FNR { if ($1 !~ /^#/ && $3 == "install") inst[$1 " " $2] = 1; next }
+  # The install checks run-pr.sh judged on this head (its install-own.txt) are judged here too.
+  excl="$(awk -v own="${sel%/*}/install-own.txt" 'BEGIN {while ((getline w < own) > 0) mine[w] = 1}
+    NR == FNR { if ($1 !~ /^#/ && $3 == "install" && !($1 in mine)) inst[$1 " " $2] = 1; next }
     ($2 " " $3) in inst {print $5; only[$2] = 1; next}
     $1 == "run" {judged[$2] = 1}
     END {for (w in only) if (!(w in judged)) print "ownci ledger (" w ")"}' "$here/host-jobs.txt" FS='\t' "$sel" | sort -u | paste -s -d, -)"
