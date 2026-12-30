@@ -58,6 +58,10 @@ in infra/hetzner/main.tf historically):
     `*.<sovereignFQDN>` so 2-label-deep operator endpoints
     (`console.t39.omantel.biz`) match. Named `https-<fqdn-dashed>` /
     `http-<fqdn-dashed>` so the parent-zone listener doesn't collide.
+  - The bare host `<sovereignFQDN>` has the listener `apex-https` in every
+    layout (NET-635): a wildcard does not match it. bootstrap-kit slot 01
+    creates the first-boot Gateway with the same listener; this list is what
+    the Gateway holds from then on, so it holds every host slot 01 serves.
 
 The output value is a JSON-flow array string (YAML-compatible) consumed
 as a YAML scalar at `listeners: ${PARENT_DOMAINS_LISTENERS_YAML}` in
@@ -197,6 +201,20 @@ parses it as the materialised listener list.
         "allowedRoutes" $redirectOnly
       ) }}
 {{- end }}
+{{- /* NET-635: the bare host of the Sovereign, which no wildcard above
+       matches. The certificate of $secretName names it
+       (clusters/_template/sovereign-tls/cilium-gateway-cert.yaml). */}}
+{{- $listeners = append $listeners (dict
+      "name" "apex-https"
+      "port" $sharedHttpsPort
+      "protocol" "HTTPS"
+      "hostname" $fqdn
+      "tls" (dict
+        "mode" "Terminate"
+        "certificateRefs" (list (dict "kind" "Secret" "name" $secretName))
+      )
+      "allowedRoutes" $admit
+    ) }}
 {{- /* The firewall front (ADR-0038, NET-633) answers for what the HTTPS
        listeners above answer for, so both lists are read from those listeners.
        Host names: *.<zone> of each listener, and the zone itself. Certificates:
