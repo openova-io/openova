@@ -568,7 +568,7 @@ func (c *ckRun) only(i ckIdentity, first string) error {
 			continue
 		}
 		if c.isLeft(whyShared, k.KeyID) {
-			return &ckRest{reason: whyShared, keyID: k.KeyID, detail: "the user has a second key, which something else uses, so this Sovereign cannot make a new one"}
+			return &ckRest{reason: whyLimit, keyID: k.KeyID, detail: "the user has a second key, which something else uses, so this Sovereign makes no further one"}
 		}
 		reason, detail := whyUnconfirmed, "the user has a second key that this Sovereign did not record; it is not touched"
 		if len(i.Keys) >= c.pack.KeysPerIdentity && (c.saga == nil || c.saga.MakeAt == "") {
@@ -1180,7 +1180,7 @@ func (c *ckRun) turnRound(ctx context.Context) error {
 				return c.drop(ctx)
 			}
 		}
-		return &ckPause{until: c.now(), reason: whyRefused, keyID: s.FirstKeyID, detail: "the cloud refuses the key in use and the new one; no reader can work before another key is entered"}
+		return &ckPause{until: c.now(), reason: whyNoKey, keyID: s.FirstKeyID, detail: "the cloud refuses the key in use and the new one; no reader can work before another key is entered"}
 	}
 	c.ev = append(c.ev, errTurned.Error()+"; it stopped at: "+s.Back)
 	s.Back, s.NoBack = "", true

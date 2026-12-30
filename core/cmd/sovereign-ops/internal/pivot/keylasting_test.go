@@ -126,7 +126,7 @@ func TestNewKeyMarkedShared(t *testing.T) {
 			t.Errorf("calls %s, in use %s", c.cloud.changes(), c.cloud.name(c.inUse()))
 		}
 		// The user is at the cloud's limit now; nobody is told to delete the key.
-		if c.notice() != whyShared || !strings.Contains(c.status()[ckKeyNotice], keyEnd(newAK)) {
+		if c.notice() != whyLimit || !strings.Contains(c.status()[ckKeyNotice], keyEnd(newAK)) {
 			t.Errorf("notice %s", c.status()[ckKeyNotice])
 		}
 	})
@@ -443,6 +443,52 @@ func TestAWorkingKeyStays(t *testing.T) {
 	}
 }
 
+// TestTheFirstKeyEndsWhileAnEnteredOneGoesBack: the record's copy of the owner's
+// key is the only one, and the owner's key is not deleted, so nothing but the
+// probe before the end of the way back keeps it.
+func TestTheFirstKeyEndsWhileAnEnteredOneGoesBack(t *testing.T) {
+	start := func(t *testing.T) *ckWorld {
+		c := newCkWorld(t)
+		c.unchecked = true
+		c.knows(newKeyFix, "new", "u")
+		c.enter(newKeyFix, false)
+		c.up[peerID].refusedAK = newAK
+		return c
+	}
+	c, ended := start(t), 0
+	c.effects = 0
+	c.slots(6, hour)
+	for n := 1; n <= c.effects; n++ {
+		c := start(t)
+		c.effects = 0
+		judged, late, at := false, false, ""
+		c.each = func(what string) {
+			// After the probe two writes follow before the copy goes: the first key
+			// in "-previous" is removed and the record notes what is left.
+			late = late || c.saga().Back != "" && what == "remove "+c.ownPath()+"-previous"
+			if c.effects != n {
+				return
+			}
+			at, judged = what, !late && c.saga().Back != "" && len(c.saga().Credentials) > 0
+			delete(c.cloud.keys, firstAK)
+			c.cloud.gone[firstAK], c.up[peerID].refusedAK = true, ""
+		}
+		c.slots(48, hour)
+		if !judged {
+			continue
+		}
+		ended++
+		for _, ak := range c.readerKeys() {
+			if ak != newAK {
+				t.Errorf("effect %d, %q: a reader holds %s, notice %s, %v", n, at, c.cloud.name(ak), c.notice(), c.err)
+			}
+		}
+	}
+	if ended == 0 {
+		t.Error("the way back was never met")
+	}
+}
+
 // TestNoKeyWorks: with both keys refused the owner is asked for one, and the one
 // entered then is taken although the first key can never go back.
 func TestNoKeyWorks(t *testing.T) {
@@ -455,10 +501,10 @@ func TestNoKeyWorks(t *testing.T) {
 			delete(c.cloud.keys, newAK)
 		}
 	}
-	c.until(10*time.Minute, day, "told", func() bool { return c.notice() == whyRefused })
+	c.until(10*time.Minute, day, "told", func() bool { return c.notice() == whyNoKey })
 	c.onPut, c.up[peerID].refusedAK = nil, ""
 	c.enter(key3Fix, false) // mistyped
-	if c.slots(1, hour); c.notice() != whyRefused || c.kv[c.ownPath()+"-next"] != nil {
+	if c.slots(1, hour); c.notice() != whyNoKey || c.kv[c.ownPath()+"-next"] != nil {
 		t.Errorf("notice %s", c.notice())
 	}
 	c.knows(key3Fix, "entered", "u")

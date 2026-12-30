@@ -44,6 +44,7 @@ const (
 	whyLimit       = "limit-reached"
 	whyUnconfirmed = "unconfirmed-key"
 	whyRefused     = "new-key-refused"
+	whyNoKey       = "no-key-accepted"
 	whyReader      = "reader-held"
 	whyUsed        = "still-used"
 	whyUnread      = "use-unreadable"
