@@ -6,7 +6,8 @@
 # bootstrap-kit slot whose chart renders an HTTPRoute, and the namespace of each template
 # below. An Organization's routes attach to the Organization's own listeners, never to these.
 # The list has two copies, which G4 keeps equal to it: the allowedRoutes selector of every
-# listener in clusters/_template/bootstrap-kit/01-cilium.yaml, and routeNamespaces in
+# https listener in clusters/_template/bootstrap-kit/01-cilium.yaml (a plain-HTTP one admits the
+# Gateway's own namespace only: it redirects to https), and routeNamespaces in
 # platform/sovereign-tls-vars/chart/values.yaml. G4 fails on a listed namespace that owns no
 # route, so the list is no wider than the kit.
 #

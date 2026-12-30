@@ -106,8 +106,8 @@ func childDeployments(h *Handler) (ids []string) {
 // EMPTY. client-go's NewBearerAuthWithRefreshRoundTripper builds a
 // NON-refreshing round-tripper when the token file is empty, so every one of
 // those long-lived reflectors kept presenting the ORIGINAL token forever.
-// Once the bound token rotated (~1h post-cutover, after the step-08 deny-egress
-// hold / step-04 node rolls tore down the watch streams), every watch + every
+// Once the bound token rotated (~1h post-cutover, after the egress-block-test deny-egress
+// hold / registry-pivot node rolls tore down the watch streams), every watch + every
 // resource-GET on the local region-a client flooded 401 Unauthorized and the
 // console went DEGRADED — even though a freshly-read token authenticates 200.
 //

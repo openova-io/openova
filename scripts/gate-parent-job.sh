@@ -1006,7 +1006,7 @@ kc() { # kcadm.sh inside region A's identity provider; the password never leaves
     exec "$k" "$@" --config "$c"' sh "$@"
 }
 
-mint() { # $1 the e-mail, or empty for the owner session as scripts/acceptance-sovereign.sh mints it
+mint() { # $1 the e-mail, or empty for the owner session as scripts/acceptance-sovereign.sh mints it; $2 the life, $3 the tier
   local issuer signer
   issuer="$(kubectl --kubeconfig "$KA" -n catalyst-system get deploy catalyst-api \
     -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="CATALYST_PIN_ISSUER")].value}')"
@@ -1016,7 +1016,7 @@ mint() { # $1 the e-mail, or empty for the owner session as scripts/acceptance-s
   signer="${signer:-/var/lib/catalyst/handover-jwt-private.pem}"
   if [ -n "${1:-}" ]; then
     kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
-      | sovereign-acceptance mint-session --key - --issuer "$issuer" --email "$1" --ttl "${2:-1h}"
+      | sovereign-acceptance mint-session --key - --issuer "$issuer" --email "$1" --ttl "${2:-1h}" ${3:+--tier "$3"}
   else
     kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
       | sovereign-acceptance mint-session --key - --issuer "$issuer"
@@ -1285,18 +1285,17 @@ inner_live() {
 }
 
 # record_not_run: adds to the record $1 the check $3 as not run (status SKIP, with the reason $4), when nothing measured
-# it: its result file $2 is missing, or says itself that no test of the check ran (the words of the harness's
+# it: its result file $2 is missing, or says itself that its tests did not all run (the words of the harness's
 # reporter.ts). That is neither a PASS nor a FAIL of the platform. A SKIP is never green (pass rule 4), and a required
 # check that did not run sets the result of the record to FAIL (pass rule 5).
 # Exit 0 added; 3 not a case of this function, the record is unchanged and acceptance-gate.py merge-check has the
 # answer (a measured result, a broken file, a check it refuses, a check whose needs the run does not declare); 2 cannot run.
-NO_TEST_RAN="no test of the check ran"
+NO_TEST_RAN="the tests of the check did not all run"
 record_not_run() {
   local rec="$1" result="$2" id="$3" why="$4" manifest new
   [[ "$why" =~ [^[:space:]] ]] || { echo "gate-parent-job: not-run needs the reason why the check did not run" >&2; return 2; }
   if [ -e "$result" ]; then
-    jq -e --arg w "$NO_TEST_RAN" '.status != "PASS" and any(.steps[]; .error == $w)' "$result" > /dev/null 2>&1 || return 3
-    why="$NO_TEST_RAN"
+    why="$(jq -er --arg w "$NO_TEST_RAN" 'select(.status != "PASS") | [.steps[].error // "" | select(startswith($w))][0] // empty' "$result" 2> /dev/null)" || return 3
   fi
   manifest="$(mktemp)" new="$(mktemp)"
   if ! python3 "$TOOLS/scripts/acceptance-gate.py" export > "$manifest" \
@@ -1374,6 +1373,7 @@ browser_prepare() { # the three users of the run and their sessions; on a failur
   for role in run second viewer; do
     # the realm puts every new user into its default group sovereign-viewers
     case "$role" in run) want="sovereign-admins sovereign-viewers" ;; second) want="sovereign-admins sovereign-viewers" ;; viewer) want="sovereign-viewers" ;; esac
+    tier=owner; [ "$role" != viewer ] || tier=viewer
     user="gate-$GATE_RUN-$role@$BROWSER_FQDN"
     BROWSER_WHY="the user gate-$GATE_RUN-$role could not be created"
     uid="$(kc create users -r sovereign -s "username=$user" -s "email=$user" -s enabled=true -s emailVerified=true -i < /dev/null)" || return 1
@@ -1388,7 +1388,8 @@ browser_prepare() { # the three users of the run and their sessions; on a failur
     have="$(kc get "users/$uid/groups" -r sovereign --fields name --format csv --noquotes < /dev/null | sort | tr '\n' ' ')" || return 1
     [ "$have" = "$want " ] || return 1
     BROWSER_WHY="no session could be made for the user gate-$GATE_RUN-$role"
-    ( umask 077; mint "$user" 3h > "$SHARED/sessions/$role" ) < /dev/null || return 1
+    # A session lives as long as browser_wait waits for the harness, and ten minutes for what lies before and after.
+    ( umask 077; mint "$user" "$((${GATE_BROWSER_MINUTES:-150} + 10))m" "$tier" > "$SHARED/sessions/$role" ) < /dev/null || return 1
     [ -s "$SHARED/sessions/$role" ] || return 1
   done
   BROWSER_WHY=""
@@ -1425,7 +1426,7 @@ inner_browser() {
     touch "$SHARED/browser.go"
     if browser_wait; then
       rc="$(cat "$SHARED/browser.rc" 2> /dev/null)" || rc=""
-      # A harness cut by its time limit may leave result files of checks whose tests never ran, so none is taken.
+      # The result files are valid at every moment (reporter.ts), so those of a harness that was cut are taken too.
       case "$rc" in
         0 | 1) ;;
         124 | 137 | 143) BROWSER_WHY="the browser harness was stopped by its time limit" ;;
@@ -1440,10 +1441,9 @@ inner_browser() {
     tail -n 2000 "$d/harness.log" | redact > "$SCRATCH/harness.log" && emit_file harness.log "$SCRATCH/harness.log"
   fi
   if [ -n "$BROWSER_WHY" ]; then
-    echo "GATE-ERROR console regression: not run, $BROWSER_WHY"
-    summ "Console regression: not run, $BROWSER_WHY"
+    echo "GATE-ERROR console regression: not run to its end, $BROWSER_WHY"
+    summ "Console regression: not run to its end, $BROWSER_WHY"
     out "not_run=$BROWSER_WHY"
-    return 0
   fi
   for id in $GATE_BROWSER_CHECKS; do
     [ -f "$d/results/$id.json" ] || continue
@@ -1456,7 +1456,7 @@ inner_browser() {
     k=$((k + 1))
     emit_file "test-results/$k-$(basename "$(dirname "$f")" | tr -c 'A-Za-z0-9._\n-' _)/$(basename "$f" | tr -c 'A-Za-z0-9._\n-' _)" "$f"
   done < <(find "$d/test-results" -type f -name '*.png' -size -300k -print0 | sort -z)
-  summ "Console regression: the harness ran in the browser Job on the parent"
+  [ -n "$BROWSER_WHY" ] || summ "Console regression: the harness ran in the browser Job on the parent"
 }
 
 cmd_browser() { # container browser: waits for the sessions, runs the commit's harness, leaves its exit code
@@ -2290,13 +2290,13 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
   [ "$o" = 0 ] && jq -e '.result == "PASS" and .checks[0].status == "SKIP"' "$NR/e.json" > /dev/null
   ok $? "not-run: an expected-fail check that did not run is a SKIP and leaves the result as it was"
   local step='{"journey": "ACC-G04", "id": "a", "name": "n", "status": "FAIL", "started_at": "2026-11-02T10:00:00Z", "finished_at": "2026-11-02T10:00:01Z", "duration_ms": 1}'
-  jq -n --argjson s "$step" --arg e "$NO_TEST_RAN" '{id: "ACC-G04", status: "FAIL", steps: [$s + {error: $e}]}' > "$NR/empty.json"
+  jq -n --argjson s "$step" --arg e "$NO_TEST_RAN" '{id: "ACC-G04", status: "FAIL", steps: [$s + {status: "PASS"}, $s + {error: ($e + ": 1 of 2")}]}' > "$NR/empty.json"
   jq -n --argjson s "$step" '{id: "ACC-G04", status: "FAIL", steps: [$s + {error: "the button is missing"}]}' > "$NR/measured.json"
   cp "$NR/base.json" "$NR/n.json"
   ( cmd_not_run --record "$NR/n.json" --result "$NR/empty.json" --check ACC-G04 --reason "$DIED" ) > "$NR/out" 2>&1
   o=$?
-  [ "$o" = 0 ] && jq -e --arg w "not run: $NO_TEST_RAN" '.checks[0].status == "SKIP" and .checks[0].reason == $w' "$NR/n.json" > /dev/null
-  ok $? "not-run: a harness that ran no test of the check measured nothing"
+  [ "$o" = 0 ] && jq -e --arg w "not run: $NO_TEST_RAN: 1 of 2" '.checks[0].status == "SKIP" and .checks[0].reason == $w' "$NR/n.json" > /dev/null
+  ok $? "not-run: a check whose tests did not all run is not run, with the count as the reason"
   grep -qF "'$NO_TEST_RAN'" "$TOOLS/products/catalyst/bootstrap/ui/e2e/gate/reporter.ts"; ok $? "not-run: these are the words of the harness's reporter"
   cp "$NR/base.json" "$NR/m.json"
   ( cmd_not_run --record "$NR/m.json" --result "$NR/measured.json" --check ACC-G04 --reason "$DIED" ) > "$NR/out" 2>&1
@@ -2396,7 +2396,7 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
     ( set +e
       SHARED="$B/shared" SCRATCH="$B/scratch" SECRET_DIR="$B" ENV_LABEL=envone GATE_RUN=74 GATE_BROWSER_CHECKS="$CHECKS"
       GATE_BROWSER_START_SECONDS=0
-      mint() { [ "$2" = 3h ] && echo "session of $1"; }
+      mint() { echo "$1 $2 $3" >> "$B/log/mint"; echo "session of $1"; }
       kc() {
         local a="$*" id f
         echo "$a" >> "$B/log/kc"
@@ -2426,15 +2426,17 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
   ok $? "browser: a failed test's screenshot is printed, its trace with the session never is"
   [ "$(browser_left b1)" = "$KEPT" ] && [ "$(grep -c '^create users' "$T/b1/log/kc")" = 3 ] && [ ! -e "$T/b1/shared/sessions" ] && [ -e "$T/b1/shared/browser.go" ]
   ok $? "browser: the three users of the run and a left-over one are deleted, a user of another name is kept, no session file is left"
-  browser_case b2 ':'
+  [ "$(sed 's/^gate-74-//; s/@[^ ]*//' "$T/b1/log/mint" | tr '\n' ',')" = "run 160m owner,second 160m owner,viewer 160m viewer," ]
+  ok $? "browser: each session lives ten minutes longer than the wait for the harness, and the viewer's has the tier viewer"
+  browser_case b2 'rm "$SCRATCH/console/results/ACC-G04.json"'
   grep -qx 'GATE-OUTPUT not_run=the browser container did not start' "$T/b2/out" && ! grep -q 'GATE-FILE-BEGIN results/' "$T/b2/out" && [ "$(browser_left b2)" = "$KEPT" ]
   ok $? "browser: a browser container that does not start is said as the reason, no result is printed, the users are deleted"
   browser_case b3 'touch -d "10 minutes ago" "$SHARED/browser.beat"'
-  grep -qx 'GATE-OUTPUT not_run=the browser container died before its harness ended' "$T/b3/out" && ! grep -q 'GATE-FILE-BEGIN results/' "$T/b3/out" && [ "$(browser_left b3)" = "$KEPT" ]
-  ok $? "browser: a browser container that dies is said as the reason, no result is printed, the users are deleted"
+  grep -qx 'GATE-OUTPUT not_run=the browser container died before its harness ended' "$T/b3/out" && grep -q '^GATE-FILE-BEGIN results/ACC-G04.json ' "$T/b3/out" && [ "$(browser_left b3)" = "$KEPT" ]
+  ok $? "browser: a browser container that dies is said as the reason, the results it had written are printed, the users are deleted"
   browser_case b4 'echo 124 > "$SHARED/browser.rc"; touch "$SHARED/browser.done"'
-  grep -qx 'GATE-OUTPUT not_run=the browser harness was stopped by its time limit' "$T/b4/out" && ! grep -q 'GATE-FILE-BEGIN results/' "$T/b4/out"
-  ok $? "browser: a harness cut by its time limit gives no result, also when it left files"
+  grep -qx 'GATE-OUTPUT not_run=the browser harness was stopped by its time limit' "$T/b4/out" && grep -q '^GATE-FILE-BEGIN results/ACC-G04.json ' "$T/b4/out"
+  ok $? "browser: a harness cut by its time limit gives the reason and the results it had written"
   browser_case b5 'mint() { [ "${1#gate-74-second}" = "$1" ] && echo x; }'
   grep -qx 'GATE-OUTPUT not_run=no session could be made for the user gate-74-second' "$T/b5/out" && [ ! -e "$T/b5/shared/browser.go" ] \
     && [ -e "$T/b5/shared/browser.skip" ] && [ "$(browser_left b5)" = "$KEPT" ]

@@ -210,6 +210,12 @@ play() {
       copts="$copts -v $run/dispatch:/ownci-dispatch"
     fi
   fi
+  # The machine's stored OpenTofu, read only, for a light job of a push or a dispatch: the
+  # workflows of a release take it from there (stored-tofu.sh, which checks it). A job on the
+  # machine sees it as it is. Without the file docker would make a folder of that name.
+  if [ "$EVENT" != pull_request ] && [ "$onhost" != true ] && [ -f /usr/local/bin/tofu ]; then
+    copts="$copts -v /usr/local/bin/tofu:/usr/local/bin/tofu:ro"
+  fi
   if [ -n "${LOCAL_PACK_REGISTRY_MIRROR:-}" ]; then
     set -- "$@" --env "LOCAL_PACK_REGISTRY_MIRROR=$LOCAL_PACK_REGISTRY_MIRROR"
   fi
@@ -327,11 +333,12 @@ if [ -n "$moved" ]; then
 fi
 admitted=1
 metrics_pid=""
-# The install family fetches github.sha from GitHub: when the run tests the runner's own merge
-# (GitHub's merge commit is of an older main, run-pr.sh), such a workflow keeps GitHub's merge
-# commit, in a copy of the checkout, with its event's base.
+# conformance-local fetches github.sha from GitHub: when the run tests the runner's own merge
+# (GitHub's merge commit is of an older main, run-pr.sh), it keeps GitHub's merge commit, in a copy
+# of the checkout, with its event's base. No other install check does: they test the head joined
+# with the present main, like every other workflow.
 EVENT_FILE="$run/event.json"
-if [ -n "${GH_MERGE_SHA:-}" ] && awk -v wf="$wf" '$1 == wf && $3 == "install" {f = 1} END {exit !f}' "$here/host-jobs.txt"; then
+if [ -n "${GH_MERGE_SHA:-}" ] && [ "$wf" = conformance-local.yaml ]; then
   rm -rf "$run/src-$stem"
   cp -a "$run/src" "$run/src-$stem"
   SRC="$run/src-$stem"

@@ -2488,7 +2488,7 @@ func fireHandoverOf(h *Handler, dep *Deployment, held bool) {
 
 	// #3376 — ship the phase0 tofu archive to the child so its
 	// ReceiveTofuArchive seals secret/catalyst/tofu-phase0-archive and
-	// records phase HandedOver, which un-gates the cutover (425→fires) → Step 09 patches
+	// records phase HandedOver, which un-gates the cutover (425→fires) → its token mint patches
 	// secret/org-services/provisioning-github-token → the org-services/provisioning init
 	// container proceeds → the tenant-Org funnel completes. Before this,
 	// the archive push lived ONLY in the synchronous wizard finalise

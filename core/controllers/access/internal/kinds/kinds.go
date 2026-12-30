@@ -47,6 +47,9 @@ type Env struct {
 	Images          map[string]string // "guacd", "agent", "dbProxy", "toolPsql", "browser" -> repository@digest
 	Ingest          string            // the base address of the controller's internal port
 	RecordingLimit  resource.Quantity // access.session.recordingVolumeSizeLimit
+	// PullSecrets are the names of the image pull secrets of every session pod
+	// (access.session.imagePullSecrets), each a Secret of the pod's namespace.
+	PullSecrets []string
 	// ProxyCA is the public certificate of the exec proxy's own authority
 	// (PEM), the one that signs the server certificate the proxy presents
 	// on ProxyPort; the controller reads it from its file at each start.
@@ -202,6 +205,8 @@ func object(m map[string]any) *unstructured.Unstructured {
 // container hardened and by digest, the session labels, a deadline one
 // minute after notAfter; only the agent mounts the credential files, and the
 // containers of a kind's Extra that are given them (kind database's db-proxy).
+// It names the pull secrets itself: a session's service account has none, and a
+// Sovereign's own registry serves the first-party images only with a login.
 func Pod(kind string, p Plan, s *accessv1.AccessSession, env Env, now time.Time) (*corev1.Pod, error) {
 	if env.Images["guacd"] == "" || env.Images["agent"] == "" {
 		return nil, errors.New("the images of guacd and the agent are not set (ACCESS_IMAGE_GUACD, ACCESS_IMAGE_AGENT)")
@@ -238,6 +243,10 @@ func Pod(kind string, p Plan, s *accessv1.AccessSession, env Env, now time.Time)
 	for i := range containers {
 		containers[i].SecurityContext = hardened
 	}
+	var pull []corev1.LocalObjectReference
+	for _, name := range env.PullSecrets {
+		pull = append(pull, corev1.LocalObjectReference{Name: name})
+	}
 	limit := env.RecordingLimit
 	config := corev1.DownwardAPIVolumeFile{Path: "config.json", FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + AnnotationConfig + "']"}}
 	return &corev1.Pod{
@@ -245,7 +254,7 @@ func Pod(kind string, p Plan, s *accessv1.AccessSession, env Env, now time.Time)
 			Labels:      map[string]string{LabelSession: "true", LabelSessionUID: string(s.UID), LabelKind: kind, "app.kubernetes.io/managed-by": "access-controller"},
 			Annotations: map[string]string{AnnotationConfig: string(cfg), AnnotationSession: s.Namespace + "/" + s.Name}},
 		Spec: corev1.PodSpec{
-			ServiceAccountName: "access-session", AutomountServiceAccountToken: &no, RestartPolicy: corev1.RestartPolicyNever,
+			ServiceAccountName: "access-session", AutomountServiceAccountToken: &no, RestartPolicy: corev1.RestartPolicyNever, ImagePullSecrets: pull,
 			ActiveDeadlineSeconds: &deadline, TerminationGracePeriodSeconds: &grace, EnableServiceLinks: &no, Containers: containers,
 			SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: &yes, RunAsUser: &user, RunAsGroup: &user, FSGroup: &user,
 				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},

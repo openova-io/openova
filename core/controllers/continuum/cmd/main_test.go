@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -43,5 +45,20 @@ func TestTheControllerRunsTheLossDrill(t *testing.T) {
 	}
 	if _, _, err := git["fsn"].Read(context.Background(), gitwrite.FleetRendered(fqdn), repo, drill.RecordPath(fqdn, "d1", "hel")); err != nil {
 		t.Errorf("the declared drill has no numbered write on the writer: %v", err)
+	}
+}
+
+// In a follower region the Secret of the Git token is written after the
+// controller has started, and nothing restarts it for that: the token must be
+// read when it is used.
+func TestTheGitTokenIsReadWhenItIsUsed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	t.Setenv("GITEA_TOKEN_FILE", path)
+	tokens := gitToken()
+	if err := os.WriteFile(path, []byte("written-later\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := tokens.Token(context.Background(), gitwrite.SharedRobot); err != nil || got != "written-later" {
+		t.Errorf("token = %q, %v; want the one written after the start", got, err)
 	}
 }

@@ -714,16 +714,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// listeners, in every region. Every status this pass writes carries its
 	// outcome, TLSReady, read from the Certificate's own conditions.
 	tlsCond, tlsDegraded := r.tlsStep(ctx, &org)
+	// A failed issuance is asked for again within minutes (NET-632); the time
+	// until it is due bounds the requeue of this pass. It comes before the
+	// withdrawal below, which writes this TLSReady.
+	tlsCond, tlsRepeatIn := r.repeatFailedIssuance(ctx, &org, tlsCond)
 	// The console route. An Organization with a pool host says whether the route
 	// is in place, ConsoleRouteReady, in the status of a pass that succeeds or
-	// fails. A hold and a pass that ends in an error keep the live status: what
-	// it says of the serving is corrected here, before any of them.
+	// fails. A hold and a pass that ends in an error keep the live status: a True
+	// of TLSReady or ConsoleRouteReady that this pass did not find is withdrawn
+	// here, before any of them.
 	routeConds, routeDegraded := r.reconcileConsoleServing(ctx, &org)
-	if err := r.withdrawConsoleRoute(ctx, &org, routeConds); err != nil {
+	if err := r.withdrawServing(ctx, &org, append([]orgapi.Condition{tlsCond}, routeConds...)); err != nil {
 		return ctrl.Result{}, err
 	}
 	fail := func(reason, message string) (ctrl.Result, error) {
-		return r.fail(ctx, &org, reason, message, append([]orgapi.Condition{dnsCond, idCond, tlsCond}, routeConds...)...)
+		res, err := r.fail(ctx, &org, reason, message, append([]orgapi.Condition{dnsCond, idCond, tlsCond}, routeConds...)...)
+		return requeueWithin(res, tlsRepeatIn), err
 	}
 	consoleServingDegraded := routeDegraded || dnsDegraded || idDegraded || tlsDegraded
 
@@ -876,6 +882,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		Slug:                      org.Spec.Slug,
 		DisplayName:               org.Spec.DisplayName,
 		Tier:                      org.Spec.Tier,
+		OrgKind:                   org.Spec.Kind,
 		PlanSlug:                  gitops.PlanForOrganizationIn(committed, org.Spec.Kind, org.Spec.PlanSlug),
 		OverageMode:               overageMode,
 		GrowCeilingCPU:            growCPU,
@@ -1167,6 +1174,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	postconditions := provisioningPostconditions{}
 	if vcReady {
 		postconditions = r.verifyProvisioned(ctx, &org)
+		// NET-632 — a listener with no certificate resets every connection:
+		// an Organization whose hosts cannot be served is not Ready.
+		postconditions.addTLS(tlsCond)
 		for _, u := range postconditions.Unverifiable {
 			// NOT evidence of absence (RBAC not yet rolled out, apiserver blip,
 			// CRD absent on a Catalyst-Zero install). Log + requeue; never
@@ -1272,7 +1282,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// applies enqueues the Organization (organization_watches.go).
 	if !vcReady || consoleServingDegraded ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
-		return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
+		return requeueWithin(ctrl.Result{RequeueAfter: 10 * time.Minute}, tlsRepeatIn), nil
 	}
 	// #6971 - a BSS spend-limit stop in force lifts at a known instant (the
 	// next billing-period start). Nothing else would wake this Org then, so
@@ -1559,8 +1569,8 @@ func (r *Reconciler) failWith(ctx context.Context, org *orgapi.Organization, rea
 // condition and so wipes what earlier reconciles established, it keeps every
 // field as it was — vcluster, keycloakGroup, perOrgRealm, giteaOrg,
 // iacBootstrap, observedGeneration and every other condition — and replaces
-// (or adds) only the conditions it is given. A ConsoleRouteReady that is no
-// longer true was withdrawn before (withdrawConsoleRoute). It returns through
+// (or adds) only the conditions it is given. A TLSReady or ConsoleRouteReady
+// that is no longer true was withdrawn before (withdrawServing). It returns through
 // failWith, so it requeues in 30 s like fail; the offer source also enqueues
 // every Organization when the offer arrives or changes.
 func (r *Reconciler) holdStatus(ctx context.Context, org *orgapi.Organization, held ...orgapi.Condition) (ctrl.Result, error) {
@@ -1584,22 +1594,28 @@ func (r *Reconciler) holdStatus(ctx context.Context, org *orgapi.Organization, h
 	return r.failWith(ctx, org, reason, st)
 }
 
-// withdrawConsoleRoute corrects a live ConsoleRouteReady that says True while
-// this pass did not find it so: it writes the pass's own condition in its
-// place, or removes it when the pass has none (no pool host any more), and
-// leaves the rest of the status as it is. The pass goes on from the corrected
-// object. A failed write is an error, so the pass is retried.
-func (r *Reconciler) withdrawConsoleRoute(ctx context.Context, org *orgapi.Organization, found []orgapi.Condition) error {
-	i := slices.IndexFunc(org.Status.Conditions, func(c orgapi.Condition) bool {
-		return c.Type == consoleRouteReadyType && c.Status == "True"
-	})
-	if i < 0 || (len(found) > 0 && found[0].Status == "True") {
+// withdrawServing corrects a live TLSReady or ConsoleRouteReady that says True
+// while this pass did not find it so: catalyst-api acts on both together. It
+// writes the pass's own condition in its place, or removes it when the pass has
+// none (no pool host any more), and leaves the rest of the status as it is. The
+// pass goes on from the corrected object. A failed write is an error, so the
+// pass is retried.
+func (r *Reconciler) withdrawServing(ctx context.Context, org *orgapi.Organization, found []orgapi.Condition) error {
+	updated := org.DeepCopyObject().(*orgapi.Organization)
+	changed := false
+	for _, typ := range []string{tlsReadyType, consoleRouteReadyType} {
+		own := slices.DeleteFunc(slices.Clone(found), func(c orgapi.Condition) bool { return c.Type != typ })
+		i := slices.IndexFunc(updated.Status.Conditions, func(c orgapi.Condition) bool { return c.Type == typ && c.Status == "True" })
+		if i < 0 || (len(own) > 0 && own[0].Status == "True") {
+			continue
+		}
+		updated.Status.Conditions, changed = slices.Replace(updated.Status.Conditions, i, i+1, own...), true
+	}
+	if !changed {
 		return nil
 	}
-	updated := org.DeepCopyObject().(*orgapi.Organization)
-	updated.Status.Conditions = slices.Replace(updated.Status.Conditions, i, i+1, found...)
 	if err := r.Status().Update(ctx, updated); err != nil {
-		return fmt.Errorf("withdraw ConsoleRouteReady: %w", err)
+		return fmt.Errorf("withdraw what the status says of the serving: %w", err)
 	}
 	org.Status, org.ResourceVersion = updated.Status, updated.ResourceVersion
 	return nil

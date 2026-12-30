@@ -1,0 +1,29 @@
+kind: ConfigMap
+apiVersion: v1
+metadata:
+  name: {{ template "powerdns.fullname" . }}
+  labels:
+    {{- include "powerdns.selectorLabels" . | nindent 4 }}
+data:
+  pdns.conf: |
+    local-address=0.0.0.0,::
+    local-port=5353
+    include-dir=/etc/powerdns/pdns.d
+    secondary=yes
+  0-api.conf.j2: |
+    {{- if .Values.powerdns.api.key }}
+    api=yes
+    api-key={{ print "{{ PDNS_API_KEY }}" }}
+    {{- end }}
+  1-webserver.conf.j2: |
+    webserver=yes
+    webserver-address=0.0.0.0
+    webserver-port={{ .Values.powerdns.webserver.bindPort }}
+    webserver-allow-from={{ .Values.powerdns.webserver.allowFrom }}
+    {{- if .Values.powerdns.webserver.password }}
+    webserver-password={{ print "{{ PDNS_WEBSERVER_PASSWORD }}" }}
+    {{- end }}
+  2-database.conf.j2: {{ tpl .Values.powerdns.db.configTemplate $ | quote }}
+  3-dnsupdate.conf.j2: |
+    dnsupdate={{ .Values.powerdns.dnsupdate.enabled | ternary "yes" "no" }}
+  4-additional.conf.j2: {{ tpl .Values.powerdns.additionalConfig $ | quote }}

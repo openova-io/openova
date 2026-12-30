@@ -299,6 +299,7 @@ func expectLockThenRedeem(mock sqlmock.Sqlmock, custID, code string, credit int)
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM customers WHERE id = $1 FOR UPDATE")).
 		WithArgs(custID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(custID))
+	expectTenantPaid(mock, false)
 	expectRedeem(mock, custID, code, credit)
 }
 
@@ -470,6 +471,7 @@ func TestCheckout_UsedUpVoucher_400WritesNothing(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM customers WHERE id = $1 FOR UPDATE")).
 		WithArgs("cust-used").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust-used"))
+	expectTenantPaid(mock, false)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT credit_omr, active, max_redemptions, times_redeemed, deleted_at")).
 		WithArgs("USEDUP").
 		WillReturnRows(sqlmock.NewRows([]string{"credit_omr", "active", "max_redemptions", "times_redeemed", "deleted_at"}).

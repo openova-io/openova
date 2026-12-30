@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { MARKETPLACE_ORIGIN, atMarketplaceHost, readFixture, stubOffer } from './offer-stub'
+import { MARKETPLACE_ORIGIN, atMarketplaceHost, readFixture, stubOffer, stubPoolDomains } from './offer-stub'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
 const FIXTURE_V4 = readFixture('public-packages-v4-grow.json')
@@ -64,6 +64,7 @@ async function mockCatalog(page: Page): Promise<void> {
   await page.route('**/api/catalog/regions', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ key: 'me-east-215-a', label: 'Region A' }, { key: 'me-east-215-b', label: 'Region B' }]) }),
   )
+  await stubPoolDomains(page)
   await page.route('**/api/tenant/check-slug/**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ available: true }) }))
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: { id: 'user-1', email: 'demo@example.com', name: 'Demo User' } }) }),

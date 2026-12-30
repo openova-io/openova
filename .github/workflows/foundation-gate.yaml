@@ -214,6 +214,7 @@ on:
     paths:
       - 'tests/acceptance/sovereign/**'
       - 'scripts/acceptance-sovereign.sh'
+      - 'scripts/acceptance-race.sh'
       - 'scripts/acceptance-gate.py'
       - 'scripts/acceptance_record.py'
       - 'scripts/gate-run-outcome.py'
@@ -245,6 +246,10 @@ on:
       # TestSecDifferRealChart renders bp-keycloak with the secrets library.
       - 'platform/keycloak/chart/**'
       - 'platform/secrets-lib/chart/**'
+      # TestSecFunctionTestsAreTheCharts renders the function tests of the secret store and of the secrets driver.
+      - 'platform/openbao/chart/**'
+      - 'platform/secrets-store-csi/chart/**'
+      - 'platform/kube-access-lib/chart/**'
       # The ops-records and agent service-management charts (AIP-G10, AIP-G15).
       - 'products/ops-records/chart/**'
       - 'products/agents-service-management/chart/**'
@@ -323,7 +328,12 @@ jobs:
         with:
           cache: false
           go-version: '1.23'
-      - name: Install OpenTofu (the start-up data test of INF-G03 runs it)
+      # The gate of a release reads no outside site for OpenTofu; a pull request's job sees no store.
+      - name: OpenTofu from the check machine's store (the start-up data test of INF-G03 runs it)
+        if: github.event_name != 'pull_request'
+        run: sh scripts/ci-runner/stored-tofu.sh
+      - name: Install OpenTofu on a pull request (the same test)
+        if: github.event_name == 'pull_request'
         uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
         with:
           tofu_version: 1.11.6
@@ -343,6 +353,40 @@ jobs:
         run: bash scripts/check-zero-change-plan.sh --self-test
       - name: parent Job self-test
         run: bash scripts/gate-parent-job.sh --self-test
+
+  # The packages of the suite again, with Go's race detector: a verdict must not depend on which of
+  # two threads was faster. The suite is too long for one step under the detector, so it runs in
+  # parts. A live run does not wait for them: the pull request already has.
+  race:
+    name: suite with the race detector, part ${{ matrix.part }} of 4 (no cluster)
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4] # all of them; their number stands in the job's name and in the last step too
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          cache: false
+          go-version: '1.23'
+      # As in the job unit: only a pull request's job reads the publisher's site.
+      - name: OpenTofu from the check machine's store (the start-up data test of INF-G03 runs it)
+        if: github.event_name != 'pull_request'
+        run: sh scripts/ci-runner/stored-tofu.sh
+      - name: Install OpenTofu on a pull request (the same test)
+        if: github.event_name == 'pull_request'
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
+        with:
+          tofu_version: 1.11.6
+          tofu_wrapper: false
+      - name: a planted race turns its part red
+        if: matrix.part == 1
+        run: bash scripts/acceptance-race.sh --self-test
+      - name: go test -race
+        run: bash scripts/acceptance-race.sh ${{ matrix.part }} 4
 
   harness:
     name: row map and browser harness self-test (no cluster)
@@ -1069,6 +1113,7 @@ jobs:
               second) want="sovereign-admins sovereign-viewers" ;; # the realm's default group is sovereign-viewers
               viewer) want="sovereign-viewers" ;;
             esac
+            tier=owner; [ "$role" != viewer ] || tier=viewer
             user="gate-$GATE_RUN-$role@$fqdn"
             uid="$(kc create users -r sovereign -s "username=$user" -s "email=$user" -s enabled=true -s emailVerified=true -i)" \
               || stop "the user $user could not be created"
@@ -1082,13 +1127,14 @@ jobs:
             kc get "users/$uid/groups" -r sovereign --fields name --format csv --noquotes > "$d/member-$role.csv" \
               || stop "the groups of the user $user could not be read"
             [ "$(sort "$d/member-$role.csv" | tr '\n' ' ')" = "$want " ] || stop "the user $user is not in exactly the groups $want"
-            # 3. Its console session, minted with the Sovereign's own signer as for FND-G07.
+            # 3. Its console session, minted with the Sovereign's own signer as for FND-G07. It lives as long as the
+            # harness may run (the time limit in 4), and twenty minutes for the two installs before it.
             ( umask 077; kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
-                | "$bin" mint-session --key - --issuer "$issuer" --email "$user" --ttl 3h > "$d/sessions/$role" ) \
+                | "$bin" mint-session --key - --issuer "$issuer" --email "$user" --ttl "$((${GATE_HARNESS_MINUTES:-140} + 20))m" --tier "$tier" > "$d/sessions/$role" ) \
               || stop "the session of $user could not be minted"
             [ -s "$d/sessions/$role" ] || stop "the session of $user is empty"
           done
-          # 4. The harness of the candidate: one project per check, one result file per check.
+          # 4. The harness of the candidate: each test once, one result file per check.
           command -v node > /dev/null || stop "node is not on the PATH"
           npm ci --no-audit --no-fund || stop "the packages of the console could not be installed"
           bash "$GITHUB_WORKSPACE/scripts/playwright-chromium-install.sh" || stop "Chromium could not be installed"
@@ -1097,8 +1143,10 @@ jobs:
             GATE_RESULTS="$d/results" GATE_OUTPUT="$d/test-results" \
             GATE_SESSION_RUN="$d/sessions/run" GATE_SESSION_SECOND="$d/sessions/second" GATE_SESSION_VIEWER="$d/sessions/viewer" \
             GATE_KUBECONFIG_A="$KA" GATE_KUBECONFIG_B="$KB" \
-            bash e2e/gate/run.sh "${checks[@]}" > "$d/harness.log" 2>&1
+            timeout -k 60 "${GATE_HARNESS_MINUTES:-140}m" bash e2e/gate/run.sh "${checks[@]}" > "$d/harness.log" 2>&1
           rc=$?
+          # The result files are valid at every moment (reporter.ts): a harness that was cut loses only what did not run.
+          case "$rc" in 124 | 137) echo "the browser harness was stopped by its time limit" > "$d/not-run" ;; esac
           # On a refused request Playwright prints the session cookie of the request, so what leaves this machine is
           # filtered (gate-parent-job.sh redact): the end of the output here, the result files for the record and the upload.
           redact() { bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" redact "$@"; }
@@ -1176,10 +1224,10 @@ jobs:
             bash scripts/gate-parent-job.sh run --mode browser --out "$o" --targets "$targets,$CONTROL_PLANE" \
               --job-image "$JOB_IMAGE" --browser-image "$BROWSER_IMAGE" || rc=$?
           [ ! -d "$o/files/test-results" ] || cp -R "$o/files/test-results/." "$d/test-results/"
-          why="$(sed -n 's/^not_run=//p' "$o/outputs" 2> /dev/null)"
-          [ -z "$why" ] || stop "$why"
           # A result file is taken only with its SHA-256 right (parse_log), also when another one did not arrive.
           [ ! -d "$o/files/results" ] || cp "$o/files/results/"*.json "$d/results/"
+          why="$(sed -n 's/^not_run=//p' "$o/outputs" 2> /dev/null)"
+          [ -z "$why" ] || stop "$why"
           [ "$rc" = 0 ] || stop "the browser Job on the parent ended before it had given back every result (exit code $rc)"
           exit 0
       - name: "Console regression: add the results to the record"

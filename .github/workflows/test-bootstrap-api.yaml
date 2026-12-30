@@ -71,6 +71,10 @@ name: Test — Bootstrap API (Go)
 # the register of Secret objects that the API embeds with its source, so a
 # change of the source alone runs it:
 #   scripts/secret-guard-baselines/**
+# The test TestInputSync_AFollowersContinuumGetsTheWritersGitToken of
+# internal/crossregion reads the name of the Secret Continuum takes its Git
+# token from, which the API must copy to every follower region:
+#   products/continuum/chart/values.yaml
 on:
   push:
     paths:
@@ -88,6 +92,7 @@ on:
       - 'core/controllers/organization/internal/gitops/**'
       - 'products/catalyst/chart/crds/**'
       - 'products/continuum/chart/crds/**'
+      - 'products/continuum/chart/values.yaml'
       - 'platform/crossplane-claims/chart/templates/crds/**'
       - 'platform/guacamole/chart/crds/**'
       - 'products/vm-migration/chart/crds/**'
@@ -122,6 +127,7 @@ on:
       - 'core/controllers/organization/internal/gitops/**'
       - 'products/catalyst/chart/crds/**'
       - 'products/continuum/chart/crds/**'
+      - 'products/continuum/chart/values.yaml'
       - 'platform/crossplane-claims/chart/templates/crds/**'
       - 'platform/guacamole/chart/crds/**'
       - 'products/vm-migration/chart/crds/**'
