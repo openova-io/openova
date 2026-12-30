@@ -13,7 +13,7 @@ import type { ReceivedParentAccess } from './useParentAccess'
 /** The API renews a reading of over a minute when it is asked; one of over five is not gone by. */
 const OLD_AFTER_MS = 5 * 60_000
 
-const WORD: Record<AccessState, string> = { in: 'In', out: 'Out', 'not-read': 'Not known' }
+const WORD: Record<RequestsFact['state'], string> = { in: 'In', out: 'Out', 'not-read': 'Not known', 'no-api': 'No API here' }
 const TONE: Record<AccessState, string> = {
   in: 'border-amber-500/40 text-amber-300',
   out: 'border-green-500/40 text-green-300',
@@ -30,8 +30,9 @@ const when = (iso?: string): string => {
   return Number.isNaN(t) ? 'an unknown time' : new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-function sentence(fact: AccessFact, out: string, inside: string): string {
+function sentence(fact: AccessFact | RequestsFact, out: string, inside: string): string {
   if (fact.state === 'out') return out
+  if (fact.state === 'no-api') return fact.why ?? "another region's API answers for this region"
   return fact.why ?? (fact.state === 'in' ? inside : 'it was not read')
 }
 
@@ -50,7 +51,7 @@ function recorded(q: RequestsFact): string {
   return `; the cutover's record keeps ${q.called.count} call(s) of the parent that were refused or not served, the last on ${when(q.called.last)}`
 }
 
-function Row({ name, fact, children }: { name: string; fact: AccessFact; children: string }) {
+function Row({ name, fact, children }: { name: string; fact: AccessFact | RequestsFact; children: string }) {
   return (
     <div className="flex flex-wrap gap-x-2">
       <dt className="font-medium text-[var(--color-text-strong)]">{name}</dt>

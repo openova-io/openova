@@ -28,6 +28,9 @@ import (
 const (
 	accessIn  = "in"
 	accessOut = "out"
+	// accessNoAPI is a word about the requests alone: the region runs no API.
+	accessNoAPI  = "no-api"
+	accessUnread = "not-read"
 
 	// accessMaxAge is the oldest reading that is judged. The API renews a
 	// reading older than a minute at the next call; one of five minutes was
@@ -251,7 +254,9 @@ func (a *partTwoAccess) pullSecrets(id string, ev Evidence) error {
 // hold parentSilentWindow or more: one that has just begun shows nothing of now.
 // Without the proof nothing shows the time right after the release. Where the
 // present log begins after the proof's end, the time between the two is named in
-// the evidence.
+// the evidence. A region that runs no API of its own has neither: it passes when
+// the calls to another region's API could be judged. Part one held that word
+// against the cluster.
 func (a *partTwoAccess) requests(id string, ev Evidence) error {
 	r, err := a.region(id)
 	if err != nil {
@@ -263,6 +268,13 @@ func (a *partTwoAccess) requests(id string, ev Evidence) error {
 	if c := q.Called; c != nil {
 		ev["called_count"], ev["called_accepted"], ev["called_last"] = c.Count, c.Accepted, c.Last
 		return fmt.Errorf("the cutover's record holds %d request(s) that the parent sent after its release, %d of them let in, the last at %s", c.Count, c.Accepted, c.Last)
+	}
+	if q.State == accessNoAPI && q.Count == 0 && q.Accepted == 0 {
+		ev["state"], ev["why"], ev["api"] = q.State, q.Why, noOwnAPI
+		if err := a.fresh(q.ReadAt, a.now, a.ended, ev); err != nil {
+			return err
+		}
+		return a.judgedElsewhere(id)
 	}
 	if err := a.released(q.accessFact, a.now, a.ended, ev); err != nil {
 		return err
@@ -300,6 +312,21 @@ func (a *partTwoAccess) requests(id string, ev Evidence) error {
 		ev["not_known_between"] = q.Proof.Until + " and " + q.CoveredFrom
 	}
 	return nil
+}
+
+// judgedElsewhere asks for a region beside id that runs an API whose calls can be
+// judged, whatever the judgement is: its own step says that.
+func (a *partTwoAccess) judgedElsewhere(id string) error {
+	for _, r := range a.Regions {
+		if r.Region == id || r.Requests.State == accessNoAPI {
+			continue
+		}
+		var why notJudged
+		if !errors.As(a.requests(r.Region, Evidence{}), &why) {
+			return nil
+		}
+	}
+	return notJudged("this region runs no API of its own, and the calls to no other region's API could be judged")
 }
 
 // holdLength is the length the installation sets for the deny-egress hold, in

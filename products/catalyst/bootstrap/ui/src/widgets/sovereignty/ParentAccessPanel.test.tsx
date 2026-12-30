@@ -12,6 +12,9 @@ import { SovereigntyCard } from './SovereigntyCard'
 
 const T = '2030-01-01T10:00:00Z'
 const out = { state: 'out', readAt: T }
+const heard = { ...out, since: T, released: true, coveredFrom: T, coveredTo: '2030-01-01T11:00:00Z', count: 0, accepted: 0 }
+// As the kit installs it, a further region runs no API of its own.
+const noAPI = { state: 'no-api', readAt: T, why: 'this region runs no API of its own', since: T, released: true, count: 0, accepted: 0 }
 
 function region(name: string, primary: boolean, over: object = {}) {
   return {
@@ -20,7 +23,7 @@ function region(name: string, primary: boolean, over: object = {}) {
     account: out,
     ...(primary ? { addresses: { ...out, units: { 'provisioner-access': 0 }, setAt: T } } : { handoverAccount: out }),
     pullSecrets: { ...out, secret: 'a-namespace/registry-pull', count: 0, names: [] },
-    requests: { ...out, since: T, released: true, coveredFrom: T, coveredTo: '2030-01-01T11:00:00Z', count: 0, accepted: 0 },
+    requests: primary ? heard : noAPI,
     rows: { state: 'current', readAt: T, newest: T },
     ...over,
   }
@@ -56,7 +59,9 @@ describe('ParentAccessPanel', () => {
     expect(second).not.toContain('Network')
     expect(second).toContain('Hand-over accountOut: the first login that this region gave out is gone')
     expect(second).toContain("the pull Secret a-namespace/registry-pull keeps no login of the parent's registry; other Secrets are not looked at")
-    expect(second).toMatch(/no call was let in since .+; the log read runs from/)
+    expect(second).toContain('Calls of the parentNo API here: this region runs no API of its own')
+    expect(second).not.toContain('no call was let in')
+    expect(screen.getByTestId('parent-access-region-first').textContent).toMatch(/no call was let in since .+; the log read runs from/)
     expect(screen.getByTestId('parent-access-region-first').textContent).not.toContain('Hand-over account')
     expect(screen.queryByTestId('parent-access-rows-second')).toBeNull()
   })
@@ -82,7 +87,7 @@ describe('ParentAccessPanel', () => {
     ['the present log is newer', { state: 'not-read', readAt: T, why: 'the log that is there now begins later' }, 'since then: not known, the log that is there now begins later'],
     ['nothing is said of the time after it', undefined, 'since then: not known, the report does not say'],
   ])('says until when the silence is proven: %s', (_, sinceThen, words) => {
-    const requests = { ...region('x', false).requests, proof: { since: T, until: '2030-01-01T10:12:00Z', count: 2 }, sinceThen }
+    const requests = { ...heard, proof: { since: T, until: '2030-01-01T10:12:00Z', count: 2 }, sinceThen }
     show(report({ regions: [region('first', true), region('second', false, { requests })] }))
     expect(stateWord()).toBe('Out')
     const said = screen.getByTestId('parent-access-region-second').textContent
@@ -92,7 +97,7 @@ describe('ParentAccessPanel', () => {
 
   it('says that a call on record keeps the parent in, and tells of one that was not let in', () => {
     const called = (accepted: number) => ({ since: T, last: '2030-01-01T10:20:00Z', count: 1, accepted })
-    const second = (requests: object) => report({ regions: [region('first', true), region('second', false, { requests: { ...region('x', false).requests, ...requests } })] })
+    const second = (requests: object) => report({ regions: [region('first', true), region('second', false, { requests: { ...heard, ...requests } })] })
     show(second({ state: 'in', why: 'the parent called and was let in 1 time(s)', called: called(1) }))
     expect(stateWord()).toBe('In')
     expect(screen.getByTestId('parent-access-region-second').textContent).toContain('In: the parent called and was let in 1 time(s)')
@@ -154,6 +159,9 @@ describe('ParentAccessPanel', () => {
 describe('parseParentAccess never reads a gap as "out"', () => {
   it.each([
     ['no region', report({ regions: [] })],
+    ['no region that runs an API', report({ regions: [region('first', true, { requests: noAPI }), region('second', false)] })],
+    ['a further region whose API is down', report({ regions: [region('first', true), region('second', false, { requests: { state: 'not-read', readAt: T, why: 'it does not run' } })] })],
+    ['the word "no-api" on another fact', report({ regions: [region('first', true), region('second', false, { account: { state: 'no-api', readAt: T } })] })],
     ['a region that was not read', report({ notRead: ['region third'] })],
     ['a fact that is missing', report({ regions: [region('first', true, { requests: undefined })] })],
     ['the first region without its addresses', report({ regions: [region('first', true, { addresses: undefined })] })],
@@ -163,6 +171,11 @@ describe('parseParentAccess never reads a gap as "out"', () => {
     ['no object', 'out'],
   ])('%s', (_, parentAccess) => {
     expect(parseParentAccess({ parentAccess })?.state).toBe('not-read')
+  })
+
+  it('a call on record is said in a region without an API too', () => {
+    const requests = { ...noAPI, called: { since: T, last: T, count: 1, accepted: 1 } }
+    expect(parseParentAccess({ parentAccess: report({ regions: [region('first', true), region('second', false, { requests })] }) })?.state).toBe('in')
   })
 
   it('a fact that is in wins over a report that says out', () => {

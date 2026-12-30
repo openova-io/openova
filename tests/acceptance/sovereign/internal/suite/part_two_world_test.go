@@ -220,7 +220,8 @@ func (w *partTwoWorld) editPartial(change func(map[string]any)) {
 }
 
 // accessReport is what the installation says about its parent's access: out by
-// every way, the requests once its log covers ten minutes after the release.
+// every way, the requests once its log covers ten minutes after the release. Its
+// second region runs no API of its own, as the kit installs it.
 func (w *partTwoWorld) accessReport() map[string]any {
 	read := at(w.clk)
 	since := w.raw["step.parent-release.finishedAt"]
@@ -238,6 +239,7 @@ func (w *partTwoWorld) accessReport() map[string]any {
 			r["addresses"] = map[string]any{"state": "out", "readAt": read, "units": map[string]int{"provisioner-access": 0}}
 		} else {
 			r["handoverAccount"] = map[string]any{"state": "out", "readAt": read}
+			r["requests"] = map[string]any{"state": "no-api", "why": "this region runs no API of its own", "readAt": read, "since": since, "released": true, "count": 0, "accepted": 0}
 		}
 		regions = append(regions, r)
 	}

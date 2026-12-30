@@ -20,25 +20,25 @@ func calls(since, last time.Time, count, accepted int) string {
 	return string(raw)
 }
 
-// The silence is put on record in the reading that shows it, for each region,
-// and holds after the log is gone.
+// The silence is put on record in the reading that shows it, for each region
+// that runs an API, and holds after the log is gone.
 func TestTheSilenceIsWrittenOnceAndHolds(t *testing.T) {
 	w := newWorld(t)
-	w.b.log += call(ago(1), routes[2], 401)
+	w.a.log += call(ago(1), routes[2], 401)
 	rep := w.report(t)
 	want := entry(stamp(ago(30)), stamp(ago(1)), 1)
-	if w.writes != 3 || w.status[silenceKey+"rb"] != want || w.status[silenceKey+"ra"] == "" {
-		t.Fatalf("%d writes, on record %q, want %q", w.writes, w.status[silenceKey+"rb"], want)
+	if w.writes != 2 || w.status[silenceKey+"ra"] != want || w.status[silenceKey+"rb"] != "" {
+		t.Fatalf("%d writes, on record %q, want %q", w.writes, w.status[silenceKey+"ra"], want)
 	}
-	if q := rep.Regions[1].Requests; q.Proof == nil || q.SinceThen == nil || q.SinceThen.State != Out {
+	if q := rep.Regions[0].Requests; q.Proof == nil || q.SinceThen == nil || q.SinceThen.State != Out {
 		t.Errorf("the reading that wrote the proof does not show it: %+v", q)
 	}
 	kept := maps.Clone(w.status)
 
 	// The API was replaced: its log begins after the proof.
-	w.b.log = quietLog(ago(0).Add(30*time.Second), 0)
+	w.a.log = quietLog(ago(0).Add(30*time.Second), 0)
 	rep = w.report(t)
-	q := rep.Regions[1].Requests
+	q := rep.Regions[0].Requests
 	if rep.State != Out || q.State != Out || q.Proof == nil || q.Proof.Until != stamp(ago(1)) {
 		t.Errorf("the proof does not hold after a restart: %s %+v", rep.State, q)
 	}
@@ -46,13 +46,13 @@ func TestTheSilenceIsWrittenOnceAndHolds(t *testing.T) {
 		t.Errorf("what came after the proof is not known, and the report says %+v", q.SinceThen)
 	}
 	// The proof does not outweigh a call that was let in.
-	w.b.log += call(ago(0).Add(40*time.Second), routes[0], 201)
-	if q := w.report(t).Regions[1].Requests; q.State != In || q.SinceThen.State != In {
+	w.a.log += call(ago(0).Add(40*time.Second), routes[0], 201)
+	if q := w.report(t).Regions[0].Requests; q.State != In || q.SinceThen.State != In {
 		t.Errorf("a call after the proof: %+v", q)
 	}
-	kept[calledKey+"rb"] = calls(ago(30), ago(0).Add(40*time.Second), 1, 1)
+	kept[calledKey+"ra"] = calls(ago(30), ago(0).Add(40*time.Second), 1, 1)
 	// Nothing after the first writing changes the record.
-	w.b.log = quietLog(ago(31), 31)
+	w.a.log = quietLog(ago(31), 31)
 	w.report(t)
 	if !maps.Equal(kept, w.status) {
 		t.Errorf("the record was written again: %v, before %v", w.status, kept)
@@ -74,13 +74,12 @@ func TestNothingElseTurnsNotReadIntoOut(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
-			w.b.log = quietLog(ago(12), 11)
+			w.a.log = quietLog(ago(12), 11)
 			if on != "" {
-				w.status[silenceKey+"rb"] = on
+				w.status[silenceKey+"ra"] = on
 			}
-			w.status[silenceKey+"ra"] = entry(since, until, 0)
 			before := maps.Clone(w.status)
-			if q := w.report(t).Regions[1].Requests; q.State != NotRead || q.Proof != nil || q.SinceThen != nil {
+			if q := w.report(t).Regions[0].Requests; q.State != NotRead || q.Proof != nil || q.SinceThen != nil {
 				t.Errorf("%+v", q)
 			}
 			if w.writes != 0 || !maps.Equal(before, w.status) {
@@ -91,22 +90,22 @@ func TestNothingElseTurnsNotReadIntoOut(t *testing.T) {
 	t.Run("before the release", func(t *testing.T) {
 		w := newWorld(t)
 		delete(w.status, releaseStep+"result")
-		w.status[silenceKey+"rb"] = entry(since, until, 0)
-		if q := w.report(t).Regions[1].Requests; q.State != In || q.Proof != nil || w.writes != 0 {
+		w.status[silenceKey+"ra"] = entry(since, until, 0)
+		if q := w.report(t).Regions[0].Requests; q.State != In || q.Proof != nil || w.writes != 0 {
 			t.Errorf("%+v, %d writes", q, w.writes)
 		}
 	})
 	t.Run("a region without its name", func(t *testing.T) {
 		w := newWorld(t)
-		delete(w.b.vars, "SOVEREIGN_REGION_KEY")
-		if q := w.report(t).Regions[1].Requests; q.Proof != nil || w.writes != 1 {
+		delete(w.a.vars, "SOVEREIGN_REGION_KEY")
+		if q := w.report(t).Regions[0].Requests; q.Proof != nil || w.writes != 0 {
 			t.Errorf("%+v, %d writes", q, w.writes)
 		}
 	})
 	t.Run("the record takes no write", func(t *testing.T) {
 		w := newWorld(t)
 		w.refuse = true
-		if q := w.report(t).Regions[1].Requests; q.State != Out || q.Proof != nil {
+		if q := w.report(t).Regions[0].Requests; q.State != Out || q.Proof != nil {
 			t.Errorf("%+v", q)
 		}
 	})
@@ -118,16 +117,16 @@ func TestWriteReadsTheRecordFirst(t *testing.T) {
 	w := newWorld(t)
 	of := recordOf(maps.Clone(w.status))
 	first := Silence{Since: stamp(ago(30)), Until: stamp(ago(15))}
-	w.status[silenceKey+"rb"] = entry(first.Since, first.Until, 0)
+	w.status[silenceKey+"ra"] = entry(first.Since, first.Until, 0)
 	put := func(region string, s Silence) *Silence {
 		return write(context.Background(), w.cutover(), of, silenceKey+region, s, func(on record) *Silence { return on.silence(region, testNow) })
 	}
-	got := put("rb", Silence{Since: first.Since, Until: stamp(ago(1)), Count: 7})
+	got := put("ra", Silence{Since: first.Since, Until: stamp(ago(1)), Count: 7})
 	if got == nil || *got != first || w.writes != 0 {
 		t.Errorf("%+v, %d writes", got, w.writes)
 	}
 	w.status[releaseStep+"finishedAt"] = stamp(ago(12))
-	if got := put("ra", first); got != nil || w.writes != 0 {
+	if got := put("rb", first); got != nil || w.writes != 0 {
 		t.Errorf("a proof of an earlier release was written: %+v", got)
 	}
 }
@@ -139,7 +138,7 @@ func TestSettle(t *testing.T) {
 		released time.Time
 		writes   int
 	}{
-		"the time asked for has passed": {ago(30), 2},
+		"the time asked for has passed": {ago(30), 1},
 		"too early":                     {ago(7), 0},
 		"long after":                    {ago(6*60 + 1), 0},
 	} {

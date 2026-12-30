@@ -25,7 +25,8 @@ import (
 // dropped earlier, so of it part one may see the released state only.
 //
 // A fact the report calls not read fails as well: the cluster gave it to this
-// run at the same time.
+// run at the same time. That a region runs no API of its own is such a fact too:
+// its Deployment is asked for in the cluster.
 //
 // A run without --part is as before.
 
@@ -289,6 +290,23 @@ func (c accessTruthCheck) requests(ctx context.Context, first, region kube.Regio
 	if q.Proof != nil && !released {
 		return errors.New("the report holds a proof of the parent's silence before the parent was released")
 	}
+	own, err := c.silent.ownAPI(ctx, region)
+	if err != nil {
+		return err
+	}
+	if own == (q.State == accessNoAPI) {
+		return fmt.Errorf("the report says %q (%s); the cluster has a Deployment of the API: %t", q.State, nonEmpty(q.Why, "no reason given"), own)
+	}
+	if !own {
+		ev["api"] = noOwnAPI
+		if q.Count != 0 || q.Accepted != 0 {
+			return fmt.Errorf("the report counts %d request(s) at an API that is not there", q.Count)
+		}
+		if !slices.ContainsFunc(rep.Regions, func(r accessRegion) bool { return r.Requests.State != accessNoAPI }) {
+			return errors.New("the report names no region that runs an API")
+		}
+		return rep.fresh(q.ReadAt, c.silent.now(), time.Time{}, ev)
+	}
 	from, err1 := time.Parse(time.RFC3339, q.CoveredFrom)
 	to, err2 := time.Parse(time.RFC3339, q.CoveredTo)
 	if err1 != nil || err2 != nil {
@@ -317,5 +335,14 @@ func (c accessTruthCheck) requests(ctx context.Context, first, region kube.Regio
 		return fmt.Errorf("the report counts %d request(s) of the parent, %d taken; the log holds %d, %d taken", q.Count, q.Accepted, count, accepted)
 	}
 	recorded := q.Called != nil && q.Called.Accepted > 0 // it outlives the log
-	return c.same(rep, q.accessFact, accepted > 0 || q.Accepted > 0 || recorded || !released, ev)
+	in := accepted > 0 || q.Accepted > 0 || recorded || !released
+	unknown := slices.ContainsFunc(seen.unknown, func(at time.Time) bool { return !at.Before(since) && !at.Truncate(time.Second).After(to) })
+	if unknown && !in {
+		ev["report"], ev["report_why"], ev["cluster"] = q.State, q.Why, "a call that nobody can tell the caller of"
+		if q.State != accessUnread {
+			return fmt.Errorf("the report says %q; the log holds a call that came while the parent's key could not be read", q.State)
+		}
+		return rep.fresh(q.ReadAt, c.silent.now(), time.Time{}, ev)
+	}
+	return c.same(rep, q.accessFact, in, ev)
 }

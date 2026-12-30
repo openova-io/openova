@@ -17,7 +17,7 @@
         "out",
         "not-read"
       ],
-      "description": "in: at least one fact is in. Else not-read when a fact or a region was not read. out only when every fact of every region is out. rows takes no part."
+      "description": "in: at least one fact is in. Else not-read when a fact or a region was not read. out only when every fact of every region is out. rows takes no part, and neither do the requests of a region that are no-api, as long as the requests of another region are not."
     },
     "readAt": {
       "type": "string",
@@ -275,7 +275,7 @@
         "requests": {
           "type": "object",
           "additionalProperties": false,
-          "description": "From the log of the region's API. A call of the parent is a request on one of the parent's routes that carried the parent's valid signature; the API writes one line for each, and what anybody else sends to these public routes is not counted. After the release: in when the log or called holds a call that was let in; out only when the log goes back to the release and shows ten minutes or more without such a call, or when proof says so and neither the present log nor called holds one; else not-read.",
+          "description": "From the log of the region's API. A call of the parent is a request on one of the parent's routes that carried the parent's valid signature; the API writes one line for each, and what anybody else sends to these public routes is not counted. After the release: in when the log or called holds a call that was let in; out only when the log goes back to the release and shows ten minutes or more without such a call, or when proof says so and neither the present log nor called holds one; else not-read. not-read also, whatever proof says, while the log holds a call that came when the parent's key could not be read: whose it was is not known. no-api, before the release too: the region has no Deployment of the API, another region's API answers its requests, so there is no log and no proof; an API that is there and does not run is not-read.",
           "required": [
             "state",
             "readAt",
@@ -288,7 +288,8 @@
               "enum": [
                 "in",
                 "out",
-                "not-read"
+                "not-read",
+                "no-api"
               ]
             },
             "readAt": {
@@ -394,7 +395,7 @@
               }
             },
             "sinceThen": {
-              "description": "Beside proof only: what the present log says of the time after proof.until. not-read: the log that is there now begins later. in: the parent was let in.",
+              "description": "Beside proof only: what the present log says of the time after proof.until. not-read: the log that is there now begins later, could not be read, or holds a call whose caller is not known. in: the parent was let in.",
               "type": "object",
               "additionalProperties": false,
               "required": [
@@ -436,7 +437,10 @@
           "if": {
             "properties": {
               "state": {
-                "const": "not-read"
+                "enum": [
+                  "not-read",
+                  "no-api"
+                ]
               }
             }
           },

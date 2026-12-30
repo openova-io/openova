@@ -28,6 +28,8 @@ import (
 // not whole, or is of another release, counts for nothing. A reading that does
 // not itself show the silence writes none, so Out is never made of what is not
 // known. A call that no reading saw before its log was gone is not known either.
+// A call that came while the parent's key could not be read is on no record:
+// anybody can make one. While the log holds it, it keeps the region from Out.
 
 const (
 	// silenceKey begins the key of a region's proof in the cutover's record.
@@ -47,6 +49,12 @@ type Silence struct {
 	Until string `json:"until"`
 	// Count is how many calls it refused or could not serve in that time.
 	Count int `json:"count"`
+}
+
+// shown is what a reading of the log shows beside its fact.
+type shown struct {
+	silence *Silence // from the release to the end of the log, or nil
+	unknown bool     // a call since the release that nobody can tell the caller of
 }
 
 // silence is the proof on record for the region, nil when there is none that
@@ -126,10 +134,10 @@ func write[T any](ctx context.Context, cutover cutoverreconcile.Ops, of record, 
 }
 
 // remember rests q on the cutover's record and adds to it what q shows for the
-// first time: a call, or the silence fresh. shared says that another region
+// first time: a call, or the silence. shared says that another region
 // gives the same name. No silence is written or taken under such a name, for
 // nothing says whose it is; a call is, for it only ever says In.
-func (q *Requests) remember(ctx context.Context, cutover cutoverreconcile.Ops, rec record, region string, fresh *Silence, shared bool, now time.Time) {
+func (q *Requests) remember(ctx context.Context, cutover cutoverreconcile.Ops, rec record, region string, saw shown, shared bool, now time.Time) {
 	q.Called = rec.called(region)
 	weaker := func(c *Called) bool { return c == nil || c.Accepted == 0 && q.Accepted > 0 }
 	if q.Released && q.Count > 0 && weaker(q.Called) {
@@ -146,19 +154,20 @@ func (q *Requests) remember(ctx context.Context, cutover cutoverreconcile.Ops, r
 	if q.Called != nil && q.Called.Accepted > 0 && q.State != In {
 		q.State, q.Why = In, fmt.Sprintf("the parent called after its release and was let in %d time(s), last at %s or before: the cutover's record keeps it", q.Called.Accepted, q.Called.Last)
 	}
-	if shared {
+	if shared || q.State == NoAPI {
 		return
 	}
 	proof := rec.silence(region, now)
-	if proof == nil && fresh != nil && q.State != In {
-		proof = write(ctx, cutover, rec, silenceKey+region, *fresh, func(on record) *Silence { return on.silence(region, now) })
+	if proof == nil && saw.silence != nil && q.State != In {
+		proof = write(ctx, cutover, rec, silenceKey+region, *saw.silence, func(on record) *Silence { return on.silence(region, now) })
 	}
-	q.stand(proof, now)
+	q.stand(proof, saw.unknown, now)
 }
 
 // stand rests q on the proof s and says what the present log knows of the time
-// after it. A call that was let in stays In, whatever was proven before.
-func (q *Requests) stand(s *Silence, at time.Time) {
+// after it. A call that was let in stays In, whatever was proven before, and with
+// an unknown one in the log the region stays not known.
+func (q *Requests) stand(s *Silence, unknown bool, at time.Time) {
 	if s == nil {
 		return
 	}
@@ -168,30 +177,35 @@ func (q *Requests) stand(s *Silence, at time.Time) {
 	switch {
 	case q.State == In:
 		then.State, then.Why = In, q.Why
-	case err != nil:
+	case unknown || err != nil:
 		then.State, then.Why = NotRead, q.Why
 	case from.After(until):
 		then.State, then.Why = NotRead, "the log that is there now begins at "+q.CoveredFrom
 	}
 	q.Proof, q.SinceThen = s, &then
-	if q.State != In {
+	if q.State != In && !unknown {
 		q.State, q.Why = Out, ""
 	}
 }
 
-// proven tells whether the silence of every region is on record.
+// proven tells whether the silence of every region that runs an API is on
+// record, and that there is one.
 func proven(rep *Report) bool {
+	proofs := 0
 	for _, r := range rep.Regions {
-		if r.Requests.Proof == nil {
+		switch {
+		case r.Requests.Proof != nil:
+			proofs++
+		case r.Requests.State != NoAPI:
 			return false
 		}
 	}
-	return len(rep.Regions) > 0 && len(rep.NotRead) == 0
+	return proofs > 0 && len(rep.NotRead) == 0
 }
 
 // Settle has the facts read once more while the silence after the release is
-// not on record for every region, so that the proof does not wait for somebody
-// to open the page. It is one step of the API's own pass over the cutover.
+// not on record for every region with an API, so that the proof does not wait
+// for somebody to open the page. It is one step of the API's own pass over the cutover.
 func (c *Cache) Settle(ctx context.Context, in Installation) {
 	status, err := in.Cutover.Read(ctx)
 	if err != nil {

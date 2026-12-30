@@ -15,7 +15,9 @@ export interface AccessFact {
   why?: string
 }
 
-export interface RequestsFact extends AccessFact {
+export interface RequestsFact {
+  state: AccessState | 'no-api' // no-api: the region runs no API that the parent could call
+  why?: string
   since?: string
   coveredFrom?: string
   coveredTo?: string
@@ -60,7 +62,7 @@ function requestsOf(v: unknown): RequestsFact {
   const q = obj(v)
   const called = obj(q.called)
   const n = (v: unknown): number => (typeof v === 'number' ? v : 0)
-  const fact = factOf(q)
+  const fact = q.state === 'no-api' ? { state: 'no-api' as const, why: text(q.why) } : factOf(q)
   const proof = obj(q.proof)
   const until = text(proof.until)
   const proven = until !== undefined && typeof proof.count === 'number' ? { until, count: proof.count } : undefined
@@ -99,10 +101,12 @@ export function parseParentAccess(status: unknown): ParentAccess | undefined {
   const r = obj(raw)
   const regions = Array.isArray(r.regions) ? r.regions.map(regionOf) : []
   const notRead = texts(r.notRead)
-  const states = regions.flatMap((g) => [g.account, g.handoverAccount, g.addresses, g.pullSecrets, g.requests].flatMap((f) => (f ? [f.state] : [])))
+  // A region without an API of its own says nothing about the calls: another one has to.
+  const heard = regions.some((g) => g.requests.state !== 'no-api')
+  const states = regions.flatMap((g) => [g.account, g.handoverAccount, g.addresses, g.pullSecrets, g.requests].flatMap((f) => (f && f.state !== 'no-api' ? [f.state] : [])))
   const readAt = text(r.readAt)
   let state: AccessState = 'not-read'
   if (r.state === 'in' || states.includes('in')) state = 'in'
-  else if (r.state === 'out' && readAt && regions.length > 0 && notRead.length === 0 && states.every((s) => s === 'out')) state = 'out'
+  else if (r.state === 'out' && readAt && heard && notRead.length === 0 && states.every((s) => s === 'out')) state = 'out'
   return { state, readAt, ageSeconds: typeof r.ageSeconds === 'number' ? Math.max(0, r.ageSeconds) : 0, regions, notRead }
 }

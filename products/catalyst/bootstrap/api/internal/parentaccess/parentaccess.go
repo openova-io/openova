@@ -31,6 +31,10 @@ const (
 	NotRead = "not-read" // not known; Why says why
 )
 
+// NoAPI is a state of Requests alone: the region runs no API that the parent
+// could call. It counts only beside a region whose API was read.
+const NoAPI = "no-api"
+
 // The states of Rows, beside NotRead.
 const (
 	Current = "current"
@@ -82,14 +86,16 @@ type PullSecrets struct {
 
 // Requests counts the calls that carried the parent's valid signature, in the
 // log of the region's API (parentcall.ReadLine). A call without it is nobody's
-// call and is not counted. The log begins with the API's container
+// call and is not counted, and one that nobody can tell the caller of makes the
+// fact NotRead. The log begins with the API's container
 // and is cut when it grows long: CoveredFrom and CoveredTo say what it held.
 // Where the container was started again after the release, the log of the one
 // before it is read too, while the kubelet has it.
 //
 // After the release it is Out for one of two reasons: the log goes back to the
 // release, or Proof says that it did when it was read then. It is In when the
-// log or Called holds a call that was let in.
+// log or Called holds a call that was let in. It is NoAPI, before the release
+// too, in a region that runs no API of its own.
 type Requests struct {
 	Fact
 	// Since is the release of the parent; before it, the start of the cutover.
@@ -183,7 +189,7 @@ type Cache struct {
 	last   *Report
 	at     time.Time
 	busy   chan struct{}
-	proven time.Time // the release whose silence is on record for every region
+	proven time.Time // the release whose silence is on record for every region with an API
 	now    func() time.Time
 }
 
@@ -260,7 +266,7 @@ func read(ctx context.Context, rec record, in Installation, now time.Time) *Repo
 	if in.Nodes != nil {
 		seen = in.Nodes()
 	}
-	fresh := make([]*Silence, len(regions))
+	saw := make([]shown, len(regions))
 	named := make([]bool, len(regions))
 	rep := &Report{ReadAt: stamp(now), Regions: make([]Region, len(regions)), NotRead: missing,
 		EgressHold: Hold{ReadAt: stamp(now), NotRead: "no region was read"}}
@@ -269,7 +275,7 @@ func read(ctx context.Context, rec record, in Installation, now time.Time) *Repo
 		wg.Go(func() {
 			r := reader{core: src.Core, rec: rec, seen: seen, at: now}
 			var hold Hold
-			rep.Regions[i], hold, fresh[i], named[i] = r.region(ctx, src.Name, i == 0)
+			rep.Regions[i], hold, saw[i], named[i] = r.region(ctx, src.Name, i == 0)
 			if i == 0 {
 				rep.EgressHold = hold
 			}
@@ -284,7 +290,7 @@ func read(ctx context.Context, rec record, in Installation, now time.Time) *Repo
 	}
 	for i := range rep.Regions {
 		if r := &rep.Regions[i]; named[i] {
-			r.Requests.remember(ctx, in.Cutover, rec, r.Region, fresh[i], regionsOf[r.Region] > 1, now)
+			r.Requests.remember(ctx, in.Cutover, rec, r.Region, saw[i], regionsOf[r.Region] > 1, now)
 		}
 	}
 	rep.State = stateOf(rep)
@@ -292,11 +298,17 @@ func read(ctx context.Context, rec record, in Installation, now time.Time) *Repo
 }
 
 // stateOf: one way in is in; one fact that is not known keeps the rest from
-// being out.
+// being out. A region without an API of its own says nothing about the calls, so
+// another one has to.
 func stateOf(rep *Report) string {
 	states := []string{}
+	apis := 0
 	for _, r := range rep.Regions {
-		states = append(states, r.Account.State, r.PullSecrets.State, r.Requests.State)
+		states = append(states, r.Account.State, r.PullSecrets.State)
+		if r.Requests.State != NoAPI {
+			apis++
+			states = append(states, r.Requests.State)
+		}
 		switch {
 		case r.HandoverAccount != nil:
 			states = append(states, r.HandoverAccount.State)
@@ -308,7 +320,7 @@ func stateOf(rep *Report) string {
 		}
 	}
 	state := Out
-	if len(rep.Regions) == 0 || len(rep.NotRead) > 0 {
+	if apis == 0 || len(rep.NotRead) > 0 {
 		state = NotRead
 	}
 	for _, s := range states {
