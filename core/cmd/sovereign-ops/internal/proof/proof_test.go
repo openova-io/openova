@@ -596,7 +596,8 @@ func pullSecret(auths ...string) string {
 }
 
 // TestDrop: the origin login leaves the pull Secret of every region that
-// holds it, by stdin only; other logins stay; a region without it is left.
+// holds it, by stdin only; other logins stay; a region without the Secret is
+// left. Each Secret looked at says when, in the write that leaves it clean.
 func TestDrop(t *testing.T) {
 	f := newFake()
 	f.secrets[""] = pullSecret("https://GHCR.io/v2/", "harbor.t1.example.invalid")
@@ -606,11 +607,25 @@ func TestDrop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.replaced) != 1 || len(ev) != 3 || !strings.HasPrefix(ev[0], "primary: removed the login of ghcr.io") {
+	if len(f.replaced) != 2 || len(ev) != 3 || !strings.HasPrefix(ev[0], "primary: removed the login of ghcr.io") {
 		t.Fatalf("replaced %v, evidence %v", f.replaced, ev)
 	}
-	var obj struct{ Data map[string]string }
+	type secret struct {
+		Metadata struct{ Annotations map[string]string }
+		Data     map[string]string
+	}
+	var obj, other, was secret
 	_ = json.Unmarshal([]byte(f.replaced[""]), &obj)
+	_ = json.Unmarshal([]byte(f.replaced["b.yaml"]), &other)
+	_ = json.Unmarshal([]byte(pullSecret("harbor.t1.example.invalid")), &was)
+	if other.Data[".dockerconfigjson"] != was.Data[".dockerconfigjson"] {
+		t.Error("the data of a Secret without the origin's login changed")
+	}
+	for _, s := range []secret{obj, other} {
+		if at, err := time.Parse(time.RFC3339, s.Metadata.Annotations[DroppedAnnotation]); err != nil || time.Since(at) > time.Minute {
+			t.Errorf("the time of the drop: %v", s.Metadata.Annotations)
+		}
+	}
 	cfg, _ := base64.StdEncoding.DecodeString(obj.Data[".dockerconfigjson"])
 	if strings.Contains(strings.ToLower(string(cfg)), "ghcr.io") || !strings.Contains(string(cfg), "harbor.t1.example.invalid") {
 		t.Errorf("dockerconfigjson after the drop: %s", cfg)
