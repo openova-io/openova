@@ -62,6 +62,15 @@ Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
 - **Blast radius.** A shared engine is one StatefulSet / PVC / failover unit.
   Use a `private` instance for consumers that need isolation; `shared` is opt-in
   for the consumer that declares `instanceRef`.
+- **Who may connect.** The network answers on 5432 to the bindings and to nobody
+  else: the releases of each bound application, the namespaces a credential is
+  reflected to, the service accounts of `databaseCredentials`, an access session,
+  the instances and the secret store. The operator reads 8000 and 9187, the
+  metrics collector 9187. In a pair the rule names the same consumers of the
+  peer region. A binding is what opens the way: a client connected by hand with
+  a copied password and no binding gets no connection. On a cluster without
+  Cilium the refusal inside the instance's own namespace is only as strong as
+  that namespace's other network policies.
 - **No data loss on prune.** `Database` CRs use `databaseReclaimPolicy: retain`;
   the role and hub Secrets are written by ExternalSecrets from the owners'
   passwords in OpenBao, which outlive the release (SEC-231). Destructive teardown
@@ -72,6 +81,10 @@ Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
   bp-cnpg` makes the gate a no-op in practice.
 
 ## Render gate
+
+`bash chart/tests/bound-consumers-render.sh` judges who reaches the instance on
+which port, for one region, for both halves of a pair and for the platform's
+three shared databases with the values of their kit slots.
 
 `bash chart/tests/postgres-render.sh` asserts: cold-install (no CRD) → zero
 resources; shared render → 1 Cluster + 2 Databases + 2 reflected Secrets + 2

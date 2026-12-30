@@ -229,33 +229,18 @@ topology:
     # The namespace of the metrics collector, admitted to operatorMetricsPort
     # only: the alerts on the WAL archive are computed from what it reads.
     metricsNamespace: opentelemetry
-    # sharedConsumers (#4442) — when true, the SINGLETON operator-probe
-    # NetworkPolicy ALSO opens 5432 to every in-cluster namespace
-    # (namespaceSelector:{}), restoring cross-namespace consumer reach.
+    # Who may connect on 5432 is no setting: the policies name the consumers of
+    # databases[] and databaseCredentials, and nobody else (SEC-621).
     #
-    # Why this is needed for the HOST shared-data instances (slots 16a/16c/
-    # 16d): the singleton operator-probe NP (networkpolicy-singleton-
-    # operator-probe.yaml, #4282/#4398) selects the Cluster's Pods with
-    # policyTypes:[Ingress], which makes them DEFAULT-DENY on every unlisted
-    # ingress — including consumer 5432. That template was written for the
-    # #4398 PER-ORG path, where the per-Org namespace carries an
-    # `allow-same-org` policy covering same-Org consumers. The HOST
-    # `shared-data` instances have NO allow-same-org pair and their consumers
-    # (keycloak, gitea, harbor, grafana, powerdns, newapi, catalyst-api …)
-    # live in OTHER namespaces, so the probe-only NP silently default-denies
-    # their 5432 → keycloak-0 → shared-pg-rw JDBC timeout, the whole SSO chain
-    # down (live regression on fresh prov b9f9590b, 2026-06-26). This is the
-    # SINGLETON analogue of the 0.2.1/#3577 active-hot-standby consumer-allow
-    # (networkpolicy.yaml lines 42-62) — the AHS path already carries it, the
-    # singleton path lost it when #4282 added the probe-only NP.
-    #
-    # Default false keeps the #4398 per-Org render byte-identical (per-Org
-    # consumers are same-Org, covered by allow-same-org — no broad open). The
-    # host shared-data slots set it true.
+    # sharedConsumers (#4442): true on the HOST shared-data instances (slots
+    # 16a/16c/16d). Their consumers run in every region and one instance serves
+    # them, so the SINGLETON also renders a CiliumNetworkPolicy that admits the
+    # same bound consumers of the peer region (#6627). Default false: the
+    # consumers of an Organization's singleton are in its own region.
     sharedConsumers: false
     # crossRegionPeerClusters (#4846) — the Cilium ClusterMesh cluster.name(s)
     # of the OTHER region('s) cluster, allowed to reach this instance's 5432 for
-    # cross-region replication + shared-consumer reach. REQUIRED in a 2-region
+    # cross-region replication + the bound consumers of that region. REQUIRED in a 2-region
     # (active-hot-standby) Sovereign.
     #
     # WHY an identity-based CiliumNetworkPolicy, NOT a k8s-NetworkPolicy ipBlock
