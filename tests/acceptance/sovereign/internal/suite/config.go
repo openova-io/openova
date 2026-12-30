@@ -39,6 +39,10 @@ type Config struct {
 	// region with it. An installation in two clouds must state it; when it is
 	// empty every region must report the provider of the first one.
 	ProvidersRequested string
+	// HoldHours is releaseAfterHours of the deployment request: the hours the
+	// Sovereign stands complete before its parent lets go. Empty: the request
+	// asked for none, or nobody said. Check SOV-G02 holds the record against it.
+	HoldHours string
 	// The wipe that this fire follows: the deployment that was wiped, and the
 	// number of its resources that a listing of the cloud account still found
 	// after the wipe. Both are given, or neither. Checks FND-G13, CLD-G14
