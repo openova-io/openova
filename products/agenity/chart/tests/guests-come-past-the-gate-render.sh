@@ -49,10 +49,12 @@ same "the port of the Service" "$(yq -N 'select(.kind == "Service" and .metadata
 
 echo "[guests-come-past-the-gate] Case 3: the gateway's way to the Pod"
 policy='select(.kind == "CiliumNetworkPolicy" and .metadata.name == "agenity-bp-agenity-only-the-gate") | .spec.ingressDeny'
-same "what the gateway may not call" "$(yq -N "$policy"'[] | select(.fromEntities[] == "ingress") | .toPorts[].ports[] | (.port | tostring) + "-" + (.endPort | tostring) + " " + .protocol' <<<"$on")" "1-8082 ANY
+# The gateway arrives as ingress or as remote-node, so both have the same one port.
+for entity in ingress remote-node; do
+  same "what $entity may not call" "$(yq -N "$policy"'[] | select(.fromEntities[] == "'"$entity"'") | .toPorts[].ports[] | (.port | tostring) + "-" + (.endPort | tostring) + " " + .protocol' <<<"$on")" "1-8082 ANY
 8084-65535 ANY"
-same "who may call nothing" "$(yq -N "$policy"'[] | select(has("toPorts") | not) | .fromEntities // [] | .[]' <<<"$on")" "remote-node
-world"
+done
+same "who may call nothing" "$(yq -N "$policy"'[] | select(has("toPorts") | not) | .fromEntities // [] | .[]' <<<"$on")" "world"
 same "the other refusals" "$(yq -N -o json -I 0 "$policy"' | map(select(has("fromEndpoints")))' <<<"$on")" "$(yq -N -o json -I 0 "$policy"' | map(select(has("fromEndpoints")))' <<<"$off")"
 
 echo "[guests-come-past-the-gate] Case 4: the daemon"
