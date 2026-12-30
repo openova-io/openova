@@ -10,7 +10,7 @@
 // in the same request, so `POST /api/v1/organizations` answered
 // `state:"done"` with six `"done"` steps in ZERO seconds while the walked
 // Sovereign had no namespace, no vCluster and an empty `status.phase`
-// (hw291, 2026-07-29). The truth was already on the cluster: the CR the
+// (a live cluster, 2026-07-29). The truth was already on the cluster: the CR the
 // pipeline had just minted said `status.vcluster.phase: Pending`.
 //
 // This file is the read-back seam. It resolves the SAME dynamic client the

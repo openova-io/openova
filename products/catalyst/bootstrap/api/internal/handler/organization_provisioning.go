@@ -607,7 +607,7 @@ func orgTenantRecordToResponse(rec store.OrganizationProvisionRecord) orgTenantR
 	// The inference runs in ONE direction only: a boundary that is not up
 	// cannot have charts installed in it, so both steps degrade to the
 	// observed phase. It never promotes a step — an unobserved boundary
-	// reads "pending", never "done" (boundaryStepFor).
+	// reads "pending", never "done" (orgboundary.StepFor).
 	//
 	// Terminal records are left alone: STSDone is now itself gated on an
 	// observed-Ready boundary (runOrganizationPipeline step 7), and a

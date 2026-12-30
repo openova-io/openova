@@ -36,7 +36,7 @@ const (
 //
 // Returns "" ONLY for an object that carries no status at all — an honest
 // "the controller has not observed this object yet", which is exactly what
-// the walked hw291 Org looked like seconds after create.
+// a walked Organization looked like seconds after create.
 func PhaseFromCR(obj *unstructured.Unstructured) string {
 	if obj == nil {
 		return ""
