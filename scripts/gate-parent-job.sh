@@ -77,6 +77,20 @@
 #        and result= (the run's result: with <record>, the record's own result when complete;
 #        NOT-MEASURED for halted, failed and not-ended; FAIL for unreachable). The workflow uses
 #        these lines verbatim; chain_plan says why a halted or failed chain's record never counts.
+#   The two parts of the judgment of an installation with a pause before the release (ACCEPT_PART, the input part of
+#        the workflows; empty: today's whole run). In part one the wait ends in the state held: the cutover stands in
+#        its pause. Part two runs on the check machine and never in a Job on the parent.
+#   gate-parent-job.sh seal --record <partial record> --until <time> --store <flight store> --run <flight run>
+#        The end of part one: keeps the partial record, compressed, with its SHA-256 and the end of the pause in the
+#        flight store. Exit 0 sealed; 3 part one ended later than PART_ONE_MARGIN_MINUTES before the end of the
+#        pause: nothing is kept; 1 the file is not one partial record of part one, or cannot be kept.
+#   gate-parent-job.sh unseal --out <dir> --deployment <id> --candidate <id> --store <flight store> --run <flight run>
+#        The start of part two: writes that record into <dir> and prints its path; refused (exit 1) when it is not
+#        there, not the bytes that were sealed, or of another deployment or candidate.
+#   gate-parent-job.sh joined <partial record> <record>
+#        Refuses (exit 1, each reason on a line) a record that is not the partial record carried on: another run,
+#        installation, candidate or release, a check of part one that is missing, or one that part one did not pass
+#        and the record calls PASS.
 #   A discovery run (GATE_DISCOVERY=true: the input discovery of foundation-gate.yaml) does not wait:
 #        live_wait reads the chain's state once, the suite runs at once in every state but unreachable,
 #        and plan prints commit=false, result=NOT-MEASURED (FAIL for unreachable) and the line
@@ -1101,6 +1115,9 @@ not_read() { # $1 the region rk gave up on (its GATE-ERROR line is printed): the
 # for the pace of the wait's own readings. A failedStep without its record for longer gets no repetition.
 ENGINE_TICK_MINUTES=2
 NO_RECORD_MINUTES=$(( 2 * ENGINE_TICK_MINUTES + 1 ))
+# Part one ends at least this long before the pause of the cutover does: no session the gate mints lives longer than
+# 3 hours (mint-session --ttl 3h of the browser checks), so none is left when the parent's access ends.
+PART_ONE_MARGIN_MINUTES=180
 now() { date +%s; } # the clock of the wait; the self-test replaces it with a stub clock
 
 # live_wait: the creation time, then the wait for the hand-over chain. It sets CHAIN (the state) and
@@ -1116,6 +1133,10 @@ now() { date +%s; } # the clock of the wait; the self-test replaces it with a st
 #                "failed at step X, the engine recorded no repetition"
 #   not-ended    GATE_CHAIN_MINUTES (180) passed: "not ended at step X after ... minutes"
 #   unreachable  a region could not be read for GATE_UNREAD_MINUTES; returns 1, the only state without suite
+# In part one (ACCEPT_PART=one) it ends in one state more, and complete is not one it can judge:
+#   held         no failedStep, and the cutover recorded its pause before the release (releaseHold.startedAt and
+#                releaseHold.until), whose end is more than PART_ONE_MARGIN_MINUTES ahead; printed as hold_until
+#   halted       the pause is over or ends too soon for part one, or the cutover is complete: nothing is judged
 # It does not end while failedStep is set and autoRetryStep equals it without the halt: the engine pauses
 # before a repetition (each pass prints "repeating step X, attempt n of m, next at T"). An engine older
 # than SOV-242 has no record and clears failedStep at once when it fires the chain again, so for it a
@@ -1128,6 +1149,31 @@ now() { date +%s; } # the clock of the wait; the self-test replaces it with a st
 # read)"; unreachable as above.
 CHAIN="" CHAIN_STATE=""
 discovery_run() { [ "${GATE_DISCOVERY:-false}" != false ]; }
+part_one() { [ "${ACCEPT_PART:-}" = one ]; }
+minutes_until() { # MINUTES from now until the RFC 3339 time $1, rounded down; fails when it is no such time
+  local t
+  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && t="$(date -u -d "$1" +%s 2> /dev/null)" || return 1
+  echo $(( (t - $(now)) / 60 ))
+}
+held_state() { # part one: sets CHAIN and CHAIN_STATE when the wait is over for it; $1 cutoverComplete, $2 failedStep
+  local started until left
+  if [ "$1" = true ]; then
+    CHAIN=halted CHAIN_STATE="the cutover is complete: there is no pause left that part one could judge in"
+    return 0
+  fi
+  [ -z "$2" ] || return 1
+  rk a -n catalyst get configmap self-sovereign-cutover-status -o jsonpath='{.data.releaseHold\.startedAt}|{.data.releaseHold\.until}' || return 1
+  IFS='|' read -r started until <<< "$RK_OUT"
+  [ -n "$started" ] || return 1
+  if ! left="$(minutes_until "$until")"; then
+    CHAIN=halted CHAIN_STATE="the cutover stands in its pause and recorded no readable end of it"
+  elif [ "$left" -le "$PART_ONE_MARGIN_MINUTES" ]; then
+    CHAIN=halted CHAIN_STATE="the pause of the cutover ends at $until, too soon: part one ends $PART_ONE_MARGIN_MINUTES minutes before it"
+  else
+    CHAIN=held CHAIN_STATE="the cutover stands in its pause until $until"
+    out "hold_until=$until"
+  fi
+}
 live_wait() {
   local r t rc born="" last="nothing was read" step="" step_since=0 norec="" norec_since=0 deadline mins="${GATE_CHAIN_MINUTES:-180}"
   local complete failed current halted again count limit next n once
@@ -1152,6 +1198,7 @@ live_wait() {
          t="$(now)"
          # The step the chain is at (the failed one while one is set), and since when it is read there.
          if [ "${failed:-${current:-none}}" != "$step" ]; then step="${failed:-${current:-none}}"; step_since="$t"; fi
+         if part_one && held_state "$complete" "$failed"; then break; fi
          if [ "$complete" = true ]; then CHAIN=complete CHAIN_STATE=complete; break; fi
          if [ -n "$failed" ] && [ "$again" = "$failed" ]; then
            norec=""
@@ -1208,7 +1255,7 @@ live_wait() {
   out "chain_state=$CHAIN_STATE"
   discovery_run && summ "Discovery run: the hand-over chain was read once, without waiting for it to end; the record of this run is never committed."
   summ "Hand-over chain: $CHAIN_STATE"
-  if [ "$CHAIN" != complete ]; then
+  if [ "$CHAIN" != complete ] && [ "$CHAIN" != held ]; then
     rk a -n catalyst get configmap self-sovereign-cutover-status -o jsonpath='{.data.lastError}'
     summ "Hand-over error: ${RK_OUT:-$RK_ERR}"
   fi
@@ -1226,6 +1273,9 @@ live_wait() {
 # candidate and does not look at the install, so a PASS measured on an install whose cutover failed would
 # count as proof of that candidate. Every state but unreachable runs the suite with the inputs it always
 # had; the record of a state that is not complete is an artifact of the run, and the run is NOT-MEASURED.
+# In part one the suite runs in the state held alone, and NOTHING is committed: its record is a partial one that is
+# sealed for part two (result PARTIAL), and every other state is NOT-MEASURED without a suite. Part two is a whole
+# run for this decision: only a complete chain's record is committed.
 chain_plan() {
   local state="${1:-}" suite=true commit=false result=NOT-MEASURED
   case "$state" in
@@ -1234,8 +1284,15 @@ chain_plan() {
       if [ -n "${2:-}" ] && [ -f "$2" ]; then result="$(jq -r '.result // "FAIL"' "$2" 2>/dev/null)" || result=FAIL; fi ;;
     halted | failed | not-ended) ;;              # judged, never counted: the record is an artifact
     unreachable) suite=false result=FAIL ;;      # no suite, as before
+    held) part_one || suite=false; result=PARTIAL ;; # the state of part one only
     *) state=unknown suite=false result=FAIL ;;  # the wait printed no state: as unreachable
   esac
+  if part_one && [ "$state" != held ]; then
+    suite=false commit=false
+    [ "$result" = FAIL ] && [ "$state" != complete ] || result=NOT-MEASURED
+  fi
+  part_one || [ "$state" != held ] || result=NOT-MEASURED
+  case "${ACCEPT_PART:-}" in '' | one | two) ;; *) state=unknown suite=false commit=false result=FAIL ;; esac
   # A discovery run (GATE_DISCOVERY, the input discovery of the workflow) read the chain once and did not
   # wait for it to end. Its record is NEVER committed, whatever the chain's state, a complete chain's too,
   # and the run is NOT-MEASURED (unreachable stays FAIL: no suite, no record): the verdict counts a check's
@@ -1252,6 +1309,8 @@ chain_plan() {
 inner_live() {
   local rc f
   trap '[ -e "$SHARED/probe.go" ] || touch "$SHARED/probe.skip"' EXIT
+  # The parent's access has ended when part two judges, so no Job of the parent may be what judges it.
+  case "${ACCEPT_PART:-}" in '') unset ACCEPT_PART ;; one) ;; *) die "a Job on the parent judges part one or a whole run, not part '$ACCEPT_PART'" ;; esac
   live_wait
   [ "$(chain_plan "$CHAIN" | sed -n 's/^suite=//p')" = true ] || return 0
   # The suite, as scripts/acceptance-sovereign.sh runs it, from the files of the commit under test, with
@@ -1519,6 +1578,75 @@ cmd_plan() {
   chain_plan "$@"
 }
 
+# ---------------------------------------------------------------- the record of part one, between the parts
+store_put() { ownci flight put -store "$STORE" -run "$RUN_OF_FLIGHT" -name "$1" -from - > /dev/null; }
+part_flags() { # the flags of seal and unseal
+  RECORD="" UNTIL="" STORE="" RUN_OF_FLIGHT="" OUT_DIR="" DEPLOYMENT="" CANDIDATE=""
+  while [ $# -gt 1 ]; do
+    case "$1" in
+      --record) RECORD="$2" ;; --until) UNTIL="$2" ;; --store) STORE="$2" ;; --run) RUN_OF_FLIGHT="$2" ;;
+      --out) OUT_DIR="$2" ;; --deployment) DEPLOYMENT="$2" ;; --candidate) CANDIDATE="$2" ;; *) usage ;;
+    esac
+    shift 2
+  done
+  [ $# = 0 ] && [ -n "$STORE" ] && [ -n "$RUN_OF_FLIGHT" ] || usage
+}
+PARTIAL_SHAPE='.part == "one" and ([.env, .run_id, .deployment_id] | all(type == "string" and length > 0)) and (.checks | type == "array" and length > 0)'
+
+cmd_seal() {
+  local left
+  part_flags "$@"
+  [ -n "$RECORD" ] && [ -n "$UNTIL" ] || usage
+  if ! part_one || discovery_run; then die "only a run of part one that waited for the pause seals a record"; fi
+  [[ "$RECORD" == *.partial.json ]] && jq -e "$PARTIAL_SHAPE" "$RECORD" > /dev/null 2>&1 || die "$RECORD is not the partial record of part one"
+  left="$(minutes_until "$UNTIL")" || die "the end of the pause ('$UNTIL') cannot be read"
+  if [ "$left" -lt "$PART_ONE_MARGIN_MINUTES" ]; then
+    echo "gate-parent-job: part one ended $left minutes before the end of the pause ($UNTIL), and it must end $PART_ONE_MARGIN_MINUTES minutes before it: the run is halted and its partial record is not kept" >&2
+    return 3
+  fi
+  # The record goes in last: a store that holds it holds its digest and the end of the pause too.
+  printf '%s' "$UNTIL" | store_put hold_until && sha256sum < "$RECORD" | cut -d' ' -f1 | store_put partial_sha256 \
+    && gzip -nc "$RECORD" | store_put partial_record || die "the partial record could not be kept in the flight store"
+  echo "part one is sealed, $left minutes before the end of the pause ($UNTIL)"
+}
+
+cmd_unseal() {
+  local f name
+  part_flags "$@"
+  [ -n "$OUT_DIR" ] || usage
+  mkdir -p "$OUT_DIR" || die "the folder $OUT_DIR cannot be written"
+  for f in partial_record partial_sha256; do
+    ownci flight get -store "$STORE" -run "$RUN_OF_FLIGHT" -name "$f" -to "$OUT_DIR/$f" || die "no sealed record of part one: $f is not in the flight store of $RUN_OF_FLIGHT"
+  done
+  gzip -dc < "$OUT_DIR/partial_record" > "$OUT_DIR/partial.json" && [ "$(sha256sum < "$OUT_DIR/partial.json" | cut -d' ' -f1)" = "$(cat "$OUT_DIR/partial_sha256")" ] \
+    || die "the sealed record of part one is not the one part one wrote (its SHA-256 differs)"
+  jq -e "$PARTIAL_SHAPE" "$OUT_DIR/partial.json" > /dev/null 2>&1 || die "the sealed file is not a partial record of part one"
+  jq -e --arg d "$DEPLOYMENT" --arg c "$CANDIDATE" '.deployment_id == $d and (.candidate.id // "") == $c' "$OUT_DIR/partial.json" > /dev/null \
+    || die "the sealed record of part one is of another deployment or candidate than this run names"
+  name="$(jq -r '"\(.env)-\(.run_id)"' "$OUT_DIR/partial.json")"
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "the sealed record names no run"
+  mv "$OUT_DIR/partial.json" "$OUT_DIR/$name.partial.json" && rm -f "$OUT_DIR/partial_record" "$OUT_DIR/partial_sha256"
+  echo "$OUT_DIR/$name.partial.json"
+}
+
+# The suite joins the two parts; this reads its result beside the partial record once more, so that a fault of the join
+# cannot turn what part one saw into a PASS.
+cmd_joined() {
+  local bad
+  [ $# = 2 ] || usage
+  bad="$(jq -rn --slurpfile p "$1" --slurpfile r "$2" '
+    $p[0] as $p | $r[0] as $r | ($r.checks | map({(.id): .status}) | add // {}) as $now
+    | (if $p.part != "one" then "the first file is not a partial record of part one" else empty end),
+      (if $r | has("part") then "the record is a partial one" else empty end),
+      (("env", "run_id", "deployment_id", "candidate", "suite_git_sha", "artifacts") as $k
+        | select($p[$k] != $r[$k]) | "\($k) is not the one of part one"),
+      ($p.checks[] | select($now[.id] == null) | "\(.id) of part one is missing"),
+      ($p.checks[] | select(.status != "PASS" and $now[.id] == "PASS") | "\(.id) was \(.status) in part one and is PASS in the record")')" \
+    || die "the two records could not be compared"
+  [ -z "$bad" ] || { sed 's/^/gate-parent-job: joined: /' <<< "$bad" >&2; return 1; }
+  echo "the record carries part one on"
+}
+
 # ---------------------------------------------------------------- in the Job: container probe
 cmd_probe() {
   local deadline=$(( $(date +%s) + ${GATE_PROBE_WAIT_MINUTES:-1080} * 60 )) d="$SCRATCH/probe" rc said=0
@@ -1592,6 +1720,7 @@ a=" $* "
 case "$a" in
   *" get namespace kube-system -o jsonpath="*) echo 2026-11-19T20:00:00Z ;;
   *" get namespace kube-system -o name "*) echo namespace/kube-system ;;
+  *" get configmap self-sovereign-cutover-status "*releaseHold*) cat "$S/hold" 2>/dev/null ;;
   *" get configmap self-sovereign-cutover-status "*)
     [ ! -f "$S/clock" ] || echo $(( $(cat "$S/clock") + 60 )) > "$S/clock"
     case "${STUB_CHAIN:-true||}" in
@@ -1807,6 +1936,98 @@ STUB
   state unreachable a 30
   ran unreachable no unreachable false FAIL unreachable
   ok $? "chain unreachable: the suite does not run and nothing is committed, as before"
+  # Part one of an installation with a pause. The stub clock starts at 2025-11-20T00:53:20Z.
+  held() { # held CASE STATE SUITE(yes/no) RESULT CHAIN_STATE: a case of part one on chain.seq and the pause in the file hold
+    local f="$T/st-$1.out" inputs="${inputs/ACCEPT_REPO_ROOT/ACCEPT_PART ACCEPT_REPO_ROOT}"
+    export ACCEPT_PART=one; state "$1" '' 30; unset ACCEPT_PART
+    if [ "$3" = yes ]; then grep -qx "suite:$inputs" "$f" || return 1; else ! grep -q '^suite:' "$f" || return 1; fi
+    grep -qx "GATE-OUTPUT chain_state=$5" "$f" \
+      && [ "$(sed -n 's/^plan://p' "$f" | tr '\n' ' ')" = "state=$2 suite=$([ "$3" = yes ] && echo true || echo false) commit=false result=$4 " ]
+  }
+  { rep 3 '||upstream-flip|||||'; rep 30 '||ownership-pivot|||||'; } > "$T/chain.seq"
+  printf '2025-11-20T01:00:00Z|2025-11-20T16:00:00Z' > "$T/hold"
+  held held held yes PARTIAL 'the cutover stands in its pause until 2025-11-20T16:00:00Z' && grep -qx 'GATE-OUTPUT hold_until=2025-11-20T16:00:00Z' "$T/st-held.out"
+  ok $? "part one: the wait ends in the pause of the cutover, the suite runs, and nothing is committed"
+  state wholeheld '' 5
+  ran wholeheld yes not-ended false NOT-MEASURED 'not ended at step ownership-pivot after 5 minutes (read at that step for the last 1 minutes)' \
+    && [ "$(calls_of releaseHold)" = 0 ]
+  ok $? "without a part the pause is not read: the wait, the suite's inputs and the plan are those of a whole run"
+  printf '2025-11-20T01:00:00Z|2025-11-20T03:30:00Z' > "$T/hold"
+  held late halted no NOT-MEASURED 'the pause of the cutover ends at 2025-11-20T03:30:00Z, too soon: part one ends 180 minutes before it'
+  ok $? "part one: a pause that ends within three hours halts the run: no suite, nothing committed"
+  printf '2025-11-20T01:00:00Z|soon' > "$T/hold"
+  held badhold halted no NOT-MEASURED 'the cutover stands in its pause and recorded no readable end of it'
+  ok $? "part one: a pause without a readable end halts the run"
+  : > "$T/hold"
+  held nohold not-ended no NOT-MEASURED 'not ended at step ownership-pivot after 30 minutes (read at that step for the last 26 minutes)'
+  ok $? "part one: a cutover that never reaches its pause is not judged"
+  echo 'true||egress-block-test|||||' > "$T/chain.seq"
+  printf '2025-11-20T01:00:00Z|2025-11-20T16:00:00Z' > "$T/hold"
+  held passed halted no NOT-MEASURED 'the cutover is complete: there is no pause left that part one could judge in'
+  ok $? "part one: a complete cutover is not judged as part one, and its record would not be committed"
+  echo '|ownership-pivot|ownership-pivot|true|ownership-pivot|3|3|' > "$T/chain.seq"
+  held failedhold halted no NOT-MEASURED 'failed at step ownership-pivot after 4 attempts'
+  ok $? "part one: a failed step wins over a recorded pause"
+  rm -f "$T/hold"
+  [ "$(cmd_plan held | tr '\n' ' ')" = "state=held suite=false commit=false result=NOT-MEASURED " ] \
+    && [ "$(ACCEPT_PART=one GATE_DISCOVERY=true cmd_plan held | tr '\n' ' ')" = "state=held suite=true commit=false result=NOT-MEASURED discovery=true " ] \
+    && [ "$(ACCEPT_PART=one cmd_plan complete "$T/fl/record/stub.json" | tr '\n' ' ')" = "state=complete suite=false commit=false result=NOT-MEASURED " ] \
+    && [ "$(ACCEPT_PART=one cmd_plan unreachable | tr '\n' ' ')" = "state=unreachable suite=false commit=false result=FAIL " ] \
+    && [ "$(ACCEPT_PART=two cmd_plan complete | tr '\n' ' ')" = "state=complete suite=true commit=true result=FAIL " ] \
+    && [ "$(ACCEPT_PART=three cmd_plan complete | tr '\n' ' ')" = "state=unknown suite=false commit=false result=FAIL " ]
+  ok $? "plan: held commits in no case, part one commits in no state, part two commits a complete chain only, another part never"
+  for o in failed halted not-ended held '' unreachable; do ! ACCEPT_PART=two cmd_plan "$o" | grep -qx commit=true || break; o=none; done
+  [ "$o" = none ]; ok $? "plan: part two of a cutover that failed, halted or did not end after its pause commits nothing"
+  ( export ACCEPT_PART=two; SECRET_DIR="$T/sec" SCRATCH="$T/fl" SHARED="$T/sh"; reset_stub; inner_setup; inner_live ) > "$T/two.out" 2>&1
+  [ $? = 1 ] && [ "$(calls)" = 0 ] && grep -q "judges part one or a whole run, not part 'two'" "$T/two.out"
+  ok $? "part two never runs in a Job on the parent"
+  # The record between the parts, with a stand-in ownci that keeps facts as files.
+  cat > "$T/bin/ownci" <<'STUB'
+#!/usr/bin/env bash
+v="$2"; shift 2
+while [ $# -gt 1 ]; do case "$1" in -store) s="$2" ;; -run) r="$2" ;; -name) n="$2" ;; -from | -to) f="$2" ;; esac; shift 2; done
+[ "$(cat "$s/.run")" = "$r" ] || { echo "ownci flight: refused" >&2; exit 2; }
+case "$v" in put) cat > "$s/$n" ;; get) [ -e "$s/$n" ] || exit 3; cp "$s/$n" "$f" ;; esac
+STUB
+  chmod +x "$T/bin/ownci"
+  local p="$T/part/envone-r1.partial.json" st="$T/part/store" u
+  mkdir -p "$st"; echo flight-1 > "$st/.run"
+  jq -n '{part: "one", env: "envone", run_id: "r1", deployment_id: "d1", candidate: {id: "c1", commit: "0a"}, suite_git_sha: "0a", artifacts: {release: "sha256:1"},
+    result: "PASS", checks: [{id: "SOV-G01", status: "PASS"}, {id: "SOV-G02", status: "FAIL"}, {id: "SOV-G03", status: "SKIP"}]}' > "$p"
+  sealed() { ( export ACCEPT_PART="${PART-one}"; now() { date -u -d 2025-11-20T02:00:00Z +%s; }; cmd_seal --record "$1" --until "$2" --store "$st" --run "${3:-flight-1}" ) > "$T/part/out" 2>&1; }
+  opened() { ( cmd_unseal --out "$T/part/two" --deployment "$1" --candidate "$2" --store "$st" --run "${3:-flight-1}" ) > "$T/part/out" 2>&1; }
+  sealed "$p" 2025-11-20T04:59:00Z; [ $? = 3 ] && [ ! -e "$st/partial_record" ] && grep -q 'the run is halted and its partial record is not kept' "$T/part/out"
+  ok $? "seal: a part one that ended less than three hours before the end of the pause is halted and keeps nothing"
+  u=0
+  sealed "$p" soon && u=1
+  PART='' sealed "$p" 2025-11-20T16:00:00Z && u=2
+  GATE_DISCOVERY=true sealed "$p" 2025-11-20T16:00:00Z && u=3
+  cp "$p" "$T/part/envone-r1.json"; sealed "$T/part/envone-r1.json" 2025-11-20T16:00:00Z && u=4
+  jq 'del(.part)' "$p" > "$T/part/whole.partial.json"; sealed "$T/part/whole.partial.json" 2025-11-20T16:00:00Z && u=5
+  sealed "$p" 2025-11-20T16:00:00Z flight-2 && u=6
+  [ "$u" = 0 ] && [ ! -e "$st/partial_record" ]
+  ok $? "seal: an unreadable end, a whole run, a discovery run, a whole record, a record without its part and another flight's store are refused (case $u)"
+  ! opened d1 c1 && grep -q 'no sealed record of part one' "$T/part/out"; ok $? "unseal: without a sealed part one there is no part two"
+  sealed "$p" 2025-11-20T05:00:00Z && opened d1 c1 && [ "$(cat "$T/part/out")" = "$T/part/two/envone-r1.partial.json" ] && cmp -s "$p" "$T/part/two/envone-r1.partial.json" \
+    && [ "$(cat "$st/hold_until")" = 2025-11-20T05:00:00Z ]
+  ok $? "seal and unseal: part two reads the bytes part one wrote, sealed at the latest three hours before the end of the pause"
+  u=0
+  opened d2 c1 && u=1
+  opened d1 c2 && u=2
+  opened d1 '' && u=3
+  opened d1 c1 flight-2 && u=4
+  jq '.checks[1].status = "PASS"' "$p" | gzip -nc > "$st/partial_record"; opened d1 c1 && u=5
+  [ "$u" = 0 ]; ok $? "unseal: another deployment, another candidate, none, another flight and changed bytes are refused (case $u)"
+  joins() { jq "$1" "$p" > "$T/part/r.json"; ( cmd_joined "$p" "$T/part/r.json" ) > "$T/part/out" 2>&1; }
+  joins 'del(.part) | .checks += [{id: "SOV-G05", status: "PASS"}] | .checks[0].status = "FAIL"'
+  ok $? "joined: the record with every check of part one, one of part two and one that failed the second time is accepted"
+  u=''
+  for o in '.' 'del(.part) | .run_id = "r2"' 'del(.part) | .deployment_id = "d2"' 'del(.part) | .env = "envtwo"' 'del(.part) | .candidate.commit = "0b"' \
+    'del(.part) | .suite_git_sha = "0b"' 'del(.part) | .artifacts.release = "sha256:2"' 'del(.part) | del(.checks[0])' \
+    'del(.part) | .checks[1].status = "PASS"' 'del(.part) | .checks[2].status = "PASS"' 'del(.part) | del(.checks)'; do
+    ! joins "$o" || u="$u [$o]"
+  done
+  [ -z "$u" ]; ok $? "joined: a partial record, another run, installation, candidate, suite or release, a missing check and a PASS that part one did not give are refused$u"
   # The same states in a discovery run (GATE_DISCOVERY=true, the input discovery of the workflow), with the
   # deadline of 180 minutes and a status that reads complete from its second reading on: the status is read
   # once and nothing pauses, the suite runs at once with its inputs of today in every state but unreachable,
@@ -2494,6 +2715,9 @@ case "${1:-}" in
   redact) shift; redact "$@" ;;
   wait) shift; cmd_wait "$@" ;;
   plan) shift; cmd_plan "$@" ;;
+  seal) shift; cmd_seal "$@" ;;
+  unseal) shift; cmd_unseal "$@" ;;
+  joined) shift; cmd_joined "$@" ;;
   recipe) shift; cmd_recipe "$@" ;;
   inner) shift; cmd_inner "$@" ;;
   probe) shift; cmd_probe ;;
