@@ -292,8 +292,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   it: `flight_run=<run> env=<label>`; it refuses a flight store another run began, and a store
   of another flight), each with its own lines of `push-secrets.txt` and a bound of 12 hours.
   So does `release-train.yaml` with `candidate_id=<id>`, for one given candidate: it verifies it,
-  runs the cloud-init size gate, stages its release and signs what it staged, and installs
-  nothing. Without `candidate_id` it cuts nothing: the step that gives a new cut the release
+  runs the cloud-init size gate, stages its release and signs what it staged, asks the cache the
+  machines pull from for every image of its list (the job `fill`), and installs nothing. Without `candidate_id` it cuts nothing: the step that gives a new cut the release
   writer's key is left out (`step-drop.txt`), so the cut refuses before it writes, and a new
   candidate is the dispatch of `cut-release-candidate.yaml`. `publish=true` promotes nothing: the
   jobs `verdict` and `publish` are left out (`job-drop-push.txt`).
@@ -339,7 +339,10 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   warm-up reads ghcr.io with `OWNCI_REGISTRY_TOKEN`, which every caller passes as well. A name the
   file writes in small letters (`secrets.bastion_harbor_robot_token`) is the line of that name in
   capitals, as act and GitHub read it. `release-gate.yaml`, `release-flight.yaml` and
-  `release-train.yaml` read that Harbor with it in the candidate's check 5. The other workflows
+  `release-train.yaml` read that Harbor with it in the candidate's check 5.
+  `BASTION_HARBOR_PULL_TOKEN` (`/etc/ownci/bastion-harbor-pull.token`) is the token of the
+  pull-only robot every node reads that Harbor with; only the job `fill` of `release-train.yaml`
+  gets it, and that workflow does not start while the file is missing or empty. The other workflows
   that name the robot (`foundation-gate.yaml`, `foundation-gate-standing.yaml`,
   `mirror-crossplane-packages.yaml`) are not run here and receive nothing. Only the two registry and API names are
   given to every workflow (`*`); a signing name is given per workflow, to those whose file names
@@ -421,6 +424,7 @@ sh scripts/ci-runner/install.sh               # tools, image, ownci, registry lo
 # push mode: the deploy key and the release signing key, made on the machine (never printed)
 ssh-keygen -q -t ed25519 -N '' -C 'release-writer (ci-runner-1)' -f /etc/ownci/release-writer
 printf '%s' "<the parent cluster's Harbor robot's token>" > /etc/ownci/bastion-harbor-robot.token   # the cut and the warm-up
+printf '%s' "<the token of that Harbor's pull-only node robot>" > /etc/ownci/bastion-harbor-pull.token   # the job fill of a release
 sh scripts/ci-runner/run-pr.sh 9475           # one pull request by hand
 systemctl enable --now ownci-poll.timer       # then every open pull request
 ```

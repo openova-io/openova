@@ -21,7 +21,6 @@ platform/cnpg/chart/templates/webhook-cert-bootstrap.yaml	1
 platform/dragonfly/chart/Chart.yaml	1
 platform/external-dns/chart/Chart.yaml	1
 platform/external-secrets/chart/Chart.yaml	2
-platform/flux/chart/templates/helm-release-stuck-recovery.yaml	1
 platform/harbor/chart/Chart.yaml	2
 platform/harbor/chart/templates/networkpolicy.yaml	1
 platform/harbor/chart/templates/objectstorage-credentials.yaml	2
