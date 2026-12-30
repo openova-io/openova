@@ -33,7 +33,7 @@ pass() { echo "  ok    $1"; }
 fail() { echo "  FAIL  $1"; FAIL=1; }
 
 cd "$CHART_DIR"
-if [ ! -f charts/secrets-lib-0.1.0.tgz ] || [ ! -f charts/powerdns-0.10.0.tgz ]; then
+if [ ! -f charts/secrets-lib-0.1.0.tgz ] || [ ! -f charts/powerdns-0.10.0+openova.1.tgz ]; then
   helm dependency build >/dev/null
 fi
 printf 'zones:\n  - name: t01.omani.works\n    role: primary\n' > "$TMP/zones.yaml"

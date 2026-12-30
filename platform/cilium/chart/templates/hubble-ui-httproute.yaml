@@ -85,6 +85,9 @@ spec:
   parentRefs:
     - name: {{ $ov.gatewayRef.name | quote }}
       namespace: {{ $ov.gatewayRef.namespace | quote }}
+      {{- with $ov.gatewayRef.port }}
+      port: {{ . }}
+      {{- end }}
   hostnames:
     - {{ $hostname | quote }}
   rules:

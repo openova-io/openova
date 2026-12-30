@@ -45,7 +45,12 @@ instance:
   # anonymous ghcr (#3058). Post-cutover Step-04's containerd mirror
   # redirects harbor.openova.io → local Harbor.
   imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
-  pgVersion: "16"
+  # PostgreSQL 16.15 with the extension vector 0.8.6; an older build carries an
+  # older vector, which a consumer of vector search may refuse. The digest stays beside
+  # the tag: a node that holds this build under another tag then starts it without a
+  # pull. The registry of a Sovereign can stand on this very database, and the operator
+  # stops a single instance before its new image is on the node.
+  pgVersion: "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a"
 
   # Storage for the engine's PVCs.
   storageSize: 5Gi
@@ -90,9 +95,15 @@ instance:
     log_statement: "ddl"
     log_min_duration_statement: "1000"
 
-  # enableSuperuserAccess keeps a -superuser Secret for incident-response
-  # introspection (consistent with the legacy per-consumer Clusters).
-  enableSuperuserAccess: true
+  # enableSuperuserAccess: whether the superuser `postgres` has a password.
+  # Off: no program logs in with one. CNPG then deletes the
+  # <instance>-superuser Secret it generated and sets the password to NULL on
+  # the primary, which the standby in the other region replays; a password
+  # that was handed out before opens nothing any more. The operator, the
+  # Database objects and the retire gate use the local socket of the server's
+  # Pod, and so does an operator who has to look inside:
+  # `kubectl exec <instance>-1 -c postgres -- psql`.
+  enableSuperuserAccess: false
 
   monitoring:
     enablePodMonitor: false
@@ -139,8 +150,8 @@ topology:
   # ── Split-side — WHICH HALF of the cross-region pair this install renders.
   # primary|replica|secondary (secondary aliases replica so the bootstrap-kit
   # substitutes the per-region SOVEREIGN_REGION_ROLE verbatim). Empty/unset →
-  # primary, so a singleton install (where the split never applies) is
-  # unchanged. ONLY consulted in active-hot-standby mode.
+  # primary, so a singleton install is unchanged. A replica side whose pair is
+  # not switched on yet runs no database at all (_helpers.tpl).
   side: primary
   # ── Region pinning (active-hot-standby only). Canonical openova.io/region
   # node labels the primary / replica Cluster CRs pin on. Stamped from the

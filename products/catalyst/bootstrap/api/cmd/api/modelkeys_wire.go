@@ -33,7 +33,7 @@ func (o *intentOnce) get() (intent.Deps, error) {
 	if f == nil {
 		return intent.Deps{}, errors.New("intent: the informer cache is not started")
 	}
-	ids := f.Clusters()
+	ids := f.Scope("").Clusters()
 	id := intentClusterID(ids, o.getenv)
 	if self := strings.TrimSpace(o.getenv("CATALYST_SELF_DEPLOYMENT_ID")); id == "" && self != "" {
 		return intent.Deps{}, fmt.Errorf("intent: the informer cache holds no cluster %q (CATALYST_SELF_DEPLOYMENT_ID); it holds %v", self, ids)

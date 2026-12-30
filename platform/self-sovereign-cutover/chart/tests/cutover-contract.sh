@@ -31,7 +31,7 @@
 
 set -euo pipefail
 
-CHART_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)" # absolute: the check round passes a relative path, and the cd below moves away from it
 # Absolute path to THIS script's own directory (chart/tests), captured BEFORE
 # the `cd "$CHART_DIR"` below. Sibling test scripts (image-registry-coverage.sh)
 # are resolved via ${SCRIPT_DIR} so the lookup is robust when the CI harness
@@ -971,45 +971,18 @@ if ! grep -A1 'name: LOCAL_REGISTRY_PIN_ENABLED' "$TMP/render.yaml" | grep_q 'va
 fi
 echo "  PASS (step-04 pins registry.<fqdn> to the gateway VIP on the node /etc/hosts; LB-ingress VIP with HOST_IP hostNetwork fallback; DNS-free; removed on rollback; default enabled)"
 
-echo "[cutover-contract] Case 47: Step-08 deny-egress CCNP allows the IaaS provider API CIDRs — egressTest.allowProviderCIDRs threads into PROVIDER_API_CIDRS + the CCNP writer's toCIDR loop (#5017 keystone, Refs #4596 #3379)"
-# hw242 live (2026-07-12): the deny-egress hold omitted the Huawei kom4dc API
-# /24 (212.72.2.0/24) because egressTest.allowProviderCIDRs was EMPTY — the
-# #4596 comment claimed "cloud-init populates per region" but the population
-# site never existed. Every EVS attach froze for the whole hold, so the
-# step-08 force-rolls could never complete. This case locks the CHART half of
-# the population chain (infra provider_api_cidrs → cloudinit
-# PROVIDER_API_CIDRS_YAML → 06a slot → these values): the value must reach the
-# Job env AND the CCNP writer must emit each entry under the allow toCIDR.
-helm template smoke-providercidr . --set 'egressTest.allowProviderCIDRs={212.72.2.0/24}' > "$TMP/render-providercidr.yaml"
-# (1) the Job env carries the provider CIDR (space-joined list).
-if ! grep -A1 'name: PROVIDER_API_CIDRS' "$TMP/render-providercidr.yaml" | grep_q 'value: "212.72.2.0/24"'; then
-  echo "FAIL: egressTest.allowProviderCIDRs does not reach the Step-08 Job env PROVIDER_API_CIDRS (#5017)" >&2
+echo "[cutover-contract] Case 47: Step-08 deny-egress hold leaves open each region's own cloud, read from that region's variables (SOV-679, was #5017)"
+# The chart carries no cloud's address: a value or an env of the Job would be the
+# first region's for every region. tests/egress-hold-own-cloud.sh runs the blocks.
+if grep_q 'PROVIDER_API_CIDRS$\|allowProviderCIDRs' "$TMP/render.yaml"; then
+  echo "FAIL: the Step-08 Job is given one cloud's API ranges for every region (SOV-679)" >&2
   exit 1
 fi
-# (2) default render → env EMPTY (providers without a pinnable API range are a
-# no-op; the allow-list never silently widens).
-if ! grep -A1 'name: PROVIDER_API_CIDRS' "$TMP/render.yaml" | grep_q 'value: ""'; then
-  echo "FAIL: PROVIDER_API_CIDRS must default to empty (chart default allowProviderCIDRs: []) (#5017)" >&2
+if ! grep_q '/ops/sovereign-ops cloud-opening --out /work/cloud-opening --variables-namespace "flux-system" --variables-name "sovereign-variables"' "$TMP/render.yaml"; then
+  echo "FAIL: Step-08 does not read each region's own cloud opening from its variables (SOV-679)" >&2
   exit 1
 fi
-# (3) the step-08 script writes each PROVIDER_API_CIDRS entry into the CCNP —
-# the writer loop must sit INSIDE the default-deny allow-list (toCIDR) section,
-# i.e. after the ALLOW_CIDRS loop and before the toEntities block.
-step08_block="$(awk '/name: cutover-egress-block-test-script|cutover-order: "6"/{c=1} c{print}' "$TMP/render-providercidr.yaml")"
-if ! grep -q 'for cidr in ${PROVIDER_API_CIDRS}' <<<"$step08_block"; then
-  echo "FAIL: Step-08 CCNP writer has no PROVIDER_API_CIDRS loop — provider API CIDRs never reach the deny-egress allow-list (#5017)" >&2
-  exit 1
-fi
-# Line-order anchors: the PROVIDER loop must sit after the ALLOW_CIDRS loop
-# and before the EMITTED toEntities line (not a comment mention of it).
-a_ln="$(grep -n 'for cidr in ${ALLOW_CIDRS}' <<<"$step08_block" | head1 | cut -d: -f1)"
-p_ln="$(grep -n 'for cidr in ${PROVIDER_API_CIDRS}' <<<"$step08_block" | head1 | cut -d: -f1)"
-e_ln="$(grep -n 'echo "    - toEntities:"' <<<"$step08_block" | head1 | cut -d: -f1)"
-if [ -z "$a_ln" ] || [ -z "$p_ln" ] || [ -z "$e_ln" ] || [ "$a_ln" -ge "$p_ln" ] || [ "$p_ln" -ge "$e_ln" ]; then
-  echo "FAIL: PROVIDER_API_CIDRS loop must emit inside the CCNP toCIDR allow-list (after ALLOW_CIDRS at line ${a_ln:-?}, before the toEntities emit at line ${e_ln:-?}; got PROVIDER at line ${p_ln:-?}) (#5017)" >&2
-  exit 1
-fi
-echo "  PASS (allowProviderCIDRs → Job env → CCNP toCIDR allow-list; default empty)"
+echo "  PASS (no cloud's address in the chart; the openings come from each region's variables)"
 
 echo "[cutover-contract] Case 48: Step-08 fresh-pull budget — 600s default + per-node DaemonSet scaling (#5022, hw242 run 3)"
 # A 6-node DaemonSet rolls per-node SEQUENTIALLY under RollingUpdate
@@ -1067,107 +1040,49 @@ if ! grep -A1 'name: HOST_PROJECT_MAP' "$TMP/render.yaml" | grep_q 'harbor.openo
 fi
 echo "  PASS (the coverage map guarantees the mothership host)"
 
-echo "[cutover-contract] Case 51: step-08 pre-hold ref-host lint is REDIRECT-AWARE — FAILS loud on an un-covered tether host, PASSES step-04 redirect-covered hosts (harbor.openova.io + ghcr.io) and the local registry (#5026 #5036 treadmill-breaker)"
+echo "[cutover-contract] Case 51: step 08 checks the image hosts of every region before the hold, as a hard gate, with the redirect map of step 04 (#5026 #5036 SOV-680)"
+# What passes and what is an offender (a redirected host, the local registry, a
+# ref without a host, an exception, a node that did not acknowledge its redirects,
+# a region that cannot be read) is tested in Go:
+# core/cmd/sovereign-ops/internal/imagehosts/imagehosts_test.go. Here: the step runs
+# it, gives it the map, and a red result ends the step before the hold.
 helm template smoke . --show-only templates/08-egress-block-test-job.yaml > "$TMP/r08.yaml"
-_slice_fn "$TMP/r08.yaml" run_podspec_refhost_lint > "$TMP/c_lint.sh"
-if ! grep -q 'run_podspec_refhost_lint() {' "$TMP/c_lint.sh"; then
-  echo "FAIL: could not slice run_podspec_refhost_lint from step-08 (#5026)" >&2; exit 1
+_c51="$TMP/lint51"; mkdir -p "$_c51/work"
+yq -r '.data.podSpec' "$TMP/r08.yaml" | yq -r '.containers[] | select(.name == "egress-block-test") | .args[0]' > "$_c51/step.sh"
+awk '/^# image-hosts BEGIN$/ {f=1} f {print} /^# image-hosts END$/ {exit}' "$_c51/step.sh" | sed -e "s#/work/#$_c51/work/#g" -e "s#/ops/sovereign-ops#$_c51/sovereign-ops#g" > "$_c51/block.sh"
+_l51=$(grep -n '^# image-hosts BEGIN$' "$_c51/step.sh" | cut -d: -f1)
+_h51=$(grep -n -m1 'kubectl apply -f /work/egress-deny.yaml' "$_c51/step.sh" | cut -d: -f1)
+if [ -z "$_l51" ] || [ -z "$_h51" ] || [ "$_l51" -ge "$_h51" ]; then
+  echo "FAIL: step 08 does not check the image hosts before the hold (#5026)" >&2; exit 1
 fi
-# The lint must be wired as a HARD gate (exit 1 on failure), not fail-open.
-if ! grep -q 'ref-host lint FAILED before the hold' "$TMP/render.yaml"; then
-  echo "FAIL: run_podspec_refhost_lint is not invoked as a hard pre-hold gate (#5026)" >&2; exit 1
-fi
-# #5036 — the lint must derive its redirect-covered exemption set from HOST_PROJECT_MAP
-# (the SAME env step-04 loops over to write each certs.d/<host> redirect), NOT a
-# hardcoded literal. Assert the loop is present so a future refactor can't silently
-# drop redirect-awareness and reintroduce the harbor.openova.io false positive.
-if ! grep -qF 'for _rp in ${HOST_PROJECT_MAP' "$TMP/c_lint.sh"; then
-  echo "FAIL: ref-host lint is not redirect-aware — it does not exempt HOST_PROJECT_MAP hosts (#5036)" >&2; exit 1
-fi
-# Behavioral test with a mock kubectl. Local work dir so /work redirect is safe.
-_lintdir="$TMP/lint"; mkdir -p "$_lintdir/bin" "$_lintdir/work"
-# HOST_PROJECT_MAP mirrors offlineMirror.hostProjects (values.yaml): every upstream
-# registry host is redirect-covered by step-04; github.com is deliberately ABSENT
-# (no containerd redirect → a genuine deny-egress tether).
-_HPM="ghcr.io:proxy-ghcr docker.io:proxy-dockerhub registry-1.docker.io:proxy-dockerhub quay.io:proxy-quay registry.k8s.io:proxy-k8s gcr.io:proxy-gcr harbor.openova.io:"
-# FAIL fixture: badapp on github.com (NO step-04 redirect → genuine tether → offender);
-# velero on harbor.openova.io + cnpg on ghcr.io (BOTH redirect-covered → sovereign, must
-# NOT flag — the #5036 core); reloader already-local; registry-pivot excluded workload;
-# nginx implicit-docker.io; rancher/k3s excluded substring.
-cat > "$_lintdir/bin/kubectl" <<'MOCK'
+for _e in HOST_PROJECT_MAP EXCLUDED_HOSTS EXCLUDED_SUBSTRINGS LOCAL_REGISTRY_HOST CUTOVER_NAMESPACE STATUS_CONFIGMAP; do
+  grep -q -- "- name: $_e\$" "$TMP/r08.yaml" || { echo "FAIL: step 08 has no $_e, which image-hosts reads (#5036)" >&2; exit 1; }
+done
+cat > "$_c51/sovereign-ops" <<'MOCK'
 #!/bin/sh
-kind="$2"
-if [ "$3" = "-A" ]; then
-  case "$kind" in
-    deployments) printf 'bad badapp\nvelero velero\ncnpg cnpg-controller\nreloader reloader-reloader\ncatalyst registry-pivot\norgns myapp\n' ;;
-    daemonsets) printf '' ;; statefulsets) printf '' ;;
-  esac
-else
-  key="$kind/$5/$3"
-  case "$key" in
-    deployments/bad/badapp) printf 'c=github.com/acme/tool:v1\n' ;;
-    deployments/velero/velero) printf 'velero=harbor.openova.io/proxy-dockerhub/velero/velero:v1.18.0\n' ;;
-    deployments/cnpg/cnpg-controller) printf 'c=ghcr.io/cloudnative-pg/postgresql:16.4\n' ;;
-    deployments/reloader/reloader-reloader) printf 'r=registry.t99.omani.works/proxy-ghcr/stakater/reloader:v1.4.16\n' ;;
-    deployments/orgns/myapp) printf 'a=nginx:1.27\ns=rancher/k3s:v1\n' ;;
-    deployments/catalyst/registry-pivot) printf 'p=harbor.openova.io/proxy-ghcr/x/y:z\n' ;;
-    *) printf '' ;;
-  esac
-fi
+[ "$*" = image-hosts ] || { echo "unexpected: $*" >&2; exit 1; }
+cat "$ANSWER"
+! grep -q '"result":"failed"' "$ANSWER"
 MOCK
-chmod +x "$_lintdir/bin/kubectl"
-sed 's#/work/#'"$_lintdir"'/work/#g' "$TMP/c_lint.sh" > "$_lintdir/lint.sh"
-_lint_fail_out=$(
-  set +e; set -u
-  export PATH="$_lintdir/bin:$PATH"
-  export LOCAL_REGISTRY_HOST="registry.t99.omani.works"
-  export HOST_PROJECT_MAP="$_HPM"
-  export EXCLUDED_HOSTS="xpkg.upbound.io"; export EXCLUDED_SUBSTRINGS="rancher/k3s loft-sh/vcluster"
-  export FRESH_PULL_EXCLUDE_WORKLOADS="catalyst/registry-pivot"
-  . "$_lintdir/lint.sh"; run_podspec_refhost_lint; echo "RC=$?"
-)
-if ! grep -q 'RC=1' <<<"$_lint_fail_out"; then
-  echo "FAIL: ref-host lint did not FAIL on an un-covered github.com ref; output:\n$_lint_fail_out" >&2; exit 1
+chmod +x "$_c51/sovereign-ops"
+_run51() {
+  ( set +e
+    ANSWER="$1" sh -c 'set -eu; PODSPEC_REFHOST_LINT=true; RUN_ID=7
+      step_fail() { echo "STEP_FAIL: $1"; exit 1; }
+      status_record() { echo "RECORD $1=$2"; }
+      . "$0"; echo WENT-ON' "$_c51/block.sh" 2>&1; true )
+}
+printf '%s\n' '{"command":"image-hosts","result":"success","evidence":["region primary: 4 image references read, 2 nodes pull from the Sovereign'"'"'s registry alone","region primary: on the host network, not selected by the hold: kube-system/a kube-system/b","region second: 1 image references read, 1 nodes pull from the Sovereign'"'"'s registry alone","region second: on the host network, not selected by the hold: "],"error":""}' > "$_c51/good"
+printf '%s\n' '{"command":"image-hosts","result":"failed","evidence":["region primary: 4 image references read, 2 nodes pull from the Sovereign'"'"'s registry alone"],"error":"region second: UNCOVERED bad/app [c] origin.example/x:1 (host:origin.example)\nregion second: UNCOVERED bad/b [c] origin.example/y:1 (host:origin.example)"}' > "$_c51/bad"
+_o=$(_run51 "$_c51/good")
+if ! grep -qx 'WENT-ON' <<<"$_o" || ! grep -qxF 'RECORD step.egress-block-test.region.primary.hostNetwork=7:kube-system/a kube-system/b' <<<"$_o" || ! grep -qxF 'RECORD step.egress-block-test.region.second.hostNetwork=7:' <<<"$_o"; then
+  printf 'FAIL: clean image hosts do not pass, or the Pods on the host network are not recorded; output:\n%s\n' "$_o" >&2; exit 1
 fi
-if ! grep -q 'UNCOVERED bad/badapp.*host:github.com' <<<"$_lint_fail_out"; then
-  echo "FAIL: ref-host lint did not name the github.com offender (#5036); output:\n$_lint_fail_out" >&2; exit 1
+_o=$(_run51 "$_c51/bad")
+if grep -q 'WENT-ON' <<<"$_o" || ! grep -q '^STEP_FAIL: ref-host lint FAILED before the hold' <<<"$_o" || [ "$(grep -c 'image hosts: region second: UNCOVERED bad/' <<<"$_o")" != 2 ]; then
+  printf 'FAIL: an image host of the second region does not end the step with every offender named; output:\n%s\n' "$_o" >&2; exit 1
 fi
-# #5036 CORE: the redirect-covered mothership (harbor.openova.io) + proxy-cache (ghcr.io)
-# refs, the excluded workload, the implicit-docker.io ref, the excluded substring, and
-# the already-local ref must NOT be flagged.
-if grep -qE 'UNCOVERED (velero/velero|cnpg/cnpg-controller|catalyst/registry-pivot|orgns/myapp|reloader/)' <<<"$_lint_fail_out"; then
-  echo "FAIL: ref-host lint flagged a redirect-covered / excluded / implicit-docker.io / already-local ref (false positive) (#5036); output:\n$_lint_fail_out" >&2; exit 1
-fi
-# PASS fixture: every ref is the local registry OR redirect-covered.
-cat > "$_lintdir/bin/kubectl" <<'MOCK'
-#!/bin/sh
-kind="$2"
-if [ "$3" = "-A" ]; then
-  case "$kind" in deployments) printf 'velero velero\ncnpg cnpg-controller\norgns myapp\n' ;; daemonsets) printf '' ;; statefulsets) printf '' ;; esac
-else
-  key="$kind/$5/$3"
-  case "$key" in
-    deployments/velero/velero) printf 'velero=harbor.openova.io/proxy-dockerhub/velero/velero:v1.18.0\n' ;;
-    deployments/cnpg/cnpg-controller) printf 'c=registry.t99.omani.works/proxy-ghcr/cloudnative-pg/postgresql:16.4\n' ;;
-    deployments/orgns/myapp) printf 'a=nginx:1.27\n' ;;
-    *) printf '' ;;
-  esac
-fi
-MOCK
-chmod +x "$_lintdir/bin/kubectl"
-_lint_pass_out=$(
-  set +e; set -u
-  export PATH="$_lintdir/bin:$PATH"
-  export LOCAL_REGISTRY_HOST="registry.t99.omani.works"
-  export HOST_PROJECT_MAP="$_HPM"
-  export EXCLUDED_HOSTS="xpkg.upbound.io"; export EXCLUDED_SUBSTRINGS="rancher/k3s loft-sh/vcluster"
-  export FRESH_PULL_EXCLUDE_WORKLOADS="catalyst/registry-pivot"
-  . "$_lintdir/lint.sh"; run_podspec_refhost_lint; echo "RC=$?"
-)
-if ! grep -q 'RC=0' <<<"$_lint_pass_out"; then
-  echo "FAIL: ref-host lint did not PASS when every ref is local or redirect-covered; output:\n$_lint_pass_out" >&2; exit 1
-fi
-echo "  PASS (lint fails loud on an un-covered github.com tether; exempts redirect-covered harbor.openova.io + ghcr.io; skips excluded/implicit-docker.io/local)"
+echo "  PASS (every region's image hosts are a hard gate before the hold; the Pods on the host network are recorded)"
 
 echo "[cutover-contract] Case 52: the PRE-pivot step-03 closure-copy PUSH DEST uses HARBOR_PUBLIC_URL behind a readiness probe — Harbor's bearer realm is hard-https on the echoed host (#5036, #5051)"
 # hw246 (dep c38c437f, omani.works): step 03 (harbor-prewarm) runs PRE-pivot,
@@ -1203,40 +1118,6 @@ if ! grep -qF -- '--to "${HARBOR_HOST}"' "$TMP/s03.yaml"; then
   exit 1
 fi
 echo "  PASS (the step-03 closure-copy dest is HARBOR_PUBLIC_URL behind a readiness probe per the #5051 realm invariant; no step-02 renders)"
-
-echo "[cutover-contract] Case 53: step-08 ref-host lint #5036 CONTRACT — a redirect-covered mothership ref (harbor.openova.io/proxy-*) is SOVEREIGN (PASS); an un-covered external ref (github.com/*) is an offender (FAIL). NB: ghcr.io is NOT a valid FAIL example — step-04 redirect-covers it (proxy-ghcr; verified live hw246), so it PASSES too."
-_c53="$TMP/lint53"; mkdir -p "$_c53/bin" "$_c53/work"
-_slice_fn "$TMP/r08.yaml" run_podspec_refhost_lint | sed 's#/work/#'"$_c53"'/work/#g' > "$_c53/lint.sh"
-_run53() { # $1 = mock kubectl body
-  cp "$1" "$_c53/bin/kubectl"; chmod +x "$_c53/bin/kubectl"
-  ( set +e; set -u
-    export PATH="$_c53/bin:$PATH"
-    export LOCAL_REGISTRY_HOST="registry.t99.omani.works"
-    export HOST_PROJECT_MAP="ghcr.io:proxy-ghcr harbor.openova.io:"
-    export EXCLUDED_HOSTS="xpkg.upbound.io"; export EXCLUDED_SUBSTRINGS="rancher/k3s loft-sh/vcluster"
-    export FRESH_PULL_EXCLUDE_WORKLOADS="catalyst/registry-pivot"
-    . "$_c53/lint.sh"; run_podspec_refhost_lint; echo "RC=$?" )
-}
-# (a) redirect-covered mothership ref → SOVEREIGN → PASS (the exact ~40-workload case)
-cat > "$_c53/moth.sh" <<'MOCK'
-#!/bin/sh
-[ "$3" = "-A" ] && { [ "$2" = deployments ] && printf 'velero velero\n'; exit 0; }
-[ "$2/$5/$3" = "deployments/velero/velero" ] && printf 'v=harbor.openova.io/proxy-dockerhub/velero/velero:v1.18.0\n'
-exit 0
-MOCK
-_o=$(_run53 "$_c53/moth.sh")
-grep -q 'RC=0' <<<"$_o" || { printf 'FAIL: #5036 — a redirect-covered harbor.openova.io/proxy-* ref was NOT treated as sovereign; output:\n%s\n' "$_o" >&2; exit 1; }
-# (b) un-covered github.com ref → offender → FAIL, named UNCOVERED
-cat > "$_c53/gh.sh" <<'MOCK'
-#!/bin/sh
-[ "$3" = "-A" ] && { [ "$2" = deployments ] && printf 'bad badapp\n'; exit 0; }
-[ "$2/$5/$3" = "deployments/bad/badapp" ] && printf 'c=github.com/acme/tool:v1\n'
-exit 0
-MOCK
-_o=$(_run53 "$_c53/gh.sh")
-grep -q 'RC=1' <<<"$_o" || { printf 'FAIL: #5036 — an un-covered github.com ref did NOT fail the lint; output:\n%s\n' "$_o" >&2; exit 1; }
-grep -q 'UNCOVERED bad/badapp.*host:github.com' <<<"$_o" || { printf 'FAIL: #5036 — github.com offender not named UNCOVERED; output:\n%s\n' "$_o" >&2; exit 1; }
-echo "  PASS (#5036 contract: mothership redirect-covered ref sovereign; un-covered github.com ref is a named offender; ghcr.io documented as redirect-covered → not a FAIL example)"
 
 # ── Case 54 (#5051 round 2): step-03 push dest = PUBLIC host + fail-loud probe ─
 # Harbor builds its bearer-token realm as https://<request-host>/service/token
@@ -1690,12 +1571,12 @@ if ! grep -qF -- '--kubeconfig-dir=/secondary-kubeconfigs' "$S05"; then
   c71_fail=1
 fi
 # (c) Step-08 leg: the secondary hold manifest is a COPY of the region-A
-# manifest (so ALLOW_CIDRS + the #4596/#5020-5025 provider-API carve-outs are
-# inherited verbatim), plus the mesh toEndpoints allow (toCIDR never matches a
-# ClusterMesh remote identity), delete-before-apply self-heal, teardown on
+# manifest before region-A's own cloud opening goes in (so ALLOW_CIDRS is
+# inherited verbatim; SOV-679: the cloud opening is each region's own), plus the mesh toEndpoints allow (toCIDR never matches a
+# ClusterMesh remote identity), the release of every region at the start and on
 # every path, and per-region verdicts.
-if ! grep -q 'cp /work/egress-deny.yaml /work/egress-deny-secondary.yaml' "$S08"; then
-  echo "FAIL: step-08 secondary manifest is not derived from the region-A manifest — the provider-API carve-outs (#4596/#5020-5025) would not be inherited (#5359)" >&2
+if ! grep -q 'cp /work/egress-deny-common.yaml /work/egress-deny-secondary.yaml' "$S08"; then
+  echo "FAIL: step-08 secondary manifest is not derived from the manifest all regions share — the Sovereign's own ranges would not be inherited (#5359)" >&2
   c71_fail=1
 fi
 # #7900: the allow must select the endpoints of EVERY cluster of the mesh. An
@@ -1710,8 +1591,8 @@ if grep -A1 'toEndpoints:' "$S08" | grep_q -e '- {}'; then
   echo "FAIL: step-08 hold manifest allows toEndpoints [{}] — that is the LOCAL cluster only (#7900)" >&2
   c71_fail=1
 fi
-if ! grep -q 'secondary_policy_teardown' "$S08"; then
-  echo "FAIL: step-08 has no secondary_policy_teardown — a leaked region-B default-deny would freeze its CSI attaches (#5359)" >&2
+if ! grep -q "trap 'hold_release || exit 1' EXIT" "$S08" || ! grep -q 'egress-ways --phase release' "$S08"; then
+  echo "FAIL: step-08 does not release the hold of every region on its way out — a leaked region-B default-deny would freeze its CSI attaches (#5359)" >&2
   c71_fail=1
 fi
 if ! grep -q 'SECONDARY_EXTRA_ALLOW_CIDRS' "$S08"; then
@@ -2720,14 +2601,15 @@ fi
 grep -q 'names a HEALTHY HelmRelease' "$TMP/c95/out.txt" || { echo "FAIL: CONTROL — the platform stale-override rejection lost its class name (#5391/#6273)" >&2; exit 1; }
 echo "  PASS (#6273: BOTH Phase A0 passes partition by ownership — the HelmRelease pass and the override-free wl_pending pass each WARN-and-proceed on Organization namespaces with every offender named, its TERMINAL tag intact and the re-install cost stated; platform offenders stay FATAL, named and classified, are counted alone in the headline, and the VACUITY CONTROL proves that FATAL flips to a warning when the one discriminating input flips; leak controls: identical workloads in harbor still fatal, unlabelled namespaces still fatal, stale override on a platform release still rejected)"
 
-echo "[cutover-contract] Case 96: the ownership-pivot step mounts no Secret but the peer regions' kubeconfigs — it reads the two flux-system credential Secrets through the API server, under a Role that names exactly them (SOV-420)"
+echo "[cutover-contract] Case 96: the ownership-pivot step mounts no Secret but the peer regions' kubeconfigs and the registry's pull login — it reads the two flux-system credential Secrets through the API server, under a Role that names exactly them (SOV-420)"
 # The step's Pod runs in the release namespace. The bucket key pair
 # (object-storage) and the bootstrap cloud key (cloud-credentials) exist only in
 # flux-system, and a Pod cannot mount a Secret of another namespace: a secret
 # volume here leaves the Pod in FailedMount and the cutover stops at this step.
 # A mounted subset of keys also ties the step to one cloud's key names (the
 # Hetzner hcloud-token was never mounted). So: no secret volume but the peer
-# regions' kubeconfigs, which are in the release namespace (Case 97), the two
+# regions' kubeconfigs, which are in the release namespace (Case 97), and the pull
+# secret every namespace holds, the login of the provider mirror (Case 98), the two
 # namespace/name flags the program reads through the API server, and a Role in
 # flux-system that grants get on exactly those two names to the step's account.
 c96_spec="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-03x-ownership-pivot") | .data.podSpec' "$TMP/render.yaml" | grep -vx -- --- || true)"
@@ -2740,14 +2622,14 @@ c96_secret_volumes() { # $1 = a podSpec; prints every volume that carries a Secr
   yq '.volumes[] | select(has("projected")) | .projected.sources[] | select(has("secret")) | .secret.name' <<<"$1"
 }
 c96_found="$(c96_secret_volumes "$c96_spec")"
-if [ "$c96_found" != "secondary-kubeconfigs" ]; then
-  echo "FAIL: the ownership-pivot podSpec mounts the Secrets '$(printf '%s' "$c96_found" | paste -sd' ' -)', want secondary-kubeconfigs alone; the Pod runs outside flux-system and would sit in FailedMount (SOV-420)" >&2
+if [ "$(paste -sd' ' - <<<"$c96_found")" != "tofu-oci-login secondary-kubeconfigs" ]; then
+  echo "FAIL: the ownership-pivot podSpec mounts the Secrets '$(printf '%s' "$c96_found" | paste -sd' ' -)', want tofu-oci-login and secondary-kubeconfigs alone; the Pod runs outside flux-system and would sit in FailedMount (SOV-420)" >&2
   exit 1
 fi
 # CONTROL — the same podSpec with one secret volume added must be caught, or the
 # predicate above passes because it reads nothing.
 c96_ctl_spec="$(yq '.volumes += [{"name": "c96-control", "secret": {"secretName": "object-storage"}}]' <<<"$c96_spec")"
-if [ "$(c96_secret_volumes "$c96_ctl_spec" | paste -sd' ' -)" != "secondary-kubeconfigs c96-control" ]; then
+if [ "$(c96_secret_volumes "$c96_ctl_spec" | paste -sd' ' -)" != "tofu-oci-login secondary-kubeconfigs c96-control" ]; then
   echo "FAIL: CONTROL — a podSpec with a secret volume added was not caught; Case 96's predicate cannot see a mount (SOV-420)" >&2
   exit 1
 fi
@@ -2804,7 +2686,7 @@ if [ -z "$c96_sa_ns" ] || [ "$c96_binding" != "sovereign-ops-credentials|Service
   echo "FAIL: RoleBinding flux-system/sovereign-ops-credentials is '$c96_binding', want the Role bound to ServiceAccount ${c96_sa_ns:-<none>}/${c96_sa} that runs the step (SOV-420)" >&2
   exit 1
 fi
-echo "  PASS (SOV-420: the ownership-pivot podSpec mounts no Secret but the peer regions' kubeconfigs, CONTROL proves an added secret volume is caught; it passes both flux-system Secrets by namespace/name; Role flux-system/sovereign-ops-credentials grants get on object-storage and get and update on cloud-credentials and bootstrap-seed, the Secret writes of sovereign-ops, bound to ${c96_sa_ns}/${c96_sa}; the bring-up wait reads by list only)"
+echo "  PASS (SOV-420: the ownership-pivot podSpec mounts no Secret but the peer regions' kubeconfigs and the pull login, CONTROL proves an added secret volume is caught; it passes both flux-system Secrets by namespace/name; Role flux-system/sovereign-ops-credentials grants get on object-storage and get and update on cloud-credentials and bootstrap-seed, the Secret writes of sovereign-ops, bound to ${c96_sa_ns}/${c96_sa}; the bring-up wait reads by list only)"
 
 echo "[cutover-contract] Case 97: every step that runs a sovereign-ops command which reaches the peer regions' APIs carries their kubeconfigs"
 # A command reaches the peers' APIs when it reads the folder of the flag
@@ -2841,5 +2723,63 @@ if [ "$(printf '%s\n' $c97_seen | sort | paste -sd' ' -)" != "ownership-pivot pa
   exit 1
 fi
 echo "  PASS (ownership-pivot, upstream-flip and parent-release each pass --kubeconfig-dir and mount the optional Secret cutover-secondary-kubeconfigs read-only; CONTROL proves a missing mount is caught)"
+
+echo "[cutover-contract] Case 98: the plan gate of ownership-pivot, and of the rotation of the cloud key, has room for the providers and takes them from the Sovereign's mirror alone"
+# The plan installs the pack's providers: 814 MiB unpacked for the largest pack
+# (DESIGN.md, step 4). In the work volume, in memory, they do not fit, and
+# without a CLI configuration OpenTofu asks the public provider registry. So
+# both flags are passed, the tree is a volume on the disk with room for twice
+# the measure, the work folder stays in memory, the memory limit holds that
+# volume and the providers, and the configuration is the kit's own.
+c98_mib() { case "$1" in *Gi) echo $((${1%Gi} * 1024)) ;; *Mi) echo "${1%Mi}" ;; *) echo 0 ;; esac; }
+c98_gap() { # $1 = a file with a podSpec; prints what it lacks
+  local dir vol tree_mib work_mib limit_mib
+  yq '.containers[0].args[]' "$1" | grep_q -xF -- "--tree-dir=/tree" || echo "the argument --tree-dir=/tree"
+  yq '.containers[0].args[]' "$1" | grep_q -xF -- "--tofu-cli-config=/etc/opentofu/cli/.tofurc" || echo "the argument --tofu-cli-config"
+  for dir in /tree:tree: /work:work: /etc/opentofu/cli:tofu-cli:true /etc/opentofu/oci:tofu-oci-login:true; do
+    vol="$(yq ".containers[0].volumeMounts[] | select(.mountPath == \"${dir%%:*}\") | .mountPath + \":\" + .name + \":\" + ((.readOnly // \"\") | tostring)" "$1")"
+    [ "$vol" = "$dir" ] || echo "the mount $dir (it has '$vol')"
+  done
+  [ "$(yq '.volumes[] | select(.name == "tree") | .emptyDir | (has("sizeLimit") | tostring) + "|" + (.medium // "disk")' "$1")" = "true|disk" ] || echo "a tree volume on the disk with a sizeLimit"
+  [ "$(yq '.volumes[] | select(.name == "work") | .emptyDir.medium' "$1")" = "Memory" ] || echo "a work volume in memory"
+  [ "$(yq '.volumes[] | select(.name == "tofu-oci-login") | .secret | .secretName + "|" + (.optional | tostring) + "|" + .items[0].key + "|" + .items[0].path' "$1")" = "ghcr-pull|true|.dockerconfigjson|config.json" ] || echo "the pull login as config.json"
+  tree_mib="$(c98_mib "$(yq '.volumes[] | select(.name == "tree") | .emptyDir.sizeLimit' "$1")")"
+  work_mib="$(c98_mib "$(yq '.volumes[] | select(.name == "work") | .emptyDir.sizeLimit' "$1")")"
+  limit_mib="$(c98_mib "$(yq '.containers[0].resources.limits.memory' "$1")")"
+  [ "$tree_mib" -ge $((2 * 818)) ] || echo "room for the tree and the providers (818 MiB, twice): it has $tree_mib MiB"
+  [ "$limit_mib" -ge $((work_mib + 270 + 4 * 307)) ] || echo "memory for the work volume and a plan (512 + 270 + 4 x 307 MiB): it has $limit_mib MiB"
+}
+c98_rot="$CHART_DIR/../../../clusters/_template/infrastructure/base/credential-rotation.yaml"
+printf '%s\n' "$c96_spec" >"$TMP/c98-step.yaml"
+yq 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec' "$c98_rot" | grep -vx -- --- >"$TMP/c98-cronjob.yaml"
+yq 'select(.kind == "Job") | .spec.template.spec' "$c98_rot" | grep -vx -- --- >"$TMP/c98-job.yaml"
+for c98_what in step cronjob job; do
+  c98_lacks="$(c98_gap "$TMP/c98-$c98_what.yaml")"
+  if [ -n "$c98_lacks" ]; then
+    echo "FAIL: the plan gate of the $c98_what lacks $(paste -sd';' - <<<"$c98_lacks")" >&2
+    exit 1
+  fi
+done
+# CONTROL — the volume back in memory, a small limit and a missing flag are each caught.
+for c98_ctl in '(.volumes[] | select(.name == "tree") | .emptyDir.medium) = "Memory"' '.containers[0].resources.limits.memory = "1Gi"' \
+  '(.volumes[] | select(.name == "tree") | .emptyDir.sizeLimit) = "512Mi"' 'del(.containers[0].args[] | select(test("tofu-cli-config")))'; do
+  yq "$c98_ctl" "$TMP/c98-step.yaml" >"$TMP/c98-ctl.yaml"
+  [ -n "$(c98_gap "$TMP/c98-ctl.yaml")" ] || { echo "FAIL: CONTROL — the change $c98_ctl was not caught" >&2; exit 1; }
+done
+# The configurations are the kit's opentofu-cli-config: the rotation's word for
+# word, the step's with the host of the Sovereign's registry and the contract's
+# path in the place of the kit variables, as Flux substitutes it after upstream-flip.
+yq '.data[".tofurc"]' "$CHART_DIR/../../../clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml" >"$TMP/c98-kit"
+yq 'select(.kind == "ConfigMap" and .metadata.name == "credential-rotation-tofu-cli") | .data[".tofurc"]' "$c98_rot" | grep -vx -- --- >"$TMP/c98-rot" || true
+helm template ssc "$CHART_DIR" --set sovereign.fqdn=t42.omani.works --set sovereign.harborPublicURL=https://registry.t42.omani.works >"$TMP/c98-render.yaml"
+c98_host=registry.t42.omani.works
+yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-03x-ownership-pivot") | .data[".tofurc"]' "$TMP/c98-render.yaml" | grep -vx -- --- >"$TMP/c98-tofurc" || true
+sed -e "s/\${REGISTRY_HOST:=ghcr\.io}/$c98_host/g" -e 's/\${REGISTRY_PATH_TOFU_PROVIDERS:=\([^}]*\)}/\1/g' -e 's/\$\$/$/g' "$TMP/c98-kit" >"$TMP/c98-want"
+grep -qF "\"$c98_host/openova-io/tofu-providers/\${namespace}/\${type}\"" "$TMP/c98-want" || { echo "FAIL: the kit's configuration does not follow REGISTRY_HOST" >&2; exit 1; }
+if ! diff -B "$TMP/c98-want" "$TMP/c98-tofurc" >&2 || ! diff -B "$TMP/c98-kit" "$TMP/c98-rot" >&2; then
+  echo "FAIL: the CLI configuration of the step (first) or of the rotation (second) is not the kit's opentofu-cli-config" >&2
+  exit 1
+fi
+echo "  PASS (the step, the CronJob and the Job of the rotation keep the tree on a disk with room for the providers and the secrets in memory; their OpenTofu CLI configuration is the kit's, with the Sovereign's registry alone; CONTROLs prove each part)"
 
 echo "[cutover-contract] All gates green."

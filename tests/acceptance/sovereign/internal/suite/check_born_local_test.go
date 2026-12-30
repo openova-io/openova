@@ -23,8 +23,8 @@ const (
 	// LOCAL_REGISTRY_HOST harbor.t99.example.test while the Sovereign consumes
 	// its origin. Its configs hold a login that no evidence may show.
 	bornLocalFile = `{"configs":{"harbor.openova.io":{"auth":{"password":"robot-secret","username":"robot$openova-bot"}}},` +
-		`"mirrors":{"*":{"endpoint":["https://harbor.t99.example.test"]},"docker.io":{"endpoint":["https://harbor.t99.example.test",` +
-		`"https://harbor.openova.io"],"rewrite":{"(.*)":"proxy-dockerhub/$1"}},"harbor.t99.example.test":{"endpoint":["https://harbor.t99.example.test"]}}}`
+		`"mirrors":{"*":{"endpoint":["https://harbor.t99.example.test"]},"docker.io":{"endpoint":["https://harbor.openova.io",` +
+		`"https://harbor.t99.example.test"],"rewrite":{"(.*)":"proxy-dockerhub/$1"}},"harbor.t99.example.test":{"endpoint":["https://harbor.t99.example.test"]}}}`
 	// bornLocalBlock is bornLocalFile in the block form of YAML, written by hand.
 	bornLocalBlock = `---
 # the registry file of a provider module, in block form
@@ -39,8 +39,8 @@ mirrors:
       - https://harbor.t99.example.test
   docker.io:
     endpoint:
+    - 'https://harbor.openova.io'  # the origin, first
     - "https://harbor.t99.example.test"
-    - 'https://harbor.openova.io'  # the origin, last
     rewrite:
       "(.*)": proxy-dockerhub/$1
   harbor.t99.example.test:
@@ -69,9 +69,10 @@ func bornLocalNode(name string, args []string) obj {
 	return obj{"metadata": meta}
 }
 
-// bornLocalVars is the ConfigMap list of flux-system: sovereign-variables, less the keys drop.
+// bornLocalVars is the ConfigMap list of flux-system: sovereign-variables of a
+// Sovereign that consumes from its origin, less the keys drop.
 func bornLocalVars(registry string, drop ...string) string {
-	d := obj{"SOVEREIGN_FQDN": bornLocalFQDN, "LOCAL_REGISTRY_HOST": registry}
+	d := obj{"SOVEREIGN_FQDN": bornLocalFQDN, "LOCAL_REGISTRY_HOST": registry, "SOVEREIGN_CONSUME": "origin"}
 	for _, k := range drop {
 		delete(d, k)
 	}
@@ -197,6 +198,8 @@ func init() {
 			"sovereign-region": func(o obj) { delete(o["status"].(obj), "history") }})},
 		"-primary-only":   {ks: bornLocalKsList("sovereign-region", "sovereign-region", bornLocalPrimaryOnly, nil)},
 		"-no-variables":   {"b configmaps flux-system": kubeList()},
+		"-local":          {"* configmaps flux-system": strings.ReplaceAll(bornLocalVars("harbor.t99.example.test"), `"origin"`, `"local"`)},
+		"-no-consume":     {"* configmaps flux-system": bornLocalVars("harbor.t99.example.test", "SOVEREIGN_CONSUME")},
 		"-no-registry":    {"a configmaps flux-system": bornLocalVars("", "LOCAL_REGISTRY_HOST")},
 		"-other-registry": {"b configmaps flux-system": bornLocalVars("harbor-b.t99.example.test")},
 		"-no-catalog":     {"b " + bornLocalOCI + " flux-system": kubeList()},
@@ -233,6 +236,7 @@ func TestBornLocalCheck(t *testing.T) {
 	times := func(n int, s string) []string { return strings.Split(strings.Repeat(s+"\n", n), "\n")[:n] }
 	owner := "the owner sovereign-region of [bootstrap-kit bootstrap-kit-crs sovereign-tls infrastructure-providers] "
 	unmeasured := "region region-a: NOT MEASURED: "
+	ownFirst := strings.Replace(bornLocalFile, `["https://harbor.openova.io","https://harbor.t99.example.test"]`, `["https://harbor.t99.example.test","https://harbor.openova.io"]`, 1)
 	today := "region region-a: the owner sovereign-root of [bootstrap-kit bootstrap-kit-crs sovereign-tls infrastructure-providers] reads "
 	for name, c := range map[string]struct {
 		scenario, file string
@@ -265,10 +269,14 @@ func TestBornLocalCheck(t *testing.T) {
 		"the primary lacks a root":         {"born-local-primary-only", bornLocalFile, []string{"region region-a: no Kustomization flux-system/infrastructure-providers"}},
 		"no variables":                     {"born-local-no-variables", bornLocalFile, times(3, "region region-b has no ConfigMap flux-system/sovereign-variables")},
 		"no LOCAL_REGISTRY_HOST":           {"born-local-no-registry", bornLocalFile, []string{"sovereign-variables of region region-a has no LOCAL_REGISTRY_HOST"}},
-		"another region's registry":        {"born-local-other-registry", bornLocalFile, times(2, "the first endpoint is not https://harbor-b.t99.example.test for [* docker.io harbor.t99.example.test]")},
-		"the origin is first":              {"born-local", strings.Replace(bornLocalFile, `["https://harbor.t99.example.test","https://harbor.openova.io"]`, `["https://harbor.openova.io","https://harbor.t99.example.test"]`, 1), times(4, "the first endpoint is not https://harbor.t99.example.test for [docker.io]")},
+		"another region's registry":        {"born-local-other-registry", bornLocalFile, times(2, "no endpoint is https://harbor-b.t99.example.test for [* docker.io harbor.t99.example.test]")},
+		"the own registry is first":        {"born-local", ownFirst, nil},
+		"the own registry is not listed":   {"born-local", strings.Replace(bornLocalFile, `,"https://harbor.t99.example.test"]`, `]`, 1), times(4, "no endpoint is https://harbor.t99.example.test for [docker.io]")},
+		"local, the own registry first":    {"born-local-local", ownFirst, nil},
+		"local, the origin is first":       {"born-local-local", bornLocalFile, times(4, "the first endpoint is not https://harbor.t99.example.test for [docker.io]")},
+		"no mode, the origin is first":     {"born-local-no-consume", bornLocalFile, times(4, "the first endpoint is not https://harbor.t99.example.test for [docker.io]")},
 		"no entry for every name":          {"born-local", strings.Replace(bornLocalFile, `"*":{"endpoint":["https://harbor.t99.example.test"]},`, "", 1), times(4, `the registry file has no entry "*"`)},
-		"a YAML file judged":               {"born-local", "mirrors:\n  docker.io:\n    endpoint:\n      - \"https://mirror.gcr.io\"\n", times(4, `the registry file has no entry "*", so a name it does not list does not go to the region's own registry; the first endpoint is not https://harbor.t99.example.test for [docker.io]`)},
+		"a YAML file judged":               {"born-local", "mirrors:\n  docker.io:\n    endpoint:\n      - \"https://mirror.gcr.io\"\n", times(4, `the registry file has no entry "*", so a name it does not list does not go to the region's own registry; no endpoint is https://harbor.t99.example.test for [docker.io]`)},
 		"a file with no name":              {"born-local", `{"mirrors":{}}`, times(4, "the registry file lists no name")},
 		"no registry file":                 {"born-local", "", times(4, "the node has no readable /etc/rancher/k3s/registries.yaml")},
 		"no catalog":                       {"born-local-no-catalog", bornLocalFile, []string{"region region-b: Flux has no OCIRepository flux-system/catalog"}},
@@ -323,7 +331,7 @@ func TestBornLocalEvidence(t *testing.T) {
 	for i, want := range map[int]string{
 		0: `"without_flag":[]`, 1: `"org-acme/acme":"https://gitea.hfmp.t99.example.test/acme/acme.git"`,
 		2: `"owners":{"sovereign-region":"` + bornLocalOwn + `"},"passes":1`, 3: `"catalog":{"ready":"True","tag":"2.2.0","url":"oci://ghcr.io/openova-io/release/catalyst-kit","verify":"cosign release-signing-key"}`,
-		9: `"docker.io":["https://harbor.t99.example.test","https://harbor.openova.io"]`,
+		9: `"docker.io":["https://harbor.openova.io","https://harbor.t99.example.test"]`,
 	} {
 		if e, _ := json.Marshal(r.run.Steps[i].Evidence); !strings.Contains(string(e), want) {
 			t.Errorf("the evidence of step %s lacks %s: %s", r.run.Steps[i].ID, want, e)
@@ -458,16 +466,16 @@ func TestBornLocalJudgesTheFileByItsContent(t *testing.T) {
 	own := `["https://harbor.t99.example.test"]`
 	for name, c := range map[string]struct{ file, err, mirrors string }{
 		"the local pack's file": {string(pack[1]), `the registry file has no entry "*", so a name it does not list does not go to the region's own registry; ` +
-			"the first endpoint is not https://harbor.t99.example.test for [docker.io harbor.openova.io]",
+			"no endpoint is https://harbor.t99.example.test for [docker.io harbor.openova.io]",
 			`{"docker.io":["https://mirror.gcr.io"],"harbor.openova.io":["https://ghcr.io","https://quay.io","https://registry.k8s.io","https://mirror.gcr.io","https://registry-1.docker.io"]}`},
 		"the provider modules' file": {bornLocalBlock, "",
-			`{"*":` + own + `,"docker.io":["https://harbor.t99.example.test","https://harbor.openova.io"],"harbor.t99.example.test":` + own + `}`},
+			`{"*":` + own + `,"docker.io":["https://harbor.openova.io","https://harbor.t99.example.test"],"harbor.t99.example.test":` + own + `}`},
 		"a form it does not read": {strings.Replace(bornLocalBlock, "  docker.io:\n", "  docker.io: &origin\n", 1),
 			"/etc/rancher/k3s/registries.yaml is not YAML this check reads: line 12 holds a value in a YAML form this check does not read", "null"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ev := Evidence{}
-			err := judgeBornLocalRegistry(probeValues{"own": {"harbor.t99.example.test"}, "registries": {base64.StdEncoding.EncodeToString([]byte(c.file))}}, ev)
+			err := judgeBornLocalRegistry(probeValues{"own": {"harbor.t99.example.test"}, "consume": {"origin"}, "registries": {base64.StdEncoding.EncodeToString([]byte(c.file))}}, ev)
 			mirrors, _ := json.Marshal(ev["mirrors"])
 			got := ""
 			if err != nil {

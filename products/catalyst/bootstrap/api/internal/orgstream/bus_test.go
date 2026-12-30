@@ -3,13 +3,10 @@ package orgstream
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -19,43 +16,12 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natstest"
 )
 
-// natsServer runs the server of the chart (natstest.Binary) and returns its URL and the functions that kill it and
-// start it again on the same port. A start returns once the server logged
-// "Server is ready", which it does after its client port listens.
+// natsServer runs the server of the chart and returns its URL and the functions that kill it
+// and start it again on the same port.
 func natsServer(t *testing.T) (string, func(), func()) {
 	t.Helper()
-	bin := natstest.Binary(t)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	url, port := "nats://"+l.Addr().String(), fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
-	_ = l.Close()
-	var srv *exec.Cmd
-	start := func() {
-		srv = &exec.Cmd{Path: bin, Args: []string{bin, "-a", "127.0.0.1", "-p", port}}
-		logs, err := srv.StderrPipe()
-		if err != nil || srv.Start() != nil {
-			t.Fatal("cannot start nats-server")
-		}
-		ready := make(chan struct{})
-		go func() {
-			for s := bufio.NewScanner(logs); s.Scan(); {
-				if strings.HasSuffix(s.Text(), "Server is ready") {
-					close(ready)
-				}
-			}
-		}()
-		select {
-		case <-ready:
-		case <-time.After(10 * time.Second):
-			t.Fatal("nats-server did not listen within 10 s")
-		}
-	}
-	kill := func() { _ = srv.Process.Kill(); _ = srv.Wait() }
-	start()
-	t.Cleanup(func() { kill() })
-	return url, kill, start
+	srv := natstest.Start(t, "")
+	return srv.URL, srv.Kill, func() { t.Helper(); srv.Restart(t) }
 }
 
 // frames reads the frames of a stream into a channel; EOF ends it.

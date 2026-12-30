@@ -78,7 +78,7 @@ func (s *Sovereign) fetch(ctx context.Context, name string) (*Blueprint, error) 
 	data, repo, err := fetchBlueprintYAML(ctx, s.GC, s.Org, name, "blueprint.yaml")
 	if err != nil && IsNotFound(err) {
 		// #2879 (2026-06-03) — monorepo-layout fallback. The
-		// bp-self-sovereign-cutover gitea-mirror Job actually mirrors
+		// bootstrap kit seeds
 		// the whole openova-io/openova monorepo into ONE repo
 		// (`openova/openova` in the Sovereign's Gitea by default), NOT
 		// per-Blueprint repos under `catalog-sovereign`. When the per-

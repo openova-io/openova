@@ -296,27 +296,9 @@ func (s *floodScene) assertEachOnce(t *testing.T, what string, rows []recordedEn
 	}
 }
 
-// (5) The fanout dropped events for the consumer of the rows: the rows reach
-// the read model as events only, so the next evaluation of each subject
-// sends each of its rows again, once; then status-only events send nothing.
-// Before, a dropped row was never sent again while its verdict held.
-func TestEngine_SignalledDropSendsEachRowAgainOnce(t *testing.T) {
-	var dropped atomic.Uint64
-	s := startFloodScene(t, fixedNow, func(c *Config) { c.Dropped = dropped.Load })
-	s.flood(10)
-	if got := s.since(); len(got) != 0 {
-		t.Fatalf("no drop: status-only events published %s, want nothing", describe(got))
-	}
-	dropped.Add(3)
-	s.flood(1)
-	s.assertEachOnce(t, "the first events after a drop", s.since())
-	s.flood(10)
-	s.assertEachOnce(t, "more status-only events after the rows were sent again", s.since())
-}
-
-// (6) A kept row counts as received for ResendAfter only: the first event
-// after it sends the row again, once, so a row lost without a signal (sent
-// before the consumer listened, for one) comes back. A row of the same
+// (5) A kept row counts as received for ResendAfter only: the first event
+// after it sends the row again, once, so a row sent before the consumer
+// listened comes back. A row of the same
 // subject and evaluator published since is not sent again with it.
 func TestEngine_RowOlderThanResendAfterIsSentAgain(t *testing.T) {
 	var offset atomic.Int64
@@ -342,9 +324,8 @@ func TestEngine_RowOlderThanResendAfterIsSentAgain(t *testing.T) {
 	s.assertEachOnce(t, "more status-only events within ResendAfter of the resend", s.since()[1:], "db "+CheckBackupRecent)
 }
 
-// (7) The kept rows of a subject none of whose rows was published within
-// ResendAfter are forgotten: a removed cluster sends no event and a dropped
-// deletion reaches no evaluation, so nothing else would remove them.
+// (6) The kept rows of a subject none of whose rows was published within
+// ResendAfter are forgotten: a removed cluster sends no event, so nothing else would remove them.
 func TestEngine_ReconcileForgetsRowsOlderThanResendAfter(t *testing.T) {
 	now := backupNow
 	e, err := NewEngine(Config{Logger: quietLogger(), Now: func() time.Time { return now }, ResendAfter: time.Minute},
@@ -357,10 +338,10 @@ func TestEngine_ReconcileForgetsRowsOlderThanResendAfter(t *testing.T) {
 	row := func(at time.Time) SyntheticReport { return SyntheticReport{Policy: "p", Time: metav1.NewTime(at)} }
 	removed := deadlineKey{"gone", 0, SubjectKey{Kind: "pod", Namespace: "acme", Name: "a"}}
 	live := deadlineKey{"alpha", 0, SubjectKey{Kind: "pod", Namespace: "acme", Name: "b"}}
-	e.published[removed] = keptRows{rows: []SyntheticReport{row(now)}}
+	e.published[removed] = []SyntheticReport{row(now)}
 	e.reconcile()
 	now = now.Add(61 * time.Second)
-	e.published[live] = keptRows{rows: []SyntheticReport{row(now.Add(-2 * time.Minute)), row(now.Add(-time.Second))}}
+	e.published[live] = []SyntheticReport{row(now.Add(-2 * time.Minute)), row(now.Add(-time.Second))}
 	e.reconcile()
 	if _, ok := e.published[removed]; ok {
 		t.Fatal("the rows of a subject published 61s ago, ResendAfter 1m, are kept")

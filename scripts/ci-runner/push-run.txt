@@ -99,7 +99,8 @@ release-flight.yaml timeout=12h
 # Started by `run-push.sh -dispatch warmup-bastion-harbor.yaml ref=<ref>` (no push trigger; the
 # cut's commit carries [skip ci]) and run as the job warmup-bastion-harbor of catalyst-build and
 # blueprint-release: it copies every first-party image the ref pins from ghcr into the parent
-# cluster's Harbor, from which the nodes of a fresh Sovereign pull. Its secrets: push-secrets.txt.
+# cluster's Harbor, from which the nodes of a fresh Sovereign pull. Every build of an image of the
+# kit runs it as its last job, for the images it has just published. Its secrets: push-secrets.txt.
 warmup-bastion-harbor.yaml
 # Not an image: the OpenTofu provider packages the clouds' tofu-providers.txt files list, each pushed
 # only when its version is absent at the origin and never moved. The cutover of a Sovereign copies

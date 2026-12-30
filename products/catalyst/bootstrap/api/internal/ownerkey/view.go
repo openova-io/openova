@@ -15,6 +15,7 @@ import (
 // Keys of the cutover status ConfigMap that the steps write.
 const (
 	RequestKey             = "ownerKeyRequest"
+	PivotOwedKey           = "pivotOwed"
 	BootstrapDeadAtKey     = "ownerBootstrapKeyDeadAt"
 	bootstrapSecretKeysKey = "pivot.bootstrapSecretKeys"
 )
@@ -62,6 +63,14 @@ func ViewOf(status map[string]string) View {
 		v.OwnerKeyRequest = &r
 	}
 	return v
+}
+
+// PivotOwed tells whether the step named step is to run again although an
+// earlier run of it ended well: it is the one that gives the Sovereign a key
+// that works and takes over each of its clouds, and a later step found that the
+// cloud refuses the key by now or that a cloud is not taken over.
+func PivotOwed(status map[string]string, step string) bool {
+	return step == pivotStep && (status[RequestKey] != "" || status[PivotOwedKey] != "")
 }
 
 func parse(raw string, into any) bool {

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# chart-tests-pr-matrix.sh — which charts must run chart/tests/*.sh on THIS PR.
+# chart-tests-pr-matrix.sh — which charts must run chart/tests/*.sh, and be
+# judged by the builder of the release, on THIS PR.
 #
 # The selection is the Go command tools/guards/cmd/chart-suites: its package
 # comment states every rule (a chart file changed, except a pure version bump of
-# Chart.yaml or a chart without tests/; a file outside the charts that a chart
+# Chart.yaml or a removed chart; a file outside the charts that a chart
 # test names whole on a code line; a file of another chart that a chart test
 # reads), and its table tests hold them against git fixtures. This script only
 # keeps the interface the workflows call

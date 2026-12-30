@@ -260,11 +260,15 @@ node_content() {
 # The release guards the cut's commit passes in a checkout of it BEFORE its first chart is
 # published, one a line, the quick ones first: a failing one refuses the cut, nothing is published
 # and nothing reaches main. None may need a chart this cut publishes: what reads the registry for
-# them is the whole coherence check after the push.
+# them is the whole coherence check after the push. The one with --tofu-providers asks the origin
+# for each listed OpenTofu provider package, which no cut publishes: one that is absent and one that
+# could not be read both refuse the cut, each named in the builder's words. GOTOOLCHAIN=auto: the
+# callers set up the Go of tools/guards, and sovereign-ops names a newer one.
 # shellcheck disable=SC2016
 CUT_GUARDS='cd tools/guards && go run ./cmd/sovereign-ops-pin
 cd tools/guards && go run ./cmd/release-push
 bash scripts/check-train-coherent.sh --no-ghcr --no-fetch >&2
+cd core/cmd/sovereign-ops && GOTOOLCHAIN=auto CGO_ENABLED=0 go run . release-build --repo ../../.. --commit HEAD --version 0.0.0 --tofu-providers >&2
 KIT_RENDER_DIR="$(mktemp -d)" bash scripts/check-freshprov-image-registry.sh --list-images >/dev/null
 python3 scripts/check-release-lockstep-writer.py --scratch-dir "$(mktemp -d)"'
 

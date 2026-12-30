@@ -34,7 +34,7 @@ func TestOrgIntake_SetK8sCacheHandsTheOrganizationIntentToTheRoute(t *testing.T)
 	}
 	t.Cleanup(f.Stop)
 
-	setK8sCache(log, &handler.Handler{}, f, k8scache.NewSARCache(), "")
+	setK8sCache(testServer(t), log, &handler.Handler{}, f, k8scache.NewSARCache(), "")
 
 	orgIntakeIntent.mu.Lock()
 	got := orgIntakeIntent.get

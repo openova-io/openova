@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getApps, getQuote, NO_PACKAGE_MESSAGE, type App, type AddOn, type QuoteResponse } from '../lib/api';
   import { readCart, setPackage, setOverage, settleCart } from '../lib/cart';
+  import { loadPool, normalizeSlug, poolProblem, type Pool } from '../lib/address';
   import { formatOMR } from '../lib/currency';
   import { documentQuote, overageSummary, quoteRequestFor, quoteable, lineAmountLabel, QUOTE_STRINGS } from '../lib/quote';
   import {
@@ -37,6 +38,12 @@
   };
 
   let cart = $state(readCart());
+  // The address is shown as it will be ordered, with the reason when this
+  // installation cannot make it.
+  let pool = $state<Pool>({ state: 'loading' });
+  $effect(() => { void loadPool().then(p => { pool = p; }); });
+  const tld = $derived(cart.tld || (pool.state === 'ready' ? pool.domains[0] : ''));
+  const addressProblem = $derived(poolProblem(pool, tld));
   let apps = $state<App[]>([]);
   let addons = $state<AddOn[]>([]);
   // The offer, kept so a plan change here can re-derive the add-on list for
@@ -486,7 +493,10 @@
                 <a href="/addons" class="rv-link">Edit</a>
               </div>
               <div class="ws-preview">
-                <div class="ws-row"><span>URL</span><strong class="font-mono">{cart.subdomain}.{cart.tld}</strong></div>
+                <div class="ws-row"><span>URL</span><strong class="font-mono">{normalizeSlug(cart.subdomain)}{tld ? `.${tld}` : ''}</strong></div>
+                {#if addressProblem}
+                  <p class="mt-1 text-xs text-[var(--color-danger)]" role="status" data-testid="review-address-problem">{addressProblem}</p>
+                {/if}
               </div>
             </section>
           {/if}

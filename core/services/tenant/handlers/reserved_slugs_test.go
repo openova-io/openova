@@ -16,10 +16,16 @@ import (
 // test that passes proves the refusal comes before the store is asked.
 func createOrgAs(t *testing.T, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	return createOrgWith(t, &Handler{}, body)
+}
+
+// createOrgWith does the same on the given Handler.
+func createOrgWith(t *testing.T, h *Handler, body string) *httptest.ResponseRecorder {
+	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/tenant/orgs", strings.NewReader(body))
 	req = req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": "u-1"}))
 	rec := httptest.NewRecorder()
-	(&Handler{}).CreateOrg(rec, req)
+	h.CreateOrg(rec, req)
 	return rec
 }
 

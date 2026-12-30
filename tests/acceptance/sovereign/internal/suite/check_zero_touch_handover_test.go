@@ -83,6 +83,7 @@ func init() {
 		"handover-bootstrapping": journeyL1Data(nil, "phase", "cutoverComplete", "cutoverFinishedAt", "step."),
 		"handover-chain-failed": journeyL1Data(failed, "cutoverFinishedAt", "step.ownership-pivot.", "step.parent-release.",
 			"step.egress-block-test."),
+		"handover-owner-wait":          journeyL1Data(map[string]string{"ownerWait": `{"reason":"own-key-required"}`}),
 		"handover-incomplete":          journeyL1Data(map[string]string{"cutoverComplete": "false"}),
 		"handover-complete-empty":      journeyL1Data(map[string]string{"cutoverComplete": ""}),
 		"handover-primary-step-failed": journeyL1Data(map[string]string{"step.upstream-flip.result": "failed"}),
@@ -388,6 +389,9 @@ func TestZeroTouchHandoverCheck_Fails(t *testing.T) {
 		"no status record": {cc: clean, run: journeyL1Run{scenario: "handover-no-record", start: late},
 			want: []string{"not measured: the status record was never read within 4h0m0s: the ConfigMap region region-a " +
 				"catalyst/self-sovereign-cutover-status does not exist", neverRead, neverRead, neverRead}},
+		"a wait for the owner, seen while the hand-over ran": {cc: clean,
+			run:  journeyL1Run{scenario: "handover-owner-wait", after: map[int]string{1: "handover-independent"}},
+			want: []string{`the hand-over waits for an act of the owner: {"reason":"own-key-required"}`}},
 		"Independent but cutoverComplete is false": {cc: clean, run: journeyL1Run{scenario: "handover-incomplete"},
 			want: []string{incomplete}},
 		"Independent but cutoverComplete is empty": {cc: clean, run: journeyL1Run{scenario: "handover-complete-empty"},

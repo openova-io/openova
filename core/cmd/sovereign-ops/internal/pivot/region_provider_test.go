@@ -23,10 +23,11 @@ const (
 // mixedWorld is a Sovereign whose own region runs huawei and whose peer region
 // runs aws: the aws pack of the fetched tree has the map awsMap ("" leaves it
 // out), and the peer region's Secret flux-system/object-storage holds its own
-// bucket key pair.
+// bucket key pair. The custody bundle holds the aws run in a folder of its own.
 func mixedWorld(w *world, awsMap string) {
 	w.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = regionsFix("huawei", "aws")
-	w.packs = map[string]map[string]string{"aws": {"main.tf": "# the aws pack\n"}}
+	w.packs = map[string]map[string]string{"aws": {"main.tf": "# the aws pack\n", "profile.yaml": awsProfile(w.t)}}
+	w.addCustody(map[string][]byte{awsFolder + "terraform.tfstate": stateDoc(awsLineage, 5, 2), awsFolder + varsName: awsTfvars()})
 	if awsMap != "" {
 		w.packs["aws"]["workspaces/cloud-values.yaml"] = awsMap
 	}

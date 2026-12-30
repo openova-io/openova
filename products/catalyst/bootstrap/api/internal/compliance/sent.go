@@ -7,8 +7,7 @@ import (
 )
 
 // AggregatorSubscriber is the user of the aggregator's subscription to the
-// Factory's fanout. The evaluator engine reads Factory.Dropped of it: when the
-// fanout dropped an event for the aggregator, the engine sends its rows again.
+// Factory's fanout (Factory.SubscribeLatest: no subject is dropped for it).
 const AggregatorSubscriber = "system:catalyst-compliance"
 
 // DefaultSentMaxAge is how long Sent counts a recorded value as delivered

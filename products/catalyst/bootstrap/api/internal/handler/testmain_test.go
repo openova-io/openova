@@ -118,6 +118,7 @@ func TestMain(m *testing.M) {
 		return fake.NewSimpleClientset(), nil
 	})
 	chartBase = noDocument.ChartBase
+	imageRegistryOf = noDocument.ImageRegistry
 	parentIssuer = func() string { return handoverjwt.ParentIssuerOf(noDocument.Value) }
 	hetzner.Transport = seamRoundTrip(hetznerRefusesTheTestToken)
 	code := m.Run()
