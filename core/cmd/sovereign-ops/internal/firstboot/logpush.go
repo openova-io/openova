@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -58,6 +59,35 @@ func logClient(v Values) *http.Client {
 		c.Transport.(*http.Transport).TLSClientConfig = postClient(true).Transport.(*http.Transport).TLSClientConfig
 	}
 	return c
+}
+
+// bootLog is the file that holds the lines of this first boot: the log
+// cloud-init writes them to, or, on a machine its owner gave, the program's
+// own file. There the cloud-init log holds the owner's lines, which are not
+// ours to send.
+func bootLog(root string) string {
+	if fileExists(filepath.Join(root, machineRecord)) {
+		return filepath.Join(root, machineBootLog)
+	}
+	return filepath.Join(root, nodeLog)
+}
+
+func fileExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
+// machineLog is where the lines of the first boot go: to stderr, and on a
+// machine its owner gave also to the program's own log. done closes it.
+func machineLog(root string, stderr io.Writer) (log io.Writer, done func(), err error) {
+	if !fileExists(filepath.Join(root, machineRecord)) {
+		return stderr, func() {}, nil
+	}
+	f, err := os.OpenFile(filepath.Join(root, machineBootLog), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- the program's own log in its state folder
+	if err != nil {
+		return nil, nil, fmt.Errorf("the log of the first boot: %w", err)
+	}
+	return io.MultiWriter(f, stderr), func() { _ = f.Close() }, nil
 }
 
 // nodeLogWriter opens the first boot's log for the lines of the detached

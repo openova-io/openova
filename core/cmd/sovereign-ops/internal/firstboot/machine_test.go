@@ -1,0 +1,870 @@
+package firstboot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	diskA    = "/dev/disk/by-id/nvme-A"
+	diskB    = "/dev/disk/by-id/scsi-B"
+	oldMenu  = "menuentry 'system' {\n  linux /vmlinuz-6.6.0-test root=UUID=aa ro console=tty0\n  initrd /initramfs-6.6.0-test.img\n}\n"
+	testMenu = "/boot/grub2/grub.cfg"
+)
+
+// standIn is a machine in a folder. It answers the commands the way a machine
+// would: a partition table shows partitions, a mount shows a mount.
+type standIn struct {
+	t       *testing.T
+	root    string
+	store   string // the contents of the file systems that are not mounted
+	m       *machine
+	cmds    []string
+	stopAt  int // the command from which on every command fails; -1: none
+	broken  map[string]bool
+	failing string          // every command that begins with it fails; "": none
+	zeroed  map[string]bool // disks whose table is gone and still in the kernel
+	units   map[string]bool // running
+	enabled map[string]bool
+	missing map[string]bool // kernel modules
+	noClock bool
+	rules   string
+	routes  string
+	filters []string // of the traffic control on the card eth0
+	badMenu bool
+	formats []string
+	after   func(line string) // looks at every command and every step of zeros that has run; nil: nobody
+	held    map[string]bool   // disks that a run has for itself alone
+}
+
+// exitCode is the error of a command that ended with it.
+type exitCode int
+
+func (c exitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) }
+func (c exitCode) ExitCode() int { return int(c) }
+
+func (s *standIn) put(p, data string) { put(s.t, s.root, p, data) }
+
+func (s *standIn) read(p string) string {
+	data, _ := os.ReadFile(filepath.Join(s.root, p)) // #nosec G304 -- the test's own folder
+	return string(data)
+}
+
+func (s *standIn) must(err error) {
+	s.t.Helper()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+func (s *standIn) addDisk(name, kernel, dev string, gibs int64) {
+	s.must(os.MkdirAll(filepath.Join(s.root, "/dev/disk/by-id"), 0o750))
+	s.put("/dev/"+kernel, "")
+	s.must(os.Truncate(filepath.Join(s.root, "/dev", kernel), gibs*gib))
+	s.must(os.Symlink("../../"+kernel, filepath.Join(s.root, name)))
+	s.put("/sys/class/block/"+kernel+"/size", fmt.Sprint(gibs*gib/512))
+	s.put("/sys/class/block/"+kernel+"/dev", dev+":0")
+	s.put("/sys/class/block/"+kernel+"/ro", "0")
+	s.put("/sys/class/block/"+kernel+"/wwid", "eui."+kernel+"\n")
+	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/block", kernel, "holders"), 0o750))
+}
+
+func newStandIn(t *testing.T) *standIn {
+	t.Helper()
+	s := &standIn{t: t, root: t.TempDir(),
+		routes: "default via 192.0.2.1 dev eth0 proto static\n192.0.2.0/24 dev eth0 proto kernel scope link src 192.0.2.10\nlocal 127.0.0.0/8 dev lo table local proto kernel\n",
+		store:  t.TempDir(), stopAt: -1, broken: map[string]bool{}, zeroed: map[string]bool{}, held: map[string]bool{},
+		units: map[string]bool{"NetworkManager": true}, enabled: map[string]bool{}, missing: map[string]bool{}}
+	s.put("/proc/cmdline", "BOOT_IMAGE=/vmlinuz-6.6.0-test root=UUID=aa ro console=tty0\n")
+	s.put("/proc/sys/kernel/osrelease", "6.6.0-test\n")
+	s.put("/proc/sys/kernel/random/boot_id", "boot-0\n")
+	s.put("/proc/self/mountinfo", "1 0 8:1 / / rw - ext4 /dev/sdz1 rw\n")
+	s.put("/proc/swaps", "Filename Type Size Used Priority\n")
+	s.put("/proc/meminfo", "MemTotal:       263000000 kB\n")
+	s.put("/proc/net/tcp", "  sl  local_address rem_address   st\n   0: 00000000:0016 00000000:0000 0A\n")
+	s.put("/proc/net/tcp6", "  sl  local_address rem_address   st\n")
+	s.put("/sys/fs/cgroup/cgroup.controllers", "cpuset cpu io memory hugetlb pids\n")
+	s.put("/etc/resolv.conf", "search example.test\nnameserver 192.0.2.53\n")
+	s.put("/etc/fstab", "UUID=aa / ext4 defaults 1 1\n/dev/sdz2 none swap defaults 0 0\n")
+	s.put("/etc/sysctl.conf", "net.ipv4.ip_forward=0\nkernel.sysrq=0\n")
+	s.put("/etc/default/grub", "GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX=\"console=tty0\"\n")
+	s.put(testMenu, oldMenu)
+	s.put("/boot/vmlinuz-6.6.0-test", "kernel")
+	s.put("/boot/initramfs-6.6.0-test.img", "initrd")
+	s.put("/etc/hosts", "127.0.0.1 localhost\n")
+	s.put("/etc/machine-id", "0123456789abcdef\n")
+	s.put("/usr/local/bin/sovereign-ops", "the program")
+	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net/eth0"), 0o750))
+	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net/lxcbr0"), 0o750))
+	for _, d := range []string{"/var/lib", "/opt", "/usr/bin", "/etc/NetworkManager/conf.d", "/etc/sysctl.d", "/etc/modules-load.d", "/etc/systemd/system", "/etc/systemd/resolved.conf.d", "/var/log"} {
+		s.must(os.MkdirAll(filepath.Join(s.root, d), 0o750))
+	}
+	for _, p := range append([]string{"grub2-mkconfig", "iptables-save", "blkid"}, neededPrograms...) {
+		s.must(os.WriteFile(filepath.Join(s.root, "/usr/bin", p), nil, 0o700)) // #nosec G306 -- a program has to be one that can run
+	}
+	s.addDisk(diskA, "nvme0n1", "259", 1000)
+	s.addDisk(diskB, "sdb", "8", 2000)
+	s.m = &machine{root: s.root, r: s, log: io.Discard, arch: "arm64", pageSize: 4096, cpus: 64,
+		addrs:    func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("192.0.2.10")}, nil },
+		hostname: func() (string, error) { return "one-server", nil },
+		free:     func(string) (int64, error) { return 100 * gib, nil },
+		answers:  func(context.Context, string) error { return nil },
+		kill:     func(int) error { return nil },
+		sleep:    func(context.Context, time.Duration) error { return nil },
+		fill:     600 * gib,
+		hold:     s.hold,
+		zeros:    zerosOfSparse,
+		uuid:     func() (string, error) { return fmt.Sprintf("uuid-%d", time.Now().UnixNano()), nil }}
+	return s
+}
+
+func testPlan(disks ...string) machinePlan {
+	return machinePlan{Architecture: "arm64", NodeIP: "192.0.2.10", ClusterCIDR: "10.42.0.0/16", ServiceCIDR: "10.96.0.0/16", Disks: disks,
+		Minimum: machineMinimum{CPUs: 16, MemoryMiB: 65536, RootGiB: 40, DisksGiB: 500}}
+}
+
+func (s *standIn) Start(Cmd) error { return errors.New("nothing of the preparation outlives it") }
+
+func (s *standIn) Run(ctx context.Context, c Cmd) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err // as a command that is not started any more
+	}
+	args := slices.Clone(c.Args)
+	for i := range args {
+		args[i] = strings.TrimPrefix(args[i], s.root)
+	}
+	line := strings.TrimSpace(c.Name + " " + strings.Join(args, " "))
+	s.cmds = append(s.cmds, line)
+	if s.stopAt >= 0 && len(s.cmds) > s.stopAt {
+		return nil, errors.New("the run broke off")
+	}
+	if s.broken[line] || (s.failing != "" && strings.HasPrefix(line, s.failing)) {
+		return nil, errors.New("exit status 32")
+	}
+	if s.after != nil {
+		defer s.after(line)
+	}
+	no := errors.New("exit status 1")
+	last := ""
+	if len(args) > 0 {
+		last = args[len(args)-1]
+	}
+	switch c.Name {
+	case "modprobe":
+		if args[0] == "-n" && s.missing[last] {
+			return nil, no
+		}
+	case "systemctl":
+		switch args[0] {
+		case "is-active":
+			if !s.units[last] {
+				return nil, no
+			}
+		case "is-enabled":
+			if !s.enabled[last] {
+				return nil, no
+			}
+		case "stop":
+			s.units[last] = false
+		}
+	case "timedatectl":
+		if s.noClock {
+			return []byte("no\n"), nil
+		}
+		return []byte("yes\n"), nil
+	case "swapoff":
+		s.put("/proc/swaps", "Filename Type Size Used Priority\n")
+	case "swapon":
+		s.put("/proc/swaps", "Filename Type Size Used Priority\n/dev/sdz2 partition 1 0 -1\n")
+	case "sfdisk":
+		return nil, s.sfdisk(last, string(c.Stdin))
+	case "mkfs.ext4":
+		s.formats = append(s.formats, last)
+		if on := s.mountOf(last); on != "" {
+			s.t.Errorf("%s was formatted while mounted at %s", last, on)
+		}
+		s.mkfs(filepath.Base(last), args[5])
+	case "mount":
+		id := ""
+		if len(args) > 1 {
+			id = strings.TrimPrefix(args[0], "UUID=")
+		}
+		return nil, s.mount(id, last)
+	case "umount":
+		return nil, s.umount(last)
+	case zeroStep:
+		s.discard(args)
+	case "blockdev":
+		if s.held[s.kernel(last)] {
+			return nil, no
+		}
+		if kernel := s.kernel(last); s.zeroed[kernel] {
+			for _, p := range s.m.partitions(kernel) {
+				s.must(os.RemoveAll(filepath.Join(s.root, "/sys/class/block", kernel, p)))
+				s.must(os.RemoveAll(filepath.Join(s.root, "/sys/class/block", p)))
+				s.must(os.Remove(filepath.Join(s.root, "/dev", p)))
+			}
+		}
+	case "blkid":
+		return s.blkid("/sys/class/block/" + filepath.Base(last))
+	case "grub2-mkconfig":
+		word := ""
+		for _, l := range strings.Split(s.read("/etc/default/grub"), "\n") {
+			// As a shell reads it: a remark is none of the value, quotes are taken off.
+			if v, ok := strings.CutPrefix(strings.TrimSpace(l), "GRUB_CMDLINE_LINUX="); ok {
+				v, _, _ = strings.Cut(v, " #")
+				word = strings.Trim(v, `"'`)
+			}
+		}
+		text := strings.Replace(oldMenu, "console=tty0", word, 1)
+		if s.badMenu {
+			text = strings.Replace(text, "root=UUID=aa", "root=UUID=other", 1)
+		}
+		s.put(last, text)
+	case "tc":
+		if args[1] == "show" && slices.Contains(args, "eth0") && last == "ingress" {
+			return []byte(strings.Join(s.filters, "\n")), nil
+		}
+		if args[1] == "del" {
+			s.filters = slices.DeleteFunc(s.filters, func(l string) bool { return strings.Contains(l, " pref "+last+" ") })
+		}
+	case "ip":
+		if args[0] == "-4" {
+			return []byte(s.routes), nil
+		}
+		s.must(os.RemoveAll(filepath.Join(s.root, "/sys/class/net", last)))
+	case "iptables-save":
+		return []byte(s.rules), nil
+	case "iptables-restore":
+		s.rules = string(c.Stdin)
+	case "sh":
+		if strings.HasSuffix(last, "k3s-uninstall.sh") {
+			for _, p := range []string{"/usr/local/bin/k3s", "/usr/local/bin/k3s-uninstall.sh", "/usr/local/bin/k3s-killall.sh", "/etc/systemd/system/k3s.service"} {
+				s.must(os.RemoveAll(filepath.Join(s.root, p)))
+			}
+		}
+	}
+	return nil, nil
+}
+
+// blkid tells what is on a disk or a partition: a file system by its identifier,
+// a partition table by its own, and whatever else a test wrote down there.
+func (s *standIn) blkid(sys string) ([]byte, error) {
+	other := s.read(sys + "/other")
+	if other == "two things" {
+		return nil, exitCode(8)
+	}
+	if id := s.read(sys + "/fsuuid"); id != "" && other == "" {
+		other += "UUID=" + id + "\nTYPE=ext4\n"
+	}
+	if id := s.read(sys + "/ptuuid"); id != "" {
+		other += "PTUUID=" + id + "\nPTTYPE=gpt\n"
+	}
+	if s.m.exists(sys + "/partition") {
+		other += "PART_ENTRY_SCHEME=gpt\nPART_ENTRY_UUID=x\n"
+	}
+	if other == "" || !s.m.exists("/dev/"+filepath.Base(sys)) {
+		return nil, exitCode(2)
+	}
+	return []byte("DEVNAME=/dev/x\n" + other), nil
+}
+
+// discard writes zeros to the disk, or to the part of it that is named. The
+// kernel shows the partitions until it reads the table again.
+func (s *standIn) discard(args []string) {
+	kernel := s.kernel(args[len(args)-1])
+	f, err := os.OpenFile(filepath.Join(s.root, "/dev", kernel), os.O_RDWR, 0) // #nosec G304 -- the test's own folder
+	s.must(err)
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	s.must(err)
+	value := func(name string, or int64) int64 {
+		i := slices.Index(args, name)
+		if i < 0 {
+			return or
+		}
+		n, err := strconv.ParseInt(args[i+1], 10, 64)
+		s.must(err)
+		return n
+	}
+	at := value("--offset", 0)
+	length := value("--length", st.Size()-at)
+	s.must(unix.Fallocate(int(f.Fd()), unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, at, length)) // #nosec G115 -- a file descriptor is a small number
+	for _, p := range s.m.partitions(kernel) {
+		start, err := strconv.ParseInt(s.read("/sys/class/block/"+p+"/start"), 10, 64)
+		s.must(err)
+		if start *= 512; start >= at && start < at+length {
+			_ = os.Remove(filepath.Join(s.root, "/sys/class/block", p, "fsuuid"))
+			s.blank(p)
+		}
+	}
+	if at == 0 {
+		s.zeroed[kernel] = true
+		_ = os.Remove(filepath.Join(s.root, "/sys/class/block", kernel, "ptuuid"))
+	}
+}
+
+// zeroStep is how the stand-in writes a step of zeros down among its commands.
+const zeroStep = "zeros"
+
+// standInDisk is a disk of the stand-in that a run has for itself alone.
+type standInDisk struct {
+	s              *standIn
+	device, kernel string
+	dev            string
+}
+
+// hold refuses a disk that is mounted, or a partition of which is, as O_EXCL does.
+func (s *standIn) hold(device string) (heldDisk, error) {
+	kernel := filepath.Base(device)
+	if s.held[kernel] || s.m.diskUsed(kernel) != "" {
+		return nil, unix.EBUSY
+	}
+	s.held[kernel] = true
+	return standInDisk{s, device, kernel, s.read("/sys/class/block/" + kernel + "/dev")}, nil
+}
+
+func (h standInDisk) number() (string, error) { return h.dev, nil }
+
+func (h standInDisk) zero(at, length int64) error {
+	_, err := h.s.Run(context.Background(), Cmd{Name: zeroStep, Args: []string{"--offset", fmt.Sprint(at), "--length", fmt.Sprint(length), h.device}})
+	return err
+}
+
+func (h standInDisk) Close() error {
+	delete(h.s.held, h.kernel)
+	return nil
+}
+
+// zerosOfSparse is zeros for a disk of the stand-in, a sparse file. Where the
+// file system knows of no data at a place, the place reads as zeros and is not
+// read: a look at a disk is 192 MiB, and the suite looks thousands of times.
+// Every other place, and one behind the end of the disk, is read by zeros.
+func zerosOfSparse(p string, places []int64) (bool, error) {
+	f, err := os.Open(p) // #nosec G304 -- a disk of the stand-in
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	var read []int64
+	for _, at := range places {
+		if at >= 0 && at+mib <= st.Size() {
+			data, err := unix.Seek(int(f.Fd()), at, unix.SEEK_DATA) // #nosec G115 -- a file descriptor is a small number
+			if errors.Is(err, unix.ENXIO) || err == nil && data >= at+mib {
+				continue // no data from here to the end, or only behind this place
+			}
+		}
+		read = append(read, at)
+	}
+	return zeros(p, read)
+}
+
+// The short cut of the stand-in answers as the read of the whole does.
+func TestZerosOfSparseIsZeros(t *testing.T) {
+	s := newStandIn(t)
+	p, size := filepath.Join(s.root, "/dev/nvme0n1"), 1000*gib
+	places := []int64{-mib, 0, mib, 500 * gib, size - mib}
+	same := func(name string, places []int64, want bool, fails bool) {
+		t.Helper()
+		a, errA := zeros(p, places)
+		b, errB := zerosOfSparse(p, places)
+		if a != want || b != want || (errA != nil) != fails || (errB != nil) != fails {
+			t.Errorf("%s: the read says %v (%v), the short cut %v (%v); want %v", name, a, errA, b, errB, want)
+		}
+	}
+	same("an empty disk", places, true, false)
+	same("behind the end", []int64{size - mib + 1}, false, true)
+	s.write("nvme0n1", 2*mib, []byte{1})
+	same("data beside the places", places, true, false)
+	s.write("nvme0n1", 500*gib, []byte{0})
+	same("a written zero", places, true, false)
+	s.write("nvme0n1", size-1, []byte{1})
+	same("the last byte", places, false, false)
+	same("the last byte is not asked for", places[:4], true, false)
+}
+
+// blank makes a partition read as zeros.
+func (s *standIn) blank(kernel string) {
+	n, err := strconv.ParseInt(s.read("/sys/class/block/"+kernel+"/size"), 10, 64)
+	s.must(err)
+	s.put("/dev/"+kernel, "")
+	s.must(os.Truncate(filepath.Join(s.root, "/dev", kernel), n*512))
+}
+
+// mkfs makes the file system id, with the superblock of one never mounted.
+func (s *standIn) mkfs(kernel, id string) {
+	s.must(os.RemoveAll(filepath.Join(s.store, id)))
+	s.must(os.MkdirAll(filepath.Join(s.store, id), 0o750))
+	s.put("/sys/class/block/"+kernel+"/fsuuid", id)
+	s.blank(kernel)
+	s.write(kernel, 1024+0x38, []byte{0x53, 0xEF})
+}
+
+// used counts a mount in the superblock, as the kernel does.
+func (s *standIn) used(kernel string) { s.write(kernel, 1024+0x34, []byte{1}) }
+
+func (s *standIn) write(kernel string, at int64, data []byte) {
+	f, err := os.OpenFile(filepath.Join(s.root, "/dev", kernel), os.O_WRONLY, 0) // #nosec G304 -- the test's own folder
+	s.must(err)
+	_, err = f.WriteAt(data, at)
+	s.must(err)
+	s.must(f.Close())
+}
+
+func (s *standIn) kernel(name string) string {
+	real, err := filepath.EvalSymlinks(filepath.Join(s.root, name))
+	s.must(err)
+	return filepath.Base(real)
+}
+
+func (s *standIn) sfdisk(name, table string) error {
+	kernel := s.kernel(name)
+	f, err := os.OpenFile(filepath.Join(s.root, "/dev", kernel), os.O_WRONLY, 0) // #nosec G304 -- the test's own folder
+	s.must(err)
+	_, err = f.WriteAt([]byte("EFI PART"), 512)
+	s.must(err)
+	s.must(f.Close())
+	s.zeroed[kernel] = false
+	st, err := os.Stat(filepath.Join(s.root, "/dev", kernel))
+	s.must(err)
+	n, start := 0, int64(1)<<20
+	for _, l := range strings.Split(table, "\n") {
+		if id, ok := strings.CutPrefix(l, "label-id: "); ok {
+			s.put("/sys/class/block/"+kernel+"/ptuuid", strings.ToUpper(id))
+		}
+		if _, label, ok := strings.Cut(l, "name="); ok {
+			n++
+			p := partitionName(kernel, n)
+			s.put("/sys/class/block/"+kernel+"/"+p+"/partition", fmt.Sprint(n))
+			s.put("/sys/class/block/"+p+"/partition", fmt.Sprint(n))
+			s.put("/sys/class/block/"+p+"/start", fmt.Sprint(start/512))
+			size := st.Size() - start - mib // the second table lies at the end
+			var gibs int64
+			if _, err := fmt.Sscanf(l, "size=%dGiB", &gibs); err == nil {
+				size = gibs * gib
+			}
+			s.put("/sys/class/block/"+p+"/size", fmt.Sprint(size/512))
+			s.blank(p)
+			start += size
+			s.put("/sys/class/block/"+p+"/uevent", "PARTN=1\nPARTNAME="+label+"\n")
+			s.put("/sys/class/block/"+p+"/dev", s.read("/sys/class/block/"+kernel+"/dev")+fmt.Sprint(n))
+		}
+	}
+	return nil
+}
+
+func (s *standIn) mountOf(dev string) string {
+	list, err := s.m.mounts()
+	s.must(err)
+	for _, x := range list {
+		if x.source == dev {
+			return x.point
+		}
+	}
+	return ""
+}
+
+// mount mounts the file system id, or without one what fstab says.
+func (s *standIn) mount(id, point string) error {
+	for _, l := range strings.Split(s.read("/etc/fstab"), "\n") {
+		w := strings.Fields(l)
+		if id == "" && len(w) > 1 && w[1] == point {
+			id = strings.TrimPrefix(w[0], "UUID=")
+		}
+	}
+	if id != "" {
+		list, _ := filepath.Glob(filepath.Join(s.root, "/sys/class/block/*/fsuuid"))
+		for _, f := range list {
+			kernel := filepath.Base(filepath.Dir(f))
+			if s.read("/sys/class/block/"+kernel+"/fsuuid") == id {
+				s.used(kernel)
+				s.must(os.Remove(filepath.Join(s.root, point)))
+				s.must(os.Rename(filepath.Join(s.store, id), filepath.Join(s.root, point)))
+				s.addMount(s.read("/sys/class/block/"+kernel+"/dev"), point, "/dev/"+kernel)
+				return nil
+			}
+		}
+	}
+	return errors.New("exit status 32")
+}
+
+func (s *standIn) addMount(dev, point, source string) {
+	s.put("/proc/self/mountinfo", s.read("/proc/self/mountinfo")+fmt.Sprintf("9 1 %s / %s rw - ext4 %s rw\n", dev, point, source))
+}
+
+func (s *standIn) umount(point string) error {
+	var keep []string
+	found := false
+	for _, l := range strings.SplitAfter(s.read("/proc/self/mountinfo"), "\n") {
+		w := strings.Fields(l)
+		if len(w) > 8 && w[4] == point {
+			found = true
+			if id := s.read("/sys/class/block/" + strings.TrimPrefix(w[8], "/dev/") + "/fsuuid"); id != "" && slices.Contains(dataDirs, point) {
+				s.must(os.Rename(filepath.Join(s.root, point), filepath.Join(s.store, id)))
+				s.must(os.Mkdir(filepath.Join(s.root, point), 0o750))
+			}
+			continue
+		}
+		keep = append(keep, l)
+	}
+	if !found {
+		return errors.New("not mounted")
+	}
+	s.put("/proc/self/mountinfo", strings.Join(keep, ""))
+	return nil
+}
+
+// versionOne makes it a machine with control groups version 1.
+func (s *standIn) versionOne() {
+	s.must(os.Remove(filepath.Join(s.root, "/sys/fs/cgroup/cgroup.controllers")))
+}
+
+// state is everything on the machine but what the kernel shows by itself.
+func (s *standIn) state(skip ...string) map[string]string {
+	out := map[string]string{}
+	s.must(filepath.WalkDir(s.root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel := strings.TrimPrefix(p, s.root)
+		if slices.Contains(skip, rel) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		what := info.Mode().String()
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			link, err := os.Readlink(p)
+			s.must(err)
+			what += link
+		case info.Size() > gib:
+			// Nothing was written to a sparse file that holds no blocks.
+			what += fmt.Sprintf("disk blocks=%d", info.Sys().(*syscall.Stat_t).Blocks)
+		case !d.IsDir():
+			what += s.read(rel)
+		}
+		out[rel] = what
+		return nil
+	}))
+	return out
+}
+
+func diff(a, b map[string]string) []string {
+	var out []string
+	for k, v := range a {
+		if b[k] != v {
+			out = append(out, fmt.Sprintf("%s: %q, was %q", k, b[k], v))
+		}
+	}
+	for k := range b {
+		if _, ok := a[k]; !ok {
+			out = append(out, k+": new")
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (s *standIn) ready(p machinePlan) {
+	s.t.Helper()
+	out, err := s.m.prepare(context.Background(), p)
+	if err != nil || !strings.HasPrefix(out[len(out)-1], machineReady) {
+		s.t.Fatalf("prepare: %v, %v", out, err)
+	}
+}
+
+func TestEveryUnfitStateIsRefusedAndNothingChanges(t *testing.T) {
+	with := func(f func(*machinePlan)) func(*standIn, *machinePlan) {
+		return func(_ *standIn, p *machinePlan) { f(p) }
+	}
+	cases := map[string]struct {
+		check, reason string
+		make          func(*standIn, *machinePlan)
+	}{
+		"another architecture":      {"architecture", "chosen for amd64", with(func(p *machinePlan) { p.Architecture = "amd64" })},
+		"no content for it":         {"architecture", "no content", func(s *standIn, _ *machinePlan) { s.m.arch = "riscv64" }},
+		"large memory pages":        {"architecture", "4096", func(s *standIn, _ *machinePlan) { s.m.pageSize = 65536 }},
+		"controller switched off":   {"control-groups", "switches off", func(s *standIn, _ *machinePlan) { s.put("/proc/cmdline", "root=UUID=aa cgroup_disable=memory") }},
+		"controller missing":        {"control-groups", "does not offer", func(s *standIn, _ *machinePlan) { s.put("/sys/fs/cgroup/cgroup.controllers", "cpu io memory pids") }},
+		"version 1, no menu":        {"control-groups", "version 2", func(s *standIn, _ *machinePlan) { s.versionOne(); s.put(testMenu, "") }},
+		"version 1, menu elsewhere": {"control-groups", "blscfg", func(s *standIn, _ *machinePlan) { s.versionOne(); s.put(testMenu, "blscfg\n") }},
+		"version 1, two menus":      {"control-groups", "2 menus", func(s *standIn, _ *machinePlan) { s.versionOne(); s.put("/boot/efi/EFI/x/grub.cfg", oldMenu) }},
+		"kernel module missing":     {"kernel-modules", "does not have", func(s *standIn, _ *machinePlan) { s.missing["xt_TPROXY"] = true }},
+		"SELinux enforcing":         {"security-module", "no policy", func(s *standIn, _ *machinePlan) { s.put("/sys/fs/selinux/enforce", "1") }},
+		"SELinux after a restart": {"security-module", "no policy", func(s *standIn, _ *machinePlan) {
+			s.put("/sys/fs/selinux/enforce", "0")
+			s.put("/etc/selinux/config", "SELINUX=enforcing\n")
+		}},
+		"firewall running":         {"firewall", "removes the rules", func(s *standIn, _ *machinePlan) { s.units["firewalld"] = true }},
+		"firewall after a restart": {"firewall", "removes the rules", func(s *standIn, _ *machinePlan) { s.enabled["ufw"] = true }},
+		"program missing":          {"programs", "lacks programs", func(s *standIn, _ *machinePlan) { s.must(os.Remove(filepath.Join(s.root, "/usr/bin/jq"))) }},
+		"clock not kept":           {"time", "clock", func(s *standIn, _ *machinePlan) { s.noClock = true }},
+		"no name for a node": {"host-name", "name of a node", func(s *standIn, _ *machinePlan) {
+			s.m.hostname = func() (string, error) { return "localhost.localdomain", nil }
+		}},
+		"address elsewhere":      {"address", "no network card", with(func(p *machinePlan) { p.NodeIP = "192.0.2.99" })},
+		"address in the cluster": {"address", "inside a network", with(func(p *machinePlan) { p.ClusterCIDR = "192.0.2.0/24" })},
+		"no name server":         {"name-servers", "no name server", func(s *standIn, _ *machinePlan) { s.put("/etc/resolv.conf", "nameserver 127.0.0.1\n") }},
+		"name server silent": {"name-servers", "does not answer", func(s *standIn, _ *machinePlan) {
+			s.m.answers = func(context.Context, string) error { return errors.New("timeout") }
+		}},
+		"name server in the cluster":  {"name-servers", "inside a network", with(func(p *machinePlan) { p.NameServers = []string{"10.42.0.10"} })},
+		"few processors":              {"room", "needs 128", with(func(p *machinePlan) { p.Minimum.CPUs = 128 })},
+		"little memory":               {"room", "needs 999999 MiB", with(func(p *machinePlan) { p.Minimum.MemoryMiB = 999999 })},
+		"little room":                 {"room", "needs 40 GiB", func(s *standIn, _ *machinePlan) { s.m.free = func(string) (int64, error) { return gib, nil } }},
+		"port taken":                  {"ports", "another program listens", func(s *standIn, _ *machinePlan) { s.put("/proc/net/tcp6", "0: 0:01BB 0:0 0A\n") }},
+		"another cluster":             {"earlier-cluster", "did not make", func(s *standIn, _ *machinePlan) { s.put("/etc/kubernetes/admin.conf", "x") }},
+		"disk by its changing name":   {"disk", "after a restart", with(func(p *machinePlan) { p.Disks = []string{"/dev/sdb"} })},
+		"disk path that leaves":       {"disk", "after a restart", with(func(p *machinePlan) { p.Disks = []string{"/dev/disk/by-id/../../sdb"} })},
+		"disk not there":              {"disk", "does not have it", with(func(p *machinePlan) { p.Disks = []string{"/dev/disk/by-id/nvme-C"} })},
+		"disk named twice":            {"disk", "twice", with(func(p *machinePlan) { p.Disks = []string{diskA, diskA} })},
+		"a partition":                 {"disk", "whole disk", func(s *standIn, _ *machinePlan) { s.put("/sys/class/block/nvme0n1/partition", "1") }},
+		"disk read-only":              {"disk", "only be read", func(s *standIn, _ *machinePlan) { s.put("/sys/class/block/nvme0n1/ro", "1") }},
+		"disk mounted":                {"disk", "mounted at /data", func(s *standIn, _ *machinePlan) { s.addMount("259:0", "/data", "/dev/nvme0n1") }},
+		"disk under another device":   {"disk", "built on it", func(s *standIn, _ *machinePlan) { s.put("/sys/class/block/nvme0n1/holders/md0", "") }},
+		"disk is swap":                {"disk", "swap", func(s *standIn, _ *machinePlan) { s.put("/proc/swaps", "Filename\n/dev/nvme0n1 partition\n") }},
+		"disk with partitions":        {"disk", "has partitions", func(s *standIn, _ *machinePlan) { s.put("/sys/class/block/nvme0n1/nvme0n1p1/partition", "1") }},
+		"disk with data at its start": {"disk", "not empty", func(s *standIn, _ *machinePlan) { s.dirty("nvme0n1", 3<<20) }},
+		"disk with data at its end":   {"disk", "not empty", func(s *standIn, _ *machinePlan) { s.dirty("nvme0n1", 1000*gib-1) }},
+		"network of a second card":    {"networks", "uses this network", func(s *standIn, _ *machinePlan) { s.routes += "10.42.7.0/24 dev eth1 scope link\n" }},
+		"network behind a route":      {"networks", "uses this network", func(s *standIn, _ *machinePlan) { s.routes += "10.0.0.0/8 via 192.0.2.1 dev eth0\n" }},
+		"routes cannot be read": {"networks", "cannot be read", func(s *standIn, _ *machinePlan) {
+			s.broken["ip -4 -o route show table all"] = true
+		}},
+		"mount table unreadable": {"mount-table", "cannot be read", func(s *standIn, _ *machinePlan) { s.must(os.Chmod(filepath.Join(s.root, "/etc/fstab"), 0)) }},
+		"the owner's helm":       {"earlier-cluster", "would replace", func(s *standIn, _ *machinePlan) { s.put("/usr/local/bin/helm", "x") }},
+		"port of the network taken": {"ports", "another program listens", func(s *standIn, _ *machinePlan) {
+			s.put("/proc/net/udp", "0: 00000000:2118 00000000:0000 07\n")
+		}},
+		"packet rules of a service": {"firewall", "removes the rules", func(s *standIn, _ *machinePlan) { s.enabled["nftables"] = true }},
+		"data folder is a link": {"places", "it is a link", func(s *standIn, _ *machinePlan) {
+			s.must(os.Remove(filepath.Join(s.root, "/opt")))
+			s.must(os.Symlink("srv", filepath.Join(s.root, "/opt")))
+		}},
+		"disks too small": {"disk", "needs 5000 GiB", with(func(p *machinePlan) { p.Minimum.DisksGiB = 5000 })},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newStandIn(t)
+			p := testPlan(diskA)
+			c.make(s, &p)
+			before := s.state()
+			for _, f := range []func() error{
+				func() error { return s.m.check(context.Background(), p, nil).refusal() },
+				func() error { _, err := s.m.prepare(context.Background(), p); return err },
+			} {
+				err := f()
+				if err == nil {
+					t.Fatal("the machine was taken")
+				}
+				if !strings.Contains(err.Error(), c.check) || !strings.Contains(err.Error(), c.reason) {
+					t.Errorf("the refusal does not say why: %v", err)
+				}
+			}
+			for _, x := range s.m.check(context.Background(), p, nil) {
+				if x.State == findingRefused && (x.Reason == "" || x.Repair == "") {
+					t.Errorf("a refusal without a reason or a repair: %+v", x)
+				}
+			}
+			if d := diff(before, s.state()); d != nil {
+				t.Errorf("the machine was changed: %v", d)
+			}
+			for _, l := range s.cmds {
+				if !strings.HasPrefix(l, "modprobe -n -q ") && !strings.HasPrefix(l, "systemctl is-") && !strings.HasPrefix(l, "timedatectl show ") && !strings.HasPrefix(l, "ip -4 -o route show ") {
+					t.Errorf("a command that is no pure read: %s", l)
+				}
+			}
+		})
+	}
+}
+
+func (s *standIn) dirty(kernel string, at int64) {
+	s.write(kernel, at, []byte{1})
+}
+
+func TestCheckNamesEveryRefusalAtOnce(t *testing.T) {
+	s := newStandIn(t)
+	s.units["firewalld"], s.noClock = true, true
+	err := s.m.check(context.Background(), testPlan(diskA), nil).refusal()
+	if err == nil || !strings.Contains(err.Error(), "firewall") || !strings.Contains(err.Error(), "time") {
+		t.Fatalf("one run names one fault only: %v", err)
+	}
+}
+
+func TestMissingWireguardIsStatedNotRefused(t *testing.T) {
+	s := newStandIn(t)
+	s.missing["wireguard"] = true
+	f := s.m.check(context.Background(), testPlan(diskA), nil)
+	if err := f.refusal(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(f, func(x finding) bool { return x.Check == "wireguard" && x.State == findingStated }) {
+		t.Fatal("the owner is not told")
+	}
+}
+
+func TestDataThatCameAfterTheCheckIsNotOverwritten(t *testing.T) {
+	s := newStandIn(t)
+	p := testPlan(diskA)
+	s.broken["sfdisk -q --no-tell-kernel "+diskA] = true
+	if _, err := s.m.prepare(context.Background(), p); err == nil {
+		t.Fatal("no error")
+	}
+	delete(s.broken, "sfdisk -q --no-tell-kernel "+diskA)
+	s.dirty("nvme0n1", 0)
+	s.cmds = nil
+	if _, err := s.m.prepare(context.Background(), p); err == nil || !strings.Contains(err.Error(), "not empty") {
+		t.Fatalf("%v", err)
+	}
+	if slices.ContainsFunc(s.cmds, func(l string) bool { return strings.HasPrefix(l, "sfdisk") || strings.HasPrefix(l, "mkfs") }) {
+		t.Error("the disk was written")
+	}
+}
+
+func TestAMenuThatWouldNotStartTheMachineIsNotTaken(t *testing.T) {
+	s := newStandIn(t)
+	s.versionOne()
+	s.badMenu = true
+	before := s.state()
+	if _, err := s.m.prepare(context.Background(), testPlan(diskA)); err == nil || !strings.Contains(err.Error(), "old menu stays") {
+		t.Fatalf("%v", err)
+	}
+	if d := diff(before, s.state()); d != nil {
+		t.Errorf("the machine was changed: %v", d)
+	}
+}
+
+func TestARestartFromAnotherMenuIsSaidNotRepeated(t *testing.T) {
+	s := newStandIn(t)
+	s.versionOne()
+	p := testPlan(diskA)
+	if _, err := s.m.prepare(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	s.put("/proc/sys/kernel/random/boot_id", "boot-x\n")
+	if _, err := s.m.prepare(context.Background(), p); err == nil || !strings.Contains(err.Error(), "did not start from that menu") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestGivenMachineKeepsItsCloudInit(t *testing.T) {
+	s := newStandIn(t)
+	s.ready(testPlan(diskA))
+	s.put("/var/lib/cloud/instance/user-data.txt", "of the owner")
+	if err := (&boot{root: s.root}).cloudShred(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s.read("/var/lib/cloud/instance/user-data.txt") != "of the owner" || s.m.exists("/etc/cloud/cloud-init.disabled") {
+		t.Error("the owner's cloud-init was changed")
+	}
+}
+
+func TestMachineActionsAreReachable(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "/plan.json", `{"architecture":"arm64","nodeIP":"192.0.2.10","clusterCIDR":"10.42.0.0/16","serviceCIDR":"10.96.0.0/16","disks":["/dev/disk/by-id/none"],"minimum":{"cpus":1,"memoryMiB":1,"rootGiB":1,"disksGiB":1}}`)
+	out, err := Main(context.Background(), []string{"machine-check", "--root=" + root, "--plan=" + filepath.Join(root, "plan.json")}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "the machine does not fit") || len(out) == 0 {
+		t.Fatalf("machine-check: %v, %v", out, err)
+	}
+	for _, args := range [][]string{{"machine-check"}, {"machine-prepare"}, {"machine-prepare", "--plan=x", "--erase-data"}, {"machine-other", "--plan=" + filepath.Join(root, "plan.json")}} {
+		if _, err := Main(context.Background(), append(args, "--root="+root), io.Discard); err == nil {
+			t.Errorf("%v was taken", args)
+		}
+	}
+}
+
+func TestPlanIsReadStrictly(t *testing.T) {
+	good := testPlan(diskA)
+	for name, change := range map[string]func(*machinePlan){
+		"no disk":               func(p *machinePlan) { p.Disks = nil },
+		"three disks":           func(p *machinePlan) { p.Disks = []string{"a", "b", "c"} },
+		"address":               func(p *machinePlan) { p.NodeIP = "one" },
+		"network":               func(p *machinePlan) { p.ServiceCIDR = "10.96.0.1/16" },
+		"loopback resolver":     func(p *machinePlan) { p.NameServers = []string{"127.0.0.53"} },
+		"networks that overlap": func(p *machinePlan) { p.ServiceCIDR = "10.42.128.0/20" },
+		"no minimum":            func(p *machinePlan) { p.Minimum = machineMinimum{} },
+		"four name servers":     func(p *machinePlan) { p.NameServers = []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"} },
+		"line in a resolver":    func(p *machinePlan) { p.NameServers = []string{"192.0.2.1\noptions x"} },
+	} {
+		p := good
+		change(&p)
+		data, _ := json.Marshal(p)
+		if _, err := parsePlan(data); err == nil {
+			t.Errorf("%s: taken", name)
+		}
+	}
+	if _, err := parsePlan([]byte(`{"password":"x"}`)); err == nil {
+		t.Error("an unknown field was taken")
+	}
+	data, _ := json.Marshal(good)
+	if p, err := parsePlan(data); err != nil || !reflect.DeepEqual(p, good) {
+		t.Errorf("%+v, %v", p, err)
+	}
+}
+
+// The contract's file and the program's types hold the same fields.
+func TestContractAgreesWithTheProgram(t *testing.T) {
+	data, err := os.ReadFile("given-machine.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type object struct {
+		Required   []string                   `json:"required"`
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	var schema struct {
+		Defs map[string]object `json:"$defs"`
+	}
+	if err := json.Unmarshal(data, &schema); err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range map[string]any{"plan": machinePlan{}, "minimum": machineMinimum{}, "finding": finding{}} {
+		var fields, required []string
+		typ := reflect.TypeOf(v)
+		for i := 0; i < typ.NumField(); i++ {
+			tag, rest, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+			fields = append(fields, tag)
+			if rest == "" {
+				required = append(required, tag)
+			}
+		}
+		var have []string
+		for k := range schema.Defs[name].Properties {
+			have = append(have, k)
+		}
+		slices.Sort(fields)
+		slices.Sort(have)
+		need := slices.Clone(schema.Defs[name].Required)
+		slices.Sort(need)
+		slices.Sort(required)
+		if !slices.Equal(fields, have) || !slices.Equal(required, need) {
+			t.Errorf("%s: the program has %v (required %v), the contract %v (required %v)", name, fields, required, have, need)
+		}
+	}
+}
