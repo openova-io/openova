@@ -277,6 +277,9 @@ func TestReconcile_5395_ListenerAppendedThenVerified(t *testing.T) {
 	if specCount != wantSpecListeners || statusCount != specCount {
 		t.Fatalf("admission fixture: spec=%d status=%d, want %d/%d", specCount, statusCount, wantSpecListeners, wantSpecListeners)
 	}
+	// NET-632: and a listener serves only with its certificate issued.
+	tlsNames, _ := orgConsoleTLSNamesForOrg(org)
+	setCertStatus(t, r.Client, tlsNames.CertName, "issued")
 
 	res, got := reconcileToStatus(t, r, "acme")
 
