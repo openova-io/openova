@@ -183,6 +183,9 @@ func TestNewIntentDeps(t *testing.T) {
 	if d.Git == nil || d.Cache == nil || d.ClusterID != "c1" || d.FQDN != "t1.example.invalid" || d.SyncWait != 15*time.Second {
 		t.Fatalf("deps %+v", d)
 	}
+	if d.Everywhere == nil {
+		t.Fatal("the dependencies cannot read what the shared instances of the regions hold: a removal would never name a bucket or a database that stands")
+	}
 	env["CATALYST_INTENT_SYNC_WAIT"] = "2s"
 	if d, err = newIntentDeps(f, "c1", getenv); err != nil || d.SyncWait != 2*time.Second {
 		t.Fatalf("sync wait 2s: %+v %v", d, err)
