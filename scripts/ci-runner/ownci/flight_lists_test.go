@@ -89,7 +89,7 @@ func TestTheFlightAndTheGateAreRefusedWhenAFileIsMissing(t *testing.T) {
 	listFile := filepath.Join(dir, "push-secrets.txt")
 	writeFile(t, listFile, strings.Join(list, "\n")+"\n")
 	for _, l := range lines {
-		writeFile(t, local(l.file), "x")
+		writeFile(t, local(l.file), secretText(l.file))
 	}
 	event := filepath.Join(dir, "event.json")
 	writeFile(t, event, `{"inputs":{"confirm_wipe":""}}`)
@@ -134,9 +134,18 @@ func TestTheFlightAndTheGateAreRefusedWhenAFileIsMissing(t *testing.T) {
 					t.Errorf("%s without %s (removed %v): exit %d, stderr %q, stdout %q; want exit 2 and %q", wf, p.name, absent, rc, errs, out, msg)
 				}
 			}
-			writeFile(t, f, "x")
+			writeFile(t, f, secretText(p.file))
 		}
 	}
+}
+
+// secretText is what a test writes for the secret of file: any text, but a whole mailbox for the
+// gate's mailbox file, the one whose content is judged before a run starts.
+func secretText(file string) string {
+	if strings.HasSuffix(file, "/owner-mailbox") {
+		return base64.StdEncoding.EncodeToString([]byte(`{"address":"gate@mail.test","imap":"mail.test:993","password":"p"}`))
+	}
+	return "x"
 }
 
 // Part two of a judgment is dispatched after part one has shredded the parent's login: it starts
@@ -212,11 +221,30 @@ func TestTheFlightIsHandedTheAddressOfTheMailboxAlone(t *testing.T) {
 		t.Errorf("the address: exit %d, %q, %q", rc, out, errs)
 	}
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
-	for _, text := range []string{"", doc, b64("s3cret"), b64(`{"password":"s3cret"}`), b64(`{"address":"","password":"s3cret"}`), b64(`{"address":7,"password":"s3cret"}`),
-		b64(`{"address":"s3cret"}`), b64(`{"address":"gate@mail.test\nX=s3cret"}`), b64(`{"address":"gate@mail.test ","password":"s3cret"}`)} {
+	// What part two of the gate would refuse a day later is refused here, of the flight and of either part of the gate.
+	gateList := filepath.Join(dir, "gate.txt")
+	writeFile(t, gateList, gateWorkflow+" ACCEPTANCE_OWNER_MAILBOX "+box+"\n")
+	if rc, out, errs := run("-file", gateList, "-workflow", gateWorkflow); rc != 0 || out != "ACCEPTANCE_OWNER_MAILBOX "+box+"\n" || errs != "" {
+		t.Errorf("the plan of the gate: exit %d, %q, %q", rc, out, errs)
+	}
+	full := func(address, imap, password string) string {
+		return b64(`{"address":"` + address + `","imap":"` + imap + `","password":` + password + `}`)
+	}
+	const a, i, p = "gate@mail.test", "mail.test:993", `"s3cret"`
+	for text, want := range map[string]string{
+		"": "", doc: "is not base64", b64("s3cret"): "JSON", full(a, i, "7"): "JSON", b64(doc + doc): "JSON", b64(`{"address":7,"password":"s3cret"}`): "JSON",
+		b64(`{"address":"gate@mail.test","imap":"mail.test:993","password":"s3cret","pass":"s3cret"}`): "JSON",
+		b64(`{"imap":"mail.test:993","password":"s3cret"}`):                                            "no address", full("", i, p): "no address", full("s3cret", i, p): "no address",
+		full(a+`\nX=s3cret`, i, p): "no address", full(a+" ", i, p): "no address",
+		b64(`{"address":"gate@mail.test","imap":"mail.test:993"}`): "no password of one line", full(a, i, `""`): "no password of one line", full(a, i, `"s3cret\nx"`): "no password of one line",
+		b64(`{"address":"gate@mail.test","password":"s3cret"}`): "no mail server", full(a, "mail.test", p): "no mail server", full(a, ":993", p): "no mail server",
+		b64(`{"address":"gate@mail.test","imap":"mail.test:993","password":"s3cret","folder":"a\nb"}`): "not one line",
+	} {
 		writeFile(t, box, text)
-		if rc, out, errs := run("-address-of", box); rc != 2 || out != "" || strings.Contains(errs, "s3cret") || strings.Contains(errs, "mail.test") || !strings.Contains(errs, box) {
-			t.Errorf("%q: exit %d, %q, %q; want a refusal that prints nothing of the file", text, rc, out, errs)
+		for _, args := range [][]string{{"-address-of", box}, {"-file", gateList, "-workflow", gateWorkflow}} {
+			if rc, out, errs := run(args...); rc != 2 || out != "" || strings.Contains(errs, "s3cret") || strings.Contains(errs, "mail.test") || !strings.Contains(errs, box) || !strings.Contains(errs, want) {
+				t.Errorf("%q with %s: exit %d, %q, %q; want a refusal (%s) that prints nothing of the file", text, args[0], rc, out, errs, want)
+			}
 		}
 	}
 	if _, err := parseSecrets(strings.NewReader(gateWorkflow+" NAME /c address-only\n"), "l"); err == nil || !strings.Contains(err.Error(), "only a line of "+flightWorkflow+" may") {

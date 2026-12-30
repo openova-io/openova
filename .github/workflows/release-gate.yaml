@@ -24,7 +24,10 @@ name: release-gate
 #          ended (ownci flight end, every fact overwritten first), also when the gate fails. Only a sealed part one keeps
 #          them, for part two, and so does a part one that ended before its suite began (part_one_began) or a part two
 #          that ended before it opened the sealed record (part_two_began). What no dispatch ever ends, the runner ends:
-#          a login or the mailbox file older than 72 hours is shredded when the next workflow starts (ownci flight expire).
+#          a login or the mailbox file older than 72 hours is shredded by the machine's own timer (ownci flight expire).
+#   A run that is KILLED never reaches the job end. After a killed part one that had begun, another part one is refused:
+#          it changed the installation, and one installation is judged once. After a killed part two another one is
+#          accepted: part two only reads and judges, and the one record is committed once (a second is refused there).
 # The secrets are the files scripts/ci-runner/push-secrets.txt names for this workflow by name; a missing file refuses
 # the run before any job starts (ownci secrets); part two is not given the parent kubeconfig and starts without it. The session is not one of them: the gate mints its own. The use of
 # ACCEPTANCE_PARENT_KUBECONFIG (FND-079) is kept to the workflows of the list of scripts/check-gate-parent-access.py.
@@ -149,13 +152,18 @@ jobs:
           fact part; two_parts=$v
           fact partial_sha256; sealed=$v
           fact hold_until; until=$v
+          fact part_one_began; began=$v
           case "$PART" in
             '') [ -z "$two_parts" ] || { echo "::error::This installation pauses before its release and is judged in two parts: dispatch part=one inside the pause, then part=two. A whole run is refused."; rc=1; } ;;
             one)
               [ -d "$OWNCI_FLIGHT_STORE" ] || { echo "::error::part=one and there is no flight store: part one seals its record there, so nothing it judges could be kept. A part one that began and did not seal has ended it, and that installation is not judged; a gate alone begins one first (ownci flight begin). Nothing is judged."; rc=1; }
               [ "$DISCOVERY" != true ] || { echo "::error::discovery=true with part=one: a discovery run does not wait for the pause and never seals, so this installation could not be judged after it. Dispatch part one without it."; rc=1; }
               [ "$alone" = true ] || [ "$two_parts" = one ] || { echo "::error::This flight asked for no pause before the release: there is no part one. Dispatch the gate that flight printed."; rc=1; }
-              [ -z "$sealed" ] || { echo "::error::Part one of this installation is sealed already: one installation gives one record. Dispatch part=two."; rc=1; } ;;
+              if [ -n "$sealed" ]; then
+                echo "::error::Part one of this installation is sealed already: one installation gives one record. Dispatch part=two."; rc=1
+              elif [ -n "$began" ]; then
+                echo "::error::Part one of this installation began at $began and its run was cut before it sealed: one installation is judged once, so this one is not judged. Shred $KEYS/parent-kubeconfig and $KEYS/owner-mailbox, end the store (ownci flight end) and fly again."; rc=1
+              fi ;;
             two)
               [ "$DISCOVERY" != true ] || { echo "::error::discovery=true with part=two: a discovery run is never committed, and part two writes the one record that is. Dispatch part two without it."; rc=1; }
               if [ -z "$sealed" ] || ! end=$(date -u -d "$until" +%s 2> /dev/null); then
@@ -231,8 +239,8 @@ jobs:
         run: |
           rc=0
           held() { ownci flight get -store "$OWNCI_FLIGHT_STORE" -run "$FLIGHT_RUN" -name "$1" -to "$RUNNER_TEMP/$1" 2> /dev/null && rm -f "$RUNNER_TEMP/$1"; }
-          # A net: the job store shreds the parent kubeconfig, and part two its copies.
-          for f in "$KEYS/parent-kubeconfig" "$KEYS/part-two"; do
+          # A net: the job store shreds the parent kubeconfig, and the jobs of the gate and part two their copies.
+          for f in "$KEYS/parent-kubeconfig" "$KEYS/run/gate" "$KEYS/part-two"; do
             [ ! -e "$f" ] || find "$f" -type f -exec shred -fu -- {} + || { echo "::error::$f is not shredded"; rc=1; }
           done
           # A part one that is sealed keeps them for part two (the store refused a part one when one was sealed before

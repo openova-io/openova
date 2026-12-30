@@ -459,3 +459,16 @@ func TestEveryWorkflowEndsOldLoginsFirst(t *testing.T) {
 		t.Errorf("run-workflow.sh runs ownci flight expire at %d and plans its secrets at %d", first, plan)
 	}
 }
+
+// No workflow may start for days: the machine's own timer ends old logins too, whatever becomes of the poll.
+func TestEveryPollEndsOldLoginsFirst(t *testing.T) {
+	b, err := os.ReadFile("../poll.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const line = "\n[ \"$DRY\" = 1 ] || ownci flight expire || log "
+	first, lock, api := strings.Index(string(b), line), strings.Index(string(b), "\nflock -n 9 "), strings.Index(string(b), "\napi() ")
+	if first < 0 || lock < first || api < first {
+		t.Errorf("poll.sh runs ownci flight expire at %d, takes its lock at %d and knows the API at %d", first, lock, api)
+	}
+}

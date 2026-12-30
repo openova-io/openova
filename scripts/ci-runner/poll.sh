@@ -24,6 +24,8 @@
 #   - starts run-pr.sh for each head that has no run yet, in its own systemd unit, at most
 #     OWNCI_MAX_ACTIVE (12) runs at once on each machine, in this order: the priority file,
 #     branches fix/, then the oldest pull request first.
+# Before all of that it shreds the logins of a flight that nobody judged for 72 hours (ownci flight
+# expire): a flight and its gate run on this machine, and no workflow may start here for days.
 #
 # Machines (/etc/ownci/machines, lines "<name> <private address>", "local" for this one; this
 # machine alone without the file). A head belongs to ONE machine: its run is there and its gate is
@@ -57,6 +59,9 @@ TOKEN_FILE=/root/.config/ownci/token
 DRY="${OWNCI_POLL_DRY:-}"
 
 log() { printf '%s poll: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+
+# Before the lock and the API: neither a poll that still runs nor GitHub's silence keeps a login alive.
+[ "$DRY" = 1 ] || ownci flight expire || log "old logins of a flight could not be shredded, see above"
 
 mkdir -p "$CI"
 exec 9> "$CI/poll.lock"

@@ -534,6 +534,24 @@ jobs:
           bash scripts/gate-parent-job.sh image --candidate candidate --commit "$COMMIT" --output "$RUNNER_TEMP/images"
           cat "$RUNNER_TEMP/images" >> "$GITHUB_OUTPUT"
           { echo '### Images of the Job'; echo; echo '```'; cat "$RUNNER_TEMP/images"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # In a flight the logins lie in the memory of the check machine, in a folder that ownci flight expire and the end of
+      # release-gate.yaml empty too: a run that is killed leaves none on the disk. Elsewhere the machine ends with the job.
+      - name: Choose the folder of the logins
+        id: logins
+        env:
+          FLIGHT_RUN: ${{ inputs.flight_run }}
+          KEYS: /dev/shm/ownci-train
+        run: |
+          set -euo pipefail
+          if [ -n "$FLIGHT_RUN" ]; then
+            if [ ! -d "$KEYS" ]; then echo "::error::There is no $KEYS on this machine: a flight's logins are written nowhere else."; exit 1; fi
+            d="$KEYS/run/gate"; install -d -m 0700 "$KEYS/run" "$d"
+            find "$d" -type f -exec shred -fu -- {} + # of a run that was killed
+          else
+            d="$RUNNER_TEMP/logins"; install -d -m 0700 "$d"
+          fi
+          echo "dir=$d" >> "$GITHUB_OUTPUT"
+          echo "GATE_LOGIN_DIR=$d" >> "$GITHUB_ENV"
       - name: "Parent execution: the parent kubeconfig (never echoed)"
         if: steps.mode.outputs.execution == 'parent'
         env:
@@ -541,8 +559,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KP" ]; then echo "::error::the secret ACCEPTANCE_PARENT_KUBECONFIG of the environment gate is not set"; exit 2; fi
-          umask 077; mkdir -p "$RUNNER_TEMP/parent"
-          printf '%s' "$KP" | base64 -d > "$RUNNER_TEMP/parent/parent.yaml"
+          umask 077
+          printf '%s' "$KP" | base64 -d > "$GATE_LOGIN_DIR/parent.yaml"
       - name: Read the control-plane addresses of every region (kubeconfigs never echoed)
         id: read
         env:
@@ -556,24 +574,23 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KA" ] || [ -z "$KB" ]; then echo "::error::ACCEPTANCE_KUBECONFIG_A/B secrets are not set"; exit 2; fi
-          umask 077; d="$RUNNER_TEMP/kube-addresses"; mkdir -p "$d"
-          trap 'rm -f "$d/a.yaml" "$d/b.yaml"' EXIT
-          printf '%s' "$KA" | base64 -d > "$d/a.yaml"
-          printf '%s' "$KB" | base64 -d > "$d/b.yaml"
+          umask 077; l="$GATE_LOGIN_DIR"; d="$RUNNER_TEMP/kube-addresses"; mkdir -p "$d"
+          printf '%s' "$KA" | base64 -d > "$l/a.yaml"
+          printf '%s' "$KB" | base64 -d > "$l/b.yaml"
           if [ "$EXECUTION" = parent ]; then
             o="$RUNNER_TEMP/parent-addresses"
             # The install's addresses, read here (kubeconfigs and DNS): the Job's Pods may reach these only.
-            targets="$(GATE_KUBECONFIG_A="$d/a.yaml" GATE_KUBECONFIG_B="$d/b.yaml" bash scripts/gate-parent-job.sh targets --env "$ENV_LABEL")"
+            targets="$(GATE_KUBECONFIG_A="$l/a.yaml" GATE_KUBECONFIG_B="$l/b.yaml" bash scripts/gate-parent-job.sh targets --env "$ENV_LABEL")"
             echo "Addresses the Job may reach on TCP 6443, 443, 80, 8080 and 8443 and port 53: $targets" >> "$GITHUB_STEP_SUMMARY"
-            GATE_PARENT_KUBECONFIG="$RUNNER_TEMP/parent/parent.yaml" GATE_KUBECONFIG_A="$d/a.yaml" GATE_KUBECONFIG_B="$d/b.yaml" \
+            GATE_PARENT_KUBECONFIG="$l/parent.yaml" GATE_KUBECONFIG_A="$l/a.yaml" GATE_KUBECONFIG_B="$l/b.yaml" \
               GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$GH_TOKEN" GATE_RUN="$GITHUB_RUN_ID" \
               bash scripts/gate-parent-job.sh run --mode addresses --out "$o" --targets "$targets" --job-image "$JOB_IMAGE"
             grep -qx 'rc=0' "$o/outputs" || { echo "::error::The Job on the parent could not read the addresses."; exit 1; }
           else
             for r in a b; do
-              kubectl --kubeconfig "$d/$r.yaml" get nodes -o json > "$d/$r.json"
+              kubectl --kubeconfig "$l/$r.yaml" get nodes -o json > "$d/$r.json"
               for o in catalyst-infra/infrastructure-facts kube-system/cilium-config flux-system/sovereign-network-registry; do # for a region whose nodes state no outside address
-                kubectl --kubeconfig "$d/$r.yaml" -n "${o%/*}" get configmap "${o#*/}" --ignore-not-found -o json >> "$d/$r.json" \
+                kubectl --kubeconfig "$l/$r.yaml" -n "${o%/*}" get configmap "${o#*/}" --ignore-not-found -o json >> "$d/$r.json" \
                   || echo "::warning::the ConfigMap $o of region $r could not be read"
               done
             done
@@ -587,12 +604,17 @@ jobs:
         if: always() && steps.mode.outputs.execution == 'parent'
         run: |
           set -uo pipefail
-          p="$RUNNER_TEMP/parent/parent.yaml"
+          p="${GATE_LOGIN_DIR:-}/parent.yaml"
           if [ -r "$p" ]; then
             GATE_PARENT_KUBECONFIG="$p" bash scripts/gate-parent-job.sh cleanup --out "$RUNNER_TEMP/parent-addresses" \
               || echo "::warning::The Job of this run or its Secrets could not be deleted; the Job deletes itself an hour after it ended."
           fi
-          rm -f "$p"
+      # A warning: part one still seals after it, and the end of release-gate.yaml shreds the folder again and fails if it cannot.
+      - name: Shred the logins of this job
+        if: always()
+        run: |
+          d="${GATE_LOGIN_DIR:-}"
+          [ ! -d "$d" ] || find "$d" -type f -exec shred -fu -- {} + || echo "::warning::$d is not shredded"
 
   outside:
     name: dial the API port and the peer ports from outside
@@ -681,6 +703,24 @@ jobs:
           e="$(bash scripts/gate-parent-job.sh execution "$EXECUTION")"
           echo "execution=$e" >> "$GITHUB_OUTPUT"
           echo "Execution: $e" >> "$GITHUB_STEP_SUMMARY"
+      # In a flight the logins lie in the memory of the check machine, in a folder that ownci flight expire and the end of
+      # release-gate.yaml empty too: a run that is killed leaves none on the disk. Elsewhere the machine ends with the job.
+      - name: Choose the folder of the logins
+        id: logins
+        env:
+          FLIGHT_RUN: ${{ inputs.flight_run }}
+          KEYS: /dev/shm/ownci-train
+        run: |
+          set -euo pipefail
+          if [ -n "$FLIGHT_RUN" ]; then
+            if [ ! -d "$KEYS" ]; then echo "::error::There is no $KEYS on this machine: a flight's logins are written nowhere else."; exit 1; fi
+            d="$KEYS/run/gate"; install -d -m 0700 "$KEYS/run" "$d"
+            find "$d" -type f -exec shred -fu -- {} + # of a run that was killed
+          else
+            d="$RUNNER_TEMP/logins"; install -d -m 0700 "$d"
+          fi
+          echo "dir=$d" >> "$GITHUB_OUTPUT"
+          echo "GATE_LOGIN_DIR=$d" >> "$GITHUB_ENV"
       - name: Write kubeconfigs (never echoed)
         env:
           KA: ${{ secrets.ACCEPTANCE_KUBECONFIG_A }}
@@ -688,9 +728,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KA" ] || [ -z "$KB" ]; then echo "::error::ACCEPTANCE_KUBECONFIG_A/B secrets are not set"; exit 2; fi
-          umask 077; mkdir -p "$RUNNER_TEMP/kube"
-          printf '%s' "$KA" | base64 -d > "$RUNNER_TEMP/kube/a.yaml"
-          printf '%s' "$KB" | base64 -d > "$RUNNER_TEMP/kube/b.yaml"
+          umask 077
+          printf '%s' "$KA" | base64 -d > "$GATE_LOGIN_DIR/a.yaml"
+          printf '%s' "$KB" | base64 -d > "$GATE_LOGIN_DIR/b.yaml"
       - name: "Parent execution: the parent kubeconfig (never echoed)"
         if: steps.mode.outputs.execution == 'parent'
         env:
@@ -698,14 +738,14 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KP" ]; then echo "::error::the secret ACCEPTANCE_PARENT_KUBECONFIG of the environment gate is not set"; exit 2; fi
-          umask 077; mkdir -p "$RUNNER_TEMP/parent"
-          printf '%s' "$KP" | base64 -d > "$RUNNER_TEMP/parent/parent.yaml"
+          umask 077
+          printf '%s' "$KP" | base64 -d > "$GATE_LOGIN_DIR/parent.yaml"
       - name: When the environment was created, and the wait until the hand-over chain has ended
         id: born
         if: steps.mode.outputs.execution == 'hosted'
         env:
-          GATE_KUBECONFIG_A: ${{ runner.temp }}/kube/a.yaml
-          GATE_KUBECONFIG_B: ${{ runner.temp }}/kube/b.yaml
+          GATE_KUBECONFIG_A: ${{ steps.logins.outputs.dir }}/a.yaml
+          GATE_KUBECONFIG_B: ${{ steps.logins.outputs.dir }}/b.yaml
         run: |
           set -uo pipefail
           # The function the Job on the parent runs (gate-parent-job.sh live_wait). Unreachable: no suite.
@@ -732,11 +772,11 @@ jobs:
           # empty, and the check that needs it (FND-G03, D0.11) judges that.
           d="$RUNNER_TEMP/requested"; mkdir -p "$d"
           if [ -n "$KP" ]; then
-            ( umask 077; printf '%s' "$KP" | base64 -d > "$d/parent.yaml" )
+            ( umask 077; printf '%s' "$KP" | base64 -d > "$GATE_LOGIN_DIR/own.yaml" )
           fi
           rc=0
-          GATE_PARENT_KUBECONFIG="$d/parent.yaml" bash scripts/sovereign-lifecycle.sh requested "$DEPLOYMENT_ID" > "$d/values" 2> "$d/reason" || rc=$?
-          rm -f "$d/parent.yaml"
+          GATE_PARENT_KUBECONFIG="$GATE_LOGIN_DIR/own.yaml" bash scripts/sovereign-lifecycle.sh requested "$DEPLOYMENT_ID" > "$d/values" 2> "$d/reason" || rc=$?
+          rm -f "$GATE_LOGIN_DIR/own.yaml"
           cat "$d/values" "$d/reason"
           cat "$d/values" >> "$GITHUB_OUTPUT"
           if [ "$rc" != 0 ]; then
@@ -755,8 +795,8 @@ jobs:
         id: run
         working-directory: candidate
         env:
-          ACCEPT_KUBECONFIG_A: ${{ runner.temp }}/kube/a.yaml
-          ACCEPT_KUBECONFIG_B: ${{ runner.temp }}/kube/b.yaml
+          ACCEPT_KUBECONFIG_A: ${{ steps.logins.outputs.dir }}/a.yaml
+          ACCEPT_KUBECONFIG_B: ${{ steps.logins.outputs.dir }}/b.yaml
           CATALYST_SESSION: ${{ secrets.ACCEPTANCE_CATALYST_SESSION }}
           ACCEPT_MINT: ${{ secrets.ACCEPTANCE_CATALYST_SESSION == '' && '1' || '0' }}
           ACCEPT_MANIFEST: ${{ runner.temp }}/gates.json
@@ -812,21 +852,21 @@ jobs:
             # suite and FND-G07, and prints the record, the log and the result of FND-G07.
             o="$RUNNER_TEMP/parent-live"
             if [ -n "$CATALYST_SESSION" ]; then
-              ( umask 077; printf '%s' "$CATALYST_SESSION" > "$RUNNER_TEMP/parent/session" )
-              export GATE_SESSION_FILE="$RUNNER_TEMP/parent/session"
+              ( umask 077; printf '%s' "$CATALYST_SESSION" > "$GATE_LOGIN_DIR/session" )
+              export GATE_SESSION_FILE="$GATE_LOGIN_DIR/session"
             fi
             # The install's addresses, read here, and the control-plane addresses the job addresses read.
             targets="$(GATE_KUBECONFIG_A="$ACCEPT_KUBECONFIG_A" GATE_KUBECONFIG_B="$ACCEPT_KUBECONFIG_B" \
               bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" targets --env "$ENV_LABEL")" \
               || { echo "::error::The addresses of the install could not be read; no Job was created."; exit 1; }
             echo "Addresses the Job may reach on TCP 6443, 443, 80, 8080 and 8443 and port 53: $targets,$CONTROL_PLANE" >> "$GITHUB_STEP_SUMMARY"
-            GATE_PARENT_KUBECONFIG="$RUNNER_TEMP/parent/parent.yaml" GATE_KUBECONFIG_A="$ACCEPT_KUBECONFIG_A" \
+            GATE_PARENT_KUBECONFIG="$GATE_LOGIN_DIR/parent.yaml" GATE_KUBECONFIG_A="$ACCEPT_KUBECONFIG_A" \
               GATE_KUBECONFIG_B="$ACCEPT_KUBECONFIG_B" GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$GH_TOKEN" \
               CANDIDATE_COMMIT="$GITHUB_SHA" \
               bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" run --mode live --out "$o" --targets "$targets,$CONTROL_PLANE" \
                 --job-image "$JOB_IMAGE" --probe-image "$PROBE_IMAGE"
             prc=$?
-            rm -f "$RUNNER_TEMP/parent/session"
+            rm -f "$GATE_LOGIN_DIR/session"
             if [ "$prc" != 0 ]; then echo "::error::The Job on the parent did not finish its work; its log is above."; exit 1; fi
             echo "born=$(sed -n 's/^born=//p' "$o/outputs")" >> "$GITHUB_OUTPUT"
             echo "hold_until=$(sed -n 's/^hold_until=//p' "$o/outputs" | tail -n 1)" >> "$GITHUB_OUTPUT"
@@ -868,7 +908,7 @@ jobs:
         id: sso
         if: steps.mode.outputs.execution == 'hosted' && steps.run.outputs.not_measured != 'true'
         env:
-          KA: ${{ runner.temp }}/kube/a.yaml
+          KA: ${{ steps.logins.outputs.dir }}/a.yaml
           ENV_LABEL: ${{ env.GATE_ENV }}
           GATE_RUN: ${{ github.run_id }}
         run: |
@@ -948,7 +988,7 @@ jobs:
       - name: "Sign-in check FND-G07: delete the user of this run"
         if: always() && steps.sso.outcome != 'skipped'
         env:
-          KA: ${{ runner.temp }}/kube/a.yaml
+          KA: ${{ steps.logins.outputs.dir }}/a.yaml
           ENV_LABEL: ${{ env.GATE_ENV }}
           GATE_RUN: ${{ github.run_id }}
         run: |
@@ -1019,10 +1059,10 @@ jobs:
             echo "CLD-G12 abort neither the input deployment_id nor the gate record gives the deployment id" > "$d/transcript"
             bash scripts/check-zero-change-plan.sh judge "$d/transcript" "$d/result.json" | tee "$d/check.log"
           else
-            ( umask 077; printf '%s' "$KP" | base64 -d > "$d/parent.yaml" )
+            ( umask 077; printf '%s' "$KP" | base64 -d > "$GATE_LOGIN_DIR/own.yaml" )
             bash scripts/check-zero-change-plan.sh run --deployment "$id" --candidate candidate \
-              --kubeconfig "$d/parent.yaml" --result "$d/result.json" --transcript "$d/transcript" | tee "$d/check.log"
-            rm -f "$d/parent.yaml"
+              --kubeconfig "$GATE_LOGIN_DIR/own.yaml" --result "$d/result.json" --transcript "$d/transcript" | tee "$d/check.log"
+            rm -f "$GATE_LOGIN_DIR/own.yaml"
           fi
           { echo "### Zero-change plan CLD-G12 of deployment ${id:-unknown}"; echo; echo '```'; cat "$d/check.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           python3 scripts/acceptance-gate.py merge-check "candidate/$files" "$d/result.json" --check CLD-G12
@@ -1063,8 +1103,8 @@ jobs:
         if: steps.mode.outputs.execution == 'hosted' && steps.run.outputs.not_measured != 'true' && steps.console_checks.outputs.count != '0'
         working-directory: candidate/products/catalyst/bootstrap/ui
         env:
-          KA: ${{ runner.temp }}/kube/a.yaml
-          KB: ${{ runner.temp }}/kube/b.yaml
+          KA: ${{ steps.logins.outputs.dir }}/a.yaml
+          KB: ${{ steps.logins.outputs.dir }}/b.yaml
           ENV_LABEL: ${{ env.GATE_ENV }}
           GATE_RUN: ${{ github.run_id }}
           # Playwright 1.59 has no Chromium build for ubuntu-latest (26.04 since 2026-11): it takes the 24.04 build,
@@ -1157,7 +1197,7 @@ jobs:
       - name: "Console regression: delete the identities of this run"
         if: always() && steps.console.outcome != 'skipped'
         env:
-          KA: ${{ runner.temp }}/kube/a.yaml
+          KA: ${{ steps.logins.outputs.dir }}/a.yaml
           ENV_LABEL: ${{ env.GATE_ENV }}
           GATE_RUN: ${{ github.run_id }}
         run: |
@@ -1213,11 +1253,11 @@ jobs:
             exit 0
           }
           [ -n "$BROWSER_IMAGE" ] || stop "no browser image could be built for the parent's Job"
-          targets="$(GATE_KUBECONFIG_A="$RUNNER_TEMP/kube/a.yaml" GATE_KUBECONFIG_B="$RUNNER_TEMP/kube/b.yaml" \
+          targets="$(GATE_KUBECONFIG_A="$GATE_LOGIN_DIR/a.yaml" GATE_KUBECONFIG_B="$GATE_LOGIN_DIR/b.yaml" \
             bash scripts/gate-parent-job.sh targets --env "$ENV_LABEL")" || stop "the addresses of the Sovereign could not be read"
           rc=0
-          GATE_PARENT_KUBECONFIG="$RUNNER_TEMP/parent/parent.yaml" \
-            GATE_KUBECONFIG_A="$RUNNER_TEMP/kube/a.yaml" GATE_KUBECONFIG_B="$RUNNER_TEMP/kube/b.yaml" \
+          GATE_PARENT_KUBECONFIG="$GATE_LOGIN_DIR/parent.yaml" \
+            GATE_KUBECONFIG_A="$GATE_LOGIN_DIR/a.yaml" GATE_KUBECONFIG_B="$GATE_LOGIN_DIR/b.yaml" \
             GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$GH_TOKEN" CANDIDATE_COMMIT="$GITHUB_SHA" \
             GATE_BROWSER_CHECKS="$(paste -sd ' ' "$d/checks")" \
             bash scripts/gate-parent-job.sh run --mode browser --out "$o" --targets "$targets,$CONTROL_PLANE" \
@@ -1271,14 +1311,19 @@ jobs:
         if: always() && steps.mode.outputs.execution == 'parent'
         run: |
           set -uo pipefail
-          p="$RUNNER_TEMP/parent/parent.yaml"
+          p="${GATE_LOGIN_DIR:-}/parent.yaml"
           if [ -r "$p" ]; then
             GATE_PARENT_KUBECONFIG="$p" bash scripts/gate-parent-job.sh cleanup --out "$RUNNER_TEMP/parent-live" \
               || echo "::warning::The Job of this run or its Secrets could not be deleted; the Job deletes itself an hour after it ended."
             GATE_PARENT_KUBECONFIG="$p" bash scripts/gate-parent-job.sh cleanup --out "$RUNNER_TEMP/parent-browser" \
               || echo "::warning::The browser Job of this run or its Secrets could not be deleted; the Job deletes itself an hour after it ended."
           fi
-          rm -f "$p" "$RUNNER_TEMP/parent/session"
+      # A warning: part one still seals after it, and the end of release-gate.yaml shreds the folder again and fails if it cannot.
+      - name: Shred the logins of this job
+        if: always()
+        run: |
+          d="${GATE_LOGIN_DIR:-}"
+          [ ! -d "$d" ] || find "$d" -type f -exec shred -fu -- {} + || echo "::warning::$d is not shredded"
       - name: "Part one: seal the partial record in the flight store"
         id: seal
         if: inputs.part == 'one' && steps.run.outputs.plan_result == 'PARTIAL' && steps.run.outputs.not_measured != 'true'
@@ -1497,6 +1542,7 @@ jobs:
             if [ -z "${!v}" ]; then echo "::error::A secret of part two is not set: $v (ACCEPTANCE_KUBECONFIG_A, _B, ACCEPTANCE_OWNER_MAILBOX)"; exit 2; fi
           done
           umask 077; mkdir -p "$PART_KEYS/old"
+          find "$PART_KEYS" -type f -exec shred -fu -- {} + # of a part two that was killed
           # Each old login gets the name of the region that part one read with it: the partial record holds its digest.
           for v in KA KB; do
             printf '%s' "${!v}" | base64 -d > "$PART_KEYS/login"

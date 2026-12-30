@@ -345,8 +345,9 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `end` overwrites and removes every fact. A store already there when a run begins is refused,
   never reused and never removed: a run that did not finish left it, the message names the store,
   the run that began it and when, and `ownci flight end -store <store>` removes it once a person
-  has read it. `expire`, at the start of every workflow on the machine, shreds the logins of a flight and
-  the gate's mailbox file that lay there for 72 hours, says so, and leaves the store's other facts.
+  has read it. `expire`, at the start of every workflow on the machine and at every poll of the first
+  machine, shreds the logins of a flight and the gate's mailbox file that lay there for 72 hours, says
+  so, and leaves the store's other facts.
   `scripts/sovereign-lifecycle.sh` `store`/`stored` use it in place of the artifacts
   API when `OWNCI_FLIGHT_STORE` names the store, as the run `OWNCI_FLIGHT_RUN` names. Only a job
   that runs on the machine itself (a host job) reaches that folder.

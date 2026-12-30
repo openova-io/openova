@@ -25,7 +25,8 @@ package main
 // run-workflow.sh reads the value with `ownci secrets -address-of <file>`.
 //
 // Every other line selected must have its file, or the workflow does not start ("is missing").
-// No other file is opened here: only its size is read.
+// The gate's mailbox file is read and judged too (mailboxAddress). No other file is opened here:
+// only its size is read.
 
 import (
 	"bufio"
@@ -35,10 +36,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // unlessDryRun is the one word a line may carry after its file, and only a line of cutWorkflow.
@@ -55,6 +58,9 @@ const gateOfAnInstallation = "release-gate.yaml"
 
 // addressOnly is the third, and only a line of flightOfAnInstallation may carry it.
 const addressOnly = "address-only"
+
+// ownerMailbox is the secret that is the gate's whole mailbox file.
+const ownerMailbox = "ACCEPTANCE_OWNER_MAILBOX"
 
 // flightOfAnInstallation makes an installation, owned by the address of the gate's mailbox.
 const flightOfAnInstallation = "release-flight.yaml"
@@ -144,8 +150,10 @@ func planSecrets(lines []secretLine, wf string, in inputs, present func(string) 
 	return plan, left, nil
 }
 
-// mailboxAddress is the address the gate's mailbox file names (the base64 of a JSON object with
-// the keys address, imap and password). Its errors never carry what the file holds.
+// mailboxAddress is the address the gate's mailbox file names: the base64 of one JSON object with
+// the keys address, imap (host:port) and password, and, when wanted, user and folder. It refuses
+// what part two of the gate would refuse, a day later, when the installation could not be judged any
+// more. Its errors never carry what the file holds.
 func mailboxAddress(file string) (string, error) {
 	b, err := os.ReadFile(file) //nolint:gosec // G304: the file the list names
 	if err != nil {
@@ -156,10 +164,27 @@ func mailboxAddress(file string) (string, error) {
 		return "", fmt.Errorf("%s is not base64", file)
 	}
 	var m struct {
-		Address string `json:"address"`
+		Address  string `json:"address"`
+		IMAP     string `json:"imap"`
+		User     string `json:"user"`
+		Password string `json:"password"`
+		Folder   string `json:"folder"`
 	}
-	if json.Unmarshal(doc, &m) != nil || !strings.Contains(m.Address, "@") || len(strings.Fields(m.Address)) != 1 || strings.TrimSpace(m.Address) != m.Address {
-		return "", fmt.Errorf("%s names no address (it is the base64 of a JSON object whose key address is one e-mail address)", file)
+	dec := json.NewDecoder(bytes.NewReader(doc))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&m) != nil || dec.More() {
+		return "", fmt.Errorf("%s is not the base64 of one JSON object of address, imap, user, password and folder", file)
+	}
+	host, _, err := net.SplitHostPort(m.IMAP)
+	switch {
+	case !strings.Contains(m.Address, "@") || len(strings.Fields(m.Address)) != 1 || strings.TrimSpace(m.Address) != m.Address:
+		return "", fmt.Errorf("%s names no address (its key address is one e-mail address)", file)
+	case m.Password == "" || strings.ContainsFunc(m.Password, unicode.IsControl):
+		return "", fmt.Errorf("%s names no password of one line", file)
+	case err != nil || host == "":
+		return "", fmt.Errorf("%s names no mail server (its key imap is host:port)", file)
+	case strings.ContainsFunc(m.IMAP+m.User+m.Folder, unicode.IsControl):
+		return "", fmt.Errorf("%s has a value that is not one line", file)
 	}
 	return m.Address, nil
 }
@@ -220,7 +245,7 @@ func runSecrets(args []string, stdout, stderr io.Writer) int {
 			_, err = fmt.Fprintln(stdout, a)
 		}
 		if err != nil {
-			return refuse("run-workflow: the address of the gate's mailbox: " + err.Error())
+			return refuse("run-workflow: the gate's mailbox: " + err.Error())
 		}
 		return 0
 	}
@@ -239,6 +264,14 @@ func runSecrets(args []string, stdout, stderr io.Writer) int {
 	plan, left, err := planSecrets(lines, *wf, in, fileHasContent)
 	if err != nil {
 		return refuse(err.Error())
+	}
+	for _, p := range plan {
+		if p.name != ownerMailbox {
+			continue
+		}
+		if _, err := mailboxAddress(p.file); err != nil {
+			return refuse("run-workflow: the gate's mailbox: " + err.Error())
+		}
 	}
 	if len(left) > 0 {
 		how := "dry"

@@ -109,6 +109,8 @@
 #
 # Environment of run and cleanup (files are never printed):
 #   GATE_PARENT_KUBECONFIG   the kubeconfig of the access (secret ACCEPTANCE_PARENT_KUBECONFIG)
+#   GATE_LOGIN_DIR           the folder of the logins (in a flight in memory): the Secrets of the run are written there
+#                            until they are created. Default: the folder of --out
 #   GATE_KUBECONFIG_A, _B    the kubeconfigs of the regions that start as Primary and as Standby
 #   GATE_SESSION_FILE        optional: an owner session (secret ACCEPTANCE_CATALYST_SESSION)
 #   GATE_PULL_USER, GATE_PULL_TOKEN   the credential the node pulls the images with
@@ -496,10 +498,10 @@ PY
 # ---------------------------------------------------------------- manifests
 # manifests MODE NAME JOB_IMAGE PROBE_IMAGE OUTDIR: writes secret.json, pull.json (when a pull
 # credential is set), job.json and resources (one line: what the Pod requests and its limits). Only
-# secret.json and pull.json hold a credential; they are written with mode 600 and removed by the
-# caller once created. Exit 2 when GATE_RESOURCES is not valid. The deadline of a live Job is 320
-# minutes as before plus 750 for the worst case of the child walk (SOV-G15), 10 minutes under the
-# timeout of the job live of foundation-gate.yaml.
+# secret.json and pull.json hold a credential; they are written to GATE_LOGIN_DIR (default OUTDIR)
+# with mode 600 and removed by the caller once created. Exit 2 when GATE_RESOURCES is not valid. The
+# deadline of a live Job is 320 minutes as before plus 750 for the worst case of the child walk
+# (SOV-G15), 10 minutes under the timeout of the job live of foundation-gate.yaml.
 manifests() {
   local res
   res="$(resources_json)" || return 2
@@ -524,7 +526,8 @@ sess = os.environ.get("GATE_SESSION_FILE", "")
 data["session"] = b64(read(sess).strip()) if sess and os.path.isfile(sess) else ""
 secret = {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
           "metadata": {"name": name, "namespace": "acceptance-gate", "labels": labels}, "data": data}
-json.dump(secret, open(os.path.join(out, "secret.json"), "w"))
+logins = os.environ.get("GATE_LOGIN_DIR") or out
+json.dump(secret, open(os.path.join(logins, "secret.json"), "w"))
 pull_name = ""
 user, token = os.environ.get("GATE_PULL_USER", ""), os.environ.get("GATE_PULL_TOKEN", "")
 if user and token:
@@ -534,7 +537,7 @@ if user and token:
     pull = {"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/dockerconfigjson",
             "metadata": {"name": pull_name, "namespace": "acceptance-gate", "labels": labels},
             "data": {".dockerconfigjson": b64(json.dumps(cfg).encode())}}
-    json.dump(pull, open(os.path.join(out, "pull.json"), "w"))
+    json.dump(pull, open(os.path.join(logins, "pull.json"), "w"))
 paths = {"ACCEPT_KUBECONFIG_A", "ACCEPT_KUBECONFIG_B", "ACCEPT_MANIFEST", "ACCEPT_REPO_ROOT", "ACCEPT_RECORD_DIR"}
 fixed = ["ENV_LABEL", "GATE_RUN", "CANDIDATE_COMMIT", "CANDIDATE_ID", "GITHUB_ACTIONS", "GITHUB_WORKFLOW_REF", "GITHUB_RUN_ID",
          "GITHUB_RUN_ATTEMPT", "GATE_DISCOVERY", "GATE_BROWSER_CHECKS"]
@@ -751,24 +754,25 @@ cmd_run() {
     [ -r "${!v:-}" ] || die "$v is not a readable file"
   done
   mkdir -p "$RUN_OUT"
+  RUN_LOGINS="${GATE_LOGIN_DIR:-$RUN_OUT}"
   local name
   name="gate-${GITHUB_RUN_ID:-0}-${GITHUB_RUN_ATTEMPT:-1}-$mode-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
   printf '%s\n' "$name" > "$RUN_OUT/name"
-  trap 'rm -f "$RUN_OUT/secret.json" "$RUN_OUT/secret.json.new" "$RUN_OUT/pull.json"; cleanup_names "$RUN_OUT"' EXIT
+  trap 'rm -f "$RUN_LOGINS/secret.json" "$RUN_LOGINS/secret.json.new" "$RUN_LOGINS/pull.json"; cleanup_names "$RUN_OUT"' EXIT
   manifests "$mode" "$name" "$jimg" "${pimg:-none}" "$RUN_OUT" || die "the manifests could not be written"
   if [ "$mode" = update ]; then # the run's pull credential, as the key pull of the Secret of the run (FND-076)
-    ( umask 077; jq --slurpfile p "$RUN_OUT/pull.json" '.data.pull = $p[0].data[".dockerconfigjson"]' "$RUN_OUT/secret.json" > "$RUN_OUT/secret.json.new" ) \
-      && mv "$RUN_OUT/secret.json.new" "$RUN_OUT/secret.json" || die "the pull credential could not be added to the Secret of the run"
+    ( umask 077; jq --slurpfile p "$RUN_LOGINS/pull.json" '.data.pull = $p[0].data[".dockerconfigjson"]' "$RUN_LOGINS/secret.json" > "$RUN_LOGINS/secret.json.new" ) \
+      && mv "$RUN_LOGINS/secret.json.new" "$RUN_LOGINS/secret.json" || die "the pull credential could not be added to the Secret of the run"
   fi
   policy_json "$name" "$targets" > "$RUN_OUT/policy.json"
   pk create -f "$RUN_OUT/policy.json" > /dev/null \
     || die "the NetworkPolicy of the run could not be created: the Role of the gate needs create, get and delete on networkpolicies (scripts/gate-parent-access.yaml)"
   echo "gate-parent-job: created the NetworkPolicy $name: the Pods of the Job may reach TCP 6443, 443, 80, 8080 and 8443 and UDP and TCP 53 of $targets and nothing else but DNS" >&2
-  pk create -f "$RUN_OUT/secret.json" > /dev/null || die "the Secret of the run could not be created"
-  rm -f "$RUN_OUT/secret.json"
-  if [ -s "$RUN_OUT/pull.json" ]; then
-    pk create -f "$RUN_OUT/pull.json" > /dev/null || die "the pull Secret of the run could not be created"
-    rm -f "$RUN_OUT/pull.json"
+  pk create -f "$RUN_LOGINS/secret.json" > /dev/null || die "the Secret of the run could not be created"
+  rm -f "$RUN_LOGINS/secret.json"
+  if [ -s "$RUN_LOGINS/pull.json" ]; then
+    pk create -f "$RUN_LOGINS/pull.json" > /dev/null || die "the pull Secret of the run could not be created"
+    rm -f "$RUN_LOGINS/pull.json"
   fi
   pk create -f "$RUN_OUT/job.json" > /dev/null || die "the Job could not be created"
   local created
@@ -2111,7 +2115,7 @@ STUB
   refuse="$(step_body 'Refuse a store of another flight')" gone="$(step_body 'Shred the parent kubeconfig')" keep="$(step_body 'Shred the mailbox file and end the flight store')"
   facts() { rm -rf "$gs"; mkdir -p "$gs/held"; echo flight-1 > "$gs/.run"; touch "$gs/held/parent-kubeconfig" "$gs/held/owner-mailbox"; while [ $# -gt 1 ]; do printf '%s' "$2" > "$gs/$1"; shift 2; done; }
   gated() { # gated PART: the job store of a dispatch with it
-    ( export PART="$1" FLIGHT_RUN=flight-1 ID=d1 CANDIDATE_ID=c1 LABEL=envone HOLD_HOURS="${HOURS-15}" CAPABILITIES="${CAPS-two-clouds}" PREVIOUS_ID="${PREV-}" PREVIOUS_ORPHANS="" PREFLIGHT="" NODES="${NODES-}" PROVIDERS="" DISCOVERY="${DISC-false}" OWNCI_FLIGHT_STORE="$gs"; bash --noprofile --norc -eo pipefail -c "$refuse" ) > "$T/part/out" 2>&1
+    ( export PART="$1" FLIGHT_RUN=flight-1 ID=d1 CANDIDATE_ID=c1 LABEL=envone HOLD_HOURS="${HOURS-15}" CAPABILITIES="${CAPS-two-clouds}" PREVIOUS_ID="${PREV-}" PREVIOUS_ORPHANS="" PREFLIGHT="" NODES="${NODES-}" PROVIDERS="" DISCOVERY="${DISC-false}" KEYS="$gs/held" OWNCI_FLIGHT_STORE="$gs"; bash --noprofile --norc -eo pipefail -c "$refuse" ) > "$T/part/out" 2>&1
   }
   at() { date -u -d "@$(( $(date +%s) + $1 * 60 ))" +%Y-%m-%dT%H:%M:%SZ; }
   local flight=(deployment_id d1 candidate_id c1 env envone hold_hours 15 capabilities two-clouds)
@@ -2121,6 +2125,10 @@ STUB
   facts "${flight[@]}" part one; gated '' && u="$u whole-of-two-parts"; gated one || u="$u one"; gated two && u="$u two-first"
   HOURS=14 gated one && u="$u other-hours"; HOURS='' gated one && u="$u no-hours"
   facts "${flight[@]}" part one partial_sha256 0a hold_until "$(at 200)" partial_record x; gated one && u="$u one-twice"; gated two || u="$u two"; gated three && u="$u three"
+  # A run that was killed never reached the job end: the store still holds what it had noted.
+  facts "${flight[@]}" part one part_one_began 2025-11-20T01:00:00Z; gated one && u="$u one-after-a-kill"
+  grep -q 'began at 2025-11-20T01:00:00Z and its run was cut before it sealed' "$T/part/out" || u="$u one-after-a-kill-unsaid"; gated two && u="$u two-after-a-killed-one"
+  facts "${flight[@]}" part one part_one_began x partial_sha256 0a hold_until "$(at 200)" partial_record x part_two_began x; gated two || u="$u two-after-a-kill"
   facts "${flight[@]}" part one; DISC=true gated one && u="$u one-as-discovery"; grep -q 'discovery=true with part=one' "$T/part/out" || u="$u one-as-discovery-unsaid"
   rm -rf "$gs"; gated one && u="$u one-without-a-store"; grep -q 'part=one and there is no flight store' "$T/part/out" || u="$u one-without-a-store-unsaid"
   ID='' CANDIDATE_ID='' LABEL='' HOURS='' CAPS='' gated '' || u="$u whole-alone-without-a-store"
@@ -2129,7 +2137,7 @@ STUB
   facts "${flight[@]}" part one partial_sha256 0a hold_until "$(at 300)" partial_record x; gated two && u="$u two-too-early"
   facts "${flight[@]}" part one partial_sha256 0a hold_until soon partial_record x; gated two && u="$u two-without-end"
   facts deployment_id d2 candidate_id c1 env envone hold_hours 15 partial_sha256 0a hold_until "$(at 100)"; gated two && u="$u two-of-another"
-  [ -z "$u" ]; ok $? "release-gate: a whole run of an installation in two parts, a second part one, and a part two without part one, too early, of another installation or with other hours than the flight sent are refused, and so are part one without a pause or without a store, and either part as a discovery run$u"
+  [ -z "$u" ]; ok $? "release-gate: a whole run of an installation in two parts, a second part one (also after a part one that was killed once it had begun), and a part two without part one, too early, of another installation or with other hours than the flight sent are refused, and so are part one without a pause or without a store, and either part as a discovery run; a second part two after one that was killed is accepted$u"
   u='' # every fact that the flight did not hand over and the dispatch names
   facts deployment_id d1 candidate_id c1 env envone hold_hours 15; gated '' && u="$u capabilities"; CAPS='' gated '' || u="$u none-named"
   facts deployment_id d1 env envone hold_hours 15 capabilities two-clouds; gated '' && u="$u candidate"
@@ -2159,9 +2167,33 @@ STUB
   ( export STORE="$gs" FLIGHT_RUN=flight-1; bash --noprofile --norc -eo pipefail -c "$began" ) > "$T/part/out" 2>&1 && [ -s "$gs/part_one_began" ] || u="$u began"
   ended one || u="$u one-not-sealed"; rm -rf "$gs"; gated one && u="$u one-played-again-after-it-began"
   facts "${flight[@]}" part one partial_record x; stays one || u="$u one-sealed"; stays two || u="$u two-not-begun"
-  printf 1 > "$gs/part_two_began"; mkdir -p "$gs/held/part-two/old"; touch "$gs/held/part-two/mailbox" "$gs/held/part-two/old/r.kubeconfig"; ended two || u="$u two"
+  printf 1 > "$gs/part_two_began"; mkdir -p "$gs/held/part-two/old" "$gs/held/run/gate"; touch "$gs/held/run/gate/a.yaml" "$gs/held/part-two/mailbox" "$gs/held/part-two/old/r.kubeconfig"; ended two || u="$u two"
   facts "${flight[@]}"; ended '' || u="$u whole"
   [ -z "$u" ]; ok $? "release-gate: only a sealed part one, a part one that did not begin to judge (it can be played again) and a part two that did not open it, keep the store and the mailbox file; the parent kubeconfig stays at no end, and every other end shreds everything$u"
+  # The logins that the jobs addresses and live write: in a flight in memory, below a folder that expire and the job end empty.
+  local fg="$TOOLS/.github/workflows/foundation-gate.yaml" folder j
+  folder="$(rg="$fg" step_body 'Choose the folder of the logins')"
+  chosen() { # chosen FLIGHT-RUN KEYS: that step; what it wrote for the steps after it
+    rm -rf "$T/part/rt"; mkdir -p "$T/part/rt"
+    ( export FLIGHT_RUN="$1" KEYS="$2" RUNNER_TEMP="$T/part/rt" GITHUB_OUTPUT="$T/part/rt/o" GITHUB_ENV="$T/part/rt/e"; bash --noprofile --norc -eo pipefail -c "$folder" ) > "$T/part/out" 2>&1 \
+      && [ "$(sed -n 's/^dir=//p' "$T/part/rt/o")" = "$3" ] && [ "$(sed -n 's/^GATE_LOGIN_DIR=//p' "$T/part/rt/e")" = "$3" ] && [ "$(stat -c %a "$3")" = 700 ]
+  }
+  u=''
+  [ -n "$folder" ] || u="$u no-text"
+  mkdir -p "$T/part/shm/run/gate"; touch "$T/part/shm/run/gate/b.yaml"
+  chosen flight-1 "$T/part/shm" "$T/part/shm/run/gate" && [ ! -e "$T/part/shm/run/gate/b.yaml" ] || u="$u flight"
+  chosen flight-1 "$T/part/none" "$T/part/none/run/gate" && u="$u no-memory-folder"
+  chosen '' "$T/part/none" "$T/part/rt/logins" || u="$u elsewhere"
+  for j in addresses live; do
+    awk -v j="  $j:" '$0 == j {f = 1; next} f && /^  [a-z_]+:$/ {exit} f' "$fg" > "$T/part/job"
+    # Every line that writes a login, but the sessions of the hosted steps: none runs in a flight, which is in parent execution.
+    grep -E 'base64 -d >|"\$CATALYST_SESSION" >' "$T/part/job" > "$T/part/writes"
+    [ "$(grep -c . "$T/part/writes")" = "$([ "$j" = live ] && echo 6 || echo 3)" ] || u="$u $j-writes"
+    ! grep -vE '> "\$(GATE_LOGIN_DIR|l)/[a-z]+(\.yaml)?"' "$T/part/writes" || u="$u $j-elsewhere"
+    ! grep -nE '(RUNNER_TEMP|runner\.temp \}\})/(kube|parent)/' "$T/part/job" || u="$u $j-old-folder"
+    [ "$(awk '/KEYS: / {print $2; exit}' "$T/part/job")" = /dev/shm/ownci-train ] && [ "$(grep -c '^      - name: Shred the logins of this job$' "$T/part/job")" = 1 ] || u="$u $j-shred"
+  done
+  [ -z "$u" ]; ok $? "foundation-gate: in a flight every login of the jobs addresses and live is written in memory, never on the disk of the check machine; what a killed run left there goes first$u"
   logins="$(rg="$TOOLS/.github/workflows/foundation-gate.yaml" step_body "\"Part two: the gate's mailbox and the logins that must be refused (never echoed)\"")"
   named() { # named PARTIAL-JSON: the step that lays the old logins down for part two
     rm -rf "$T/part/two"; mkdir -p "$T/part/two"; printf '%s' "$1" > "$T/part/logins.json"
@@ -2384,7 +2416,7 @@ STUB
   ok $? "outside-addresses: a program that is not there is an error, the older way is not taken"
   body="$(awk '/^ +for r in a b; do$/ {f = 1; b = ""} f {sub(/^            /, ""); b = b $0 "\n"} f && /gate-parent-job.sh outside-addresses/ {printf "%s", b; exit}' "$wf")"
   # wb OUT [NAME=VALUE]: that text, as GitHub runs it, with the outputs it wrote
-  wb() { ( cd "$TOOLS" && d="$T/$1" && mkdir -p "$d" && cp "$T/sec/ka" "$d/a.yaml" && cp "$T/sec/kb" "$d/b.yaml" && export d "${@:2}" \
+  wb() { ( cd "$TOOLS" && d="$T/$1" && mkdir -p "$d" && cp "$T/sec/ka" "$d/a.yaml" && cp "$T/sec/kb" "$d/b.yaml" && export d l="$d" "${@:2}" \
     && bash --noprofile --norc -euo pipefail -c "$body"$'\n''cat "$o/outputs"' ) > "$T/$1.out" 2>&1; }
   wb w10; [ -n "$body" ] && grep -qx 'list=203.0.113.1,192.0.2.44' "$T/w10.out" && grep -q '^way=the program of the commit under test' "$T/w10.out"
   ok $? "workflow: a run on its own machine reads the same addresses"
@@ -2513,6 +2545,14 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
   parse_log "$T/noend.txt" "$T/p4" 2>/dev/null; [ $? = 1 ]; ok $? "files: a block without its end fails"
   { echo "GATE-FILE-BEGIN ../escape $(sha256sum < "$T/payload" | cut -c1-64)"; base64 -w 76 < "$T/payload"; echo "GATE-FILE-END ../escape"; echo GATE-DONE; } > "$T/esc.txt"
   parse_log "$T/esc.txt" "$T/p5" 2>/dev/null; [ $? = 1 ] && [ ! -e "$T/escape" ]; ok $? "files: a path outside the folder is refused"
+
+  # the Secrets of a run hold the logins: with GATE_LOGIN_DIR they are written there alone, also for a moment
+  reset_stub; mkdir -p "$T/ld"
+  ( export GATE_KUBECONFIG_A="$T/ka" GATE_KUBECONFIG_B="$T/kb" GATE_TOOLS="$T/tools" GITHUB_RUN_ID=42 ENV_LABEL=hw307 GATE_LOGIN_DIR="$T/ld" GATE_PULL_USER=bot GATE_PULL_TOKEN=pull-token-jkl
+    TOOLS="$T/tools" cmd_run --mode live --out "$T/r0" --targets "$TG" --job-image "$JI" --probe-image "$PI" ) > "$T/r0.out" 2>&1 \
+    && [ "$(grep -o 'create -f [^ ]*' "$T/calls" | paste -sd' ' -)" = "create -f $T/r0/policy.json create -f $T/ld/secret.json create -f $T/ld/pull.json create -f $T/r0/job.json" ] \
+    && [ -z "$(find "$T/ld" -type f)" ]
+  ok $? "run: the Secrets are written to the folder of the logins, not beside the output, and are gone after it"
 
   # a whole run against the stand-in parent: created, streamed, read, deleted
   reset_stub

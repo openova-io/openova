@@ -516,7 +516,7 @@ func TestAMissingRobotLoginRefusesTheWarmUpByName(t *testing.T) {
 			robot = file
 			continue
 		}
-		writeFile(t, file, "x")
+		writeFile(t, file, secretText(l.file))
 	}
 	if robot == "" {
 		t.Fatal("push-secrets.txt gives the robot's login to none of the warm-up and its callers")
