@@ -100,8 +100,8 @@ const (
 // core/controllers/pkg/upstream, which this module does not import.
 var candidateID = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}$`)
 
-// Main parses the flags of upstream-flip, commits the flip and waits for
-// every region's sources and packages.
+// Main parses the flags of upstream-flip, commits the flip, or with --back the
+// way back, and waits for every region's sources and packages.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	fs := flag.NewFlagSet("upstream-flip", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -112,11 +112,12 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	kubeconfigs := fs.String("kubeconfig-dir", "/secondary-kubeconfigs", "folder of one <region>.yaml kubeconfig per peer region; absent or empty: none")
 	timeout := fs.Duration("timeout", 30*time.Minute, "how long to wait for every source and package")
 	interval := fs.Duration("interval", 20*time.Second, "time between two checks")
+	back := fs.Bool("back", false, "take the flip back: every region consumes the registry it came from")
 	err := fs.Parse(args)
 	owner, name, _ := strings.Cut(*repo, "/")
 	if err != nil || *fqdn == "" || *gitURL == "" || *tokenFile == "" || fs.NArg() != 0 || owner == "" || name == "" ||
 		strings.Contains(name, "/") || *timeout <= 0 || *interval <= 0 {
-		return nil, errors.New("usage: upstream-flip --fqdn <fqdn> --git-url <url> --git-token-file <file> [--repo <owner>/<name>] [--kubeconfig-dir <dir>] [--timeout <d>] [--interval <d>]")
+		return nil, errors.New("usage: upstream-flip --fqdn <fqdn> --git-url <url> --git-token-file <file> [--repo <owner>/<name>] [--kubeconfig-dir <dir>] [--timeout <d>] [--interval <d>] [--back]")
 	}
 	token, err := os.ReadFile(*tokenFile)
 	if err != nil {
@@ -140,7 +141,11 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	return run(ctx, w, gitwrite.Repo{Owner: owner, Name: name}, *fqdn, targets, time.Now().Add(*timeout), *interval)
+	step := run
+	if *back {
+		step = runBack
+	}
+	return step(ctx, w, gitwrite.Repo{Owner: owner, Name: name}, *fqdn, targets, time.Now().Add(*timeout), *interval)
 }
 
 // run gives every target the registry's chain, commits the flip, then waits
@@ -318,6 +323,10 @@ func flipDocument(b []byte, changeID string) ([]byte, [2]string, bool, error) {
 	origin, _ := data[keyOrigin].(string)
 	hosts := [2]string{origin, local}
 	want := map[string]string{keyConsume: consumeLocal, keyHost: local, keyScheme: schemeLocal}
+	before, err := snapshot(data, documentFields)
+	if err != nil {
+		return nil, [2]string{}, false, err
+	}
 	changed := false
 	for k, v := range want {
 		if data[k] != v {
@@ -328,6 +337,11 @@ func flipDocument(b []byte, changeID string) ([]byte, [2]string, bool, error) {
 		return nil, hosts, false, nil
 	}
 	annotate(meta, changeID)
+	if before[keyConsume] != consumeLocal {
+		if err := keep(meta, record{Fields: before}); err != nil {
+			return nil, [2]string{}, false, err
+		}
+	}
 	out, err := yaml.Marshal(cm)
 	if err != nil {
 		return nil, [2]string{}, false, err
@@ -370,6 +384,10 @@ func flipCatalog(b, document []byte, running, changeID string) ([]byte, bool, er
 	if path == "" {
 		return nil, false, fmt.Errorf("the region's variables document has no value %s, so the kit's place in its own registry is unknown", keyReleasePath)
 	}
+	before, err := snapshot(spec, catalogFields)
+	if err != nil {
+		return nil, false, err
+	}
 	changed := false
 	set := func(m map[string]interface{}, k, v string) {
 		if m[k] != v {
@@ -398,6 +416,12 @@ func flipCatalog(b, document []byte, running, changeID string) ([]byte, bool, er
 		return nil, false, nil
 	}
 	annotate(meta, changeID)
+	if was, _ := before["url"].(string); host(was) != vars.Data[keyLocal] {
+		tag, _ := ref["tag"].(string)
+		if err := keep(meta, record{Fields: before, Tag: tag}); err != nil {
+			return nil, false, err
+		}
+	}
 	out, err := yaml.Marshal(o)
 	return out, err == nil, err
 }

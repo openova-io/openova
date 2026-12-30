@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
@@ -77,6 +78,8 @@ func recordWaitFixture(t *testing.T, budget string) (*Handler, *fakek8s.Clientse
 	ob, _ := newFakeOpenbao(t)
 	h.openbao = ob
 	retryCallStore(t, h)
+	settledRegions(t, h)
+	h.coreFactory = func(string) (kubernetes.Interface, error) { return fakek8s.NewSimpleClientset(), nil }
 	if h.resolveCutoverDeployment() != nil {
 		t.Fatal("fixture already holds a deployment record")
 	}

@@ -1,7 +1,7 @@
 chart_lines=5888
 chart_mutations=26
 chart_git_push=0
-sequencer_lines=6111
+sequencer_lines=6081
 child_client_sites=3
 twin_helm_only=17
 twin_kustomize_only=1

@@ -28,6 +28,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
@@ -125,6 +126,30 @@ var (
 		}
 	}
 )
+
+// AskLocal asks a region's nodes for the registry files of the local registry
+// and tells whether it wrote the request. The DaemonSet writes the file that
+// registriesYamlActive names; only the nodes' acks prove it.
+//
+// onlyIfNeverAsked: the step before the request was done in an earlier run. An
+// engine that ended between the two left the first value, and nothing else asks
+// again. Any other value stays: "rollback" is the operator's own.
+func AskLocal(ctx context.Context, r Region, onlyIfNeverAsked bool) (bool, error) {
+	maps := r.Client.CoreV1().ConfigMaps(r.NS)
+	if onlyIfNeverAsked {
+		cm, err := maps.Get(ctx, r.Status, metav1.GetOptions{})
+		if err != nil {
+			return false, fmt.Errorf("read the status ConfigMap %s/%s: %w", r.NS, r.Status, err)
+		}
+		if active := cm.Data["registriesYamlActive"]; active != "" && active != "v1" {
+			return false, nil
+		}
+	}
+	if _, err := maps.Patch(ctx, r.Status, types.MergePatchType, []byte(`{"data":{"registriesYamlActive":"v2"}}`), metav1.PatchOptions{}); err != nil {
+		return false, fmt.Errorf("write the status ConfigMap %s/%s: %w", r.NS, r.Status, err)
+	}
+	return true, nil
+}
 
 // StatusEvidence reads registriesYamlActive in a region's status ConfigMap.
 func StatusEvidence(ctx context.Context, r Region) (map[string]string, string, error) {

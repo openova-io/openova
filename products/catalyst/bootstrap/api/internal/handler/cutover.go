@@ -129,11 +129,13 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverphase"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverready"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/registrypivot"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/retrycall"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wayback"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -1451,14 +1453,12 @@ func waitForDaemonSetReady(ctx context.Context, deps *cutoverDeps, dsName string
 	})
 }
 
-// waitForRegistryPivotNodeAcks blocks until every node the DaemonSet schedules
-// acked one of accepted in the status ConfigMap (#3671): a Ready DaemonSet
-// alone would pass even if a node still held the v1 (mothership) file.
-func waitForRegistryPivotNodeAcks(ctx context.Context, deps *cutoverDeps, dsName string, accepted []string) error {
-	primary := registrypivot.Region{Name: "primary", Client: deps.core, NS: deps.ns, DS: dsName, Status: cutoverStatusConfigMapName()}
-	return registrypivot.AwaitAcks(ctx, cutoverDaemonSetTimeout(), func(context.Context) ([]registrypivot.Region, []string) {
-		return []registrypivot.Region{primary}, nil
-	}, accepted, cutoverAckTolerance())
+// waitForRegistryPivotNodeAcks is the wait of registry-pivot (#3671): in EVERY
+// region every node acked v2 or local-only. A Ready DaemonSet alone would pass
+// with a node on the v1 (mothership) file, and the flip that follows commits
+// for every region at once.
+func waitForRegistryPivotNodeAcks(ctx context.Context, regions registrypivot.RegionsFunc) error {
+	return registrypivot.AwaitAcks(ctx, cutoverDaemonSetTimeout(), regions, registrypivot.Pivoted(), cutoverAckTolerance())
 }
 
 // envCutoverAckTolerance is the number of registry-pivot nodes allowed to miss
@@ -1659,6 +1659,48 @@ func (h *Handler) acquireCutoverEngineLeaseForRun(ctx context.Context, deps *cut
 	}
 }
 
+// cutoverWayBack is the way back of one engine run (package wayback).
+func cutoverWayBack(h *Handler, deps *cutoverDeps, steps []cutoverStep, runEpoch int64, bus *cutoverBroadcaster) wayback.Run {
+	back, bound := cutoverStep{}, time.Duration(0)
+	for _, s := range steps {
+		bound = max(bound, cutoverStepDeadline(s))
+		if s.stepName == cutoverStepUpstreamFlip {
+			back = s
+		}
+	}
+	back.stepName = wayback.GitStep
+	return wayback.Run{
+		Status:  func(ctx context.Context) (map[string]string, error) { return readCutoverStatus(ctx, deps) },
+		Record:  func(ctx context.Context, p map[string]string) error { return patchCutoverStatus(ctx, deps, p) },
+		Regions: pivotRegions(deps, h.resolveCutoverDeployment, h.coreFactory),
+		Timeout: cutoverDaemonSetTimeout(),
+		Now:     time.Now,
+		Settle:  wayback.Jobs{Core: deps.core, NS: deps.ns, Bound: bound}.Settle,
+		Drop:    func(ctx context.Context, step string) error { return deleteCutoverJobsForStep(ctx, deps, step) },
+		Git: func(ctx context.Context) (err error) {
+			if back.podSpec, err = wayback.PodSpec(back.podSpec); err != nil {
+				return err
+			}
+			if err = h.runCutoverStep(ctx, deps, back, runEpoch, true, true); errors.Is(err, errCutoverEngineYielded) {
+				return context.Canceled
+			}
+			return err
+		},
+		Clear: func(ctx context.Context) error {
+			for _, s := range append([]cutoverStep{back}, steps...) {
+				if err := deleteCutoverJobsForStep(ctx, deps, s.stepName); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		Say: func(level, message string) {
+			h.publishCutoverEvent(bus, cutoverEvent{Phase: cutoverPhaseStepFinished, Level: level, Step: wayback.Step, Message: message})
+			h.log.Info("cutover: way back", "level", level, "detail", message)
+		},
+	}
+}
+
 func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, steps []cutoverStep, opts cutoverRunOpts) {
 	bus := h.cutoverBusFor()
 	defer bus.endRun()
@@ -1812,34 +1854,35 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		h.log.Info("cutover: snapshot-step judgement", "detail", notice)
 	}
 
-	// ── #5359 secondary-region credential bridge ────────────────────────
-	// Materialize every secondary region's kubeconfig into the
-	// cutover-secondary-kubeconfigs Secret BEFORE any step runs, so the
-	// chart's region-B legs (steps 05/06/08, chart 0.1.151) can pivot +
-	// deny-egress-prove the secondary cluster(s) via `kubectl
-	// --kubeconfig`. Runs on every entry (fresh fire, auto-trigger,
-	// resume) — idempotent. FAIL-LOUD: a multi-region deployment whose
-	// secondary kubeconfigs cannot all be materialized aborts here —
-	// running the chain anyway would re-mint the exact #5359 false
-	// positive (cc=true with region-B still tethered to github/ghcr). A record
-	// that has not arrived yet is waited for, within a bound (cutoverrecord).
+	// #5359: every further region's kubeconfig goes into one Secret before any
+	// step runs, and all of them or the cutover does not start. A record that has
+	// not arrived yet is waited for, within a bound (cutoverrecord). Then every
+	// region must run the primary's release and be settled (cutoverready).
 	nSecondaries, err := cutoverrecord.Wait{StartedAt: priorStatus["cutoverStartedAt"], ImportBudget: handoverExportBudget(), Arrived: h.deploymentRecordArrived.C(), Log: h.log,
 		Waiting: func(msg string) {
 			h.publishCutoverEvent(bus, cutoverEvent{Phase: cutoverPhaseStarted, Level: "info", Message: msg})
 		},
 	}.Run(ctx, func() (int, error) { return h.materializeSecondaryKubeconfigsSecret(ctx, deps) })
+	if err == nil {
+		err = cutoverready.Run(ctx, priorStatus, func(core func(string) (kubernetes.Interface, error)) registrypivot.RegionsFunc {
+			return pivotRegions(deps, h.resolveCutoverDeployment, core)
+		}, h.coreFactory, h.dynamicFactory)
+	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return // yielded, not failed: the next Pod's resume asks again
+		}
 		finishedAt := time.Now().UTC()
 		_ = patchCutoverStatus(ctx, deps, map[string]string{
 			"currentStep": "",
-			"failedStep":  "secondary-kubeconfigs",
+			"failedStep":  cutoverready.StepOf(err),
 			"lastError":   err.Error(),
 		})
 		h.publishCutoverEvent(bus, cutoverEvent{
 			Time:    finishedAt.Format(time.RFC3339),
 			Phase:   cutoverPhaseStepFailed,
 			Level:   "error",
-			Message: fmt.Sprintf("secondary-region kubeconfig materialization failed — cutover aborted before step 1 (#5359): %v", err),
+			Message: fmt.Sprintf("cutover not started, a further region is not ready (#5359): %v", err),
 		})
 		return
 	} else if nSecondaries > 0 {
@@ -1851,28 +1894,39 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		})
 	}
 
-	// priorStatus (read above, before the seed) is the durable record used
-	// for resume-after-restart: if a previous run completed step 1 and 2
-	// then crashed before step 3, a fresh /start picks up at step 3. The
-	// seed never touches the per-step rows, so the snapshot read at the top
-	// is the correct skip-success basis.
-
-	// Project the Cutover group + a pending step Job per discovered step
-	// (with the linear dependsOn chain) into the jobs/activity store so
-	// the console /jobs canvas surfaces the EXECUTION — not just the
-	// dormant chart-install row (issue #3646). Best-effort; never blocks
-	// the cutover. Re-projecting the durable prior results first means a
-	// resume already shows the real per-step states before this run's
-	// transitions land.
+	// Project the group and one Job per step into the console's /jobs (#3646).
 	h.projectCutoverResumeSeedSteps(activityStepsFromCutover(steps, nil), priorStatus)
 
+	// The owner's request to take the cutover back is served between two steps.
+	takenBack := func() bool {
+		return cutoverWayBack(h, deps, steps, runEpoch, bus).Do(ctx)
+	}
+	// harbor-prewarm filled the local Harbor: the first region's nodes are asked
+	// for its registry files (#3671), again after a skipped step if they never were.
+	askForLocalFiles := func(step string, skipped bool) {
+		if step != cutoverStepHarborPrewarm {
+			return
+		}
+		first := registrypivot.Region{Name: "primary", Client: deps.core, NS: deps.ns, Status: cutoverStatusConfigMapName()}
+		if asked, err := registrypivot.AskLocal(ctx, first, skipped); err != nil {
+			h.log.Warn("cutover: the first region was not asked for the local registry files", "err", err)
+		} else if asked {
+			h.publishCutoverEvent(bus, cutoverEvent{
+				Time: time.Now().UTC().Format(time.RFC3339), Phase: cutoverPhaseStepFinished, Level: "info", Step: step,
+				Message: "registriesYamlActive flipped to v2 — registry-pivot DaemonSet will write node containerd to local Harbor",
+			})
+		}
+	}
 	for i, step := range steps {
+		if takenBack() {
+			return
+		}
 		percent := int(100 * (float64(i) / float64(totalSteps)))
-		_ = patchCutoverStatus(ctx, deps, map[string]string{
+		_ = patchCutoverStatus(ctx, deps, wayback.Began(step.stepName, time.Now(), map[string]string{
 			"currentStep":      step.stepName,
 			"currentStepIndex": strconv.Itoa(i),
 			"progressPercent":  strconv.Itoa(percent),
-		})
+		}))
 
 		if priorStatus["step."+step.stepName+".result"] == "success" {
 			h.publishCutoverEvent(bus, cutoverEvent{
@@ -1882,19 +1936,12 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 				Step:    step.stepName,
 				Message: fmt.Sprintf("step %s already succeeded on a prior run; skipping", step.stepName),
 			})
-			// Already projected as succeeded by projectCutoverResumeSeed
-			// above (the durable status carried result=success); nothing
-			// more to do for the activity view.
+			// The activity view has it from projectCutoverResumeSeed above.
+			askForLocalFiles(step.stepName, true)
 			continue
 		}
 
-		// #5437 defence in depth — NEVER point Flux at a mirror snapshot older
-		// than the attempt that pushed the artifacts into the local registry.
-		// That pairing caused an outage (stale mirror pins tags the fresh
-		// harbor-prewarm never pushed → post-pivot ImagePullBackOff on the
-		// control plane). Read the LIVE status so a mirror re-run earlier in
-		// THIS attempt counts. Fail loud and early instead of silently
-		// rolling the Sovereign onto unpullable tags.
+		// #5437: never point Flux at a mirror snapshot older than this attempt.
 		var stepErr error
 		if step.stepName == cutoverStepFluxGitRepoPatch {
 			live, readErr := readCutoverStatus(ctx, deps)
@@ -1913,11 +1960,8 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 			stepErr = h.runCutoverStep(ctx, deps, step, runEpoch, operatorRetry, forceRerun[step.stepName])
 		}
 		if err := stepErr; err != nil {
-			// #6289 — a run stopped by the drain hook or by a lost Lease
-			// has not failed; it has YIELDED. Leave the durable record as
-			// it stands (the in-flight step keeps its running row and its
-			// Job keeps running) so the successor Pod's resume re-attaches
-			// (#6288) instead of inheriting a failure the step never had.
+			// #6289: a run stopped by the drain hook or a lost Lease has yielded,
+			// not failed; the record stays for the successor's resume (#6288).
 			if ctx.Err() != nil || errors.Is(err, errCutoverEngineYielded) {
 				h.publishCutoverEvent(bus, cutoverEvent{
 					Time:    time.Now().UTC().Format(time.RFC3339),
@@ -1927,6 +1971,9 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 					Message: fmt.Sprintf("cutover engine on %s yielded during step %s (process shutdown or lease lost, #6289) — the step's Job keeps running; the successor catalyst-api Pod resumes from the durable record", holder, step.stepName),
 				})
 				h.log.Warn("cutover: engine yielded mid-step", "step", step.stepName, "holder", holder, "cause", err)
+				return
+			}
+			if takenBack() {
 				return
 			}
 			finishedAt := time.Now().UTC()
@@ -1953,52 +2000,15 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 			return
 		}
 
-		// Faithful registry pivot (#3671). The node-level pivot that points
-		// containerd at harbor.<fqdn> is gated by the registriesYamlActive
-		// status key, which the registry-pivot DaemonSet's reconcile loop
-		// reads to decide WHICH registries.yaml (v1=mothership, v2=local) to
-		// write. Before this fix NOTHING in the engine ever set "v2", so the
-		// DaemonSet dutifully (re)wrote the v1 (mothership) file on every
-		// node — step registry-pivot greened while pivoting nothing. We flip
-		// it to "v2" the moment harbor-prewarm SUCCEEDS (the local Harbor now
-		// serves every bootstrap-kit image) and BEFORE the registry-pivot
-		// DaemonSet-wait step, so the DS writes the LOCAL file. Keyed on the
-		// step NAME, not a positional index (steps are label-ordered and the
-		// numbering has drifted 8→11).
-		if step.stepName == cutoverStepHarborPrewarm {
-			if err := patchCutoverStatus(ctx, deps, map[string]string{
-				"registriesYamlActive": "v2",
-			}); err != nil {
-				h.log.Warn("cutover: failed to flip registriesYamlActive=v2 after harbor-prewarm",
-					"err", err)
-			} else {
-				h.publishCutoverEvent(bus, cutoverEvent{
-					Time:    time.Now().UTC().Format(time.RFC3339),
-					Phase:   cutoverPhaseStepFinished,
-					Level:   "info",
-					Step:    step.stepName,
-					Message: "registriesYamlActive flipped to v2 — registry-pivot DaemonSet will write node containerd to local Harbor",
-				})
-			}
-		}
+		askForLocalFiles(step.stepName, false)
 	}
 
 	finishedAt := time.Now().UTC()
 
-	// Invariant gate (#3671): the cutover MUST NOT reach
-	// cutoverComplete=true while the node-level registry pivot is still on
-	// v1 (mothership Harbor). registriesYamlActive is flipped to "v2" by the
-	// harbor-prewarm hook above and the registry-pivot DaemonSet acks per
-	// node. If every step ran but the key is still "v1", the pivot silently
-	// pivoted nothing — exactly the defect seen live (step registry-pivot
-	// result=success, node containerd still pointed at the parent's registry).
-	// Fail the cutover here rather than seal a false sovereignty fact over a
-	// still-tethered node.
-	//
-	// The gate applies ONLY when this chain actually CONTAINS a registry-pivot
-	// step — i.e. the cutover is responsible for the node pivot. A partial /
-	// custom chain that legitimately has no registry-pivot step (and never
-	// flips the key) is not force-failed; there is nothing to assert.
+	// Invariant gate (#3671): never cutoverComplete=true while a node's
+	// registry pivot is still on v1 (the parent's Harbor): a chain whose every
+	// step ran can have pivoted nothing. A partial or custom chain without a
+	// registry-pivot step has nothing to assert.
 	chainHasRegistryPivot := false
 	for _, s := range steps {
 		if s.stepName == cutoverStepRegistryPivot {
@@ -2028,25 +2038,18 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		return
 	}
 
-	// Determine the TRUE first-run start (#3681): if a prior attempt already
-	// anchored cutoverStartedAt, that is the durable start; otherwise this run
-	// was the first and startedAt is the anchor. This is the value the durable
-	// seal records and the UI shows as total elapsed.
+	// The durable start (#3681) is that of the first attempt, if one anchored it.
 	trueStartedAt := priorStatus["cutoverStartedAt"]
 	if trueStartedAt == "" {
 		trueStartedAt = startedAt.Format(time.RFC3339)
 	}
 
-	// Seal the DURABLE, revert-immune sovereignty fact (#3667) in the SAME
-	// transaction that flips the ConfigMap. The OpenBao seal survives a
-	// `helm upgrade bp-self-sovereign-cutover` that reverts the ConfigMap
-	// key to "false" — the resume hook + auto-trigger then read the seal
-	// FIRST and no-op, so a routine chart pin never re-fires the 600s hold.
+	// Seal the durable sovereignty fact (#3667) with the ConfigMap flip: a chart
+	// upgrade can revert the ConfigMap key, so the resume hook and the auto
+	// trigger read the seal first and never repeat the 600s hold.
 	if err := h.sealCutoverComplete(ctx, trueStartedAt, finishedAt.Format(time.RFC3339)); err != nil {
-		// Non-fatal: the ConfigMap still records cutoverComplete=true so the
-		// run is functionally done, but WITHOUT the seal a chart upgrade
-		// could revert + re-fire. Surface loudly so the operator re-runs (the
-		// re-run is idempotent and will re-attempt the seal).
+		// Non-fatal: the run is done, but without the seal a chart upgrade could
+		// revert and repeat it. Say so loudly: a re-run is idempotent and seals.
 		h.log.Error("cutover: durable cutover-complete seal FAILED; flag is chart-revertible until re-sealed", "err", err)
 		h.publishCutoverEvent(bus, cutoverEvent{
 			Time:    finishedAt.Format(time.RFC3339),
@@ -2069,15 +2072,9 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		Message: "Self-Sovereignty Cutover completed successfully",
 	})
 
-	// #5600 — the cutover is the single biggest post-Phase-1 churn of
-	// HelmReleases there is: it SUSPENDS bp-catalyst-platform, bp-continuum,
-	// bp-openova-mcp, bp-self-sovereign-cutover and bp-velero on the secondary
-	// and installs/patches HRs in BOTH regions. Every one of those changes is
-	// invisible to the Phase-1-terminal census stamped on Result.Regions, which
-	// is exactly why a fully-converged Sovereign advertised "Degraded" the moment
-	// it reached cutoverComplete=true. Force a live re-derivation now (bypassing
-	// the poll TTL) so the very first console load after the cutover shows the
-	// cluster as it is, not as it was when Phase 1 ended.
+	// #5600: the cutover suspends, installs and patches HelmReleases in every
+	// region, which the Phase-1 census of Result.Regions does not see: derive it
+	// again now (past the poll TTL), or a converged Sovereign shows "Degraded".
 	if dep := h.resolveCutoverDeployment(); dep != nil {
 		if h.forceRefreshLiveRegionCensus(ctx, dep) {
 			h.log.Info("cutover: per-region HelmRelease census re-derived from live cluster state post-completion (#5600)",
@@ -2466,11 +2463,12 @@ func cutoverStepProof(h *Handler, deps *cutoverDeps, stepName, dsName string) fu
 	switch stepName {
 	case cutoverStepRegistryPivot:
 		// #3671: a Ready DaemonSet whose loop wrote the v1 (parent) file is not
-		// a pivot: every node must have ACKED the v2 (local Harbor) file. A
-		// re-run after upstream-flip finds the nodes at local-only (SOV-250).
+		// a pivot: every node of EVERY region must have ACKED the v2 (local
+		// Harbor) file, for the flip that follows commits for all regions at
+		// once. A re-run after upstream-flip finds the nodes at local-only (SOV-250).
 		return func(ctx context.Context) error {
-			if err := waitForRegistryPivotNodeAcks(ctx, deps, dsName, registrypivot.Pivoted()); err != nil {
-				return fmt.Errorf("registry-pivot DaemonSet %s/%s ready but not all nodes acked v2 or local-only in %s: %w",
+			if err := waitForRegistryPivotNodeAcks(ctx, pivotRegions(deps, h.resolveCutoverDeployment, h.coreFactory)); err != nil {
+				return fmt.Errorf("registry-pivot DaemonSet %s/%s ready but not all nodes of every region acked v2 or local-only in %s: %w",
 					deps.ns, dsName, cutoverDaemonSetTimeout(), err)
 			}
 			return nil
@@ -2867,17 +2865,12 @@ func (h *Handler) HandleCutoverStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Run the engine with a context independent of the request, so a client
-	// disconnect doesn't cancel a multi-step cutover (cutoverStepTimeout bounds
-	// each step). operatorRetry=true (#3379): this is the operator-session CTA
-	// path (behind RequireSession); a deliberate human re-POST of /start after
-	// a step failed GENUINELY (e.g. the step-10 residual-tether FATAL)
-	// deletes the prior failed Job and re-runs the step, a retry call (FND-G02).
-	// The in-cluster auto-trigger + startup-resume keep this false (fail-closed)
-	// so an unattended genuine failure never auto-loops.
+	// The engine's context is independent of the request. operatorRetry=true
+	// (#3379): a deliberate POST re-runs a failed step; the automatic trigger and
+	// the resume do not.
 	RecordRetryCall(h, h.resolveCutoverDeployment(), "", retrycall.RouteCutoverStart, retrycall.CutoverTarget(remirror), r)
 	// SOV-242: the only way past a halted step; a later failure gets a fresh budget.
-	if err := patchCutoverStatus(r.Context(), deps, cutoverreconcile.Cleared()); err != nil {
+	if err := patchCutoverStatus(r.Context(), deps, wayback.Forward(status, cutoverreconcile.Cleared())); err != nil {
 		bus.endRun()
 		h.log.Error("[CUTOVER] repetition record clear failed; the cutover is not resumed", "err", err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "status-patch-failed", "detail": err.Error()})

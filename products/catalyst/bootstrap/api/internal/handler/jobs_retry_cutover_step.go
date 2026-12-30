@@ -50,6 +50,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wayback"
 )
 
 // errCutoverRunInFlight marks a Re-run request that arrived while a cutover
@@ -121,6 +122,14 @@ func (h *Handler) retryCutoverStep(ctx context.Context, slug string) (string, er
 			"cutover step %q is not among the %d steps installed on this Sovereign: %w",
 			slug, len(steps), errNotDirectlyRetryable,
 		)
+	}
+
+	status, err := readCutoverStatus(ctx, deps)
+	if err != nil {
+		return "", fmt.Errorf("read the cutover status: %w", err)
+	}
+	if wayback.Held(status) {
+		return "", fmt.Errorf("the cutover was taken back: start it again instead of one step: %w", errNotDirectlyRetryable)
 	}
 
 	// Single-run flag — the same guard HandleCutoverStart uses. Released by
