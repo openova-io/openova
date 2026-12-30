@@ -2033,7 +2033,7 @@ STUB
   local rg="$TOOLS/.github/workflows/release-gate.yaml" gs="$T/part/gs" refuse keep logins
   step_body() { awk -v n="      - name: $1" '$0 == n {f = 1; next} f && /^(      - |  [a-z])/ {exit} f && r {sub(/^          /, ""); print} f && $0 == "        run: |" {r = 1}' "$rg"; }
   refuse="$(step_body 'Refuse a store of another flight')" keep="$(step_body 'Shred the parent kubeconfig and end the flight store')"
-  facts() { rm -rf "$gs"; mkdir -p "$gs/keys"; echo flight-1 > "$gs/.run"; touch "$gs/keys/parent-kubeconfig"; while [ $# -gt 1 ]; do printf '%s' "$2" > "$gs/$1"; shift 2; done; }
+  facts() { rm -rf "$gs"; mkdir -p "$gs/held"; echo flight-1 > "$gs/.run"; touch "$gs/held/parent-kubeconfig"; while [ $# -gt 1 ]; do printf '%s' "$2" > "$gs/$1"; shift 2; done; }
   gated() { # gated PART: the job store of a dispatch with it
     ( export PART="$1" FLIGHT_RUN=flight-1 ID=d1 CANDIDATE_ID=c1 LABEL=envone OWNCI_FLIGHT_STORE="$gs"; bash --noprofile --norc -eo pipefail -c "$refuse" ) > "$T/part/out" 2>&1
   }
@@ -2048,18 +2048,18 @@ STUB
   facts "${flight[@]}" part one partial_sha256 0a hold_until soon partial_record x; gated two && u="$u two-without-end"
   facts deployment_id d2 candidate_id c1 env envone partial_sha256 0a hold_until "$(at 100)"; gated two && u="$u two-of-another"
   [ -z "$u" ]; ok $? "release-gate: a whole run of an installation in two parts, a second part one, and a part two without part one, too early or of another installation are refused$u"
-  ended() { ( export PART="$1" FLIGHT_RUN=flight-1 OWNCI_FLIGHT_STORE="$gs" KEYS="$gs/keys" RUNNER_TEMP="$T/part"; bash --noprofile --norc -eo pipefail -c "$keep" ) > "$T/part/out" 2>&1 || return 2; [ -e "$gs/.ended" ] && [ ! -e "$gs/keys/parent-kubeconfig" ]; }
+  ended() { ( export PART="$1" FLIGHT_RUN=flight-1 OWNCI_FLIGHT_STORE="$gs" KEYS="$gs/held" RUNNER_TEMP="$T/part"; bash --noprofile --norc -eo pipefail -c "$keep" ) > "$T/part/out" 2>&1 || return 2; [ -e "$gs/.ended" ] && [ ! -e "$gs/held/parent-kubeconfig" ]; }
   u=''
   facts "${flight[@]}" part one; ended one || u="$u one-not-sealed"
-  facts "${flight[@]}" part one partial_record x; ended one && u="$u one-sealed"; [ -e "$gs/keys/parent-kubeconfig" ] && [ ! -e "$gs/.ended" ] || u="$u one-sealed-lost"
+  facts "${flight[@]}" part one partial_record x; ended one && u="$u one-sealed"; [ -e "$gs/held/parent-kubeconfig" ] && [ ! -e "$gs/.ended" ] || u="$u one-sealed-lost"
   ended two || u="$u two"
   facts "${flight[@]}"; ended '' || u="$u whole"
   [ -z "$u" ]; ok $? "release-gate: only a sealed part one keeps the store and the parent kubeconfig; every other end shreds both$u"
   logins="$(rg="$TOOLS/.github/workflows/foundation-gate.yaml" step_body "\"Part two: the gate's mailbox and the logins that must be refused (never echoed)\"")"
   named() { # named PARTIAL-JSON: the step that lays the old logins down for part two
     rm -rf "$T/part/two"; printf '%s' "$1" > "$T/part/logins.json"
-    ( export PART="$T/part/two" PARTIAL="$T/part/logins.json" KA KB KP MAILBOX
-      KA="$(printf one | base64)" KB="$(printf two | base64)" KP="$(printf p | base64)" MAILBOX="$(printf m | base64)"
+    ( export PART="$T/part/two" PARTIAL="$T/part/logins.json" KA KB MAILBOX
+      KA="$(printf one | base64)" KB="$(printf two | base64)" MAILBOX="$(printf m | base64)"
       bash --noprofile --norc -eo pipefail -c "$logins" ) > "$T/part/out" 2>&1
   }
   local one two; one="sha256:$(printf one | sha256sum | cut -d ' ' -f 1)" two="sha256:$(printf two | sha256sum | cut -d ' ' -f 1)"

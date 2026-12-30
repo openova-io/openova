@@ -248,6 +248,7 @@ on:
       - 'tools/guards/cmd/zero-change-judge/**' # the judge of that script
       - 'scripts/gate-parent-job.sh'
       - '.github/workflows/foundation-gate.yaml'
+      - '.github/workflows/release-gate.yaml' # gate-parent-job.sh --self-test runs the steps of its flight store
       # The step that reads the requested nodes and providers runs the first of these, which reads the other three.
       - 'scripts/sovereign-lifecycle.sh'
       - 'scripts/flight-sweep.sh'
@@ -1284,7 +1285,7 @@ jobs:
           bash scripts/gate-parent-job.sh seal --record "$rec" --until "$HOLD_UNTIL" --store "$STORE" --run "$FLIGHT_RUN" | tee "$RUNNER_TEMP/seal.txt" || rc=$?
           case "$rc" in
             0) echo "result=PARTIAL" >> "$GITHUB_OUTPUT"
-               { echo '### Part one is sealed'; echo; cat "$RUNNER_TEMP/seal.txt"; echo; echo "Dispatch part two (docs/RUNBOOKS.md section 0.9). Nothing is committed yet."; } >> "$GITHUB_STEP_SUMMARY" ;;
+               { echo '### Part one is sealed'; echo; cat "$RUNNER_TEMP/seal.txt"; echo; echo "Dispatch part two (the runbook, section 0.9). Nothing is committed yet."; } >> "$GITHUB_STEP_SUMMARY" ;;
             3) echo "result=NOT-MEASURED" >> "$GITHUB_OUTPUT"
                msg="Part one ended too late: less than three hours before the end of the pause ($HOLD_UNTIL). The run is halted, no record is written, and this installation is not judged."
                { echo '### NOT MEASURED'; echo; echo "$msg"; } >> "$GITHUB_STEP_SUMMARY"
@@ -1470,13 +1471,12 @@ jobs:
         env:
           KA: ${{ secrets.ACCEPTANCE_KUBECONFIG_A }}
           KB: ${{ secrets.ACCEPTANCE_KUBECONFIG_B }}
-          KP: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
           MAILBOX: ${{ secrets.ACCEPTANCE_OWNER_MAILBOX }}
           PARTIAL: ${{ steps.sealed.outputs.partial }}
         run: |
           set -euo pipefail
-          for v in KA KB KP MAILBOX; do
-            if [ -z "${!v}" ]; then echo "::error::A secret of part two is not set: $v (ACCEPTANCE_KUBECONFIG_A, _B, ACCEPTANCE_PARENT_KUBECONFIG, ACCEPTANCE_OWNER_MAILBOX)"; exit 2; fi
+          for v in KA KB MAILBOX; do
+            if [ -z "${!v}" ]; then echo "::error::A secret of part two is not set: $v (ACCEPTANCE_KUBECONFIG_A, _B, ACCEPTANCE_OWNER_MAILBOX)"; exit 2; fi
           done
           umask 077; mkdir -p "$PART/key/old"
           # Each old login gets the name of the region that part one read with it: the partial record holds its digest.
@@ -1487,7 +1487,6 @@ jobs:
             if ! [[ "$id" =~ ^[a-z0-9][a-z0-9.-]*$ ]]; then echo "::error::Part one read no region, or not exactly one, with the login $v: it proves nothing about this installation."; exit 2; fi
             mv "$PART/key/login" "$PART/key/old/$id.kubeconfig"
           done
-          printf '%s' "$KP" | base64 -d > "$PART/key/parent.yaml"
           printf '%s' "$MAILBOX" | base64 -d > "$PART/key/mailbox"
       - name: "Part two: wait as the owner for the end of the cutover, judge it and join the parts"
         id: suite
@@ -1507,7 +1506,11 @@ jobs:
           set +e
           set -uo pipefail
           export ACCEPT_MANIFEST="$PART/gates.json" ACCEPT_REPO_ROOT="$PWD" ACCEPT_OLD_LOGINS="$PART/key/old" \
-            ACCEPT_OWNER_MAILBOX_FILE="$PART/key/mailbox" ACCEPT_PARENT_KUBECONFIG="$PART/key/parent.yaml"
+            ACCEPT_OWNER_MAILBOX_FILE="$PART/key/mailbox"
+          # The parent's console, where the owner reads the custody report: the lifecycle script holds the one address.
+          ACCEPT_PARENT_CONSOLE="$(sed -n 's#^API="\(https://.*\)/api/v1/deployments"$#\1#p' "$GITHUB_WORKSPACE/scripts/sovereign-lifecycle.sh")"
+          [ -n "$ACCEPT_PARENT_CONSOLE" ] || { echo "::error::scripts/sovereign-lifecycle.sh names no address of the parent's console"; exit 1; }
+          export ACCEPT_PARENT_CONSOLE
           caps=multi-region
           if [ -n "$ACCEPT_PREVIOUS_DEPLOYMENT_ID" ]; then caps="$caps,previous-wipe"; fi
           if [ -n "$MORE_CAPABILITIES" ]; then caps="$caps,$MORE_CAPABILITIES"; fi
