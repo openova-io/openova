@@ -315,7 +315,7 @@ func orgCRToResponse(obj *unstructured.Unstructured, otechFQDN string) orgTenant
 // function existed every producer of the field answered from intent: the BSS
 // door persisted the request's declaration (organization_provisioning.go
 // resolveOrgShape) and the CR read path mirrored the then-current plan-keyed
-// tier gate. On hw293 that produced `Isolation: Vcluster` for `g7freea`, an
+// tier gate. That once produced `Isolation: Vcluster` for `g7freea`, an
 // Organization whose bp-keycloak/bp-agenity StatefulSets ran in the host
 // namespace with no vCluster anywhere on the cluster.
 //
@@ -406,7 +406,7 @@ func orgStateFromCR(obj *unstructured.Unstructured) store.OrganizationProvisionS
 // #6145 (UAT row 101) — "local wins" is right for the provisioning TIMELINE
 // and wrong for the boundary. The store record's `isolation` is whatever the
 // create door persisted at t=0; the CR's status is what the org-controller
-// authored. On hw293 the g7freea record said `isolation:"vcluster"` beside
+// authored. Once the g7freea record said `isolation:"vcluster"` beside
 // `plan_slug:"s"` and won the collision, so the console reported a vCluster
 // for an Organization backed by the host namespace. A local row that collides
 // with an OBSERVED CR therefore adopts that observation before it wins.

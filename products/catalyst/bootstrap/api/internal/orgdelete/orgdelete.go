@@ -13,7 +13,7 @@
 // the organization-controller (#4290). The CR's finalizers are what remove
 // the Organization's Flux objects in every region and, through them, its
 // namespace in every region; so every Organization the storefront created
-// stayed, with its namespaces, in both regions (gate check BSS-G01 on hw307,
+// stayed, with its namespaces, in both regions (gate check BSS-G01,
 // 26 and 27 November 2026: "DELETE /api/v1/organizations/<id> answered 404").
 //
 // Unrecorded finds the CRs that the id names and removes each Organization

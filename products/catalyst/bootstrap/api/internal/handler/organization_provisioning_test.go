@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -168,6 +169,25 @@ func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {
 	// the boundary the org-controller actually builds.
 	if reg.OrganizationNamespace != "acme" {
 		t.Errorf("registry namespace: want <slug> \"acme\" got %q", reg.OrganizationNamespace)
+	}
+}
+
+// TestCreateOrganization_ANameStillHeldIsRefused — the console's order of a
+// name whose former Organization still has a section of a shared bucket
+// answers 409 organization-removing and keeps neither a record nor a file.
+func TestCreateOrganization_ANameStillHeldIsRefused(t *testing.T) {
+	h, _, _, emitter, _ := newTestHandlerWithOrganizationDeps(t)
+	sim := wireOrgFluxSim(t, h, nil)
+	seedOrgSection(t, sim, "acme")
+
+	w := httptest.NewRecorder()
+	h.HandleCreateOrganization(w, httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
+		strings.NewReader(`{"subdomain":"acme","admin_email":"admin@acme.test","company_name":"Acme","domain_mode":"free-subdomain"}`)))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), binding.OrganizationRemoving) {
+		t.Fatalf("the order of a held name: %d %s; want 409 %s", w.Code, w.Body.String(), binding.OrganizationRemoving)
+	}
+	if len(emitter.created) != 0 {
+		t.Errorf("the refused order created %v", emitter.created)
 	}
 }
 
