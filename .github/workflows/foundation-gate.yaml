@@ -1101,8 +1101,8 @@ jobs:
             GATE_KUBECONFIG_A="$KA" GATE_KUBECONFIG_B="$KB" \
             timeout -k 60 "${GATE_HARNESS_MINUTES:-140}m" bash e2e/gate/run.sh "${checks[@]}" > "$d/harness.log" 2>&1
           rc=$?
-          # A harness cut by its time limit may leave result files of checks whose tests never ran, so none is taken.
-          case "$rc" in 124 | 137) rm -rf "$d/results"; echo "the browser harness was stopped by its time limit" > "$d/not-run" ;; esac
+          # The result files are valid at every moment (reporter.ts): a harness that was cut loses only what did not run.
+          case "$rc" in 124 | 137) echo "the browser harness was stopped by its time limit" > "$d/not-run" ;; esac
           # On a refused request Playwright prints the session cookie of the request, so what leaves this machine is
           # filtered (gate-parent-job.sh redact): the end of the output here, the result files for the record and the upload.
           redact() { bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" redact "$@"; }
@@ -1180,10 +1180,10 @@ jobs:
             bash scripts/gate-parent-job.sh run --mode browser --out "$o" --targets "$targets,$CONTROL_PLANE" \
               --job-image "$JOB_IMAGE" --browser-image "$BROWSER_IMAGE" || rc=$?
           [ ! -d "$o/files/test-results" ] || cp -R "$o/files/test-results/." "$d/test-results/"
-          why="$(sed -n 's/^not_run=//p' "$o/outputs" 2> /dev/null)"
-          [ -z "$why" ] || stop "$why"
           # A result file is taken only with its SHA-256 right (parse_log), also when another one did not arrive.
           [ ! -d "$o/files/results" ] || cp "$o/files/results/"*.json "$d/results/"
+          why="$(sed -n 's/^not_run=//p' "$o/outputs" 2> /dev/null)"
+          [ -z "$why" ] || stop "$why"
           [ "$rc" = 0 ] || stop "the browser Job on the parent ended before it had given back every result (exit code $rc)"
           exit 0
       - name: "Console regression: add the results to the record"

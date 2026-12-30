@@ -9,8 +9,9 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
-import { consoleURL, expect, regionKubectl, type Region } from '../fixtures.ts'
-import { deleteOrg, until } from '../organizations/lib.ts'
+import { consoleURL, expect, regionKubectl, stateOf, test as base, type Region } from '../fixtures.ts'
+import { deleteOrg, leftOf, until } from '../organizations/lib.ts'
+import { OWNERS, ownerOf } from '../own-organization.ts'
 
 /** As much of an object as the specification reads. */
 export interface Obj {
@@ -77,20 +78,63 @@ export async function organizationDone(page: Page, region: Region, slug: string,
     `the Organization and the tier of the namespace ${slug}`).toBe(`${slug} org`)
 }
 
+/** How long a removal is waited for; the self-test sets GATE_REMOVAL_SECONDS. */
+export const removalMs = (usual: number) => Number(process.env.GATE_REMOVAL_SECONDS) * 1_000 || usual
+
 /**
- * Deletes what a check wrote into its Organization's namespace (its grants and targets, and the policies and releases
- * of selector) and then the Organization; the answer is what could not be deleted, so that a failing check keeps its
- * own error.
+ * Removes Organizations the checks created (own-organization.ts): what a check wrote into the namespace (its grants and
+ * targets, and the policies and releases of its label), then the Organization through the console API, asked again until
+ * nothing of it is left in either region or waitMs has passed. The answer has one line per Organization that is left.
  */
-export async function removeOrganization(page: Page, region: Region, slug: string, selector: string): Promise<string[]> {
-  const left: string[] = []
-  const tried = async (what: string, fn: () => Promise<unknown>) => { await fn().catch((e: unknown) => left.push(`${what}: ${String(e)}`)) }
-  const remove = (...what: string[]) => kubectl(region, ['--as=system:serviceaccount:flux-system:kustomize-controller', '-n', slug, 'delete', ...what, '--ignore-not-found', '--wait=false'])
-  await tried(`the grants and targets of ${slug}`, () => remove('accessgrants,accesstargets', '--all'))
-  await tried(`the database of ${slug}`, () => remove('ciliumnetworkpolicies,helmreleases', '-l', selector))
-  await tried(`the Organization ${slug}`, () => deleteOrg(page, slug))
-  return left
+export async function settleOrganizations(api: Pick<Page, 'request'>, slugs: string[], waitMs: number): Promise<string[]> {
+  const end = Date.now() + waitMs
+  const said = new Map<string, string>()
+  const tried = (slug: string, fn: () => Promise<unknown>) =>
+    fn().then(() => true, (e: unknown) => { said.set(slug, String(e).split('\n')[0]); return false })
+  for (const slug of slugs) {
+    const own = ownerOf(slug)
+    if (own === null) throw new Error(`${slug} is not the name of an Organization a check created`)
+    const remove = (...what: string[]) => kubectl('a', ['--as=system:serviceaccount:flux-system:kustomize-controller', '-n', slug, 'delete', ...what, '--ignore-not-found', '--wait=false'])
+    await tried(slug, () => remove('accessgrants,accesstargets', '--all'))
+    await tried(slug, () => remove('ciliumnetworkpolicies,helmreleases', '-l', OWNERS[own.owner]))
+  }
+  let waiting = slugs.map((slug) => ({ slug, left: ['not looked for yet'] }))
+  for (;;) {
+    for (const o of waiting) {
+      // One that was asked for and has no object yet is gone only when the console took its removal.
+      const taken = await tried(o.slug, () => deleteOrg(api, o.slug))
+      await tried(o.slug, async () => {
+        o.left = await leftOf(o.slug)
+        if (o.left.length === 0 && !taken) o.left = ['the console did not take its removal']
+      })
+    }
+    waiting = waiting.filter((o) => o.left.length > 0)
+    if (waiting.length === 0 || Date.now() > end) break
+    await new Promise((r) => setTimeout(r, 10_000))
+  }
+  return waiting.map((o) => `the Organization ${o.slug}: ${o.left.join(', ')}${said.has(o.slug) ? ` (${said.get(o.slug)})` : ''}`)
 }
+
+/**
+ * The test of a check that creates Organizations: it hands each name to removeAtEnd before it asks for the Organization.
+ * The removal is the fixture's teardown with a time limit of its own, so that it also runs, whole, after a test that
+ * failed or hit its limit. What is left is one line each in the log, and fails a test that had passed.
+ */
+export const test = base.extend<{ removeAtEnd: (slug: string) => void }>({
+  removeAtEnd: [async ({ playwright }, provide, info) => {
+    const slugs: string[] = []
+    await provide((slug) => { slugs.push(slug) })
+    if (slugs.length === 0) return
+    const request = await playwright.request.newContext({ storageState: stateOf('run') })
+    try {
+      const left = await settleOrganizations({ request }, slugs, removalMs(14 * 60_000))
+      for (const line of left) console.log(`LEFT BEHIND: ${line}`)
+      if (info.status === info.expectedStatus) expect(left, 'what the check could not delete').toEqual([])
+    } finally {
+      await request.dispose()
+    }
+  }, { timeout: 25 * 60_000 }],
+})
 
 /**
  * The database of a check, for a wait: whether its release is Ready, its ready instances, and the Jobs of its OpenBao

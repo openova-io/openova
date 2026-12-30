@@ -17,8 +17,6 @@ test.describe('SELF-G08 SELF-G09 a block of two checks', () => {
   test('S9 counts for both', () => {})
 })
 
-test('S10 a test that names no check counts for every check of the folder', () => {})
-
 test('SELF-G10 a test of a check that is not built does not run', () => {
   throw new Error('the test of a check the run leaves out ran')
 })

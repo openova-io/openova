@@ -13,11 +13,20 @@ candidate Sovereign; no Sovereign runs it.
   entry; the workflow is not edited for it, and no suite file registers it (rule 3 of
   `scripts/acceptance-gate.py`).
 - A folder may hold several checks (`access/`, `posture/`). Each test still runs once. The first words of its
-  title say whose it is: `ACC-G07 ...` counts for that check, `ACC-G07 ACC-G08 ...` for both, and a title that
-  begins with no check of the folder counts for every check of the folder.
+  title say whose it is: `ACC-G07 ...` counts for that check, `ACC-G07 ACC-G08 ...` for both. A title that
+  begins with no check of such a folder fails the run and every check of the folder.
 - The harness writes one result file per check (`reporter.ts`), which `acceptance-gate.py merge-check` adds
-  to the gate record. The check passes only when every one of its own tests ran and passed: a skipped test, a
-  test marked to fail and a check without a test are FAIL.
+  to the gate record. The check passes only when every one of its own tests ran and passed: a skipped test and a
+  test marked to fail are FAIL.
+- The result files are written when the run begins and again as each test ends, so a run stopped by its time limit
+  (`GATE_HARNESS_MINUTES`, 140) loses only what did not run. A check without a test, or whose tests did not all run
+  and none failed, is recorded as not run (`scripts/gate-parent-job.sh not-run`), never as PASS.
+- A test that creates an Organization of its own is tagged `LATE` (`checks.ts`): it runs after the tests of all
+  folders without that tag. It imports `test` from `access/helpers.ts`, takes its name from `ownSlug`
+  (`own-organization.ts`) and hands it to the fixture `removeAtEnd` before it asks for the Organization. The
+  fixture removes it after the test, also after one that hit its time limit, and names in one line what is left.
+  What a run that was cut left, the next run removes before its first test (`sweep.ts`): only names that
+  `ownSlug` makes, older than a run can last.
 - In a folder of one check a test's title starts with its ledger row id and a space: `test('13 Catalog grid renders the Blueprint
   cards', ...)`. The row map `docs/ledger/uat-row-map.csv` names the file of each converted row, and
   `cd tools/guards && go run ./cmd/check-uat-row-map` holds it.

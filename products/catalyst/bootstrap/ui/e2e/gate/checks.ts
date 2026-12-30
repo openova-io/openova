@@ -10,9 +10,13 @@
  *
  * A folder may hold several checks (FND-658). It is one Playwright project, so
  * each of its tests runs once, and the first words of a test's title say whose
- * it is: 'ACC-G07 ...' counts for ACC-G07, 'ACC-G07 ACC-G08 ...' for both, and a
- * test whose title begins with no check of its folder counts for every check of
- * the folder that runs.
+ * it is: 'ACC-G07 ...' counts for ACC-G07, 'ACC-G07 ACC-G08 ...' for both. In a
+ * folder of one check every test is that check's. In a folder of several a test
+ * whose title begins with none of them counts for no check and fails the run.
+ *
+ * A test tagged LATE (it waits half an hour for an Organization of its own) runs
+ * after every other test of the run, so that a run stopped by its time limit
+ * loses the fewest results.
  *
  * The gate workflow lists the checks with this same selector:
  *
@@ -91,22 +95,36 @@ export function folderRuns(manifest: ManifestCheck[], checks: BrowserCheck[]): F
   }))
 }
 
-/** The checks of the run a test counts for, by the first words of its title (its describe blocks' titles included). */
-export function checksOf(run: FolderRun, title: string): string[] {
+/** The tag of a test that creates an Organization of its own. */
+export const LATE = '@late'
+
+/** The Playwright project of a folder's late tests. */
+export const lateProject = (run: FolderRun) => `${run.project}-late`
+
+/**
+ * The checks a test names with the first words of its title (its describe blocks' titles included), of the run or not;
+ * in a folder of one check, that check.
+ */
+export function ownersOf(run: FolderRun, title: string): string[] {
+  if (run.ids.length === 1) return run.ids
   const words = title.split(/\s+/)
   const end = words.findIndex((w) => !run.ids.includes(w))
-  const owners = words.slice(0, end === -1 ? words.length : end)
-  return owners.length === 0 ? run.checks : run.checks.filter((id) => owners.includes(id))
+  return words.slice(0, end === -1 ? words.length : end)
 }
 
 /**
  * The tests of a folder that count for a check of the run, as Playwright's grep (it reads the project, the file
- * and the titles, joined by spaces); undefined when the run leaves no check of the folder out.
+ * and the titles, joined by spaces). A test that names no check passes too: reporter.ts fails the run for it.
  */
-export function grepOf(run: FolderRun): RegExp | undefined {
-  if (run.ids.every((id) => run.checks.includes(id))) return undefined
+function ownGrep(run: FolderRun): string {
+  if (run.ids.every((id) => run.checks.includes(id))) return ''
   const any = (ids: string[]) => `(?:${ids.map((id) => id.replace(/[^\w-]/g, '\\$&')).join('|')})(?= |$)`
-  return new RegExp(`\\.spec\\.ts (?:(?:${any(run.ids)} )*${any(run.checks)}|(?!${any(run.ids)}))`)
+  return `[\\s\\S]*?\\.spec\\.ts (?:(?:${any(run.ids)} )*${any(run.checks)}|(?!${any(run.ids)}))`
+}
+
+/** The filter of a folder's project, for its late tests or for all others (a test's tags follow its title). */
+export function grepOf(run: FolderRun, late: boolean): RegExp {
+  return new RegExp(`^(?${late ? '=' : '!'}[\\s\\S]* ${LATE}(?: |$))${ownGrep(run)}`)
 }
 
 /**

@@ -16,8 +16,10 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { test, expect, consoleURL, openHost, pressInCanvas, typeIntoCanvas } from '../fixtures.ts'
-import { apply, askOrganization, databaseReady, kubectl, organizationDone, read, removeOrganization } from './helpers.ts'
+import { expect, consoleURL, openHost, pressInCanvas, typeIntoCanvas } from '../fixtures.ts'
+import { apply, askOrganization, databaseReady, kubectl, organizationDone, read, test } from './helpers.ts'
+import { LATE } from '../checks.ts'
+import { ownSlug } from '../own-organization.ts'
 
 const REGION = 'a' // the controller runs in the primary region only (decision A21)
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../..')
@@ -36,10 +38,10 @@ interface Container {
   volumeMounts?: Array<{ name: string; mountPath: string; readOnly?: boolean }>
 }
 
-test('ACC-G08 A database session without a visible credential: the target of kind database is Ready with no OpenBao role, a grant for a mode it does not offer is Invalid, a session under a grant for ro runs the typed query as an OpenBao user of app_ro alone under its own application name, its tool container holds no credential, mounts nothing and has no shell, its policy reaches the instance on 5432 and the exec gateway on 8443 alone, and the end closes it and removes its pod; the database user, whose password the person set inside, is gone after the person ends a session and after a session pod is deleted, and that password is refused', async ({ page }) => {
+test('ACC-G08 A database session without a visible credential: the target of kind database is Ready with no OpenBao role, a grant for a mode it does not offer is Invalid, a session under a grant for ro runs the typed query as an OpenBao user of app_ro alone under its own application name, its tool container holds no credential, mounts nothing and has no shell, its policy reaches the instance on 5432 and the exec gateway on 8443 alone, and the end closes it and removes its pod; the database user, whose password the person set inside, is gone after the person ends a session and after a session pod is deleted, and that password is refused', { tag: LATE }, async ({ page, removeAtEnd }) => {
   test.setTimeout(55 * 60_000) // the Organization may take 30 of them
   const run = `g08${Date.now().toString(36)}`
-  const ns = `acc-g08-${run}`
+  const ns = ownSlug('g08')
   const marker = `acc-g08-${run}`
   const version = /^version:\s*(\S+)\s*$/m.exec(readFileSync(CHART, 'utf8'))?.[1]
   expect(version, 'the version of bp-postgres in platform/postgres/chart/Chart.yaml').toMatch(/^\d+\.\d+\.\d+$/)
@@ -91,103 +93,97 @@ test('ACC-G08 A database session without a visible credential: the target of kin
     await expect(elsewhere(s.user, password, 'select 1'), `${kind}: the password set inside, after the close`)
       .rejects.toThrow(`password authentication failed for user "${s.user}"`)
   }
-  let passed = false
-  try {
-    // The namespace of an Organization of the check's own: its tier is the one from which OpenBao is reached and to
-    // which it sends on 5432 (platform/network-policies), and only the platform sets it.
-    await organizationDone(page, REGION, ns, (await askOrganization(page, ns)).id)
-    await kubectl(REGION, [FLUX, 'apply', '--server-side', '--field-manager=acc-g08', '-l', 'acc-g08/part=database', '-f', file])
-    await expect.poll(() => databaseReady(REGION, ns, CLUSTER), { message: 'the release Ready, its one instance ready and its OpenBao binder done', timeout: 600_000 }).toEqual(['True', '1', '1'])
-    await kubectl(REGION, [FLUX, 'apply', '--server-side', '--field-manager=acc-g08', '-l', 'acc-g08/part=target', '-f', file])
-    await expect.poll(async () => (await read(REGION, 'accesstarget', 'g08-db', ns))?.status?.conditions?.find((c) => c.type === 'Ready')?.status,
-      { message: 'the target Ready', timeout: 120_000 }).toBe('True')
-    expect(await jsonpath('accesstarget', 'g08-db', '.status.openbaoRole'), 'a target of kind database has no OpenBao role of its own').toBe('')
-    expect(await jsonpath('accesstarget', 'g08-db', '.metadata.finalizers'), 'nor a finalizer').toBe('')
-    await apply(REGION, [grant('g08-admin', 'admin')], true)
-    await expect.poll(async () => (await read(REGION, 'accessgrant', 'g08-admin', ns))?.status, { message: 'a grant for a mode the target does not offer', timeout: 60_000 })
-      .toMatchObject({ phase: 'Invalid', reason: 'AccountNotAllowed' })
-    await apply(REGION, [grant('g08', 'ro')], true)
-    await expect.poll(async () => (await read(REGION, 'accessgrant', 'g08', ns))?.status?.phase, { message: 'the grant for ro', timeout: 60_000 }).toBe('Active')
-    const gate = await openHost(page, 'guacamole', `/connect?namespace=${ns}&grant=g08`)
-    await expect(gate.getByText('This session is recorded and reviewed.')).toBeVisible({ timeout: 60_000 })
-    await gate.locator('#accept').click()
-    await expect(gate.locator('#state')).toHaveText('connected', { timeout: 180_000 })
-    const names = (await kubectl(REGION, ['-n', ns, 'get', 'accesssessions', '-o', 'jsonpath={.items[*].metadata.name}'])).trim().split(' ')
-    expect(names, 'the sessions of the namespace').toHaveLength(1)
-    const name = names[0] ?? ''
-    const uid = (await read(REGION, 'accesssession', name, ns))?.metadata?.uid ?? ''
-    expect(uid, 'the session UID').toMatch(/^[0-9a-f-]{36}$/)
-    expect(await jsonpath('accesssession', name, '.spec.account'), 'the session mode, from the grant').toBe('ro')
-    expect((await read(REGION, 'accesssession', name, ns))?.status?.phase, 'the session, connected').toBe('Active')
-    const first = await setInside(uid, gate.locator('#display'), `${run}-end`)
-    // A query that lasts two minutes, typed into psql: the instance sees it from one backend, logged in as a user
-    // OpenBao made (v-…, or dbe-… on a Sovereign of several regions), a member of app_ro and not of app_rw, with the
-    // application name of this session.
-    await typeIntoCanvas(gate.locator('#display'), `select '${marker}' as marker, session_user, current_user, pg_sleep(120);`)
-    await pressInCanvas(gate.locator('#display'), 'Enter')
-    await expect.poll(backends, { message: 'the backend of the typed query (pg_stat_activity of the instance)', timeout: 60_000 })
-      .toMatch(new RegExp(`^(v|dbe)-[^|\\n]+\\|t\\|f\\|access-${uid}$`))
-    // The session pod: psql runs in the container tool, which holds no credential, mounts nothing and has no shell;
-    // the credentials are mounted, read-only, into the container db-proxy alone.
-    const pod = (await read(REGION, 'pod', `access-${uid}`, ns)) as unknown as { spec?: { containers?: Container[] } } | null
-    const containers = pod?.spec?.containers ?? []
-    const tool = containers.find((c) => c.name === 'tool')
-    const proxy = containers.find((c) => c.name === 'db-proxy')
-    expect(tool, 'the container tool of the session pod').toBeDefined()
-    expect(proxy, 'the container db-proxy of the session pod').toBeDefined()
-    const env = Object.fromEntries((tool?.env ?? []).map((e) => [e.name, e.value]))
-    expect(env, 'psql reaches db-proxy over loopback as the fixed user session').toMatchObject({
-      PGHOST: '127.0.0.1', PGPORT: '6432', PGUSER: 'session', PGDATABASE: 'app', PGAPPNAME: `access-${uid}` })
-    expect((tool?.env ?? []).filter((e) => e.valueFrom !== undefined || /PASS/i.test(e.name)).map((e) => e.name),
-      'variables of the tool from a Secret or named for a password').toEqual([])
-    expect(tool?.envFrom ?? [], 'variables of the tool from a Secret or a ConfigMap').toEqual([])
-    expect(tool?.volumeMounts ?? [], 'the mounts of the tool').toEqual([])
-    expect((proxy?.volumeMounts ?? []).filter((m) => m.mountPath === MOUNT).map((m) => m.readOnly),
-      'the credentials, mounted read-only into db-proxy').toEqual([true])
-    expect(await kubectl(REGION, ['-n', ns, 'exec', `access-${uid}`, '-c', 'tool', '--', '/usr/bin/psql', '--version']),
-      'psql in the container tool').toMatch(/^psql \(PostgreSQL\) \d+/)
-    // No shell: the container runtime's own refusal of a missing /bin/sh (runc, under k3s), not any failure of exec.
-    await expect(kubectl(REGION, ['-n', ns, 'exec', `access-${uid}`, '-c', 'tool', '--', '/bin/sh', '-c', 'true']),
-      'a shell in the container tool').rejects.toThrow('exec: "/bin/sh": stat /bin/sh: no such file or directory')
-    // The session's own policy, the whole object the controller wrote, read while the session is Active: its pod
-    // alone, the controller's port 8081, the instance's pods in the target's namespace on 5432, and the exec gateway
-    // through which guacd runs psql on 8443.
-    const policy = (await read(REGION, 'ciliumnetworkpolicy', `access-${uid}`, ns)) as unknown as { spec?: unknown } | null
-    expect(policy?.spec, "the session's own policy, written by the controller").toEqual({
-      endpointSelector: { matchLabels: { 'access.openova.io/session-uid': uid } },
-      egress: [
-        { toEndpoints: [{ matchLabels: { 'io.kubernetes.pod.namespace': 'guacamole', 'app.kubernetes.io/name': 'access-controller' } }],
-          toPorts: [{ ports: [{ port: '8081', protocol: 'TCP' }] }] },
-        { toEndpoints: [{ matchLabels: { 'io.kubernetes.pod.namespace': ns, 'cnpg.io/cluster': CLUSTER } }],
-          toPorts: [{ ports: [{ port: '5432', protocol: 'TCP' }] }] },
-        { toEndpoints: [{ matchLabels: { 'io.kubernetes.pod.namespace': 'catalyst-system', 'app.kubernetes.io/instance': 'k8s-ws-proxy' } }],
-          toPorts: [{ ports: [{ port: '8443', protocol: 'TCP' }] }] },
-      ] })
-    await gate.locator('#end').click()
-    await expect(gate.locator('#state')).toHaveText('ended: user', { timeout: 60_000 })
-    await expect.poll(async () => (await read(REGION, 'accesssession', name, ns))?.status, { message: 'the session', timeout: 60_000 })
-      .toMatchObject({ phase: 'Closed', endReason: 'user' })
-    await expect.poll(async () => read(REGION, 'pod', `access-${uid}`, ns), { message: 'the session pod', timeout: 60_000 }).toBeNull()
-    await ended("the person's end", first, `${run}-end`)
-    // The other close the check can produce: a second session under the same grant, whose pod is deleted.
-    const again = await openHost(page, 'guacamole', `/connect?namespace=${ns}&grant=g08`)
-    await expect(again.getByText('This session is recorded and reviewed.')).toBeVisible({ timeout: 60_000 })
-    await again.locator('#accept').click()
-    await expect(again.locator('#state')).toHaveText('connected', { timeout: 180_000 })
-    const others = (await kubectl(REGION, ['-n', ns, 'get', 'accesssessions', '-o', 'jsonpath={.items[*].metadata.name}'])).trim()
-      .split(' ').filter((n) => n !== '' && n !== name)
-    expect(others, 'the second session of the namespace').toHaveLength(1)
-    const name2 = others[0] ?? ''
-    const uid2 = (await read(REGION, 'accesssession', name2, ns))?.metadata?.uid ?? ''
-    expect(uid2, 'the second session UID').toMatch(/^[0-9a-f-]{36}$/)
-    const second = await setInside(uid2, again.locator('#display'), `${run}-pod`)
-    await kubectl(REGION, ['-n', ns, 'delete', 'pod', `access-${uid2}`, '--wait=false'])
-    await expect.poll(async () => (await read(REGION, 'accesssession', name2, ns))?.status, { message: 'the session whose pod was deleted', timeout: 120_000 })
-      .toMatchObject({ phase: 'Closed', endReason: 'pod-failed' })
-    await ended('the pod deleted', second, `${run}-pod`)
-    passed = true
-  } finally {
-    const left = await removeOrganization(page, REGION, ns, 'acc-g08/part=database')
-    if (passed) expect(left, 'what the check could not delete').toEqual([])
-  }
+  removeAtEnd(ns)
+  // The namespace of an Organization of the check's own: its tier is the one from which OpenBao is reached and to
+  // which it sends on 5432 (platform/network-policies), and only the platform sets it.
+  await organizationDone(page, REGION, ns, (await askOrganization(page, ns)).id)
+  await kubectl(REGION, [FLUX, 'apply', '--server-side', '--field-manager=acc-g08', '-l', 'acc-g08/part=database', '-f', file])
+  await expect.poll(() => databaseReady(REGION, ns, CLUSTER), { message: 'the release Ready, its one instance ready and its OpenBao binder done', timeout: 600_000 }).toEqual(['True', '1', '1'])
+  await kubectl(REGION, [FLUX, 'apply', '--server-side', '--field-manager=acc-g08', '-l', 'acc-g08/part=target', '-f', file])
+  await expect.poll(async () => (await read(REGION, 'accesstarget', 'g08-db', ns))?.status?.conditions?.find((c) => c.type === 'Ready')?.status,
+    { message: 'the target Ready', timeout: 120_000 }).toBe('True')
+  expect(await jsonpath('accesstarget', 'g08-db', '.status.openbaoRole'), 'a target of kind database has no OpenBao role of its own').toBe('')
+  expect(await jsonpath('accesstarget', 'g08-db', '.metadata.finalizers'), 'nor a finalizer').toBe('')
+  await apply(REGION, [grant('g08-admin', 'admin')], true)
+  await expect.poll(async () => (await read(REGION, 'accessgrant', 'g08-admin', ns))?.status, { message: 'a grant for a mode the target does not offer', timeout: 60_000 })
+    .toMatchObject({ phase: 'Invalid', reason: 'AccountNotAllowed' })
+  await apply(REGION, [grant('g08', 'ro')], true)
+  await expect.poll(async () => (await read(REGION, 'accessgrant', 'g08', ns))?.status?.phase, { message: 'the grant for ro', timeout: 60_000 }).toBe('Active')
+  const gate = await openHost(page, 'guacamole', `/connect?namespace=${ns}&grant=g08`)
+  await expect(gate.getByText('This session is recorded and reviewed.')).toBeVisible({ timeout: 60_000 })
+  await gate.locator('#accept').click()
+  await expect(gate.locator('#state')).toHaveText('connected', { timeout: 180_000 })
+  const names = (await kubectl(REGION, ['-n', ns, 'get', 'accesssessions', '-o', 'jsonpath={.items[*].metadata.name}'])).trim().split(' ')
+  expect(names, 'the sessions of the namespace').toHaveLength(1)
+  const name = names[0] ?? ''
+  const uid = (await read(REGION, 'accesssession', name, ns))?.metadata?.uid ?? ''
+  expect(uid, 'the session UID').toMatch(/^[0-9a-f-]{36}$/)
+  expect(await jsonpath('accesssession', name, '.spec.account'), 'the session mode, from the grant').toBe('ro')
+  expect((await read(REGION, 'accesssession', name, ns))?.status?.phase, 'the session, connected').toBe('Active')
+  const first = await setInside(uid, gate.locator('#display'), `${run}-end`)
+  // A query that lasts two minutes, typed into psql: the instance sees it from one backend, logged in as a user
+  // OpenBao made (v-…, or dbe-… on a Sovereign of several regions), a member of app_ro and not of app_rw, with the
+  // application name of this session.
+  await typeIntoCanvas(gate.locator('#display'), `select '${marker}' as marker, session_user, current_user, pg_sleep(120);`)
+  await pressInCanvas(gate.locator('#display'), 'Enter')
+  await expect.poll(backends, { message: 'the backend of the typed query (pg_stat_activity of the instance)', timeout: 60_000 })
+    .toMatch(new RegExp(`^(v|dbe)-[^|\\n]+\\|t\\|f\\|access-${uid}$`))
+  // The session pod: psql runs in the container tool, which holds no credential, mounts nothing and has no shell;
+  // the credentials are mounted, read-only, into the container db-proxy alone.
+  const pod = (await read(REGION, 'pod', `access-${uid}`, ns)) as unknown as { spec?: { containers?: Container[] } } | null
+  const containers = pod?.spec?.containers ?? []
+  const tool = containers.find((c) => c.name === 'tool')
+  const proxy = containers.find((c) => c.name === 'db-proxy')
+  expect(tool, 'the container tool of the session pod').toBeDefined()
+  expect(proxy, 'the container db-proxy of the session pod').toBeDefined()
+  const env = Object.fromEntries((tool?.env ?? []).map((e) => [e.name, e.value]))
+  expect(env, 'psql reaches db-proxy over loopback as the fixed user session').toMatchObject({
+    PGHOST: '127.0.0.1', PGPORT: '6432', PGUSER: 'session', PGDATABASE: 'app', PGAPPNAME: `access-${uid}` })
+  expect((tool?.env ?? []).filter((e) => e.valueFrom !== undefined || /PASS/i.test(e.name)).map((e) => e.name),
+    'variables of the tool from a Secret or named for a password').toEqual([])
+  expect(tool?.envFrom ?? [], 'variables of the tool from a Secret or a ConfigMap').toEqual([])
+  expect(tool?.volumeMounts ?? [], 'the mounts of the tool').toEqual([])
+  expect((proxy?.volumeMounts ?? []).filter((m) => m.mountPath === MOUNT).map((m) => m.readOnly),
+    'the credentials, mounted read-only into db-proxy').toEqual([true])
+  expect(await kubectl(REGION, ['-n', ns, 'exec', `access-${uid}`, '-c', 'tool', '--', '/usr/bin/psql', '--version']),
+    'psql in the container tool').toMatch(/^psql \(PostgreSQL\) \d+/)
+  // No shell: the container runtime's own refusal of a missing /bin/sh (runc, under k3s), not any failure of exec.
+  await expect(kubectl(REGION, ['-n', ns, 'exec', `access-${uid}`, '-c', 'tool', '--', '/bin/sh', '-c', 'true']),
+    'a shell in the container tool').rejects.toThrow('exec: "/bin/sh": stat /bin/sh: no such file or directory')
+  // The session's own policy, the whole object the controller wrote, read while the session is Active: its pod
+  // alone, the controller's port 8081, the instance's pods in the target's namespace on 5432, and the exec gateway
+  // through which guacd runs psql on 8443.
+  const policy = (await read(REGION, 'ciliumnetworkpolicy', `access-${uid}`, ns)) as unknown as { spec?: unknown } | null
+  expect(policy?.spec, "the session's own policy, written by the controller").toEqual({
+    endpointSelector: { matchLabels: { 'access.openova.io/session-uid': uid } },
+    egress: [
+      { toEndpoints: [{ matchLabels: { 'io.kubernetes.pod.namespace': 'guacamole', 'app.kubernetes.io/name': 'access-controller' } }],
+        toPorts: [{ ports: [{ port: '8081', protocol: 'TCP' }] }] },
+      { toEndpoints: [{ matchLabels: { 'io.kubernetes.pod.namespace': ns, 'cnpg.io/cluster': CLUSTER } }],
+        toPorts: [{ ports: [{ port: '5432', protocol: 'TCP' }] }] },
+      { toEndpoints: [{ matchLabels: { 'io.kubernetes.pod.namespace': 'catalyst-system', 'app.kubernetes.io/instance': 'k8s-ws-proxy' } }],
+        toPorts: [{ ports: [{ port: '8443', protocol: 'TCP' }] }] },
+    ] })
+  await gate.locator('#end').click()
+  await expect(gate.locator('#state')).toHaveText('ended: user', { timeout: 60_000 })
+  await expect.poll(async () => (await read(REGION, 'accesssession', name, ns))?.status, { message: 'the session', timeout: 60_000 })
+    .toMatchObject({ phase: 'Closed', endReason: 'user' })
+  await expect.poll(async () => read(REGION, 'pod', `access-${uid}`, ns), { message: 'the session pod', timeout: 60_000 }).toBeNull()
+  await ended("the person's end", first, `${run}-end`)
+  // The other close the check can produce: a second session under the same grant, whose pod is deleted.
+  const again = await openHost(page, 'guacamole', `/connect?namespace=${ns}&grant=g08`)
+  await expect(again.getByText('This session is recorded and reviewed.')).toBeVisible({ timeout: 60_000 })
+  await again.locator('#accept').click()
+  await expect(again.locator('#state')).toHaveText('connected', { timeout: 180_000 })
+  const others = (await kubectl(REGION, ['-n', ns, 'get', 'accesssessions', '-o', 'jsonpath={.items[*].metadata.name}'])).trim()
+    .split(' ').filter((n) => n !== '' && n !== name)
+  expect(others, 'the second session of the namespace').toHaveLength(1)
+  const name2 = others[0] ?? ''
+  const uid2 = (await read(REGION, 'accesssession', name2, ns))?.metadata?.uid ?? ''
+  expect(uid2, 'the second session UID').toMatch(/^[0-9a-f-]{36}$/)
+  const second = await setInside(uid2, again.locator('#display'), `${run}-pod`)
+  await kubectl(REGION, ['-n', ns, 'delete', 'pod', `access-${uid2}`, '--wait=false'])
+  await expect.poll(async () => (await read(REGION, 'accesssession', name2, ns))?.status, { message: 'the session whose pod was deleted', timeout: 120_000 })
+    .toMatchObject({ phase: 'Closed', endReason: 'pod-failed' })
+  await ended('the pod deleted', second, `${run}-pod`)
 })

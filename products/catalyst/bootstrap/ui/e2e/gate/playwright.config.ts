@@ -4,8 +4,10 @@
  * One project per folder of specifications that is the implementation of a
  * gate check of the run (e2e/gate/checks.ts), with the folder as its testDir:
  * a folder of several checks runs each of its tests once, and reporter.ts
- * gives the result to the checks that own the test. Run it through e2e/gate/run.sh, which names the
- * checks on its command line. Inputs: e2e/gate/env.ts, and
+ * gives the result to the checks that own the test. The folder's late tests
+ * (LATE in checks.ts) are a second project, behind the projects of all folders.
+ * Run it through e2e/gate/run.sh, which names the checks on its command line.
+ * Inputs: e2e/gate/env.ts, and
  *
  *   GATE_MANIFEST  the JSON export of the gate manifest (acceptance-gate.py export)
  *   GATE_RUN_IN    the place of the run, a value of runs_in (default cloud)
@@ -18,7 +20,7 @@
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, devices } from '@playwright/test'
-import { browserChecks, folderRuns, grepOf, readManifest, selectChecks } from './checks.ts'
+import { browserChecks, folderRuns, grepOf, lateProject, readManifest, selectChecks } from './checks.ts'
 import { consoleURL } from './env.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -48,7 +50,8 @@ export default defineConfig({
     ['list'],
     ['./reporter.ts', { outputDir: process.env.GATE_RESULTS || join(here, 'results'), repoRoot, runs }],
   ],
-  globalSetup: selfTest ? './self-test/server.ts' : undefined,
+  // The self-test has a kubectl that the sweep can ask only in its run of the Organizations.
+  globalSetup: [...(selfTest ? ['./self-test/server.ts'] : []), ...(!selfTest || process.env.GATE_REMOVAL_SECONDS ? ['./sweep.ts'] : [])],
   use: {
     baseURL: consoleURL('/'),
     headless: true,
@@ -59,11 +62,11 @@ export default defineConfig({
     // The self-test sends every host of its stand-in domain to its local server.
     launchOptions: selfTest ? { args: ['--host-resolver-rules=MAP *.self-test.invalid 127.0.0.1'] } : {},
   },
-  projects: runs.map((r) => ({
-    name: r.project,
+  projects: [false, true].flatMap((late) => runs.map((r) => ({
+    name: late ? lateProject(r) : r.project,
     testDir: join(repoRoot, r.folder),
     testMatch: '**/*.spec.ts',
-    grep: grepOf(r),
+    grep: grepOf(r, late),
     use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } },
-  })),
+  }))),
 })
