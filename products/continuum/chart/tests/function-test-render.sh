@@ -68,7 +68,7 @@ yq -e "$DEP | .volumes[] | select(.name == \"git-token\" and .secret.secretName 
 helm template continuum . --namespace catalyst-system "${ON[@]}" --set continuum.git.tokenSecret.name=other-token > "$TMP/token.yaml"
 yq -e "$DEP | .volumes[] | select(.name == \"git-token\" and .secret.secretName == \"other-token\")" "$TMP/token.yaml" > /dev/null || fail "the volume git-token does not follow continuum.git.tokenSecret.name"
 
-echo "[function-test] Case 7: the writer region reads its own token, every other region the copy of the writer's, also after they change roles"
+echo "[function-test] Case 7: the writer region reads its own token, every other region the copy of the writer's, whichever region the chart is told is the writer"
 # The platform chart keeps any catalyst-gitea-token it finds and mints only without one,
 # and a Git server refuses another region's token: the two must never share a name.
 A=xx-one-rtz-prod B=xx-two-rtz-prod
