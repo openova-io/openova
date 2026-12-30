@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
@@ -202,4 +203,7 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// of this Sovereign (internal/sessionkey), authenticated like the routes
 	// above: a TokenReview of its ServiceAccount token.
 	r.Post("/api/v1/internal/session-key/renew", sessionkey.New(h.GetHandoverSigner(), jobauth.InCluster, patchHandoverSecret, h.GetAuthConfig, d.log).HandleRenew)
+	// The same step moves this Sovereign to its own login of each further
+	// region (internal/crossregion/logins.go), with the same check.
+	r.Post("/api/v1/internal/region-logins/renew", (&crossregion.LoginRoute{Kept: handler.RegionLogins(h), Clients: jobauth.InCluster, Log: d.log}).HandleRenew)
 }

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -57,10 +58,13 @@ type secretItem struct {
 	Keys                  []string
 }
 
-// region is one region of the Sovereign; withToken reaches a peer region's
-// API with another token and is nil for the own region.
+// region is one region of the Sovereign, reached with the token of its
+// kubeconfig; withToken reaches a peer region's API with another token and is
+// nil for the own region.
 type region struct {
 	name      string
+	key       string // the name of its kubeconfig document, without .yaml
+	token     string
 	c         cluster
 	withToken func(token string) cluster
 }
@@ -164,23 +168,48 @@ func (a *apiServer) withToken(token string) cluster {
 	return &apiServer{base: a.base, token: strings.TrimSpace(token), client: a.client}
 }
 
-// loadPeers reads the kubeconfig of every peer region from dir, a file
-// <regionKey>.yaml each as catalyst/cutover-secondary-kubeconfigs names them
-// (cutover_secondary_kubeconfigs.go): one file for each region of k but the
-// own one. A peer is named by its canonical id, as every other record of the
-// Sovereign names it, whichever spelling its file has.
+// loadPeers reads the kubeconfig of every peer region from dir, where the step
+// mounts the Secret catalyst/cutover-secondary-kubeconfigs.
 func loadPeers(dir string, k kit) ([]region, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
 	if err != nil {
 		return nil, err
 	}
+	docs := map[string]string{}
+	for _, p := range files {
+		b, err := os.ReadFile(p) // #nosec G304 -- a key of the mounted kubeconfig Secret
+		if err != nil {
+			return nil, fmt.Errorf("the kubeconfig %s cannot be read from %s: %w", filepath.Base(p), dir, err)
+		}
+		docs[filepath.Base(p)] = string(b)
+	}
+	out, err := parsePeers(k, docs)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", dir, err)
+	}
+	return out, nil
+}
+
+// parsePeers reads the kubeconfig of every peer region from docs, a document
+// <regionKey>.yaml each as catalyst/cutover-secondary-kubeconfigs names them
+// (cutover_secondary_kubeconfigs.go): one for each region of k but the own
+// one. A peer is named by its canonical id, as every other record of the
+// Sovereign names it, whichever spelling its document has.
+func parsePeers(k kit, docs map[string]string) ([]region, error) {
+	var files []string
+	for name := range docs {
+		if strings.HasSuffix(name, ".yaml") {
+			files = append(files, name)
+		}
+	}
+	sort.Strings(files)
 	if len(files) != len(k.regions)-1 {
-		return nil, fmt.Errorf("%s holds %d kubeconfigs for the peer regions of %v", dir, len(files), k.regions)
+		return nil, fmt.Errorf("%d kubeconfigs for the peer regions of %v", len(files), k.regions)
 	}
 	reg, seen := regions.New(k.regions...), map[string]bool{k.self: true}
 	var out []region
 	for _, p := range files {
-		id, err := reg.Canonical(strings.TrimSuffix(filepath.Base(p), ".yaml"))
+		id, err := reg.Canonical(strings.TrimSuffix(p, ".yaml"))
 		if err != nil {
 			return nil, fmt.Errorf("the kubeconfig file %s is not named by a region key: %w", p, err)
 		}
@@ -188,15 +217,11 @@ func loadPeers(dir string, k kit) ([]region, error) {
 			return nil, fmt.Errorf("the kubeconfig file %s is of region %s, which is this region or has another file", p, id)
 		}
 		seen[id] = true
-		b, err := os.ReadFile(p) // #nosec G304 -- a key of the mounted kubeconfig Secret, named by a region of the Sovereign
-		if err != nil {
-			return nil, fmt.Errorf("the kubeconfig of region %s cannot be read from %s: %w", id, dir, err)
-		}
-		a, err := fromKubeconfig(b)
+		a, err := fromKubeconfig([]byte(docs[p]))
 		if err != nil {
 			return nil, fmt.Errorf("region %s: %w", id, err)
 		}
-		out = append(out, region{name: id, c: a, withToken: a.withToken})
+		out = append(out, region{name: id, key: strings.TrimSuffix(p, ".yaml"), token: a.token, c: a, withToken: a.withToken})
 	}
 	return out, nil
 }

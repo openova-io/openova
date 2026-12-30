@@ -2814,4 +2814,30 @@ for c99_ctl in 'select((.kind == "Role" and .metadata.name == "sovereign-ops-ses
 done
 echo "  PASS (parent-release is told the address of the console API and may get and patch the Deployment the tool server's chart renders, no other; CONTROLs prove each part)"
 
+echo "[cutover-contract] Case 100: parent-release may read back the one Secret of the further regions' kubeconfigs, and is told its name"
+c100_gap() { # $1 = a render; prints what the step lacks
+  local step sa name
+  step="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-07-parent-release") | .data.podSpec' "$1" | grep -vx -- ---)"
+  sa="$(yq '.serviceAccountName' <<<"$step")"
+  name="$(yq '.volumes[] | select(.name == "secondary-kubeconfigs") | .secret.secretName' <<<"$step")"
+  yq '.containers[0].args[]' <<<"$step" | grep_q -xF -- "--peer-kubeconfigs-secret=$name" || echo "the argument --peer-kubeconfigs-secret=$name"
+  yq 'select(.kind == "Role" and .metadata.name == "sovereign-ops-region-logins") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.resourceNames | join(",")) + "|" + (.verbs | join(","))' "$1" |
+    grep_q -xF -- "|secrets|$name|get" || echo "get on the Secret $name"
+  yq 'select(.kind == "RoleBinding" and .metadata.name == "sovereign-ops-region-logins") | .roleRef.name + "|" + .subjects[0].kind + "|" + .subjects[0].name' "$1" |
+    grep_q -xF -- "sovereign-ops-region-logins|ServiceAccount|$sa" || echo "the binding of that Role to $sa"
+}
+c100_lacks="$(c100_gap "$TMP/render.yaml")"
+if [ -n "$c100_lacks" ]; then
+  echo "FAIL: parent-release lacks $(paste -sd';' - <<<"$c100_lacks")" >&2
+  exit 1
+fi
+# CONTROL — a render without the Role, without its binding, with a wider verb or without the argument is each caught.
+for c100_ctl in 'select((.kind == "Role" and .metadata.name == "sovereign-ops-region-logins") | not)' 'select((.kind == "RoleBinding" and .metadata.name == "sovereign-ops-region-logins") | not)' \
+  '(select(.kind == "Role" and .metadata.name == "sovereign-ops-region-logins") | .rules[0].verbs) = ["get","list"]' \
+  '(select(.kind == "ConfigMap" and .metadata.name == "cutover-step-07-parent-release") | .data.podSpec) |= sub("--peer-kubeconfigs-secret=", "--other-secret=")'; do
+  yq "$c100_ctl" "$TMP/render.yaml" >"$TMP/c100-ctl.yaml"
+  [ -n "$(c100_gap "$TMP/c100-ctl.yaml")" ] || { echo "FAIL: CONTROL — the change $c100_ctl was not caught" >&2; exit 1; }
+done
+echo "  PASS (parent-release is told the Secret it mounts and may get it and no other through this Role; CONTROLs prove each part)"
+
 echo "[cutover-contract] All gates green."

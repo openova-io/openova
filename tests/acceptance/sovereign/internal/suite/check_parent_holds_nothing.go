@@ -28,7 +28,8 @@ import (
 //     Sovereign was created with: a Sovereign keeps that key until it has
 //     replaced it after the cutover. On a Sovereign on more than one cloud
 //     the record names every further cloud the parent let go of.
-//  3. No region holds the service account parent-bootstrap.
+//  3. No region holds a service account whose login the parent had:
+//     parent-bootstrap, and handover-peer of each region but the first.
 //  4. In the first region, each bootstrap unit the ownership pivot recorded
 //     (pivot.bootstrapUnits in the cutover status) lists no address of the
 //     parent: its plain inputs, the ConfigMap catalyst-infra/<unit>-inputs,
@@ -40,6 +41,7 @@ const parentHoldsNothingID = "SOV-G05"
 const (
 	parentBootstrapNS = "kube-system"
 	parentBootstrapSA = "parent-bootstrap"
+	handoverPeerSA    = "handover-peer"
 	cutoverStatusName = "self-sovereign-cutover-status"
 	// bootstrapUnitsKey is where the ownership pivot records the bootstrap
 	// units it moved, and unitInputsNS the namespace of their plain inputs.
@@ -76,7 +78,7 @@ func (c parentHoldsNothingCheck) Run(ctx context.Context, cc *CheckContext, rec 
 		return c.released(ctx, cc.Regions[0], ev)
 	})
 	for i, region := range cc.Regions {
-		rec.Step(parentHoldsNothingID+"."+strconv.Itoa(i+3), "region "+region.ID+" holds no service account "+parentBootstrapSA, func(ev Evidence) error {
+		rec.Step(parentHoldsNothingID+"."+strconv.Itoa(i+3), "region "+region.ID+" holds no service account whose login the parent had", func(ev Evidence) error {
 			return c.noBootstrapAccount(ctx, region, ev)
 		})
 	}
@@ -270,14 +272,14 @@ func (c parentHoldsNothingCheck) bootstrapAccount(ctx context.Context, region ku
 	return strings.TrimSpace(string(out)), nil
 }
 
-// noBootstrapAccount fails when region still holds the parent's service
-// account.
+// noBootstrapAccount fails when region still holds a service account whose
+// login the parent had.
 func (c parentHoldsNothingCheck) noBootstrapAccount(ctx context.Context, region kube.Region, ev Evidence) error {
-	name, err := c.bootstrapAccount(ctx, region)
+	out, err := c.kubectl(region, ctx, nil, "-n", parentBootstrapNS, "get", "serviceaccount", parentBootstrapSA, handoverPeerSA, "--ignore-not-found", "-o", "name")
 	if err != nil {
-		return err
+		return fmt.Errorf("the service accounts cannot be read: %w", err)
 	}
-	if name != "" {
+	if name := strings.Join(strings.Fields(string(out)), ", "); name != "" {
 		ev["found"] = name
 		return fmt.Errorf("region %s still holds %s in %s", region.ID, name, parentBootstrapNS)
 	}

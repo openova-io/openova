@@ -218,7 +218,12 @@ func (r *releaser) rollReader(ctx context.Context) (string, error) {
 // api sends one request to the console API; a request without an answer may
 // be retried.
 func (r *releaser) api(ctx context.Context, method, path string, set func(http.Header)) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(r.cfg.apiURL, "/")+path, bytes.NewReader(nil))
+	return r.apiWith(ctx, method, path, nil, set)
+}
+
+// apiWith is api with a request body.
+func (r *releaser) apiWith(ctx context.Context, method, path string, doc []byte, set func(http.Header)) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(r.cfg.apiURL, "/")+path, bytes.NewReader(doc))
 	if err != nil {
 		return 0, nil, err
 	}

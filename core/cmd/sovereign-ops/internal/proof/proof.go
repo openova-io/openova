@@ -599,16 +599,23 @@ func (p *Prober) organization(ctx context.Context) string {
 	return "pass"
 }
 
-// inbound holds when no region keeps the parent-bootstrap service account and
-// the cutover status names the Sovereign itself as the custody holder.
+// inbound holds when no region keeps the parent-bootstrap service account, no
+// further region keeps handover-peer, whose login the parent held, and the
+// cutover status names the Sovereign itself as the custody holder.
 func (p *Prober) inbound(ctx context.Context) string {
 	for _, r := range Regions(p.Cfg.SecondaryDir) {
-		out, err := p.Kubectl(ctx, r.Kubeconfig, nil, "-n", "kube-system", "get", "serviceaccount", "parent-bootstrap", "--ignore-not-found", "-o", "name")
-		if err != nil {
-			return "fail:inbound-unreadable-" + r.Name
+		accounts := []string{"parent-bootstrap"}
+		if r.Kubeconfig != "" {
+			accounts = append(accounts, "handover-peer")
 		}
-		if len(bytes.TrimSpace(out)) > 0 {
-			return "fail:parent-bootstrap-in-" + r.Name
+		for _, account := range accounts {
+			out, err := p.Kubectl(ctx, r.Kubeconfig, nil, "-n", "kube-system", "get", "serviceaccount", account, "--ignore-not-found", "-o", "name")
+			if err != nil {
+				return "fail:inbound-unreadable-" + r.Name
+			}
+			if len(bytes.TrimSpace(out)) > 0 {
+				return "fail:" + account + "-in-" + r.Name
+			}
 		}
 	}
 	st, err := p.configMap(ctx, "", p.Cfg.StatusNamespace, p.Cfg.StatusName)

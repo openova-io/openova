@@ -19,10 +19,18 @@
 //	                   then is the bootstrap key revoked with the own key as
 //	                   signer and a probe with it rejected; revoke runs only
 //	                   after verify-new;
-//	access-revoke      the handover-peer token of every peer region is
-//	                   re-issued and stored in the own OpenBao, then the
-//	                   parent-bootstrap ServiceAccount, its token and its
-//	                   binding are deleted in every region, and the address
+//	access-revoke      every further region gets an account of the
+//	                   installation's own, region-peer; the console API carries
+//	                   its login in every kubeconfig the installation keeps,
+//	                   and each region must be reached with those kubeconfigs.
+//	                   Only then are the parent-bootstrap ServiceAccount, its
+//	                   token and its binding deleted in every region, and
+//	                   handover-peer, whose login the parent held, in every
+//	                   further region, which must refuse that login. Then each
+//	                   further region gets a second login of region-peer, made
+//	                   when nothing of the parent can read it, the installation
+//	                   moves to it and the first one is deleted and must be
+//	                   refused. The address
 //	                   list of each bootstrap unit ownership-pivot moved
 //	                   (first: provisioner-access) is committed empty in the
 //	                   repository of the regions, so the unit's managed
@@ -43,7 +51,8 @@
 //	                   knows from another installation, is marked shared;
 //	custody-proof      the Sovereign proves on its own that the parent holds
 //	                   nothing: in mode minted the bootstrap key is rejected,
-//	                   no parent-bootstrap object is left, every bootstrap
+//	                   no parent-bootstrap object is left, every further
+//	                   region refuses the login the parent held, every bootstrap
 //	                   unit's address list is empty, the sessions are signed
 //	                   with the renewed key, the stored report is
 //	                   empty and no Secret carries a parent credential. Only
@@ -85,7 +94,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
-const usage = "usage: sovereign-ops parent-release --bootstrap-credentials-secret=<namespace>/<name> [--status-configmap=<name>] [--workdir=<dir>] [--openbao-addr=<url>] [--openbao-role=<role>] [--openbao-jwt=<file>] [--provider-identity=<binary>] [--kubeconfig-dir=<dir>] [--key-id-field=<field>] [--git-url=<url>] [--repo=<owner>/<name>] [--git-token-secret=<namespace>/<name>/<key>] [--catalyst-api-url=<url>]"
+const usage = "usage: sovereign-ops parent-release --bootstrap-credentials-secret=<namespace>/<name> [--status-configmap=<name>] [--workdir=<dir>] [--openbao-addr=<url>] [--openbao-role=<role>] [--openbao-jwt=<file>] [--provider-identity=<binary>] [--kubeconfig-dir=<dir>] [--peer-kubeconfigs-secret=<name>] [--key-id-field=<field>] [--git-url=<url>] [--repo=<owner>/<name>] [--git-token-secret=<namespace>/<name>/<key>] [--catalyst-api-url=<url>]"
 
 type config struct {
 	statusNS, statusName string
@@ -96,6 +105,7 @@ type config struct {
 	identityBin          string
 	bootSecret           string
 	kubeconfigDir        string
+	peerSecret           string // the Secret of the peer regions' kubeconfigs, in statusNS
 	keyIDField           string
 	gitURL               string
 	repo                 string
@@ -108,14 +118,17 @@ type config struct {
 
 // deps is what the step reaches outside itself; tests replace each.
 type deps struct {
-	cluster  cluster
-	saToken  string // the ServiceAccount token of the step, for the console API
-	peers    func(k kit) ([]region, error)
-	login    func(ctx context.Context) (store, string, error)
-	identity runner
-	http     *http.Client
-	now      func() time.Time
-	sleep    func(ctx context.Context, d time.Duration) error
+	cluster cluster
+	saToken string // the ServiceAccount token of the step, for the console API
+	peers   func(k kit) ([]region, error)
+	// parsePeers reads the documents of the Secret the installation's services
+	// and Jobs reach the peer regions with.
+	parsePeers func(k kit, docs map[string]string) ([]region, error)
+	login      func(ctx context.Context) (store, string, error)
+	identity   runner
+	http       *http.Client
+	now        func() time.Time
+	sleep      func(ctx context.Context, d time.Duration) error
 	// git is the writer of the in-cluster Gitea of the Sovereign fqdn and the
 	// token it logs in with, which the evidence never shows.
 	git func(ctx context.Context, fqdn string) (gitwrite.Writer, string, error)
@@ -135,6 +148,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	fs.StringVar(&cfg.identityBin, "provider-identity", "provider-identity", "the provider-identity binary")
 	fs.StringVar(&cfg.bootSecret, "bootstrap-credentials-secret", "", "the Secret that holds the bootstrap cloud key, as namespace/name")
 	fs.StringVar(&cfg.kubeconfigDir, "kubeconfig-dir", "/secondary-kubeconfigs", "the folder of the peer regions' kubeconfigs, one <regionKey>.yaml each")
+	fs.StringVar(&cfg.peerSecret, "peer-kubeconfigs-secret", "cutover-secondary-kubeconfigs", "the Secret of the peer regions' kubeconfigs, in the step's own namespace")
 	fs.StringVar(&cfg.keyIDField, "key-id-field", "access_key", "the field of the cloud key that names the key to revoke")
 	fs.StringVar(&cfg.gitURL, "git-url", "http://gitea-http.gitea.svc.cluster.local:3000", "the in-cluster Gitea ownership-pivot committed the Workspaces to, with the login of --git-token-secret")
 	fs.StringVar(&cfg.repo, "repo", "openova/sovereign-regions", "the repository of the regions, owner/name")
@@ -160,9 +174,10 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	cfg.statusNS = ns
 	hc := storetls.New(30*time.Second, *caFile)
 	d := deps{
-		cluster: c,
-		saToken: c.token,
-		peers:   func(k kit) ([]region, error) { return loadPeers(cfg.kubeconfigDir, k) },
+		cluster:    c,
+		saToken:    c.token,
+		peers:      func(k kit) ([]region, error) { return loadPeers(cfg.kubeconfigDir, k) },
+		parsePeers: parsePeers,
 		login: func(ctx context.Context) (store, string, error) {
 			return baoLogin(ctx, hc, cfg.openbaoAddr, cfg.openbaoRole, cfg.jwtFile)
 		},
@@ -316,11 +331,11 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 	if status == nil {
 		return nil, fmt.Errorf("the status ConfigMap %s/%s does not exist: the cutover creates it before its first step", cfg.statusNS, cfg.statusName)
 	}
-	if status["custodyHolder"] == "self" && status[subKey("custody-proof")] == "done" {
-		return []string{"the Sovereign holds its own custody: nothing is left to release"}, nil
-	}
-	if err := holdIsOver(ctx, d.cluster, status, d.now()); err != nil {
-		return nil, err
+	released := status["custodyHolder"] == "self" && status[subKey("custody-proof")] == "done"
+	if !released {
+		if err := holdIsOver(ctx, d.cluster, status, d.now()); err != nil {
+			return nil, err
+		}
 	}
 	defer func() {
 		if err != nil {
@@ -339,13 +354,14 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 	if err != nil {
 		return nil, err
 	}
-	own, token, err := d.login(ctx)
-	if err != nil {
+	red.add(d.saToken)
+	r := &releaser{cfg: cfg, d: d, kit: k, status: status, red: red}
+	if err := r.login(ctx); err != nil {
 		return nil, err
 	}
-	red.add(token)
-	red.add(d.saToken)
-	r := &releaser{cfg: cfg, d: d, kit: k, bao: own, status: status, red: red}
+	if released {
+		return r.releasedBefore(ctx)
+	}
 	for _, s := range r.steps() {
 		key := subKey(s.name)
 		if status[key] == "done" {
@@ -384,6 +400,44 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 		evidence = append(evidence, s.name+": "+ev)
 	}
 	return evidence, nil
+}
+
+// login opens OpenBao. Its token lives for a quarter of an hour (role
+// sovereign-ops), so a sub-step that waits for long calls it again.
+func (r *releaser) login(ctx context.Context) error {
+	own, token, err := r.d.login(ctx)
+	if err != nil {
+		return err
+	}
+	r.red.add(token)
+	r.bao = own
+	return nil
+}
+
+// releasedBefore is a run on an installation whose release is complete. The
+// parent has let go and is not asked again; what is judged is the access alone,
+// and access-revoke runs again when it does not hold: an earlier version of the
+// step ended fewer logins, and a kubeconfig may carry a login that has ended.
+func (r *releaser) releasedBefore(ctx context.Context) ([]string, error) {
+	ok, why, err := r.accessHolds(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("access-revoke: %w", err)
+	}
+	if ok {
+		return []string{"the Sovereign holds its own custody: nothing is left to release; " + why}, nil
+	}
+	evidence := []string{"access-revoke: the release is complete, but " + why + "; it runs again"}
+	ev, _, err := r.accessRevoke(ctx)
+	if err != nil {
+		return evidence, fmt.Errorf("access-revoke: %w", err)
+	}
+	evidence = append(evidence, "access-revoke: "+ev)
+	if ok, why, err = r.accessHolds(ctx); err != nil {
+		return evidence, fmt.Errorf("access-revoke: %w", err)
+	} else if !ok {
+		return evidence, errors.New("access-revoke: " + why)
+	}
+	return evidence, r.d.cluster.patchConfigMap(ctx, r.cfg.statusNS, r.cfg.statusName, map[string]string{"rotation.lastError": ""})
 }
 
 // runner runs a binary in dir with env and stdin and returns what it wrote and
