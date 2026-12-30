@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T10:30:07Z` |
+| Last refreshed | `2026-12-30T11:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,9 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-30T10:39 | [#11806](https://github.com/openova-io/openova/pull/11806) | #7087 | fix(guards): the wait of an Organization's change for the ch |
+| 2026-12-30T10:54 | [#11802](https://github.com/openova-io/openova/pull/11802) | #7087 | fix(release): a new installation finds its images checked an |
 | 2026-12-30T09:41 | [#11801](https://github.com/openova-io/openova/pull/11801) | #7087 | docs(plan): rows for an agent's changing tools and for a pip |
 | 2026-12-30T10:17 | [#11799](https://github.com/openova-io/openova/pull/11799) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 | 2026-12-30T09:11 | [#11798](https://github.com/openova-io/openova/pull/11798) | #7087 | feat(cutover): a Sovereign fills its registry from the image |
+| 2026-12-30T10:56 | [#11796](https://github.com/openova-io/openova/pull/11796) | #7087 | test(acceptance): the check of a lost region judges the seco |
 | 2026-12-30T08:54 | [#11795](https://github.com/openova-io/openova/pull/11795) | #7087 | fix(platform): plain http goes to https on every host, a fai |
 | 2026-12-30T07:59 | [#11793](https://github.com/openova-io/openova/pull/11793) | #7087 | fix(sign-in): the way to the agent workspace counts regions  |
 | 2026-12-30T08:29 | [#11792](https://github.com/openova-io/openova/pull/11792) | #7087 | fix(powerdns): the name server is the last workload to leave |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-30T01:05 | [#11771](https://github.com/openova-io/openova/pull/11771) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 | 2026-12-30T01:16 | [#11770](https://github.com/openova-io/openova/pull/11770) | #7087 | fix(agenity): the tools of an Organization's agents can be s |
 | 2026-12-29T23:25 | [#11769](https://github.com/openova-io/openova/pull/11769) | #7087 | docs(plan): rows for the gate after a Sovereign has left its |
-| 2026-12-29T23:05 | [#11768](https://github.com/openova-io/openova/pull/11768) | #7087 | fix(cutover): eight faults that the cutover of a two-region  |
-| 2026-12-29T20:45 | [#11767](https://github.com/openova-io/openova/pull/11767) | #7087 | docs(plan): rows for five faults that the cutover of a two-r |
-| 2026-12-30T00:13 | [#11765](https://github.com/openova-io/openova/pull/11765) | #7087 | docs(plan): the tasks merged in the evening of 29 December c |
 
 ---
 
