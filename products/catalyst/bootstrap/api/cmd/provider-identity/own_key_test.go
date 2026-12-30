@@ -1,0 +1,134 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
+)
+
+// owner is a pack that works on the keys of the caller. err is what every
+// call answers; its text quotes the secret of the input.
+type owner struct {
+	prober
+	err  func(secret string) error
+	sent *[]string
+}
+
+func (o owner) did(what string, creds providers.ProviderCreds) error {
+	*o.sent = append(*o.sent, what)
+	if o.err == nil {
+		return nil
+	}
+	return o.err(creds.Get("secret_key"))
+}
+
+func (o owner) InspectOwnKeys(_ context.Context, creds providers.ProviderCreds) (providers.OwnKeys, error) {
+	at := time.Date(2025, 12, 1, 9, 0, 0, 0, time.FixedZone("x", 3600))
+	return providers.OwnKeys{User: "u", Keys: []providers.OwnKey{{ID: "key-1", Active: true, CreatedAt: at, LastUsedAt: at}, {ID: "key-2"}},
+		LastUse: providers.LastUseAccuracy{Measured: true, Delay: time.Hour, Rounding: time.Minute}}, o.did("inspect", creds)
+}
+
+func (o owner) MakeOwnKey(_ context.Context, creds providers.ProviderCreds) (providers.IdentityOutput, error) {
+	out := providers.IdentityOutput{Identity: "u", KeyID: "key-2", Creds: providers.ProviderCreds{Raw: map[string]string{"access_key": "key-2", "secret_key": outSecret}}}
+	if err := o.did("make", creds); err != nil {
+		return out, fmt.Errorf("%w; the half-made key %s", err, outSecret)
+	}
+	return out, nil
+}
+
+func (o owner) DisableOwnKey(_ context.Context, creds providers.ProviderCreds, id string) error {
+	return o.did("disable "+id, creds)
+}
+
+func (o owner) EnableOwnKey(_ context.Context, creds providers.ProviderCreds, id string) error {
+	return o.did("enable "+id, creds)
+}
+
+func (o owner) DeleteOwnKey(_ context.Context, creds providers.ProviderCreds, id string) error {
+	return o.did("delete "+id, creds)
+}
+
+var ownKeyVerbs = []string{"own-key-inspect", "own-key-make", "own-key-disable", "own-key-enable", "own-key-delete"}
+
+func ownKeyInput(verb string) string {
+	in := `{"credentials":{"access_key":"key-1","secret_key":` + jsonString(inSecret) + `}`
+	if verb != "own-key-inspect" && verb != "own-key-make" {
+		in += `,"keyId":"key-0"`
+	}
+	return in + "}"
+}
+
+func ownerPack(err func(string) error) (func(string) (providers.CloudProvider, error), *[]string) {
+	sent := &[]string{}
+	return func(name string) (providers.CloudProvider, error) {
+		return owner{prober{bare{name}, done}, err, sent}, nil
+	}, sent
+}
+
+// TestOwnKeyVerbs: each verb calls its own method, once, with the key id of
+// the request, and answers what the reader needs.
+func TestOwnKeyVerbs(t *testing.T) {
+	want := map[string][2]string{
+		"own-key-inspect": {"inspect", `{"user":"u","keys":[{"keyId":"key-1","active":true,"createdAt":"2025-12-01T08:00:00Z","lastUsedAt":"2025-12-01T08:00:00Z"},` +
+			`{"keyId":"key-2","active":false,"lastUsedUnread":"the cloud answered no time"}],"lastUse":{"measured":true,"delaySeconds":3600,"roundingSeconds":60}}`},
+		"own-key-make":    {"make", `{"identity":"u","keyId":"key-2","credentials":{"access_key":"key-2","secret_key":` + jsonString(outSecret) + `}}`},
+		"own-key-disable": {"disable key-0", "{}"},
+		"own-key-enable":  {"enable key-0", "{}"},
+		"own-key-delete":  {"delete key-0", "{}"},
+	}
+	for _, verb := range ownKeyVerbs {
+		get, sent := ownerPack(nil)
+		r := runWith(get, ownKeyInput(verb), verb, "--provider", "owns")
+		var got, exp any
+		if r.code != 0 || r.stderr != "" || json.Unmarshal([]byte(r.stdout), &got) != nil || json.Unmarshal([]byte(want[verb][1]), &exp) != nil {
+			t.Fatalf("%s: exit %d, stdout %q, stderr %q", verb, r.code, r.stdout, r.stderr)
+		}
+		if fmt.Sprint(got) != fmt.Sprint(exp) || strings.Join(*sent, ",") != want[verb][0] {
+			t.Errorf("%s: answered %s after %v", verb, r.stdout, *sent)
+		}
+		// A pack without the verbs changes nothing; one that mints does not
+		// have them for that.
+		if r := runWith(packs(done), ownKeyInput(verb), verb, "--provider", "mints"); r.code != 4 || r.stdout != "" {
+			t.Errorf("%s on a pack that has no own-key verbs: exit %d, stdout %q", verb, r.code, r.stdout)
+		}
+	}
+	for _, verb := range ownKeyVerbs[2:] {
+		get, sent := ownerPack(nil)
+		if r := runWith(get, ownKeyInput("own-key-make"), verb, "--provider", "owns"); r.code != 1 || len(*sent) != 0 {
+			t.Errorf("%s without a key id: exit %d, sent %v", verb, r.code, *sent)
+		}
+	}
+}
+
+// TestOwnKeyExitCodes: an answer that says "nothing was changed" is told from
+// every other failure by the exit code alone, and no output holds a secret.
+func TestOwnKeyExitCodes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		code int
+		err  func(string) error
+	}{
+		"right":     {5, func(s string) error { return &providers.OwnKeyError{Kind: providers.OwnKeyRightMissing, Said: s} }},
+		"limit":     {6, func(s string) error { return &providers.OwnKeyError{Kind: providers.OwnKeyLimitReached, Said: s} }},
+		"unsuited":  {7, func(s string) error { return &providers.OwnKeyError{Kind: providers.OwnKeyUnsuitable, Said: s} }},
+		"refused":   {8, func(s string) error { return &providers.OwnKeyError{Kind: providers.OwnKeyRefused, Said: s} }},
+		"gone":      {9, func(s string) error { return &providers.OwnKeyError{Kind: providers.OwnKeyGone, Said: s} }},
+		"nothing":   {10, func(s string) error { return &providers.OwnKeyError{Kind: providers.OwnKeyNothingDone, Said: s} }},
+		"no kind":   {1, func(s string) error { return &providers.OwnKeyError{Kind: "new", Said: s} }},
+		"no answer": {1, func(s string) error { return errors.New("timeout with " + s) }},
+	} {
+		for _, verb := range ownKeyVerbs {
+			get, sent := ownerPack(tc.err)
+			r := runWith(get, ownKeyInput(verb), verb, "--provider", "owns")
+			if r.code != tc.code || r.stdout != "" || strings.Count(r.stderr, "\n") != 1 || len(*sent) != 1 {
+				t.Errorf("%s/%s: exit %d, want %d; stdout %q, stderr %q, sent %v", verb, name, r.code, tc.code, r.stdout, r.stderr, *sent)
+			}
+			noSecretIn(t, r.stderr)
+		}
+	}
+}

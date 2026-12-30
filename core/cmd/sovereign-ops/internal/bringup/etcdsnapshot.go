@@ -25,6 +25,10 @@ const (
 	// snapshot taken by hand has reached the bucket with the new pair. A node
 	// without it holds the pair of its first boot.
 	SnapshotMark = "catalyst.openova.io/etcd-snapshot-key"
+	// SnapshotLoaded is the annotation of a control-plane Node that says which
+	// key pair, by its Fingerprint, K3s of the node was started with. K3s takes
+	// its scheduled snapshots with that pair until its next start.
+	SnapshotLoaded = "catalyst.openova.io/etcd-snapshot-key-loaded"
 	// StatusSnapshots is the key of the cutover's status ConfigMap that holds
 	// the warning of SnapshotWarning. It stays until a run finds every node
 	// marked with the key pair in use.
@@ -43,7 +47,7 @@ func SnapshotWarning(ctx context.Context, regions []Region, pair map[string]stri
 	want := Fingerprint(pair)
 	var held []string
 	for _, g := range regions {
-		nodes, err := unmarkedNodes(ctx, g.API, want)
+		nodes, err := NodesWithout(ctx, g.API, SnapshotMark, want)
 		if err != nil {
 			return "", fmt.Errorf("region %s: %w", g.Name, err)
 		}
@@ -60,9 +64,9 @@ func SnapshotWarning(ctx context.Context, regions []Region, pair map[string]stri
 		"take a snapshot by hand with k3s etcd-snapshot save and see it arrive under etcd/<region>/ in the bucket; only then record the node with: kubectl annotate node <node> --overwrite %s=%s", strings.Join(held, "; "), SnapshotFile, record, SnapshotMark, want), nil
 }
 
-// unmarkedNodes are the control-plane nodes of one region whose mark is not
-// want, by name.
-func unmarkedNodes(ctx context.Context, api API, want string) ([]string, error) {
+// NodesWithout are the control-plane nodes of one region whose annotation mark
+// is not want, by name: a node without the annotation is one of them.
+func NodesWithout(ctx context.Context, api API, mark, want string) ([]string, error) {
 	code, body, err := api.Get(ctx, controlPlaneNodes)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", controlPlaneNodes, err)
@@ -86,7 +90,7 @@ func unmarkedNodes(ctx context.Context, api API, want string) ([]string, error) 
 	}
 	var out []string
 	for _, n := range list.Items {
-		if n.Metadata.Annotations[SnapshotMark] != want {
+		if n.Metadata.Annotations[mark] != want {
 			out = append(out, n.Metadata.Name)
 		}
 	}

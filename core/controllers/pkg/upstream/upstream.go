@@ -27,6 +27,12 @@
 // CLOUD_CREDENTIAL_FINGERPRINT (default empty) is the mark of the cloud key the
 // Sovereign was created with and the key it speaks of; package cloudkey reads it.
 //
+// CLOUD_KEY_QUIET_HOURS and CLOUD_KEY_DISABLED_DAYS (default and lowest value
+// 24 and 7) are the two times the Sovereign waits before it switches off and
+// deletes the cloud key it replaced; CLOUD_ACCESS_KEYS_URL and
+// CLOUD_CONSOLE_SIGN_IN_URL (default empty) are the pages of the cloud's
+// console that a notice about the key links to.
+//
 // The cross-field rules of the contract:
 //
 //  1. SOVEREIGN_CONSUME local requires REGISTRY_HOST == LOCAL_REGISTRY_HOST
@@ -162,6 +168,7 @@ type Variables struct {
 	CloudCredentialShared, CloudCredentialFingerprint                                          string
 	GitopsRepoURL                                                                              string
 	TimeZone, KuredStartTime, KuredEndTime, KuredTimeZone                                      string
+	CloudKeyQuietHours, CloudKeyDisabledDays, CloudAccessKeysURL, CloudConsoleSignInURL        string
 	// RingsDisabled are the kit's rings switched off (RINGS_DISABLED_JSON,
 	// package rings); nil is none.
 	RingsDisabled []string
@@ -228,6 +235,10 @@ var fields = []field{
 	{key: "KURED_START_TIME", str: func(v *Variables) *string { return &v.KuredStartTime }},
 	{key: "KURED_END_TIME", str: func(v *Variables) *string { return &v.KuredEndTime }},
 	{key: "KURED_TIME_ZONE", str: func(v *Variables) *string { return &v.KuredTimeZone }},
+	{key: "CLOUD_KEY_QUIET_HOURS", str: func(v *Variables) *string { return &v.CloudKeyQuietHours }},
+	{key: "CLOUD_KEY_DISABLED_DAYS", str: func(v *Variables) *string { return &v.CloudKeyDisabledDays }},
+	{key: "CLOUD_ACCESS_KEYS_URL", str: func(v *Variables) *string { return &v.CloudAccessKeysURL }},
+	{key: "CLOUD_CONSOLE_SIGN_IN_URL", str: func(v *Variables) *string { return &v.CloudConsoleSignInURL }},
 	{key: rings.Key, list: func(v *Variables) *[]string { return &v.RingsDisabled }},
 }
 

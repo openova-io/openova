@@ -20,10 +20,14 @@ const repoRoot = "../../../../.."
 // the fields without regard to case.
 type jobSpec struct {
 	Kind     string
-	Metadata struct{ Namespace string }
-	Spec     struct {
+	Metadata struct {
+		Namespace string
+		Labels    map[string]string
+	}
+	Spec struct {
 		Template struct {
-			Spec struct {
+			Metadata struct{ Labels map[string]string }
+			Spec     struct {
 				ServiceAccountName string
 				Containers         []struct {
 					Command, Args []string

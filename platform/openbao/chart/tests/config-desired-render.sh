@@ -61,7 +61,8 @@
 #       secret-inputs/, reaching no neighbouring name, metadata or namespace
 #       of that path, (SEC-229, C13) at each reader path of handoverReaders,
 #       read of the hand-over archive and read + delete of its
-#       metadata; role sovereign-ops binds service account sovereign-ops in
+#       metadata, delete of the metadata of the four entries of an ended cloud
+#       key (ADR-0060) and of no other name beside them; role sovereign-ops binds service account sovereign-ops in
 #       the namespace of the FIRST stateKey.jobIdentities entry, audience
 #       openbao, policies sovereign-ops and tofu-state, 15m / 1h, written after
 #       its policy; no job identity renders the policy and no role; a first
@@ -453,6 +454,18 @@ path "secret/data/catalyst/tofu/*" {
 path "secret/data/catalyst/cloud/*" {
   capabilities = ["create", "update", "read"]
 }
+path "secret/metadata/catalyst/cloud/+/sovereign-previous" {
+  capabilities = ["delete"]
+}
+path "secret/metadata/catalyst/cloud/+/sovereign-minted" {
+  capabilities = ["delete"]
+}
+path "secret/metadata/catalyst/cloud/+/sovereign-next" {
+  capabilities = ["delete"]
+}
+path "secret/metadata/catalyst/cloud/+/bootstrap" {
+  capabilities = ["delete"]
+}
 path "secret/data/openova/apps/catalyst-infra/sovereign-base-secret-inputs/*" {
   capabilities = ["create", "update", "read"]
 }
@@ -473,9 +486,10 @@ EOF
 # after the hand-over inputs (C13); want-sovops.hcl is the policy without them.
 printf 'path "secret/data/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read"]\n}\n' \
   cluster-autoscaler/cloud-credential machine-ops/cloud-credential kube-system/etcd-snapshot-key > "$TMP/want-hr.hcl"
-{ head -n 9 "$TMP/want-sovops.hcl"; cat "$TMP/want-hr.hcl"; tail -n +10 "$TMP/want-sovops.hcl"; } > "$TMP/want-sovops-hr.hcl"
+{ head -n 21 "$TMP/want-sovops.hcl"; cat "$TMP/want-hr.hcl"; tail -n +22 "$TMP/want-sovops.hcl"; } > "$TMP/want-sovops-hr.hcl"
 # reaches <render> <path>: a path pattern of policy sovereign-ops covers the
-# path (a trailing * matches any rest, as OpenBao's glob; the policy has no +).
+# path (a trailing * matches any rest, as OpenBao's glob; a + of the policy stands
+# in the four entries of the cloud key alone, which same_policy compares).
 reaches() {
   local p
   while IFS= read -r p; do
@@ -629,9 +643,11 @@ blocks_of() {  # $1 render, $2 policy -> one line "<path pattern> <capabilities>
 }
 paths_of() { blocks_of "$1" "$2" | cut -d' ' -f1; }   # $1 render, $2 policy
 # covers <pattern> <path>: as OpenBao's glob, a trailing * matches any rest
-# (a bare * matches every path); 2 for a pattern with + (not modelled here).
+# (a bare * matches every path) and + is one segment; 2 for a pattern with both
+# (not modelled here).
 covers() {
-  case "$1" in *+*) return 2 ;; *'*') case "$2" in "${1%\*}"*) return 0 ;; esac; return 1 ;; *) [ "$1" = "$2" ] ;; esac
+  case "$1" in *+*'*' | *+*+*) return 2 ;; *+*) case "$2" in "${1%%+*}"*"${1#*+}") ;; *) return 1 ;; esac
+    local mid="${2#"${1%%+*}"}"; mid="${mid%"${1#*+}"}"; case "$mid" in '' | */*) return 1 ;; esac; return 0 ;; *'*') case "$2" in "${1%\*}"*) return 0 ;; esac; return 1 ;; *) [ "$1" = "$2" ] ;; esac
 }
 # reaches_in <render> <policy> <path>: a block with exactly create, update and
 # read covers the path. misses_in: the policy has blocks and none covers the
@@ -657,7 +673,10 @@ jq -n '{peerTrust: {selfRegion: "hw-a", regions: ([{cloudRegion: "hw-a"}, {cloud
 "${R[@]}" -f "$TMP/hr3.json" > "$TMP/hr-peers.yaml"
 "${R[@]}" --set-json 'handoverReaders=[]' > "$TMP/hr-empty.yaml"
 "${R[@]}" -f "$TMP/hr3.json" --set-json 'handoverReaders=[]' > "$TMP/hr-peers-empty.yaml"
-{ head -n 9 "$TMP/want-sovops.hcl"; cat "$TMP/want-hr.hcl"; printf 'path "identity/oidc/token/openbao-peer-sovereign-ops" {\n  capabilities = ["read"]\n}\n'; tail -n +10 "$TMP/want-sovops.hcl"; } > "$TMP/want-sovops-hr-peers.hcl"
+{ head -n 21 "$TMP/want-sovops.hcl"; cat "$TMP/want-hr.hcl"; printf 'path "identity/oidc/token/openbao-peer-sovereign-ops" {\n  capabilities = ["read"]\n}\n'; tail -n +22 "$TMP/want-sovops.hcl"; } > "$TMP/want-sovops-hr-peers.hcl"
+CK=secret/metadata/catalyst/cloud
+check "C13 vacuity: + is one segment" \
+  test "$(for q in "$CK/a/bootstrap" "$CK/a/b/bootstrap" "$CK//bootstrap" "$CK/a/sovereign"; do covers "$CK/+/bootstrap" "$q" && printf y || printf n; done)" = ynnn
 A=secret/data/openova/apps
 # One check per cell: each default reader path, in policy sovereign-ops (no
 # peers) and in policy sovereign-ops-peer (two peers).

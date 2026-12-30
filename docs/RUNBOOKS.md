@@ -1466,6 +1466,30 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
 
 **To restore from an earlier life**, take the name of its archive from the record: `kubectl -n <namespace> get configmap <cluster>-archives -o yaml` (one key per archive, its value is the `destinationPath`; the record stays when the Cluster and its release are gone). Without the namespace, the names are the folders below `database/<region>/<namespace>/` in the bucket. The name goes into `externalClusters[].barmanObjectStore.serverName` of the restored Cluster. The retention of 30 days works only on the archive of the life that runs: the archives of earlier lives stay until a person removes them.
 
+### 2.31 The Sovereign replaces its cloud key (cloud-key-replacement)
+
+After the cutover the CronJob `catalyst/cloud-key-replacement` of the first region runs `sovereign-ops rotate-credential --first` every ten minutes. It makes a new key with the key in use, brings every reader in every region to it, and only then ends the old key (`docs/adr/0060-the-cutover-ends-without-an-act-of-the-owner.md`). The monthly CronJob `credential-rotation` starts the same replacement again.
+
+**It ends a key only when it is this Sovereign's alone.** Three conditions hold for every way in: `cutoverComplete` is `true`, `custodyHolder` is `self`, and the mark says that nothing else uses the key. A key that counts as shared, a mark that cannot be read and a key whose id the Sovereign did not record are never touched. On a cloud without the calls for it (the packs with `ownKey.api: none`) no key is made or ended either; the console asks the owner for a new key at a convenient time.
+
+Read its state in the ConfigMap `catalyst/self-sovereign-cutover-status`:
+
+| Key | What it says |
+|---|---|
+| `cloudKey.step` | The step of the run, 1 to 11 |
+| `cloudKey.state` | `replacing`: readers move or the old key waits unused. `disabled`: the old key is switched off. `settled`: it is deleted. `notice`: only the owner can go on |
+| `cloudKey.notice` | The reason and what the cloud or the reader said (`detail`) |
+| `cloudKey.nextAttemptAt`, `cloudKey.attempts` | When it tries again; the pause doubles from ten minutes to six hours |
+| `cloudKey.replacedAt`, `.firstKeyDisabledAt`, `.firstKeyEndedAt` | When every reader was on the new key, and when the old one was switched off and deleted |
+
+**The two waits.** The old key is switched off after `CLOUD_KEY_QUIET_HOURS` (24 or more) without a use that the cloud reports, and after every region has a whole backup made with the new key. It is deleted after `CLOUD_KEY_DISABLED_DAYS` (7 or more) in which it was switched off and every reader ran. Both are settings of the variables document; a lower value is refused. On a pack whose delay in reporting the last use was not measured yet, the old key is not switched off at all, and the notice says `use-unreadable` when that has lasted long.
+
+**When something stops while the old key is switched off**, start one run with `kubectl -n catalyst create job cloud-key-replacement-manual-$(date -u +%s) --from=cronjob/cloud-key-replacement`. It looks at every reader and switches the old key on again when one misses it. The runs that follow do the same without a hand.
+
+**A run that waits for one node.** `cloudKey.notice` with the reason `reader-held` names it. Repair what the detail says; the next run goes on. Do not end a key at the cloud by hand while `cloudKey.replacedAt` is empty.
+
+**A key at the cloud that nobody recorded** (`unconfirmed-key`). A create call whose answer was lost leaves a key the Sovereign cannot prove to be its own, and it does not touch it. The notice shows its last four characters and when it was made. If nothing else uses it, delete it at the cloud and start one run as above.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

@@ -108,6 +108,29 @@ func awsWorld(t *testing.T) (w *world, own map[string]string) {
 	return w, own
 }
 
+// TestOwnKeyOfEveryPack: what each pack's profile says of a key that replaces
+// itself. Only the pack whose cloud lets it says caller, and the id is read
+// from the field that holds it.
+func TestOwnKeyOfEveryPack(t *testing.T) {
+	for name, want := range map[string]ckPack{
+		"aws":     {API: "caller", KeysPerIdentity: 2, KeyIDField: "aws_access_key"},
+		"huawei":  {API: "none", KeysPerIdentity: 2, KeyIDField: "access_key"},
+		"hetzner": {API: "none"},
+	} {
+		got, err := readOwnKey(filepath.Join(repoRoot, "infra/providers", name))
+		must(t, err)
+		if got != want {
+			t.Errorf("%s: %+v, want %+v", name, got, want)
+		}
+	}
+	_, own := awsWorld(t)
+	pack, err := readOwnKey(filepath.Join(repoRoot, "infra/providers/aws"))
+	must(t, err)
+	if id := (&ckRun{pack: pack}).keyID(own); id == "" || id != own["aws_access_key"] {
+		t.Errorf("the id of a key of the pack aws is read as %q", id)
+	}
+}
+
 // TestRunOnThePackAws is a whole run on a Sovereign of the pack aws with the
 // pack's own main.tf, profile, readers and base Workspace: it records the two
 // fields of the bootstrap key and that no driver reads it, takes the
