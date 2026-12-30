@@ -10,6 +10,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io"
 	"log/slog"
 	"net/http"
@@ -48,7 +49,13 @@ func TestMakeSessionValidator_RefusesAnEndedSession(t *testing.T) {
 	}
 	store := endedsessionstest.NewMemory()
 	record := endedsessions.New(store)
-	validate := makeSessionValidator(signer, issuer, record, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	standing := auth.NewStanding(func(_ context.Context, p auth.Person) (string, error) {
+		if p.Email == "deleted@example.com" {
+			return "the user was deleted", nil
+		}
+		return "", nil
+	})
+	validate := makeSessionValidator(signer, issuer, record, standing, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	signIn := func(email string) error {
 		issued := time.Now().Add(-time.Minute)
 		tok, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"iss": issuer, "typ": "session", "email": email,
@@ -72,6 +79,9 @@ func TestMakeSessionValidator_RefusesAnEndedSession(t *testing.T) {
 	}
 	if err := signIn("bob@example.com"); err != nil {
 		t.Errorf("the session of another person: %v", err)
+	}
+	if err := signIn("deleted@example.com"); !errors.Is(err, auth.ErrNoStanding) {
+		t.Errorf("the session of a deleted user: %v; want ErrNoStanding", err)
 	}
 	store.SetDown(true)
 	if err := signIn("bob@example.com"); err == nil {
@@ -209,6 +219,38 @@ func TestMainGivesOneRecordOfEndedSessionsToEveryReader(t *testing.T) {
 	}
 	if !passes(parsedFunc(t, "oidc_session_validator.go", "newOIDCProvider"), "makeSessionValidator", "ended") {
 		t.Error("the session check of the OpenID provider does not get the record")
+	}
+}
+
+// TestMainAsksForThePersonsStanding: a nil Standing is valid and refuses
+// nothing, so only main's own text shows that the check is wired, to every
+// request and to the OpenID provider.
+func TestMainAsksForThePersonsStanding(t *testing.T) {
+	body := parsedFunc(t, "main.go", "main")
+	made, inConfig := false, false
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for i, left := range n.Lhs {
+				if isIdent(left, "standing") && len(n.Rhs) == len(n.Lhs) {
+					made = types.ExprString(n.Rhs[i]) == "auth.NewStanding(userstanding.FromEnvironment().Refusal)"
+				}
+			}
+		case *ast.CompositeLit:
+			if !isSelector(n.Type, "auth", "Config") {
+				return true
+			}
+			for _, elt := range n.Elts {
+				kv, ok := elt.(*ast.KeyValueExpr)
+				inConfig = inConfig || (ok && isIdent(kv.Key, "Standing") && isIdent(kv.Value, "standing"))
+			}
+		}
+		return true
+	})
+	toProvider := passes(body, "newOIDCProvider", "standing") &&
+		passes(parsedFunc(t, "oidc_session_validator.go", "newOIDCProvider"), "makeSessionValidator", "standing")
+	if !made || !inConfig || !toProvider {
+		t.Errorf("made %v, in auth.Config %v, given to the OpenID provider %v; want all", made, inConfig, toProvider)
 	}
 }
 

@@ -9,7 +9,7 @@ import (
 
 func TestEndedSessionNamesTheSession(t *testing.T) {
 	now := time.Now().Unix()
-	realm := Stamp{Kind: typAccess, RealmSession: "s1", ID: "t1", IssuedAt: now, Expires: now + 300}
+	realm := Stamp{Kind: TypAccess, RealmSession: "s1", ID: "t1", IssuedAt: now, Expires: now + 300}
 	refreshed := realm
 	refreshed.ID = "t2"
 	if a, b := realm.EndedSession("a"), refreshed.EndedSession("b"); a.ID != b.ID || time.Until(a.Expires) < 7*time.Hour {

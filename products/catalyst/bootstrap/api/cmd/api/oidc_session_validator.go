@@ -36,7 +36,7 @@ import (
 // the broker's endpoint for that alias is the only address a code is sent to.
 // Which console of an Organization it asks is built here, from the index and
 // the cache (signInStep), so there is no provider that asks the index alone.
-func newOIDCProvider(issuerURL, clientSecret string, signer *handoverjwt.Signer, ended *endedsessions.Record, tenants *handler.TenantIndex, f *k8scache.Factory, log *slog.Logger) *oidcprovider.Provider {
+func newOIDCProvider(issuerURL, clientSecret string, signer *handoverjwt.Signer, ended *endedsessions.Record, standing *auth.Standing, tenants *handler.TenantIndex, f *k8scache.Factory, log *slog.Logger) *oidcprovider.Provider {
 	clientID := env("CATALYST_PIN_BROKER_CLIENT_ID", "catalyst-pin")
 	return &oidcprovider.Provider{
 		IssuerURL:                issuerURL,
@@ -44,7 +44,7 @@ func newOIDCProvider(issuerURL, clientSecret string, signer *handoverjwt.Signer,
 		RedirectURI:              auth.BrokerRedirectURI(clientID),
 		ExpectedClientSecret:     clientSecret,
 		Signer:                   signer,
-		SessionSubjectFromCookie: makeSessionValidator(signer, handler.SessionIssuer(), ended, log),
+		SessionSubjectFromCookie: makeSessionValidator(signer, handler.SessionIssuer(), ended, standing, log),
 		OrganizationConsole:      signInStep(tenants, f),
 	}
 }
@@ -74,7 +74,7 @@ func signInStep(tenants *handler.TenantIndex, f *k8scache.Factory) func(host str
 // Errors are logged at Debug level; the broker flow handles the
 // no-session case by 302-redirecting back to the catalyst-ui /login
 // page with `next=<original-oidc-auth-url>` so PIN verify resumes.
-func makeSessionValidator(signer *handoverjwt.Signer, issuer string, ended *endedsessions.Record, log *slog.Logger) func(*http.Request) (string, []string, error) {
+func makeSessionValidator(signer *handoverjwt.Signer, issuer string, ended *endedsessions.Record, standing *auth.Standing, log *slog.Logger) func(*http.Request) (string, []string, error) {
 	return func(r *http.Request) (string, []string, error) {
 		cookie, err := r.Cookie(auth.SessionCookieName)
 		if err != nil {
@@ -108,6 +108,10 @@ func makeSessionValidator(signer *handoverjwt.Signer, issuer string, ended *ende
 		// can check: the browser goes to the sign-in page.
 		if err := sessions.CheckNotEnded(r.Context(), ended, cookie.Value); err != nil {
 			log.Info("oidc-provider: catalyst_session refused by the record of ended sessions", "err", err)
+			return "", nil, err
+		}
+		if err := auth.CheckStanding(r.Context(), standing, ended, cookie.Value); err != nil {
+			log.Info("oidc-provider: catalyst_session refused: its person may no longer hold it", "err", err)
 			return "", nil, err
 		}
 

@@ -48,9 +48,11 @@ import (
 	// init() time. The wipe handler resolves the adapter of a
 	// deployment with providers.Get().
 	_ "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/all"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/realmclient"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/userstanding"
 )
 
 func main() {
@@ -232,7 +234,7 @@ func main() {
 
 	// Keycloak auth config (issue #608), wired when CATALYST_KC_ADDR is set;
 	// without it (CI) RequireSession lets every request through.
-	ended := endedsessions.FromEnvironment(log)
+	ended, standing := endedsessions.FromEnvironment(log), auth.NewStanding(userstanding.FromEnvironment().Refusal)
 	if kcAddr := os.Getenv("CATALYST_KC_ADDR"); kcAddr != "" {
 		realm := env("CATALYST_KC_REALM", "openova")
 		jwksURL := kcAddr + "/realms/" + realm + "/protocol/openid-connect/certs"
@@ -245,7 +247,7 @@ func main() {
 			RedirectURI:  os.Getenv("CATALYST_KC_REDIRECT_URI"),
 			CookieSecret: os.Getenv("CATALYST_SESSION_COOKIE_SECRET"),
 			JWKSCache:    sessions.NewJWKSCache(jwksURL, 10*time.Minute),
-			Ended:        ended, EndRealmSessions: endRealmSessions,
+			Ended:        ended, EndRealmSessions: endRealmSessions, Standing: standing,
 		}
 		// Wire the handover signer's public key as a fallback for self-signed
 		// session JWTs (KC 24.7+ removed legacy token-exchange).
@@ -262,7 +264,7 @@ func main() {
 
 	// PIN-auth openova-realm Keycloak client (issue #688, replaces #614 magic-link), wired
 	// when a client secret is found: the env on Catalyst-Zero, the mounted file on a Sovereign.
-	if secret, err := handler.OpenovaKCClientSecret(); err != nil {
+	if secret, err := realmclient.CodeSecret(); err != nil {
 		log.Warn("pin-auth: no openova KC client; the PIN endpoints answer 503", "error", err)
 	} else {
 		addr := env("CATALYST_OPENOVA_KC_ADDR", env("CATALYST_KC_ADDR", "http://keycloak-zero.keycloak-zero.svc.cluster.local"))
@@ -599,7 +601,7 @@ func main() {
 		}
 		clientSecret := secretfile.ReadOrWarn(secretfile.ClientSecretKey, log.Warn)
 		if signer := h.GetHandoverSigner(); signer != nil && issuerURL != "" && clientSecret != "" {
-			oidcProv = newOIDCProvider(issuerURL, clientSecret, signer, ended, tenants, k8sFactory, log)
+			oidcProv = newOIDCProvider(issuerURL, clientSecret, signer, ended, standing, tenants, k8sFactory, log)
 			log.Info("oidc-provider: routes wired", "issuer", issuerURL)
 		} else {
 			log.Warn("oidc-provider: env set but signer / issuer / secret missing — routes NOT wired",

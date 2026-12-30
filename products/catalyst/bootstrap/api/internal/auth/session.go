@@ -135,6 +135,21 @@ type Claims struct {
 	// (docs/contracts/model-contract.md section 2.1). nil on every other
 	// token. agenttoken.Restrict reads it.
 	ActingPerson *ActingPerson `json:"acting_person,omitempty"`
+
+	// SupportSession marks a session of "Enter org": it names a support user,
+	// and InitiatedBy is the address of the sovereign-admin who opened it.
+	SupportSession bool   `json:"support_session,omitempty"`
+	InitiatedBy    string `json:"initiated_by,omitempty"`
+}
+
+// Initiator is the address of the person who acts in the session: the
+// sovereign-admin behind a support session, else the user it names. A support
+// session opened from a support session keeps the first person.
+func (c *Claims) Initiator() string {
+	if c.SupportSession && c.InitiatedBy != "" {
+		return c.InitiatedBy
+	}
+	return c.Email
 }
 
 // ActingPerson is the claim acting_person of an agent token.
@@ -251,6 +266,9 @@ type Config struct {
 	// EndRealmSessions ends a person's sessions at the sign-in server; nil =
 	// not wired. EndSessions calls it at a sign-out.
 	EndRealmSessions func(ctx context.Context, email string) error
+	// Standing says whether the person of a session may still hold it; nil =
+	// not asked.
+	Standing *Standing
 }
 
 // tokenURL returns the Keycloak token endpoint for the configured realm.
@@ -313,10 +331,14 @@ func (c *Config) ExchangeCode(ctx context.Context, code, codeVerifier string) (a
 // ValidateToken verifies the signature of rawToken with the API's own key or
 // the realm's key set, holds the token to the rule of the key that verified it
 // and asks the record whether its session was ended (sessions.Verifier, which
-// the services that take a session themselves use too). It returns the parsed
-// Claims.
+// the services that take a session themselves use too), and whether its person
+// may still hold it (CheckStanding). It returns the parsed Claims.
 func (c *Config) ValidateToken(ctx context.Context, rawToken string) (*Claims, error) {
 	if err := c.Verifier().Verify(ctx, rawToken); err != nil {
+		return nil, err
+	}
+	// Was its person deleted, disabled or stripped of the role since?
+	if err := CheckStanding(ctx, c.Standing, c.Ended, rawToken); err != nil {
 		return nil, err
 	}
 	return parseJWTClaims(rawToken)

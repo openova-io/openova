@@ -33,9 +33,9 @@ const (
 	TypSession = "session"
 	// typAgent is the claim typ of an agent token (agenttoken.Typ).
 	typAgent = "agent"
-	// typAccess is the claim typ of an access token of the realm. An ID
+	// TypAccess is the claim typ of an access token of the realm. An ID
 	// token says "ID" and a refresh token "Refresh".
-	typAccess = "Bearer"
+	TypAccess = "Bearer"
 	// audienceAPI is the audience of an agent token that may call the control-plane API
 	// (agenttoken.AudienceAPI).
 	audienceAPI = "catalyst-api"
@@ -71,18 +71,25 @@ type Stamp struct {
 // ReadStamp reads the stamp of a compact JWT. It verifies no signature.
 func ReadStamp(rawToken string) (Stamp, error) {
 	var s Stamp
+	err := ReadClaims(rawToken, &s)
+	return s, err
+}
+
+// ReadClaims decodes the payload of a compact JWT into claims, a pointer to a
+// struct (which may embed Stamp). It verifies no signature.
+func ReadClaims(rawToken string, claims any) error {
 	parts := strings.Split(rawToken, ".")
 	if len(parts) != 3 {
-		return s, fmt.Errorf("sessions: malformed JWT (expected 3 parts, got %d)", len(parts))
+		return fmt.Errorf("sessions: malformed JWT (expected 3 parts, got %d)", len(parts))
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return s, fmt.Errorf("sessions: decode JWT payload: %w", err)
+		return fmt.Errorf("sessions: decode JWT payload: %w", err)
 	}
-	if err := json.Unmarshal(payload, &s); err != nil {
-		return s, fmt.Errorf("sessions: parse JWT payload: %w", err)
+	if err := json.Unmarshal(payload, claims); err != nil {
+		return fmt.Errorf("sessions: parse JWT payload: %w", err)
 	}
-	return s, nil
+	return nil
 }
 
 // alive refuses a token that states no expiry and one that is expired.
@@ -161,7 +168,7 @@ func (s Stamp) realmToken(issuers []string, client string, now time.Time) error 
 	if !s.issuedBy(issuers...) {
 		return fmt.Errorf("sessions: the token's issuer %q is not the configured realm", s.Issuer)
 	}
-	if s.Kind != typAccess {
+	if s.Kind != TypAccess {
 		return fmt.Errorf("sessions: a realm token of the kind %q is not an access token", s.Kind)
 	}
 	if client == "" || s.Client != client {
@@ -212,7 +219,7 @@ func (s Stamp) EndedSession(rawToken string) endedsessions.Session {
 		session.IssuedAt = time.Unix(s.IssuedAt, 0)
 	}
 	switch {
-	case s.Kind == typAccess && s.RealmSession != "":
+	case s.Kind == TypAccess && s.RealmSession != "":
 		session.ID = endedsessions.SignIn(s.RealmSession)
 		session.Expires = time.Now().Add(endedsessions.Lifetime)
 	case s.Kind == TypSession && s.RealmSession != "":

@@ -47,12 +47,12 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/mailaddr"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/realmclient"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/userstanding"
 )
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -133,11 +133,6 @@ const pinSessionAdminTier = "admin"
 // /sovereign-admins receives — read-only viewer. Never owner.
 const pinSessionDefaultTier = "viewer"
 
-// pinSovereignAdminsGroupPath is the canonical KC group whose
-// membership confers console admin (mirrors the realm import's
-// /sovereign-admins group + every app's groups-claim JMESPath).
-const pinSovereignAdminsGroupPath = "/sovereign-admins"
-
 // userGroupReader is the optional capability the concrete Keycloak
 // client (*keycloak.Client) satisfies via UserGroupPaths. The narrow
 // keycloakClient interface (EnsureUser/ImpersonateToken) is preserved
@@ -146,17 +141,6 @@ const pinSovereignAdminsGroupPath = "/sovereign-admins"
 // OPERATOR_EMAIL fallback rather than failing to compile or panicking.
 type userGroupReader interface {
 	UserGroupPaths(ctx context.Context, email string) ([]string, error)
-}
-
-// isConfiguredOperatorEmail reports whether `email` (already lowercased +
-// trimmed) is the exactly-configured Sovereign owner (OPERATOR_EMAIL /
-// orgEmail). This is the ONE identity that is admin-by-ownership: their
-// mailbox proved control of the Sovereign's mail domain at PIN-issue, and
-// they are the franchise owner the deployment was provisioned for. Anything
-// else returns false — a NON-owner is NEVER elevated by this check.
-func isConfiguredOperatorEmail(email string) bool {
-	opEmail := strings.ToLower(strings.TrimSpace(os.Getenv("OPERATOR_EMAIL")))
-	return opEmail != "" && opEmail == email
 }
 
 // pinSessionAuthority resolves the (tier, realmRoles) a PIN-authenticated
@@ -206,16 +190,14 @@ func (h *Handler) pinSessionAuthority(ctx context.Context, email string) (tier s
 			h.log.Warn("pin/verify: KC group lookup failed; using operator-email fallback",
 				"email", email, "err", err)
 		} else {
-			for _, p := range paths {
-				if strings.EqualFold(strings.TrimSpace(p), pinSovereignAdminsGroupPath) {
-					return pinSessionAdminTier, []string{"catalyst-admin"}
-				}
+			if userstanding.InSovereignAdmins(paths) {
+				return pinSessionAdminTier, []string{"catalyst-admin"}
 			}
 			// KC answered authoritatively: not in /sovereign-admins. The
 			// configured Sovereign owner is admin-by-ownership even so — the
 			// realm seed may not have converged (#4280); a non-owner stays
 			// viewer.
-			if isConfiguredOperatorEmail(email) {
+			if userstanding.IsConfiguredOwner(email) {
 				h.log.Info("pin/verify: owner not yet in /sovereign-admins; granting admin by OPERATOR_EMAIL ownership (#4280)",
 					"email", email)
 				return pinSessionAdminTier, []string{"catalyst-admin"}
@@ -224,7 +206,7 @@ func (h *Handler) pinSessionAuthority(ctx context.Context, email string) (tier s
 		}
 	}
 	// Fallback: KC unavailable or capability absent.
-	if isConfiguredOperatorEmail(email) {
+	if userstanding.IsConfiguredOwner(email) {
 		return pinSessionAdminTier, []string{"catalyst-admin"}
 	}
 	return pinSessionDefaultTier, nil
@@ -241,51 +223,17 @@ const pinSessionTTL = 8 * time.Hour
 // Resolution order:
 //  1. h.openovaKC (injected by main.go or tests)
 //  2. Built lazily from CATALYST_OPENOVA_KC_* env vars
-//  3. nil and the error of OpenovaKCClientSecret when it finds no client
+//  3. nil and the error of realmclient.Code when it finds no client
 //     secret (CI); the 503 of the PIN endpoints says that error
 func (h *Handler) openovaKCClient() (keycloakClient, error) {
 	if h.openovaKC != nil {
 		return h.openovaKC, nil
 	}
-	addr := os.Getenv("CATALYST_OPENOVA_KC_ADDR")
-	if addr == "" {
-		// Fall back to the shared KC addr env (Catalyst-Zero uses the same KC
-		// instance but a different realm + service-account client).
-		addr = os.Getenv("CATALYST_KC_ADDR")
-	}
-	if addr == "" {
-		addr = "http://keycloak-zero.keycloak-zero.svc.cluster.local"
-	}
-	realm := os.Getenv("CATALYST_OPENOVA_KC_REALM")
-	if realm == "" {
-		realm = "openova"
-	}
-	clientID := os.Getenv("CATALYST_OPENOVA_KC_SA_CLIENT_ID")
-	if clientID == "" {
-		clientID = "catalyst-zero-server"
-	}
-	secret, err := OpenovaKCClientSecret()
+	kc, err := realmclient.Code()
 	if err != nil {
 		return nil, err // unconfigured — endpoint returns 503 with err
 	}
-	return keycloak.New(addr, realm, clientID, secret), nil
-}
-
-// OpenovaKCClientSecret returns the client secret of the PIN-login Keycloak
-// client. A mothership names its own client in CATALYST_OPENOVA_KC_SA_CLIENT_SECRET.
-// A Sovereign's PIN login uses the realm's catalyst-api-server client, whose
-// secret the store generates and the chart mounts as a file (SEC-224); the
-// Secret the chart renders carries no client secret any more. When neither is
-// there it returns the read error of the file, which says what failed.
-func OpenovaKCClientSecret() (string, error) {
-	if v := os.Getenv("CATALYST_OPENOVA_KC_SA_CLIENT_SECRET"); v != "" {
-		return v, nil
-	}
-	v, err := secretfile.ServerClientSecret()
-	if err != nil {
-		return "", fmt.Errorf("CATALYST_OPENOVA_KC_SA_CLIENT_SECRET is not set and the catalyst-api-server client secret is not readable: %w", err)
-	}
-	return v, nil
+	return kc, nil
 }
 
 // requestHost returns the originating host of a request, preferring the
@@ -913,7 +861,8 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if _, err := kcv.EnsureUser(r.Context(), email, "openova-users"); err != nil {
+	userID, err := kcv.EnsureUser(r.Context(), email, "openova-users")
+	if err != nil {
 		h.log.Error("pin/verify: EnsureUser failed", "email", email, "err", err)
 		writeJSON(w, http.StatusBadGateway, map[string]string{
 			"error":  "user-provisioning-failed",
@@ -1000,6 +949,9 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 		"exp": time.Now().Add(pinSessionTTL).Unix(),
 		"jti": uuid.NewString(),
 		"typ": "session",
+		// The user this session stands on: once deleted or disabled, it is
+		// refused (userstanding.Check).
+		"pin_uid": userID,
 	}
 	// Stamp the Org slug only for an Org-scoped session — both wire tags
 	// (`org` legacy + `org_id` Wave-1b) so auth.Claims.UnmarshalJSON picks

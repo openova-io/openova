@@ -46,7 +46,7 @@ func TestMakeSessionValidator_AcceptsOnlyASession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	validate := makeSessionValidator(signer, issuer, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	validate := makeSessionValidator(signer, issuer, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	exp := time.Now().Add(time.Hour).Unix()
 	for _, c := range []struct {
 		name   string
@@ -80,7 +80,7 @@ func TestNewOIDCProvider_IsWiredToTheRealmsBroker(t *testing.T) {
 	t.Setenv("CATALYST_KC_PUBLIC_ADDR", "")
 	t.Setenv("CATALYST_KC_REALM", "acme")
 	t.Setenv("CATALYST_PIN_BROKER_CLIENT_ID", "")
-	p := newOIDCProvider("https://api.sovereign.example", "test-only", nil, nil, orgconsole.New(), nil, slog.Default())
+	p := newOIDCProvider("https://api.sovereign.example", "test-only", nil, nil, nil, orgconsole.New(), nil, slog.Default())
 	if want := "https://auth.sovereign.example/realms/acme/broker/catalyst-pin/endpoint"; p.RedirectURI != want {
 		t.Errorf("RedirectURI %q, want %q", p.RedirectURI, want)
 	}
@@ -173,7 +173,7 @@ func TestNewOIDCProvider_AsksAConsoleOnlyAfterTheLook(t *testing.T) {
 					}
 				}
 			}
-			p := newOIDCProvider("https://api.sovereign.example", "test-only", nil, nil, x, f, slog.Default())
+			p := newOIDCProvider("https://api.sovereign.example", "test-only", nil, nil, nil, x, f, slog.Default())
 			if got := p.OrganizationConsole(console); got != tc.want {
 				t.Errorf("the console is asked: %v, want %v", got, tc.want)
 			}
