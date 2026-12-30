@@ -24,11 +24,16 @@ or wip), and starts `run-pr.sh` for every head that has no run yet, each in its 
 2. branches `fix/`;
 3. the oldest pull request.
 
-A new head of a pull request stops the run of its old head, and the poll then marks every status of the old
-head that had not ended as `error` "superseded"; no status is ever written on a head from
-another head's run. The marks are the last work of a poll, after the new runs have started; a poll
+A new head of a pull request stops the run of its old head, and the poll then marks the old head with one
+status: its `ci-gate` becomes `error` "superseded by the new head ...". Its checks that had not ended stay
+`pending`: nothing reads them, and one write for each of them spent the login's hourly budget at GitHub
+(5,000 calls). No status is ever written on a head from another head's run. The marks are the last work of a poll, after the new runs have started; a poll
 begins no further head after `OWNCI_MARK_SECONDS` (60), and a file `.supersede-owed` in the old head's
 folder tells the next poll what is left. `test-poll.sh` checks this order.
+
+When that budget is spent (403 or 429 with `x-ratelimit-remaining: 0` or a `retry-after`), the first read of a
+poll says so: the poll ends 0 with one line that names the time of the reset, and stops and starts nothing. Any
+other refusal ends the poll as a fault (22).
 
 Inside the runs, every workflow waits in the queue of the machine that runs it (`/var/lib/ci/queue/`, the same
 order: the priority file is read again at every turn, installs included) and starts when the

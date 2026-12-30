@@ -17,7 +17,7 @@
 #     age (not from a fork);
 #   - stops the run of an older head of a pull request that has a new head (its systemd unit
 #     ownci-run-<pr>-<sha>, on the machine that runs it). As the last work of the poll, after the
-#     new runs have started, it marks every status of that old head that had not ended as error
+#     new runs have started, it marks that old head with one status: its ci-gate becomes error
 #     "superseded" (ownci supersede); nothing is written on the new head. What is still to be
 #     marked is a file, .supersede-owed in the old head's folder, so a later poll goes on with it;
 #   - ends the wait of a job whose try was killed before it had a result, 12 hours after the try
@@ -43,6 +43,8 @@
 # run-pr.sh writes .done there when it ends. run-pr.sh also claims the head across the machines
 # (ownci claim, OWNCI_STARTED_BY=poll): a run of the head that is alive anywhere (one started by
 # hand) keeps it, and this start does not run; a lost machine's claim is dropped here.
+# When GitHub's budget of the login is spent, the first read says so: the poll then ends 0 with one line
+# that names the time of the reset, and stops and starts nothing.
 # OWNCI_POLL_DRY=1 prints what it would stop and start and does nothing.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -72,6 +74,36 @@ if [ ! -s "$HEADER_FILE" ]; then
   (umask 077 && printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")" > "$HEADER_FILE")
 fi
 api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
+# first_read <path> <file>: the first read of a poll. A spent budget (403 or 429 with no call remaining, or with
+# a time to come back) is no fault of the poll: it ends here, with 0. Each poll until the reset was a
+# failed unit otherwise. Every other refusal is a fault, as in api (22, as curl -f ends).
+first_read() {
+  code="$(curl -sS --retry 3 --retry-max-time 60 -D "$tmp/head" -o "$2" -w '%{http_code}' -H @"$HEADER_FILE" \
+    -H 'Accept: application/vnd.github+json' "https://api.github.com/$1")"
+  [ "$code" != 200 ] || return 0
+  reset=""
+  case "$code" in
+    403 | 429)
+      reset="$(awk -v now="$(date +%s)" '{sub(/\r$/, ""); k = tolower($1)}
+        /^HTTP\// {left = at = after = ""}
+        k == "x-ratelimit-remaining:" {left = $2}
+        k == "x-ratelimit-reset:" {at = $2}
+        k == "retry-after:" {after = $2}
+        END {
+          if (left == "0" && at ~ /^[0-9]+$/) print at
+          else if (after ~ /^[0-9]+$/) print now + after
+          else if (left == "0" || after != "") print "unknown"
+        }' "$tmp/head")"
+      ;;
+  esac
+  if [ -n "$reset" ]; then
+    [ "$reset" = unknown ] || reset="$(date -u -d "@$reset" +%H:%M:%S) UTC"
+    log "GitHub's budget of this login is spent (HTTP $code), reset: $reset; this poll starts nothing"
+    exit 0
+  fi
+  log "GitHub refused the list of the pull requests: HTTP $code"
+  exit 22
+}
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -145,7 +177,8 @@ machine_of() { cat "$CI/$1/$2/.machine" 2> /dev/null || hostname; }
 page=1
 : > "$tmp/prs.ndjson"
 while :; do
-  api "repos/$REPO/pulls?state=open&per_page=100&page=$page" > "$tmp/page.json"
+  list="repos/$REPO/pulls?state=open&per_page=100&page=$page"
+  if [ "$page" -eq 1 ]; then first_read "$list" "$tmp/page.json"; else api "$list" > "$tmp/page.json"; fi
   n="$(jq length "$tmp/page.json")"
   jq -c '.[]' "$tmp/page.json" >> "$tmp/prs.ndjson"
   [ "$n" -eq 100 ] || break
@@ -238,11 +271,10 @@ for d in "$CI"/[0-9]*/; do
   done
 done
 
-# A new head supersedes the run of an older one: its units stop here, which frees the machines. Its
-# statuses are marked at the end of the poll, after the starts: about a hundred writes for each old
-# head, in front of the starts, let no run begin for 17 minutes when 21 pull requests got a new head at
-# once. .supersede-owed says that they are still to be marked. It is written before the stop: a
-# later poll finds no unit any more.
+# A new head supersedes the run of an older one: its units stop here, which frees the machines. It
+# is marked at the end of the poll, after the starts: the marks of 21 old heads in front of the starts let
+# no run begin for 17 minutes. .supersede-owed says that the mark is still to be written. The file comes
+# before the stop: a later poll finds no unit any more.
 while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
   [ "$kind" != ignored ] || continue
   [ -d "$CI/$pr" ] || continue
@@ -496,9 +528,9 @@ if [ ! -f "$HOLD_FILE" ]; then
   done < "$tmp/queue.tsv"
 fi
 
-# The last work of a poll: the statuses of the old heads whose run was stopped (.supersede-owed, which
+# The last work of a poll: the marks of the old heads whose run was stopped (.supersede-owed, which
 # holds the new head), the pull requests in the order of the queue, then every other one (closed since).
-# .superseded is written, and .supersede-owed goes, only after the statuses of that head are marked. No
+# .superseded is written, and .supersede-owed goes, only after that head is marked. No
 # other poll starts a run while this one marks: after OWNCI_MARK_SECONDS (60) it takes no further head,
 # and the next poll goes on.
 if [ "$DRY" != 1 ]; then
@@ -508,7 +540,7 @@ if [ "$DRY" != 1 ]; then
     old="${d##*/}"
     pr="${d%/*}"
     pr="${pr##*/}"
-    # A head that is the pull request's present one again keeps its statuses.
+    # A head that is the pull request's present one again gets no mark.
     ! awk -F'\t' -v p="$pr" -v s="$old" '$1 == p && $2 == s {f = 1} END {exit !f}' "$tmp/prs.tsv" || continue
     printf '%s\t%s\n' "$pr" "$old"
   done > "$tmp/owed"
@@ -522,9 +554,9 @@ if [ "$DRY" != 1 ]; then
       continue
     fi
     h="$CI/$pr/$old"
-    ownci supersede -repo "$REPO" -sha "$old" -by "$(cat "$h/.supersede-owed")" < /dev/null || log "pull request $pr: the statuses of $old could not be marked"
+    ownci supersede -repo "$REPO" -sha "$old" -by "$(cat "$h/.supersede-owed")" < /dev/null || log "pull request $pr: the old head $old could not be marked"
     : > "$h/.superseded"
     rm -f "$h/.supersede-owed"
   done < "$tmp/owed.sorted"
-  [ "$left" = 0 ] || log "the statuses of $left old head(s) are marked by the next poll"
+  [ "$left" = 0 ] || log "$left old head(s) are marked by the next poll"
 fi

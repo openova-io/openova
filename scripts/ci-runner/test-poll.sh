@@ -3,13 +3,15 @@
 # its folders in a scratch folder, on one machine; stand-ins for GitHub (curl, git), systemd and ownci
 # write what they are asked to do into one list.
 #   1. two pull requests with a new head: first the old runs stop, then the new ones start, then the
-#      statuses of the old heads are marked, in the order of the queue; the next poll marks nothing.
+#      old heads are marked, in the order of the queue; the next poll marks nothing.
 #   2. a poll that is ended while it marks: the next one marks that head, though its unit is long gone.
 #   3. the same when the pull request was closed in between.
 #   4. a poll that has marked for OWNCI_MARK_SECONDS leaves the other heads to the next one.
 #   5. an old head whose install was held, with no unit left, is marked, once.
 #   6. a head that is the pull request's present one again is not marked.
 #   7. OWNCI_POLL_DRY=1 stops, starts, marks and writes nothing.
+#   8. GitHub's budget of the login is spent at the first read: the poll ends 0 with one line that names the
+#      reset, and stops, starts and marks nothing; any other 403 is a fault.
 # Prints each case; exits 1 on any failure. Takes a few seconds (it needs flock, jq and GNU date).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -22,9 +24,29 @@ echo "Authorization: none" > "$LAB/etc/auth.header"
 sed -e "s#/var/lib/ci#$LAB/ci#g" -e "s#/etc/ownci/#$LAB/etc/#g" -e "s#/root/.config/ownci/#$LAB/etc/#g" \
   "$here/poll.sh" > "$LAB/src/poll.sh"
 
+# curl: the open pull requests; with $LAB/refused (the head of an answer) that refusal.
 cat > "$LAB/bin/curl" << 'EOF'
 #!/bin/sh
-cat "$LAB/pulls.json"
+fail="" head=/dev/null out="" write=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -f*) fail=1 ;;
+    -D) head="$2"; shift ;;
+    -o) out="$2"; shift ;;
+    -w) write="$2"; shift ;;
+    -H | --retry | --retry-max-time) shift ;;
+  esac
+  shift
+done
+code=200 body="$LAB/pulls.json"
+printf 'HTTP/2 200 \r\nx-ratelimit-remaining: 4000\r\n\r\n' > "$head"
+if [ -e "$LAB/refused" ]; then
+  code="$(awk 'NR == 1 {print $2}' "$LAB/refused")" body="$LAB/refused"
+  sed 's/$/\r/' "$LAB/refused" > "$head"
+  [ -z "$fail" ] || { echo "curl: (22) The requested URL returned error: $code" >&2; exit 22; }
+fi
+if [ -n "$out" ]; then cat "$body" > "$out"; else cat "$body"; fi
+[ -z "$write" ] || printf '%s' "$code"
 EOF
 printf '#!/bin/sh\n' > "$LAB/bin/git"
 printf '#!/bin/sh\necho m1\n' > "$LAB/bin/hostname"
@@ -86,7 +108,7 @@ old() {
   echo "ownci-run-$1-$2" >> "$LAB/units"
 }
 fresh() {
-  rm -rf "$LAB/ci" "$LAB/end" "$LAB/slow"
+  rm -rf "$LAB/ci" "$LAB/end" "$LAB/slow" "$LAB/refused"
   mkdir -p "$LAB/ci/queue"
   : > "$LAB/units"
 }
@@ -171,6 +193,33 @@ verdict "7 the dry mode says what it would start and does nothing" $?
 poll OWNCI_POLL_DRY=1
 list "" && [ -e "$LAB/ci/11/aaaaaaaaaaa1/.supersede-owed" ]
 verdict "7 ... also not the marks that are owed" $?
+
+# refused <exit code> <lines of output> <text in it> <header>...: a poll whose first read is refused.
+refused() {
+  want="$1" lines="$2" text="$3"
+  shift 3
+  two
+  printf '%s\n' "$@" "" > "$LAB/refused"
+  poll
+  got=$?
+  [ "$got" -eq "$want" ] && [ "$(wc -l < "$LAB/out")" -eq "$lines" ] && grep -q -F "$text" "$LAB/out" && list "" &&
+    [ "$(wc -l < "$LAB/units")" -eq 2 ] && [ -z "$(find "$LAB/ci" -name '.supersede*')" ]
+}
+at="$(($(date +%s) + 1500))"
+clock="$(date -u -d "@$at" +%H:%M:%S) UTC"
+refused 0 1 "reset: $clock" "HTTP/2 403 " "x-ratelimit-remaining: 0" "x-ratelimit-reset: $at"
+verdict "8 a spent budget (403): the poll ends 0 with one line that names the reset" $?
+refused 0 1 "reset: $clock" "HTTP/1.1 429 Too Many Requests" "X-RateLimit-Remaining: 0" "X-RateLimit-Reset: $at"
+verdict "8 ... the same with 429" $?
+refused 0 1 " UTC; this poll starts nothing" "HTTP/2 403 " "retry-after: 60" "x-ratelimit-remaining: 4100" "x-ratelimit-reset: $at" &&
+  ! grep -q -F "$clock" "$LAB/out"
+verdict "8 ... and with a retry-after, which then names the time" $?
+rm "$LAB/refused"
+poll
+[ "$(grep -c '^start' "$LAB/list")" -eq 2 ]
+verdict "8 the poll after the reset starts both" $?
+refused 22 1 "HTTP 403" "HTTP/2 403 " "x-ratelimit-remaining: 4100" "x-ratelimit-reset: $at"
+verdict "8 any other 403 stays a fault" $?
 
 [ "$rc" -eq 0 ] && echo "test-poll: ok" || echo "test-poll: FAILED"
 exit "$rc"

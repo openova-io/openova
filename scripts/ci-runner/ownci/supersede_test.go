@@ -7,81 +7,71 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
 
-// busyForge takes statuses, each in a little time, and counts how many are written at once. The first
-// posting of the context limited meets GitHub's secondary rate limit, that of refused a final 403.
-type busyForge struct {
-	mu               sync.Mutex
-	now, most        int
-	posts            map[string]int
-	marked           map[string]string
-	limited, refused string
+// oldHead is a commit with many pending statuses; it keeps what is asked of it. With refuse set it
+// takes no status.
+type oldHead struct {
+	reads  int
+	writes []map[string]string
+	refuse bool
 }
 
-func (f *busyForge) RoundTrip(r *http.Request) (*http.Response, error) {
-	var s map[string]string
-	if err := json.NewDecoder(r.Body).Decode(&s); err != nil {
-		return nil, err
+func (h *oldHead) RoundTrip(r *http.Request) (*http.Response, error) {
+	code, body := http.StatusOK, ""
+	if r.Method == http.MethodGet {
+		h.reads++
+		all := []commitStatus{{Context: "ci-gate", State: "pending"}, {Context: "green", State: "success"}}
+		for i := range 40 {
+			all = append(all, commitStatus{Context: fmt.Sprintf("job %d", i), State: "pending"})
+		}
+		b, err := json.Marshal(map[string]any{"total_count": len(all), "statuses": all})
+		if err != nil {
+			return nil, err
+		}
+		body = string(b)
+	} else {
+		var s map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&s); err != nil {
+			return nil, err
+		}
+		h.writes = append(h.writes, s)
+		code, body = http.StatusCreated, "{}"
+		if h.refuse {
+			code = http.StatusNotFound
+		}
 	}
-	name := s["context"]
-	f.mu.Lock()
-	f.now++
-	f.most = max(f.most, f.now)
-	f.posts[name]++
-	first := f.posts[name] == 1
-	f.mu.Unlock()
-	time.Sleep(20 * time.Millisecond)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.now--
-	code, msg := http.StatusCreated, "{}"
-	switch {
-	case name == f.limited && first:
-		code, msg = http.StatusForbidden, `{"message":"You have exceeded a secondary rate limit."}`
-	case name == f.refused:
-		code, msg = http.StatusForbidden, `{"message":"Resource not accessible"}`
-	default:
-		f.marked[name] = s["state"] + ": " + s["description"]
-	}
-	return &http.Response{StatusCode: code, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(msg))}, nil
+	return &http.Response{StatusCode: code, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
-func TestSupersedeMarksThePendingStatusesAFewAtATime(t *testing.T) {
-	f := &busyForge{posts: map[string]int{}, marked: map[string]string{}, limited: "job 3", refused: "job 5"}
+func supersedeOn(t *testing.T, h *oldHead) error {
+	t.Helper()
 	token := filepath.Join(t.TempDir(), "t")
 	write(t, token, "none", 0)
-	p := newPoster("o/r", "old", token, false)
-	p.client = &http.Client{Transport: f}
-	all := []commitStatus{{Context: "green", State: "success"}, {Context: "red", State: "failure"}}
-	for i := range 40 {
-		all = append(all, commitStatus{Context: fmt.Sprintf("job %d", i), State: "pending"})
-	}
-	supersede(p, all, "0123456789abcdef")
+	before := http.DefaultTransport
+	http.DefaultTransport = h
+	defer func() { http.DefaultTransport = before }()
+	return runSupersede([]string{"-repo", "o/r", "-sha", "old", "-by", "0123456789abcdef", "-token-file", token})
+}
 
-	if f.most < 2 || f.most > supersedeWriters {
-		t.Errorf("%d statuses were written at once, want 2 to %d", f.most, supersedeWriters)
+// About a hundred writes for each old head spent the hourly budget of the runner's login.
+func TestSupersedeWritesOneStatusOnTheOldHead(t *testing.T) {
+	h := &oldHead{}
+	if err := supersedeOn(t, h); err != nil {
+		t.Fatal(err)
 	}
-	want := "error: superseded by the new head 0123456789ab: this run was cancelled"
-	for i := range 40 {
-		name, posts := fmt.Sprintf("job %d", i), 1
-		if name == f.limited {
-			posts = 2
-		}
-		if f.posts[name] != posts {
-			t.Errorf("%s was posted %d times, want %d", name, f.posts[name], posts)
-		}
-		if name != f.refused && f.marked[name] != want {
-			t.Errorf("%s: %q", name, f.marked[name])
-		}
+	if len(h.writes) != 1 || h.reads != 0 {
+		t.Fatalf("%d writes and %d reads for one old head, want 1 and 0", len(h.writes), h.reads)
 	}
-	if f.posts["green"]+f.posts["red"] != 0 {
-		t.Error("a status that had ended was written")
+	s := h.writes[0]
+	if s["context"] != "ci-gate" || s["state"] != "error" || s["description"] != "superseded by the new head 0123456789ab: this run was cancelled" {
+		t.Errorf("the status is %v", s)
 	}
-	if n := p.refused.Load(); n != 1 {
-		t.Errorf("%d statuses count as refused, want 1", n)
+}
+
+func TestSupersedeSaysWhenTheStatusWasRefused(t *testing.T) {
+	if supersedeOn(t, &oldHead{refuse: true}) == nil {
+		t.Error("a refused status was no error")
 	}
 }
