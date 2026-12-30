@@ -2,8 +2,9 @@
 //
 //	sovereign-acceptance run      [flags]   drive J1..J5 against a live Sovereign
 //	sovereign-acceptance discover [flags]   read-only: resolve Org/Env/Regions + probe every endpoint the run uses
-//	sovereign-acceptance mint-session --key <pem|-> --issuer <url> [--email e]
+//	sovereign-acceptance mint-session --key <pem|-> --issuer <url> [--email e] [--tier viewer]
 //	sovereign-acceptance waf-proof [--region id]  the hourly firewall proof: WAF-1 and WAF-2 for each WebApplicationFirewall, written to its status
+//	sovereign-acceptance outside-addresses <region>.json...  the outside addresses of the control planes, from what was read of each region
 //
 // Exit codes of run and discover: 0 PASS, 1 FAIL, 2 usage or a gate manifest
 // that cannot be used, 3 harness error, 4 NOT-MEASURED (the discovery could not
@@ -47,6 +48,8 @@ func dispatch(args []string) int {
 		return run(args[0], args[1:])
 	case "waf-proof":
 		return wafProof(args[1:])
+	case "outside-addresses":
+		return outside(args[1:])
 	default:
 		usage()
 		return 2
@@ -54,7 +57,19 @@ func dispatch(args []string) int {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: sovereign-acceptance run|discover|mint-session|waf-proof [flags]  (see README.md)")
+	fmt.Fprintln(os.Stderr, "usage: sovereign-acceptance run|discover|mint-session|waf-proof|outside-addresses [flags]  (see README.md)")
+}
+
+// outside prints the outside addresses of the regions' control planes for the
+// gate job that dials them from outside. It uses the function of the checks
+// NET-G01 and NET-G02, so the job dials exactly what they judge. It exits 2,
+// with nothing on standard output, when a region has no address.
+func outside(files []string) int {
+	if err := suite.WriteOutsideAddresses(files, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "outside-addresses:", err)
+		return 2
+	}
+	return 0
 }
 
 // proveWAFs is the hourly firewall proof; a test replaces it.
@@ -86,6 +101,7 @@ func mint(args []string) int {
 	issuer := fs.String("issuer", "", "session issuer, = the Sovereign's CATALYST_PIN_ISSUER (https://console.<fqdn>)")
 	email := fs.String("email", "emrah.baysal@openova.io", "owner email")
 	ttl := fs.Duration("ttl", 3*time.Hour, "session lifetime")
+	tier := fs.String("tier", "owner", "the session's tier: owner, or viewer for a person outside sovereign-admins")
 	_ = fs.Parse(args)
 	var pemBytes []byte
 	var err error
@@ -103,7 +119,7 @@ func mint(args []string) int {
 		fmt.Fprintln(os.Stderr, "mint-session:", err)
 		return 2
 	}
-	tok, err := session.Mint(k, session.Claims{Issuer: *issuer, Email: *email, TTL: *ttl})
+	tok, err := session.Mint(k, session.Claims{Issuer: *issuer, Email: *email, TTL: *ttl, Tier: *tier})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mint-session:", err)
 		return 2

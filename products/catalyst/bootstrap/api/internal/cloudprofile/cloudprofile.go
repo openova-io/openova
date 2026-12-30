@@ -323,9 +323,18 @@ type Seal struct {
 
 // Identity is how a Sovereign on the pack gets a cloud key of its own at
 // the ownership pivot: Mode minted (the adapter mints it) or supplied (the
-// owner writes it).
+// key it was created with). OwnKey names the credential fields that are the
+// cloud key itself.
 type Identity struct {
-	Mode string `json:"mode"`
+	Mode   string `json:"mode"`
+	OwnKey OwnKey `json:"ownKey,omitempty"`
+}
+
+// OwnKey names the fields of spec.credentials with the key's id (empty where
+// the cloud's key has none) and with its secret part.
+type OwnKey struct {
+	KeyIDField     string `json:"keyIdField"`
+	KeySecretField string `json:"keySecretField"`
 }
 
 // Registry holds the registry mirror of an installation.

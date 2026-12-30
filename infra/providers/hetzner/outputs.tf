@@ -168,6 +168,10 @@ output "day2_facts" {
     security_group_ids_json = jsonencode({ for k in local.all_region_keys : local.region_code[k] => hcloud_firewall.main.id })
     keypair_name            = hcloud_ssh_key.main.name
     image_ref               = hcloud_server.control_plane[0].image
+    control_plane_public_ips_json = jsonencode(merge(
+      { (local.region_code["primary"]) = hcloud_server.control_plane[0].ipv4_address },
+      { for k, _ in local.secondary_regions : local.region_code[k] => hcloud_server.secondary_control_plane[k].ipv4_address },
+    ))
     k3s_server_url = jsonencode(merge(
       { (local.region_code["primary"]) = "https://${tolist(hcloud_server.control_plane[0].network)[0].ip}:6443" },
       { for k, _ in local.secondary_regions : local.region_code[k] => "https://${tolist(hcloud_server.secondary_control_plane[k].network)[0].ip}:6443" },

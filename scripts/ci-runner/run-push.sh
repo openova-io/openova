@@ -305,7 +305,7 @@ while [ -s "$chain" ]; do
     rc=0
     OWNCI_EVENT="$event" OWNCI_DRY=true OWNCI_PRIORITY=0.00000 OWNCI_CONCURRENT_JOBS=1 \
       sh "$here/run-workflow.sh" "$run" "$wf" light 34600 > "$run/out-${wf%.y*ml}.txt" 2>&1 || rc=$?
-    ownci results -file "$run/results.tsv" -workflow "$wf" 2> /dev/null | awk -F'\t' '{print "  " $2 ": " $3}' 
+    ownci results -file "$run/results.tsv" -workflow "$wf" | awk -F'\t' '{print "  " $2 ": " $3}' 
     # The dispatches it recorded, and the release commits it pushed without [skip ci].
     for path in "$run"/dispatch/*.args; do
       [ -e "$path" ] || continue

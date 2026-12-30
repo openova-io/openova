@@ -36,12 +36,14 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudkeyuse"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverlink"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/latehandover"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
@@ -160,6 +162,8 @@ type Deployment struct {
 	// check skips with a log warning when empty so an in-place upgrade
 	// doesn't lock operators out of pre-existing rows.
 	OwnerEmail string
+
+	installation lifecycle.InstallationState // which regions hold the installation document (lifecycle.InstallationLoop)
 
 	retries retrycall.Log // the retry calls of the deployment, gate check FND-G02 (internal/retrycall)
 
@@ -431,6 +435,7 @@ func (d *Deployment) toRecord() store.Record {
 		RetryCalls:           d.retries.List(),
 		RetryCallsSent:       d.retries.Sent(),
 		Custody:              d.custody,
+		Installation:         d.installation.Get(),
 	}
 }
 
@@ -486,6 +491,7 @@ func fromRecord(rec store.Record) *Deployment {
 		custody:              rec.Custody,
 	}
 	dep.retries.Set(rec.RetryCalls, rec.RetryCallsSent)
+	dep.installation.Set(rec.Installation)
 	// A wipe that stopped halfway before the mark existed left only this text.
 	if dep.wipeAskedAt == nil && strings.HasPrefix(rec.Error, wipeNotComplete) {
 		at := dep.FinishedAt
@@ -884,6 +890,10 @@ func (h *Handler) restoreFromStore() {
 		if lateHandoverDue(h, dep) {
 			h.restored.Go(convergedLateLoop(h, dep).Run)
 		}
+		// A region that does not hold its installation document yet gets it.
+		if installationDue(h, dep) {
+			h.restored.Go(func() { latehandover.ResumeInstallation(installationLoop(h, dep)) })
+		}
 
 		// #4212 — level-triggered spine Application-CR enrollment on startup.
 		// The spine producer (runPostHandoverSpineApplications) is otherwise
@@ -1240,6 +1250,9 @@ func (d *Deployment) State() map[string]any {
 		out["lastWipeReport"] = d.lastWipeReport
 	}
 	out["retryCalls"] = d.retries.List() // null when the record never recorded them: FND-G02 then fails
+	if s := d.installation.Get(); s != nil {
+		out["installationDelivery"] = s
+	}
 	if r := d.Result.Clone(); r != nil {
 		out["result"] = r
 		// Lift the Phase-1 fields to the top level too — the
@@ -1436,31 +1449,9 @@ func regionCensusIsStale(source string, derivedAt time.Time) bool {
 }
 
 func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
-	// TBD-V4 (issue #1968, 2026-05-19) — pre-initialise Request defaults
-	// BEFORE json.Decode so a body that OMITS `marketplaceEnabled`
-	// (legacy API caller, hand-crafted curl, future automation that
-	// doesn't know about the field) lands with MarketplaceEnabled=true.
-	// The encoding/json package only assigns fields present in the body,
-	// so an explicit `"marketplaceEnabled": false` from the wizard still
-	// wins (canonical pointer-bool-emulation pattern for default-true
-	// bool fields without changing the struct shape). Paired with the
-	// chart-side `${MARKETPLACE_ENABLED:-true}` slot fallback (PR #1967)
-	// and the matching variables.tf default flip.
-	//
-	// EnableSharedPostgres=true (Refs #3370) — same default-true idiom:
-	// the ADR-0010 reusable shared-Postgres model (bootstrap-kit slot
-	// 16a/16c/16d) is the founder North-Star-2 target state ('3 shared
-	// PG instances → 3 cards, 6-7 apps many-to-many'). It is ALSO the
-	// only path that lands an Application CR per shared-pg instance on a
-	// fresh prov (the bp-postgres chart self-registers it ONLY when
-	// `enabled != "false"`, the master gate fed by SOVEREIGN_ENABLE_
-	// SHARED_PG); without it `/api/v1/sovereign/apps` projects ZERO
-	// instance cards + ZERO Contexts (the #3370 surface is unreachable).
-	// Leaving the default OFF made #3370 invisible on every fresh prov
-	// (measured live). The deadlock that historically blocked SHARED_PG=true
-	// (#3283) is closed; the chart is at 0.1.10. An explicit
-	// `"enableSharedPostgres": false` in the body still wins for the
-	// byte-identical dedicated-cluster path.
+	// Both defaults are set before the decode, which assigns only the fields the body has: a body that leaves one out
+	// gets true, an explicit false wins (#1968). EnableSharedPostgres is the shared model of ADR-0010 (#3370); false
+	// builds a dedicated cluster per application.
 	req := provisioner.Request{MarketplaceEnabled: true, EnableSharedPostgres: true}
 	// The body is decoded twice: Request leaves out the registrar key and the
 	// registry tokens (json:"-"), which a caller may bring himself.
@@ -1476,28 +1467,9 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	brought.Stamp(&req)
 
-	// Issue #748 — orgEmail MUST equal the authenticated session's email.
-	// Background: until this fix landed, a signed-in user could POST a
-	// deployment whose req.OrgEmail belonged to someone ELSE — the catalyst-
-	// api accepted the body verbatim and stamped the wrong identity onto
-	// the Sovereign-admin / Catalyst-Organization owner. Any subsequent
-	// session-scoped list (GET /deployments — issue #747) would then hide
-	// the deployment from its real creator and leak it to the typo'd
-	// recipient. The session JWT is the load-bearing identity claim; the
-	// request body's OrgEmail is no more trustworthy than any other
-	// client-provided field.
-	//
-	// Per docs/INVIOLABLE-PRINCIPLES.md #1 (never trust the client) the
-	// server-side check is the load-bearing fix. The wizard's read-only
-	// orgEmail input is defense-in-depth only.
-	//
-	// We use ClaimsFromContext (populated by auth.RequireSession) as the
-	// canonical source — when it's nil we fall back to the X-User-Email
-	// header so existing tests that build a Handler{} directly without
-	// the middleware in the chain still exercise the orgEmail-match
-	// check. When BOTH are absent (off-prod / Sovereign-side bootstrap
-	// with no auth wired), the check is skipped — the deployment row is
-	// stamped with empty OwnerEmail and the legacy passthrough applies.
+	// #748: orgEmail must equal the email of the session; the body is never trusted for it, else a deployment is listed
+	// to a stranger and hidden from its creator. The header stands in for the claims where no middleware ran (tests);
+	// without either (no auth wired) the check is skipped and OwnerEmail stays empty.
 	claims := auth.ClaimsFromContext(r.Context())
 	sessionEmail := ""
 	if claims != nil {
@@ -1583,28 +1555,12 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	fillObjectStorageFromAccountKeys(&req)
 
-	// Mint the deployment ID NOW (before bucket-name derivation) so the
-	// per-Sovereign Object Storage bucket name (issue #371, Fix #111) can
-	// take a deterministic suffix from it. This fixes a real Hetzner
-	// global-namespace collision: bucket names are GLOBAL across every
-	// Hetzner Object Storage tenant, so two CreateDeployment calls for
-	// the same FQDN (re-provision, race, two operators on adjacent pools)
-	// would have collided on `catalyst-<fqdn>` and the second `tofu apply`
-	// would have failed with `BucketAlreadyExists`. Suffix derivation lives
-	// in hetzner.BucketNameForSovereign so the wipe handler can reproduce
-	// the same name without re-deriving here.
+	// Before the bucket's name, which ends with a part of the id: bucket names are global at a cloud, and two creates
+	// of one FQDN would else collide.
 	id := newID()
 
-	// Derive the per-Sovereign Object Storage bucket name (issue #371,
-	// Fix #111 suffix). The wizard never surfaces this as a free-form
-	// input — it's plumbing, not user-facing.
-	//
-	// Pattern: catalyst-<fqdn-with-dots-replaced-by-dashes>-<8-hex>.
-	// `catalyst-omantel-omani-works-b3b837a2` for the reference deployment
-	// with id `b3b837a22d7a8e5c`. The downstream Validate() re-checks the
-	// resulting string against the S3 bucket-naming RFC; if a future FQDN
-	// format breaks the rule the validator emits a clear error rather
-	// than letting tofu apply fail 5 minutes in.
+	// The bucket's name is plumbing, never a field of the wizard: catalyst-<fqdn with dashes>-<8 hex of the id> (#371,
+	// Fix #111). Validate() checks it against the S3 naming rules.
 	if strings.TrimSpace(req.ObjectStorageBucket) == "" && strings.TrimSpace(req.SovereignFQDN) != "" {
 		// Resolve via the providers.CloudProvider seam so a non-Hetzner
 		// deployment dispatches to its own ObjectStorageNamer impl
@@ -1705,20 +1661,8 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Stamp the owner email from the authenticated session (issue #689).
-	// auth.RequireSession sets X-User-Email after validating the session
-	// cookie AND injects Claims into the context; if both are missing,
-	// the deployment was created on a catalyst-api instance running
-	// without the auth middleware (legacy CI / Sovereign-side bootstrap)
-	// and we leave the field empty. The ownership-check helper treats
-	// empty as "legacy — skip".
-	//
-	// Issue #748: the orgEmail-match check above already guaranteed
-	// req.OrgEmail equals the session email when a session is present,
-	// so OwnerEmail is necessarily the same identity. We persist the
-	// session-derived value (not req.OrgEmail) so a future client-side
-	// bug that bypasses the check still cannot poison the durable
-	// owner field.
+	// The owner is the email of the session, never the body's (#689, #748). Empty = created without the auth middleware:
+	// the ownership check reads that as a record of an old release.
 	ownerEmail := sessionEmail
 
 	ownDoc, readErr := provisioner.ReadForCreate(r.Context())
@@ -1727,6 +1671,13 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	decided, refusal := provisioner.DecideCreate(req, ownDoc, readErr, holdersBeside(h, ""), canonicalOrgPoolDomains)
 	if refusal != nil { // SOV-330, SOV-810: refused before anything is reserved, both decisions made from the one read above
 		writeJSON(w, refusal.Status, map[string]string{"error": refusal.Error, "detail": refusal.Detail})
+		return
+	}
+
+	if refused := cloudkeyuse.AtCreate(&req, keyHolders(h), provisioner.OperatorCredentials, func(owner string) bool {
+		return callerIsSovereignAdmin(r) || sessionEmail != "" && strings.EqualFold(owner, sessionEmail)
+	}); refused != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": refused.Error, "detail": refused.Detail})
 		return
 	}
 

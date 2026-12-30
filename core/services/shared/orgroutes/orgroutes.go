@@ -18,7 +18,7 @@ import (
 const (
 	// Members lists the members of Organization {id}: user_id and role.
 	Members = "/tenant/orgs/{id}/members"
-	// Organization is Organization {id}'s record: its subdomain among others.
+	// Organization is Organization {id}'s record: its slug among others.
 	Organization = "/tenant/orgs/{id}"
 )
 

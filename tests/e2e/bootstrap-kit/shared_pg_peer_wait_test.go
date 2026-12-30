@@ -109,12 +109,18 @@ func pgwSubstitute(s string, vars map[string]string) string {
 // pgwRelease reads the HelmRelease of a slot file, substituted for one side.
 func pgwRelease(t *testing.T, slot, side string) map[string]any {
 	t.Helper()
+	return pgwReleaseWith(t, slot, pgwVars(side))
+}
+
+// pgwReleaseWith reads the HelmRelease of a slot file, substituted with vars.
+func pgwReleaseWith(t *testing.T, slot string, vars map[string]string) map[string]any {
+	t.Helper()
 	path := filepath.Join(repoRoot(t), "clusters", "_template", "bootstrap-kit", slot)
 	raw, err := os.ReadFile(path) //nolint:gosec // a slot file of this repository
 	if err != nil {
 		t.Fatalf("read %s: %v", slot, err)
 	}
-	dec := yaml.NewDecoder(strings.NewReader(pgwSubstitute(string(raw), pgwVars(side))))
+	dec := yaml.NewDecoder(strings.NewReader(pgwSubstitute(string(raw), vars)))
 	for {
 		var doc map[string]any
 		if err := dec.Decode(&doc); err != nil {

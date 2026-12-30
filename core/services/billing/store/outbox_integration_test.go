@@ -81,7 +81,7 @@ func TestIntegrationWalletCredited_TheNewestFiftyOrdersNewestFirst(t *testing.T)
 		t.Fatalf("seed pending order: %v", err)
 	}
 
-	order := &Order{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "m",
+	order := &Order{CustomerID: cust.ID, TenantID: "tenant-lambda-new", PlanID: "m",
 		AmountBaisa: 5000, Status: "completed", PriceSource: "offer:0", PromoCode: "TENOFF"}
 	after, err := s.CreditOnlyCheckout(ctx, order)
 	if err != nil || after != 5000000 {

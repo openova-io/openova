@@ -21,18 +21,23 @@ const readersWithReport = `[{"namespace":"kube-system","secret":"routes","fields
 // found before any bring-up Secret is written; the bootstrap key stays in
 // every region, valid, and is not even recorded.
 func TestOwnKeyRefusedByTheCloudWritesNothing(t *testing.T) {
-	f := newFixture(t, "supplied")
-	f.identity.refuse = map[string]bool{"own-ak": true}
-	_, err := run(context.Background(), f.cfg, f.d)
-	if err == nil || !strings.Contains(err.Error(), "the cloud refuses the own key (a probe with it is rejected): no bring-up Secret is written and the bootstrap key stays valid") {
-		t.Fatalf("run: %v", err)
-	}
-	if strings.Contains(strings.Join(*f.log, "|"), "update") || f.store.data[pivot.BootRecordPath("huawei")] != nil {
-		t.Fatalf("written: %q, record %v", *f.log, f.store.data[pivot.BootRecordPath("huawei")])
-	}
-	for _, c := range []*fakeCluster{f.own, f.peer} {
-		if c.data[bootPath]["huawei-ak"] != "boot-ak" || c.driversOn() != "boot" {
-			t.Fatalf("region %s: %v", c.name, c.data[bootPath])
+	for mode, want := range map[string]string{
+		"minted":   "the cloud refuses the own key (a probe with it is rejected): no bring-up Secret is written and the bootstrap key stays valid",
+		"supplied": "the cloud huawei refuses the Sovereign's own key at secret/catalyst/cloud/huawei/sovereign",
+	} {
+		f := newFixture(t, mode)
+		f.identity.refuse = map[string]bool{"own-ak": true}
+		_, err := run(context.Background(), f.cfg, f.d)
+		if err == nil || !strings.Contains(err.Error(), want) || f.calls != 0 {
+			t.Fatalf("%s: run: %v", mode, err)
+		}
+		if strings.Contains(strings.Join(*f.log, "|"), "update") || f.store.data[pivot.BootRecordPath("huawei")] != nil {
+			t.Fatalf("%s: written: %q, record %v", mode, *f.log, f.store.data[pivot.BootRecordPath("huawei")])
+		}
+		for _, c := range []*fakeCluster{f.own, f.peer} {
+			if c.data[bootPath]["huawei-ak"] != "boot-ak" || c.driversOn() != "boot" {
+				t.Fatalf("%s: region %s: %v", mode, c.name, c.data[bootPath])
+			}
 		}
 	}
 }

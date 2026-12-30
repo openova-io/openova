@@ -3,12 +3,9 @@ package natstest
 import (
 	"context"
 	"fmt"
-	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"syscall"
 	"testing"
 	"time"
 
@@ -38,32 +35,17 @@ func TestVersionOf(t *testing.T) {
 // skips each event up to it for good, without an error; from 2.14.0 the server
 // sets the position back to the stream at its start.
 func TestNewEventsReachAConsumerThatIsAheadOfItsStream(t *testing.T) {
-	bin, store := Binary(t), t.TempDir()
+	store := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	run := func(body func(js jetstream.JetStream)) {
 		t.Helper()
-		l, err := net.Listen("tcp", "127.0.0.1:0") // a free port
+		srv := Start(t, store)
+		defer srv.Stop() // a clean stop writes the state of the stream and the consumer
+		nc, err := nats.Connect(srv.URL)
 		if err != nil {
 			t.Fatal(err)
-		}
-		port := l.Addr().(*net.TCPAddr).Port
-		_ = l.Close()
-		srv := exec.Command(bin, "-js", "-a", "127.0.0.1", "-p", fmt.Sprint(port), "-sd", store) // #nosec G204 -- the server the test built
-		if err := srv.Start(); err != nil {
-			t.Fatal(err)
-		}
-		stop := func() { _ = srv.Process.Signal(syscall.SIGTERM); _ = srv.Wait() }
-		defer stop() // a clean stop writes the state of the stream and the consumer
-		var nc *nats.Conn
-		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-			if nc, err = nats.Connect(fmt.Sprintf("nats://127.0.0.1:%d", port)); err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("no connection to the server: %v", err)
-			}
 		}
 		defer nc.Close()
 		js, err := jetstream.New(nc)

@@ -262,7 +262,8 @@ func TestNoSigningNameToABuildThatDoesNotDeclareIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range plan {
-		if p.name != "GITHUB_TOKEN" && p.name != "OWNCI_REGISTRY_TOKEN" && p.name != "RELEASE_WRITER_KEY" {
+		// The robot's login is for its last job, the copy of the image into the parent registry.
+		if p.name != "GITHUB_TOKEN" && p.name != "OWNCI_REGISTRY_TOKEN" && p.name != "RELEASE_WRITER_KEY" && p.name != "BASTION_HARBOR_ROBOT_TOKEN" {
 			t.Errorf("build-bp-guacamole.yaml, which declares no signing name, receives %s", p.name)
 		}
 	}
@@ -362,13 +363,31 @@ func TestParseSecretsRefusesABadLine(t *testing.T) {
 	}
 }
 
-// The warm-up and the two builds that call it as a job.
+// The warm-up.
 const warmUp = "warmup-bastion-harbor.yaml"
 
-var warmUpCallers = []string{"catalyst-build.yaml", "blueprint-release.yaml"}
+// warmUpCallers are the other workflows handed the robot's login: the two that warm the list of a
+// ref, and every build that hands the warm-up the images it has just published. That exactly the
+// workflows that name the login have a line is `ownci publishes` on the checkout.
+func warmUpCallers(t *testing.T, lines []secretLine) []string {
+	t.Helper()
+	var out []string
+	for _, l := range lines {
+		if l.name == "BASTION_HARBOR_ROBOT_TOKEN" && l.workflow != warmUp {
+			out = append(out, l.workflow)
+		}
+	}
+	got := " " + strings.Join(out, " ") + " "
+	for _, wf := range []string{"catalyst-build.yaml", "blueprint-release.yaml", "build-site-tunnel.yaml"} {
+		if !strings.Contains(got, " "+wf+" ") {
+			t.Fatalf("push-secrets.txt does not give %s the login of its warm-up job, only%s", wf, got)
+		}
+	}
+	return out
+}
 
 // The robot's login reaches the warm-up, by dispatch and through each build that calls it, with
-// the registry credential it reads ghcr with. The three workflows below name the login too, are
+// the registry credential it reads ghcr with. The four workflows below name the login too, are
 // not run by the runner (push-run.txt) and are handed nothing.
 func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 	lines := readSecretsList(t, "push-secrets.txt")
@@ -380,7 +399,8 @@ func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 	if got, want := strings.Join(plannedNames(plan), " "), "BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN"; got != want {
 		t.Fatalf("the warm-up receives %q, want %q", got, want)
 	}
-	for _, wf := range warmUpCallers {
+	callers := warmUpCallers(t, lines)
+	for _, wf := range callers {
 		plan, _, err := planSecrets(lines, wf, false, all)
 		if err != nil {
 			t.Fatal(err)
@@ -400,12 +420,12 @@ func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 			run[f[0]] = true
 		}
 	}
-	for _, wf := range append([]string{warmUp}, warmUpCallers...) {
+	for _, wf := range append([]string{warmUp}, callers...) {
 		if !run[wf] {
 			t.Fatalf("push-run.txt does not run %s", wf)
 		}
 	}
-	for _, wf := range []string{"foundation-gate.yaml", "foundation-gate-standing.yaml", "mirror-crossplane-packages.yaml"} {
+	for _, wf := range []string{"foundation-gate.yaml", "foundation-gate-standing.yaml", "mirror-crossplane-packages.yaml", "build-projector.yaml"} {
 		if run[wf] {
 			t.Fatalf("push-run.txt runs %s, which names the robot's login: give it a line or say why not", wf)
 		}
@@ -461,7 +481,8 @@ func TestTheRunnerStagesAndSignsOnlyAGivenCandidate(t *testing.T) {
 func TestAMissingRobotLoginRefusesTheWarmUpByName(t *testing.T) {
 	dir := t.TempDir()
 	wanted := map[string]bool{"*": true, warmUp: true}
-	for _, wf := range warmUpCallers {
+	callers := warmUpCallers(t, readSecretsList(t, "push-secrets.txt"))
+	for _, wf := range callers {
 		wanted[wf] = true
 	}
 	var text []string
@@ -484,7 +505,7 @@ func TestAMissingRobotLoginRefusesTheWarmUpByName(t *testing.T) {
 	list := filepath.Join(dir, "push-secrets.txt")
 	writeFile(t, list, strings.Join(text, "\n")+"\n")
 	refused := func(stage string) {
-		for _, wf := range append([]string{warmUp}, warmUpCallers...) {
+		for _, wf := range append([]string{warmUp}, callers...) {
 			var out, errOut bytes.Buffer
 			rc := runSecrets([]string{"-file", list, "-workflow", wf}, &out, &errOut)
 			want := "run-workflow: the secret BASTION_HARBOR_ROBOT_TOKEN of " + wf + ": " + robot + " is missing\n"
@@ -497,7 +518,7 @@ func TestAMissingRobotLoginRefusesTheWarmUpByName(t *testing.T) {
 	writeFile(t, robot, "")
 	refused("an empty robot file")
 	writeFile(t, robot, "t")
-	for _, wf := range append([]string{warmUp}, warmUpCallers...) {
+	for _, wf := range append([]string{warmUp}, callers...) {
 		var out, errOut bytes.Buffer
 		if rc := runSecrets([]string{"-file", list, "-workflow", wf}, &out, &errOut); rc != 0 || !strings.Contains(out.String(), "BASTION_HARBOR_ROBOT_TOKEN "+robot+"\n") {
 			t.Fatalf("%s with every file: exit %d, stdout %q, stderr %s", wf, rc, out.String(), errOut.String())

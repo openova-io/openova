@@ -85,11 +85,11 @@
 // manifest: the child when the tag holds an index, else the manifest itself.
 // It must be ghcr's and be served; and when ghcr's tag holds an index, the
 // origin's tag must hold that index, at ghcr's digest. The warm-up
-// (.github/workflows/warmup-bastion-harbor.yaml) copies with cutover step 03's
+// (.github/workflows/warmup-bastion-harbor.yaml) copies with the cutover's harbor-prewarm's
 // copy function (--multi-arch all, --preserve-digests) since 24 Nov 2026, so
 // the origin's tag carries ghcr's index. A tag it wrote before then with
 // `skopeo copy` at its default carries only ghcr's linux/amd64 child and
-// fails: the Sovereign's registry (step 03) serves the index for the same tag,
+// fails: the Sovereign's registry (filled by harbor-prewarm) serves the index for the same tag,
 // so a Pod restarted across the cutover runs another digest (the gate records
 // of 23 Nov 2026 could not pair); warm the ref again. A registry can serve a
 // manifest whose blobs it has lost, and no node starts that image (27 December

@@ -13,7 +13,7 @@ catalog seed, and the seed pins every sub-chart by exact version.
 
 So when a sub-chart build fails, nothing stops the umbrella from publishing a
 seed pin to a tag that was never pushed. That is not hypothetical — it is the
-measured cause of the hw296 cutover dying four times at step 3 of 11:
+measured cause of the hw296 cutover dying four times at its step harbor-prewarm:
 
   1. #6254 merged, moving bp-self-sovereign-cutover to 0.1.183 across the five
      lockstep sites.
@@ -25,7 +25,7 @@ measured cause of the hw296 cutover dying four times at step 3 of 11:
      and parked on `Ready=False SourceNotReady`:
        chart pull error: ... 0.1.183: not found
   5. harbor-prewarm's Phase A0 settled-roll gate then saw its own HelmRelease
-     as mid-roll and fail-closed. Step 3 never started.
+     as mid-roll and fail-closed. harbor-prewarm never started.
 
 The repo already owns a gate for the resulting state —
 `check-catalog-seed-lockstep.sh --check-ghcr` asserts every seed pin resolves

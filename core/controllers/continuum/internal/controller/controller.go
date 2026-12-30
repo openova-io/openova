@@ -105,14 +105,23 @@ type Controller struct {
 	// none, or nil = no writer lease): every group whose Primary is there
 	// moves on its loss (transition.Policy.PromotedFrom).
 	PromotedFrom func() string
+	// Drill measures a declared loss of the writer region, after each tick
+	// (nil = no writer lease, so no survivor to measure).
+	Drill func(context.Context) error
 
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
+	// standing is, per group, the reason last logged why it stands still
+	// without a lease on the lease branch.
+	standing map[string]string
 	// The tick in progress: this region's reboot agent as read when the tick
 	// began, and what the groups need of it.
 	localReboot *transition.RebootStatus
 	holdWanted  bool
 	holdUnknown bool
+	// heldUp is, per group and per Continuum without one, what was last
+	// logged to hold it up.
+	heldUp map[string]string
 }
 
 func (c *Controller) now() time.Time {
@@ -140,6 +149,11 @@ func (c *Controller) Start(ctx context.Context) error {
 	for {
 		if err := c.Reconcile(ctx); err != nil {
 			c.log().Warn("continuum tick", "err", err)
+		}
+		if c.Drill != nil {
+			if err := c.Drill(ctx); err != nil {
+				c.log().Warn("continuum loss drill", "err", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -237,6 +251,7 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 	for i := range list.Items {
 		pm := parseMember(&list.Items[i], c.Regions)
 		if !pm.gitOK {
+			c.logHeldUp(memberKey(pm.m), "NotGitDelivered", pm.why)
 			c.writeStatus(ctx, pm, groupStatus{outcome: "NotGitDelivered", message: pm.why})
 			continue
 		}
@@ -244,9 +259,17 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		governed = append(governed, pm.m)
 	}
 	groups, gerrs := transition.Groups(governed)
+	ungrouped := map[string]bool{}
 	for _, ge := range gerrs {
 		for _, m := range ge.Members {
+			ungrouped[memberKey(m)] = true
+			c.logHeldUp(memberKey(m), transition.OutcomeBlocked, ge.Error())
 			c.writeStatus(ctx, byKey[m.Namespace+"/"+m.Name], groupStatus{outcome: transition.OutcomeBlocked, message: ge.Error()})
+		}
+	}
+	for _, m := range governed {
+		if !ungrouped[memberKey(m)] {
+			c.logHeldUp(memberKey(m), "Grouped", "")
 		}
 	}
 	var errs []string
@@ -435,17 +458,15 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 
 	// Lease + record.
 	leasePath := layout.LeasePath(g.ID)
-	ldata, lsha, _, err := c.Store.Read(ctx, repo, leasePath)
+	held, err := c.readLease(ctx, repo, leasePath)
 	if err != nil {
 		return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked,
 			message: fmt.Sprintf("read lease %s: %v", leasePath, err)})
 	}
-	lease, err := transition.ParseLease(ldata)
-	if err != nil {
-		return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked, message: err.Error()})
-	}
+	lease := held.LeaseFile
 
 	res := transition.Plan(g, lease.Transition, view, policy)
+	res = c.withoutLease(g.ID, held, view, res)
 	st := groupStatus{group: g.ID, outcome: res.Outcome, message: res.Message, committed: res.Committed, desired: res.Desired, lease: lease, record: lease.Transition,
 		known: true, interruption: res.Interruption}
 
@@ -471,7 +492,11 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return c.statusAll(ctx, members, st)
 	}
 
-	next := transition.LeaseFile{Group: g.ID, Holder: c.Region, RenewedAt: now.Format(time.RFC3339), TTLSeconds: int(ttl / time.Second), Transition: res.Record}
+	if held.repo == repo && lease.Expired(now) && !lease.Transition.InFlight() {
+		return c.handOver(ctx, members, st, held, leasePath)
+	}
+
+	next := transition.LeaseFile{Group: g.ID, Holder: c.Region, RenewedAt: now.Format(time.RFC3339), TTLSeconds: int(ttl / time.Second), Transition: res.Record, HandedOver: held.HandedOver}
 	if !transitioning && res.Commit == nil {
 		next.Holder, next.RenewedAt = "", "" // release: the transition is over (or nothing is moving)
 	}
@@ -480,7 +505,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return err
 	}
 	msg := fmt.Sprintf("continuum(%s): %s — %s", c.Region, g.ID, res.Message)
-	if err := c.Store.Write(ctx, repo, leasePath, body, lsha, msg); err != nil {
+	if err := c.Store.Write(ctx, held.repo, leasePath, body, held.sha, msg); err != nil {
 		if err == ErrConflict {
 			c.log().Info("lease compare-and-swap lost; another region acted", "group", g.ID)
 			return c.statusAll(ctx, members, st)
@@ -594,10 +619,45 @@ func (c *Controller) statusAll(ctx context.Context, members []member, st groupSt
 		st.hold = transition.HoldOf(st.outcome, st.record, c.Region, c.RebootWait, c.now())
 	}
 	c.noteHold(st)
+	why := ""
+	switch {
+	case st.outcome == transition.OutcomeBlocked:
+		why = st.message
+	case st.interruption != nil:
+		why = st.interruption.Message
+	}
+	c.logHeldUp("group "+st.group, st.outcome, why)
 	for _, pm := range members {
 		c.writeStatus(ctx, pm, st)
 	}
 	return nil
+}
+
+// memberKey names one Continuum in the log lines of logHeldUp.
+func memberKey(m transition.Member) string { return "Continuum " + m.Namespace + "/" + m.Name }
+
+// logHeldUp logs what holds a group up (it is Blocked, or a move waits for
+// something outside it), or a Continuum that belongs to no group, once each
+// time that changes, and once when nothing (why empty) holds it up any more.
+func (c *Controller) logHeldUp(what, outcome, why string) {
+	c.mu.Lock()
+	was := c.heldUp[what]
+	if c.heldUp == nil {
+		c.heldUp = map[string]string{}
+	}
+	if why == "" {
+		delete(c.heldUp, what)
+	} else {
+		c.heldUp[what] = why
+	}
+	c.mu.Unlock()
+	switch why {
+	case was:
+	case "":
+		c.log().Info("no longer held up", "what", what, "outcome", outcome)
+	default:
+		c.log().Warn("held up", "what", what, "outcome", outcome, "why", why)
+	}
 }
 
 func phaseFor(outcome string) (phase, ready, reason string) {

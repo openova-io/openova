@@ -6,8 +6,7 @@ import (
 )
 
 // Dropped counts, per subscriber user, the events the fanout pushed out of a
-// full buffer: a producer that sends only what changed must learn that its
-// consumer lost some (the compliance evaluator engine, PR 9444).
+// full buffer (Subscribe); SubscribeLatest drops none.
 func TestFanoutCountsDroppedEventsByUser(t *testing.T) {
 	f, err := NewFactory(Config{Logger: quietLogger(), EventBufferSize: 2})
 	if err != nil {

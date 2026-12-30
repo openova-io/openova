@@ -7,17 +7,20 @@ page, the PKI bootstrap Job and the backup and restore-drill CronJobs.
 Ring 4; written from the charts, not yet from a measured flow report: the
 24-hour audit run is its proof (platform/network-policies/audit/README.md).
 In, on 8200, the callers the openbao entry of bp-plane-isolation names with
-their lines (platform/plane-isolation/chart/values.yaml lines 100 to 216),
+their reasons (platform/plane-isolation/chart/values.yaml, allowIngressFrom),
 each of which has its egress rule in its own allow file or is not yet under
 default deny: catalyst-system, notification, sso-bridge, cert-manager,
 org-services, seaweedfs, axon, powerdns-admin, shared-data, crossplane-system,
 platform (the setup Job of the mail server stores the login of the notice
-service's sender) and machine-ops (the two controllers' erase and the runner Jobs' read of an
+service's sender), ate-system (the birth Jobs of the agent platform, kit
+slot 86, write its CA and signing pools), model-gateway (the Job
+model-meter-upstream-key of slot 81), ops-records (the binder Job of slot 83),
+machine-ops (the two controllers' erase and the runner Jobs' read of an
 enrolment credential, INF-460; the controllers' egress rule is in
-allow/machine-ops.yaml) of this region; guacamole of this region, which that
-entry does not name (the
-access controller's login and SSH roles, bp-guacamole values.yaml line 131;
-its egress rule is the controller's pods entry of allow/guacamole.yaml);
+allow/machine-ops.yaml) and guacamole (the access controller's login, its
+signature of a recording's manifest, its SSH roles and its revocation of an
+ended session's token; its egress rule is the controller's pods entry of
+allow/guacamole.yaml) of this region;
 external-secrets-system, the OpenBao pods of the peer region
 (templates/peer-trust.yaml lines 83 to 151) and the birth Jobs of chargeback,
 gitea, harbor and keycloak (peerTrust.birthNamespaces, slot 08 line 358),
@@ -33,7 +36,8 @@ templates/_config.tpl line 915). The gateway serves bao.<sovereign FQDN>
 on 8200 and the landing page on 8080 (templates/httproute.yaml lines 78
 and 143); the kubelet probes 8200 (the server) and 8080 (the CSI provider,
 the landing page). cnpg-system, which the entry names "when used", has no
-line that dials OpenBao and no rule.
+line that dials OpenBao and no rule. tests/openbao-callers.sh holds this list
+against that entry.
 Out: the API server (the kubernetes auth method's TokenReview,
 templates/auth-delegator-rbac.yaml; the reconciler and the Jobs); OpenBao of
 the peer region on 8200 (the key discovery of jwt-peer-<peer>, peer-trust.yaml
@@ -62,7 +66,7 @@ rule above covers their write of the two ConfigMaps.
 {{- define "allow.openbao.rules" }}
 {{- $both := dict "key" "io.cilium.k8s.policy.cluster" "operator" "Exists" }}
 ingress:
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: notification}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops}}, {matchLabels: {io.kubernetes.pod.namespace: platform}}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: notification}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops}}, {matchLabels: {io.kubernetes.pod.namespace: platform}}, {matchLabels: {io.kubernetes.pod.namespace: ate-system}}, {matchLabels: {io.kubernetes.pod.namespace: model-gateway}}, {matchLabels: {io.kubernetes.pod.namespace: ops-records}}]
     toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - fromEndpoints:
       {{- range list "external-secrets-system" "openbao" "chargeback" "gitea" "harbor" "keycloak" "powerdns" }}

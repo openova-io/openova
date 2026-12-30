@@ -71,9 +71,10 @@ metadata:
     catalyst.openova.io/slot: "55a"
     catalyst.openova.io/ring: provider
 spec:
-  # No shared slot depends on this release: the stateful slots wait for the
-  # neutral gate storage-ready (slot 15b), which waits for the default
-  # StorageClass this release installs (CLD-142).
+  # No stateful slot names this release: they wait for the neutral gate
+  # storage-ready (slot 15b), which waits for this release (the pack names it in
+  # STORAGE_DRIVER_RELEASE) and for the default StorageClass it installs
+  # (CLD-142).
   interval: 15m
   releaseName: hcloud-csi
   targetNamespace: hcloud-csi

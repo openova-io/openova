@@ -116,6 +116,13 @@
       "count": 3,
       "metric": "K",
       "owner": "SOV",
+      "path": "products/catalyst/bootstrap/api/internal/crossregion/wiring.go",
+      "reason": "before the hand-over no Git repository of the Sovereign exists; one ConfigMap of the parent's wiring; the annotation is a request to reconcile, never intent; the inline patch serves older releases only; story SOV-652 removes the inline patch and this entry with it"
+    },
+    {
+      "count": 3,
+      "metric": "K",
+      "owner": "SOV",
       "path": "products/catalyst/bootstrap/api/internal/lifecycle/release.go",
       "reason": "the candidate form of a release request starts one run: the release Job, the scripts it runs and its status ConfigMap; an operation record of one delivery. The version form of the same request is a Git commit that release-sync reads (SOV-520, #7922) and writes nothing here"
     },

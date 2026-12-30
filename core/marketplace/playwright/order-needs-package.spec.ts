@@ -18,7 +18,7 @@
 // Hermetic: every /api/* call the steps make is answered here.
 
 import { test, expect, type Page } from '@playwright/test'
-import { failOffer, recordCatalogReads, stubOffer } from './offer-stub'
+import { failOffer, recordCatalogReads, stubOffer, stubPoolDomains } from './offer-stub'
 
 const NO_PACKAGE = 'No package is chosen. Please choose a package before you order.'
 const RESET = 'Your earlier selection is no longer offered. Please choose a package again.'
@@ -64,6 +64,7 @@ async function mockBackend(page: Page): Promise<void> {
   await page.route('**/api/auth/me', (route) =>
     route.fulfill(json({ user: { id: 'user-1', email: 'demo@example.com', name: 'Demo User' } })),
   )
+  await stubPoolDomains(page)
   await page.route('**/api/tenant/check-slug/**', (route) => route.fulfill(json({ available: true })))
   await page.route('**/api/tenant/orgs', (route) =>
     route.request().method() === 'POST'
