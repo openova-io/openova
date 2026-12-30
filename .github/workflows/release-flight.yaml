@@ -406,6 +406,7 @@ jobs:
           printf '%s\n' "$K" > "$RUN/key/mothership.pem"
           printf '%s' "$KP" | base64 -d > "$RUN/key/parent.yaml"
           { echo "CATALYST_MOTHERSHIP_KEY=$RUN/key/mothership.pem"; echo "KUBECONFIG=$RUN/key/parent.yaml"; echo "FLIGHT_DIR=$RUN/flight"
+            echo "PREFLIGHT_RELEASE=$CANDIDATE_ID"; echo "ORAS=$RUNNER_TEMP/tools/oras"; echo "COSIGN=$RUNNER_TEMP/tools/cosign"
             echo "STORED=$RUN/stored"; echo "PREFLIGHT_PRODUCT_ROOT=$GITHUB_WORKSPACE/.candidate"; echo "FIRE_REQUEST=$(jq -c . <<< "$TRAIN_PROVISION_REQUEST")"; } >> "$GITHUB_ENV"
       - name: "Before the wipe: the complete fire body (a field the API requires is empty, an SSH key first: no flight)"
         if: ${{ !inputs.resume }}
