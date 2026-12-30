@@ -226,8 +226,10 @@ minutes at most in all, then it is refused; a caller that must not stand still s
 0 is no wait. Each wait is one line on standard error with the time of the reset.
 Any other 403 is refused at once. A run that is stopped stops waiting and posts nothing more. `ownci watch`
 posts beside its reading of act, in order, so a wait never counts against a job's time limit; it ends, and gives its
-place on the machine back, when its last status is written. A start of a round, a poll that marks an old head and
-the end of a round wait in the same way.
+place on the machine back, when its last status is written. A start of a round and
+the end of a round wait in the same way. The two calls the poll makes itself (`ownci supersede`, `ownci settle`)
+do not wait: they are refused at once and the poll goes on. The next poll calls `ownci settle` again; a mark of an
+old head that was refused is not written again.
 
 While the budget is low, the note "running on ..." is left out (`(left out, budget low)` on standard error): the
 last answer on this machine left fewer than 2,000 calls and its reset is still to come (`/run/ownci/github-budget`,
