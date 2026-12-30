@@ -315,7 +315,7 @@ jobs:
   unit:
     name: suite unit tests + gate self-tests (no cluster)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45 # above the 30 minutes one package's tests may take
     steps:
       - name: "Nightly record: NOT MEASURED, no environment is named"
         if: github.event_name == 'schedule' && vars.GATE_NIGHTLY_ENV == ''
@@ -342,7 +342,9 @@ jobs:
         working-directory: tests/acceptance/sovereign
         run: |
           go vet ./...
-          go test -count=1 ./...
+          # Go's default of 10m per package ended internal/suite on a loaded check machine (load 60 to
+          # 90 on 16 cores) with no test at fault: the limit is for a test that hangs, not for a slow machine.
+          go test -count=1 -timeout 30m ./...
       - name: deploy gate self-test
         run: python3 scripts/acceptance-gate.py --self-test
       - name: gate run outcome self-test
