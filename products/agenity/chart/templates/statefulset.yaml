@@ -320,6 +320,16 @@ spec:
             - name: daemon-lookup
               mountPath: /var/chepherd/daemon-lookup
               readOnly: true
+            {{- if .Values.register }}
+            - name: register
+              mountPath: /etc/agenity/register
+              readOnly: true
+            {{- end }}
+            {{- if .Values.keys }}
+            - name: keys
+              mountPath: /etc/agenity/keys
+              readOnly: true
+            {{- end }}
             {{- if .Values.openovaMCP.enabled }}
             - name: agenity-tools
               mountPath: {{ include "agenity.toolsDir" . }}
@@ -423,6 +433,19 @@ spec:
         {{- end }}
         - name: daemon-lookup
           emptyDir: {}
+        {{- if .Values.register }}
+        - name: register
+          configMap:
+            name: {{ include "agenity.fullname" . }}-register
+        {{- end }}
+        {{- if .Values.keys }}
+        - name: keys
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "agenity.fullname" . }}-keys
+        {{- end }}
         {{- if .Values.openovaMCP.enabled }}
         # The bearer and the key set, in memory only.
         - name: agenity-tools

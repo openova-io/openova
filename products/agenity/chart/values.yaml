@@ -81,6 +81,21 @@ agent:
   # leaves Claude Code's own default.
   toolSearch: false
 
+# Entries of the installation for Agenity's registers: a source of models, a program, a
+# service that listens and speaks. Each name is a file in /etc/agenity/register with the
+# text of its entry. A change counts without a restart.
+#   register:
+#     voice:
+#       version: agenity.org/v1
+#       kind: provider
+#       ...
+register: {}
+# Names of credentials of the Application whose values stand as files in /etc/agenity/keys,
+# for a key_file in a register entry. The value is stored first: a name without one keeps
+# the workspace from starting. Agents run as the same user as the daemon here and can read
+# these files, so only a key belongs here whose use they may have.
+keys: []
+
 # ── openova MCP integration ───────────────────────────────────────────────
 # The chepherd image bundles the `openova-mcp` binary at /usr/local/bin.
 # chepherd injects this MCP-server stanza into EVERY spawned agent's
