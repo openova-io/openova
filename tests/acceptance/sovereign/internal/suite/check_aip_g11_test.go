@@ -60,6 +60,7 @@ type g11World struct {
 	renewErr  error         // every mint after the first of each agent fails with this
 	renew     time.Duration // how often the token is minted again; 0 is aipG11Renew
 	until     int           // agent-eval runs once the token was minted this many times
+	hangs     string        // every mint after the first of this agent answers only when its context ends
 
 	mints  int            // calls of the mint
 	sends  map[string]int // SendMessage calls per agent
@@ -165,9 +166,16 @@ func (w *g11World) run(t *testing.T, id string) *Run {
 		}
 		return addr, func() { w.mu.Lock(); w.stops++; w.mu.Unlock() }, nil
 	}
-	mint := func(_ context.Context, cc *CheckContext, r kube.Region, agent string) (string, error) {
+	mint := func(ctx context.Context, cc *CheckContext, r kube.Region, agent string) (string, error) {
 		if cc.API == nil || r.ID != "region-a" || !slices.Contains(g11Names, agent) {
 			return "", errors.New("a mint of another run")
+		}
+		w.mu.Lock()
+		hangs := agent == w.hangs && w.mints >= len(g11Names)
+		w.mu.Unlock()
+		if hangs {
+			<-ctx.Done()
+			return "", ctx.Err()
 		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -430,6 +438,22 @@ func TestAIPG11Check(t *testing.T) {
 		t.Errorf("a renewal fails: %s %q; want a reason that holds %q", got.Status, got.Reason, want)
 	}
 	g11Common(t, "a renewal fails", w, run, 1)
+
+	// One goroutine renews every token: the first agent's mint that hangs does
+	// not keep the others from theirs.
+	w = newG11World()
+	w.renew, w.until, w.hangs = 3*time.Millisecond, 20, g11Names[0]
+	run = w.run(t, aipG11ID)
+	for i, name := range g11Names {
+		renewed := -1
+		if s := g11Step(run, fmt.Sprintf("%s.%d", aipG11ID, 5+i)); s != nil {
+			renewed, _ = s.Evidence["token_renewals"].(int)
+		}
+		if renewed < 0 || (renewed == 0) != (name == w.hangs) {
+			t.Errorf("a renewal hangs: the step of the set of %s records %d renewals; want none for %s and at least 1 for each other", name, renewed, w.hangs)
+		}
+	}
+	g11Common(t, "a renewal hangs", w, run, 1)
 }
 
 // TestAIPG11AgentEval builds agent-eval from this tree as the check does and

@@ -146,24 +146,19 @@ func (c aipG11Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 	}
 	// Every token is held from here on, also while another agent's set runs:
 	// the three sets take longer than a token lives.
-	tokens := map[string]*aipG11Token{}
-	for _, agent := range aipG11Agents {
-		token, err := aipG11Hold(ctx, c.a2a, cc, agent, filepath.Join(dir, "bearer-"+agent), bearers[agent], every)
-		if err != nil {
-			return fmt.Errorf("the agent token of %s could not be written for agent-eval: %v", agent, err)
-		}
-		defer token.stop()
-		tokens[agent] = token
+	tokens, err := aipG11Hold(ctx, c.a2a, cc, dir, bearers, every)
+	if err != nil {
+		return err
 	}
+	defer tokens.stop()
 	for i, agent := range aipG11Agents {
 		checkStep(rec, aipG11ID, 5+i, "the agent "+agent+" passes its evaluation set", func(ev Evidence) error {
 			set := filepath.Join(cc.RepoRoot, filepath.FromSlash(aipG11Evals), agent)
-			token := tokens[agent]
-			code, out, err := c.eval(ctx, bin, aipG11Args(set, aipG11Base(addr, agent), token.path)...)
+			code, out, err := c.eval(ctx, bin, aipG11Args(set, aipG11Base(addr, agent), tokens.path(agent))...)
 			if err != nil {
 				return err
 			}
-			renewed, failed := token.state()
+			renewed, failed := tokens.state(agent)
 			ev["set"], ev["exit"], ev["result"], ev["token_renewals"] = aipG11Evals+"/"+agent, code, lastLine(out), renewed
 			if code != 0 {
 				why := fmt.Sprintf("agent-eval --run exited %d for the %s: %s", code, agent, lastLine(out))
@@ -178,13 +173,13 @@ func (c aipG11Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 	return nil
 }
 
-// aipG11Token is the agent token in the file agent-eval reads, minted again
-// by a goroutine at each interval until stop.
-type aipG11Token struct {
-	path    string // the file
+// aipG11Tokens is the token of every agent in the file agent-eval reads for
+// it, all minted again by one goroutine at each interval until stop.
+type aipG11Tokens struct {
+	dir     string // the folder of the files
 	mu      sync.Mutex
-	renewed int   // the renewals written
-	err     error // the last renewal that failed
+	renewed map[string]int   // the renewals written, by agent
+	failed  map[string]error // the last renewal that failed, by agent
 	cancel  context.CancelFunc
 	done    chan struct{}
 }
@@ -193,36 +188,34 @@ type aipG11Token struct {
 // its own. The hold ends at stop, or when the check's context ends.
 const aipG11UntilStop = time.Duration(math.MaxInt64)
 
-// aipG11Hold writes bearer to the file path and mints a new token for agent in
-// the first region into it at each interval every, until stop. The interval is
-// the kit's wait helper poll; its first call, at once, mints nothing, as the
-// file holds bearer already.
-func aipG11Hold(ctx context.Context, a aipG08Check, cc *CheckContext, agent, path, bearer string, every time.Duration) (*aipG11Token, error) {
-	if err := aipG11Write(path, bearer); err != nil {
-		return nil, err
+// aipG11Hold writes the bearer of every agent to its file in the folder dir and
+// mints a new token for each of them in the first region into it at each
+// interval every, until stop. The interval is one call of the kit's wait helper
+// poll for all agents; its first round, at once, mints nothing, as the files
+// hold the bearers already.
+func aipG11Hold(ctx context.Context, a aipG08Check, cc *CheckContext, dir string, bearers map[string]string, every time.Duration) (*aipG11Tokens, error) {
+	t := &aipG11Tokens{dir: dir, renewed: map[string]int{}, failed: map[string]error{}, done: make(chan struct{})}
+	for _, agent := range aipG11Agents {
+		if err := aipG11Write(t.path(agent), bearers[agent]); err != nil {
+			return nil, fmt.Errorf("the agent token of %s could not be written for agent-eval: %v", agent, err)
+		}
 	}
 	hctx, cancel := context.WithCancel(ctx)
-	t := &aipG11Token{path: path, cancel: cancel, done: make(chan struct{})}
+	t.cancel = cancel
 	go func() {
 		defer close(t.done)
 		first := true
 		// poll ends only with hctx, at stop: f never returns done or an
-		// error, a renewal that failed is kept in t.err.
+		// error, a renewal that failed is kept in t.failed.
 		_, _ = poll(hctx, aipG11UntilStop, every, func() (bool, string, error) {
 			if first {
 				first = false
 				return false, "", nil
 			}
-			next, err := a.mint(hctx, cc, cc.Regions[0], agent)
-			if err == nil {
-				err = aipG11Write(path, next)
-			}
-			t.mu.Lock()
-			defer t.mu.Unlock()
-			if err != nil {
-				t.err = err
-			} else {
-				t.renewed++
+			for _, agent := range aipG11Agents {
+				// A mint that hangs takes its share of the interval, not
+				// the renewal of the agents after it.
+				t.renew(hctx, a, cc, agent, every/time.Duration(len(aipG11Agents)))
 			}
 			return false, "", nil
 		})
@@ -230,17 +223,37 @@ func aipG11Hold(ctx context.Context, a aipG08Check, cc *CheckContext, agent, pat
 	return t, nil
 }
 
+// renew mints one new token for agent within the time limit into its file.
+func (t *aipG11Tokens) renew(ctx context.Context, a aipG08Check, cc *CheckContext, agent string, limit time.Duration) {
+	mctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	next, err := a.mint(mctx, cc, cc.Regions[0], agent)
+	if err == nil {
+		err = aipG11Write(t.path(agent), next)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err != nil {
+		t.failed[agent] = err
+	} else {
+		t.renewed[agent]++
+	}
+}
+
+// path is the file that holds the token of agent.
+func (t *aipG11Tokens) path(agent string) string { return filepath.Join(t.dir, "bearer-"+agent) }
+
 // stop ends the renewals and returns once no mint runs any more.
-func (t *aipG11Token) stop() {
+func (t *aipG11Tokens) stop() {
 	t.cancel()
 	<-t.done
 }
 
-// state is how many renewals were written and the last that failed.
-func (t *aipG11Token) state() (int, error) {
+// state is how many renewals were written for agent and the last that failed.
+func (t *aipG11Tokens) state(agent string) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.renewed, t.err
+	return t.renewed[agent], t.failed[agent]
 }
 
 // aipG11Write replaces the file path whole with token, mode 0600: a reader
