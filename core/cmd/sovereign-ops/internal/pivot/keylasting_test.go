@@ -48,6 +48,7 @@ func (c *ckWorld) works(ak string) bool { k := c.cloud.keys[ak]; return k != nil
 // TestMarkedWhileSwitchedOff: a mark on a key that is switched off switches it
 // on again in the next run, not after the days without a reader that misses it.
 func TestMarkedWhileSwitchedOff(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.upTo(9)
 	c.now = c.now.Add(10 * time.Minute)
@@ -63,6 +64,7 @@ func TestMarkedWhileSwitchedOff(t *testing.T) {
 // TestMarkInsideTheSwitchOff: the mark comes after the last reading and before
 // the cloud's answer, which may be lost.
 func TestMarkInsideTheSwitchOff(t *testing.T) {
+	t.Parallel()
 	for _, lost := range []bool{false, true} {
 		c := newCkWorld(t)
 		c.cloud.lost["disable"] = lost
@@ -86,6 +88,7 @@ func TestMarkInsideTheSwitchOff(t *testing.T) {
 
 // TestNewKeyMarkedShared: the way back leaves a new key whose owner marked it.
 func TestNewKeyMarkedShared(t *testing.T) {
+	t.Parallel()
 	for _, measured := range []bool{true, false} {
 		t.Run(fmt.Sprintf("the owner enters a key, measured %v", measured), func(t *testing.T) {
 			c := newCkWorld(t)
@@ -151,6 +154,7 @@ func TestNewKeyMarkedShared(t *testing.T) {
 // TestNoticeAfterTheMark: whoever marks the old key is not told any more that it
 // may be deleted, whoever was to end it.
 func TestNoticeAfterTheMark(t *testing.T) {
+	t.Parallel()
 	for _, api := range []string{"caller", "none"} {
 		c := newCkWorld(t)
 		c.cloud.measured = false
@@ -177,6 +181,7 @@ func TestNoticeAfterTheMark(t *testing.T) {
 // TestUnmeasured: a cloud whose report of a last use counts as no answer never
 // loses a key to a guess; the owner's word ends it, and only without a use.
 func TestUnmeasured(t *testing.T) {
+	t.Parallel()
 	t.Run("nobody says anything", func(t *testing.T) {
 		c := newCkWorld(t)
 		c.cloud.measured = false
@@ -241,6 +246,7 @@ func TestUnmeasured(t *testing.T) {
 // before any key in use is touched, its owner is told, and the replacement goes
 // on to its end.
 func TestMistypedKeyInAReplacement(t *testing.T) {
+	t.Parallel()
 	for step := 3; step <= 7; step++ {
 		c := newCkWorld(t)
 		if step == 3 {
@@ -272,6 +278,7 @@ func TestMistypedKeyInAReplacement(t *testing.T) {
 
 // TestStopOnTheWayBack ends the process after every effect of a way back.
 func TestStopOnTheWayBack(t *testing.T) {
+	t.Parallel()
 	start := func(t *testing.T) *ckWorld {
 		c := newCkWorld(t)
 		c.upTo(7)
@@ -297,6 +304,7 @@ func TestStopOnTheWayBack(t *testing.T) {
 
 // TestStoreLosesAnAnswer: every write the store takes and whose answer is lost.
 func TestStoreLosesAnAnswer(t *testing.T) {
+	t.Parallel()
 	run := func(t *testing.T, n int) (*ckWorld, int) {
 		c, i := newCkWorld(t), 0
 		c.failPut = func(path string, data map[string]interface{}) bool {
@@ -342,15 +350,47 @@ func (c *ckWorld) readerKeys() []string {
 	return out
 }
 
+// holds tells whether any entry of the store holds the text.
+func (c *ckWorld) holds(text string) bool {
+	var in func(v interface{}) bool
+	in = func(v interface{}) bool {
+		switch v := v.(type) {
+		case string:
+			return strings.Contains(v, text)
+		case map[string]interface{}:
+			for _, e := range v {
+				if in(e) {
+					return true
+				}
+			}
+			return false
+		case map[string]string:
+			for _, e := range v {
+				if strings.Contains(e, text) {
+					return true
+				}
+			}
+			return false
+		}
+		return strings.Contains(jsonOf(v), text)
+	}
+	for _, rec := range c.kv {
+		if in(rec) {
+			return true
+		}
+	}
+	return false
+}
+
 // lasting is the promise at one moment: where the cloud still accepts a key that
 // the store held once, which had collects, the store holds such a key, and a
 // reader on a key that does not work is being moved to one that does.
 func (c *ckWorld) lasting(what string, had map[string]bool) {
-	store, held, lost := jsonOf(c.kv), 0, ""
+	held, lost := 0, ""
 	for ak, k := range c.cloud.keys {
 		switch {
 		case !c.works(ak):
-		case strings.Contains(store, k.creds["secret_key"]):
+		case c.holds(k.creds["secret_key"]):
 			had[ak] = true
 			held++
 		case had[ak]:
@@ -375,6 +415,7 @@ func (c *ckWorld) lasting(what string, had map[string]bool) {
 // effect of a way back, alone or together with the end of the process at that
 // effect or at the next one, for every kind of key the owner may have entered.
 func TestAWorkingKeyStays(t *testing.T) {
+	t.Parallel()
 	entered := []string{"another key", "a mistyped one after it", "none"}
 	start := func(t *testing.T, kind string, own bool) *ckWorld {
 		c := newCkWorld(t)
@@ -469,6 +510,7 @@ func TestAWorkingKeyStays(t *testing.T) {
 // key is the only one, and the owner's key is not deleted, so nothing but the
 // probe before the end of the way back keeps it.
 func TestTheFirstKeyEndsWhileAnEnteredOneGoesBack(t *testing.T) {
+	t.Parallel()
 	start := func(t *testing.T) *ckWorld {
 		c := newCkWorld(t)
 		c.unchecked = true
@@ -514,6 +556,7 @@ func TestTheFirstKeyEndsWhileAnEnteredOneGoesBack(t *testing.T) {
 // TestNoKeyWorks: with both keys refused the owner is asked for one, and the one
 // entered then is taken although the first key can never go back.
 func TestNoKeyWorks(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.up[peerID].refusedAK = newAK
 	c.unchecked = true
@@ -543,6 +586,7 @@ func TestNoKeyWorks(t *testing.T) {
 // moment before a write of the record, comes back to a record that another run
 // wrote, and stops.
 func TestOvertakenRun(t *testing.T) {
+	t.Parallel()
 	for _, where := range []string{"in the roll", "before a write"} {
 		t.Run(where, func(t *testing.T) {
 			c, nested, rec := newCkWorld(t), false, ""
@@ -598,6 +642,7 @@ func (c *ckWorld) noticed() ckNotice {
 // effect of a whole replacement, alone or with the end of the process there or
 // at the next effect. As long as the key exists it goes on working.
 func TestFirstKeyMarkedAnywhere(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.unchecked, c.effects = true, 0
 	c.until(5*hour, 20*day, "settled", func() bool { return c.state() == ckSettled })
@@ -662,6 +707,7 @@ func TestFirstKeyMarkedAnywhere(t *testing.T) {
 // another key. What he said of the first one stays: no notice says that the
 // cloud's user may end it.
 func TestEnteredSharedKeyIsLeft(t *testing.T) {
+	t.Parallel()
 	for _, api := range []string{"caller", "none"} {
 		left := 0
 		for n := 1; n <= 12; n++ {
@@ -704,6 +750,7 @@ func TestEnteredSharedKeyIsLeft(t *testing.T) {
 // TestMarkBeforeAKeyIsForeign: the mark of the first key is read once more where
 // the Sovereign finds that it cannot end that key.
 func TestMarkBeforeAKeyIsForeign(t *testing.T) {
+	t.Parallel()
 	c, marked := newCkWorld(t), false
 	c.knows(key3Fix, "entered", "someone")
 	c.enter(key3Fix, false)
@@ -728,6 +775,7 @@ func TestMarkBeforeAKeyIsForeign(t *testing.T) {
 // TestSharedOfTheKeyInUse: what the status says of the key in use holds a mark
 // that came during the move, on the way there and on the way back.
 func TestSharedOfTheKeyInUse(t *testing.T) {
+	t.Parallel()
 	for _, back := range []bool{false, true} {
 		c, marked, now := newCkWorld(t), false, key3Fix
 		c.knows(key3Fix, "entered", "u")
@@ -754,6 +802,7 @@ func TestSharedOfTheKeyInUse(t *testing.T) {
 // of. A key the owner enters again keeps the note that it was left, no notice
 // names it while it is in use, and the note goes when the key has ended.
 func TestNoticeNamesItsKey(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.api("none")
 	c.knows(newKeyFix, "new", "u")
@@ -804,6 +853,7 @@ func TestNoticeNamesItsKey(t *testing.T) {
 // else uses, it never becomes the key in use or is overtaken, and he enters it
 // again as one that nothing else uses. The first answer protects it for good.
 func TestSharedOnceStaysProtected(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(*ckWorld){
 		"refused by the cloud": func(c *ckWorld) {
 			c.cloud.keys[newAK].off = true
@@ -867,6 +917,7 @@ func (c *ckWorld) overtake() {
 // fingerprint is not carried over to the fingerprint of this one, and it ends
 // no key.
 func TestAMarkOfAnotherKeySaysNothing(t *testing.T) {
+	t.Parallel()
 	c, kept := newCkWorld(t), false
 	c.kv[c.ownPath()]["fingerprint"] = fpOf(key3Fix)
 	c.cms["flux-system/sovereign-variables"]["CLOUD_CREDENTIAL_SHARED"] = ""

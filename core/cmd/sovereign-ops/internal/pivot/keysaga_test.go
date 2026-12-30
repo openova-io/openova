@@ -27,6 +27,7 @@ var (
 // use, deleted only after the days switched off, and the store keeps nothing of
 // it but its fingerprint.
 func TestReplacesItsOwnKey(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.upTo(7)
 	replaced := when(c.status()[ckKeyReplacedAt])
@@ -89,6 +90,7 @@ func TestReplacesItsOwnKey(t *testing.T) {
 // the cloud does not accept (whole). Only an answer that was lost together with
 // the process leaves a key nobody knows: it is named to the owner and left.
 func TestStopAfterEveryEffect(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.settled()
 	total := c.effects
@@ -127,6 +129,7 @@ func TestStopAfterEveryEffect(t *testing.T) {
 // is listed for good and beats a later "no"; a mark that cannot be read lists
 // nothing.
 func TestSharedKeyIsNeverTouched(t *testing.T) {
+	t.Parallel()
 	const list, vars = true, false
 	for name, k := range map[string]struct {
 		set  func(c *ckWorld)
@@ -192,6 +195,7 @@ func TestSharedKeyIsNeverTouched(t *testing.T) {
 // before it is deleted. From the moment it says shared the first key is left,
 // switched on, for good, and the Sovereign stays on the new one.
 func TestTurnedShared(t *testing.T) {
+	t.Parallel()
 	for _, step := range []int{7, 8, 9} {
 		for _, how := range []string{"list", "variables", "unreadable"} {
 			t.Run(fmt.Sprintf("before step %d by the %s", step+1, how), func(t *testing.T) {
@@ -257,6 +261,7 @@ func TestTurnedShared(t *testing.T) {
 // TestMarkOfTheLastMoment: the mark turns between the record before the call
 // and the call itself. The call is not made.
 func TestMarkOfTheLastMoment(t *testing.T) {
+	t.Parallel()
 	for _, k := range []struct {
 		field string
 		calls string
@@ -281,6 +286,7 @@ func TestMarkOfTheLastMoment(t *testing.T) {
 
 // TestLastUse: only a report the cloud can stand behind counts as no use.
 func TestLastUse(t *testing.T) {
+	t.Parallel()
 	first := func(c *ckWorld) *ckCloudKey { return c.cloud.keys[firstAK] }
 	for name, k := range map[string]struct {
 		set    func(c *ckWorld)
@@ -333,6 +339,7 @@ func TestLastUse(t *testing.T) {
 
 // TestFloors: neither time can be set below its floor; both can be set longer.
 func TestFloors(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	v := c.cms["flux-system/sovereign-variables"]
 	v[keyQuietHours], v[keyDisabled] = "1", "0"
@@ -364,6 +371,7 @@ func TestFloors(t *testing.T) {
 // own custody no run touches anything, and each ends well. The one exception
 // switches a key on again.
 func TestGateIsTheSameForEveryRun(t *testing.T) {
+	t.Parallel()
 	for _, gate := range []string{"cutoverComplete", "custodyHolder"} {
 		c := newCkWorld(t)
 		was := c.status()[gate]
@@ -408,6 +416,7 @@ func TestGateIsTheSameForEveryRun(t *testing.T) {
 // brings the first key back at once, and the time without use starts again; a
 // look that fails in another way does so the third time in a row.
 func TestReaderFailsWhileSwitchedOff(t *testing.T) {
+	t.Parallel()
 	enabled := "make by first, disable first by new, enable first by new"
 	for name, k := range map[string]struct {
 		set, undo func(c *ckWorld)
@@ -481,6 +490,7 @@ func (c *ckWorld) slotUnchecked() {
 // TestSwitchedOnBySomethingElse: a first key someone switched on again is not
 // deleted; its time without use counts again.
 func TestSwitchedOnBySomethingElse(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.upTo(9)
 	c.now = c.now.Add(8 * day)
@@ -499,6 +509,7 @@ func TestSwitchedOnBySomethingElse(t *testing.T) {
 // TestDaysCountOnlyWithHealthyReaders: a time without a look, and a record that
 // lost the time of the switch-off, start the seven days again.
 func TestDaysCountOnlyWithHealthyReaders(t *testing.T) {
+	t.Parallel()
 	for name, set := range map[string]func(c *ckWorld){
 		"no run for days": func(c *ckWorld) { c.now = c.now.Add(6 * day) },
 		"the time is lost": func(c *ckWorld) {
@@ -523,6 +534,7 @@ func TestDaysCountOnlyWithHealthyReaders(t *testing.T) {
 // TestForeignKeys: a key this Sovereign did not record is never touched, and a
 // first key of another user is left to its owner.
 func TestForeignKeys(t *testing.T) {
+	t.Parallel()
 	foreign := map[string]string{"access_key": "FOREIGNAK00000009999", "secret_key": "foreign-sk/Fixture+Value=0099"}
 	add := func(c *ckWorld) {
 		c.cloud.names[foreign["access_key"]] = "foreign"
@@ -621,6 +633,7 @@ func TestForeignKeys(t *testing.T) {
 // change nothing and rest with the reason; "check now" runs again. A cloud that
 // does not answer is asked again after a growing pause.
 func TestCloudRefusesACall(t *testing.T) {
+	t.Parallel()
 	for _, k := range []struct {
 		verb   string
 		code   int
@@ -677,6 +690,7 @@ func TestCloudRefusesACall(t *testing.T) {
 // finds the key gone and its own call recorded, and proves the end. An error
 // before the call takes the record of the call back.
 func TestDeleteWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.cloud.lost["delete"] = true
 	c.settled()
@@ -708,6 +722,7 @@ func TestDeleteWithoutAnAnswer(t *testing.T) {
 // TestEndIsProvenByTheCloud: a deleted key that the cloud still accepts has not
 // ended, and nothing says that it has until the cloud refuses it.
 func TestEndIsProvenByTheCloud(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.cloud.slowEnd = true
 	c.until(5*hour, 60*day, "deleted", func() bool { return c.cloud.gone[firstAK] })
@@ -728,6 +743,7 @@ func TestEndIsProvenByTheCloud(t *testing.T) {
 // TestNoDeleteWithoutTheSwitchedOffState: a key the list does not show as
 // switched off right before the delete is not deleted.
 func TestNoDeleteWithoutTheSwitchedOffState(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.upTo(9)
 	seen := false
@@ -766,6 +782,7 @@ func TestNoDeleteWithoutTheSwitchedOffState(t *testing.T) {
 // and the store refuses it: the same process deletes the key it made. So does an
 // answer without usable credentials.
 func TestKeyThatCannotBeRecordedIsDeleted(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.failPut = func(path string, data map[string]interface{}) bool { return data["keyId"] == newAK }
 	c.slot()
@@ -786,6 +803,7 @@ func TestKeyThatCannotBeRecordedIsDeleted(t *testing.T) {
 // reader and every control-plane node, read back there, and only then the new
 // key deleted.
 func TestNewKeyRefusedByAReader(t *testing.T) {
+	t.Parallel()
 	taken := func(c *ckWorld) {
 		t.Helper()
 		c.up[peerID].refusedAK = newAK
@@ -851,6 +869,7 @@ func TestNewKeyRefusedByAReader(t *testing.T) {
 // ends after six hours. Nodes that still lack the pair then are asked under a
 // new version, and not before.
 func TestSnapshotUnitIsAskedAgain(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.failTries = 2
 	c.until(hour, day, "given to the nodes", func() bool { return c.saga().CarriedAt != "" })
@@ -866,6 +885,7 @@ func TestSnapshotUnitIsAskedAgain(t *testing.T) {
 // change signs with the first key from memory: the time without use does not
 // begin.
 func TestNodeStillHoldsTheFirstKey(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.held[peerID] = true
 	c.upTo(7)
@@ -887,6 +907,7 @@ func TestNodeStillHoldsTheFirstKey(t *testing.T) {
 // TestBackupsBeforeTheEnd: a region without a whole backup of either kind made
 // after the readers moved keeps the first key in use.
 func TestBackupsBeforeTheEnd(t *testing.T) {
+	t.Parallel()
 	for _, place := range []string{selfFix + "/etcd", peerID + "/etcd", selfFix + "/openbao", peerID + "/openbao"} {
 		for _, broken := range []bool{false, true} {
 			c := newCkWorld(t)
@@ -910,6 +931,7 @@ func TestBackupsBeforeTheEnd(t *testing.T) {
 // TestNodeDrivers: roll-storage-nodes decides whether the readers are done: 75
 // ends the run for a new Pod at once, 1 holds step 7 back.
 func TestNodeDrivers(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.rollCode = ops.ExitTransient
 	c.slot()
@@ -931,6 +953,7 @@ func TestNodeDrivers(t *testing.T) {
 // TestUnitsAndPlanHoldStepSeven: a unit that is not ready holds the end of the
 // move back; a plan that fails three times takes the replacement back.
 func TestUnitsAndPlanHoldStepSeven(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.up[selfFix].units["unit-a"] = false
 	for i := 0; i < 6; i++ {
@@ -954,6 +977,7 @@ func TestUnitsAndPlanHoldStepSeven(t *testing.T) {
 // TestStoreRefusesTheLastRemoval: step 11 stays open until the store has let go
 // of the first key.
 func TestStoreRefusesTheLastRemoval(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.failPut = func(path string, data map[string]interface{}) bool {
 		return data == nil && strings.HasSuffix(path, "-previous")
@@ -974,6 +998,7 @@ func TestStoreRefusesTheLastRemoval(t *testing.T) {
 
 // TestEnteredKey: the key the owner entered takes the same way from step 5 on.
 func TestEnteredKey(t *testing.T) {
+	t.Parallel()
 	cloudKnows := func(c *ckWorld, creds map[string]string, name, user string) {
 		c.cloud.names[creds["access_key"]] = name
 		c.cloud.keys[creds["access_key"]] = &ckCloudKey{creds: creds, user: user, made: c.now}
@@ -1140,6 +1165,7 @@ func TestEnteredKey(t *testing.T) {
 // TestMonthlyRun is the table of the existing monthly rotation: it starts a
 // replacement or takes an entered key, and carries nothing on.
 func TestMonthlyRun(t *testing.T) {
+	t.Parallel()
 	c := newCkWorld(t)
 	c.monthly()
 	if c.code != 0 || c.saga().Step != 3 || c.cloud.changes() != "" || c.state() != ckReplacing {
@@ -1177,6 +1203,7 @@ func TestMonthlyRun(t *testing.T) {
 // TestCutoverLeftTwoKeys: a cutover that was handed another key than the one the
 // Sovereign was created with goes on from step 6.
 func TestCutoverLeftTwoKeys(t *testing.T) {
+	t.Parallel()
 	for _, shared := range []string{"false", "true"} {
 		c := newCkWorld(t)
 		c.cloud.keys[bootKey["access_key"]] = &ckCloudKey{creds: bootKey, user: "u", made: ckStart.Add(-day), used: ckStart.Add(-hour)}
@@ -1205,6 +1232,7 @@ func TestCutoverLeftTwoKeys(t *testing.T) {
 // TestOffWaitsForSnapshotFile: after step 7 the file of a control-plane node is
 // no longer known to hold the new pair. The first key is not switched off.
 func TestOffWaitsForSnapshotFile(t *testing.T) {
+	t.Parallel()
 	for _, mark := range []string{"changing", "", pairMark(ownKeyFix)} {
 		c := newCkWorld(t)
 		c.upTo(7)

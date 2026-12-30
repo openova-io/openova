@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -246,6 +247,8 @@ type ckWorld struct {
 	stuck, held map[string]bool
 	failTries   int
 	versionsHad map[string]bool
+
+	termDir string // one folder for every run: a folder each costs more than the run writes
 }
 
 var ckStart = time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
@@ -255,7 +258,7 @@ func fpOf(creds map[string]string) string { return cloudkey.Fingerprint("huawei"
 func newCkWorld(t *testing.T) *ckWorld {
 	t.Helper()
 	w, _, _ := newRotWorld(t, "supplied")
-	c := &ckWorld{world: w, now: ckStart, lf: &leaseFake{t: t}, stuck: map[string]bool{}, held: map[string]bool{}, versionsHad: map[string]bool{}}
+	c := &ckWorld{world: w, termDir: t.TempDir(), now: ckStart, lf: &leaseFake{t: t}, stuck: map[string]bool{}, held: map[string]bool{}, versionsHad: map[string]bool{}}
 	c.cloud = &ckCloud{w: c, measured: true, delay: 4 * 3600, exit: map[string]int{}, lost: map[string]bool{}, idle: map[string]bool{}, gone: map[string]bool{},
 		names: map[string]string{ownKeyFix["access_key"]: "first", bootKey["access_key"]: "boot"},
 		keys:  map[string]*ckCloudKey{ownKeyFix["access_key"]: {creds: ownKeyFix, user: "u", made: ckStart.Add(-90 * 24 * time.Hour)}}}
@@ -282,6 +285,8 @@ func newCkWorld(t *testing.T) *ckWorld {
 	return c
 }
 
+var commentLine = regexp.MustCompile(`(?m)^ *#.*\n`)
+
 // api makes the pack say that a key replaces itself, or not.
 func (c *ckWorld) api(api string) {
 	b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "infra", "providers", "huawei", "profile.yaml"))
@@ -289,6 +294,7 @@ func (c *ckWorld) api(api string) {
 	if !bytes.Contains(b, []byte("ownKey: {api: none,")) {
 		c.t.Fatal("the pack's ownKey line changed")
 	}
+	b = commentLine.ReplaceAll(b, nil) // every run reads the pack several times
 	c.packs = map[string]map[string]string{"huawei": {"profile.yaml": strings.Replace(string(b), "ownKey: {api: none,", "ownKey: {api: "+api+",", 1)}}
 }
 
@@ -595,7 +601,7 @@ func (c *ckWorld) runAs(id string, first bool) {
 		c.ev, c.err = rotate(context.Background(), c.cfg, d, o)
 	}()
 	var line bytes.Buffer
-	c.code = ops.Finish(&line, filepath.Join(c.t.TempDir(), "termination-log"), "rotate-credential", c.ev, c.err)
+	c.code = ops.Finish(&line, filepath.Join(c.termDir, "termination-log"), "rotate-credential", c.ev, c.err)
 	out := line.String() + jsonOf(c.status())
 	for _, a := range append(append([][]string{}, c.tofuArgs...), c.envs...) {
 		out += "\n" + strings.Join(a, " ")
