@@ -22,6 +22,8 @@
 //   - private key PEM  → keyPath  (mode 0600)
 //   - public JWK JSON  → pubKeyPath (mode 0644)
 //   - Subsequent restarts load the existing files (idempotent).
+//   - Renew() replaces the key, in the files and in the running process. The
+//     cutover step parent-release asks for it once the parent has no access.
 //
 // # JWT shape (canonical — Agent C must accept exactly this)
 //
@@ -53,13 +55,13 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -172,11 +174,16 @@ type Claims struct {
 }
 
 // Signer holds a loaded RSA private key + the signing configuration.
-// Thread-safe after construction; never mutated after New() returns.
+// Safe for concurrent use. Renew replaces the key in place, so every method
+// takes the key through key().
 type Signer struct {
+	mu         sync.RWMutex // guards privateKey
 	privateKey *rsa.PrivateKey
 	issuer     string
 	ttl        time.Duration
+
+	renewal             sync.Mutex // one Renew at a time
+	keyPath, pubKeyPath string     // where LoadOrGenerate found the key; empty = no renewal
 }
 
 // New parses privPEM (PKCS#1 "RSA PRIVATE KEY" or PKCS#8 "PRIVATE KEY") and
@@ -256,7 +263,7 @@ func (s *Signer) MintToken(sovereignFQDN, deploymentID, sub, email string) (stri
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	signed, err := token.SignedString(s.privateKey)
+	signed, err := token.SignedString(s.key())
 	if err != nil {
 		return "", fmt.Errorf("handoverjwt: sign token: %w", err)
 	}
@@ -270,15 +277,7 @@ func (s *Signer) MintToken(sovereignFQDN, deploymentID, sub, email string) (stri
 // The JWK contains: kty, use, alg, n, e (all fields required for RS256
 // signature verification per RFC 7518 §6.3).
 func (s *Signer) PublicJWK() ([]byte, error) {
-	pub := &s.privateKey.PublicKey
-	jwk := map[string]interface{}{
-		"kty": "RSA",
-		"use": "sig",
-		"alg": "RS256",
-		"n":   base64.RawURLEncoding.EncodeToString(pub.N.Bytes()),
-		"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(pub.E)).Bytes()),
-	}
-	return json.Marshal(jwk)
+	return jwkOf(&s.key().PublicKey, "")
 }
 
 // GenerateKeypair generates a fresh RSA-2048 keypair and returns:
@@ -339,7 +338,7 @@ func LoadOrGenerate(keyPath, pubKeyPath, issuer string, ttl time.Duration) (*Sig
 		}
 		privPEM = newPriv
 	}
-	return New(privPEM, issuer, ttl)
+	return loaded(privPEM, keyPath, pubKeyPath, issuer, ttl)
 }
 
 // SignCustomClaims signs an arbitrary jwt.Claims implementation using the
@@ -352,7 +351,7 @@ func LoadOrGenerate(keyPath, pubKeyPath, issuer string, ttl time.Duration) (*Sig
 // logged by this package; the caller receives only the compact JWT string.
 func (s *Signer) SignCustomClaims(claims jwt.Claims) (string, error) {
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	signed, err := token.SignedString(s.privateKey)
+	signed, err := token.SignedString(s.key())
 	if err != nil {
 		return "", fmt.Errorf("handoverjwt: sign custom claims: %w", err)
 	}
@@ -365,8 +364,9 @@ func (s *Signer) SignCustomClaims(claims jwt.Claims) (string, error) {
 // and <n> are the base64url strings of the key, as base64url without
 // padding.
 // Agent tokens name it in their header as kid; sessions name no key.
-func (s *Signer) KeyID() string {
-	pub := &s.privateKey.PublicKey
+func (s *Signer) KeyID() string { return keyIDOf(&s.key().PublicKey) }
+
+func keyIDOf(pub *rsa.PublicKey) string {
 	n := base64.RawURLEncoding.EncodeToString(pub.N.Bytes())
 	e := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(pub.E)).Bytes())
 	sum := sha256.Sum256([]byte(`{"e":"` + e + `","kty":"RSA","n":"` + n + `"}`))
@@ -377,16 +377,8 @@ func (s *Signer) KeyID() string {
 // set to KeyID: the one key of the key set route
 // GET /api/v1/auth/signers.jwks. PublicJWK does not change.
 func (s *Signer) PublicJWKWithKeyID() ([]byte, error) {
-	pub := &s.privateKey.PublicKey
-	jwk := map[string]interface{}{
-		"kty": "RSA",
-		"use": "sig",
-		"alg": "RS256",
-		"kid": s.KeyID(),
-		"n":   base64.RawURLEncoding.EncodeToString(pub.N.Bytes()),
-		"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(pub.E)).Bytes()),
-	}
-	return json.Marshal(jwk)
+	pub := &s.key().PublicKey
+	return jwkOf(pub, keyIDOf(pub))
 }
 
 // SignCustomClaimsWithKeyID signs claims as SignCustomClaims does and sets
@@ -394,8 +386,9 @@ func (s *Signer) PublicJWKWithKeyID() ([]byte, error) {
 // SignCustomClaims, which sessions use, does not change.
 func (s *Signer) SignCustomClaimsWithKeyID(claims jwt.Claims) (string, error) {
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	token.Header["kid"] = s.KeyID()
-	signed, err := token.SignedString(s.privateKey)
+	key := s.key()
+	token.Header["kid"] = keyIDOf(&key.PublicKey)
+	signed, err := token.SignedString(key)
 	if err != nil {
 		return "", fmt.Errorf("handoverjwt: sign custom claims with key id: %w", err)
 	}
@@ -406,10 +399,11 @@ func (s *Signer) SignCustomClaimsWithKeyID(claims jwt.Claims) (string, error) {
 // has produced. Used by the magic-validate endpoint to verify the token without
 // requiring a separate public-key file read.
 func (s *Signer) PublicRSAKey() (*rsa.PublicKey, error) {
-	if s.privateKey == nil {
+	pub, _ := s.VerificationKey()
+	if pub == nil {
 		return nil, errors.New("handoverjwt: signer has no private key")
 	}
-	return &s.privateKey.PublicKey, nil
+	return pub, nil
 }
 
 // dirOf returns the directory component of a file path.

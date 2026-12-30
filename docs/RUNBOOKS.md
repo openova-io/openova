@@ -1469,6 +1469,16 @@ Part two of a judgment signs in as the owner with a mailed code (`tests/acceptan
 | FAIL at an old login | The parent's login still works in that region | A finding of the parent release: `release.*` in the cutover status |
 | the owner's sign-in fails | The code did not arrive, or came from another console | Check the owner address of the installation against the mailbox, then `folder` |
 
+### 2.33 People sign in again after the parent's release (session-key-renew)
+
+The cutover step *parent-release* renews the key that signs the console's sessions, in the sub-step `session-key-renew` between *access-revoke* and *release-call*. A session signed before it is refused in every region, and **every person signs in to the console again**, also the one who watches the cutover. The cutover itself goes on without a session.
+
+- One console API, in the region that runs the control plane, signs and checks the sessions of every region. It makes the new key itself and writes it over the present one on its own volume; the key leaves neither.
+- The status ConfigMap `catalyst/self-sovereign-cutover-status` then holds `release.session-key-renew: done`, `sessionKey.id` (the thumbprint of the public key in use) and `sessionKey.replaced` (the one before). `GET /api/v1/auth/signers.jwks` serves the key `sessionKey.id` alone.
+- The step restarts `catalyst-system/openova-mcp`, which reads the published keys when it starts. The model gateway and the agent workspaces read the published keys again within five minutes; an agent's token signed before is refused until the agent has a new one.
+- A region that does not answer, a session signed before that is still accepted, or a Pod of openova-mcp from before the renewal that does not end, fails the step, and the parent is not asked to release. The next run makes one more key and people sign in once more.
+- *custody-proof* fails while the API signs with another key than `sessionKey.id`, for example after an older copy of its volume was restored; the next run renews the key again. Take a new copy of that volume once the cutover is complete, and restore from that one.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

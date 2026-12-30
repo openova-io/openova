@@ -116,8 +116,8 @@ type Provider struct {
 
 // Signer is the minimal contract this package needs from handoverjwt.Signer.
 type Signer interface {
-	SignCustomClaims(claims jwt.Claims) (string, error)
-	PublicJWK() ([]byte, error)
+	SignCustomClaimsWithKeyID(claims jwt.Claims) (string, error)
+	PublicJWKWithKeyID() ([]byte, error)
 }
 
 type codeEntry struct {
@@ -306,7 +306,7 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request) {
 	if entry.nonce != "" {
 		idClaims["nonce"] = entry.nonce
 	}
-	idToken, err := p.Signer.SignCustomClaims(idClaims)
+	idToken, err := p.Signer.SignCustomClaimsWithKeyID(idClaims)
 	if err != nil {
 		writeTokenError(w, http.StatusInternalServerError, "server_error", "id_token signing failed")
 		return
@@ -322,7 +322,7 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request) {
 		"typ":   "Bearer",
 		"scope": "openid email profile groups",
 	}
-	accessToken, err := p.Signer.SignCustomClaims(accessClaims)
+	accessToken, err := p.Signer.SignCustomClaimsWithKeyID(accessClaims)
 	if err != nil {
 		writeTokenError(w, http.StatusInternalServerError, "server_error", "access_token signing failed")
 		return
@@ -380,15 +380,17 @@ func (p *Provider) Userinfo(w http.ResponseWriter, r *http.Request) {
 // Certs implements GET /oidc/certs (the JWKS endpoint).
 //
 // Keycloak's broker fetches this on first use + after `jwks-cache-ttl`
-// to validate id_token / access_token signatures.
+// to validate id_token / access_token signatures. The key and the tokens name
+// their key identifier, so a verifier that meets a renewed key reads this set
+// again instead of refusing the token.
 func (p *Provider) Certs(w http.ResponseWriter, r *http.Request) {
-	jwk, err := p.Signer.PublicJWK()
+	jwk, err := p.Signer.PublicJWKWithKeyID()
 	if err != nil {
 		http.Error(w, "jwks unavailable", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	// PublicJWK returns a single JWK; wrap into a JWKS envelope.
+	// PublicJWKWithKeyID returns a single JWK; wrap into a JWKS envelope.
 	var single map[string]any
 	if err := json.Unmarshal(jwk, &single); err != nil {
 		http.Error(w, "jwks parse error", http.StatusInternalServerError)

@@ -23,7 +23,7 @@ type releaseWorld struct {
 	asked    []string
 }
 
-const releaseDone = `{"items":[{"data":{"release.credential-revoke":"done","release.access-revoke":"done","release.release-call":"done","release.custody-proof":"done","pivot.bootstrapUnits":"[\"provisioner-access\"]"}}]}`
+const releaseDone = `{"items":[{"data":{"release.credential-revoke":"done","release.access-revoke":"done","release.session-key-renew":"done","release.release-call":"done","release.custody-proof":"done","pivot.bootstrapUnits":"[\"provisioner-access\"]"}}]}`
 
 // releaseTwoClouds is releaseDone of a Sovereign on two clouds, whose release
 // names clouds.
@@ -112,6 +112,9 @@ func TestParentHoldsNothingCheck(t *testing.T) {
 		{"the release did not pass credential-revoke", func(w *releaseWorld) {
 			w.status = strings.Replace(releaseDone, `"release.credential-revoke":"done",`, "", 1)
 		}, []string{"the parent release did not pass credential-revoke"}},
+		{"the release did not renew the session key", func(w *releaseWorld) {
+			w.status = strings.Replace(releaseDone, `"release.session-key-renew":"done",`, "", 1)
+		}, []string{"the parent release did not pass session-key-renew"}},
 		{"the release names both clouds", func(w *releaseWorld) { w.status = releaseTwoClouds("cloud-one,r2=cloud-two") }, nil},
 		{"the release names no second cloud", func(w *releaseWorld) { w.status = releaseTwoClouds("cloud-one") },
 			[]string{`the parent release does not name cloud group r2 (cloud-two) (release.clouds is "cloud-one")`}},

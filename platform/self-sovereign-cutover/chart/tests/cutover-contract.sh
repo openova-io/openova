@@ -2656,9 +2656,9 @@ if [ "$c96_rules" != "$c96_want" ]; then
   exit 1
 fi
 c96_writes="$(yq 'select((.kind == "Role" or .kind == "ClusterRole") and (.metadata.name | test("^sovereign-ops"))) | .rules[] | select(.verbs[] | test("^(create|update|patch|delete|deletecollection)$")) | (.resources | join(",")) + "|" + ((.resourceNames // []) | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- | sort -u || true)"
-c96_writes_want="$(printf '%s\n' 'clusterrolebindings|parent-bootstrap|get,delete' 'configmaps|self-sovereign-cutover-status|get,patch' 'secrets|cloud-credentials,bootstrap-seed|get,update' 'secrets|parent-bootstrap-token|get,delete' 'serviceaccounts|parent-bootstrap|get,delete' | sort -u)"
+c96_writes_want="$(printf '%s\n' 'clusterrolebindings|parent-bootstrap|get,delete' 'configmaps|self-sovereign-cutover-status|get,patch' 'deployments|openova-mcp|get,patch' 'secrets|cloud-credentials,bootstrap-seed|get,update' 'secrets|parent-bootstrap-token|get,delete' 'serviceaccounts|parent-bootstrap|get,delete' | sort -u)"
 if [ "$c96_writes" != "$c96_writes_want" ]; then
-  echo "FAIL: the sovereign-ops Roles write '$c96_writes', want only the status ConfigMap, the parent's bootstrap access and update on cloud-credentials and bootstrap-seed" >&2
+  echo "FAIL: the sovereign-ops Roles write '$c96_writes', want only the status ConfigMap, the parent's bootstrap access, the restart of openova-mcp and update on cloud-credentials and bootstrap-seed" >&2
   exit 1
 fi
 c96_reads="$(yq 'select(.kind == "ClusterRole" and .metadata.name == "sovereign-ops-parent-release") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- || true)"
@@ -2781,5 +2781,30 @@ if ! diff -B "$TMP/c98-want" "$TMP/c98-tofurc" >&2 || ! diff -B "$TMP/c98-kit" "
   exit 1
 fi
 echo "  PASS (the step, the CronJob and the Job of the rotation keep the tree on a disk with room for the providers and the secrets in memory; their OpenTofu CLI configuration is the kit's, with the Sovereign's registry alone; CONTROLs prove each part)"
+
+echo "[cutover-contract] Case 99: parent-release reaches the console API that renews the key of the sessions, and restarts the reader of the published keys alone"
+c99_gap() { # $1 = a render; prints what the step lacks
+  local api sa
+  api="$(yq '.egressTest.independenceProof.apiURL' "$CHART_DIR/values.yaml")"
+  sa="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-07-parent-release") | .data.podSpec' "$1" | grep -vx -- --- | yq '.serviceAccountName')"
+  yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-07-parent-release") | .data.podSpec' "$1" | grep -vx -- --- | yq '.containers[0].args[]' |
+    grep_q -xF -- "--catalyst-api-url=$api" || echo "the argument --catalyst-api-url=$api"
+  yq 'select(.kind == "Role" and .metadata.name == "sovereign-ops-session-key" and .metadata.namespace == "catalyst-system") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.resourceNames | join(",")) + "|" + (.verbs | join(","))' "$1" |
+    grep_q -xF -- 'apps|deployments|openova-mcp|get,patch' || echo "get and patch on the Deployment catalyst-system/openova-mcp"
+  yq 'select(.kind == "RoleBinding" and .metadata.name == "sovereign-ops-session-key" and .metadata.namespace == "catalyst-system") | .roleRef.name + "|" + .subjects[0].kind + "|" + .subjects[0].name' "$1" |
+    grep_q -xF -- "sovereign-ops-session-key|ServiceAccount|$sa" || echo "the binding of that Role to $sa"
+}
+c99_lacks="$(c99_gap "$TMP/render.yaml")"
+if [ -n "$c99_lacks" ]; then
+  echo "FAIL: parent-release lacks $(paste -sd';' - <<<"$c99_lacks")" >&2
+  exit 1
+fi
+# CONTROL — a render without the Role, without its binding or with another argument is each caught.
+for c99_ctl in 'select((.kind == "Role" and .metadata.name == "sovereign-ops-session-key") | not)' 'select((.kind == "RoleBinding" and .metadata.name == "sovereign-ops-session-key") | not)' \
+  '(select(.kind == "ConfigMap" and .metadata.name == "cutover-step-07-parent-release") | .data.podSpec) |= sub("--catalyst-api-url=", "--other-url=")'; do
+  yq "$c99_ctl" "$TMP/render.yaml" >"$TMP/c99-ctl.yaml"
+  [ -n "$(c99_gap "$TMP/c99-ctl.yaml")" ] || { echo "FAIL: CONTROL — the change $c99_ctl was not caught" >&2; exit 1; }
+done
+echo "  PASS (parent-release is told the address of the console API and may get and patch the Deployment catalyst-system/openova-mcp, no other; CONTROLs prove each part)"
 
 echo "[cutover-contract] All gates green."

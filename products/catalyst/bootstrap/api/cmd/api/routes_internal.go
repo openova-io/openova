@@ -13,9 +13,11 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sessionkey"
 )
 
 // newRecordsMove serves both ends of the move of the released children to a
@@ -196,4 +198,8 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// ServiceAccount token, judged by a TokenReview like the routes above,
 	// and gets a short-lived token for one agent of one Organization.
 	r.Post("/api/v1/internal/agent-tokens", d.tokens.HandleIssue)
+	// The cutover step parent-release renews the key that signs the sessions
+	// of this Sovereign (internal/sessionkey), authenticated like the routes
+	// above: a TokenReview of its ServiceAccount token.
+	r.Post("/api/v1/internal/session-key/renew", sessionkey.New(h.GetHandoverSigner(), jobauth.InCluster, patchHandoverSecret, h.GetAuthConfig, d.log).HandleRenew)
 }

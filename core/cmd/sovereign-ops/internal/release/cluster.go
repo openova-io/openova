@@ -44,6 +44,8 @@ type cluster interface {
 	// secrets lists every Secret of the region, page by page, with its key
 	// names only.
 	secrets(ctx context.Context) ([]secretItem, error)
+	// patch merges body into the object at an API path.
+	patch(ctx context.Context, path string, body []byte) error
 	// Get and Put are the reads and the one write (the bootstrap Secret) of
 	// credential-revoke's bring-up stages.
 	bringup.API
@@ -382,6 +384,15 @@ func (a *apiServer) Get(ctx context.Context, path string) (int, []byte, error) {
 // Put replaces the object at path with body.
 func (a *apiServer) Put(ctx context.Context, path string, body []byte) (int, []byte, error) {
 	return a.do(ctx, http.MethodPut, path, "application/json", body)
+}
+
+// patch merges body into the object at path, which must exist.
+func (a *apiServer) patch(ctx context.Context, path string, body []byte) error {
+	code, out, err := a.do(ctx, http.MethodPatch, path, "application/merge-patch+json", body)
+	if err != nil {
+		return err
+	}
+	return status(http.MethodPatch, path, code, out)
 }
 
 // do sends one request; a request that got no answer may be retried.
