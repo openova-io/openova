@@ -164,6 +164,7 @@ on:
       - 'products/catalyst/bootstrap/api/internal/modelkeys/modelkeys.go'
       - 'products/catalyst/bootstrap/api/internal/notifycallers/notifycallers.go'
       - 'products/catalyst/bootstrap/api/internal/providers/**'
+      - 'products/catalyst/bootstrap/api/internal/provisioner/provisioner.go'
       - 'products/catalyst/bootstrap/api/internal/regiontrust/regiontrust.go'
       - 'products/catalyst/bootstrap/api/internal/secretfile/secretfile.go'
       - 'products/catalyst/bootstrap/api/internal/sitetunnel/testdata/two-region-pair.json'

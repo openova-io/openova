@@ -1253,6 +1253,13 @@ catalystApi:
     # (ADR-0045). "" keeps every code on the own mail server.
     parentURL: ""
     mailMode: local
+  # The model gateway this Sovereign offers to the ones it creates (ADR-0055;
+  # kit key MODEL_PLANE_OFFER, which also opens the route in slot 81). true:
+  # catalyst-api issues each new Sovereign a virtual key of its own for
+  # https://models.<global.sovereignFQDN>, and the agent models of that
+  # Sovereign answer from here. false offers nothing.
+  modelGateway:
+    offer: false
   # ── Operator cloud credentials (CLD-106) ─────────────────────────────
   # The name of a SecretProviderClass (provider openbao, role workload) in
   # the release namespace whose objects are the operator's own cloud
