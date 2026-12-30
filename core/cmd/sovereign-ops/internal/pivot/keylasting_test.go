@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -782,18 +784,18 @@ func TestNoticeNamesItsKey(t *testing.T) {
 // pack's main.tf the same, whatever stands around their lines.
 func TestPackFields(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "..", "..", "infra", "providers")
-	mains, _ := filepath.Glob(filepath.Join(root, "*", "main.tf"))
+	files := os.DirFS(root)
+	mains, _ := fs.Glob(files, "*/main.tf")
 	if len(mains) < 4 {
 		t.Fatalf("packs %v", mains)
 	}
 	for _, m := range mains {
-		pack := filepath.Dir(m)
-		provider := filepath.Base(pack)
-		want, err := packObjectStorageFields(pack, provider)
+		provider := path.Dir(m)
+		want, err := packObjectStorageFields(filepath.Join(root, provider), provider)
 		must(t, err)
-		raw, err := os.ReadFile(m)
+		raw, err := fs.ReadFile(files, m)
 		must(t, err)
-		profile, err := os.ReadFile(filepath.Join(pack, "profile.yaml"))
+		profile, err := fs.ReadFile(files, provider+"/profile.yaml")
 		must(t, err)
 		all, named := string(raw), len(storageLine.FindAllString(string(raw), -1)) > 0
 		for name, tc := range map[string]struct {
