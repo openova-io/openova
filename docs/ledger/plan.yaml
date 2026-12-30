@@ -70366,3 +70366,103 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A Sovereign that has left its parent signs the sessions of its console with a key of its own that is as new as its independence. Before, found by reading the code while the gate was designed: the release step renews other credentials of the installation and not this one, and the custody proof does not ask about it. The first act of this row is a reader who confirms the finding and lists the processes that use the key and their regions. Now the release makes a new key in every region, before it asks the parent to let go, and proves that a session signed before the release is refused in every region. People who are signed in sign in again. A failure leaves the present key in use and the step not done, and the step can be repeated. SOV-718 puts the pause before the same step and SOV-685 changes the same chart; neither has to come first. Proof, red before: a session signed before the step is refused after it; a step that breaks off between the regions ends well at its second run; the custody proof fails while a session from before the release is still accepted in any region. The last part needs an installation. A second reader reads the change before it merges."
+- id: CTL-635
+  title: "A follower region's Continuum has the writer's Git token, so a move of the Primary starts at once"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: []
+  after: [CTL-801]
+  touches:
+  - .github/workflows/test-bootstrap-api.yaml
+  - core/controllers/continuum/**
+  - core/controllers/pkg/gitwrite/**
+  - platform/self-sovereign-cutover/chart/values.yaml
+  - products/catalyst/bootstrap/api/internal/compliance/secret-object-register.yaml
+  - products/catalyst/bootstrap/api/internal/crossregion/**
+  - products/continuum/chart/**
+  - scripts/check-per-region-secret-mint.sh
+  - scripts/secret-guard-baselines/secret-object-register.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A move of the Primary starts in the region that takes over as soon as it is asked for. Before, seen at an install of two regions: every Continuum object of the follower region stood blocked, because that region's Continuum had no token for the writer's Git server, and a move did nothing for twenty minutes. When done every follower region holds the writer's token under a name of its own, its Continuum reads it per request, and what holds a move up stands in its log."
+- id: CTL-636
+  title: "The new Primary region of a moved Application has its sign-in secret, and a failed upgrade does not undo the move"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - core/controllers/application/internal/controller/**
+  - core/controllers/organization/internal/**
+  - core/controllers/pkg/regionfile/**
+  - docs/RUNBOOKS.md
+  - platform/openbao/chart/**
+  - platform/sso-bridge/**
+  - platform/wordpress-tenant/chart/**
+  - tests/e2e/bp-openbao-config-live.sh
+  - tools/guards/cmd/installation-literals/register.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An Application whose Primary moves to another region serves from there when the move ends. Before, seen at an install of two regions: the database of the new region was promoted within half a minute, but the upgrade there waited for a sign-in secret that only the first region ever got, failed at its limit, turned the promoted database back into a replica and started over, three times; one of its Jobs outlived the Application. When done the secret is in every region before a move, the upgrade finishes, a failed upgrade is retried and does not undo a promotion, and no hook Job is left after a delete."
+- id: CTL-637
+  title: "A running move does not hold up an Organization's other changes"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: []
+  after: [CTL-801]
+  touches:
+  - core/controllers/continuum/**
+  - core/controllers/organization/internal/controller/**
+  - core/controllers/pkg/gitwrite/**
+  - core/controllers/pkg/regionfile/**
+  - docs/adr/0015-region-symmetric-gitops-and-native-topology-transitions.md
+  - docs/contracts/C4-git-layout-and-commit-library.md
+  - products/continuum/DESIGN.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A change of an Organization reaches its regions in its normal time while a move of a Primary runs. Before, seen at an install of two regions: a delete waited 33 minutes, because Continuum renewed its lease every 20 to 30 seconds by a commit that the GitOps engine took for a new revision of the Organization's source, and the Organization's intent never caught up with the newest one. When done a lease renewal makes no revision that the engine has to apply, and a delete during a move reaches both regions within its normal time."
