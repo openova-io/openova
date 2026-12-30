@@ -443,8 +443,7 @@ func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 }
 
 // The runner stages and signs one given candidate and does nothing else of the release train: it
-// runs the workflow with the seven secrets its file names (the robot that may push and the pull-only
-// login of a node are two of them, from two files), leaves out the two jobs that promote a
+// runs the workflow with the six secrets its file names, leaves out the two jobs that promote a
 // release, and leaves out the step that gives the job cut the release writer's key, so a dispatch
 // without a candidate is refused by the cut before it writes (release-cut asks for that key first).
 func TestTheRunnerStagesAndSignsOnlyAGivenCandidate(t *testing.T) {
@@ -453,15 +452,8 @@ func TestTheRunnerStagesAndSignsOnlyAGivenCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Join(plannedNames(plan), " "), "BASTION_HARBOR_PULL_TOKEN BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN RELEASE_COSIGN_KEY RELEASE_COSIGN_PASSWORD RELEASE_WRITER_KEY"; got != want {
+	if got, want := strings.Join(plannedNames(plan), " "), "BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN RELEASE_COSIGN_KEY RELEASE_COSIGN_PASSWORD RELEASE_WRITER_KEY"; got != want {
 		t.Errorf("%s receives %q, want %q", train, got, want)
-	}
-	files := map[string]string{}
-	for _, p := range plan {
-		files[p.name] = p.file
-	}
-	if files["BASTION_HARBOR_PULL_TOKEN"] == files["BASTION_HARBOR_ROBOT_TOKEN"] {
-		t.Errorf("the pull-only login is read from %q, the file of the robot that may push", files["BASTION_HARBOR_PULL_TOKEN"])
 	}
 	for list, want := range map[string]string{
 		"push-run.txt":      train + " timeout=12h",
@@ -481,6 +473,75 @@ func TestTheRunnerStagesAndSignsOnlyAGivenCandidate(t *testing.T) {
 		if got := strings.Join(lines, "\n"); got != want {
 			t.Errorf("%s says %q of %s, want %q", list, got, train, want)
 		}
+	}
+}
+
+// The fill of the cache is a workflow of its own with a run line, and it alone is handed the
+// pull-only login of a node, from another file than the robot that may push. Through the command,
+// with the lines of push-secrets.txt pointed at files of the test: while the pull-only login is
+// missing or empty the release train starts, and the fill refuses by the secret's name and file.
+func TestAMissingPullLoginStopsTheFillAndNotTheReleaseTrain(t *testing.T) {
+	const train, fill, pull = "release-train.yaml", "release-fill.yaml", "BASTION_HARBOR_PULL_TOKEN"
+	lines := readSecretsList(t, "push-secrets.txt")
+	plan, _, err := planSecrets(lines, fill, false, func(string) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(plannedNames(plan), " "), pull+" GITHUB_TOKEN OWNCI_REGISTRY_TOKEN"; got != want {
+		t.Errorf("%s receives %q, want %q", fill, got, want)
+	}
+	b, err := os.ReadFile(filepath.Join("..", "push-run.txt")) //nolint:gosec // G304: a list of this folder
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "\n"+fill+"\n") {
+		t.Errorf("push-run.txt does not run %s", fill)
+	}
+
+	dir := t.TempDir()
+	var text []string
+	pullFile, robotFile := "", ""
+	for _, l := range lines {
+		if l.name == pull && l.workflow != fill {
+			t.Errorf("push-secrets.txt gives %s to %q, want %s alone", pull, l.workflow, fill)
+		}
+		if l.workflow != "*" && l.workflow != train && l.workflow != fill {
+			continue
+		}
+		file := filepath.Join(dir, filepath.Base(l.file))
+		text = append(text, l.workflow+" "+l.name+" "+file)
+		switch l.name {
+		case pull:
+			pullFile = file
+			continue
+		case "BASTION_HARBOR_ROBOT_TOKEN":
+			robotFile = file
+		}
+		writeFile(t, file, "x")
+	}
+	if pullFile == "" || pullFile == robotFile {
+		t.Fatalf("the pull-only login is read from %q, the robot that may push from %q", pullFile, robotFile)
+	}
+	list := filepath.Join(dir, "push-secrets.txt")
+	writeFile(t, list, strings.Join(text, "\n")+"\n")
+	run := func(wf string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		rc := runSecrets([]string{"-file", list, "-workflow", wf}, &out, &errOut)
+		return rc, out.String(), errOut.String()
+	}
+	for _, stage := range []string{"no file", "an empty file"} {
+		if rc, out, errOut := run(train); rc != 0 || out == "" {
+			t.Errorf("%s, %s: exit %d, stderr %q, want a start", train, stage, rc, errOut)
+		}
+		want := "run-workflow: the secret " + pull + " of " + fill + ": " + pullFile + " is missing\n"
+		if rc, out, errOut := run(fill); rc != 2 || errOut != want || out != "" {
+			t.Errorf("%s, %s: exit %d, stderr %q, stdout %q; want exit 2 and %q", fill, stage, rc, errOut, out, want)
+		}
+		writeFile(t, pullFile, "")
+	}
+	writeFile(t, pullFile, "t\n")
+	if rc, out, errOut := run(fill); rc != 0 || !strings.Contains(out, pull+" "+pullFile+"\n") {
+		t.Errorf("%s with its file: exit %d, stdout %q, stderr %q", fill, rc, out, errOut)
 	}
 }
 
