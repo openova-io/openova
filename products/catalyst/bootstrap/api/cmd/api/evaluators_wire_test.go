@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -93,13 +94,10 @@ func awaitWatch(t *testing.T, actions func() []k8stesting.Action, resource, name
 	}
 }
 
-// TestEvaluatorEngineWiring starts wireEvaluatorEngine over a running cache
-// of one cluster that holds the StatefulSet acme/db and no backup kind. The
-// engine's first pass publishes the row of backup-schedule-declared for it,
-// which needs the backup evaluator in the wired set and the cluster ids for
-// the empty id; deleting the StatefulSet withdraws the row, which needs the
-// cache's DELETED event to reach the engine as deleted.
-func TestEvaluatorEngineWiring(t *testing.T) {
+// oneStatefulSet is a started factory whose cache holds the StatefulSet
+// acme/db of the cluster c1.
+func oneStatefulSet(t *testing.T) (*k8scache.Factory, *dynamicfake.FakeDynamicClient, *slog.Logger, schema.GroupVersionResource) {
+	t.Helper()
 	gvr := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}
 	reg := k8scache.NewRegistry()
 	if err := reg.Add(k8scache.Kind{Name: "statefulset", GVR: gvr, Namespaced: true}); err != nil {
@@ -128,6 +126,59 @@ func TestEvaluatorEngineWiring(t *testing.T) {
 			t.Fatal("the StatefulSet never reached the cache")
 		}
 	}
+	return f, dyn, log, gvr
+}
+
+// TestEvaluatorEngineWaitsForTheAggregator: the engine sends a row once, so
+// its first judgement waits for the aggregator however long that takes, and
+// the wait does not hold up the caller.
+func TestEvaluatorEngineWaitsForTheAggregator(t *testing.T) {
+	f, _, log, _ := oneStatefulSet(t)
+	rows, unsubscribe := f.Subscribe("test", map[string]struct{}{k8scache.KindComplianceEvaluator: {}})
+	defer unsubscribe()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	subscribed := make(chan struct{})
+	wired := make(chan error, 1)
+	go func() {
+		wired <- wireEvaluatorEngine(ctx, log, f, func(ctx context.Context) error {
+			select {
+			case <-subscribed:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	select {
+	case err := <-wired:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the wiring holds up its caller until the aggregator has subscribed")
+	}
+	select {
+	case ev := <-rows:
+		t.Fatalf("a row went out before the aggregator had subscribed: %v", ev.Object)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(subscribed)
+	select {
+	case <-rows:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no row after the aggregator had subscribed")
+	}
+}
+
+// TestEvaluatorEngineWiring starts wireEvaluatorEngine over a running cache
+// of one cluster that holds the StatefulSet acme/db and no backup kind. The
+// engine's first pass publishes the row of backup-schedule-declared for it,
+// which needs the backup evaluator in the wired set and the cluster ids for
+// the empty id; deleting the StatefulSet withdraws the row, which needs the
+// cache's DELETED event to reach the engine as deleted.
+func TestEvaluatorEngineWiring(t *testing.T) {
+	f, dyn, log, gvr := oneStatefulSet(t)
 	rows, unsubscribe := f.Subscribe("test", map[string]struct{}{k8scache.KindComplianceEvaluator: {}})
 	defer unsubscribe()
 	ctx, stop := context.WithCancel(context.Background())
@@ -156,6 +207,23 @@ func TestEvaluatorEngineWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	await(k8scache.EventDeleted, "deleting acme/db withdrew no row: the DELETED event of the cache does not reach the engine as deleted")
+	// The engine reads the cache as a consumer that loses no subject: only a
+	// SubscribeLatest consumer has the gauge of its waiting subjects.
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "catalyst_k8scache_latest_subjects_waiting" {
+			continue
+		}
+		for _, m := range family.GetMetric() {
+			if m.GetLabel()[0].GetValue() == "system:catalyst-evaluator" {
+				return
+			}
+		}
+	}
+	t.Fatal("the engine's subscription can drop the event of a quiet object")
 }
 
 // noObjects is a snapshot of a cluster that holds nothing.
