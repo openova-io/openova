@@ -69,8 +69,11 @@ on:
       - 'products/*/blueprint.yaml'
       # read by the releasebuild package's test of the images a controller
       # starts (handed_test.go).
+      - 'platform/capability-probe/chart/**'
       - 'platform/guacamole/chart/**'
+      - 'platform/knative/chart/**'
       - 'platform/machine-operations/chart/**'
+      - 'platform/system-upgrade-controller/chart/**'
       - 'platform/_capabilities/object-storage.yaml'
       - 'platform/openbao/chart/values.yaml'
       - 'platform/kagent/chart/values.yaml'
