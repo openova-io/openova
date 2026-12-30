@@ -124,6 +124,12 @@ func pushRealPacks(t *testing.T, own string) string {
 	for _, name := range realPacks(t) {
 		dir, files := filepath.Join(repoRoot, "infra", "providers", name), map[string]string{}
 		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() && (d.Name() == "tests" || d.Name() == ".terraform") {
+				// Left out as the release builder leaves them out (releasebuild/packtree.go):
+				// a folder `tofu init` left here holds the provider binaries, and a push of
+				// them goes in chunks, which the test's Git server does not take.
+				return filepath.SkipDir
+			}
 			if err != nil || !d.Type().IsRegular() {
 				return err
 			}
