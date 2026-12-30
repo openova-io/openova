@@ -35,7 +35,7 @@ func TestMakeSessionValidator_AcceptsOnlyASession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	validate := makeSessionValidator(signer, issuer, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	validate := makeSessionValidator(signer, issuer, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	exp := time.Now().Add(time.Hour).Unix()
 	for _, c := range []struct {
 		name   string

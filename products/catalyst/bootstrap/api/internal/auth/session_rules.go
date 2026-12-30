@@ -47,6 +47,12 @@ type stamp struct {
 	IssuedAt int64           `json:"iat"`
 	Expires  int64           `json:"exp"`
 
+	// ID names the token, RealmSession the sign-in server's session of a
+	// realm token: what the record of ended sessions knows a session by.
+	ID           string `json:"jti"`
+	RealmSession string `json:"sid"`
+	Subject      string `json:"sub"`
+
 	Email       string      `json:"email"`
 	Tier        string      `json:"tier"`
 	RealmAccess RealmAccess `json:"realm_access"`

@@ -55,6 +55,7 @@ import { DETECTED_MODE } from '@/shared/lib/detectMode'
 import { API_BASE, BASE, isCatalystZeroURL } from '@/shared/config/urls'
 import { currentPathRelativeToBasepath } from '@/shared/lib/basepathRelative'
 import {
+  clearTokens,
   loadTokens,
   isTokenExpired,
   silentRefresh,
@@ -157,20 +158,22 @@ type AuthState =
  * Probe GET /api/v1/whoami to detect a server-side catalyst_session
  * cookie.
  *
- * Returns the claims on 200, null on 401 (no/invalid cookie), and null on
- * any other error so the caller falls through to the OIDC path —
+ * Returns the claims on 200, 'refused' on 401 (no/invalid/ended session;
+ * the call also carries this tab's realm token, see authedFetch.ts, so a 401
+ * refuses that token as well), and null on any other error so the caller falls through to the OIDC path —
  * 5xx/network failures must NOT redirect the operator to Keycloak with a
  * fresh PKCE flow when the cookie might still be valid; the next
  * request will retry. Surfacing the failure as "no cookie" is the safe
  * default because the OIDC fallback is itself idempotent.
  */
-async function probeSessionCookie(): Promise<WhoamiClaims | null> {
+async function probeSession(): Promise<WhoamiClaims | 'refused' | null> {
   try {
     const res = await fetch(`${API_BASE}/v1/whoami`, {
       method: 'GET',
       credentials: 'include',
       headers: { Accept: 'application/json' },
     })
+    if (res.status === 401) return 'refused'
     if (res.status !== 200) return null
     return (await res.json()) as WhoamiClaims
   } catch {
@@ -205,8 +208,8 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
       // "Authenticating…" spinner forever because the early-return on
       // !sovereignFQDN never navigated.
       if (!sovereignFQDN) {
-        const cookieClaims = await probeSessionCookie()
-        if (cookieClaims) {
+        const cookieClaims = await probeSession()
+        if (cookieClaims && cookieClaims !== 'refused') {
           // Mark the rootRoute auth gate (#1090 cluster A2) as satisfied.
           markAuthed()
           setAuthState({ status: 'cookie-authenticated', claims: cookieClaims })
@@ -233,8 +236,8 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
       // cookie is valid, render the console — never redirect to
       // Keycloak's hosted login when the operator already has a
       // server-issued session.
-      const cookieClaims = await probeSessionCookie()
-      if (cookieClaims) {
+      const cookieClaims = await probeSession()
+      if (cookieClaims && cookieClaims !== 'refused') {
         markAuthed()
         setAuthState({ status: 'cookie-authenticated', claims: cookieClaims })
         return
@@ -247,7 +250,15 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
       // (#1089). The previous behaviour here was to call initiateLogin()
       // which redirected to Keycloak's hosted login — that surface is
       // forbidden for operator-facing flows.
-      const existing = loadTokens()
+      //
+      // A token that has not expired and is refused belongs to a session
+      // that was ended (a sign-out in another tab, a right taken away): it
+      // is dropped, and the console's frame is never drawn on its strength.
+      let existing = loadTokens()
+      if (existing && cookieClaims === 'refused' && !isTokenExpired(existing)) {
+        clearTokens()
+        existing = null
+      }
       if (!existing) {
         // #5460 (hw290 row-29): this is the PIN-cookie EXPIRY path — the
         // cookie probe 401'd and there are no OIDC tokens. Two duties the
@@ -302,7 +313,8 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
 
       if (isTokenExpired(existing)) {
         const refreshed = await silentRefresh(sovereignFQDN)
-        if (!refreshed) {
+        if (!refreshed || (await probeSession()) === 'refused') {
+          clearTokens()
           setAuthState({ status: 'unauthenticated' })
           redirectToLogin()
           return

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -57,6 +58,15 @@ func RequireSession(cfg *Config, log *slog.Logger) func(http.Handler) http.Handl
 			}
 
 			claims, err := cfg.ValidateToken(r.Context(), rawToken)
+			if errors.Is(err, ErrSessionCheckUnavailable) {
+				// Nobody can say whether the session was ended: refuse
+				// the request, reading or changing, and keep the cookie.
+				// The session may be good once the record answers again.
+				log.Error("session check unavailable: the request is refused", "err", err)
+				w.Header().Set("Retry-After", "5")
+				writeAuthError(w, "session-check-unavailable", http.StatusServiceUnavailable)
+				return
+			}
 			if err != nil {
 				log.Debug("session validation failed", "err", err)
 				// Clear the invalid cookie so the UI doesn't loop.

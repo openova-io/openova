@@ -26,6 +26,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -226,10 +227,9 @@ func main() {
 		}
 	}
 
-	// Keycloak auth config (issue #608, Phase-8b) — PKCE + HMAC session
-	// cookies for the Catalyst-Zero wizard. Wired only when
-	// CATALYST_KC_ADDR is set; Sovereign clusters and CI leave it unset
-	// and the RequireSession middleware becomes a transparent passthrough.
+	// Keycloak auth config (issue #608), wired when CATALYST_KC_ADDR is set;
+	// without it (CI) RequireSession lets every request through.
+	ended := endedsessions.FromEnvironment(log)
 	if kcAddr := os.Getenv("CATALYST_KC_ADDR"); kcAddr != "" {
 		realm := env("CATALYST_KC_REALM", "openova")
 		jwksURL := kcAddr + "/realms/" + realm + "/protocol/openid-connect/certs"
@@ -242,6 +242,7 @@ func main() {
 			RedirectURI:  os.Getenv("CATALYST_KC_REDIRECT_URI"),
 			CookieSecret: os.Getenv("CATALYST_SESSION_COOKIE_SECRET"),
 			JWKSCache:    auth.NewJWKSCache(jwksURL, 10*time.Minute),
+			Ended:        ended, EndRealmSessions: endRealmSessions,
 		}
 		// Wire the handover signer's public key as a fallback for self-signed
 		// session JWTs (KC 24.7+ removed legacy token-exchange).
@@ -362,7 +363,7 @@ func main() {
 				"err", err,
 			)
 		} else {
-			setK8sCache(srv, log, h, k8sFactory, k8scache.NewSARCache(), env("CATALYST_K8SCACHE_USER_HEADER", "X-Forwarded-User"))
+			setK8sCache(srv, log, h, ended, k8sFactory, k8scache.NewSARCache(), env("CATALYST_K8SCACHE_USER_HEADER", "X-Forwarded-User"))
 			orgWatch = k8sFactory
 			log.Info("k8scache: data plane started",
 				"sovereigns", len(k8sFactory.Clusters()),
@@ -604,7 +605,7 @@ func main() {
 				ExpectedClientID:         env("CATALYST_PIN_BROKER_CLIENT_ID", "catalyst-pin"),
 				ExpectedClientSecret:     clientSecret,
 				Signer:                   signer,
-				SessionSubjectFromCookie: makeSessionValidator(signer, handler.SessionIssuer(), log),
+				SessionSubjectFromCookie: makeSessionValidator(signer, handler.SessionIssuer(), ended, log),
 			}
 			log.Info("oidc-provider: routes wired", "issuer", issuerURL)
 		} else {

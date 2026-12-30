@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
@@ -40,6 +41,16 @@ func newAccessIntent(log *slog.Logger, f *k8scache.Factory, deps func() (intent.
 		},
 		synced: func(clusterID, kind string) bool { return f.Synced()[clusterID][kind] },
 		log:    log,
+	}
+}
+
+// endingSessions is deps for the access routes: a changed or revoked grant
+// ends the person's sessions in the record.
+func endingSessions(log *slog.Logger, deps func() (intent.Deps, error), ended *endedsessions.Record) func() (intent.Deps, error) {
+	return func() (intent.Deps, error) {
+		d, err := deps()
+		d.EndSessions = func(ctx context.Context, person string) { ended.EndPersonUntilWritten(ctx, log, person) }
+		return d, err
 	}
 }
 

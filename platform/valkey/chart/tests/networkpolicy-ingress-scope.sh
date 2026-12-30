@@ -18,13 +18,16 @@
 #           worthless unless this one holds first.
 #   Case 2: EVERY ingress rule in that policy carries a non-empty `from:`,
 #           and no `from:` peer is an empty/match-everything selector.
-#   Case 3: the declared consumers (org-services, newapi, notification) are admitted on
-#           6379 — the fix must not close the hole by breaking the product.
+#   Case 3: the declared consumers (org-services, newapi, notification and
+#           the catalyst-api pods of catalyst-system, no other pod of it) are
+#           admitted on 6379 — the fix must not close the hole by breaking the product.
 #   Case 4 (NEGATIVE CONTROL): re-render with `allowExternal=true` and assert
 #           the Case-2 detector FIRES. Without this the detector could be
 #           silently inert and Cases 1-3 would still report green.
 #   Case 5 (NEGATIVE CONTROL): re-render with `extraIngress` emptied and
 #           assert the Case-3 detector FIRES.
+#   Case 6 (NEGATIVE CONTROL): the same for a rule that admits the whole
+#           namespace catalyst-system beside the catalyst-api pods.
 #
 # Usage: bash tests/networkpolicy-ingress-scope.sh [CHART_DIR]
 # CI consumes this via blueprint-release.yaml's `tests/*.sh` gate.
@@ -51,7 +54,7 @@ fi
 check() {
   local mode="$1" file="$2"
   python3 - "$mode" "$file" <<'PY'
-import sys, yaml
+import json, sys, yaml
 
 mode, path = sys.argv[1], sys.argv[2]
 with open(path) as fh:
@@ -128,14 +131,28 @@ for pol in pols:
                 rc = 1
 
     elif mode == "consumers":
-        want = {"org-services", "newapi", "notification"}
+        want = {"org-services", "newapi", "notification", "catalyst-system"}
         got = ns_values(pol)
         missing = want - got
         if missing:
             print(f"NetworkPolicy/{name} does not admit the declared Valkey "
                   f"consumer namespace(s) {sorted(missing)} on 6379 "
                   f"(admitted: {sorted(got) or 'none'}) — the fix must not close "
-                  "the hole by breaking org-services/newapi/notification.", file=sys.stderr)
+                  "the hole by breaking org-services/newapi/notification/catalyst-api.", file=sys.stderr)
+            rc = 1
+
+    elif mode == "api-pods-only":
+        # Whoever writes to Valkey can delete the record of an ended sign-in
+        # session (ACC-617), so of catalyst-system the catalyst-api pods alone
+        # are admitted: exactly one peer names it, and by exactly this selector.
+        want = [{"matchLabels": {"app.kubernetes.io/name": "catalyst-api"}}]
+        got = [peer.get("podSelector", "every pod")
+               for rule in pol.get("spec", {}).get("ingress", []) or []
+               for peer in rule.get("from") or []
+               if "catalyst-system" in json.dumps(peer.get("namespaceSelector"))]
+        if got != want:
+            print(f"NetworkPolicy/{name} admits pods of catalyst-system by "
+                  f"{json.dumps(got)}, want {json.dumps(want)}", file=sys.stderr)
             rc = 1
 
     else:
@@ -161,6 +178,8 @@ check scoped "$TMP/default.yaml" \
 echo "[netpol] Case 3: the declared consumers are still admitted"
 check consumers "$TMP/default.yaml" \
   || fail "the ingress allow-list no longer names the declared Valkey consumers"
+check api-pods-only "$TMP/default.yaml" \
+  || fail "of catalyst-system the catalyst-api pods alone may reach Valkey"
 
 echo "[netpol] Case 4: NEGATIVE CONTROL — allowExternal=true must trip Case 2"
 helm template valkey . --namespace valkey \
@@ -182,4 +201,15 @@ if check consumers "$TMP/noconsumers.yaml" > "$TMP/nc.out" 2>&1; then
 fi
 echo "[netpol]   detector fired as expected: $(head -1 "$TMP/nc.out")"
 
-echo "[netpol] PASS — ingress is scoped to the declared consumers, and both detectors are live"
+echo "[netpol] Case 6: NEGATIVE CONTROL — all of catalyst-system must trip Case 3"
+helm template valkey . --namespace valkey \
+  --set-json 'valkey.networkPolicy.extraIngress=[{"ports":[{"port":6379,"protocol":"TCP"}],"from":[{"namespaceSelector":{"matchExpressions":[{"key":"kubernetes.io/metadata.name","operator":"In","values":["org-services","newapi","notification","catalyst-system"]}]}},{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"catalyst-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"catalyst-api"}}}]}]' \
+  > "$TMP/wide.yaml" 2> "$TMP/wide.err" || {
+  cat "$TMP/wide.err" >&2; fail "negative-control render errored"; }
+if check api-pods-only "$TMP/wide.yaml" > "$TMP/wide.out" 2>&1; then
+  cat "$TMP/wide.out" >&2
+  fail "the Case-3 detector did NOT fire against a render that admits every pod of catalyst-system"
+fi
+echo "[netpol]   detector fired as expected: $(head -1 "$TMP/wide.out")"
+
+echo "[netpol] PASS — ingress is scoped to the declared consumers, and the detectors are live"

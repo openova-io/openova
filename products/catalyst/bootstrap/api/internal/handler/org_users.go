@@ -339,7 +339,8 @@ func (h *Handler) HandleListOrgUsers(w http.ResponseWriter, r *http.Request) {
 
 // HandleDeleteOrgUser — DELETE /api/v1/org/users/{uuid}.
 //
-// Marks the record `state=deleted` (the row stays as an audit trail) and
+// Ends every session of the person (503 and nothing changed when it cannot),
+// marks the record `state=deleted` (the row stays as an audit trail) and
 // emits the "deleted" event when an emitter is wired. Nothing deletes or
 // disables the Keycloak user, and no reconciler retries anything. Returns
 // 204 on success, 404 if the uuid is unknown.
@@ -367,6 +368,11 @@ func (h *Handler) HandleDeleteOrgUser(w http.ResponseWriter, r *http.Request) {
 	// The Keycloak user delete is not done on the synchronous path: we
 	// record the deletion intent and emit the event so subscribers
 	// (billing, audit) can de-provision.
+	if err := h.authConfig.EndPerson(r.Context(), rec.Email); err != nil {
+		h.log.Error("org user delete: the person's sessions were not ended", "err", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session-check-unavailable"})
+		return
+	}
 	rec.State = store.UPSDeleted
 	rec.UpdatedAt = time.Now().UTC()
 	_ = h.orgDeps.UserProvisionStore.Put(rec)
