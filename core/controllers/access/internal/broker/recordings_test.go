@@ -148,12 +148,25 @@ func sealedRig(t *testing.T, streams map[string][]string, seal func(m *recording
 		}
 		return m
 	}
-	b, _, err := recording.Seal(ctx, st, signer, recPrefix, "", manifest(), retain)
-	if !errors.Is(err, recording.ErrUnrecorded) {
-		t.Fatalf("Seal: %v", err)
-	}
-	if _, _, err := recording.Seal(ctx, st, signer, recPrefix, recording.Digest(b), manifest(), retain); err != nil {
-		t.Fatalf("Seal: %v", err)
+	if len(streams) == 0 {
+		// Seal refuses a recording without a chunk. A bucket may still hold one
+		// that Seal wrote before it did: the same two objects, written here.
+		m := manifest()
+		m.Schema, m.RetainUntil = recording.Schema, retain.Format(time.RFC3339)
+		b, err1 := m.Bytes()
+		sig, err2 := signer.Sign(ctx, b)
+		if err := errors.Join(err1, err2, st.Put(ctx, recPrefix+recording.ManifestKey, b, nil, retain),
+			st.Put(ctx, recPrefix+recording.SignatureKey, []byte(sig+"\n"), nil, retain)); err != nil {
+			t.Fatalf("a sealed recording without a chunk: %v", err)
+		}
+	} else {
+		b, _, err := recording.Seal(ctx, st, signer, recPrefix, "", nil, manifest(), retain)
+		if !errors.Is(err, recording.ErrUnrecorded) {
+			t.Fatalf("Seal: %v", err)
+		}
+		if _, _, err := recording.Seal(ctx, st, signer, recPrefix, recording.Digest(b), nil, manifest(), retain); err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
 	}
 	g := newRig(t)
 	g.put(sealedSession())

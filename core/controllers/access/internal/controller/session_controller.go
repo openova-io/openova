@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -89,6 +90,16 @@ type SessionReconciler struct {
 	Frames broker.FrameIndexer
 	// indexing, when set, holds the asks in flight; the tests wait on it.
 	indexing *sync.WaitGroup
+	// sealing holds a *sealTries per session whose seal is refused.
+	sealing sync.Map
+}
+
+// sealTries is what the passes of one seal remember of each other. It is lost
+// at a restart, and only makes the next leader wait once more.
+type sealTries struct {
+	lacking time.Time // the first list of this run of lists that lacked something
+	said    time.Time // the last write of the refusal
+	built   time.Time // when the manifest of the recorded digest was built, or this leader found that digest
 }
 
 // indexWait bounds one ask of the renderer to index a sealed recording; the
@@ -97,11 +108,48 @@ const indexWait = 30 * time.Second
 
 // recordingGrace is how long the store may refuse a session's chunks before
 // the session ends recording-failed; the agent gives up after the same time.
-// sealRetry is the wait before a seal the store refused is tried again.
+// sealRetry is the first wait before a seal the store refused is tried again,
+// sealRetryMax the longest one (sealWait). A manifest is also built twice,
+// sealRetry apart, before it is written.
 const (
 	recordingGrace = 30 * time.Second
 	sealRetry      = 30 * time.Second
+	sealRetryMax   = 10 * time.Minute
 )
+
+// S3 takes any lock that ends in the future. A seal whose keeping time has
+// ended, or ends within lockMargin (a lock must still lie ahead when the store
+// reads it, by the store's own clock), is locked for lateLock from the pass on.
+// One day is a choice, not a limit of the store: the manifest and its signature
+// cannot be replaced while the late seal is new and someone may look into it,
+// and they do not outlive by more than a day a keeping time that has ended.
+const (
+	lockMargin = time.Hour
+	lateLock   = 24 * time.Hour
+)
+
+// shortFinal is how long after the instant of the seal a list of the store
+// that lacks an acknowledged chunk is still asked again. Only after it is the
+// recording recorded failed, IntegrityFailed.
+const shortFinal = 24 * time.Hour
+
+// localPort is the caller's port in the text of a refused connection. It is
+// another one at each try, so it does not make another cause.
+var localPort = regexp.MustCompile(`:[0-9]+->`)
+
+// sealWait is the wait before the next try of a seal that has been refused for
+// the time given: sealRetry, doubled each time that time has doubled, and
+// sealRetryMax at most. It comes from the recorded instant of the seal, so a
+// restarted controller goes on where the one before it stood. It is a step, not
+// the time itself, as it stands in the condition: the write of a changed
+// condition wakes a pass at once, and that pass must find nothing to change.
+func sealWait(refused time.Duration) time.Duration {
+	wait := sealRetry
+	for wait < sealRetryMax && 2*wait <= refused {
+		wait *= 2
+	}
+	return min(wait, sealRetryMax)
+}
 
 // Reconcile moves a session through Pending, Starting, Active, Closing and
 // Closed, or Failed when it never started.
@@ -521,21 +569,13 @@ func (r *SessionReconciler) watch(ctx context.Context, s *accessv1.AccessSession
 // progress writes what the ingest stored of the session's recording into its
 // status, and whether the store takes its chunks. Before the first chunk, and
 // after a restart until the next one, the status keeps what it says; after a
-// restart the ingest knows only the streams it stored since, so each stream
-// it reports replaces the one of its name and the others stay.
+// restart the ingest knows only the streams it stored since (acknowledged).
 func (r *SessionReconciler) progress(s *accessv1.AccessSession, now time.Time) broker.Progress {
 	p, rec := r.Ingest.Get(s.UID), s.Status.Recording
 	if rec == nil {
 		return p
 	}
-	for _, st := range p.Streams {
-		if i := slices.IndexFunc(rec.Streams, func(o accessv1.RecordingStream) bool { return o.Name == st.Name }); i >= 0 {
-			rec.Streams[i] = st
-		} else {
-			rec.Streams = append(rec.Streams, st)
-		}
-	}
-	slices.SortFunc(rec.Streams, func(a, b accessv1.RecordingStream) int { return strings.Compare(a.Name, b.Name) })
+	acknowledged(rec, p.Streams)
 	c := metav1.Condition{Type: accessv1.ConditionRecordingHealthy, Status: metav1.ConditionTrue, Reason: "ChunksStored",
 		Message: "the store took every chunk sent so far", LastTransitionTime: metav1.NewTime(now)}
 	switch {
@@ -546,6 +586,22 @@ func (r *SessionReconciler) progress(s *accessv1.AccessSession, now time.Time) b
 	}
 	meta.SetStatusCondition(&s.Status.Conditions, c)
 	return p
+}
+
+// acknowledged takes streams the store is known to hold into the recording's:
+// each replaces the one of its name, unless it has fewer chunks, as a stored
+// chunk does not go away, and the others stay.
+func acknowledged(rec *accessv1.RecordingStatus, streams []accessv1.RecordingStream) {
+	for _, st := range streams {
+		i := slices.IndexFunc(rec.Streams, func(o accessv1.RecordingStream) bool { return o.Name == st.Name })
+		switch {
+		case i < 0:
+			rec.Streams = append(rec.Streams, st)
+		case st.Chunks >= rec.Streams[i].Chunks:
+			rec.Streams[i] = st
+		}
+	}
+	slices.SortFunc(rec.Streams, func(a, b accessv1.RecordingStream) int { return strings.Compare(a.Name, b.Name) })
 }
 
 // getGrant reads the session's grant; a break-glass session's stand-in stays
@@ -812,51 +868,122 @@ func (r *SessionReconciler) send(ctx context.Context, s *accessv1.AccessSession,
 // recorded sealed. The digest of the manifest built is recorded in the status
 // in a pass that writes nothing to the store, and the manifest is written only
 // in a later pass that read it back, so a manifest in the store whose digest
-// is not the recorded one was put there by someone else. A seal cut short is
-// done again to the same manifest. A store that refuses the seal is tried
-// again after sealRetry; a recording the store holds broken is recorded
-// failed, and the session closes without it; a tampered one (a manifest or a
-// signature the seal did not write) fails the session, and nothing is signed.
+// is not the recorded one was put there by someone else. That later pass comes
+// sealRetry or more after the first and builds the manifest from a list of its
+// own: a chunk acknowledged just before a restart may be in neither the status
+// nor the first list, and a manifest without it, once locked, would call a
+// genuine recording broken for good. Another digest starts that time anew, and
+// so does a restart. A seal cut short is done again to the same manifest. A
+// store that refuses the seal is tried again after sealWait, for as long as it refuses, and the session says so in
+// its condition RecordingHealthy, SealFailing, with the refusal (the log has
+// every one). A seal that succeeds only after the keeping
+// time has ended states that end everywhere and says that no lock is claimed.
+//
+// A list of the store is never proof alone: while the store restarts it may
+// come back empty or short and without an error. The first pass therefore
+// records the count of chunks the ingest had acknowledged, and only a list with
+// all of them and no gap is sealed; any other is SealFailing and asked again as
+// a refusal is, and makes the recording IntegrityFailed only once shortFinal
+// has passed and lists sealRetryMax apart lack chunks. A recording of which no
+// chunk is known is recorded failed, NothingRecorded, only at a second empty
+// list, sealRetry or more after the first. A list or a refusal in between
+// starts that time anew, and so does a restart.
+//
+// A recording the store holds broken (a key that does not belong there, a
+// chunk without its chain value) is recorded failed, and the session closes
+// without it; a tampered one (a manifest or a signature the seal did not
+// write) fails the session, and nothing is signed.
 func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession, now time.Time) (bool, time.Duration, error) {
 	rec := s.Status.Recording
 	if rec == nil || rec.State != accessv1.RecordingStreaming {
 		return true, 0, nil
 	}
+	// No chunk is taken from here on: Close refuses every later put, on a cache
+	// that has not seen SealedAt yet too, and waits for the puts in flight, so
+	// the streams the ingest knows now are all it acknowledged.
+	r.Ingest.Close(s.UID)
+	acknowledged(rec, r.Ingest.Get(s.UID).Streams)
 	if rec.SealedAt == nil {
 		at := metav1.NewTime(now)
 		rec.SealedAt = &at
 		return false, 0, nil // the write of the instant wakes the next pass
 	}
-	// No chunk is taken from here on: Close refuses every later put, on a cache
-	// that has not seen SealedAt yet too, and waits for the puts in flight, so
-	// the streams Seal lists are the whole recording.
-	r.Ingest.Close(s.UID)
+	stored := map[string]int64{}
+	for _, st := range rec.Streams {
+		stored[st.Name] = st.Chunks
+	}
 	days, groups := s.Retention()
 	until := rec.SealedAt.Add(time.Duration(days) * 24 * time.Hour).UTC()
 	m, err := r.manifest(ctx, s, groups)
 	if err != nil {
 		return false, 0, err
 	}
-	b, signature, err := recording.Seal(ctx, r.Store, r.Signer, rec.Prefix, rec.ManifestSHA256, &m, until)
+	lock := until
+	if until.Before(now.Add(lockMargin)) {
+		lock = now.Add(lateLock)
+	}
+	m.RetainUntil = until.Format(time.RFC3339)
+	v, _ := r.sealing.LoadOrStore(s.UID, &sealTries{})
+	tries := v.(*sealTries)
+	if rec.ManifestSHA256 != "" {
+		if tries.built.IsZero() {
+			tries.built = now
+		}
+		if wait := sealRetry - now.Sub(tries.built); wait > 0 {
+			return false, wait, nil // the write of the digest wakes a pass at once
+		}
+	}
+	b, signature, err := recording.Seal(ctx, r.Store, r.Signer, rec.Prefix, rec.ManifestSHA256, stored, &m, lock)
 	if errors.Is(err, recording.ErrUnrecorded) {
 		rec.ManifestSHA256 = recording.Digest(b)
-		return false, 0, nil // the write of the digest wakes the pass that writes the manifest
+		acknowledged(rec, statusStreams(m.Streams)) // what a list showed is stored, so no later list has less
+		tries.lacking, tries.built = time.Time{}, now
+		return false, sealRetry, nil
 	}
 	c := metav1.Condition{Type: accessv1.ConditionRecordingHealthy, Status: metav1.ConditionFalse, LastTransitionTime: metav1.NewTime(now)}
 	var broken *recording.IntegrityError
+	nothing := errors.Is(err, recording.ErrNothingRecorded)
+	lacks := errors.As(err, &broken) && broken.Short
 	switch {
-	case errors.As(err, &broken) && broken.Tampered:
+	case !nothing && !lacks:
+		tries.lacking = time.Time{}
+	case tries.lacking.IsZero():
+		tries.lacking = now
+	}
+	again := nothing && now.Sub(tries.lacking) < sealRetry ||
+		lacks && (now.Sub(rec.SealedAt.Time) < shortFinal || now.Sub(tries.lacking) < sealRetryMax)
+	if err == nil || !again && (nothing || broken != nil) {
+		r.sealing.Delete(s.UID)
+	}
+	switch {
+	case nothing && !again:
+		rec.State, c.Reason, c.Message = accessv1.RecordingFailed, "NothingRecorded", "nothing was recorded: "+err.Error()
+		meta.SetStatusCondition(&s.Status.Conditions, c)
+		return true, 0, nil
+	case broken != nil && broken.Tampered:
 		rec.State, c.Reason, c.Message = accessv1.RecordingFailed, "Tampered", "the recording is tampered and nothing is signed: "+err.Error()
 		meta.SetStatusCondition(&s.Status.Conditions, c)
 		return true, 0, nil
-	case errors.As(err, &broken):
+	case broken != nil && !again:
 		rec.State, c.Reason, c.Message = accessv1.RecordingFailed, "IntegrityFailed", "the recording cannot be sealed: "+err.Error()
 		meta.SetStatusCondition(&s.Status.Conditions, c)
 		return true, 0, nil
 	case err != nil:
-		c.Reason, c.Message = "SealFailing", fmt.Sprintf("the recording is not sealed yet, tried again in %s: %v", sealRetry, err)
-		meta.SetStatusCondition(&s.Status.Conditions, c)
-		return false, sealRetry, nil
+		wait := sealWait(now.Sub(rec.SealedAt.Time))
+		log.FromContext(ctx).Info("the recording is not sealed yet", "session", client.ObjectKeyFromObject(s), "tryAgainIn", wait.String(), "refusal", err.Error())
+		// Each write wakes the next try at once. So the refusal that stands is
+		// kept while the wait and the cause are the same (the local port in the
+		// text is another one at each try), and another cause replaces it at
+		// most once in sealRetry, as causes may take turns.
+		text := fmt.Sprintf("the recording is not sealed yet, tried again in %s: ", wait)
+		c.Reason, c.Message = "SealFailing", text+err.Error()
+		old := meta.FindStatusCondition(s.Status.Conditions, c.Type)
+		if old == nil || old.Reason != c.Reason || !strings.HasPrefix(old.Message, text) ||
+			localPort.ReplaceAllString(old.Message, "->") != localPort.ReplaceAllString(c.Message, "->") && now.Sub(tries.said) >= sealRetry {
+			meta.SetStatusCondition(&s.Status.Conditions, c)
+			tries.said = now
+		}
+		return false, wait, nil
 	}
 	digest := recording.Digest(b)
 	if err := r.send(ctx, s, events.SubjectRecordingSealed, "sealed", events.RecordingSealed{OpeningID: s.Annotations[broker.AnnotationOpening],
@@ -864,15 +991,25 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 		SealedAt: events.Time(rec.SealedAt.Time), RetainUntil: events.Time(until)}); err != nil {
 		return false, 0, err
 	}
-	rec.State, rec.ManifestSHA256, rec.Streams = accessv1.RecordingSealed, digest, nil
+	rec.State, rec.ManifestSHA256, rec.Streams = accessv1.RecordingSealed, digest, statusStreams(m.Streams)
 	rec.RetainUntil = &metav1.Time{Time: until}
-	for _, st := range m.Streams {
-		rec.Streams = append(rec.Streams, accessv1.RecordingStream{Name: st.Name, Chunks: st.Chunks, Bytes: st.Bytes, Chain: st.Chain})
-	}
 	c.Status, c.Reason, c.Message = metav1.ConditionTrue, "Sealed", "the recording is sealed and its manifest signed"
+	if !until.After(now) {
+		c.Reason = "SealedAfterKeepingTime"
+		c.Message += "; its keeping time had already ended at " + events.Time(until) + ", before the seal, so no lock is claimed for it"
+	}
 	meta.SetStatusCondition(&s.Status.Conditions, c)
 	r.index(ctx, s, rec.Prefix, digest, m.Streams)
 	return true, 0, nil
+}
+
+// statusStreams are a manifest's streams as the status states them.
+func statusStreams(streams []recording.Stream) []accessv1.RecordingStream {
+	var out []accessv1.RecordingStream
+	for _, st := range streams {
+		out = append(out, accessv1.RecordingStream{Name: st.Name, Chunks: st.Chunks, Bytes: st.Bytes, Chain: st.Chain})
+	}
+	return out
 }
 
 // index asks the renderer, apart from the pass, to index a sealed recording

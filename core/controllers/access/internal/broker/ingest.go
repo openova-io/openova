@@ -371,8 +371,11 @@ func (x *Ingest) end(uid types.UID) {
 }
 
 // load reads the stream's last chunk back from the store: its sequence, the
-// chain value it carries and the one before it, and the stream's bytes.
-func (x *Ingest) load(ctx context.Context, st *streamState, uid types.UID, prefix, stream string) error {
+// chain value it carries and the one before it, and the stream's bytes. A list
+// with fewer chunks than the session's status says are stored is refused: a
+// store that restarts may answer a short list and no error.
+func (x *Ingest) load(ctx context.Context, st *streamState, s *accessv1.AccessSession, stream string) error {
+	uid, prefix := s.UID, s.Status.Recording.Prefix
 	objs, err := x.Store.List(ctx, prefix+stream+"/")
 	if err != nil {
 		return err
@@ -383,6 +386,11 @@ func (x *Ingest) load(ctx context.Context, st *streamState, uid types.UID, prefi
 			return fmt.Errorf("stream %s: the key %s is where chunk %d belongs", stream, o.Key, i+1)
 		}
 		st.seq, st.bytes = i+1, st.bytes+o.Size
+	}
+	for _, known := range s.Status.Recording.Streams {
+		if known.Name == stream && int64(st.seq) < known.Chunks {
+			return fmt.Errorf("stream %s: the store lists %d of the %d chunks stored", stream, st.seq, known.Chunks)
+		}
 	}
 	if st.seq > 0 {
 		body, meta, err := x.Store.Get(ctx, objs[st.seq-1].Key, objs[st.seq-1].VersionID)
@@ -476,8 +484,9 @@ func (h *Internal) chunk(w http.ResponseWriter, r *http.Request, uid types.UID, 
 		fail(w, http.StatusConflict, "recording-closed", "the session's recording is sealed or failed and takes no more chunks")
 		return
 	}
-	if !st.loaded {
-		if err := h.Ingest.load(r.Context(), st, uid, prefix, stream); err != nil {
+	fresh := !st.loaded
+	if fresh {
+		if err := h.Ingest.load(r.Context(), st, s, stream); err != nil {
 			h.Ingest.stored(uid, err)
 			fail(w, http.StatusServiceUnavailable, "store-unavailable", "the recording store could not be read: "+err.Error())
 			return
@@ -486,6 +495,14 @@ func (h *Internal) chunk(w http.ResponseWriter, r *http.Request, uid types.UID, 
 	switch {
 	case seq == st.seq && recording.Next(st.prev, digest) == st.chain:
 		w.WriteHeader(http.StatusNoContent) // the chunk stored last, sent again: its answer was lost
+		return
+	case fresh && seq > st.seq+1:
+		// The agent goes on only after an answer, so the chunks between were
+		// stored and the list just read is short: it is read again.
+		st.loaded = false
+		err := fmt.Errorf("stream %s: the store lists %d chunks, and chunk %d is sent", stream, st.seq, seq)
+		h.Ingest.stored(uid, err)
+		fail(w, http.StatusServiceUnavailable, "store-unavailable", "the recording store could not be read: "+err.Error())
 		return
 	case seq != st.seq+1:
 		fail(w, http.StatusConflict, "out-of-order", fmt.Sprintf("stream %s takes chunk %d next, not %d", stream, st.seq+1, seq))

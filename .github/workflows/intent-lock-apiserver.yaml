@@ -66,7 +66,7 @@ on:
       - 'platform/cluster-classes/schema.json'
       - 'platform/cnpg-pair/chart/**'
       - 'platform/crossplane-claims/chart/**'
-      - 'platform/flux/chart/values.yaml'
+      - 'platform/flux/chart/**'
       - 'platform/*-cloud-controller/chart/**'
       - 'platform/*-csi/chart/templates/node-daemonset.yaml'
       - 'platform/*-csi/chart/values.yaml'

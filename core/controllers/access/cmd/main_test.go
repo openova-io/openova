@@ -354,12 +354,12 @@ func TestVerify(t *testing.T) {
 			}
 		}
 		m := recording.Manifest{SessionUID: uid, Namespace: "acme", Organization: "acme", Session: "s-1", CreatedAt: "2026-11-20T09:00:00Z", KeyVersion: 1}
-		b, _, err := recording.Seal(ctx, st, signer, prefix, "", &m, until)
+		b, _, err := recording.Seal(ctx, st, signer, prefix, "", nil, &m, until)
 		if !errors.Is(err, recording.ErrUnrecorded) {
 			t.Fatal(err)
 		}
 		m = recording.Manifest{SessionUID: uid, Namespace: "acme", Organization: "acme", Session: "s-1", CreatedAt: "2026-11-20T09:00:00Z", KeyVersion: 1}
-		if _, _, err := recording.Seal(ctx, st, signer, prefix, recording.Digest(b), &m, until); err != nil {
+		if _, _, err := recording.Seal(ctx, st, signer, prefix, recording.Digest(b), nil, &m, until); err != nil {
 			t.Fatal(err)
 		}
 		return st, signer
