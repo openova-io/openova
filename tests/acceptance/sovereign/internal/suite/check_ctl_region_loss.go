@@ -31,10 +31,12 @@ import (
 //     holds the head the writer had, or the writer's head of after the wait.
 //     regionLossNotMirrored is left out: the writer does not push it;
 //  5. database pair at dataDurability required, nothing lost: every CNPG
-//     cluster of the writer region that declares it streams to at least as
-//     many synchronous standbys as it declares, each a replica cluster of a
-//     follower region. A writer region with no such cluster, or a cluster
-//     without instance names, has nothing measured, and fails;
+//     cluster of the writer region that declares it waits, at each commit, for
+//     at least one standby that is a replica cluster of a follower region. A
+//     synchronous standby in the writer region is named in the evidence and
+//     counts for nothing here: it is lost with its region. A writer region
+//     with no such cluster, or a cluster without instance names, has nothing
+//     measured, and fails;
 //  6. OpenBao, recovery takes no time: in every region openbao-0 is
 //     initialised and unsealed, so each region serves its own store;
 //  7. the recovery times (the survivor's Git accepts commits within 10
@@ -305,11 +307,14 @@ func regionLossShort(h string) string {
 	return h
 }
 
-// syncPairs counts, for every pair of the writer, the synchronous standbys
-// that are a replica cluster of a follower region: a row of pg_stat_replication
+// syncPairs asks, for every pair of the writer, for one synchronous standby
+// that is a replica cluster of a follower region: a row of pg_stat_replication
 // counts when its application_name is the name (CNPG's streaming default) or
 // an instance of a replica cluster (regionLossReplica) on a follower, and no
-// cluster of the writer region has that name or instance.
+// cluster of the writer region has that name or instance. A row "sync" is a
+// standby every commit waits for. A row "quorum" is one of several of which a
+// commit waits for the declared number, so a follower is sure to hold the
+// commit only while the other quorum rows are fewer than that number.
 func (c regionLossCheck) syncPairs(ctx context.Context, writer kube.Region, followers []kube.Region, ev Evidence) error {
 	list, err := c.object(ctx, writer, regionLossCNPG, "-A")
 	if err != nil {
@@ -333,7 +338,7 @@ func (c regionLossCheck) syncPairs(ctx context.Context, writer kube.Region, foll
 			continue
 		}
 		key := cl.Namespace() + "/" + cl.Name()
-		want := max(cl.Int("spec", "postgresql", "synchronous", "number"), 1)
+		declared := max(cl.Int("spec", "postgresql", "synchronous", "number"), 1)
 		if names, _ := cl.Get("status", "instanceNames").([]any); len(names) == 0 {
 			pairs[key] = Evidence{"error": "no status.instanceNames"}
 			faults = append(faults, fmt.Sprintf("%s names no instance in status.instanceNames; nothing is measured", key))
@@ -345,16 +350,32 @@ func (c regionLossCheck) syncPairs(ctx context.Context, writer kube.Region, foll
 			faults = append(faults, fmt.Sprintf("%s: %v", key, err))
 			continue
 		}
-		outside := []string{}
+		outside, own, awaited, otherQuorum := []string{}, []string{}, false, 0
 		for _, row := range rows {
-			if f := strings.Fields(row); len(f) == 2 && (f[1] == "sync" || f[1] == "quorum") && remote[f[0]] && !local[f[0]] {
+			f := strings.Fields(row)
+			if len(f) != 2 || f[1] != "sync" && f[1] != "quorum" {
+				continue
+			}
+			if remote[f[0]] && !local[f[0]] {
 				outside = append(outside, f[0])
+				awaited = awaited || f[1] == "sync"
+				continue
+			}
+			if local[f[0]] {
+				own = append(own, f[0])
+			}
+			if f[1] == "quorum" {
+				otherQuorum++
 			}
 		}
-		pairs[key] = Evidence{"want": want, "synchronous_in_follower": outside, "replication": rows}
-		if len(outside) < want {
-			faults = append(faults, fmt.Sprintf("%s streams to %d synchronous standby(s) in a follower region, it declares %d: %v",
-				key, len(outside), want, rows))
+		pairs[key] = Evidence{"declared": declared, "synchronous_in_follower": outside, "synchronous_in_own_region": own, "replication": rows}
+		switch {
+		case len(outside) == 0:
+			faults = append(faults, fmt.Sprintf("%s streams to no synchronous standby in a follower region (synchronous in its own region: %v): %v",
+				key, own, rows))
+		case !awaited && otherQuorum >= declared:
+			faults = append(faults, fmt.Sprintf("%s commits without a follower region: %d standby(s) outside the follower regions fill its quorum of %d: %v",
+				key, otherQuorum, declared, rows))
 		}
 	}
 	if len(pairs) == 0 {

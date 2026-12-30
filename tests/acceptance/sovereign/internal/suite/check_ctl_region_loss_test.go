@@ -29,6 +29,11 @@ type lossCluster struct {
 	reads       map[string]int
 }
 
+// lossTwo makes the pair declare two synchronous standbys.
+func lossTwo(f *lossCluster, replication string) {
+	f.pairs, f.replication = strings.Replace(lossPair, `"number": 1`, `"number": 2`, 1), replication
+}
+
 const lossHead1, lossHead2 = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 
 const lossPair = `{"metadata": {"name": "shared-pg", "namespace": "shared-data"},
@@ -156,21 +161,35 @@ func TestRegionLossCheck(t *testing.T) {
 			"writer region-a: its Git server holds no mirrored repository with a commit; nothing is measured"},
 		"the heads script prints something else": {func(f *lossCluster) { f.heads["region-b"] = []string{"fatal: not a git repository\n"} }, 4,
 			`follower region-b: pod gitea-7c9-y printed "fatal: not a git repository"`},
+		"one synchronous standby in each region": {func(f *lossCluster) { lossTwo(f, "shared-pg-replica sync\nshared-pg-2 sync\n") }, 0, ""},
+		"both synchronous standbys in the own region": {func(f *lossCluster) {
+			lossTwo(f, "shared-pg-2 sync\nshared-pg-1 sync\nshared-pg-replica async\n")
+		}, 5, "shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [shared-pg-2 shared-pg-1])"},
+		"two declared, the follower's standby is potential": {func(f *lossCluster) {
+			lossTwo(f, "shared-pg-2 sync\nshared-pg-1 sync\nshared-pg-replica potential\n")
+		}, 5, "shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [shared-pg-2 shared-pg-1])"},
+		"no standby anywhere": {func(f *lossCluster) { lossTwo(f, "") }, 5, "shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [])"},
+		"a quorum of two, one in each region": {func(f *lossCluster) {
+			lossTwo(f, "shared-pg-2 quorum\nshared-pg-replica quorum\n")
+		}, 0, ""},
+		"a quorum the own region fills alone": {func(f *lossCluster) {
+			lossTwo(f, "shared-pg-1 quorum\nshared-pg-2 quorum\nshared-pg-replica quorum\n")
+		}, 5, "shared-data/shared-pg commits without a follower region: 2 standby(s) outside the follower regions fill its quorum of 2"},
 		"the pair streams to its own instance only": {func(f *lossCluster) { f.replication = "shared-pg-2 sync\nshared-pg-replica async\n" }, 5,
-			"shared-data/shared-pg streams to 0 synchronous standby(s) in a follower region, it declares 1"},
+			"shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [shared-pg-2])"},
 		"the synchronous standby is a cluster of the writer region": {func(f *lossCluster) {
 			f.pairs = lossPair + `, {"metadata": {"name": "shared-pg-copy", "namespace": "shared-data"},
 			  "spec": {"replica": {"enabled": true}}, "status": {"instanceNames": ["shared-pg-copy-1"]}}`
 			f.replication = "shared-pg-2 potential\nshared-pg-copy sync\n"
-		}, 5, "shared-data/shared-pg streams to 0 synchronous standby(s) in a follower region, it declares 1"},
+		}, 5, "shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [shared-pg-copy])"},
 		"the follower has no replica cluster": {func(f *lossCluster) { f.replicas = "" }, 5,
-			"shared-data/shared-pg streams to 0 synchronous standby(s) in a follower region, it declares 1"},
+			"shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [])"},
 		"the replica cluster names another primary": {func(f *lossCluster) {
 			f.pairs, f.replicas = lossTopology("shared-pg", "shared-pg"), lossTopology("shared-pg-replica", "shared-pg")
 		}, 0, ""},
 		"the synchronous standby on the follower is a primary of its own": {func(f *lossCluster) {
 			f.pairs, f.replicas = lossTopology("shared-pg", "shared-pg"), lossTopology("shared-pg-replica", "shared-pg-replica")
-		}, 5, "shared-data/shared-pg streams to 0 synchronous standby(s) in a follower region, it declares 1"},
+		}, 5, "shared-data/shared-pg streams to no synchronous standby in a follower region (synchronous in its own region: [])"},
 		"the cluster of the writer region names another primary": {func(f *lossCluster) {
 			f.pairs = lossTopology("shared-pg", "shared-pg-replica")
 		}, 5, "has no database pair at dataDurability required"},
