@@ -16,7 +16,7 @@ Written by work package CTL-641. ADR-0022 decision 1 lets a gate check move forw
 ## Decision
 
 1. **Two checks.** CTL-G10 keeps steps 1 to 6 and stays `required`. The recovery times become check CTL-G13, which enters the manifest as `expected-fail`: it runs in every gate record and does not fail a run (ADR-0022 decision 1).
-2. **CTL-G13 judges a record and causes nothing.** It reads the newest record of a loss drill from the Git server of every region. The gate never takes a region away.
+2. **CTL-G13 judges a record and causes nothing.** It reads the records of the loss drills from the Git server of every region, in the platform's region repository `openova/sovereign-regions` under `clusters/<fqdn>/continuum/` of the Sovereign of the run, and nowhere else. The newest record that holds a measured loss decides. A newer drill that measured nothing takes no measured result away, neither a met number nor a missed one; the evidence names it. The gate never takes a region away.
 3. **The numbers are those of ADR-0027 R1.** This record adds none and changes none.
 
    | What | The number | Judged by CTL-G13 today |
@@ -38,12 +38,12 @@ Written by work package CTL-641. ADR-0022 decision 1 lets a gate check move forw
 
    | What the check finds | Its answer |
    |---|---|
-   | No drill; a declared drill without a record; a drill that is armed or that ended without a measured loss; a run of one region | not judged (`SKIP`), with the reason |
+   | No drill that measured a loss: none declared; a declared one without a record; only drills that are armed or that ended without a measured loss; a run of one region | not judged (`SKIP`), with the reason |
    | A drill that measured a loss | Git is judged, PASS or FAIL; each of the other three is not judged (`SKIP`) until the drill measures it |
-   | A region that cannot be read, a record that does not parse or whose times are not in the order of a loss | FAIL |
+   | A region that cannot be read; a region repository that is missing or damaged; a record that cannot be read, does not parse or whose times are not in the order of a loss; a run that did not learn the Sovereign's name | FAIL |
 
    A loss that happened without a declared drill has no first confirmed write and no clock, so it is not judged, whatever the Sovereign looks like afterwards. A step that is not judged makes the check SKIP, and only PASS is green, so nothing unmeasured is ever counted as met.
-6. **What must be true before CTL-G13 becomes `required`.** The work package that delivers these sets it, and no other:
+6. **What must be true before CTL-G13 becomes `required`.** Work package CTL-623, the wider drill, delivers these and sets it, and no other:
    - the drill measures the database pair, OpenBao and the name of an Application with the clock of decision 4, and the check judges them;
    - a region that was lost, was replaced by nobody and answered again is a failed recovery. Today the drill records it as a period that ended without a loss, and the check does not judge it;
    - the record belongs to the release under test and is not older than the `max_age_days` of the manifest's pass rule.
@@ -64,4 +64,4 @@ Written by work package CTL-641. ADR-0022 decision 1 lets a gate check move forw
 
 ## Shipped via
 
-CTL-641: the check, its tests and this record. The manifest entry of CTL-G13 comes with a change of the plan, because only such a change adds a check (rule 7 of `scripts/acceptance-gate.py`).
+CTL-641: the check, its tests and this record. The manifest entry of CTL-G13 comes with a change of the plan, because only such a change adds a check (rule 7 of `scripts/acceptance-gate.py`). The same change takes the recovery numbers out of the title and the assertion of CTL-G10. CTL-623 makes CTL-G13 `required`.
