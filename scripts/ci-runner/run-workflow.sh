@@ -145,7 +145,14 @@ fi
 secret_flags=""
 leak_pairs=""
 token_src="${OWNCI_DEFAULT_JOB_TOKEN:--}"
-plan="$(ownci secrets -file "$here/$( [ "$EVENT" = pull_request ] && echo job-secrets.txt || echo push-secrets.txt )" -workflow "$wf" -event "$run/event.json")" || exit 2
+plan="$(ownci secrets -file "$here/$( [ "$EVENT" = pull_request ] && echo job-secrets.txt || echo push-secrets.txt )" -workflow "$wf" -event "$run/event.json")" || {
+  # Sent here by the common line of all machines (light-run.sh): the file may lie on another one.
+  if [ -n "${OWNCI_TURN:-}" ] && [ "${OWNCI_DISK_REQUEUE:-0}" -eq 0 ]; then
+    echo "run-workflow: $(hostname) does not have every secret file of $wf: another machine is asked"
+    exit 78
+  fi
+  exit 2
+}
 while read -r name src; do
   [ -n "$name" ] || continue
   if [ "$name" = GITHUB_TOKEN ]; then
@@ -284,7 +291,8 @@ EOF
 # the last start, so that the load of one start shows before the next. Host (the install
 # check): one at a time, /var/lib/ci/host.lock, and the same memory floor. A host workflow that
 # waits here while another machine can start it now ends with 77 before anything of it has run, and
-# host-run.sh places it again: 77 means that and nothing else.
+# host-run.sh places it again: 77 means that and nothing else. A light workflow that the common line
+# sent here (light-run.sh) ends with 77 in the same way when it is not admitted in time.
 mkdir -p /var/lib/ci/locks
 QD=/var/lib/ci/queue
 HOST_LOCK=/var/lib/ci/host.lock
@@ -292,6 +300,8 @@ q="$QD/$mode"
 mkdir -p "$q" "$QD/running" "$QD/heavy"
 ticket="$q/${OWNCI_PRIORITY:-1.9999999999}_$(printf '%07d' "$PR")_$$_$stem"
 : > "$ticket"
+# It has arrived: from now on this machine's own answer counts it (pick-light.sh -probe).
+if [ -n "${OWNCI_TURN:-}" ]; then mkdir -p "$QD/turns" && : > "$QD/turns/$OWNCI_TURN"; fi
 label="ownci.run=$(basename "$run")-$stem"
 
 # The machines of the local pack (containers, volumes, networks named catalyst-sov-*): the
@@ -348,7 +358,11 @@ trap 'stopped=1; cleanup; exit 143' TERM INT
 . "$here/queue.sh"
 wait_turn
 if [ -n "$moved" ]; then
-  echo "run-workflow: $wf gives up its place in the queue of $(hostname) after ${waited}s: $moved can start it now"
+  if [ "$mode" = host ]; then
+    echo "run-workflow: $wf gives up its place in the queue of $(hostname) after ${waited}s: $moved can start it now"
+  else
+    echo "run-workflow: $wf gives up its place in the queue of $(hostname) after ${waited}s without room: it goes back to $moved"
+  fi
   cleanup
   exit 77
 fi
@@ -408,6 +422,17 @@ if [ "$mode" = host ]; then
 fi
 echo "run-workflow: $wf starts after ${waited}s in the queue"
 
+# elsewhere <what>: another workflow holds a lock of this machine that this one needs. One that the common
+# line sent here does not hold a place while it waits for it: nothing of it has run, and it goes to another
+# machine (78, light-run.sh). Any other waits here. The line "back" takes the admission out of the
+# wait times (wait-times.sh).
+elsewhere() {
+  [ -n "${OWNCI_TURN:-}" ] && [ "${OWNCI_DISK_REQUEUE:-0}" -eq 0 ] || return 0
+  echo "run-workflow: $wf gives its place up on $(hostname): another workflow holds $1"
+  echo "$(date +%s%3N) $mode $wf $PR back" >> "$QD/admitted.log"
+  cleanup
+  exit 78
+}
 
 # A service container (postgres, gitea) publishes its fixed port on the machine (5432:5432):
 # two such jobs at once collide ("port is already allocated", pull request 9492). A workflow
@@ -423,7 +448,7 @@ uses_services=false
 if grep -q -E '^[[:space:]]+services:' "$file"; then
   uses_services=true
   exec 5> /var/lib/ci/services.lock
-  flock 5
+  flock -n 5 || { elsewhere "the service containers"; flock 5; }
   OWNCI_CONCURRENT_JOBS=1
 fi
 sweep_services() {
@@ -446,6 +471,7 @@ take_lock() {
   while ! mkdir "$d" 2> /dev/null; do
     o="$(cat "$d/pid" 2> /dev/null)"
     if [ -n "$o" ] && ! kill -0 "$o" 2> /dev/null; then rm -rf "$d"; continue; fi
+    elsewhere "$2"
     [ "$said" = 1 ] || echo "run-workflow: $wf waits for $2 on this machine"
     said=1
     sleep 3
@@ -522,7 +548,7 @@ uses_kind=false
 if grep -q -E 'kind create cluster|helm/kind-action|kind-action@' "$file"; then uses_kind=true; fi
 if [ "$uses_kind" = true ]; then
   exec 8> /var/lib/ci/kind.lock
-  flock 8
+  flock -n 8 || { elsewhere "kind"; flock 8; }
   before="$(kind get clusters 2> /dev/null || true)"
 fi
 rc=0
@@ -580,5 +606,9 @@ if [ "$rc" -eq 76 ] && [ "${OWNCI_DISK_REQUEUE:-0}" -lt 3 ]; then
   export OWNCI_DISK_REQUEUE
   exec sh "$0" "$run" "$wf" "$mode" "$port"
 fi
-[ "$rc" -ne 77 ] || rc=1
+# For the order of the next rounds (light-run.sh, keep_length): the time of a green run alone, a red one may
+# have ended early.
+[ "$rc" -ne 0 ] || echo "run-workflow: $wf ran for $(($(date +%s) - admitted_s))s"
+# 77 and 78 tell light-run.sh that nothing of the workflow ran; one that ran has failed.
+case "$rc" in 77 | 78) rc=1 ;; esac
 exit "$rc"

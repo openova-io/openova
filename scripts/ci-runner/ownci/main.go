@@ -11,6 +11,7 @@
 //	ownci supersede  marks the statuses of an old head that have not ended as error "superseded"
 //	ownci match   tells whether a path matches a filter pattern of GitHub (for the self-test)
 //	ownci claim   one run of a head at a time across the machines (exit 3: another run holds it)
+//	ownci turn    which machine takes the next waiting light workflow, across the machines (light-run.sh; turn.go)
 //	ownci fetch-logs  copies logs of another machine here, never over a newer file
 //	ownci push-judge  which release workflows of a push of main run, are withheld or wait (run-push.sh)
 //	ownci publishes  which workflows publish what a Sovereign pulls; fails when push-run.txt or
@@ -33,7 +34,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|status|gate|supersede|match|claim|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge|installs [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|status|gate|supersede|match|claim|turn|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge|installs [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -64,6 +65,8 @@ func main() {
 		err = runMatch(os.Args[2:])
 	case "claim":
 		err = runClaim(os.Args[2:])
+	case "turn":
+		err = runTurn(os.Args[2:])
 	case "fetch-logs":
 		err = runFetchLogs(os.Args[2:])
 	case "push-judge":
