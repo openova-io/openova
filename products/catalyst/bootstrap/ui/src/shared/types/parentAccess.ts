@@ -19,15 +19,18 @@ export interface RequestsFact extends AccessFact {
   since?: string
   coveredFrom?: string
   coveredTo?: string
-  count: number
+  count: number // refused ones too
   last?: string
+  proof?: { until: string; count: number } // the silence as it is on record
+  sinceThen?: AccessFact // beside proof: the time after it
 }
 
 export interface RegionAccess {
   region: string
   account: AccessFact
-  addresses?: AccessFact // the first region only
-  pullSecrets: AccessFact & { names: string[] }
+  handoverAccount?: AccessFact // each further region
+  addresses?: AccessFact & { setAt?: string } // the first region only
+  pullSecrets: AccessFact & { names: string[]; secret?: string }
   requests: RequestsFact
   rows: { state: 'current' | 'behind' | 'not-read'; why?: string }
 }
@@ -52,24 +55,34 @@ function factOf(v: unknown): AccessFact {
   return f.state === 'in' || f.state === 'out' ? { state: f.state, why } : { state: 'not-read', why: why ?? 'the report does not say' }
 }
 
+function requestsOf(v: unknown): RequestsFact {
+  const q = obj(v)
+  const proof = obj(q.proof)
+  const until = text(proof.until)
+  const proven = until !== undefined && typeof proof.count === 'number' ? { until, count: proof.count } : undefined
+  return {
+    ...factOf(q),
+    since: text(q.since),
+    coveredFrom: text(q.coveredFrom),
+    coveredTo: text(q.coveredTo),
+    count: typeof q.count === 'number' ? q.count : 0,
+    last: text(q.last),
+    proof: proven,
+    sinceThen: proven && factOf(q.sinceThen),
+  }
+}
+
 function regionOf(v: unknown): RegionAccess {
   const r = obj(v)
-  const requests = obj(r.requests)
   const rows = obj(r.rows)
   const known = rows.state === 'current' || rows.state === 'behind'
   return {
     region: text(r.region) ?? 'without a name',
     account: factOf(r.account),
-    addresses: r.primary === true || r.addresses !== undefined ? factOf(r.addresses) : undefined,
-    pullSecrets: { ...factOf(r.pullSecrets), names: texts(obj(r.pullSecrets).names) },
-    requests: {
-      ...factOf(requests),
-      since: text(requests.since),
-      coveredFrom: text(requests.coveredFrom),
-      coveredTo: text(requests.coveredTo),
-      count: typeof requests.count === 'number' ? requests.count : 0,
-      last: text(requests.last),
-    },
+    handoverAccount: r.primary !== true || r.handoverAccount !== undefined ? factOf(r.handoverAccount) : undefined,
+    addresses: r.primary === true || r.addresses !== undefined ? { ...factOf(r.addresses), setAt: text(obj(r.addresses).setAt) } : undefined,
+    pullSecrets: { ...factOf(r.pullSecrets), names: texts(obj(r.pullSecrets).names), secret: text(obj(r.pullSecrets).secret) },
+    requests: requestsOf(r.requests),
     rows: { state: known ? (rows.state as 'current' | 'behind') : 'not-read', why: text(rows.why) },
   }
 }
@@ -81,7 +94,7 @@ export function parseParentAccess(status: unknown): ParentAccess | undefined {
   const r = obj(raw)
   const regions = Array.isArray(r.regions) ? r.regions.map(regionOf) : []
   const notRead = texts(r.notRead)
-  const states = regions.flatMap((g) => [g.account, g.addresses, g.pullSecrets, g.requests].flatMap((f) => (f ? [f.state] : [])))
+  const states = regions.flatMap((g) => [g.account, g.handoverAccount, g.addresses, g.pullSecrets, g.requests].flatMap((f) => (f ? [f.state] : [])))
   const readAt = text(r.readAt)
   let state: AccessState = 'not-read'
   if (r.state === 'in' || states.includes('in')) state = 'in'

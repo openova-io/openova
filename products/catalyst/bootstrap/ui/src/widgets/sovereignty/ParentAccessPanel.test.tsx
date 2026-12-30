@@ -18,8 +18,8 @@ function region(name: string, primary: boolean, over: object = {}) {
     region: name,
     primary,
     account: out,
-    ...(primary ? { addresses: { ...out, units: { 'provisioner-access': 0 } } } : {}),
-    pullSecrets: { ...out, count: 0, names: [] },
+    ...(primary ? { addresses: { ...out, units: { 'provisioner-access': 0 }, setAt: T } } : { handoverAccount: out }),
+    pullSecrets: { ...out, secret: 'a-namespace/registry-pull', count: 0, names: [] },
     requests: { ...out, since: T, released: true, coveredFrom: T, coveredTo: '2030-01-01T11:00:00Z', count: 0, accepted: 0 },
     rows: { state: 'current', readAt: T, newest: T },
     ...over,
@@ -50,10 +50,14 @@ describe('ParentAccessPanel', () => {
     expect(screen.getByRole('region', { name: "The parent's access" })).toBeTruthy()
     expect(screen.getByRole('status').textContent).toContain('The parent is out of every region')
     expect(screen.getByTestId('parent-access-age').textContent).toMatch(/^Read on .+ by this Sovereign itself\.$/)
-    expect(screen.getByTestId('parent-access-region-first').textContent).toContain('NetworkOut: no address of the parent is let in')
+    expect(screen.getByTestId('parent-access-region-first').textContent).toMatch(/Network settingsOut: as set on .+, no address of the parent is let in; the cloud's firewall itself is not measured here/)
     const second = screen.getByTestId('parent-access-region-second').textContent
     expect(second).toContain('Out: the account that the parent used is gone')
     expect(second).not.toContain('Network')
+    expect(second).toContain('Hand-over accountOut: the first login that this region gave out is gone')
+    expect(second).toContain("the pull Secret a-namespace/registry-pull keeps no login of the parent's registry; other Secrets are not looked at")
+    expect(second).toMatch(/no call was let in since .+; the log read runs from/)
+    expect(screen.getByTestId('parent-access-region-first').textContent).not.toContain('Hand-over account')
     expect(screen.queryByTestId('parent-access-rows-second')).toBeNull()
   })
 
@@ -64,6 +68,26 @@ describe('ParentAccessPanel', () => {
     }))
     expect(stateWord()).toBe('In')
     expect(screen.getByTestId('parent-access-region-second').textContent).toContain('In: no removal is recorded on it (registry-pull)')
+  })
+
+  it('says that the parent is in while the hand-over account of a further region has its first login', () => {
+    show(report({ regions: [region('first', true), region('second', false, { handoverAccount: { state: 'in', readAt: T, why: 'the first login is still good' } })] }))
+    expect(stateWord()).toBe('In')
+    expect(screen.getByRole('status').textContent).not.toContain('out of every region')
+    expect(screen.getByTestId('parent-access-region-second').textContent).toContain('Hand-over accountIn: the first login is still good')
+  })
+
+  it.each([
+    ['the present log goes on from it', { state: 'out', readAt: T }, 'since then: none was let in'],
+    ['the present log is newer', { state: 'not-read', readAt: T, why: 'the log that is there now begins later' }, 'since then: not known, the log that is there now begins later'],
+    ['nothing is said of the time after it', undefined, 'since then: not known, the report does not say'],
+  ])('says until when the silence is proven: %s', (_, sinceThen, words) => {
+    const requests = { ...region('x', false).requests, proof: { since: T, until: '2030-01-01T10:12:00Z', count: 2 }, sinceThen }
+    show(report({ regions: [region('first', true), region('second', false, { requests })] }))
+    expect(stateWord()).toBe('Out')
+    const said = screen.getByTestId('parent-access-region-second').textContent
+    expect(said).toMatch(/no call was let in from .+, proven until .+ \(2 refused\); since then: /)
+    expect(said).toContain(words)
   })
 
   it('says not known, with the reason, when a region did not answer', () => {
@@ -118,6 +142,7 @@ describe('parseParentAccess never reads a gap as "out"', () => {
     ['a region that was not read', report({ notRead: ['region third'] })],
     ['a fact that is missing', report({ regions: [region('first', true, { requests: undefined })] })],
     ['the first region without its addresses', report({ regions: [region('first', true, { addresses: undefined })] })],
+    ['a further region without its hand-over account', report({ regions: [region('first', true), region('second', false, { handoverAccount: undefined })] })],
     ['a state it does not know', report({ regions: [region('first', true, { account: { state: 'fine', readAt: T } })] })],
     ['no time of the reading', report({ readAt: undefined })],
     ['no object', 'out'],

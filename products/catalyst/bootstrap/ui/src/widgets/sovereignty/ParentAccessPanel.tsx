@@ -7,7 +7,7 @@
 
 import { useEffect, useId, useState } from 'react'
 
-import type { AccessFact, AccessState, RegionAccess } from '@/shared/types/parentAccess'
+import type { AccessFact, AccessState, RegionAccess, RequestsFact } from '@/shared/types/parentAccess'
 import type { ReceivedParentAccess } from './useParentAccess'
 
 /** The API renews a reading of over a minute when it is asked; one of over five is not gone by. */
@@ -35,6 +35,15 @@ function sentence(fact: AccessFact, out: string, inside: string): string {
   return fact.why ?? (fact.state === 'in' ? inside : 'it was not read')
 }
 
+const refused = (n: number): string => (n > 0 ? ` (${n} refused)` : '')
+
+/** What stands behind "out" for the calls: the present log, or the proof on record and the time after it. */
+function silence(q: RequestsFact): string {
+  if (!q.proof) return `no call was let in since ${when(q.since)}${refused(q.count)}; the log read runs from ${when(q.coveredFrom)} to ${when(q.coveredTo)}`
+  const then = q.sinceThen?.state === 'out' ? 'none was let in' : `not known, ${q.sinceThen?.why ?? 'the report does not say'}`
+  return `no call was let in from ${when(q.since)}, proven until ${when(q.proof.until)}${refused(q.proof.count)}; since then: ${then}`
+}
+
 function Row({ name, fact, children }: { name: string; fact: AccessFact; children: string }) {
   return (
     <div className="flex flex-wrap gap-x-2">
@@ -47,21 +56,27 @@ function Row({ name, fact, children }: { name: string; fact: AccessFact; childre
 }
 
 function RegionFacts({ facts }: { facts: RegionAccess }) {
-  const { account, addresses, pullSecrets, requests, rows } = facts
-  const calls = `no call since ${when(requests.since)}; the log read runs from ${when(requests.coveredFrom)} to ${when(requests.coveredTo)}`
+  const { account, handoverAccount, addresses, pullSecrets, requests, rows } = facts
+  const asSet = `as set on ${when(addresses?.setAt)}, no address of the parent is let in; the cloud's firewall itself is not measured here`
+  const pull = pullSecrets.secret === undefined ? "no login of the parent's registry is kept" : `the pull Secret ${pullSecrets.secret} keeps no login of the parent's registry; other Secrets are not looked at`
   return (
     <li className="mt-3" data-testid={`parent-access-region-${facts.region}`}>
       <h4 className="font-semibold text-[var(--color-text-strong)]">Region {facts.region}</h4>
       <dl className="mt-1 space-y-1">
         <Row name="Sign-in account" fact={account}>{sentence(account, 'the account that the parent used is gone', 'the account is still there')}</Row>
+        {handoverAccount ? (
+          <Row name="Hand-over account" fact={handoverAccount}>
+            {sentence(handoverAccount, 'the first login that this region gave out is gone', 'the first login that this region gave out is still good')}
+          </Row>
+        ) : null}
         {addresses ? (
-          <Row name="Network" fact={addresses}>{sentence(addresses, 'no address of the parent is let in', 'an address of the parent is still let in')}</Row>
+          <Row name="Network settings" fact={addresses}>{sentence(addresses, asSet, 'the settings still let an address of the parent in')}</Row>
         ) : null}
         <Row name="Registry login" fact={pullSecrets}>
-          {sentence(pullSecrets, "no login of the parent's registry is kept", "a login of the parent's registry is still kept") +
+          {sentence(pullSecrets, pull, "a login of the parent's registry is still kept") +
             (pullSecrets.names.length > 0 ? ` (${pullSecrets.names.join(', ')})` : '')}
         </Row>
-        <Row name="Calls of the parent" fact={requests}>{sentence(requests, calls, 'the parent still calls')}</Row>
+        <Row name="Calls of the parent" fact={requests}>{sentence(requests, silence(requests), 'the parent still calls')}</Row>
       </dl>
       {rows.state === 'current' ? null : (
         <p className="mt-1" data-testid={`parent-access-rows-${facts.region}`}>
