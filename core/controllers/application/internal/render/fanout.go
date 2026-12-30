@@ -144,7 +144,7 @@ type FanoutInputs struct {
 	// helm-controller's default of 5 MINUTES.
 	//
 	// #3988 (UAT row 222): 5 minutes is not enough for a per-Org
-	// Application on a cold Sovereign. Measured on hw296 2026-08-14, ns
+	// Application on a cold Sovereign. Measured live on 2026-08-14, ns
 	// walkthree: `uat-agent-wp-rtz-a` (bp-wordpress-tenant@0.4.23)
 	// lastDeployed 00:24:21Z, InstallFailed 00:29:21Z — exactly 300s —
 	// with `context deadline exceeded`. The Org's pre-existing
@@ -170,7 +170,7 @@ type FanoutInputs struct {
 	// release entirely — a transient (cold image pull, a dependency not yet
 	// Ready, an in-flight webhook) becomes permanent and the Application can
 	// never self-heal. Observed verbatim on every failing HR in ns
-	// walkthree on hw296. The same wound is already documented in-tree at
+	// walkthree. The same wound is already documented in-tree at
 	// core/controllers/organization/internal/gitops/manifests.go:252.
 	//
 	// This is a SEPARATE defect from TimeoutSeconds and neither fix
@@ -196,7 +196,7 @@ type FanoutInputs struct {
 	// (core/controllers/pkg/render/manifests.go:412) but FanoutInputs had no
 	// field for it, so on the fan-out path a Blueprint declaring
 	// disableWait: true had it silently dropped. bp-agenity declares it
-	// (live Blueprint CR on hw296: spec.manifests.helmRelease.disableWait =
+	// (live Blueprint CR: spec.manifests.helmRelease.disableWait =
 	// true) — exactly the class of chart that then times out.
 	DisableWait bool
 
