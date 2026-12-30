@@ -105,10 +105,6 @@ COPY . .
 WORKDIR /build/products/openova-mcp
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-s -w" \
     -o /usr/local/bin/openova-mcp ./cmd/openova-mcp
-# The program of the chart's model trial (modelTrial in values.yaml).
-WORKDIR /build/tools/guards
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-s -w" \
-    -o /usr/local/bin/agent-model-trial ./cmd/agent-model-trial
 
 # ─── Stage 4: runtime image (mirrors public Containerfile S3) ──────────────
 # In three parts: the base, the programs of the agents installed on it by a user without
@@ -213,7 +209,6 @@ RUN chmod +x /usr/local/bin/chepherd-entrypoint \
 # Bake the openova-mcp binary in at the path the chart's
 # CHEPHERD_EXTRA_MCP_JSON stanza references (openovaMCP.binaryPath).
 COPY --chown=0:0 --from=mcp-builder /usr/local/bin/openova-mcp /usr/local/bin/openova-mcp
-COPY --chown=0:0 --from=mcp-builder /usr/local/bin/agent-model-trial /usr/local/bin/agent-model-trial
 
 # Podman storage config for rootless inside container.
 RUN mkdir -p /home/chepherd/.config/containers && \

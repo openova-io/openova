@@ -407,8 +407,7 @@ version: 0.5.49
 # button to sign in again.
 # 0.9.20: the base images, the Node archive, Claude Code, OpenCode and the Python tool are
 # pinned by digest or checksum. OpenCode also starts on processors without AVX2, and
-# neither program updates itself in a running workspace. The image has agent-model-trial,
-# the program of the model trial (modelTrial in values.yaml). Graphify is 0.9.110: an older
+# neither program updates itself in a running workspace. Graphify is 0.9.110: an older
 # one read files outside the code it indexes.
 # 0.9.21: the image runs as its user chepherd and not as root, and no install script of a
 # package runs as root while it is built.

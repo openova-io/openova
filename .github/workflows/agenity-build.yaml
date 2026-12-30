@@ -20,7 +20,6 @@ on:
       - '!products/agenity/**/*.md'
       - '!products/openova-mcp/**/*.md'
       - 'core/services/shared/auth/**'
-      - 'tools/guards/cmd/agent-model-trial/**'
     branches: [main]
   workflow_dispatch:
     inputs:

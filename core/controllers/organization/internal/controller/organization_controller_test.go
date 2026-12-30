@@ -688,8 +688,8 @@ func TestReconcile_HappyPath(t *testing.T) {
 	if gs.createRepos != 1 {
 		t.Errorf("expected 1 gitea repo create, got %d", gs.createRepos)
 	}
-	if gs.createFiles != 34 {
-		t.Errorf("expected 34 gitea file creates (namespace, intent-rbac [CTL-122], vcluster, resourcequota, limitrange, kustomization, platformquota + priorityclass + platform-scope-policy + platform-scope-rbac [#7067 platform admission scope], kubeconfig-mirror [ADR-0015], apps/networkpolicy, apps/kustomization, apps/namespace [#4991 vcluster-tier target ns], apps/storagequota [#6971 app-storage cap], host-apps/ciliumnetworkpolicy, host-apps/provisioning-rbac [#4991], host-apps/org-fence + host-apps/org-fence-api [NET-170], host-apps/agenity-model-trial-fence [AIP-620], host-apps/eso-stores [SEC-205], host-apps/kustomization, intent/.keep [CTL-122], + the 11 region-baseline copies of the apps + host-apps trees [ADR-0015]), got %d", gs.createFiles)
+	if gs.createFiles != 32 {
+		t.Errorf("expected 32 gitea file creates (namespace, intent-rbac [CTL-122], vcluster, resourcequota, limitrange, kustomization, platformquota + priorityclass + platform-scope-policy + platform-scope-rbac [#7067 platform admission scope], kubeconfig-mirror [ADR-0015], apps/networkpolicy, apps/kustomization, apps/namespace [#4991 vcluster-tier target ns], apps/storagequota [#6971 app-storage cap], host-apps/ciliumnetworkpolicy, host-apps/provisioning-rbac [#4991], host-apps/org-fence + host-apps/org-fence-api [NET-170], host-apps/eso-stores [SEC-205], host-apps/kustomization, intent/.keep [CTL-122], + the 10 region-baseline copies of the apps + host-apps trees [ADR-0015]), got %d", gs.createFiles)
 	}
 	if gs.updateFiles != 0 {
 		t.Errorf("expected 0 file updates on first reconcile, got %d", gs.updateFiles)
@@ -946,8 +946,8 @@ func TestReconcile_GiteaOrgAlreadyExists(t *testing.T) {
 	if gs.createRepos != 1 {
 		t.Errorf("expected 1 repo create even with pre-existing org, got %d", gs.createRepos)
 	}
-	if gs.createFiles != 34 {
-		t.Errorf("expected 34 file creates even with pre-existing org, got %d", gs.createFiles)
+	if gs.createFiles != 32 {
+		t.Errorf("expected 32 file creates even with pre-existing org, got %d", gs.createFiles)
 	}
 }
 

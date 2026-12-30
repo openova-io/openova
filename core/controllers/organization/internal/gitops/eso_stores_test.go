@@ -284,11 +284,11 @@ func TestESOStores_ExactObjects(t *testing.T) {
 
 // The file renders for every plan, in the shared host-apps tree and in its
 // region-baseline copy, byte for byte the same; both host-apps indexes list
-// exactly their six documents; the boundary index and the apps tree (which
+// exactly their five documents; the boundary index and the apps tree (which
 // is applied inside the vCluster) never name it.
 func TestESOStores_RenderedHostSideForEveryPlan(t *testing.T) {
 	t.Parallel()
-	wantIndex := []string{"agenity-model-trial-fence.yaml", "ciliumnetworkpolicy.yaml", "eso-stores.yaml", "org-fence-api.yaml", "org-fence.yaml", "provisioning-rbac.yaml"}
+	wantIndex := []string{"ciliumnetworkpolicy.yaml", "eso-stores.yaml", "org-fence-api.yaml", "org-fence.yaml", "provisioning-rbac.yaml"}
 	for _, plan := range []string{"s", "m", "l", "xl", "flexi"} {
 		out := esoRender(t, "acme", plan)
 		shared, ok := out[SharedHostAppsDir+"/"+esoStoresDoc]
@@ -376,7 +376,7 @@ func TestESOStores_MergedIntoAnExistingIndex(t *testing.T) {
 		got = append(got, name)
 	}
 	sort.Strings(got)
-	want := []string{"agenity-model-trial-fence.yaml", "app-wordpress-hostroute.yaml", "ciliumnetworkpolicy.yaml", "eso-stores.yaml", "org-fence-api.yaml", "org-fence.yaml", "provisioning-rbac.yaml"}
+	want := []string{"app-wordpress-hostroute.yaml", "ciliumnetworkpolicy.yaml", "eso-stores.yaml", "org-fence-api.yaml", "org-fence.yaml", "provisioning-rbac.yaml"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("merged index lists %v, want %v\n%s", got, want, merged)
 	}
