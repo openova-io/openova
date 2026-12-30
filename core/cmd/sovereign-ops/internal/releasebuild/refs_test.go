@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -63,7 +64,7 @@ func TestResolveAllRecordsTheSource(t *testing.T) {
 	d := deps{resolve: func(context.Context, ref) (string, error) { return dg("1"), nil }}
 	list := []found{{value: "registry.example.org/team/app:1"}, {value: "mirror.example.org/team/app:2"},
 		{value: "quay.io/cilium/cilium:3"}, {value: "xpkg.upbound.io/upbound/p:v1"}}
-	arts, problems := resolveAll(context.Background(), d, list, m.path, m.source, release.KindImage, nil, nil)
+	arts, problems := resolveAll(context.Background(), d, m, list, m.path, release.KindImage, nil, nil)
 	if len(problems) != 0 {
 		t.Fatal(problems)
 	}
@@ -130,9 +131,9 @@ func TestSubstitute(t *testing.T) {
 	}
 }
 
-// TestHandedImages: a first-party image that a container gets in an argument
-// or an environment variable is an image of the release; a repository without
-// tag and digest, an image of another publisher and any other word are not.
+// TestHandedImages: an image that a container gets in an argument or an
+// environment variable is an image of the release, whoever publishes it; a
+// repository without tag and digest and any other word are not.
 func TestHandedImages(t *testing.T) {
 	const own = "ghcr.io/openova-io/openova/"
 	text := `kind: Deployment
@@ -148,6 +149,11 @@ spec:
         - --prefix=` + own + `
         - --repository=` + own + `bare
         - --other=quay.io/x/y:1
+        - --endpoint=collector.x.svc:4317
+        - --solver-image=short/solver:v1
+        - --empty-image=
+        - --image-pull-policy=IfNotPresent
+        - --same-image=$(WORKER_IMAGE)
         args:
         - --image
         - ` + own + `two-words:1
@@ -158,11 +164,102 @@ spec:
         - {name: URL, value: "https://` + own + `page:1"}
         - {name: FROM, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
 `
-	want := []string{"a/controller:1", own + "runner:abc@" + dg("1"), own + "two-words:1", own + "worker@" + dg("2")}
+	want := []string{"a/controller:1", own + "runner:abc@" + dg("1"), own + "two-words:1", own + "worker@" + dg("2"),
+		"quay.io/x/y:1", "short/solver:v1"}
 	got, err := imagesIn([]byte(text))
 	sort.Strings(got)
 	if err != nil || strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("%q, %v; want %q", got, err, want)
+	}
+}
+
+// TestConfigImages: a ConfigMap holds the images of the Jobs its controller
+// starts under a key named as an image or as a repository with its tag. The
+// lines are those of the charts of the node scanner and of the node upgrades.
+func TestConfigImages(t *testing.T) {
+	const text = `apiVersion: v1
+kind: ConfigMap
+data:
+  node.collector.imageRef: "ghcr.io/aquasecurity/node-collector:0.3.1"
+  trivy.repository: "r.example/proxy/aquasec/trivy"
+  trivy.tag: "0.76.1"
+  trivy.dbRepository: "mirror.example/aquasec/trivy-db"
+  trivy.command: "image"
+  trivy.imagePullPolicy: "IfNotPresent"
+  policies.bundle.oci.ref: "mirror.example/aquasec/trivy-checks:1"
+  SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE: "r.example/proxy/rancher/kubectl:v1.30.3"
+  SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE_WINDOWS: ""
+`
+	want := "ghcr.io/aquasecurity/node-collector:0.3.1 r.example/proxy/aquasec/trivy:0.76.1 r.example/proxy/rancher/kubectl:v1.30.3"
+	got, err := imagesIn([]byte(text))
+	sort.Strings(got)
+	if err != nil || strings.Join(got, " ") != want {
+		t.Errorf("%q, %v; want %q", got, err, want)
+	}
+	if got, err := imagesIn([]byte(strings.Replace(text, "kind: ConfigMap", "kind: Other", 1))); err != nil || len(got) != 0 {
+		t.Errorf("another kind: %q, %v; want nothing", got, err)
+	}
+}
+
+// TestANamedImageThatNoReleaseCanHoldFails: a chart that names an image the
+// release cannot hold fails the build with the name and the value; left out in
+// silence it is missed only when an installation has left its parent.
+func TestANamedImageThatNoReleaseCanHoldFails(t *testing.T) {
+	for _, c := range []struct{ name, text, fail string }{
+		{"a flag", "args: [--solver-image=quay.io/x/solver]\n", `--solver-image names the image "quay.io/x/solver"`},
+		{"a flag and its value", "command: [run, --image, quay.io/x/solver]\n", `--image names the image "quay.io/x/solver"`},
+		{"a variable", "env:\n- {name: RUNNER_IMAGE, value: 'x/Runner:1'}\n", `RUNNER_IMAGE names the image "x/Runner:1"`},
+		{"a ConfigMap", "kind: ConfigMap\ndata: {node.imageRef: x/y}\n", `node.imageRef names the image "x/y"`},
+	} {
+		want := "document 1: " + c.fail + ", which is no reference with a tag or a digest: the release cannot hold it"
+		if got, err := imagesIn([]byte(c.text)); err == nil || err.Error() != want {
+			t.Errorf("%s: %q, %v; want the error %q", c.name, got, err, want)
+		}
+	}
+}
+
+// TestTheImagesOfAChartsValuesAreInTheRelease: whatever a chart renders, the
+// images its values file names are in the release: by tag, by digest or as a
+// whole reference. A name without a registry, without a version, or of leftOut
+// gives none.
+func TestTheImagesOfAChartsValuesAreInTheRelease(t *testing.T) {
+	values := `image: {repository: r.example/x/probe, tag: "7780d2e"}
+sidecars:
+- image: {registry: q.example, repository: y/z, tag: "2"}
+source: {repository: r.example/x/unversioned, tag: ""}
+relative: {repository: x/relative, tag: "1"}
+big: r.example/proxy/vllm/vllm-openai:v1
+harness: {repository: r.example/x/harness, digest: ` + dg("1") + `}
+tool: r.example/x/tool:3
+address: r.example:443
+`
+	named := "q.example/y/z:2 r.example/x/harness@" + dg("1") + " r.example/x/probe:7780d2e r.example/x/tool:3"
+	for _, c := range []struct{ name, values, rendered, want, fail string }{
+		{"renders none", values, "kind: ServiceAccount\n", named, ""},
+		{"renders one", values, "image: r.example/x/other:1\n", strings.Replace(named, " r.example/x/probe", " r.example/x/other:1 r.example/x/probe", 1), ""},
+		{"has no values file", "", "kind: ServiceAccount\n", "", ""},
+		{"has a broken values file", "a: [", "kind: ServiceAccount\n", "", "values.yaml: "},
+	} {
+		d := deps{
+			fetch: func(_ context.Context, _ ref, dst string) (string, error) {
+				err := os.WriteFile(filepath.Join(dst, "Chart.yaml"), []byte("name: bp-x\n"), 0o600)
+				if err == nil && c.values != "" {
+					err = os.WriteFile(filepath.Join(dst, "values.yaml"), []byte(c.values), 0o600)
+				}
+				return dst, err
+			},
+			render: func(context.Context, string, string, string, string) ([]byte, error) { return []byte(c.rendered), nil },
+		}
+		images, err := chartImages(context.Background(), d, &chartJob{r: ref{Host: "r.example", Repo: "bp-x", Tag: "1"}, where: "b.yaml"}, t.TempDir())
+		var got []string
+		for _, f := range images {
+			got = append(got, f.value)
+		}
+		sort.Strings(got)
+		failed := err != nil && c.fail != "" && strings.Contains(err.Error(), c.fail)
+		if strings.Join(got, " ") != c.want || failed != (c.fail != "") || (err != nil && !failed) {
+			t.Errorf("%s: %q, %v; want %q and the error %q", c.name, got, err, c.want, c.fail)
+		}
 	}
 }
 
