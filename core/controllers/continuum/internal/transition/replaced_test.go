@@ -57,18 +57,26 @@ func writersIn(w *world, g Group, r string) []string {
 // running primary, not a Ready Cluster. Before, the move waited for b to be
 // Ready, committed nothing and stood Failed until b was whole again.
 func TestReplaced_TheGroupLeavesARegionThatIsNotReady(t *testing.T) {
-	w, g := groupOf(t, false, "a", "a", "b")
-	s := &gapRun{}
-	w.setDesired("b")
-	s.ticks(w, g, policy, 100)
-	unhealthy(w, "b")
-	s.ticks(w, g, policy, 10)
-	before := len(w.commits)
-	w.setDesired("a")
-	s.ticks(w, g, policy, 400)
-	res := Plan(g, s.rec, w.view(), policy)
-	if bad := writersIn(w, g, "a"); len(bad) > 0 || res.Outcome != OutcomeConverged || len(w.untokened) > 0 {
-		t.Errorf("%v %v; %s: %s; %s", bad, w.untokened, res.Outcome, res.Message, commitsString(w.commits[before:]))
+	for _, moved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("b got its writer by a move %t", moved), func(t *testing.T) {
+			begin := "b"
+			if moved {
+				begin = "a"
+			}
+			w, g := groupOf(t, false, begin, "a", "b")
+			s := &gapRun{}
+			w.setDesired("b")
+			s.ticks(w, g, policy, 100)
+			unhealthy(w, "b")
+			s.ticks(w, g, policy, 10)
+			before := len(w.commits)
+			w.setDesired("a")
+			s.ticks(w, g, policy, 400)
+			res := Plan(g, s.rec, w.view(), policy)
+			if bad := writersIn(w, g, "a"); len(bad) > 0 || res.Outcome != OutcomeConverged || len(w.untokened) > 0 {
+				t.Errorf("%v %v; %s: %s; %s", bad, w.untokened, res.Outcome, res.Message, commitsString(w.commits[before:]))
+			}
+		})
 	}
 }
 
@@ -533,6 +541,26 @@ func TestReplaced_SentOnToAThirdRegion(t *testing.T) {
 				for on := 1; on <= 15; on += 2 {
 					all = append(all, order{regions: []string{"a", "b", "c"}, plain: plain, evs: []event{
 						{2, "down", "a"}, {2, "late", "a"}, {up, "up", "a"}, {up, "desire", "c"}, {up + on, "ontime", "a"}}})
+				}
+			}
+			orders(t, all)
+		})
+	}
+}
+
+// b writes after the loss of a, and the group is sent to c while a is silent. a is
+// back, still runs its primary and its Flux is late, and the group is sent home
+// before c has promoted. b's file names c by then, not b: it names a only when a
+// has been demoted, as it would from b itself. Before, a was given the token of
+// b's demotion while it ran its own primary, and what b had written was lost.
+func TestReplaced_SentToAThirdRegionThenHome(t *testing.T) {
+	for _, plain := range []bool{true, false} {
+		t.Run(fmt.Sprintf("without the peer rule %t", plain), func(t *testing.T) {
+			var all []order
+			for back := 61; back <= 68; back++ {
+				for on := 1; on <= 10; on += 3 {
+					all = append(all, order{regions: []string{"a", "b", "c"}, plain: plain, evs: []event{
+						{2, "down", "a"}, {2, "late", "a"}, {60, "desire", "c"}, {back, "up", "a"}, {back, "desire", "a"}, {back + on, "ontime", "a"}}})
 				}
 			}
 			orders(t, all)

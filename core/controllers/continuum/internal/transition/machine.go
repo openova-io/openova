@@ -672,8 +672,10 @@ func (e evaluator) eval(s step) evalResult {
 		// demoted. A region that comes back from a loss still runs its primary
 		// until its Flux has applied the files: given the token of this
 		// demotion before that, it records the token, never follows, and every
-		// write made here since is lost while the move reads as done.
-		if m.Stateful && !e.rec.LossMode && f.Fields.Primary == from && (want == to || restoring && rv.Reachable) {
+		// write made here since is lost while the move reads as done. The same
+		// holds where the file already names a third region, for a move that was
+		// replaced before that region promoted.
+		if m.Stateful && !e.rec.LossMode && (want == to && f.Fields.Primary != to || restoring && rv.Reachable && f.Fields.Primary == from) {
 			if why := notDemoted(m, from, to, e.v); why != "" {
 				return evalResult{msg: fmt.Sprintf("waiting: the database of %s is demoted in %s only when no other region runs a primary: %s", m.App, from, why), interruption: note}
 			}

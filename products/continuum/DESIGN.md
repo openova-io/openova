@@ -31,7 +31,15 @@ For a group (an Application and the governed Applications in its
 1. **traffic-off** — dependents first. A database is demoted only when the new
    primary's region shows that it runs no primary, and no other region that
    answers runs one: a region back from a loss keeps its primary until its Flux
-   has applied the files, and would record the token without following. Commit `openova.topology.primary: <to>`
+   has applied the files, and would record the token without following. The same
+   holds where a replaced move had already named a third region in that file.
+   While it waits, a database that is not demoted yet goes on writing; one that
+   this move or a replaced one has already demoted has no writer until the
+   target answers and the move goes on. A person who sets the Primary back to
+   the old region gets it back there, as long as no database of the group has
+   been named the primary in the target's file; after that the group waits for
+   the target, or leaves it as a lost region where automatic promotion is on.
+   Commit `openova.topology.primary: <to>`
    to the old primary's file. The chart scales the app down there and CNPG
    demotes the cluster. Wait: the live HelmRelease applied it and the CNPG
    Cluster published `status.demotionToken` (stateless: HelmRelease Ready).
