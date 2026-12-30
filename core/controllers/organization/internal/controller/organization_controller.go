@@ -713,10 +713,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// listeners, in every region. Every status this pass writes carries its
 	// outcome, TLSReady, read from the Certificate's own conditions.
 	tlsCond, tlsDegraded := r.tlsStep(ctx, &org)
+	// The console route. An Organization with a pool host says whether the route
+	// is in place, ConsoleRouteReady, in every status this pass writes.
+	routeConds, routeDegraded := r.reconcileConsoleServing(ctx, &org)
 	fail := func(reason, message string) (ctrl.Result, error) {
-		return r.fail(ctx, &org, reason, message, dnsCond, idCond, tlsCond)
+		return r.fail(ctx, &org, reason, message, append([]orgapi.Condition{dnsCond, idCond, tlsCond}, routeConds...)...)
 	}
-	consoleServingDegraded := r.reconcileConsoleServing(ctx, &org) || dnsDegraded || idDegraded || tlsDegraded
+	consoleServingDegraded := routeDegraded || dnsDegraded || idDegraded || tlsDegraded
 
 	// 1. Keycloak group (in the Sovereign realm).
 	kcAttrs := map[string][]string{
@@ -1215,6 +1218,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if ownCond, ok := r.ownDomainValidatedCondition(ctx, &org); ok {
 		conds = append(conds, ownCond)
 	}
+	conds = append(conds, routeConds...)
 	desired := orgapi.OrganizationStatus{
 		VCluster: vclusterStatusFor(org.Spec.Slug, r.HostCluster, vcPhase),
 		KeycloakGroup: orgapi.KeycloakGroupStatus{
@@ -1342,14 +1346,15 @@ func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organ
 // NEVER aborts the reconcile — the console edge must not gate on, nor be gated
 // by, the vCluster/app pipeline. It is a no-op when parentDomain is empty (the
 // Org has no public hostname yet → it is reached via the Sovereign-wide
-// `*.<sovFQDN>` tenant-wildcard route), so degraded stays false.
-func (r *Reconciler) reconcileConsoleServing(ctx context.Context, org *orgapi.Organization) (degraded bool) {
+// `*.<sovFQDN>` tenant-wildcard route), so degraded stays false and there is no
+// condition. Otherwise it returns the one condition ConsoleRouteReady.
+func (r *Reconciler) reconcileConsoleServing(ctx context.Context, org *orgapi.Organization) (conds []orgapi.Condition, degraded bool) {
 	log := r.Log.WithValues("organization", org.Name)
-	if _, err := r.reconcileTenantRoute(ctx, org); err != nil {
+	_, err := r.reconcileTenantRoute(ctx, org)
+	if err != nil {
 		log.Error(err, "tenant console HTTPRoute reconcile (transient — requeue)")
-		degraded = true
 	}
-	return degraded
+	return consoleRouteConditions(org, err), err != nil
 }
 
 // readyOrgMessage is the Organization's Ready=True condition message. It names

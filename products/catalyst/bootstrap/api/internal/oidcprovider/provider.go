@@ -111,8 +111,9 @@ type Provider struct {
 	SessionSubjectFromCookie func(*http.Request) (subject string, groups []string, err error)
 
 	// OrganizationConsole says whether host is the console of an Organization
-	// of this installation. Only such a host is asked for a session when the
-	// request names one (ConsoleParam). nil: no Organization console is asked.
+	// of this installation and is known to answer /oidc/auth. Only such a host
+	// is asked for a session when the request names one (ConsoleParam). nil: no
+	// Organization console is asked.
 	OrganizationConsole func(host string) bool
 
 	// codes is the in-memory single-use code store. Codes expire in 60s.
@@ -427,8 +428,9 @@ func writeTokenError(w http.ResponseWriter, status int, errCode, detail string) 
 // and the redirect_uri).
 //
 // organization comes from the request. It is used only when it is the console
-// of an Organization of this installation, so nobody can send a browser to a
-// host of their own with it; any other value counts as none.
+// of an Organization of this installation that is known to answer this step, so
+// nobody can send a browser to a host of their own with it, and nobody is sent
+// to a host that answers something else; any other value counts as none.
 func (p *Provider) withoutSession(host, organization, rawQuery string) string {
 	const path = "/oidc/auth?"
 	console, issuerHost := consoleOrigin(p.IssuerURL)

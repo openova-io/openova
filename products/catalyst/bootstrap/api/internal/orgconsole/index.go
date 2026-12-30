@@ -82,12 +82,16 @@ func (x *Index) Get(host string) (store.TenantRegistration, bool) {
 	return t, ok
 }
 
-// IsOrganization says whether host is the console host of an Organization of
-// this installation, written as the index writes it. It starts no rebuild: the
-// sign-in bridge asks it for a value that anybody may send.
-func (x *Index) IsOrganization(host string) bool {
+// ServesSignInStep says whether the sign-in bridge may send a browser to host:
+// host is written as the index writes it, is the console of an Organization,
+// and the Organization's object reports that this installation answers the
+// browser step there (servesSignInStep). A console known from a pipeline record
+// alone never qualifies: the platform writes no route for an Organization's own
+// domain, and its owner decides where that name points. It starts no rebuild:
+// the bridge asks it for a value that anybody may send.
+func (x *Index) ServesSignInStep(host string) bool {
 	t, ok := x.Get(host)
-	return ok && t.TenantKind == store.TenantKindOrg && t.Host == host
+	return ok && t.TenantKind == store.TenantKindOrg && t.Host == host && t.ServesSignInStep
 }
 
 // List returns every registration, ordered by host.
@@ -234,7 +238,8 @@ func (x *Index) Ensure(ctx context.Context, host string, src Sources, log *slog.
 // under the same parent zone as the console host (multi-domain Sovereign per
 // #825), falling back to the Sovereign FQDN for a single-domain Organization
 // (#804). Returns false when the record cannot name a console host or an
-// Organization.
+// Organization. It never sets ServesSignInStep: only the Organization's object
+// says what is served.
 func FromRecord(rec store.OrganizationProvisionRecord, host string) (store.TenantRegistration, bool) {
 	if strings.TrimSpace(host) == "" || strings.TrimSpace(rec.OrganizationID) == "" {
 		return store.TenantRegistration{}, false
@@ -307,7 +312,32 @@ func FromOrgCR(obj *unstructured.Unstructured) (store.TenantRegistration, bool) 
 		OrganizationNamespace: slug,
 		OrgKeycloakAdminURL:   fmt.Sprintf("http://keycloak-%s.%s.svc:8080", subdomain, slug),
 		OrgKeycloakRealmName:  realmName,
+		ServesSignInStep:      servesSignInStep(obj),
 	}, true
+}
+
+// servesSignInStep reads from the status of an Organization object whether its
+// console host answers the browser step of the sign-in bridge: the
+// organization-controller wrote the route with that step in every region
+// (ConsoleRouteReady) and the certificate is served in every region (TLSReady),
+// both for the object's present spec. A status of a controller that does not
+// write the step has no ConsoleRouteReady.
+func servesSignInStep(obj *unstructured.Unstructured) bool {
+	if seen, _, _ := unstructured.NestedInt64(obj.Object, "status", "observedGeneration"); seen != obj.GetGeneration() {
+		return false
+	}
+	route, tls := false, false
+	conds, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
+	for _, ci := range conds {
+		c, _ := ci.(map[string]any)
+		switch c["type"] {
+		case "ConsoleRouteReady":
+			route = c["status"] == "True"
+		case "TLSReady":
+			tls = c["status"] == "True"
+		}
+	}
+	return route && tls
 }
 
 // nested reads a string field of obj; absent or not a string reads "".

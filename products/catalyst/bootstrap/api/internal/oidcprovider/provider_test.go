@@ -286,6 +286,20 @@ func TestAuth_AForeignConsoleHostIsNotFollowed(t *testing.T) {
 	}
 }
 
+// While an Organization's console is not known to answer the step (a console on
+// the Organization's own domain, or a part of the installation of an earlier
+// release), a person who gets in with a session on the Sovereign's console
+// still gets in, and nobody is sent to the Organization's host.
+func TestAuth_AConsoleThatDoesNotServeTheStepLocksNobodyOut(t *testing.T) {
+	p := testProvider(testAPI)
+	p.OrganizationConsole = func(string) bool { return false }
+	hosts, end := walkAuth(t, p, authQuery()+"&"+ConsoleParam+"="+testOrgHost, testConsole)
+	if !slices.Equal(hosts, []string{"api.example.test", "console.example.test"}) {
+		t.Fatalf("hosts asked = %v, want the Sovereign's console alone", hosts)
+	}
+	assertCode(t, p, end.String())
+}
+
 // An installation without the index of its Organizations, or with one host for
 // the API and the console, answers as it does without the parameter.
 func TestAuth_TheParameterNeedsAnIndexAndTwoHosts(t *testing.T) {

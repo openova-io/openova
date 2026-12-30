@@ -604,7 +604,7 @@ func main() {
 				ExpectedClientSecret:     clientSecret,
 				Signer:                   signer,
 				SessionSubjectFromCookie: makeSessionValidator(signer, handler.SessionIssuer(), log),
-				OrganizationConsole:      tenants.IsOrganization,
+				OrganizationConsole:      tenants.ServesSignInStep,
 			}
 			log.Info("oidc-provider: routes wired", "issuer", issuerURL)
 		} else {
