@@ -38,7 +38,12 @@
   //                      host has not answered yet) and this page goes on
   //                      asking behind it.
   //   forwarding         nothing: it happens by itself.
-  //   failed             "Try again" and "Back to checkout".
+  //   failed             "Check again" alone. The order is paid, and only
+  //                      support can start its setup again: the button reads the
+  //                      status anew and goes on waiting once that has happened.
+  //                      No way back to checkout, where a second order under
+  //                      another address would be paid a second time.
+  //   no console address "Back to checkout".
   //
   // #5205 — the readiness probe used to `fetch(console.<slug>.<sov>/healthz,
   // {mode:'no-cors'})` DIRECTLY from the browser. A no-cors cross-origin
@@ -439,7 +444,11 @@
       <h1 class="text-xl font-bold text-[var(--color-text-strong)]">Provisioning didn't finish</h1>
       <p class="mt-2 text-sm text-[var(--color-text-dim)]">
         {failure}
-        Our team has been notified — you can try again or contact support.
+      </p>
+      <p class="mt-2 text-sm text-[var(--color-text-dim)]" data-testid="launching-failed-next">
+        Your order stays on record: please do not order or pay again. Write to
+        support, they can start the setup again. We email you when your
+        Organization is ready, and this page shows it too.
       </p>
       {#if stages.length > 0}
         <div class="mt-6 text-left">
@@ -453,14 +462,8 @@
           data-testid="launching-retry"
           class="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)]"
         >
-          Try again
+          Check again
         </button>
-        <a
-          href="/checkout"
-          class="inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--color-border)] px-5 py-2.5 text-sm font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface-hover)] no-underline"
-        >
-          Back to checkout
-        </a>
       </div>
     {:else}
       <!-- error: missing/invalid params -->
