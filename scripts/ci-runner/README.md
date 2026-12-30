@@ -218,7 +218,9 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
 
 - **Selection.** The paths the commit changed (first parent to it) against each workflow's
   `on.push` branches and paths (`ownci select -event push`). Those named in `push-run.txt` run, in
-  that order: `blueprint-release.yaml`, then the image builds with their deploy jobs.
+  that order: `blueprint-release.yaml`, then the image builds with their deploy jobs. The model
+  images (`mirror-model-images.yaml`) come before the first of them that runs the warm-up, which
+  stops the chain on a first-party image that is not published.
   `build-sovereign-ops.yaml` is one of them: it is the only writer of the sovereign-ops pin
   (kit slots 06c and 12b, the cutover chart, the harbor chart). Before FND-142 it was not run
   here, so the pin stayed on `f6f603d` (2 December), an image with three subcommands only

@@ -49,6 +49,10 @@ spec:
     spec:
       serviceAccountName: {{ include "bp-bge.fullname" . }}
       automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
