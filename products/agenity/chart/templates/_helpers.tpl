@@ -297,6 +297,21 @@ the render: the person who wrote it would only see a call time out.
 {{- end -}}
 
 {{- /*
+agenity.triedModels — the models that `helm test` asks (sources-answer.yaml), each as
+<source>/<model>, with a space between: those of the sources of the installation
+that have a key of their own. Empty when there is none, and then there is no test.
+*/ -}}
+{{- define "agenity.triedModels" -}}
+{{- $models := list -}}
+{{- range $entry := .Values.register -}}
+{{- if and (eq (toString $entry.kind) "provider") $entry.key_file $entry.models -}}
+{{- range $entry.models -}}{{- $models = append $models (printf "%s/%s" $entry.id .id) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.keys -}}{{- join " " $models -}}{{- end -}}
+{{- end -}}
+
+{{- /*
 agenity.toolsDir — the in-memory folder the tool-identity sidecar writes the
 tool bearer (bearer) and catalyst-api's signer key set (signers.jwks) into, by
 rename. The workspace container mounts it read-only.

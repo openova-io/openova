@@ -58,8 +58,20 @@ metadata:
     catalyst.openova.io/component: agenity-egress-netpol
 spec:
   endpointSelector:
+    {{- if include "agenity.triedModels" . }}
+    # The workspace, and the Pod of `helm test` that asks its models (sources-answer.yaml).
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - {{ include "agenity.name" . }}
+          - agenity-sources-answer
+    {{- else }}
     matchLabels:
       {{- include "agenity.selectorLabels" . | nindent 6 }}
+    {{- end }}
   {{- if $egress.denyCluster }}
   egressDeny:
     # Every Pod but the cluster DNS: those outside kube-system, and those in it
