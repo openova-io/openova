@@ -420,6 +420,8 @@ spec:
               value: {{ default "" $dz.consoleLBIP | quote }}
             - name: DELEGATED_ZONE_TTL
               value: {{ default 300 $dz.ttl | quote }}
+            - name: DELEGATED_ZONE_NEGATIVE_TTL
+              value: {{ default 60 $dz.negativeTtl | quote }}
             # An install waits for the parent's delegation; an upgrade reads it once.
             - name: DELEGATION_WAIT
               value: {{ ternary "true" "false" .Release.IsInstall | quote }}
@@ -624,7 +626,7 @@ spec:
               # server per region, ns1.<zone> to ns<N>.<zone>, the names the parent
               # writes (provisioner/delegation.go). At creation it gets its SOA
               # and its front doors; a zone that exists keeps its records and
-              # gets its NS set again. Then the glue of the parent's referral
+              # gets its NS set and its SOA again. Then the glue of the parent's referral
               # becomes the address of each name server in the zone. With one
               # region an install (DELEGATION_WAIT true) waits here for that
               # referral until 30 s before the Job's deadline and fails without
@@ -640,7 +642,10 @@ spec:
                 ns_records="${ns_records:+${ns_records},}$(rec "${n}")"
                 ns_names="${ns_names:+${ns_names},}\"${n}\""
               done
-              front="$(rr "${zone}." SOA "$(rec "ns1.${zone}. hostmaster.${zone}. 1 10800 3600 604800 ${ttl}")")"
+              # soa <serial>: the SOA whose TTL and last field are both the
+              # negative TTL.
+              soa() { ttl="${DELEGATED_ZONE_NEGATIVE_TTL}" rr "${zone}." SOA "$(rec "ns1.${zone}. hostmaster.${zone}. $1 10800 3600 604800 ${DELEGATED_ZONE_NEGATIVE_TTL}")"; }
+              front="$(soa 1)"
               if [ -n "${LB_IP}" ]; then
                 front="${front},$(rr "${zone}." A "$(rec "${LB_IP}")"),$(rr "*.${zone}." A "$(rec "${LB_IP}")")"
               fi
@@ -659,8 +664,19 @@ spec:
                   echo "  [OK]  zone ${zone} created, name servers${expected}"
                   ;;
                 409|412)
-                  echo "  [OK]  zone ${zone} exists (HTTP ${code}); its NS set is written again:${expected}"
-                  patch_zone "$(rr "${zone}." NS "${ns_records}")"
+                  echo "  [OK]  zone ${zone} exists (HTTP ${code}); its NS set and SOA are written again:${expected}"
+                  # The server counts the serial up from the one in the SOA it is
+                  # given: a lower one than the zone has would stop the transfer to
+                  # the other regions.
+                  printf 'header = "X-API-Key: %s"\n' "${key}" | curl -K - --silent --show-error \
+                    --output /tmp/zone-resp --max-time 10 "${api}/api/v1/servers/localhost/zones/${zone}.?rrsets=false"
+                  serial=$(sed -n 's/.*"serial": *\([0-9][0-9]*\).*/\1/p' /tmp/zone-resp | head -n 1)
+                  if [ -z "${serial}" ]; then
+                    echo "  [FAIL] the name server does not say the serial of zone ${zone}:"
+                    cat /tmp/zone-resp
+                    exit 1
+                  fi
+                  patch_zone "$(rr "${zone}." NS "${ns_records}"),$(soa "${serial}")"
                   ;;
                 *)
                   echo "  [FAIL] zone ${zone} HTTP ${code}:"

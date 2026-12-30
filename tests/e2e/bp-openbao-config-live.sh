@@ -66,10 +66,14 @@
 #       deletes the archive, after which it is gone.
 #   L11 SEC-259, against a REAL Kubernetes API (etcd and kube-apiserver of
 #       envtest, downloaded here) and the chart's own RBAC and admission
-#       policy: only kustomize-controller sets openova.io/tier on a
-#       Namespace (an identity that may write Namespaces and their status is
-#       refused adding, changing or creating with it, also through the status
-#       subresource, and may set another label); after one
+#       policy: only kustomize-controller sets openova.io/tier and
+#       openova.io/organization-kind on a Namespace (for each of the two, an
+#       identity that may write Namespaces, their status and finalize is
+#       refused adding, changing or creating with it, also through those
+#       subresources and by a server-side apply under Flux's field manager
+#       name; helm-controller is refused creating a Namespace with it; the
+#       identity may remove it, not put it back, and may set another label);
+#       after one
 #       tick of each reconciler logged in through Kubernetes auth, with a
 #       token of the audience its Pod mounts (read from the render, as is the
 #       audience of its role), roles openbao-config-admin and sso-configure
@@ -892,9 +896,11 @@ K=("$EB/kubectl" --kubeconfig /dev/null --server "https://127.0.0.1:$PK" --token
 for _ in $(seq 90); do "${K[@]}" get --raw /readyz >/dev/null 2>&1 && break; sleep 1; done
 "${K[@]}" get --raw /readyz >/dev/null 2>&1 || die "L11 kube-apiserver on :$PK did not become ready"
 KC=system:serviceaccount:flux-system:kustomize-controller   # the one writer of the label (labelWriters)
-INTRUDER=system:serviceaccount:orga:intruder                # may write Namespaces (RBAC), not the label
+HC=system:serviceaccount:flux-system:helm-controller        # Flux too, and no writer of the label
+INTRUDER=system:serviceaccount:orga:intruder               # may write Namespaces (RBAC), not the label
 "${K[@]}" create clusterrolebinding flux-kustomize-controller --clusterrole cluster-admin --serviceaccount flux-system:kustomize-controller >/dev/null
-"${K[@]}" create clusterrole namespace-writer --verb create,update,patch,get --resource namespaces,namespaces/status >/dev/null
+"${K[@]}" create clusterrole namespace-writer --verb create,update,patch,get --resource namespaces,namespaces/status,namespaces/finalize >/dev/null
+"${K[@]}" create clusterrolebinding flux-helm-controller --clusterrole cluster-admin --serviceaccount flux-system:helm-controller >/dev/null
 "${K[@]}" create clusterrolebinding namespace-writer --clusterrole namespace-writer --serviceaccount orga:intruder >/dev/null
 # The chart's own objects, as it renders them: the store's namespace read and the label's writer lock.
 helm template openbao "$CHART" --namespace openbao --show-only templates/auth-delegator-rbac.yaml > "$TMP/rbac.yaml"
@@ -917,19 +923,48 @@ for n in openbao/openbao openbao/openbao-config openbao/openbao-sso-configure or
   "${K[@]}" -n "${n%/*}" create serviceaccount "${n#*/}" >/dev/null
 done
 
-# (c) only the platform sets the label.
-if ! lbl "$INTRUDER" plain openova.io/tier=org && grep -q 'marks an Organization' "$TMP/label.err" \
-  && ! lbl "$INTRUDER" orgc openova.io/tier=org && grep -q 'marks an Organization' "$TMP/label.err" \
-  && ! "${K[@]}" --as "$INTRUDER" patch namespace plain --subresource=status --type=merge -p '{"metadata":{"labels":{"openova.io/tier":"org"}}}' >/dev/null 2>"$TMP/label.err" \
-  && grep -q 'marks an Organization' "$TMP/label.err" \
-  && ! printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: evil\n  labels:\n    openova.io/tier: org\n' | "${K[@]}" --as "$INTRUDER" create -f - >/dev/null 2>"$TMP/label.err" \
-  && grep -q 'marks an Organization' "$TMP/label.err"; then
-  pass "L11 an identity that may write Namespaces is refused the label: adding it, changing its value, creating a namespace with it, adding it through the status subresource"
-else
-  fail "L11 the intruder set the label, or was refused for another reason: $(cat "$TMP/label.err")"
-fi
-[ "$("${K[@]}" get namespace plain -o jsonpath='{.metadata.labels.openova\.io/tier}')" = "" ] && [ "$("${K[@]}" get namespace orgc -o jsonpath='{.metadata.labels.openova\.io/tier}')" = corporate ] \
-  || fail "L11 a refused request changed a label"
+# (c) only the platform sets the labels: the tier, and the Organization's kind,
+# by which bp-sso-bridge admits a namespace to the platform's realm.
+lbl "$KC" orgc openova.io/organization-kind=customer \
+  && pass "L11 kustomize-controller sets openova.io/organization-kind on orgc (customer)" || fail "L11 kustomize-controller was refused the kind label: $(cat "$TMP/label.err")"
+refused() { grep -q "label $1 of a Namespace marks an Organization" "$TMP/label.err"; }
+nsjson() { jq -n --arg n "$1" --arg k "$2" --arg v "$3" '{apiVersion: "v1", kind: "Namespace", metadata: {name: $n, labels: {($k): $v}}, spec: {finalizers: ["kubernetes"]}}' > "$TMP/ns.json"; }   # $1 ns $2 key $3 value
+deny() {  # $1 key  $2 the request in words  $3... the kubectl arguments
+  local key="$1" what="$2"; shift 2
+  if ! "${K[@]}" "$@" >/dev/null 2>"$TMP/label.err" && refused "$key"; then pass "L11 $what is refused $key"
+  else fail "L11 $what set $key, or was refused for another reason: $(cat "$TMP/label.err")"; fi
+}
+locked() {  # $1 key  $2 the value the intruder wants  $3 the value orgc has
+  local at="{.metadata.labels.${1//./\\.}}"
+  if ! lbl "$INTRUDER" plain "$1=$2" && refused "$1" \
+    && ! lbl "$INTRUDER" orgc "$1=$2" && refused "$1" \
+    && ! "${K[@]}" --as "$INTRUDER" patch namespace plain --subresource=status --type=merge -p "{\"metadata\":{\"labels\":{\"$1\":\"$2\"}}}" >/dev/null 2>"$TMP/label.err" \
+    && refused "$1" \
+    && ! printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: evil\n  labels:\n    %s: %s\n' "$1" "$2" | "${K[@]}" --as "$INTRUDER" create -f - >/dev/null 2>"$TMP/label.err" \
+    && refused "$1"; then
+    pass "L11 an identity that may write Namespaces is refused $1: adding it, changing its value, creating a namespace with it, adding it through the status subresource"
+  else
+    fail "L11 the intruder set $1, or was refused for another reason: $(cat "$TMP/label.err")"
+  fi
+  nsjson plain "$1" "$2"
+  deny "$1" "an update through the finalize subresource" --as "$INTRUDER" replace --raw /api/v1/namespaces/plain/finalize -f "$TMP/ns.json"
+  deny "$1" "a server-side apply under the field manager name kustomize-controller by another identity" --as "$INTRUDER" apply --server-side --field-manager kustomize-controller -f "$TMP/ns.json"
+  nsjson released "$1" "$2"
+  deny "$1" "helm-controller creating a Namespace" --as "$HC" create -f "$TMP/ns.json"
+  [ "$("${K[@]}" get namespace plain -o jsonpath="$at")" = "" ] && [ "$("${K[@]}" get namespace orgc -o jsonpath="$at")" = "$3" ] \
+    || fail "L11 a refused request changed $1"
+  # A removal is not judged: it takes a grant away. Only the platform puts the label back.
+  if "${K[@]}" --as "$INTRUDER" label namespace orgc "$1-" >/dev/null 2>"$TMP/label.err" && [ "$("${K[@]}" get namespace orgc -o jsonpath="$at")" = "" ]; then
+    pass "L11 an identity that may write Namespaces can remove $1"
+  else
+    fail "L11 the removal of $1 was refused or changed nothing: $(cat "$TMP/label.err")"
+  fi
+  deny "$1" "the same identity putting the removed label back" --as "$INTRUDER" label namespace orgc "$1=$3"
+  lbl "$KC" orgc "$1=$3" && [ "$("${K[@]}" get namespace orgc -o jsonpath="$at")" = "$3" ] \
+    && pass "L11 kustomize-controller puts $1 back" || fail "L11 kustomize-controller could not put $1 back: $(cat "$TMP/label.err")"
+}
+locked openova.io/tier org corporate
+locked openova.io/organization-kind internal customer
 lbl "$INTRUDER" orga team=blue && "${K[@]}" --as "$INTRUDER" create namespace free >/dev/null 2>&1 \
   && pass "L11 the same identity may set another label on orga and create a namespace without the label (the refusal is the policy's)" || fail "L11 the intruder could not write a Namespace at all: $(cat "$TMP/label.err")"
 
