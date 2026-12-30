@@ -177,8 +177,10 @@ func postVerdict(p *poster, context string, ex map[string]bool) error {
 	return nil
 }
 
-// runSupersede marks every status of an old head that has not ended as error "superseded":
-// a new head of the same pull request cancelled its run. Nothing is written on the new head.
+// runSupersede marks an old head as superseded: a new head of the same pull request cancelled its
+// run. It is one status, ci-gate; the checks that had not ended stay pending, and nothing reads them.
+// One for each check was about a hundred writes a head, and they spent the hourly budget of the login.
+// Nothing is written on the new head.
 func runSupersede(args []string) error {
 	fs := flag.NewFlagSet("supersede", flag.ContinueOnError)
 	repo := fs.String("repo", "openova-io/openova", "owner/name")
@@ -192,22 +194,10 @@ func runSupersede(args []string) error {
 	if *sha == "" || *by == "" {
 		return fmt.Errorf("supersede needs -sha and -by")
 	}
-	p := newPoster(*repo, *sha, *tokenFile, *dry)
-	all, err := p.latest()
-	if err != nil {
-		return err
-	}
 	short := *by
 	if len(short) > 12 {
 		short = short[:12]
 	}
-	for _, s := range all {
-		if s.State != "pending" {
-			continue
-		}
-		if err := p.post(s.Context, "error", "superseded by the new head "+short+": this run was cancelled", ""); err != nil {
-			fmt.Fprintln(os.Stderr, "ownci:", err)
-		}
-	}
-	return nil
+	p := newPoster(*repo, *sha, *tokenFile, *dry)
+	return p.post("ci-gate", "error", "superseded by the new head "+short+": this run was cancelled", "")
 }

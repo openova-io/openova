@@ -1,0 +1,20 @@
+{
+  "holds": "Every CloudNativePG Cluster of the kit render archives with the checksum settings and a pinned image, and waits for a login that reaches its namespace (of the QA test pair the settings and the image)",
+  "steps": [
+    {
+      "name": "Every CloudNativePG Cluster of the kit render archives with the checksum settings and a pinned image, and waits for a login that reaches its namespace (of the QA test pair the settings and the image)",
+      "run": [
+        "cnpg-backup -render \"$RUNNER_TEMP/kit-render\""
+      ],
+      "after": [
+        "kit-render | the kit at its value sets"
+      ]
+    },
+    {
+      "name": "Every CloudNativePG Cluster of a chart has a backup section, a schedule, the checksum settings, a wait for its login and a pinned image, and every kit release of such a chart gives it the bucket",
+      "run": [
+        "cnpg-backup"
+      ]
+    }
+  ]
+}

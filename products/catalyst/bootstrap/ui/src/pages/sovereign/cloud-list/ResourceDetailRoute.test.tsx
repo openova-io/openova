@@ -46,6 +46,7 @@ class FakeEventSource implements CapturedES {
     // instead of `this` (avoids the no-this-alias lint rule).
     captureES(this)
   }
+  addEventListener = () => {}
   close = () => {
     this.closed = true
   }

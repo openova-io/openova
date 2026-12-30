@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -13,10 +14,15 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	kfake "k8s.io/client-go/kubernetes/fake"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
 )
 
 const (
@@ -43,11 +49,19 @@ type sovereign struct {
 	router http.Handler
 	root   string // the deployment and job stores
 	seals  atomic.Int32
+	// status is the status document of the cutover, which the release writes.
+	status *corev1.ConfigMap
+	down   atomic.Bool // the cluster does not answer
+	log    logLines    // what the process writes
+	start  func()      // starts the process again on the same stores
 }
 
 func newSovereign(t *testing.T, parentJWK []byte) *sovereign {
 	t.Helper()
-	s := &sovereign{root: t.TempDir()}
+	s := &sovereign{root: t.TempDir(), status: &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "catalyst", Name: "self-sovereign-cutover-status"},
+		Data:       map[string]string{"custodyHolder": ""},
+	}}
 	keyFile := filepath.Join(t.TempDir(), "public.jwk")
 	if err := os.WriteFile(keyFile, parentJWK, 0o600); err != nil {
 		t.Fatal(err)
@@ -71,10 +85,20 @@ func newSovereign(t *testing.T, parentJWK []byte) *sovereign {
 	c := openbao.New(bao.URL, "test-token")
 	c.HTTP = bao.Client()
 
-	d := goldenDeps()
-	d.h = handler.New(d.log)
-	d.h.SetOpenBao(c)
-	s.router = buildRouter(d)
+	s.start = func() {
+		d := goldenDeps()
+		d.log = s.log.logger()
+		d.h = handler.New(d.log)
+		d.h.SetOpenBao(c)
+		d.parentGate = released.From(func() (kubernetes.Interface, error) {
+			if s.down.Load() {
+				return nil, errors.New("the cluster does not answer")
+			}
+			return kfake.NewSimpleClientset(s.status), nil
+		})
+		s.router = buildRouter(d)
+	}
+	s.start()
 	return s
 }
 
@@ -187,6 +211,45 @@ func TestParentCallsServeTheParent(t *testing.T) {
 				t.Error("an accepted call wrote nothing")
 			}
 		})
+	}
+}
+
+// TestParentCallsEndWithTheRelease: after the release each route answers 401
+// with the reason and writes nothing, also once the process has started again
+// and also on an installation that an earlier version released (custodyHolder
+// alone). While the release state cannot be read the call is refused too, with
+// the 503 the parent repeats.
+func TestParentCallsEndWithTheRelease(t *testing.T) {
+	parent, jwk := newParentSigner(t)
+	for _, route := range parentCallRoutes {
+		for name, mark := range map[string][2]string{
+			"access revoked":   {"release.access-revoke", "done"},
+			"key renewed":      {"release.session-key-renew", "done"},
+			"earlier version":  {"custodyHolder", "self"},
+			"state unreadable": {},
+		} {
+			t.Run(route.purpose+"/"+name, func(t *testing.T) {
+				s := newSovereign(t, jwk)
+				want, code := http.StatusUnauthorized, "released-from-parent"
+				if mark[0] == "" {
+					s.down.Store(true)
+					want, code = http.StatusServiceUnavailable, "release-state-unavailable"
+				} else {
+					s.status.Data[mark[0]] = mark[1]
+				}
+				for range 2 {
+					w := s.post(route.path, route.body, callToken(t, parent, parentCallFQDN, route.purpose, time.Minute))
+					var answer map[string]string
+					if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || w.Code != want || answer["error"] != code || answer["detail"] == "" {
+						t.Fatalf("%d %s, want %d %s", w.Code, w.Body.String(), want, code)
+					}
+					if got := s.written(t); len(got) != 0 {
+						t.Fatalf("a refused call wrote %v", got)
+					}
+					s.start()
+				}
+			})
+		}
 	}
 }
 

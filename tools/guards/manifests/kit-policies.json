@@ -1,0 +1,63 @@
+{
+  "holds": "Every workload of the kit is admitted by the policies that enforce after the window, and every kind a policy matches or looks up is granted to its controller",
+  "steps": [
+    {
+      "name": "Every workload of the kit is admitted by the policies that enforce after the window, and every kind a policy matches or looks up is granted to its controller",
+      "run": [
+        "kit-policies -kyverno \"$RUNNER_TEMP/kyverno-cli/kyverno\""
+      ],
+      "env": {
+        "PATH": "$RUNNER_TEMP/kit-helm:$PATH"
+      },
+      "after": [
+        "chart-strict-yaml | check"
+      ],
+      "tree": "charts"
+    },
+    {
+      "name": "The same at the values of two regions, primary",
+      "run": [
+        "kit-policies -kyverno \"$RUNNER_TEMP/kyverno-cli/kyverno\" -vars tests/fixtures/variables/today.env -vars tests/fixtures/variables/two-region-primary.env"
+      ],
+      "env": {
+        "PATH": "$RUNNER_TEMP/kit-helm:$PATH"
+      },
+      "after": [
+        "chart-strict-yaml | check"
+      ],
+      "tree": "charts"
+    },
+    {
+      "name": "The same at the values of two regions, secondary",
+      "run": [
+        "kit-policies -kyverno \"$RUNNER_TEMP/kyverno-cli/kyverno\" -vars tests/fixtures/variables/today.env -vars tests/fixtures/variables/two-region-secondary.env"
+      ],
+      "env": {
+        "PATH": "$RUNNER_TEMP/kit-helm:$PATH"
+      },
+      "after": [
+        "chart-strict-yaml | check"
+      ],
+      "tree": "charts"
+    },
+    {
+      "name": "The same with the capabilities a creation may switch on",
+      "run": [
+        "kit-policies -kyverno \"$RUNNER_TEMP/kyverno-cli/kyverno\" -vars tests/fixtures/variables/today.env -vars tests/fixtures/variables/model-plane.env"
+      ],
+      "env": {
+        "PATH": "$RUNNER_TEMP/kit-helm:$PATH"
+      },
+      "after": [
+        "chart-strict-yaml | check"
+      ],
+      "tree": "charts"
+    }
+  ],
+  "test": {
+    "env": {
+      "KIT_POLICIES_TOOLS": "required",
+      "PATH": "$RUNNER_TEMP/kyverno-cli:$RUNNER_TEMP/kit-helm:$PATH"
+    }
+  }
+}

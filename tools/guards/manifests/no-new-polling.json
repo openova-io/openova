@@ -1,0 +1,25 @@
+{
+  "holds": "No new polling loop",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "python3 scripts/check-no-new-polling.py --self-test"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "python3 scripts/check-no-new-polling.py"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    }
+  ]
+}

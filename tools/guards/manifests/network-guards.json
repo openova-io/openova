@@ -1,0 +1,17 @@
+{
+  "holds": "No file offends more than its baseline line allows",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "python3 scripts/check-network-guards.py self-test"
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "python3 scripts/check-network-guards.py check"
+      ]
+    }
+  ]
+}

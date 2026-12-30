@@ -1,39 +1,36 @@
 {{- /*
 Step 07 - parent-release (SOV-435).
 
-The command is parent-release of the platform's sovereign-ops image
-(core/cmd/sovereign-ops/internal/release). It runs after ownership-pivot and
-before egress-block-test, and ends the parent's hold on the Sovereign in four
-sub-steps it records in the cutover's status ConfigMap (release.<name>: done):
+The command is parent-release of the platform's sovereign-ops image (core/cmd/sovereign-ops/internal/release). It runs
+after ownership-pivot and before egress-block-test, and ends the parent's hold on the Sovereign in five sub-steps it
+records in the cutover's status ConfigMap (release.<name>: done):
 
   credential-revoke  the plan gate and a probe of the own key. Mode supplied ends
                      no key and reads one of the Sovereign in every region's
                      bootstrap Secret. Mode minted puts the own key there, waits
                      for the drivers (bringup) and revokes the bootstrap key.
-  access-revoke      the parent-bootstrap ServiceAccount, its token and its
-                     ClusterRoleBinding are deleted in every region, and the
-                     handover-peer token of each peer region is issued anew and
-                     stored in this region's OpenBao.
+  access-revoke      each further region gets the installation's own login
+                     region-peer (kept in OpenBao) and is reached with it; then
+                     parent-bootstrap goes in every region and handover-peer in
+                     each further one, which must refuse the parent's login.
+  session-key-renew  the console API makes a new key for its sessions: one signed
+                     before is refused in every region.
   release-call       one call to the parent's finalise endpoint with the custody
                      bundle's release token, once every cloud's state is planned
                      in the own bucket; the custody report is stored in OpenBao
                      and a key the parent goes on knowing is marked as shared.
-  custody-proof      the bootstrap key is rejected (mode minted), the parent's
-                     ServiceAccount is absent in every region, its report holds
-                     nothing and no Secret of any region carries a parent
-                     credential. Only then is custodyHolder: self written. The
-                     custody bundle is kept: the cutover's retry and its
-                     internal trigger read it until the chain is complete; its
-                     deletion is recorded as owed (custodyBundleDeletionOwed).
+  custody-proof      the bootstrap key is rejected (mode minted), no account of
+                     the parent is left in any region, its report holds nothing
+                     and no Secret carries a parent credential. Only then is
+                     custodyHolder: self written. The custody bundle is kept
+                     for the cutover's retry and its trigger until the chain is
+                     complete: custodyBundleDeletionOwed records the deletion.
 
-A failure before release-call leaves the hand-over where it was, and a repeat
-run continues from the first sub-step that does not hold. The step reads the
-bootstrap cloud key through the API server into memory (the Secret is in
-flux-system) and the peer regions' kubeconfigs from the optional Secret of
-secondaryRegions.kubeconfigSecretName; every other value comes from OpenBao,
-logged in with the token of audience openbao of the sovereign-ops
-ServiceAccount (rbac.yaml). Its last line is the result line
-{"command","result","evidence","error"}; exit 75 means a transient failure.
+A failure before release-call leaves the hand-over where it was, and a repeat run continues from the first sub-step that
+does not hold. The step reads the bootstrap cloud key through the API server into memory (the Secret is in flux-system)
+and the peer regions' kubeconfigs from the optional Secret of secondaryRegions.kubeconfigSecretName; every other value
+comes from OpenBao, logged in with the token of audience openbao of the sovereign-ops ServiceAccount (rbac.yaml). Its
+last line is the result line {"command","result","evidence","error"}; exit 75 means a transient failure.
 */ -}}
 {{- $deadline := add (int .Values.stepTimeouts.parentReleaseSeconds) (int .Values.stepTimeouts.parentReleasePropagateSeconds) }}
 {{- if le (int .Values.stepTimeouts.parentReleaseSeconds) 0 }}
@@ -73,6 +70,8 @@ data:
           - --openbao-jwt=/var/run/secrets/openbao/token
           - --bootstrap-credentials-secret=flux-system/{{ .Values.ownershipPivot.cloudCredentialsSecretName }}
           - --kubeconfig-dir=/secondary-kubeconfigs
+          - --peer-kubeconfigs-secret={{ .Values.secondaryRegions.kubeconfigSecretName }}
+          - --catalyst-api-url={{ .Values.egressTest.independenceProof.apiURL }}
           - --propagate-deadline={{ int .Values.stepTimeouts.parentReleasePropagateSeconds }}s
         volumeMounts:
           - {name: work, mountPath: /work}

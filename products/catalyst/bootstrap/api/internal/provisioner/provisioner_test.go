@@ -1,12 +1,12 @@
 // Package provisioner — unit tests for Request.Validate.
 //
 // Covers the per-provider rework:
-//   1. Empty Regions falls back to the legacy singular fields (back-compat
-//      path used by handler/load_test.go and any pre-rework wizard payload).
-//   2. Non-empty Regions mirrors Regions[0] into the legacy singular fields
-//      so writeTfvars()'s single-region apply path keeps working.
-//   3. Per-region validation errors fire (provider, cloudRegion,
-//      controlPlaneSize required; workerSize required when workerCount > 0).
+//  1. Empty Regions falls back to the legacy singular fields (back-compat
+//     path used by handler/load_test.go and any pre-rework wizard payload).
+//  2. Non-empty Regions mirrors Regions[0] into the legacy singular fields
+//     so writeTfvars()'s single-region apply path keeps working.
+//  3. Per-region validation errors fire (provider, cloudRegion,
+//     controlPlaneSize required; workerSize required when workerCount > 0).
 package provisioner
 
 import (
@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -54,13 +55,13 @@ func validBase() Request {
 	return Request{
 		// #4706 — deliberate single-region validation shape (the BCP
 		// default is multi-region; implicit 1-region is rejected).
-		BcpTopology:            BcpTopologySingleRegion,
-		OrgName:                "ACME",
-		OrgEmail:               "ops@acme.io",
-		SovereignFQDN:          "acme.openova.io",
-		Provider: "hetzner",
-		Credentials: map[string]string{"hcloud_token": "TEST-TOKEN-NOT-REAL", "hcloud_project_id": "test-project"},
-		SSHPublicKey:           "ssh-ed25519 AAAA test-not-a-real-key",
+		BcpTopology:   BcpTopologySingleRegion,
+		OrgName:       "ACME",
+		OrgEmail:      "ops@acme.io",
+		SovereignFQDN: "acme.openova.io",
+		Provider:      "hetzner",
+		Credentials:   map[string]string{"hcloud_token": "TEST-TOKEN-NOT-REAL", "hcloud_project_id": "test-project"},
+		SSHPublicKey:  "ssh-ed25519 AAAA test-not-a-real-key",
 		// HarborRobotToken — issue #557 tightened Validate() to require
 		// this on every Request (Inviolable Principle #11: every Sovereign
 		// image pull MUST go through harbor.openova.io; falling through to
@@ -437,13 +438,13 @@ func TestWriteTfvars_OmitsEmptySingularSizes(t *testing.T) {
 	// set explicitly to 2 (the wizard default). Every required identity
 	// + secret field populated so writeTfvars can run.
 	req := Request{
-		SovereignFQDN:    "otech85.omani.works",
-		OrgName:          "Acme",
-		OrgEmail:         "ops@acme.io",
-		Provider: "hetzner",
-		Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
-		Region:           "fsn1",
-		WorkerCount:      2,
+		SovereignFQDN: "otech85.omani.works",
+		OrgName:       "Acme",
+		OrgEmail:      "ops@acme.io",
+		Provider:      "hetzner",
+		Credentials:   map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
+		Region:        "fsn1",
+		WorkerCount:   2,
 		// ControlPlaneSize / WorkerSize intentionally empty.
 	}
 	if err := writeTfvars(dir, req); err != nil {
@@ -486,13 +487,13 @@ func TestWriteTfvars_RegionsOfARequestWithoutRegions(t *testing.T) {
 	defer os.RemoveAll(dir)
 
 	req := Request{
-		SovereignFQDN:    "otech86.omani.works",
-		OrgName:          "Acme",
-		OrgEmail:         "ops@acme.io",
-		Provider: "hetzner",
-		Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
-		Region:           "fsn1",
-		WorkerCount:      2,
+		SovereignFQDN: "otech86.omani.works",
+		OrgName:       "Acme",
+		OrgEmail:      "ops@acme.io",
+		Provider:      "hetzner",
+		Credentials:   map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
+		Region:        "fsn1",
+		WorkerCount:   2,
 		// Regions intentionally nil — the legacy singular path.
 	}
 	if err := writeTfvars(dir, req); err != nil {
@@ -538,8 +539,8 @@ func TestWriteTfvars_EmitsSingularSizesWhenSet(t *testing.T) {
 		SovereignFQDN:    "otech85.omani.works",
 		OrgName:          "Acme",
 		OrgEmail:         "ops@acme.io",
-		Provider: "hetzner",
-		Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
+		Provider:         "hetzner",
+		Credentials:      map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
 		Region:           "fsn1",
 		ControlPlaneSize: "cpx52",
 		WorkerSize:       "cpx41",
@@ -583,13 +584,13 @@ func TestWriteTfvars_QAFixtures_DefaultDisabled(t *testing.T) {
 	defer os.RemoveAll(dir)
 
 	req := Request{
-		SovereignFQDN:    "acme-customer.openova.io",
-		OrgName:          "Acme",
-		OrgEmail:         "ops@acme.io",
-		Provider: "hetzner",
-		Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
-		Region:           "fsn1",
-		WorkerCount:      2,
+		SovereignFQDN: "acme-customer.openova.io",
+		OrgName:       "Acme",
+		OrgEmail:      "ops@acme.io",
+		Provider:      "hetzner",
+		Credentials:   map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
+		Region:        "fsn1",
+		WorkerCount:   2,
 		// QATestEnabled intentionally false (customer Sovereign).
 	}
 	if err := writeTfvars(dir, req); err != nil {
@@ -655,14 +656,14 @@ func TestWriteTfvars_QAFixtures_EnabledDerivesNamespaceAndOrg(t *testing.T) {
 			defer os.RemoveAll(dir)
 
 			req := Request{
-				SovereignFQDN:    tc.fqdn,
-				OrgName:          "QA",
-				OrgEmail:         "qa@openova.io",
-				Provider: "hetzner",
-				Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
-				Region:           "fsn1",
-				WorkerCount:      2,
-				QATestEnabled:    true,
+				SovereignFQDN: tc.fqdn,
+				OrgName:       "QA",
+				OrgEmail:      "qa@openova.io",
+				Provider:      "hetzner",
+				Credentials:   map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
+				Region:        "fsn1",
+				WorkerCount:   2,
+				QATestEnabled: true,
 			}
 			if err := writeTfvars(dir, req); err != nil {
 				t.Fatalf("writeTfvars: %v", err)
@@ -730,11 +731,11 @@ func TestWriteTfvars_FireCutoverOnHandover_DecoupledFromQA(t *testing.T) {
 		SovereignFQDN:         "prod-sovereign.omani.works",
 		OrgName:               "Prod",
 		OrgEmail:              "ops@omani.works",
-		Provider: "hetzner",
-		Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
+		Provider:              "hetzner",
+		Credentials:           map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
 		Region:                "fsn1",
 		WorkerCount:           2,
-		QATestEnabled:         false, // PROD-cert Sovereign — NO qaFixtures, NO staging certs.
+		QATestEnabled:         false,         // PROD-cert Sovereign — NO qaFixtures, NO staging certs.
 		FireCutoverOnHandover: boolPtr(true), // ...but DO auto-fire the cutover on handover.
 	}
 	if err := writeTfvars(dir, req); err != nil {
@@ -777,8 +778,8 @@ func TestWriteTfvars_QAFixtures_OperatorOverrideWins(t *testing.T) {
 		SovereignFQDN:       "omantel.biz",
 		OrgName:             "QA",
 		OrgEmail:            "qa@openova.io",
-		Provider: "hetzner",
-		Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
+		Provider:            "hetzner",
+		Credentials:         map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
 		Region:              "fsn1",
 		WorkerCount:         2,
 		QATestEnabled:       true,
@@ -803,7 +804,6 @@ func TestWriteTfvars_QAFixtures_OperatorOverrideWins(t *testing.T) {
 		t.Errorf("qa_organization: operator override must win, got %q", v)
 	}
 }
-
 
 // Zero-touch default (founder 2026-11-06): a prov that does not mention
 // the flag auto-fires the cutover; only an explicit false opts out.
@@ -993,6 +993,99 @@ func TestAddVariablesIfMissing(t *testing.T) {
 			t.Errorf("a variables value that is not an object was accepted")
 		}
 	})
+}
+
+// The hours before the parent lets go: the key stands in the document only when
+// they are not 0, a kept file keeps its own value and is not written again for
+// a key it rightly lacks.
+func TestReleaseAfterHoursInTheVariablesDocument(t *testing.T) {
+	const apiURL, key = "https://console.parent.example.org/sovereign", "PARENT_RELEASE_AFTER_HOURS"
+	req := Request{SovereignFQDN: "alpha.example.org"}
+	plain, err := childVariables(req, apiURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := plain[key]; ok {
+		t.Errorf("the document of a request without hours holds %s=%q", key, v)
+	}
+	req.ReleaseAfterHours = 10
+	held, err := childVariables(req, apiURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held[key] != "10" || len(held) != len(plain)+1 {
+		t.Errorf("%s=%q in a document of %d keys, want 10 and one key more than the %d without", key, held[key], len(held), len(plain))
+	}
+	req.ReleaseAfterHours = 25
+	if _, err := childVariables(req, apiURL); err == nil {
+		t.Error("a document with 25 hours was built")
+	}
+
+	kept := func(doc map[string]string, hours HoldHours) (string, bool) {
+		t.Helper()
+		old, _ := json.Marshal(map[string]any{"catalyst_api_url": apiURL, "variables": doc})
+		path := filepath.Join(t.TempDir(), "tofu.auto.tfvars.json")
+		if err := os.WriteFile(path, old, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := addVariablesIfMissing(path, Request{SovereignFQDN: req.SovereignFQDN, ReleaseAfterHours: hours}); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Clean(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed struct {
+			Variables map[string]string `json:"variables"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		return parsed.Variables[key], string(raw) != string(old)
+	}
+	if v, written := kept(plain, 10); v != "" || written {
+		t.Errorf("a complete document without the key: %s=%q, written again: %v", key, v, written)
+	}
+	if v, written := kept(held, 0); v != "10" || written {
+		t.Errorf("a complete document with the key: %s=%q, written again: %v", key, v, written)
+	}
+	delete(plain, "REGISTRY_PATH_NODE_ARTIFACTS")
+	if v, _ := kept(plain, 10); v != "10" {
+		t.Errorf("an older document brought to the contract: %s=%q, want the 10 of the request", key, v)
+	}
+}
+
+// A create states whole hours from 0 to 24; anything else is answered with 422
+// before the rest of the request is judged. Without the field nothing changes.
+func TestAdmitRequestReleaseAfterHours(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want HoldHours
+		ok   bool
+	}{
+		{`{}`, 0, true}, {`{"releaseAfterHours":null}`, 0, true}, {`{"releaseAfterHours":0}`, 0, true},
+		{`{"releaseAfterHours":1}`, 1, true}, {`{"releaseAfterHours":24}`, 24, true},
+		{`{"releaseAfterHours":-1}`, -1, false}, {`{"releaseAfterHours":25}`, 25, false},
+		{`{"releaseAfterHours":1.5}`, -1, false}, {`{"releaseAfterHours":"x"}`, -1, false},
+		{`{"releaseAfterHours":"5"}`, -1, false}, {`{"releaseAfterHours":true}`, -1, false},
+		{`{"releaseAfterHours":[1]}`, -1, false}, {`{"releaseAfterHours":99999999999999999999}`, -1, false},
+	} {
+		var req Request
+		if err := json.Unmarshal([]byte(tc.body), &req); err != nil {
+			t.Errorf("%s: the decoder refuses it: %v", tc.body, err)
+			continue
+		}
+		if req.ReleaseAfterHours != tc.want {
+			t.Errorf("%s reads as %d, want %d", tc.body, req.ReleaseAfterHours, tc.want)
+		}
+		code, err := AdmitRequest(&req) // an otherwise empty request: 400 once the hours are admitted
+		if tc.ok && code != http.StatusBadRequest {
+			t.Errorf("%s: %d %v, want the 400 of the empty request", tc.body, code, err)
+		}
+		if !tc.ok && (code != http.StatusUnprocessableEntity || err == nil || !strings.Contains(err.Error(), "releaseAfterHours must be a whole number of hours from 0 to 24")) {
+			t.Errorf("%s: %d %v, want 422 with the reason", tc.body, code, err)
+		}
+	}
 }
 
 // AIP-321: the two model keys of a child's variables document, every cell of

@@ -1,0 +1,57 @@
+{
+  "holds": "Deleted paths stay deleted, and the counts of the tree that may only fall do",
+  "steps": [
+    {
+      "name": "Self-test of the guard (every rule can fail)",
+      "run": [
+        "python3 scripts/check-repo-hygiene.py --self-test"
+      ]
+    },
+    {
+      "name": "Deleted paths stay deleted",
+      "run": [
+        "python3 scripts/check-repo-hygiene.py paths"
+      ]
+    },
+    {
+      "name": "No compiled program is tracked",
+      "run": [
+        "python3 scripts/check-repo-hygiene.py binaries"
+      ]
+    },
+    {
+      "name": "The session tree does not grow",
+      "run": [
+        "python3 scripts/check-repo-hygiene.py sessions"
+      ]
+    },
+    {
+      "name": "No Kyverno engine at 1.20 or later while a legacy policy is in a chart template",
+      "run": [
+        "bash scripts/check-kyverno-legacy-policies.sh --self-test",
+        "bash scripts/check-kyverno-legacy-policies.sh"
+      ]
+    },
+    {
+      "name": "Kit slot 27a reads the policy values document and passes the hand-over variable",
+      "run": [
+        "python3 scripts/check-policy-wiring.py --self-test",
+        "python3 scripts/check-policy-wiring.py"
+      ]
+    },
+    {
+      "name": "The word sandbox outside docs only becomes rarer",
+      "run": [
+        "python3 scripts/check-sandbox-word.py --self-test",
+        "python3 scripts/check-sandbox-word.py --base HEAD^1"
+      ]
+    },
+    {
+      "name": "Every job that pushes to main pushes with the release-writer key",
+      "run": [
+        "python3 scripts/check-bot-writers.py --self-test",
+        "python3 scripts/check-bot-writers.py --base HEAD^1"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "holds": "Every kit release that renders a SecretProviderClass waits for bp-secrets-store-csi, and its kit holds that release and what it depends on",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "kit-spc-depends"
+      ],
+      "env": {
+        "PATH": "$RUNNER_TEMP/kit-helm:$PATH"
+      },
+      "after": [
+        "chart-strict-yaml | check"
+      ],
+      "tree": "charts"
+    }
+  ],
+  "test": {
+    "env": {
+      "KIT_SPC_DEPENDS_TOOLS": "required",
+      "PATH": "$RUNNER_TEMP/kit-helm:$PATH"
+    }
+  }
+}

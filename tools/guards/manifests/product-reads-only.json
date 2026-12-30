@@ -1,0 +1,16 @@
+{
+  "holds": "G-P6: what a product chart renders with its default and test values holds no ClusterRole, ClusterRoleBinding or binding to a ClusterRole, no wildcard and no verb but get, list and watch",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "product-reads-only"
+      ]
+    }
+  ],
+  "test": {
+    "env": {
+      "PRODUCT_READS_ONLY_TOOLS": "required"
+    }
+  }
+}
