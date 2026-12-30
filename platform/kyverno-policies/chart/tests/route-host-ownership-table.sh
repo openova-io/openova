@@ -7,11 +7,35 @@
 # It writes one HTTPRoute of the namespace acme for each line into a folder of its own and
 # runs `kyverno test` on it with the policy and the Gateways of tests/route-host-ownership.
 #
-# Usage: bash route-host-ownership-table.sh    Exit code: 0 pass, 1 a line is decided otherwise.
+# Usage:
+#   bash route-host-ownership-table.sh          run the test on the chart above this file
+#   bash route-host-ownership-table.sh <chart>  run the test on that chart directory
+#
+# The judge is scripts/run-policy-chart-tests.sh (workflow policy-chart-tests),
+# which calls this file with no argument and has the engine's CLI: there a
+# missing kyverno is exit 2. The workflow Chart tests (PR) calls every
+# tests/*.sh of a changed chart with the chart directory and installs helm
+# and yq only: there a missing kyverno prints one SKIP line and exits 0.
+#
+# Exit code: 0 pass (or the SKIP above). 1 a line is decided otherwise. 2 wrong usage,
+# or no kyverno when called with no argument.
 set -euo pipefail
 export LC_ALL=C
-SUITE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/route-host-ownership"
 TAG="[route-host-ownership-table]"
+CHART="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+if [ ! -d "$CHART" ]; then
+  echo "usage: bash route-host-ownership-table.sh [<chart>]"
+  exit 2
+fi
+if ! command -v kyverno >/dev/null; then
+  if [ "$#" -gt 0 ]; then
+    echo "$TAG SKIP kyverno is not on the PATH; scripts/run-policy-chart-tests.sh judges this test with the engine's CLI"
+    exit 0
+  fi
+  echo "$TAG kyverno is not on the PATH"
+  exit 2
+fi
+SUITE="$CHART/tests/route-host-ownership"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 cp "$SUITE"/crd-*.yaml "$SUITE/cluster-resources.yaml" "$SUITE/policy.yaml" "$TMP/"
