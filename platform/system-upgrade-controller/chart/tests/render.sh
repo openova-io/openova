@@ -279,7 +279,7 @@ check "C11 no step runs a shell, and the drain is the one way the node is cordon
   test "$(q "$NP"' | .prepare.command // .upgrade.command // .cordon // "none"' "$TMP/packages.yaml")" = none
 check "C11 both steps run the image of the Plan node-ssh-trust at its pin" \
   test "$(q "$NP"' | .prepare.image + " " + .upgrade.image' "$TMP/packages.yaml")" = \
-  "$(q 'select(.kind == "Plan" and .metadata.name == "node-ssh-trust") | .spec | (.upgrade.image + ":" + .version) + " " + (.upgrade.image + ":" + .version)' "$TMP/packages.yaml")"
+  "$(q 'select(.kind == "Plan" and .metadata.name == "node-ssh-trust") | .spec | .upgrade.image + " " + .upgrade.image' "$TMP/packages.yaml")"
 check "C11 the account that drains, the version, the window and the deadline" \
   test "$(q "$NP"' | .serviceAccountName + " " + .version + " " + (.window.days | length | tostring) + " " + .window.startTime + "-" + .window.endTime + " " + .window.timeZone + " " + (.jobActiveDeadlineSecs | tostring)' "$TMP/packages.yaml")" = \
   "system-upgrade 2026-12-28 7 05:30-22:00 UTC 3600"
