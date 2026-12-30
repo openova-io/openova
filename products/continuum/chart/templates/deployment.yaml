@@ -128,6 +128,11 @@ spec:
               value: {{ .Values.continuum.rebootAgent.holdTTLSeconds | quote }}
             - name: REBOOT_WAIT_SECONDS
               value: {{ .Values.continuum.rebootAgent.waitSeconds | quote }}
+            # The region whose Git server Continuum commits to. No write waits
+            # for a standby there: with that region gone nobody could take the
+            # wait back. Empty = not known, and then no write waits either.
+            - name: GIT_WRITER_REGION_ID
+              value: {{ $writer | quote }}
             {{- if $lease }}
             - name: WITNESS_URL
               value: {{ $wl.witnessURL | trim | quote }}

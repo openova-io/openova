@@ -2,6 +2,7 @@ package transition
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -193,6 +194,30 @@ func (r *Record) closeSteps(now time.Time) {
 // Plan evaluates one group. rec is the persisted record of the group's
 // current or last transition (nil when none was ever started).
 func Plan(g Group, rec *Record, v View, p Policy) Result {
+	return withStandbys(plan(g, rec, v, p), g, v, p)
+}
+
+// PlanBlocked evaluates a group that must not move because of why, which lies
+// outside its own files (a neighbour, a file that does not parse): its record
+// stands, and the writers' synchronous standbys are judged as in Plan.
+func PlanBlocked(g Group, rec *Record, v View, p Policy, why string) Result {
+	return withStandbys(Result{Outcome: OutcomeBlocked, Message: why, Record: paused(rec, v, p)}, g, v, p)
+}
+
+// withStandbys adds what holds in every state of a group: a writer stops waiting
+// for a standby that is gone, and the conditions say what is not protected. A
+// commit of the plan itself goes first; the release then follows it.
+func withStandbys(res Result, g Group, v View, p Policy) Result {
+	if res.Commit == nil {
+		if res.Commit = releaseStanding(g, v, p); res.Commit != nil {
+			res.Message += "; committed: " + res.Commit.Reason
+		}
+	}
+	res.StandbyReleased, res.StandbyWaiting = standbyReleased(g, v, p), standbyWaiting(g, v)
+	return res
+}
+
+func plan(g Group, rec *Record, v View, p Policy) Result {
 	res := Result{}
 	if len(g.Members) == 0 {
 		res.Outcome, res.Message = OutcomeBlocked, "group has no members"
@@ -262,7 +287,7 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 	case committed == desired && overtaken(g, rec, committed, v):
 		if second := secondPrimary(g, desired, v); second != "" {
 			res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
-			res.Message = fmt.Sprintf("two databases may run as the primary: every region file names %s, and its database runs as the primary, but %s. Nothing is committed, and the recorded move (%s) stays open. Read the database in every region before anything is changed in Git", desired, second, rec.ID)
+			res.Message = fmt.Sprintf("two databases may run as the primary: every region file names %s, and its database runs as the primary, but %s. No move is committed, and the recorded move (%s) stays open. Read the database in every region before anything is changed in Git", desired, second, rec.ID)
 			return res
 		}
 		rec = paused(rec, v, p).clone()
@@ -279,7 +304,7 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 		if l, d := lost(v, desired, p); l {
 			if !p.mayMoveOnLoss(desired) {
 				res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
-				res.Message = fmt.Sprintf("primary region %s unreachable for %s; autoPromoteOnRegionLoss=false and the writer is not promoted away from it — nothing committed (restore the region, promote the writer, or change Primary in placement)", desired, d.Round(time.Second))
+				res.Message = fmt.Sprintf("primary region %s unreachable for %s; autoPromoteOnRegionLoss=false and the writer is not promoted away from it — no move is committed (restore the region, promote the writer, or change Primary in placement)", desired, d.Round(time.Second))
 				return res
 			}
 			survivor := ""
@@ -297,6 +322,9 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 			rec = &Record{ID: fmt.Sprintf("%s-to-%s-%d", desired, survivor, v.Now.Unix()), From: desired, To: survivor, StartedAt: ts(v.Now), LossMode: true}
 		} else {
 			res.Outcome, res.Message, res.Record = OutcomeConverged, "every region file names "+desired, paused(rec, v, p)
+			if res.Commit = askStanding(g, desired, v, p); res.Commit != nil {
+				res.Message += "; " + res.Commit.Reason
+			}
 			return res
 		}
 	default:
@@ -306,7 +334,7 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 			// say where the writer is now: a move it knows nothing of is
 			// under way. Taking its From would promote without a token.
 			res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
-			res.Message = fmt.Sprintf("region files disagree on the primary, and %s. Nothing is committed. Find the region whose database is the running primary and name it in every region file in Git; the move then starts from there", unexplained)
+			res.Message = fmt.Sprintf("region files disagree on the primary, and %s. No move is committed. Find the region whose database is the running primary and name it in every region file in Git; the move then starts from there", unexplained)
 			return res
 		}
 		if from == "" {
@@ -320,10 +348,22 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 				}
 			}
 		}
+		// A planned move demotes the writer first. A target that does not
+		// follow the writer could then not promote with its token, and the
+		// group would have no writer: such a move is not begun.
+		if why := targetNotFollowing(g, from, desired, v); why != "" {
+			res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
+			res.Message = fmt.Sprintf("the move from %s to %s is not begun: %s", from, desired, why)
+			if res.Commit = askStanding(g, from, v, p); res.Commit != nil {
+				res.Message += "; " + res.Commit.Reason
+			}
+			return res
+		}
 		// from == desired (re-targeted back to where the writer still is):
 		// traffic-off is a no-op and the remaining cells re-commit every
 		// file to it.
-		rec = &Record{ID: fmt.Sprintf("%s-to-%s-%d", from, desired, v.Now.Unix()), From: from, To: desired, StartedAt: ts(v.Now)}
+		rec = &Record{ID: fmt.Sprintf("%s-to-%s-%d", from, desired, v.Now.Unix()), From: from, To: desired, StartedAt: ts(v.Now),
+			HandOver: handOver(g, rec, from, v), Demotions: unpromoted(g, rec, from, v)}
 	}
 	rec = rec.clone()
 	res.Record = rec
@@ -461,8 +501,86 @@ func paused(rec *Record, v View, p Policy) *Record {
 	return c
 }
 
+// handOver is what a move out of region from takes over from old, the move it
+// replaces. A group moves member by member: when old is called back, some
+// members already write in from, and others are demoted in old's region and not
+// promoted in from yet, whether from's file says so already or not. Promoting
+// those without the token of that demotion could lose the last writes of their
+// old writer.
+func handOver(g Group, old *Record, from string, v View) map[string]string {
+	if old == nil {
+		return nil
+	}
+	tokens := old.HandOver
+	if old.From != from {
+		tokens = old.Tokens
+	}
+	var out map[string]string
+	for _, m := range g.Members {
+		tok, f := tokens[m.Key()], v.Files[m.Key()][from].Fields
+		if !m.Stateful || tok == "" || f.Primary == from && f.PromotionToken != tok {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[m.Key()] = tok
+	}
+	return out
+}
+
+// unpromoted are the members that old, a move to region from because the other
+// one was lost, had not promoted there when it was replaced: its file in from may
+// name from already while Flux there has not applied it. They are promoted in
+// from first, as old would have done, with a token only where old knew one
+// (handOver): a demotion token in their Cluster's status is of an earlier move.
+// When old, a planned move out of from too, is replaced before it promoted those
+// in from, they are promoted there first still.
+func unpromoted(g Group, old *Record, from string, v View) map[string]Demotion {
+	if old == nil {
+		return nil
+	}
+	var out map[string]Demotion
+	add := func(m Member) {
+		if out == nil {
+			out = map[string]Demotion{}
+		}
+		out[m.Key()] = Demotion{Restoring: true}
+	}
+	if !old.LossMode && old.From == from {
+		for _, m := range g.Members {
+			if old.Demotions[m.Key()].Restoring {
+				add(m)
+			}
+		}
+		return out
+	}
+	if !old.LossMode || old.To != from {
+		return nil
+	}
+	for _, m := range g.Members {
+		if f := v.Files[m.Key()][from]; !m.Stateful || !f.Exists || f.Fields.Primary == from && old.did(PhaseDataPrimary, m) {
+			continue
+		}
+		add(m)
+	}
+	return out
+}
+
+// did says whether the step phase of m has succeeded in r.
+func (r *Record) did(phase string, m Member) bool {
+	id := step{phase, m}.id()
+	for _, a := range r.Activity {
+		if a.ID == id {
+			return a.State == StateSucceeded
+		}
+	}
+	return false
+}
+
 func (r *Record) clone() *Record {
 	c := *r
+	c.HandOver = maps.Clone(r.HandOver)
 	c.Activity = append([]Activity(nil), r.Activity...)
 	if r.GateHeld != nil {
 		c.GateHeld = map[string]int64{}
@@ -530,36 +648,71 @@ func (e evaluator) eval(s step) evalResult {
 		if !f.Exists {
 			return evalResult{done: true, msg: "no file in " + from}
 		}
-		// The old primary's file names the new primary — unless the demotion
-		// is being issued again and the old primary is restored first.
-		d := e.rec.Demotions[m.Key()]
-		want, why := to, "stop traffic and demote in the old primary"
+		ms, rv := e.obs(m, from)
+		// The old primary's file names the new primary, unless its Cluster has
+		// to run a primary first: because the demotion is issued again, or
+		// because the move this one replaced had not promoted it there yet.
+		// Until then a demotion token in its status is of an earlier demotion:
+		// CNPG keeps it until the Cluster is primary again, and promotes with
+		// the newest one only.
+		d, last := e.rec.Demotions[m.Key()], e.rec.HandOver[m.Key()]
+		restoring := !e.rec.LossMode && (d.Restoring || last != "")
+		fields, why := regionfile.TransitionFields{Primary: to}, "stop traffic and demote in the old primary"
 		var note *Interruption
-		if d.Restoring {
-			want, why = from, fmt.Sprintf("restore the old primary, so that CNPG can demote a running primary (the demotion is issued again, attempt %d of %d)", d.Attempts, ReissueAttempts)
+		switch {
+		case !restoring:
+		case d.Attempts > 0:
+			fields.Primary, why = from, fmt.Sprintf("restore the old primary, so that CNPG can demote a running primary (the demotion is issued again, attempt %d of %d)", d.Attempts, ReissueAttempts)
 			note = e.reissued(m, from, d)
+		default:
+			fields, why = regionfile.TransitionFields{Primary: from, PromotionToken: last}, "promote it here first: the move that was replaced had not done so yet, and only a running primary can be demoted"
 		}
-		if f.Fields.Primary != want {
-			r := e.commit(m, from, regionfile.TransitionFields{Primary: want}, why)
+		want := fields.Primary
+		// The writer is demoted only when every other region has read back as
+		// demoted. A region that comes back from a loss still runs its primary
+		// until its Flux has applied the files: given the token of this
+		// demotion before that, it records the token, never follows, and every
+		// write made here since is lost while the move reads as done. The same
+		// holds where the file already names a third region, for a move that was
+		// replaced before that region promoted.
+		if m.Stateful && !e.rec.LossMode && (want == to && f.Fields.Primary != to || restoring && rv.Reachable && f.Fields.Primary == from) {
+			if why := notDemoted(m, from, to, e.v); why != "" {
+				return evalResult{msg: fmt.Sprintf("waiting: the database of %s is demoted in %s only when no other region runs a primary: %s", m.App, from, why), interruption: note}
+			}
+		}
+		// A region that does not answer is never named the primary.
+		if f.Fields.Primary != want && (!restoring || rv.Reachable) {
+			if want == to {
+				delete(e.rec.HandOver, m.Key()) // it may have promoted with it
+			} else if r := otherPrimary(m, from, e.v); r != "" {
+				return evalResult{msg: fmt.Sprintf("waiting: the database of %s in %s still runs as a primary; it is promoted in %s only when that has ended", m.App, r, from), interruption: note}
+			}
+			r := e.commit(m, from, fields, why)
 			r.interruption = note
 			return r
 		}
 		if e.rec.LossMode {
 			return evalResult{done: true, msg: fmt.Sprintf("region %s lost — demotion skipped; it rejoins as a replica from Git when it returns", from)}
 		}
-		ms, rv := e.obs(m, from)
 		if !rv.Reachable {
 			if l, dur := lost(e.v, from, e.p); l {
 				if e.p.mayMoveOnLoss(from) {
-					if d.Restoring {
-						// Never promote elsewhere while the lost region's
-						// file names itself primary: it would come back a
-						// second writer. Name the new primary there first.
-						d.Restoring = false
-						e.setDemotion(m, d)
-						return e.commit(m, from, regionfile.TransitionFields{Primary: to}, "the old primary's region was lost while its demotion was issued again; its file names the new primary again before the promotion")
-					}
 					e.rec.LossMode = true
+					if f.Fields.Primary != to {
+						// Never promote elsewhere while the lost region's
+						// file names another primary: naming itself, it
+						// would come back a second writer; naming a third
+						// region (a move there was replaced before it
+						// promoted), its files would disagree when it is
+						// back, and the group would stand Blocked without a
+						// writer. Name the new primary there first.
+						if d.Restoring {
+							d.Restoring = false
+							e.setDemotion(m, d)
+						}
+						delete(e.rec.HandOver, m.Key()) // it may have promoted with it
+						return e.commit(m, from, regionfile.TransitionFields{Primary: to}, "the old primary's region was lost before its demotion; its file names the new primary again before the promotion")
+					}
 					return evalResult{done: true, msg: fmt.Sprintf("region %s unreachable for %s — promoting without a demotion token (autoPromoteOnRegionLoss, or the writer promoted away from it)", from, dur.Round(time.Second))}
 				}
 				return evalResult{msg: fmt.Sprintf("region %s unreachable for %s; autoPromoteOnRegionLoss=false — waiting for the region", from, dur.Round(time.Second)), interruption: note}
@@ -572,16 +725,27 @@ func (e evaluator) eval(s step) evalResult {
 		if ms.AppliedPrimary != want {
 			return evalResult{msg: fmt.Sprintf("waiting: Flux has not applied primary=%s in %s (live HelmRelease says %q)", want, from, ms.AppliedPrimary), interruption: note}
 		}
-		if d.Restoring {
-			// The demotion is committed once more only when the old
-			// primary's Cluster runs a primary again: only a running
-			// primary's demotion yields a token.
-			if !ms.DB.Found || !ms.DB.Primary || !ms.DB.Ready || ms.DB.RunningPrimary != True || ms.DB.Switching {
-				return evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster %s in %s to run a primary again before the demotion is issued once more (phase %q)", ms.DB.Cluster, from, ms.DB.Phase), interruption: note}
+		if restoring {
+			// The demotion is committed only when the old primary's Cluster
+			// runs a primary: only a running primary's demotion yields a
+			// token, and only then is the token of an earlier one gone. It
+			// needs no Cluster whose every instance runs (Ready), also when it
+			// is issued again: a group leaves a region where one instance is
+			// gone for good.
+			if !ms.DB.Found || !ms.DB.Primary || ms.DB.RunningPrimary != True || ms.DB.Switching ||
+				ms.DB.DemotionToken != "" || last != "" && ms.DB.LastPromotionToken != last {
+				return evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster %s in %s to run a primary before its demotion is committed (phase %q)", ms.DB.Cluster, from, ms.DB.Phase), interruption: note}
 			}
-			d.Restoring = false
-			e.setDemotion(m, d)
-			r := e.commit(m, from, regionfile.TransitionFields{Primary: to}, fmt.Sprintf("stop traffic and demote in the old primary (issued again, attempt %d of %d)", d.Attempts, ReissueAttempts))
+			if d.Restoring {
+				d.Restoring = false
+				e.setDemotion(m, d)
+			}
+			delete(e.rec.HandOver, m.Key()) // handed over
+			why := "stop traffic and demote in the old primary"
+			if d.Attempts > 0 {
+				why += fmt.Sprintf(" (issued again, attempt %d of %d)", d.Attempts, ReissueAttempts)
+			}
+			r := e.commit(m, from, regionfile.TransitionFields{Primary: to}, why)
 			r.interruption = note
 			return r
 		}
@@ -620,7 +784,14 @@ func (e evaluator) eval(s step) evalResult {
 				return evalResult{msg: "waiting: no demotion token recorded for " + m.App}
 			}
 		}
-		want := regionfile.TransitionFields{Primary: to, PromotionToken: tok}
+		if from == to {
+			tok = e.rec.HandOver[m.Key()]
+		}
+		// A writer promoted because its peer region is lost must not wait for
+		// a standby there: that is part of the promotion's own commit. The
+		// steady state takes it back when the peer follows (standbyFence).
+		_, gone := e.standbyGone(m, to)
+		want := regionfile.TransitionFields{Primary: to, PromotionToken: tok, PeerStandby: declared(m, to, e.v) && !gone}
 		if f.Fields.Primary != to || (tok != "" && f.Fields.PromotionToken != tok) {
 			return e.commit(m, to, want, "promote in the new primary")
 		}
@@ -638,8 +809,12 @@ func (e evaluator) eval(s step) evalResult {
 			if tok != "" && ms.DB.LastPromotionToken != tok {
 				return evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster %s in %s has not promoted with the demotion token yet (phase %q)", ms.DB.Cluster, to, ms.DB.Phase)}
 			}
-			if !ms.DB.Primary || !ms.DB.Ready {
-				return evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster %s in %s not a Ready primary (phase %q)", ms.DB.Cluster, to, ms.DB.Phase)}
+			// A running primary is enough: the members above it have no writer
+			// until this step ends, and an instance that is gone for good
+			// would keep the Cluster from ever being Ready. traffic-on asks
+			// for Ready.
+			if !ms.DB.Primary || !ms.DB.Ready && ms.DB.RunningPrimary != True {
+				return evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster %s in %s runs no primary yet (phase %q)", ms.DB.Cluster, to, ms.DB.Phase)}
 			}
 		}
 		if !ms.ReleaseReady {

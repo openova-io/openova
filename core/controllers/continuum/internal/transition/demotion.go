@@ -16,8 +16,10 @@ import (
 //
 // demotionPending recognises that state from the Cluster's own status — the
 // spec names another primary, the instances are reported and none runs a
-// primary, no switch is in progress, the Cluster is Ready, no token — and
-// once it has held for DemotionLostAfter, it issues the demotion again: the
+// primary, no switch is in progress, no token — and once it has held for
+// DemotionLostAfter, it issues the demotion again. Whether every instance runs
+// (Ready) is not asked: in a region where one is gone for good the Cluster is
+// never Ready, and the member would stay without a writer. Issued again, the
 // old primary's file names the old primary again (CNPG promotes its own
 // standby: it holds every write, the new region never accepted one), and when
 // its Cluster runs a primary the demotion is committed once more, which CNPG
@@ -52,7 +54,7 @@ func (e evaluator) reissued(m Member, from string, d Demotion) *Interruption {
 func (e evaluator) demotionPending(m Member, from string, ms MemberStatus, d Demotion) evalResult {
 	db := ms.DB
 	wait := evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster %s in %s has not published status.demotionToken (phase %q)", db.Cluster, from, db.Phase)}
-	lostNow := db.Ready && !db.Primary && !db.Switching && db.RunningPrimary == False
+	lostNow := !db.Primary && !db.Switching && db.RunningPrimary == False
 	if !lostNow {
 		if d.LostSince != "" || d.Exhausted {
 			d.LostSince, d.Exhausted = "", false

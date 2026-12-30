@@ -2561,6 +2561,16 @@ Test harness lives at the D31 acceptance test (PR #2075).
 1. Every region runs the earlier version.
 2. No move runs: every region file of the group's Applications names the same primary, and that region's database is the running primary.
 
+This concerns more than the groups that have moved. Every database whose chart declares the standby rule of ADR-0062 is marked within minutes of the upgrade, also an idle one. If the step is forgotten, nothing is seen at first; when a region is lost, the surviving region promotes none of those databases. In a clone of each repository that holds region files, on `main`, first list the marks, then delete them:
+
+```bash
+git grep -l 'moved-to-continuum-leases' -- '*continuum/transitions/*.yaml'
+git rm -- <each file of a group for which both conditions hold>
+git commit -m "continuum: remove the hand-over marks after the rollback" && git push origin main
+```
+
+The step is done when the first command prints nothing. A push that is refused because `main` moved: pull, list again, repeat.
+
 In the middle of a move do not delete the mark: the earlier version does not see the record and the demotion token of that move. Install the newer version again, let the move finish, then roll back. A later upgrade hands the lease over again; the lease that the branch still holds from before is ignored.
 
 **A move that is stuck and still renews on `main`.** A move that was already running at the upgrade keeps its lease on `main` until it ends. If it does not end, each renewal (about two a minute, also when the move is Failed) is a commit on `main`, and the other changes of that Organization wait. You see that it is this when all three hold:
@@ -2605,6 +2615,12 @@ If the group is `TransitionFailed` after case 1 and the message still speaks of 
 Required pattern: lease-based failover with cloud-witness. DMZ data plane over public IPs with WireGuard encryption (never RFC1918 tunnels depending on cloud-provider VPC peering).
 
 **A failed version upgrade of such an Application does not return to the old version by itself.** This holds for an `active-hot-standby` or `active-passive` Application that a `Continuum` governs. Which region is the Primary is a value of its release, so a rollback would also undo a move of the Primary. Flux tries the failed upgrade again one minute after each failure, on the state it reached. The way back is a change of the desired state: set `spec.blueprintRef.version` of the `Application` to the old version; Flux then upgrades to that one. While a try runs, up to 15 minutes, the Application reads `Provisioning`; the cause of the failure before stands in the condition `Released` of the `HelmRelease`, in the region where it fails. An Application of another placement keeps Flux's rollback.
+
+**Writes wait and nothing ends it.** The Continuum of a shared database says `StandbyWaiting` for longer than `regionLossSeconds`. Three causes have no bound of their own:
+
+- The message says "does not say whether its standbys follow": the writer's metrics cannot be read. A sovereign-admin takes `peerStandby` out of the region file of the WRITER's region, by one commit in the writer's Gitea. The step, what it costs and when the value returns are in `platform/postgres/README.md`.
+- The message says "runs as a primary too": two regions run a primary. Do not take the value out before a person has decided which of the two stays: the writer would confirm alone beside the other.
+- The Git server does not answer. No step of the product ends the wait then: bring Git back first.
 
 ### 6.3 cnpg-pair Blueprint (PR #2071)
 
