@@ -285,10 +285,6 @@ func (h *Handler) AuthHandover(w http.ResponseWriter, r *http.Request) {
 		// callers (curl / health probes / API clients with explicit
 		// `Accept: application/json`) keep the legacy 401 JSON contract that
 		// auth_handover_test.go pins.
-		//
-		// Caught live on omantel.biz 2026-05-07 (TC-004): pasting
-		// https://console.<sov>/auth/handover with no token returned raw
-		// JSON to the browser, breaking the seamless-handover UX promise.
 		if wantsHTML(r) {
 			http.Redirect(w, r, "/auth/handover-error?reason=missing_token", http.StatusFound)
 			return
@@ -342,6 +338,8 @@ func (h *Handler) AuthHandover(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.log.Warn("auth_handover: token refused", "err", err)
 		switch {
+		case released.Page(err) != "" && wantsHTML(r):
+			http.Redirect(w, r, released.Page(err), http.StatusFound)
 		case errors.Is(err, released.ErrReleased):
 			writeAuthError(w, released.ErrReleased.Error())
 		case errors.Is(err, released.ErrUnknown):

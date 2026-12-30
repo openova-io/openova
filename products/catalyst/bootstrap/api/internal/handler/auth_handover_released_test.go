@@ -22,10 +22,11 @@ func TestAuthHandover_EndsWithTheRelease(t *testing.T) {
 		gate error
 		want int
 		body string
+		page string
 	}{
-		"before the release":     {nil, http.StatusFound, ""},
-		"after the release":      {released.ErrReleased, http.StatusUnauthorized, released.ErrReleased.Error()},
-		"the state is not known": {errors.New("no answer"), http.StatusServiceUnavailable, released.ErrUnknown.Error()},
+		"before the release":     {nil, http.StatusFound, "", ""},
+		"after the release":      {released.ErrReleased, http.StatusUnauthorized, released.ErrReleased.Error(), "released"},
+		"the state is not known": {errors.New("no answer"), http.StatusServiceUnavailable, released.ErrUnknown.Error(), "release-state-unknown"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, own := supportSessionSetup(t)
@@ -50,6 +51,16 @@ func TestAuthHandover_EndsWithTheRelease(t *testing.T) {
 				return w
 			}
 			w := ask()
+			// A browser gets the page that says why, and no session.
+			browser := httptest.NewRequest(http.MethodGet, "/auth/handover?token="+token, nil)
+			browser.Header.Set("Accept", "text/html,*/*;q=0.8")
+			if c.page != "" {
+				seen := httptest.NewRecorder()
+				h.AuthHandover(seen, browser)
+				if at := seen.Header().Get("Location"); seen.Code != http.StatusFound || at != "/auth/handover-error?reason="+c.page || findLiveCookie(seen.Result().Cookies(), "catalyst_session") != nil {
+					t.Fatalf("a browser gets %d to %q", seen.Code, at)
+				}
+			}
 			if c.body == "" {
 				if w.Code != c.want {
 					t.Fatalf("status = %d, want %d: %s", w.Code, c.want, w.Body.String())

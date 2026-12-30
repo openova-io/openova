@@ -23,6 +23,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
 )
 
 const (
@@ -50,6 +51,7 @@ func newFixture(t *testing.T, user, injected string) *fixture {
 		t.Setenv("CATALYST_HANDOVER_PUBKEY_SECRET_"+env, "")
 	}
 	f := &fixture{keyPath: filepath.Join(t.TempDir(), "private.pem")}
+	t.Setenv("CATALYST_HANDOVER_SIGNER_PATH", f.keyPath)
 	var err error
 	if f.signer, err = handoverjwt.LoadOrGenerate(f.keyPath, "", testIssuer, 0); err != nil {
 		t.Fatal(err)
@@ -187,6 +189,35 @@ func TestAnOlderSessionIsRefusedAfterTheRenewal(t *testing.T) {
 	code, two, msg := f.call(t, "projected")
 	if code != http.StatusOK || two.Replaced != one.Key || f.accepted(first) || f.accepted(second) || !f.accepted(f.session(t)) {
 		t.Fatalf("a second run = %d %s, %+v", code, msg, two)
+	}
+}
+
+// TestTheRenewalMarksTheRelease: after it the parent is refused also when the
+// status document of the cutover is a new one that says nothing.
+func TestTheRenewalMarksTheRelease(t *testing.T) {
+	f := newFixture(t, testCaller, parentKey)
+	empty := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "catalyst", Name: "self-sovereign-cutover-status"}}
+	if err := f.cluster.Tracker().Add(empty); err != nil {
+		t.Fatal(err)
+	}
+	gate := released.From(func() (kubernetes.Interface, error) { return f.cluster, nil })
+	if err := gate(context.Background()); err != nil {
+		t.Fatalf("before the renewal: %v", err)
+	}
+	if code, _, msg := f.call(t, "projected"); code != http.StatusOK {
+		t.Fatalf("renew = %d %s", code, msg)
+	}
+	if err := gate(context.Background()); !errors.Is(err, released.ErrReleased) {
+		t.Fatalf("after the renewal: %v", err)
+	}
+}
+
+func TestAMarkThatCannotBeWrittenKeepsThePresentKey(t *testing.T) {
+	f := newFixture(t, testCaller, parentKey)
+	t.Setenv("CATALYST_HANDOVER_SIGNER_PATH", filepath.Join(t.TempDir(), "absent", "private.pem"))
+	id := f.signer.KeyID()
+	if code, _, msg := f.call(t, "projected"); code != http.StatusInternalServerError || msg != "renewal-failed" || f.signer.KeyID() != id {
+		t.Fatalf("renew = %d %s", code, msg)
 	}
 }
 

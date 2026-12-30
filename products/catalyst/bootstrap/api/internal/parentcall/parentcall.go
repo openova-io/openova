@@ -8,16 +8,19 @@
 // parent's public key, which verifies the token of the sign-in hand-over. The
 // same key verifies these four calls: the parent signs one short-lived token
 // per request, for one Sovereign (audience) and one route (purpose), and the
-// route answers 401 to everything else before its handler reads a byte. After the
-// release of the Sovereign the parent's token opens none of them
-// (internal/released).
+// route answers 401 to everything else before a byte of the body is read. After
+// the release of the Sovereign the parent's token opens none of them
+// (internal/released): that gate is asked before the body is read and again
+// after it, and only then does the handler see the request.
 package parentcall
 
 import (
+	"bytes"
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -46,6 +49,13 @@ const ttl = 5 * time.Minute
 
 // leeway is the clock difference between the two machines that is accepted.
 const leeway = 30 * time.Second
+
+// maxBody is the largest body of the four calls: the provisioning archive.
+const maxBody = 64 << 20
+
+// bodyTime is how long the body of one call may take to arrive. A variable
+// for the tests only.
+var bodyTime = 2 * time.Minute
 
 type claims struct {
 	jwt.RegisteredClaims
@@ -131,22 +141,58 @@ func (v Verifier) Only(purpose Purpose) func(http.Handler) http.Handler {
 					"the token is not a valid token of the parent for this route", err)
 				return
 			}
-			gate := v.Gate
-			if gate == nil {
-				gate = released.InCluster
+			if !v.open(w, r, purpose) {
+				return
 			}
-			if err := gate(r.Context()); errors.Is(err, released.ErrReleased) {
-				v.refuse(w, r, purpose, http.StatusUnauthorized, "released-from-parent",
-					released.ErrReleased.Error(), nil)
+			body, err := readBody(w, r)
+			if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
+				v.refuse(w, r, purpose, http.StatusRequestEntityTooLarge, "body-too-large",
+					fmt.Sprintf("the body of this call may hold %d bytes", tooLarge.Limit), err)
 				return
 			} else if err != nil {
-				v.refuse(w, r, purpose, http.StatusServiceUnavailable, "release-state-unavailable",
-					"whether this Sovereign is released from its parent cannot be read now: repeat the call", err)
+				v.refuse(w, r, purpose, http.StatusRequestTimeout, "body-incomplete",
+					"the body did not arrive in time: repeat the call", err)
 				return
 			}
+			if !v.open(w, r, purpose) {
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// open asks whether the parent may still act here and refuses the call when it
+// may not, or when that cannot be known.
+func (v Verifier) open(w http.ResponseWriter, r *http.Request, purpose Purpose) bool {
+	gate := v.Gate
+	if gate == nil {
+		gate = released.InCluster
+	}
+	err := gate(r.Context())
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, released.ErrReleased):
+		v.refuse(w, r, purpose, http.StatusUnauthorized, "released-from-parent",
+			released.ErrReleased.Error(), nil)
+	default:
+		v.refuse(w, r, purpose, http.StatusServiceUnavailable, "release-state-unavailable",
+			"whether this Sovereign is released from its parent cannot be read now: repeat the call", err)
+	}
+	return false
+}
+
+// readBody reads the whole body within bodyTime.
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	rc := http.NewResponseController(w)
+	timed := rc.SetReadDeadline(time.Now().Add(bodyTime)) == nil // not every writer has one
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if timed && err == nil {
+		err = rc.SetReadDeadline(time.Time{}) // the connection may carry another request
+	}
+	return body, err
 }
 
 func verify(raw string, key *rsa.PublicKey, own string, purpose Purpose) error {
