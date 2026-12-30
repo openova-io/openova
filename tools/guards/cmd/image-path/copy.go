@@ -22,6 +22,7 @@ type copier struct {
 	src, dst     *client
 	whole        *client // dst with the time of a whole copy, to read a layer
 	ghcr, origin *url.URL
+	dir          string // this run's own folder
 	authfile     string
 	copyLimit    time.Duration
 	limit        time.Duration // the time the reads of one image have, a copy aside
@@ -78,7 +79,7 @@ func runOriginCopy(ctx context.Context, args []string, in io.Reader, stdout, std
 	settle := fs.Duration("settle", 5*time.Minute, "how long the pull-through project may take to keep a layer it was asked for")
 	settleEvery := fs.Duration("settle-every", 5*time.Second, "how often that is read again")
 	pause := fs.Duration("retry-pause", time.Second, "the pause before a failed request is sent again, doubled each time")
-	limit := fs.Duration("image-limit", 5*time.Minute, "the time all reads of one image have, a copy and the wait for -settle aside")
+	limit := fs.Duration("image-limit", 15*time.Minute, "the time all reads of one image have, a copy and the wait for -settle aside")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || *origin == "" || *parallel < 1 {
 		sayln(stdout, "ORIGIN-COPY CANNOT READ: usage: image-path origin-copy -origin <scheme://host> [-ghcr <scheme://host>] < refs")
 		return 2
@@ -107,6 +108,7 @@ func runOriginCopy(ctx context.Context, args []string, in io.Reader, stdout, std
 		return 2
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
+	c.dir = dir
 	c.authfile, err = writeAuthfile(dir, map[string][2]string{
 		c.ghcr.Host:   {os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN")},
 		c.origin.Host: {os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN")},
@@ -195,7 +197,8 @@ func (c *copier) one(ref string) copied {
 		if p.through {
 			return c.fill(ref, p, dst.pass == "", gone, digest)
 		}
-		// ghcr's own image, without a blob of it: copy it again.
+		// ghcr's own image, without a blob of it: copy it again. skopeo also
+		// brings a child of the index that this read did not look at.
 	default:
 		return copied{line: fmt.Sprintf("CANNOT READ %s: the origin %s answered http=%d", ref, c.origin, got.status), code: 2}
 	}
@@ -203,7 +206,78 @@ func (c *copier) one(ref string) copied {
 	if err != nil {
 		return copied{line: fmt.Sprintf("COPY FAILED %s: %v: %s", ref, err, words), code: 1}
 	}
+	sent, err := c.resend(p)
+	switch {
+	case err != nil:
+		return copied{line: fmt.Sprintf("COPY FAILED %s: %v", ref, err), code: 1}
+	case sent > 0:
+		return copied{line: fmt.Sprintf("COPIED %s %s (%d blob(s) sent again)", ref, digest, sent), wrote: true}
+	}
 	return copied{line: fmt.Sprintf("COPIED %s %s", ref, digest), wrote: true}
+}
+
+// resend reads the image skopeo has just copied and sends each blob the origin
+// still does not serve: skopeo skips a blob the origin says it has, also one the
+// origin only remembers. It says how many it sent. An image the origin does not
+// serve at all is left for origin-has to name.
+func (c *copier) resend(p place) (int, error) {
+	base := c.origin.String()
+	dst, done := c.dst.within(c.limit)
+	defer done()
+	got, err := pull(dst, base, p.origin, p.reference)
+	if err != nil {
+		return 0, fmt.Errorf("the copy could not be read again: %w", err)
+	}
+	if got.status != http.StatusOK || got.noAmd64 {
+		return 0, nil
+	}
+	gone, err := dst.lacks(base, p.origin, got.image)
+	if err != nil {
+		return 0, fmt.Errorf("the copy could not be read again: %w", err)
+	}
+	if gone.none() {
+		return 0, nil
+	}
+	blobs := gone.layers
+	if gone.config != "" {
+		blobs = append([]string{gone.config}, blobs...)
+	}
+	for _, b := range blobs {
+		if err := c.sendBlob(p, b); err != nil {
+			return 0, fmt.Errorf("the origin does not serve %s, and blob %s could not be sent again: %w", gone, short(b), err)
+		}
+	}
+	again, stop := c.dst.within(c.limit)
+	defer stop()
+	left, err := again.lacks(base, p.origin, got.image)
+	if err != nil {
+		return 0, fmt.Errorf("the copy could not be read again: %w", err)
+	}
+	if !left.none() {
+		return 0, fmt.Errorf("the origin took %d blob(s) again and still does not serve %s", len(blobs), left)
+	}
+	return len(blobs), nil
+}
+
+// sendBlob reads one blob whole from ghcr and uploads it to the origin.
+func (c *copier) sendBlob(p place, digest string) error {
+	file := filepath.Join(c.dir, strings.NewReplacer("/", "_", ":", "_").Replace(p.origin+"@"+p.reference+"@"+digest))
+	defer func() { _ = os.Remove(file) }()
+	src, stop := c.src.taking(c.copyLimit / 3).within(c.copyLimit)
+	defer stop()
+	src.keep = file
+	r := src.doLimit(http.MethodGet, fmt.Sprintf("%s/v2/%s/blobs/%s", c.ghcr, p.ghcr, digest), http.Header{}, unkept)
+	switch {
+	case r.err != nil:
+		return fmt.Errorf("ghcr: %w", r.err)
+	case r.status != http.StatusOK:
+		return fmt.Errorf("ghcr answered http=%d", r.status)
+	case r.sum != digest:
+		return fmt.Errorf("ghcr served other bytes (%s)", short(r.sum))
+	}
+	whole, done := c.whole.within(c.copyLimit)
+	defer done()
+	return whole.upload(c.origin.String(), p.origin, digest, file)
 }
 
 // fill has the origin's pull-through project fetch and keep the layers it
