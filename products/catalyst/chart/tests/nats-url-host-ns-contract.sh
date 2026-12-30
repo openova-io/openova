@@ -37,7 +37,7 @@
 # Case 2b holds the same contract for catalyst-api's CATALYST_ACCESS_BROKER_URL
 # (ACC-204): the access controller's Service in the namespace of kit slot 52,
 # on its internal port; Case 2c holds that the namespace baseline lets the
-# forward through, and Case 3 that both twins set it by the same expression.
+# forward through, and Case 3 that the Kustomize twin carries both defaults as literals.
 #
 # Test framework: pure `helm template` + grep on rendered YAML, matching the
 # established tests/sovereign-fqdn-lb-ip-contract.sh + tests/baseline-cnp-allowlist.sh
@@ -159,28 +159,25 @@ fi
 echo "  PASS (baseline-default-deny admits ${GUAC_NS}/access-controller on ${GUAC_PORT}/TCP and nothing else of ${GUAC_NS})"
 
 echo "[nats-url] Case 3: api-deployment-kustomize twin carries the same host-ns default (render-split parity)"
-# The kustomize twin renders only on the kustomize path; assert the source
-# default directly so a drift between the two api-deployment templates is caught
-# even when the twin is not selected by --show-only on this values set.
+# The kustomize twin is applied as it is and no Helm render selects it: its
+# values must equal the defaults Cases 2 and 2b rendered, whole and as literals.
 if grep -qE "${DEAD_NATS}" "${API_KUSTOMIZE_TEMPLATE}"; then
   echo "FAIL: ${API_KUSTOMIZE_TEMPLATE} still hardcodes the DEAD mgmt-vcluster-mangled NATS default (#4368/#4373)" >&2
   grep -nE "${DEAD_NATS}" "${API_KUSTOMIZE_TEMPLATE}" >&2 || true
   exit 1
 fi
-if ! grep -qF "${HOST_NATS}" "${API_KUSTOMIZE_TEMPLATE}"; then
-  echo "FAIL: ${API_KUSTOMIZE_TEMPLATE} does not carry the host-ns NATS default '${HOST_NATS}' — drift vs api-deployment.yaml (#4368/#4373)" >&2
+twin_env() { yq 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "catalyst-api") | .env[] | select(.name == "'"$1"'") | .value' "${API_KUSTOMIZE_TEMPLATE}"; }
+KUST_NATS="$(twin_env CATALYST_NATS_URL)"
+if [ "$KUST_NATS" != "$HOST_NATS" ]; then
+  echo "FAIL: CATALYST_NATS_URL is '${KUST_NATS}' in ${API_KUSTOMIZE_TEMPLATE}, want the literal '${HOST_NATS}' (#4368/#4373, SVC-652)" >&2
   exit 1
 fi
-echo "  PASS (api-deployment-kustomize.yaml default → ${HOST_NATS})"
-# The broker's address is set in both twins by the same expression (ACC-204).
-broker_expr() { sed -n '/- name: CATALYST_ACCESS_BROKER_URL/{n;s/^[[:space:]]*//p;}' "$1"; }
-HELM_BROKER="$(broker_expr "${API_TEMPLATE}")"
-KUST_BROKER="$(broker_expr "${API_KUSTOMIZE_TEMPLATE}")"
-if [ -z "$HELM_BROKER" ] || [ "$HELM_BROKER" != "$KUST_BROKER" ]; then
-  echo "FAIL: CATALYST_ACCESS_BROKER_URL is '${HELM_BROKER}' in ${API_TEMPLATE} and '${KUST_BROKER}' in ${API_KUSTOMIZE_TEMPLATE}; the twins must carry the same expression (ACC-204)" >&2
+KUST_BROKER="$(twin_env CATALYST_ACCESS_BROKER_URL)"
+if [ "$KUST_BROKER" != "$HOST_BROKER" ]; then
+  echo "FAIL: CATALYST_ACCESS_BROKER_URL is '${KUST_BROKER}' in ${API_KUSTOMIZE_TEMPLATE}, want the literal '${HOST_BROKER}' (ACC-204, SVC-652)" >&2
   exit 1
 fi
-echo "  PASS (both twins: ${HELM_BROKER})"
+echo "  PASS (api-deployment-kustomize.yaml: ${KUST_NATS}, ${KUST_BROKER})"
 
 echo "[nats-url] Case 4: no mangled NATS or Valkey default anywhere live in the chart source"
 # Belt-and-braces: the whole chart source tree must carry ZERO live references

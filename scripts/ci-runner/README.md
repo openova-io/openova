@@ -218,6 +218,24 @@ no run of the head is alive (a run by name was killed), a person runs that workf
 after it. The price of an outage that lasts to the end of a run is that one run again for
 each workflow that reported during it.
 
+**When GitHub's hourly budget is spent.** All machines write with one login, which has 5,000 API calls an
+hour. A write of a status, or a read of the head's statuses (`ownci restate`, `ownci gate`), that GitHub refuses
+because the budget is spent (403 or 429 with `X-RateLimit-Remaining: 0` and the reset, or with `Retry-After`)
+waits for the reset and 1 to 20 seconds more, then is made again; this is none of its tries. One call waits 70
+minutes at most in all, then it is refused; a caller that must not stand still sets the poster's `maxWait` lower,
+0 is no wait. Each wait is one line on standard error with the time of the reset.
+Any other 403 is refused at once. A run that is stopped stops waiting and posts nothing more. `ownci watch`
+posts beside its reading of act, in order, so a wait never counts against a job's time limit; it ends, and gives its
+place on the machine back, when its last status is written. A start of a round, a poll that marks an old head and
+the end of a round wait in the same way.
+
+While the budget is low, the note "running on ..." is left out (`(left out, budget low)` on standard error): the
+last answer on this machine left fewer than 2,000 calls and its reset is still to come (`/run/ownci/github-budget`,
+or the file `OWNCI_BUDGET_FILE` names; no file, or one older than its reset, means unknown, and the note is written).
+The check then stays "queued since ..." until its result. Only that note of a workflow's first try is left out, of a check that
+`ownci queue` has posted. Results, the first pending of a check (also of a matrix combination), a run again, a note
+without the ledger and `ci-gate` are always written.
+
 **A workflow that did not run.** When a workflow of a run has ended, `ownci unrun` looks for a
 result of every job it was selected for. A job without one gets the status `error` "the workflow
 did not run:" with the first line of the workflow's output (or "the workflow ended (exit N)
@@ -283,7 +301,7 @@ seconds; the image events of the pack's clusters every minute) into the run fold
    workflow's and job's names only); one that uses kind runs alone among those and the
    clusters it leaves are deleted.
 5. `ownci watch` runs act and reads its JSON log: one log per job, a status per job — `pending`
-   when it starts, `success` or `failure` when it ends. The context is the check name GitHub
+   when it starts (left out while GitHub's budget is low), `success` or `failure` when it ends. The context is the check name GitHub
    gives the job (its `name:` with the matrix values in it, or its id); the description names
    the result, the duration, the first failed step and the log on the runner. A job whose `if:`
    is false gets `success` "skipped"; a job whose needed job failed gets `failure` "not run".
@@ -384,11 +402,15 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   of another flight; an installation that pauses before its release gets two dispatches, `part=one` and
   `part=two`, and the store stays between them: `docs/RUNBOOKS.md` section 0.9), each with its own lines of `push-secrets.txt` and a bound of 12 hours.
   So does `release-train.yaml` with `candidate_id=<id>`, for one given candidate: it verifies it,
-  runs the cloud-init size gate, stages its release and signs what it staged, asks the cache the
-  machines pull from for every image of its list (the job `fill`), and installs nothing. Without `candidate_id` it cuts nothing: the step that gives a new cut the release
+  runs the cloud-init size gate, stages its release and signs what it staged, and installs
+  nothing. Without `candidate_id` it cuts nothing: the step that gives a new cut the release
   writer's key is left out (`step-drop.txt`), so the cut refuses before it writes, and a new
   candidate is the dispatch of `cut-release-candidate.yaml`. `publish=true` promotes nothing: the
   jobs `verdict` and `publish` are left out (`job-drop-push.txt`).
+  After it, `release-fill.yaml` with `candidate_id=<id> commit=<commit of rc/<id>>` asks the cache
+  the machines of an installation pull from for every image of the signed list, so the cache holds
+  them before anybody creates. Nothing starts it by itself; where it has not run, the check before
+  a create does the same fill.
   `foundation-gate.yaml` is not run here by itself: it needs a Sovereign's kubeconfigs from a
   caller (`release-gate.yaml` calls it). `warmup-bastion-harbor.yaml` copies every first-party image a ref pins
   from ghcr.io into the parent cluster's Harbor (project `openova-io`), from which the nodes of a
@@ -433,8 +455,9 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   capitals, as act and GitHub read it. `release-gate.yaml`, `release-flight.yaml` and
   `release-train.yaml` read that Harbor with it in the candidate's check 5.
   `BASTION_HARBOR_PULL_TOKEN` (`/etc/ownci/bastion-harbor-pull.token`) is the token of the
-  pull-only robot every node reads that Harbor with; only the job `fill` of `release-train.yaml`
-  gets it, and that workflow does not start while the file is missing or empty. The other workflows
+  pull-only robot every node reads that Harbor with; only `release-fill.yaml` gets it, and that
+  workflow does not start while the file is missing or empty. `release-train.yaml` does not name
+  it and starts without the file. The other workflows
   that name the robot (`foundation-gate.yaml`, `foundation-gate-standing.yaml`,
   `mirror-crossplane-packages.yaml`) are not run here and receive nothing. Only the two registry and API names are
   given to every workflow (`*`); a signing name is given per workflow, to those whose file names
@@ -530,7 +553,7 @@ sh scripts/ci-runner/install.sh               # tools, image, ownci, registry lo
 # push mode: the deploy key and the release signing key, made on the machine (never printed)
 ssh-keygen -q -t ed25519 -N '' -C 'release-writer (ci-runner-1)' -f /etc/ownci/release-writer
 printf '%s' "<the parent cluster's Harbor robot's token>" > /etc/ownci/bastion-harbor-robot.token   # the cut and the warm-up
-printf '%s' "<the token of that Harbor's pull-only node robot>" > /etc/ownci/bastion-harbor-pull.token   # the job fill of a release
+printf '%s' "<the token of that Harbor's pull-only node robot>" > /etc/ownci/bastion-harbor-pull.token   # release-fill.yaml
 sh scripts/ci-runner/run-pr.sh 9475           # one pull request by hand
 systemctl enable --now ownci-poll.timer       # then every open pull request
 ```
