@@ -142,6 +142,12 @@ toolIdentity:
   # The agent and tier asked for: those that default entry admits.
   agent: agenity
   tier: developer
+  # true: the agents' tools read what the Organization has and change nothing.
+  # The token is asked for with the tier viewer and without an acting person,
+  # whatever tier and actingPerson say, so catalyst-api refuses every write
+  # with it, also one that goes past the tool server. The reads cover every
+  # Application of the Organization.
+  readOnly: false
   # The bearer's life in seconds, 60 to 3600; renewed every third of it.
   ttlSeconds: 3600
   # The Organization asked for. Empty = the release namespace, which is named
@@ -302,11 +308,11 @@ oidcGate:
     # Cilium the policy verdict runs AFTER the Service DNAT, so the Pod port is
     # the load-bearing one (the #4437 port trap: allowing only 80 drops it).
     keycloakPort: 80
-  # The SPA bootstrap-token seed (#4556): 302 the bare root, AFTER the full KC
-  # SSO, to `<dashboardPath>?token=<value>` so the agenity `/app/` SPA seeds
-  # localStorage and lands authenticated with NO paste. value is a SENTINEL
-  # (the daemon runs authMode=none, so it is never verified — it only satisfies
-  # the SPA's localStorage presence-check). VERIFIED live (#4556).
+  # The SPA bootstrap-token seed (#4556): the gateway 302s the bare root to
+  # `<dashboardPath>?token=<value>`; the gate signs the visitor in on that page,
+  # and the agenity `/app/` SPA seeds localStorage with NO paste. value is a
+  # SENTINEL (the daemon runs authMode=none, so it is never verified — it only
+  # satisfies the SPA's localStorage presence-check).
   spaTokenSeed:
     dashboardPath: /app/
     value: sso
@@ -442,6 +448,8 @@ networkPolicy:
     #     agent's web search runs at the model's provider and needs no host.
     #   an Application of the Organization, called by its public name: that name
     #   connectors set up at claude.ai: mcp-proxy.anthropic.com
+    #   a project together with other people's Agenities: the host where they
+    #     find each other, signal.openova.io or one of your own
     extraHosts: []
     # Not set: the named hosts above. true: port httpsPort to every address,
     # outside and inside the cluster, and the lists are not read: what this
@@ -449,6 +457,49 @@ networkPolicy:
     # all, for an installation that brings its own.
     allowExternalHttps: null
     httpsPort: 443
+
+# ── Agents in Pods of their own ─────────────────────────────────────────
+# Off: every agent runs inside the workspace's Pod. On: Agenity can also give an
+# agent a Pod. A small program of its own creates and deletes these Pods, with a
+# right to Pods in this namespace and to nothing else; the workspace gets no
+# right in the cluster, only a token that this program understands.
+# It needs a workspace image of Agenity 0.18.1 or later. Keep it off until the
+# cluster has the platform's admission rule for these Pods and its rule for what
+# they may call: this chart brings neither, and without the first the right to
+# create Pods reaches every Secret and account of the namespace. Until then the
+# order form (blueprint.yaml) refuses every value below from an Organization.
+#
+# The workspace fetches Git for these agents, so it may also call the
+# Organization's own Git server, gitea.<the platform's domain>, when the chart
+# knows that domain. It asks the models of other makers for them as well. For
+# Claude a person signs in inside the agent's Pod, and Claude Code calls its
+# maker from there: the platform's rule for these Pods opens those names, not
+# this chart.
+agentPods:
+  enabled: false
+  # The image of an agent. The tag is the release of Agenity in the workspace's
+  # image, for example v0.18.1. It has no default, because the number of this
+  # chart's image is not that of Agenity. "latest" is refused.
+  image:
+    repository: ghcr.io/agenity-org/agenity-agent
+    tag: ""
+  # The most for one Pod, and the most Pods at the same time. A Pod asks for a
+  # quarter of its processors, so 2 is the most here: no Pod asks for more than
+  # 500m.
+  most:
+    cpus: 2
+    memoryMiB: 8192
+    disk: 10Gi
+    pods: 20
+  # The program that creates them. requests == limits: the per-Org plan
+  # LimitRange admits no other ratio.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 50m
+      memory: 64Mi
 
 # ── Persistence — chepherd runtime state + per-agent repo/cache ───────────
 # The state claim also holds the workspace home (folder claude-home: the

@@ -8,7 +8,8 @@ images of the session pods it builds, and ACCESS_IMAGE_DB_PROXY and
 ACCESS_IMAGE_TOOL_PSQL the two more of a session of kind database (ACC-132),
 and ACCESS_IMAGE_BROWSER the one more of a session of kind web (ACC-211),
 and ACCESS_IMAGE_TOOL_DB_DESKTOP the graphical client of a database (ACC-213),
-each set once CI has written its digest.
+each set once CI has written its digest; beside them ACCESS_SESSION_PULL_SECRETS
+names the pull secrets of the session pods (access.session.imagePullSecrets).
 It mounts the exec proxy's own authority, a public certificate, for them;
 the recordings bucket's binding as files (templates/recording-credential.yaml,
 ACC-111); and a token of audience openbao, by which it logs in to OpenBao as
@@ -47,6 +48,8 @@ spec:
         {{- end }}
       annotations:
         checksum/review-rules: {{ .Files.Get "files/review-rules.yaml" | sha256sum | quote }}
+        # The store path of the mounted recordings binding: raising its epoch rolls the Pod.
+        secrets.openova.io/recordings-binding: {{ include "bp-guacamole.recordingsBindingPath" . | quote }}
     spec:
       serviceAccountName: access-controller
       {{- with $a.controller.imagePullSecrets }}
@@ -132,6 +135,12 @@ spec:
             {{- $i := get $img $k }}
             - name: {{ get $vars $k }}
               value: {{ include "bp-guacamole.registryImage" (dict "repo" $i.repository "digest" $i.digest "what" (printf "access.session.images.%s.digest" $k) "root" $) | quote }}
+            {{- end }}
+            {{- $pull := list }}
+            {{- range $a.session.imagePullSecrets }}{{ $pull = append $pull .name }}{{ end }}
+            {{- if $pull }}
+            - name: ACCESS_SESSION_PULL_SECRETS
+              value: {{ join "," $pull | quote }}
             {{- end }}
           {{- end }}
           ports:

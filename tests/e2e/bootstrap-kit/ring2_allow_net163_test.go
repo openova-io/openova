@@ -176,6 +176,8 @@ var n163Edges = []n162Edge{
 	{from: "catalyst", to: "harbor", port: 8080},
 	{from: "harbor", to: "dns:ghcr.io", port: 443},
 	{from: "harbor", to: "dns:pkg-containers.githubusercontent.com", port: 443},
+	// Its pods alone reach a candidate's kit and the registries of other
+	// artifacts: edges of ring 3, which judges a pods entry by its labels.
 	{from: "harbor", to: "dns:registry.t99.omani.works", port: 443},
 	{from: "harbor", to: "entity:ingress", port: 443},
 	// registry-pivot: containerd of the nodes and the seed peers of Dragonfly
@@ -211,8 +213,8 @@ var n163OrgRules = []struct{ ns, dir, ports string }{
 // access controller (ACC-107; a pods entry, which ring 3 judges), never the namespace
 // oidc-gate as a whole, and nothing comes through the gateway to it but by that gate; the realm's
 // key document is the controller's alone (the same entry), never every pod's. Nothing of
-// catalyst-system writes to the S3 gateway; of guacamole only the frame renderer
-// reaches it (ACC-205, judged by its label below), and no pod of
+// catalyst-system writes to the S3 gateway; of guacamole only the access controller
+// and the frame renderer reach it (judged by their labels below), and no pod of
 // seaweedfs calls the API server. catalyst-api reaches neither harbor-core nor
 // the bridge port of NewAPI, and Harbor and NewAPI sign on through
 // auth.<fqdn>, never at Keycloak's Service. No pod of namespace gitea clones
@@ -222,6 +224,7 @@ var n163OrgRules = []struct{ ns, dir, ports string }{
 var n163Unconfigured = []n162Edge{
 	{from: "gitea", to: "dns:github.com", port: 443},
 	{from: "harbor", to: "dns:github.com", port: 443},
+	{from: "harbor", to: "dns:quay.io", port: 443},
 	{from: "dragonfly", to: "harbor", port: 8080},
 	{from: "oidc-gate", to: "guacamole", port: 8080},
 	{from: "entity:ingress", to: "guacamole", port: 8080},
@@ -324,6 +327,10 @@ var n163OpenTargets = map[string]string{
 	"default/kubernetes":                        "entity:kube-apiserver",
 	"kube-system/cilium-gateway-cilium-gateway": "entity:ingress",
 }
+
+// n163Kit is the chart value of CATALOG_URL on a Sovereign that was made from a
+// candidate its parent's registry serves.
+const n163Kit = "releaseKit: https://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit\ncloudAPIDomain: cloud.example.test\n"
 
 // n163Cutover holds the endpoints of the self-sovereign cutover that move a
 // flow of ring 2: the chart's values with the overrides of slot 06a.
@@ -559,7 +566,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 	if !readsStore {
 		t.Error("slot 26 does not read objectStorageEndpoint from the key s3-endpoint of the Secret object-storage with an optional valuesFrom: the registry and the backups lose their object storage")
 	}
-	allow, raw := n163Render(t, root, helmBin, "objectStorageEndpoint: "+n163ObjectStore+"\n")
+	allow, raw := n163Render(t, root, helmBin, "objectStorageEndpoint: "+n163ObjectStore+"\n"+n163Kit)
 	var slot struct {
 		Enforced []string `yaml:"enforcedNamespaces"`
 	}
@@ -629,15 +636,19 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 			t.Error("the ingress of allow-nats-system admits the document renderer of namespace chargeback on 4222; only the engine's pods publish")
 		}
 	}
-	// ACC-205: of namespace guacamole only the frame renderer reaches the S3
-	// gateway; the ingress of allow-seaweedfs admits its pods by their label,
+	// Of namespace guacamole the access controller, which writes and seals the
+	// recordings (ACC-111), and the frame renderer (ACC-205) reach the S3
+	// gateway; the ingress of allow-seaweedfs admits their pods by their label,
 	// never the namespace's other pods.
 	if p, ok := allow["seaweedfs"]; ok {
 		if !n163LabelAdmits(p.Spec.Ingress, 8333, "guacamole", map[string]string{"app.kubernetes.io/name": "access-frame-renderer"}) {
 			t.Error("the ingress of allow-seaweedfs does not admit the frame renderer's pods (app.kubernetes.io/name access-frame-renderer) of namespace guacamole on 8333")
 		}
-		if n163LabelAdmits(p.Spec.Ingress, 8333, "guacamole", map[string]string{"app.kubernetes.io/name": "access-controller"}) {
-			t.Error("the ingress of allow-seaweedfs admits the access controller of namespace guacamole on 8333; only the frame renderer reaches the S3 gateway")
+		if !n163LabelAdmits(p.Spec.Ingress, 8333, "guacamole", map[string]string{"app.kubernetes.io/name": "access-controller"}) {
+			t.Error("the ingress of allow-seaweedfs does not admit the access controller of namespace guacamole on 8333; a store that refuses for 30 seconds ends the session recording-failed")
+		}
+		if n163LabelAdmits(p.Spec.Ingress, 8333, "guacamole", nil) {
+			t.Error("the ingress of allow-seaweedfs admits every pod of namespace guacamole on 8333; only the access controller and the frame renderer reach the S3 gateway")
 		}
 	}
 	// The inner ports of SeaweedFS answer to the pods of its own namespace, to
@@ -956,6 +967,11 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 	// the SSH roles of the targets (--openbao-address); a plain pod of the
 	// namespace, a session pod among them, does not reach it, and the ingress of
 	// allow-openbao admits namespace guacamole.
+	if s3 := n164Parse(t, "seaweedfs"); !n164Admits(n163Policy(t, raw["guacamole"]), ctl, false, s3, "local", 8333, "TCP") {
+		t.Error("allow-guacamole does not admit the access controller to the S3 gateway of seaweedfs on 8333; it writes the recordings there")
+	} else if n164Admits(n163Policy(t, raw["guacamole"]), n164End{ns: "guacamole"}.podLabels("local"), false, s3, "local", 8333, "TCP") {
+		t.Error("allow-guacamole admits every pod of guacamole to the S3 gateway of seaweedfs on 8333")
+	}
 	if !n164Admits(n163Policy(t, raw["guacamole"]), ctl, false, n164Parse(t, "openbao"), "local", 8200, "TCP") {
 		t.Error("allow-guacamole does not admit the access controller to OpenBao on 8200; the controller logs in there and writes the SSH roles")
 	}
@@ -1175,7 +1191,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 			if dir == "egress" {
 				// The model hub, where the server of bp-bge (kit slot 42, PRD-208) fetches the
 				// weights of its hf:// models, the rule of vllm.
-				known[`{"toFQDNs":[{"matchName":"huggingface.co"},{"matchPattern":"*.huggingface.co"},{"matchPattern":"*.hf.co"},{"matchPattern":"*.xethub.hf.co"}]}`] = map[string]bool{"443": true}
+				known[`{"toFQDNs":[{"matchName":"huggingface.co"},{"matchPattern":"*.huggingface.co"},{"matchPattern":"**.hf.co"}]}`] = map[string]bool{"443": true}
 			}
 			if dir == "ingress" {
 				known[`{"fromEndpoints":[{"matchLabels":{"app.kubernetes.io/name":"model-meter","io.kubernetes.pod.namespace":"model-gateway"}}]}`] = dialed

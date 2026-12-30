@@ -181,6 +181,93 @@ run "node_registry_file" {
   }
 }
 
+# SOV-677: a node born after the switch. The bootstrap's inputs still say
+# origin, the region says local, and that is enough: every address in the file
+# is the Sovereign's own registry and no login stands in it, so the login a pod
+# brings for a public name goes to no other registry.
+run "node_registry_file_after_the_switch" {
+  command = plan
+  variables {
+    replicas          = 1
+    sovereign_consume = "local"
+    variables = {
+      SOVEREIGN_CONSUME            = "origin"
+      LOCAL_REGISTRY_HOST          = "registry.sov.example.test"
+      ORIGIN_REGISTRY_HOST         = "registry.parent.example.test"
+      REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"ghcr.io\":\"proxy-ghcr\",\"xpkg.upbound.io\":\"\"}"
+    }
+  }
+
+  assert {
+    condition = jsonencode(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"]))) == jsonencode({
+      mirrors = {
+        "*"                         = { endpoint = ["https://registry.sov.example.test"] }
+        "docker.io"                 = { endpoint = ["https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "ghcr.io"                   = { endpoint = ["https://registry.sov.example.test"] }
+        "registry.sov.example.test" = { endpoint = ["https://registry.sov.example.test"] }
+        "xpkg.upbound.io"           = { endpoint = ["https://registry.sov.example.test"] }
+      }
+    })
+    error_message = "A node born after the switch asks another registry than the Sovereign's own, or holds a login."
+  }
+  assert {
+    condition     = length(regexall("(?i)openova|catalyst", aws_instance.node[0].user_data)) == 0
+    error_message = "The user data of a node born after the switch names the product."
+  }
+}
+
+# The inputs of the bootstrap say local by themselves (the pivot wrote them),
+# and the region gives no word of its own: the same file.
+run "node_registry_file_of_inputs_after_the_switch" {
+  command = plan
+  variables {
+    replicas             = 1
+    registry_mirror_yaml = "mirrors:\n  \"*\":\n    endpoint:\n      - https://registry.parent.example.test"
+    variables            = { SOVEREIGN_CONSUME = "local", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
+  }
+
+  assert {
+    condition     = jsonencode(distinct(flatten([for n, m in yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors : m.endpoint]))) == jsonencode(["https://registry.sov.example.test"])
+    error_message = "A node made from inputs that say local asks another registry than the Sovereign's own."
+  }
+}
+
+# A region that consumes its own registry and does not name it is refused: the
+# node would have nothing to pull from.
+run "after_the_switch_without_an_own_registry_refused" {
+  command = plan
+  variables {
+    replicas          = 1
+    sovereign_consume = "local"
+  }
+  expect_failures = [aws_instance.node]
+}
+
+# The other order: the inputs say local already (the ownership pivot wrote
+# them) and the region's value is still the one from before the switch, because
+# its Composition has not been applied again yet. The switch goes one way, so
+# the node asks no other registry.
+run "node_registry_file_while_the_region_still_says_origin" {
+  command = plan
+  variables {
+    replicas             = 1
+    sovereign_consume    = "origin"
+    registry_mirror_yaml = "mirrors:\n  \"*\":\n    endpoint:\n      - https://registry.parent.example.test"
+    variables            = { SOVEREIGN_CONSUME = "local", LOCAL_REGISTRY_HOST = "registry.sov.example.test", REGISTRY_PROXY_PROJECTS_JSON = "{\"ghcr.io\":\"proxy-ghcr\"}" }
+  }
+
+  assert {
+    condition     = jsonencode(distinct(flatten([for n, m in yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/registries.yaml"])).mirrors : m.endpoint]))) == jsonencode(["https://registry.sov.example.test"])
+    error_message = "A node made while the region's value is late asks another registry than the Sovereign's own."
+  }
+}
+
+run "sovereign_consume_of_another_word_refused" {
+  command = plan
+  variables { sovereign_consume = "both" }
+  expect_failures = [var.sovereign_consume]
+}
+
 # The server a node joins is the region's address of the fact k3s_server_url,
 # and the node takes its own address from the cloud (no node-ip).
 run "server_is_the_facts_address" {

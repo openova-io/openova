@@ -182,12 +182,37 @@ func sov153ChartFor(t *testing.T, root string, cluster bool) string {
 	return dir
 }
 
+// sov153AsBuilt returns the documents without comments and without the quotes
+// their values do not need, as kustomize writes them.
+func sov153AsBuilt(t *testing.T, raw []byte) string {
+	t.Helper()
+	var out strings.Builder
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	for {
+		var d any
+		err := dec.Decode(&d)
+		if errors.Is(err, io.EOF) {
+			return out.String()
+		}
+		if err != nil {
+			t.Fatalf("%s does not parse: %v", sov153Slot, err)
+		}
+		b, err := yaml.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.WriteString("---\n" + string(b))
+	}
+}
+
 // sov153SlotValues returns slot 50's clusterAutoscalerHcloud.workerCloudInit
-// after Flux's post-build substitution with vars.
+// after Flux's post-build substitution with vars. Flux substitutes the text
+// kustomize built, which holds no quotes a value does not need, so the slot is
+// written again without them first: a JSON object arrives as a map.
 func sov153SlotValues(t *testing.T, root string, vars map[string]string) map[string]any {
 	t.Helper()
 	raw := sov153Read(t, root, sov153Slot)
-	text, err := hccSubstitute(string(raw), vars)
+	text, err := hccSubstitute(sov153AsBuilt(t, raw), vars)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,6 +313,44 @@ func sov153FirstDiff(got, want string) string {
 		}
 	}
 	return "no line differs"
+}
+
+// TestWorkerCloudInit_SOV153_TakesTheJSONAsTextToo: the two JSON values reach
+// the chart as objects from Flux, and as text from a values file; the text
+// renders the same cloud-init, and a text that is no JSON object fails.
+func TestWorkerCloudInit_SOV153_TakesTheJSONAsTextToo(t *testing.T) {
+	bin := sov153Helm(t)
+	root := repoRoot(t)
+	chart := sov153Chart(t, root)
+	vars := sov153Full()
+	vars["ORIGIN_PROXY_ENDPOINTS_JSON"] = `{"quay.io":"https://mirror.example.test/quay"}`
+	render := func(w map[string]any) (string, error) {
+		return sov153ProbeText(t, bin, chart, w, sov153Secret(sov153JoinPri), sov153Secret(sov153Robot))
+	}
+	w := sov153SlotValues(t, root, vars)
+	keys := map[string]string{"registryProxyProjectsJson": "REGISTRY_PROXY_PROJECTS_JSON", "originProxyEndpointsJson": "ORIGIN_PROXY_ENDPOINTS_JSON"}
+	for key := range keys {
+		if _, ok := w[key].(map[string]any); !ok {
+			t.Fatalf("slot 50 delivers %s as %T, want an object as Flux does", key, w[key])
+		}
+	}
+	want, err := render(w)
+	if err != nil {
+		t.Fatalf("the render fails with the objects Flux delivers: %v", err)
+	}
+	if !strings.Contains(want, "https://mirror.example.test/quay") {
+		t.Fatal("the endpoint of quay.io is not in the cloud-init")
+	}
+	for key, name := range keys {
+		w[key] = vars[name]
+	}
+	if got, err := render(w); err != nil || got != want {
+		t.Fatalf("the text renders another cloud-init than the object (error %v); %s", err, sov153FirstDiff(got, want))
+	}
+	w["registryProxyProjectsJson"] = "map[quay.io:proxy-quay]"
+	if _, err := render(w); err == nil || !strings.Contains(err.Error(), "is not a JSON object") {
+		t.Fatalf("error %v, want one that the text is not a JSON object", err)
+	}
 }
 
 // TestWorkerCloudInit_SOV153_MatchesTheModuleRender fails when the chart's

@@ -16,11 +16,13 @@ namespaces of the Organizations, by their label openova.io/tier: the media of
 each Organization's website (bp-wordpress-tenant media.s3, whose own policy
 lets it out to this gateway). The former entry admitted every namespace on
 8333 for these; the Organizations are admitted by their label and the
-platform callers by name. Left out of the former entry's callers: guacamole
-and catalyst-system, which no line of the tree points at this gateway; of
-guacamole, the one pod now admitted is the frame renderer (ACC-205, bp-guacamole
-templates/frame-renderer.yaml), which reads the recordings and writes their
-index in the recordings bucket.
+platform callers by name. Of namespace guacamole two pods are admitted, each
+by its label: the access controller (bp-guacamole
+templates/controller-deployment.yaml, --recording-binding-dir), which writes,
+lists and seals the recordings of the sessions in the recordings bucket, and
+the frame renderer (ACC-205, templates/frame-renderer.yaml), which reads the
+recordings and writes their index there. Left out of the former entry's
+callers: catalyst-system, which no line of the tree points at this gateway.
 The filer, the master and the volume servers are inner ports: they answer only
 to the pods of this namespace and to the workloads named here, each by its
 namespace and its pod label, never a namespace as a whole. In, on the filer
@@ -48,7 +50,7 @@ ingress:
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: powerdns, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: cnpg, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: org-services, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: chargeback, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: ate-system, cnpg.io/podRole: instance}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-frame-renderer}}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-frame-renderer}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs, app.kubernetes.io/component: filer-sync}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "8888", protocol: TCP}, {port: "18888", protocol: TCP}]}]

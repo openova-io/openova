@@ -44,6 +44,10 @@ func TestEnvelope(t *testing.T) {
 			`{"openingID":"01J","sessionUID":"u","namespace":"acme","session":"s-1","prefix":"org/acme/2026/11/20/u/",` +
 				`"manifestSHA256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","signature":"vault:v1:AAAA",` +
 				`"sealedAt":"2026-11-20T14:00:00Z","retainUntil":"2027-11-20T14:00:00Z"}`},
+		SubjectRecordingRemoved: {RecordingRemoved{SessionUID: "u", Namespace: "acme", Session: "s-1", Prefix: "org/acme/2026/11/20/u/",
+			RetainUntil: Time(at), RemovedAt: Time(at.AddDate(0, 0, 1)), RemovedBy: "access-controller", Reason: "keeping-time-ended"},
+			`{"sessionUID":"u","namespace":"acme","session":"s-1","prefix":"org/acme/2026/11/20/u/","retainUntil":"2026-11-20T14:00:00Z",` +
+				`"removedAt":"2026-11-21T14:00:00Z","removedBy":"access-controller","reason":"keeping-time-ended"}`},
 		SubjectRecordingReplayed: {RecordingReplayed{SessionUID: "u", Namespace: "acme", Session: "s-1", Prefix: "org/acme/2026/11/20/u/",
 			Stream: "screen-0", By: "omar.said@example.org", ClientAddress: "203.0.113.24", Live: true},
 			`{"sessionUID":"u","namespace":"acme","session":"s-1","prefix":"org/acme/2026/11/20/u/","stream":"screen-0",` +

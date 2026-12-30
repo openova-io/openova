@@ -122,17 +122,26 @@ func satisfies(live, want any) bool {
 // writes the redirect to https and no Organization can write. A route without a
 // sectionName attaches to every listener that admits it, so a plain listener
 // that admitted the Organization's namespace would serve each Application
-// unencrypted.
-//
-// The rule is the namespace, not allowedRoutes.kinds: the redirect and an
-// Application's route are of one kind.
+// unencrypted. The namespace is what keeps an Application's route out here: it
+// is of the same kind as the redirect.
 func RedirectOnlyRoutes() map[string]any {
-	return map[string]any{"namespaces": map[string]any{"from": "Same"}}
+	return map[string]any{"kinds": httpRouteKind(), "namespaces": map[string]any{"from": "Same"}}
 }
 
+// httpRouteKind is the allowedRoutes.kinds of both listeners of the pair. Every
+// listener of the console Gateway names its kind, because Cilium 1.20 judges
+// the kind of a route without a sectionName over all listeners of the Gateway
+// together. The Sovereign's own listeners name it in
+// platform/sovereign-tls-vars/chart.
+func httpRouteKind() []any { return []any{map[string]any{"kind": "HTTPRoute"}} }
+
 // AllowedRoutes is the allowedRoutes of the HTTPS listener of the pair, and of
-// the passthrough listeners. Routes are admitted only from two namespaces,
-// selected by NameLabel:
+// the passthrough listeners, which name TLSRoute in its place. The kind it names
+// is HTTPRoute, and it holds together with the kinds of the Gateway's other
+// listeners (httpRouteKind): catalyst-api reads the HTTPRoutes of a console host
+// before it sends a browser there, and requires the kinds on all of them
+// (package orgconsole). Routes are admitted only from two namespaces, selected
+// by NameLabel:
 //
 //   - orgNamespace, the Organization's host namespace (spec.slug). Its
 //     Applications' routes are synced there out of its vCluster, and its
@@ -146,6 +155,7 @@ func RedirectOnlyRoutes() map[string]any {
 // by position.
 func AllowedRoutes(orgNamespace, consoleRouteNamespace string) map[string]any {
 	return map[string]any{
+		"kinds": httpRouteKind(),
 		"namespaces": map[string]any{
 			"from": "Selector",
 			"selector": map[string]any{

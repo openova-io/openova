@@ -17,12 +17,47 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
+	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/oidcprovider"
 )
+
+// newOIDCProvider is the provider for its one client, Keycloak's identity
+// broker: the client id is the alias of the identity provider in the realm, and
+// the broker's endpoint for that alias is the only address a code is sent to.
+// Which console of an Organization it asks is built here, from the index and
+// the cache (signInStep), so there is no provider that asks the index alone.
+func newOIDCProvider(issuerURL, clientSecret string, signer *handoverjwt.Signer, tenants *handler.TenantIndex, f *k8scache.Factory, log *slog.Logger) *oidcprovider.Provider {
+	clientID := env("CATALYST_PIN_BROKER_CLIENT_ID", "catalyst-pin")
+	return &oidcprovider.Provider{
+		IssuerURL:                issuerURL,
+		ExpectedClientID:         clientID,
+		RedirectURI:              auth.BrokerRedirectURI(clientID),
+		ExpectedClientSecret:     clientSecret,
+		Signer:                   signer,
+		SessionSubjectFromCookie: makeSessionValidator(signer, handler.SessionIssuer(), log),
+		OrganizationConsole:      signInStep(tenants, f),
+	}
+}
+
+// signInStep is what the provider asks before it sends a browser to the console
+// of an Organization: the console index and the routes the cache f holds of
+// every region of this installation, not of its children. Without the cache no
+// such console is asked.
+func signInStep(tenants *handler.TenantIndex, f *k8scache.Factory) func(host string) bool {
+	if f == nil {
+		return tenants.SignInStep(nil, 0)
+	}
+	regions := strings.FieldsFunc(os.Getenv("CATALYST_CONFIGURED_REGIONS"), func(c rune) bool { return c == ',' || c == ' ' })
+	return tenants.SignInStep(f.Scope(""), len(regions))
+}
 
 // makeSessionValidator returns a closure satisfying
 // oidcprovider.Provider.SessionSubjectFromCookie.
@@ -71,6 +106,13 @@ func makeSessionValidator(signer *handoverjwt.Signer, issuer string, log *slog.L
 		claims, ok := parsed.Claims.(jwt.MapClaims)
 		if !ok {
 			return "", nil, errors.New("unexpected claims shape")
+		}
+
+		// A support session is a sovereign-admin inside one Organization's
+		// console, under a support address. It is not a sign-in to the
+		// applications: the bridge goes on to the person's own session.
+		if support, _ := claims["support_session"].(bool); support {
+			return "", nil, errors.New("a support session is not a sign-in to the applications")
 		}
 
 		email, _ := claims["email"].(string)

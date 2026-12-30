@@ -2,6 +2,7 @@ package templates
 
 import (
 	"fmt"
+	"html"
 	"strings"
 )
 
@@ -120,29 +121,24 @@ func ProvisionStartedEmail(orgName string, apps []string) string {
 }
 
 // ProvisionCompletedEmail returns the "tenant ready" email HTML.
-func ProvisionCompletedEmail(orgName, tenantURL string, apps []string) string {
-	appItems := ""
-	for _, app := range apps {
-		appItems += fmt.Sprintf(`<li style="padding:4px 0;">%s</li>`, app)
-	}
-	body := fmt.Sprintf(`<h2 style="margin:0 0 16px;color:#18181b;font-size:22px;font-weight:600;">Your tenant is ready!</h2>
+func ProvisionCompletedEmail(orgName, orgURL string) string {
+	body := fmt.Sprintf(`<h2 style="margin:0 0 16px;color:#18181b;font-size:22px;font-weight:600;">Your Organization is ready</h2>
 <p style="margin:0 0 16px;color:#3f3f46;font-size:15px;line-height:1.6;">
-  <strong>%s</strong> has been fully provisioned. The following apps are live and ready to use:
+  <strong>%s</strong> is set up. Sign in to open your applications.
 </p>
-<ul style="margin:0 0 16px;padding-left:20px;color:#3f3f46;font-size:15px;line-height:1.8;">
-  %s
-</ul>
 %s
-<p style="margin:16px 0 0;color:#71717a;font-size:13px;">Bookmark your tenant URL for quick access: <a href="%s" style="color:%s;">%s</a></p>`,
-		orgName, appItems, button("Log In to Your Tenant", tenantURL), tenantURL, brandColor, tenantURL)
-	return layout("Your Tenant is Ready", body)
+<p style="margin:16px 0 0;color:#71717a;font-size:13px;">Its address: <a href="%s" style="color:%s;">%s</a></p>`,
+		html.EscapeString(orgName), button("Sign in", orgURL), orgURL, brandColor, orgURL)
+	return layout("Your Organization is ready", body)
 }
 
-// ProvisionFailedEmail returns the "something went wrong" email HTML.
-func ProvisionFailedEmail(orgName, errorMsg string) string {
-	body := fmt.Sprintf(`<h2 style="margin:0 0 16px;color:#18181b;font-size:22px;font-weight:600;">Something went wrong</h2>
+// ProvisionFailedEmail returns the email HTML for an Organization that is
+// ordered but could not be set up. It promises nothing that no service does:
+// the setup is started again, or the money given back, by a person.
+func ProvisionFailedEmail(orgName, cause string) string {
+	body := fmt.Sprintf(`<h2 style="margin:0 0 16px;color:#18181b;font-size:22px;font-weight:600;">Your Organization is not set up yet</h2>
 <p style="margin:0 0 16px;color:#3f3f46;font-size:15px;line-height:1.6;">
-  We encountered an issue while setting up <strong>%s</strong>.
+  We received your order for <strong>%s</strong>, but it could not be set up. The cause is:
 </p>
 <table role="presentation" cellpadding="0" cellspacing="0" width="100%%" style="margin:0 0 16px;">
   <tr>
@@ -152,12 +148,12 @@ func ProvisionFailedEmail(orgName, errorMsg string) string {
   </tr>
 </table>
 <p style="margin:0 0 16px;color:#3f3f46;font-size:15px;line-height:1.6;">
-  Our team has been notified and is looking into this. If the issue persists, please contact support.
+  Please do not order or pay again: your order stays on record. Write to support with the name of your Organization; they can start the setup again or give you the money back.
 </p>
 %s
 <p style="margin:0;color:#71717a;font-size:13px;">You can also reach us at <a href="mailto:support@openova.io" style="color:%s;">support@openova.io</a></p>`,
-		orgName, errorMsg, button("Contact Support", "mailto:support@openova.io"), brandColor)
-	return layout("Provisioning Issue", body)
+		html.EscapeString(orgName), html.EscapeString(cause), button("Contact Support", "mailto:support@openova.io"), brandColor)
+	return layout("Your Organization is not set up yet", body)
 }
 
 // InviteMemberEmail returns the invitation email HTML.

@@ -32,6 +32,13 @@ spec:
         name: provider-variables
       - kind: ConfigMap
         name: sovereign-variables
+      # SOV-650: the wiring between the regions of a pair (the cnpg-pair gate with
+      # its peer names, the replica host names, the site tunnel). The control plane
+      # writes it before the hand-over, the Sovereign's own Git holds it after the
+      # seed; absent on an installation with one region.
+      - kind: ConfigMap
+        name: sovereign-wiring
+        optional: true
       # ADR-0027 R4: the writer value of this region (SOVEREIGN_WRITER_REGION_ID,
       # SECONDARY_HR_SUSPEND, SECONDARY_EDGE_SUSPEND),
       # rendered by the Continuum into regions/<id>/writer.yaml; it overrides the

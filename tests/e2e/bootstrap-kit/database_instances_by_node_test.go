@@ -161,7 +161,17 @@ func TestBootstrapKit_DatabaseInstancesAreSpreadByNode(t *testing.T) {
 			}
 
 			one := render("1")
-			if got := cbDig(one, "spec", "affinity"); got != nil {
+			// A CNPG Cluster takes its tolerations inside affinity; they bind no
+			// instance to a node and spread none.
+			switch got := cbDig(one, "spec", "affinity").(type) {
+			case nil:
+			case map[string]any:
+				for key, value := range got {
+					if key != "tolerations" {
+						t.Errorf("one instance: affinity.%s = %v, want nothing but tolerations", key, value)
+					}
+				}
+			default:
 				t.Errorf("one instance: affinity = %v, want none", got)
 			}
 			if got := cbDig(one, "spec", "enablePDB"); got != false {

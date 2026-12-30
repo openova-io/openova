@@ -177,9 +177,12 @@ func independenceTable() map[string]independenceCase {
 		"no Organization probe":       {with("proof.organization", ""), independenceVars(), local, local, []string{"the status records no proof.organization", "the status records no proof.organization"}},
 		"inbound failed":              {with("proof.inbound", "fail:parent-bootstrap"), independenceVars(), local, local, []string{`proof.inbound is "fail:parent-bootstrap", not pass`}},
 		"the login is kept":           {independenceStatusData(), independenceVars(), local, independencePullSecret("harbor.t99.example.test", "https://Harbor.openova.io/v2"), []string{"region region-b: flux-system/ghcr-pull still holds a login of harbor.openova.io"}},
-		"no origin consumed locally":  {independenceStatusData(), vars("ORIGIN_REGISTRY_HOST", "", "SOVEREIGN_CONSUME", "local"), local, local, nil},
-		"no origin named":             {independenceStatusData(), vars("ORIGIN_REGISTRY_HOST", "", "SOVEREIGN_CONSUME", "origin"), local, local, []string{`sovereign-variables of region region-a has an empty ORIGIN_REGISTRY_HOST while SOVEREIGN_CONSUME is "origin"`, `sovereign-variables of region region-b has an empty ORIGIN_REGISTRY_HOST while SOVEREIGN_CONSUME is "origin"`}},
-		"no origin key":               {independenceStatusData(), noOriginKey, local, local, []string{"sovereign-variables of region region-a has no key ORIGIN_REGISTRY_HOST", "sovereign-variables of region region-b has no key ORIGIN_REGISTRY_HOST"}},
+		// The Sovereign's own login under the first-party images' public name, whose
+		// host is the origin here (the helper gives every entry one login).
+		"the local login under the public name": {independenceStatusData(), vars("ORIGIN_REGISTRY_HOST", "ghcr.io", "LOCAL_REGISTRY_HOST", "harbor.t99.example.test"), independencePullSecret("harbor.t99.example.test", "ghcr.io/openova-io/openova"), local, nil},
+		"no origin consumed locally":            {independenceStatusData(), vars("ORIGIN_REGISTRY_HOST", "", "SOVEREIGN_CONSUME", "local"), local, local, nil},
+		"no origin named":                       {independenceStatusData(), vars("ORIGIN_REGISTRY_HOST", "", "SOVEREIGN_CONSUME", "origin"), local, local, []string{`sovereign-variables of region region-a has an empty ORIGIN_REGISTRY_HOST while SOVEREIGN_CONSUME is "origin"`, `sovereign-variables of region region-b has an empty ORIGIN_REGISTRY_HOST while SOVEREIGN_CONSUME is "origin"`}},
+		"no origin key":                         {independenceStatusData(), noOriginKey, local, local, []string{"sovereign-variables of region region-a has no key ORIGIN_REGISTRY_HOST", "sovereign-variables of region region-b has no key ORIGIN_REGISTRY_HOST"}},
 	}
 }
 

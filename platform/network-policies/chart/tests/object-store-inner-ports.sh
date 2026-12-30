@@ -120,6 +120,7 @@ jq -r -L "$TMP" 'include "lib"; rules("allow-seaweedfs"; "in") | .rule | select(
   for n in shared-data powerdns powerdns-admin cnpg org-services chargeback ate-system; do
     echo "cnpg.io/podRole=instance $(ns "$n")"
   done
+  echo "app.kubernetes.io/name=access-controller $(ns guacamole)"
   echo "app.kubernetes.io/name=access-frame-renderer $(ns guacamole)"
   echo "io.cilium.k8s.namespace.labels.openova.io/tier In corporate,org"
   echo "entity host"

@@ -27,11 +27,11 @@
 // last published of each evaluator and subject, and a row that a new
 // evaluation returns equal to the kept one in every field but Time is not
 // sent again. A status-only event that changes no verdict therefore sends
-// nothing; a row the evaluation no longer returns is withdrawn. The fanout
-// drops an event when a buffer is full and the rows reach the read model as
-// events only, so a kept row counts as received only for ResendAfter and
-// only until the fanout signals a drop for the consumer (Config.Dropped):
-// then the subject's next evaluation sends it again.
+// nothing; a row the evaluation no longer returns is withdrawn. The
+// aggregator and this engine subscribe with Factory.SubscribeLatest, which
+// drops no subject, so a row sent once arrives. A kept row still counts as
+// received only for ResendAfter: then the subject's next evaluation sends it
+// again.
 //
 //	k8scache.Factory                    evaluators.Engine
 //	─────────────────                   ──────────────────
@@ -304,17 +304,10 @@ type Config struct {
 	Now func() time.Time
 
 	// ResendAfter — how long the engine counts a row it published as
-	// received: the fanout drops an event when a buffer is full, so a row
-	// equal to one published longer ago is published again at its
-	// subject's next evaluation, and the kept rows of a subject none of
+	// received: a row equal to one published longer ago is published again
+	// at its subject's next evaluation, and the kept rows of a subject none of
 	// whose rows is younger are forgotten. Default 10 minutes.
 	ResendAfter time.Duration
-
-	// Dropped — when set, how many events the fanout dropped for the
-	// consumer of the rows (the compliance aggregator, Factory.Dropped).
-	// When it moved, every row published before is published again at
-	// its subject's next evaluation, as before the engine kept its rows.
-	Dropped func() uint64
 }
 
 func (c *Config) defaults() {
@@ -406,23 +399,13 @@ type Engine struct {
 	deadlines map[deadlineKey]time.Time
 
 	// published holds, per evaluator and subject, the rows last published,
-	// in the order of the evaluation. dropped is the value of cfg.Dropped
-	// last read, swept when the kept rows were last swept (reconcile). Only
-	// the Run goroutine touches them.
-	published map[deadlineKey]keptRows
-	dropped   uint64
+	// in the order of the evaluation; swept is when they were last swept
+	// (reconcile). Only the Run goroutine touches them.
+	published map[deadlineKey][]SyntheticReport
 	swept     time.Time
 
 	mu      sync.Mutex
 	started bool
-}
-
-// keptRows are the rows last published of one evaluator and subject, and
-// the value of Config.Dropped when they were: a drop signalled since makes
-// them count as not received.
-type keptRows struct {
-	rows    []SyntheticReport
-	dropped uint64
 }
 
 // deadlineKey is one evaluator (by its index) on one subject of a cluster.
@@ -471,7 +454,7 @@ func NewEngine(cfg Config, evals []Evaluator, pub Publisher,
 		resolveSnapshot: resolveSnapshot,
 		subscribe:       subscribe,
 		deadlines:       map[deadlineKey]time.Time{},
-		published:       map[deadlineKey]keptRows{},
+		published:       map[deadlineKey][]SyntheticReport{},
 	}, nil
 }
 
@@ -658,14 +641,14 @@ func (e *Engine) evaluate(ctx context.Context, cluster string, i int, k SubjectK
 		if at := row.NextChange.Time; at.After(now) && (next.IsZero() || at.Before(next)) {
 			next = at
 		}
-		if prev, ok := rowOf(last.rows, row); ok && e.received(last, prev, now) && sameRow(prev, row) {
+		if prev, ok := rowOf(last, row); ok && e.received(prev, now) && sameRow(prev, row) {
 			kept = append(kept, prev)
 			continue
 		}
 		kept = append(kept, row)
 		e.pub.Publish(cluster, row)
 	}
-	for _, prev := range last.rows {
+	for _, prev := range last {
 		if _, ok := rowOf(kept, prev); !ok {
 			prev.Deleted = true
 			prev.Time = metav1.NewTime(now)
@@ -675,7 +658,7 @@ func (e *Engine) evaluate(ctx context.Context, cluster string, i int, k SubjectK
 	if len(kept) == 0 {
 		delete(e.published, key)
 	} else {
-		e.published[key] = keptRows{kept, e.dropped}
+		e.published[key] = kept
 	}
 	if next.IsZero() {
 		delete(e.deadlines, key)
@@ -685,32 +668,24 @@ func (e *Engine) evaluate(ctx context.Context, cluster string, i int, k SubjectK
 }
 
 // received reports whether a kept row counts as received by the consumer:
-// no drop was signalled since it was kept, and it was published less than
-// ResendAfter ago. The fanout drops an event when a buffer is full, and the
-// rows reach the read model as events only, so a row that does not count as
-// received is published again even when equal.
-func (e *Engine) received(kept keptRows, row SyntheticReport, now time.Time) bool {
-	return kept.dropped == e.dropped && now.Sub(row.Time.Time) < e.cfg.ResendAfter
+// it was published less than ResendAfter ago. A row that does not is
+// published again even when equal.
+func (e *Engine) received(row SyntheticReport, now time.Time) bool {
+	return now.Sub(row.Time.Time) < e.cfg.ResendAfter
 }
 
-// reconcile reads cfg.Dropped: when the fanout dropped events for the
-// consumer since the last read, no row kept so far counts as received. At
-// most once per ResendAfter it forgets the kept rows of each subject none of
-// whose rows was published within ResendAfter: those are published again at
-// their next evaluation anyway, and a subject of a removed cluster
-// (Factory.RemoveCluster sends no event), or one whose deletion the
-// subscription dropped, leaves nothing behind.
+// reconcile forgets, at most once per ResendAfter, the kept rows of each
+// subject none of whose rows was published within ResendAfter: those are
+// published again at their next evaluation anyway, and a subject of a removed
+// cluster (Factory.RemoveCluster sends no event) leaves nothing behind.
 func (e *Engine) reconcile() {
-	if e.cfg.Dropped != nil {
-		e.dropped = e.cfg.Dropped()
-	}
 	now := e.cfg.Now()
 	if now.Sub(e.swept) < e.cfg.ResendAfter {
 		return
 	}
 	e.swept = now
 	for key, kept := range e.published {
-		if !slices.ContainsFunc(kept.rows, func(r SyntheticReport) bool { return now.Sub(r.Time.Time) < e.cfg.ResendAfter }) {
+		if !slices.ContainsFunc(kept, func(r SyntheticReport) bool { return now.Sub(r.Time.Time) < e.cfg.ResendAfter }) {
 			delete(e.published, key)
 		}
 	}
@@ -723,7 +698,7 @@ func (e *Engine) reconcile() {
 func (e *Engine) withdraw(ctx context.Context, cluster string, i int, k SubjectKey, snap Snapshot, gone *unstructured.Unstructured) {
 	key := deadlineKey{cluster, i, k}
 	rows := e.evaluators[i].Evaluate(ctx, snap, gone)
-	for _, prev := range e.published[key].rows {
+	for _, prev := range e.published[key] {
 		if _, ok := rowOf(rows, prev); !ok {
 			rows = append(rows, prev)
 		}

@@ -27,6 +27,20 @@ reflector:
   # election — extra replicas would cause duplicate reconcile storms.
   replicaCount: 1
 
+  # A watch session of the copier ends after at most this many seconds, and the
+  # next one lists every Secret, ConfigMap and Namespace again. That list is
+  # what puts back a copy the copier missed: reflector 7.1.288 fills a new
+  # namespace in one pass, the pass stops when any Secret is deleted while it
+  # runs, and only the end of the Secret session starts a full comparison.
+  # Upstream's default (empty) leaves the length to the API server, 30 to 60
+  # minutes, and a namespace stood without its pull login for 44 of them
+  # (Refs #7087, SOV-656). A session's end costs one re-list, the same load as
+  # a start of this Pod, which the memory limit below is sized for.
+  # Held by tests/watch-session-bounded.sh.
+  configuration:
+    watcher:
+      timeout: 300
+
   # Sized from hw307 evidence (1.0.1, Refs #7067), not guessed.
   # Reflector watches EVERY Secret and ConfigMap cluster-wide and holds them
   # in memory; its footprint scales with the cluster's Secret bytes, most of

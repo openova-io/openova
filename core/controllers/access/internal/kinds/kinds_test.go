@@ -134,6 +134,29 @@ func TestPodShape(t *testing.T) {
 	}
 }
 
+// TestPod_NamesThePullSecrets: a session pod of every kind names the pull
+// secrets the controller was given, in their order, and none without them.
+// The service account of a session carries none, so the pod is the one place.
+func TestPod_NamesThePullSecrets(t *testing.T) {
+	for _, kind := range []string{accessv1.KindPod, accessv1.KindSSH, accessv1.KindRDP, accessv1.KindDatabase, accessv1.KindWeb} {
+		e := env
+		for _, want := range [][]string{nil, {"ghcr-pull"}, {"own-registry", "second"}} {
+			e.PullSecrets = want
+			pod, err := Pod(kind, podPlan(t), session, e, t0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, r := range pod.Spec.ImagePullSecrets {
+				got = append(got, r.Name)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("a session pod of kind %s names the pull secrets %q, want %q", kind, got, want)
+			}
+		}
+	}
+}
+
 // TestPlans_NoSecretInParams: no literal parameter of a kind's plan is a
 // credential; credentials reach guacd only as files the mount fetches. The
 // one certificate among the literals is the exec proxy's public authority,

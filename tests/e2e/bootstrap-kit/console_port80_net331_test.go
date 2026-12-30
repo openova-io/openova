@@ -39,7 +39,11 @@ import (
 const n331FQDN = "t99.omani.works"
 
 // n331Pack is a pack whose Gateways bind host ports, with its console ports.
-type n331Pack struct{ file, httpPort, httpsPort string }
+// sharedHTTP and sharedHTTPS move the shared Gateway's ports; 0 leaves 80 / 443.
+type n331Pack struct {
+	file, httpPort, httpsPort string
+	sharedHTTP, sharedHTTPS   int
+}
 
 var n331Key = regexp.MustCompile(`^\s*(CILIUM_GATEWAY_HOSTNETWORK_ENABLED|CONSOLE_GATEWAY_HTTP_PORT|CONSOLE_GATEWAY_HTTPS_PORT)\s*[:=]\s*"([^"]*)"`)
 
@@ -79,7 +83,7 @@ func n331Packs(t *testing.T, root string) []n331Pack {
 		if kv["CONSOLE_GATEWAY_HTTP_PORT"] == "" || kv["CONSOLE_GATEWAY_HTTPS_PORT"] == "" {
 			t.Fatalf("%s binds the Gateways on host ports but does not set both console ports: %v", rel, kv)
 		}
-		packs = append(packs, n331Pack{rel, kv["CONSOLE_GATEWAY_HTTP_PORT"], kv["CONSOLE_GATEWAY_HTTPS_PORT"]})
+		packs = append(packs, n331Pack{file: rel, httpPort: kv["CONSOLE_GATEWAY_HTTP_PORT"], httpsPort: kv["CONSOLE_GATEWAY_HTTPS_PORT"]})
 	}
 	if len(packs) == 0 {
 		t.Fatal("no provider pack sets CILIUM_GATEWAY_HOSTNETWORK_ENABLED \"true\": nothing to measure")
@@ -116,11 +120,15 @@ func n331Vars(t *testing.T, root string, zones []map[string]string, p n331Pack) 
 	outChart, _ := yaml.Marshal(chart)
 	httpPort, _ := strconv.Atoi(p.httpPort)
 	httpsPort, _ := strconv.Atoi(p.httpsPort)
-	over, _ := yaml.Marshal(map[string]any{
+	values := map[string]any{
 		"global":         map[string]any{"sovereignFQDN": n331FQDN},
 		"parentZones":    zones,
 		"consoleGateway": map[string]any{"httpPort": httpPort, "httpsPort": httpsPort},
-	})
+	}
+	if p.sharedHTTP != 0 {
+		values["sharedGateway"] = map[string]any{"httpPort": p.sharedHTTP, "httpsPort": p.sharedHTTPS}
+	}
+	over, _ := yaml.Marshal(values)
 	for name, b := range map[string][]byte{"Chart.yaml": outChart, "values.yaml": read["values.yaml"], "over.yaml": over,
 		"templates/configmap.yaml": read["templates/configmap.yaml"]} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o750); err != nil {
@@ -143,6 +151,8 @@ func n331Vars(t *testing.T, root string, zones []map[string]string, p n331Pack) 
 		}
 		vars[k] = v
 	}
+	// NET-623: a ConfigMap of an older chart has no such key; the route then takes its default.
+	vars["SHARED_GATEWAY_HTTP_PORT"], _ = dig(cm, "data", "SHARED_GATEWAY_HTTP_PORT").(string)
 	return vars
 }
 
