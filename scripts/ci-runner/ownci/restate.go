@@ -53,7 +53,7 @@ func restate(p *poster, all []selJob, results string) error {
 	if restateNewest(p, all, results) {
 		return nil
 	}
-	rs, err := latestResults(results)
+	rs, err := postedResults(all, results)
 	if err != nil {
 		return err
 	}
@@ -125,6 +125,26 @@ func lostResults(rs []result, shared map[string][]string, at map[string]commitSt
 	return out
 }
 
+// postedResults is every result of the run that has a status at the commit, under the name of that
+// status: the rows (latestResults), and a matrix job that was never expanded, whose status stands
+// under the template of its name.
+func postedResults(all []selJob, results string) ([]result, error) {
+	rs, unexpanded, err := readResults(results)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range unexpanded {
+		for _, j := range all {
+			if j.File == r.Workflow && j.ID == r.Job {
+				r.Context = j.Name
+				rs = append(rs, r)
+				break
+			}
+		}
+	}
+	return rs, nil
+}
+
 // restateNewest records every result of the run in the commit's ledger (a watcher on a machine
 // that does not reach the ledger could not) and posts from it the contexts this run may have left
 // wrong: the shared ones, those of which another run of the head has the newer result, and those
@@ -135,19 +155,9 @@ func restateNewest(p *poster, all []selJob, results string) bool {
 	if p.led == nil {
 		return false
 	}
-	rs, unexpanded, err := readResults(results)
+	rs, err := postedResults(all, results)
 	if err != nil {
 		return false
-	}
-	// A matrix job that was never expanded has its status under the template of its name.
-	for _, r := range unexpanded {
-		for _, j := range all {
-			if j.File == r.Workflow && j.ID == r.Job {
-				r.Context = j.Name
-				rs = append(rs, r)
-				break
-			}
-		}
 	}
 	shared := sharedContexts(all)
 	own := map[string]int64{}

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +86,22 @@ func TestRestateWithoutALedgerRepeatsAFailedPosting(t *testing.T) {
 	}
 	if got := c.statuses["x"]["state"]; got != "success" {
 		t.Errorf("the commit says %s, want success", got)
+	}
+}
+
+// A matrix job that was never expanded has a line without a name in the table; its failed posting
+// is repeated too, under the template it is posted under.
+func TestRestateWithoutALedgerRepeatsAnUnexpandedMatrixJob(t *testing.T) {
+	const report = "report ${{ matrix.p }}"
+	began := time.Now().Add(-time.Minute)
+	c, p := commitWith(t, began, map[string]string{report: "pending"})
+	res := filepath.Join(t.TempDir(), "results.tsv")
+	write(t, res, fmt.Sprintf("x.yaml\t\terror\t0\tx.log\t1\treport\t%d\n", began.UnixMilli()), 0)
+	if err := restate(p, []selJob{{ID: "report", File: "x.yaml", Name: report}}, res); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.statuses[report]["state"]; got != "error" {
+		t.Errorf("the commit says %s, want error", got)
 	}
 }
 
