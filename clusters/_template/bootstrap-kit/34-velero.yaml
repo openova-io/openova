@@ -7,8 +7,8 @@
 # POSIX→S3 buffer for legacy POSIX-only writers and is not in the minimal
 # Sovereign set. No flag turns this release off on any cloud: the kit key
 # BACKUP_HR_SUSPEND leaves it out only on an installation whose owner named no
-# object store outside its machines, because a copy on the same disks is no
-# backup.
+# object store outside its one machine, because a copy on the same disks is no
+# backup (pack given-server; docs/RUNBOOKS.md, section 16.6).
 #
 # The one thing that differs per cloud is the request checksum of its object
 # store: some stores reject the CRC32 that velero-plugin-for-aws sends by

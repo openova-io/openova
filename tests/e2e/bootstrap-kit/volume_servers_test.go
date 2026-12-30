@@ -2,7 +2,8 @@ package bootstrapkit
 
 // The volume servers of the object store (slot 18). The vendored chart keeps
 // two of them off one machine, so the kit's number is a number of machines: a
-// pack whose region has fewer names its own, with the places on each.
+// pack whose region is one machine names one server, and gives that one the
+// places for volumes that three hold elsewhere.
 
 import (
 	"os"
@@ -66,7 +67,7 @@ func TestVolumeServers_TheSlotsDefaultIsTheCharts(t *testing.T) {
 	}
 }
 
-func TestVolumeServers_EveryPackHoldsThePlaces(t *testing.T) {
+func TestVolumeServers_OnlyThePackOfOneMachineNamesOne(t *testing.T) {
 	slot, err := os.ReadFile(filepath.Join(repoRoot(t), filepath.FromSlash(sdSlot)))
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +78,12 @@ func TestVolumeServers_EveryPackHoldsThePlaces(t *testing.T) {
 		}
 	}
 	for _, name := range stPacks(ppRead(t)) {
-		got, places := slotVolumeSetup(t, porRead(t, name).data), 0
+		data := porRead(t, name).data
+		servers, set := data[volumeServersKey]
+		if set != (name == "given-server") || set && servers != "1" {
+			t.Errorf("%s: %s is %q (set: %t), want \"1\" in the pack of one machine and no key elsewhere", name, volumeServersKey, servers, set)
+		}
+		got, places := slotVolumeSetup(t, data), 0
 		for _, d := range got.DataDirs {
 			places += got.Replicas * d.MaxVolumes
 		}

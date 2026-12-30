@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -61,6 +62,14 @@ var stAdded = map[string]map[string]map[string]any{
 		"cilium-gateway":         stHetzner("-gateway"),
 		"cilium-gateway-console": stHetzner("-console-gateway"),
 	},
+}
+
+// stLeftOut is what the folder sovereign-tls of a pack leaves out of the
+// shared build. One given machine has no peer to mesh with, and there the
+// first-boot program is the one writer of the mesh values: it writes them only
+// on a kernel without WireGuard, and Flux must not take the object over.
+var stLeftOut = map[string][]string{
+	"given-server": {"ConfigMap flux-system/cilium-mesh-values"},
 }
 
 func stHetzner(suffix string) map[string]any {
@@ -175,8 +184,13 @@ func stOverlayProblems(t *testing.T, tree fstest.MapFS) []string {
 			problems = append(problems, fmt.Sprintf("%s: %v", pack, err))
 			continue
 		}
-		if len(got) != len(shared) {
+		if len(got) != len(shared)-len(stLeftOut[pack]) {
 			problems = append(problems, fmt.Sprintf("%s: %d objects, the shared folder %d", pack, len(got), len(shared)))
+		}
+		for _, id := range stLeftOut[pack] {
+			if want[id] == nil {
+				problems = append(problems, fmt.Sprintf("%s: %s is left out, but the shared folder does not hold it", pack, id))
+			}
 		}
 		added := stAdded[pack]
 		for _, d := range got {
@@ -184,6 +198,10 @@ func stOverlayProblems(t *testing.T, tree fstest.MapFS) []string {
 			base, ok := want[id]
 			if !ok {
 				problems = append(problems, fmt.Sprintf("%s: %s is not in the shared folder", pack, id))
+				continue
+			}
+			if slices.Contains(stLeftOut[pack], id) {
+				problems = append(problems, fmt.Sprintf("%s: %s is there, the pack must leave it out", pack, id))
 				continue
 			}
 			ann, ok := added[fmt.Sprint(ppGet(d, "metadata", "name"))]

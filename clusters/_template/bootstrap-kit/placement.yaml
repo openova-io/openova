@@ -150,6 +150,8 @@ spec:
        namespace: kube-system, justification: "HOST-MINIMUM §4 — AWS EBS block-storage CSI; the durable default StorageClass on the third cloud"}
     - {file: 55e-bp-aws-cloud-controller.yaml, hr: bp-aws-cloud-controller, vcluster: host, target: host,
        namespace: kube-system, justification: "HOST-MINIMUM — AWS cloud controller; the provider ID, addresses and zone of the nodes, no Service controller"}
+    - {file: 55f-bp-lvm-localpv.yaml, hr: lvm-localpv, vcluster: host, target: host,
+       namespace: kube-system, justification: "HOST-MINIMUM §4 — LVM LocalPV block storage on the machine's own disks; the default StorageClass of the pack given-server"}
     - {file: 60-bp-vcluster-helmrepo.yaml, hr: bp-vcluster-helmrepo, vcluster: host, target: host,
        namespace: flux-system, justification: "HOST-MINIMUM §4 — vCluster chart source (org-controller per-Organization vClusters)"}
     - {file: 62-bp-continuum.yaml, hr: bp-continuum, vcluster: host, target: host,

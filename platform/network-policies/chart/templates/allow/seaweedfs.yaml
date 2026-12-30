@@ -7,8 +7,8 @@ proof (platform/network-policies/audit/README.md).
 In, on the S3 gateway 8333 (seaweedfs-s3.seaweedfs.svc): the match Jobs of
 namespace machine-ops (the evidence bucket, slot 64); Gitea (objectStorage of
 bp-gitea). Where the s3-endpoint of the Secret object-storage names this
-gateway (a provider pack without a store of its cloud, for example local),
-every reader of that Secret: Harbor and Velero (slots 19 and
+gateway (a provider pack without a store of its cloud, local and
+given-server), every reader of that Secret: Harbor and Velero (slots 19 and
 34); the instance pods of each database that archives there, namespace by
 namespace; the snapshot and the restore drill of OpenBao (slot 08,
 backup-snapshot.yaml and restore-drill.yaml, each by its label); and the

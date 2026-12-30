@@ -38,6 +38,30 @@ var cld202Values = map[string]map[string]string{
 	"huawei": cld202HostPortPack("bp-huawei-evs-csi", `["https://*.${OBJECT_STORAGE_REGION}.${CLOUD_API_DOMAIN:=${HUAWEI_CLOUD_DOMAIN}}","${CLOUD_AUTH_URL:=${HUAWEI_AUTH_URL}}"]`),
 	"local":  cld202LocalPack,
 	"aws":    cld202AWSPack,
+
+	"given-server": cld202GivenServerPack,
+}
+
+// cld202GivenServerPack: a machine that was given to the platform, without a
+// cloud around it. It has the host-port front door too, no cloud API to leave
+// open, and its one machine is a control-plane machine that the API must run on.
+var cld202GivenServerPack = map[string]string{
+	"CILIUM_CLUSTERMESH_PROXY_ENABLED":   "true",
+	"POWERDNS_DNSDIST_HOSTPORT":          "true",
+	"POWERDNS_DNSDIST_EDGE_ONLY":         "true",
+	"CILIUM_GATEWAY_HOSTNETWORK_ENABLED": "true",
+	"CONSOLE_GATEWAY_HTTPS_PORT":         "8443",
+	"CONSOLE_GATEWAY_HTTP_PORT":          "8080",
+	"SOVEREIGN_GATEWAY_HTTPS_PORT":       "443",
+	"SOVEREIGN_GATEWAY_HTTP_PORT":        "80",
+	"CLOUD_API_DOMAIN":                   "no-cloud.invalid",
+	"STORAGE_DRIVER_RELEASE":             "lvm-localpv",
+	"PROVIDER_API_ENDPOINTS_YAML":        "[]",
+	"CATALYST_API_AVOID_CONTROL_PLANE":   "false",
+	"SEAWEEDFS_VOLUME_SERVERS":           "1",
+	"SEAWEEDFS_VOLUMES_PER_SERVER":       "30",
+	"BACKUP_HR_SUSPEND":                  "true",
+	"PACK_PUSH_SUSPEND":                  "true",
 }
 
 var cld202AWSPack = map[string]string{

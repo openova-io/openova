@@ -27,6 +27,7 @@ This file consolidates five prior runbook documents (`BLUEPRINT-AUTHORING.md`, `
 - [§13 — Rules of engagement for light testing](#13--rules-of-engagement-for-light-testing)
 - [§14 — Trust-root migration of an existing cluster](#14--trust-root-migration-of-an-existing-cluster)
 - [§15 — Virtual-machine migration](#15--virtual-machine-migration)
+- [§16 — One server that exists already](#16--one-server-that-exists-already)
 
 ---
 
@@ -83,8 +84,8 @@ flowchart TD
    - The guard's own remediation text says it directly: do not run `reset-uat.py` to quiet it — carry-forward re-marks those rows `PENDING`, which parks the work rather than doing it and drops each row out of the headline count. That demotion took 225 greens to 178 in PR #6250.
 
    **Correct order:** fire → env reaches `ready` → `python3 scripts/reset-uat.py hw<NNN>` → `python3 scripts/uat-confidence.py --due --env hw<NNN>` for the walk-list. The scheduler decides scope; re-walking all 286 is the treadmill (measured on hw297: 172 due, 108 skipped at high confidence).
-3. **Run the pre-flight gate** — `scripts/prov-preflight.sh <FQDN> <BUCKET> [<qaTestEnabled>] [<fireCutoverOnHandover>]` with `COOK` (owner-scoped `catalyst_session` cookie) and `HW_TFVARS` (path to a `tofu.auto.tfvars.json` carrying Huawei AK/SK and `harbor_robot_token`) exported. It checks: incremented FQDN, zero active deployments, EIP-orphan headroom, the ground-truth **no-foreign-Sovereign** gate (live Huawei ECS query — the #4675 guard), and the **Phase-1 image path through the mothership proxy** (check 7). When the tree being installed is that of a staged release candidate, also export `PREFLIGHT_RELEASE=<candidate id>`: check 7 then reads the image list signed with that candidate instead of building it (it needs Go, `oras`, `cosign` and a login that may read the release candidates). Confirm §0.2 headroom (VPC ≥2 free, EVS ≥100 free) as part of the same pass. **Non-zero exit = NO fire.** If headroom is missing after a wipe, poll until the ~15-min wipe-release lag clears — never fire on assumed headroom.
-   - **Check 7 walks every image a fresh Sovereign pulls, along the path the node actually pulls it** (`scripts/check-mothership-proxy-image-path.sh`, #6778). The image set is built from the repo — every rendered bootstrap-kit chart (`check-freshprov-image-registry.sh --list-images`), the CNPG postgres + cloudnative-pg controller pins, the cloud-init Phase-0 flux/cilium pulls — and each ref is resolved through the `registries.yaml` mirror table parsed out of `infra/providers/huawei/main.tf`, then fetched as the kubelet would: tag -> OCI index -> `linux/amd64` child manifest -> config blob. **Probe the face the node uses, not the public one:** on kom4dc that is the bastion EIP (`http://212.72.24.20:5000` / `:5002`), the mothership Harbor's NAT-bypass face (#3913). Measured 2026-09-02: a child manifest that 404s on `https://harbor.openova.io` is 200 on the face a node pulls through, so probing the public host reports ~30 phantom failures. **Since SOV-132 (2026-11) there is no fallback at all** (`--disable-default-registry-endpoint`): every miss FAILS, the walk reads the config and **every layer** by HEAD with the node's own robot login (it refuses to run without it), and the list is what a fresh install applies — every kit release rendered with the kit's values, the raw manifests of `clusters/_template` with their `images:` overrides, k3s's own images, the Phase-0 pulls, each source counted. A proxied blob that is not cached yet is re-read for up to 10 minutes. The cache answers a request for a layer it does not hold only when it has fetched the layer whole, which takes minutes for a large one: the check holds that request for the same 10 minutes (`PROBE_FILL_WAIT`) and passes with `was still filling`; without an answer by then the image is **STILL FILLING**, and the line names a blob that answered 404 or says that nothing is known to be missing: run the check again. (A blob that answered 404 is read again for up to once more that time, so one image can take twice as long.) The login goes only to the parent's addresses, as on a node; an image that keeps its own registry is read without one. The job `fill` of `release-train.yaml` runs the same walk (`--fill`) over a release's signed list as soon as the release is signed, so the cache holds it before anybody creates; it reads with the node's pull-only login and refuses another one; a red `fill` is run again and goes on where the cache stands. A first pull costs the origin two fetches of a layer when the cache runs version 2 of the CNCF `registry` (`ServeBlob` starts one fetch to store the blob and a second one to answer) and one from version 3.0.0 on (the reader gets the copy while it is stored). No setting of version 2 changes that, only the version does, and the version and the configuration of the parent's cache are in no file of this repository: whoever runs the cache raises it; an index served with its child unknown is a **DAMAGED CACHE ENTRY** (registry-side repair, SOV-162); a first-party image absent from the hosted project is **MISSING AT THE ORIGIN** (warm the ref with `warmup-bastion-harbor.yaml`). A missing **child or config behind a 200 index** kills the pull outright. That second shape is the incident: the 2026-09-01 registry blob-store wipe (memory `reference_mothership_harbor_retention_filled_disk_never_wipe_registry`) left the proxy-cache manifest rows intact, so `/api/v2.0/health`, the `:5000`/`:5002` pings and even `GET …/postgresql/manifests/16` all answered 200 while the amd64 child was 404 — and hw306 + hw307 were fired into it (every `shared-pg-*-initdb` Pod ImagePullBackOff, Phase 1 timed out at 2 h 40 min, keycloak never installed — #6778, #6795). **Remediation for a red check 7:** purge the damaged proxy-cache entry as Harbor **admin** (the robot gets 401 on delete) so the next pull re-fetches from upstream, re-run the gate, and fire only on `IMAGE-PATH PASS <n> images resolved through the origin (index+child+config+layers)`. Paste that line into the train manifest next to the `PRE-FLIGHT PASS` line. First live run, 2026-09-02: **115 images in 50 s**, and it caught a real pin — `harbor.openova.io/proxy-dockerhub/alpine:3.20` in bp-openbao served index 200 / child 200 / config **404** (Harbor keeps Docker Hub blobs under the wire path `library/alpine`), fixed in the same change.
+3. **Run the pre-flight gate** — `scripts/prov-preflight.sh <FQDN> <BUCKET> [<qaTestEnabled>] [<fireCutoverOnHandover>]` with `COOK` (owner-scoped `catalyst_session` cookie) and `HW_TFVARS` (path to a `tofu.auto.tfvars.json` carrying Huawei AK/SK and `harbor_robot_token`) exported. It checks: incremented FQDN, zero active deployments, EIP-orphan headroom, the ground-truth **no-foreign-Sovereign** gate (live Huawei ECS query — the #4675 guard), and the **Phase-1 image path through the mothership proxy** (check 7). Confirm §0.2 headroom (VPC ≥2 free, EVS ≥100 free) as part of the same pass. **Non-zero exit = NO fire.** If headroom is missing after a wipe, poll until the ~15-min wipe-release lag clears — never fire on assumed headroom.
+   - **Check 7 walks every image a fresh Sovereign pulls, along the path the node actually pulls it** (`scripts/check-mothership-proxy-image-path.sh`, #6778). The image set is built from the repo — every rendered bootstrap-kit chart (`check-freshprov-image-registry.sh --list-images`), the CNPG postgres + cloudnative-pg controller pins, the cloud-init Phase-0 flux/cilium pulls — and each ref is resolved through the `registries.yaml` mirror table parsed out of `infra/providers/huawei/main.tf`, then fetched as the kubelet would: tag -> OCI index -> `linux/amd64` child manifest -> config blob. **Probe the face the node uses, not the public one:** on kom4dc that is the bastion EIP (`http://212.72.24.20:5000` / `:5002`), the mothership Harbor's NAT-bypass face (#3913). Measured 2026-09-02: a child manifest that 404s on `https://harbor.openova.io` is 200 on the face a node pulls through, so probing the public host reports ~30 phantom failures. **Since SOV-132 (2026-11) there is no fallback at all** (`--disable-default-registry-endpoint`): every miss FAILS, the walk reads the config and **every layer** by HEAD with the node's own robot login (it refuses to run without it), and the list is what a fresh install applies — every kit release rendered with the kit's values, the raw manifests of `clusters/_template` with their `images:` overrides, k3s's own images, the Phase-0 pulls, each source counted. A proxied blob that is not cached yet is re-read for up to 10 minutes; an index served with its child unknown is a **DAMAGED CACHE ENTRY** (registry-side repair, SOV-162); a first-party image absent from the hosted project is **MISSING AT THE ORIGIN** (warm the ref with `warmup-bastion-harbor.yaml`). A missing **child or config behind a 200 index** kills the pull outright. That second shape is the incident: the 2026-09-01 registry blob-store wipe (memory `reference_mothership_harbor_retention_filled_disk_never_wipe_registry`) left the proxy-cache manifest rows intact, so `/api/v2.0/health`, the `:5000`/`:5002` pings and even `GET …/postgresql/manifests/16` all answered 200 while the amd64 child was 404 — and hw306 + hw307 were fired into it (every `shared-pg-*-initdb` Pod ImagePullBackOff, Phase 1 timed out at 2 h 40 min, keycloak never installed — #6778, #6795). **Remediation for a red check 7:** purge the damaged proxy-cache entry as Harbor **admin** (the robot gets 401 on delete) so the next pull re-fetches from upstream, re-run the gate, and fire only on `IMAGE-PATH PASS <n> images resolved through the origin (index+child+config+layers)`. Paste that line into the train manifest next to the `PRE-FLIGHT PASS` line. First live run, 2026-09-02: **115 images in 50 s**, and it caught a real pin — `harbor.openova.io/proxy-dockerhub/alpine:3.20` in bp-openbao served index 200 / child 200 / config **404** (Harbor keeps Docker Hub blobs under the wire path `library/alpine`), fixed in the same change.
 4. **Write the evidence line** into the session log under `docs/sessions/<date>/`: `PRE-FLIGHT PASS vpc=X/5 evs=Y/400 eip=Z free`. A fire with no such line in `docs/sessions/` is a protocol violation (grep-auditable).
 5. **Fire** via the canonical endpoint only: `POST https://console.openova.io/sovereign/api/v1/deployments`. Never raw cloud CLIs/APIs for lifecycle operations.
 
@@ -170,7 +171,7 @@ The workflow makes one flight from GitHub: the checklist of §0.7, the fire of a
 5. **No schedule**: no flight starts by itself, and no run fires on a timer; a flight is started by hand (item 1).
 6. The fire resets no ledger: the acceptance of a flight is the record of the job `gate`.
 7. **A release is built once, before its flight, and promoted by digest; a release exists only when the job `publish` is green.** Every refusal is `tools/guards/cmd/release-publish`. The version is `1.<yyyymmdd>.<hhmmss>` of the candidate's cut (`20261120T060000Z-4be7a11` is `1.20261120.60000`), so one candidate is one version. A staged candidate and a release carry the same release-key signature, so the signature marks no release: a release is what the release paths (`openova-io/release`, `openova-io/provider-packs`) hold under a version tag, which only a promotion after a passed verdict writes.
-   - **`stage`** (after `cut`, before the flight; `packages: write`): when `ghcr.io/openova-io/release-candidates/catalyst-bom:<id>` is not there, it builds the release of the candidate's commit once (`scripts/release-tool release-build`, channel `stable`, the candidate's version), refuses a chart or image of it that does not verify with the release key (`release-key-resign list` and `verify`: `release-key-resign.yaml` has run green on `main` once after the last rotation, §2.16), and pushes into the candidates repository, apart from the releases, the provider packs, the kit and last the bill of materials under the candidate's own tag: the candidate id `<id>` of `rc/<id>` as it is (`ghcr.io/openova-io/release-candidates/catalyst-kit:20261120T060000Z-4be7a11`; provider packs at `…/release-candidates/provider-packs/<cloud>`). A candidate never gets a version tag and is never pushed into `openova-io/release` before its verdict. A candidate staged before (a `stage_exit` flight, a candidate given again, a resume, a re-run) is never built again. Its image list alone is built again from its commit while the staged one is not signed, and `record` compares the two: a difference stops the job before anything is signed and names the first line that differs. Then the list was changed after it was staged, or the scripts of `main` that write it have changed since: cut a new candidate. It records the digests of everything pushed as outputs of the run and in its summary.
+   - **`stage`** (after `cut`, before the flight; `packages: write`): when `ghcr.io/openova-io/release-candidates/catalyst-bom:<id>` is not there, it builds the release of the candidate's commit once (`scripts/release-tool release-build`, channel `stable`, the candidate's version), refuses a chart or image of it that does not verify with the release key (`release-key-resign list` and `verify`: `release-key-resign.yaml` has run green on `main` once after the last rotation, §2.16), and pushes into the candidates repository, apart from the releases, the provider packs, the kit and last the bill of materials under the candidate's own tag: the candidate id `<id>` of `rc/<id>` as it is (`ghcr.io/openova-io/release-candidates/catalyst-kit:20261120T060000Z-4be7a11`; provider packs at `…/release-candidates/provider-packs/<cloud>`). A candidate never gets a version tag and is never pushed into `openova-io/release` before its verdict. A candidate staged before (a `stage_exit` flight, a candidate given again, a resume, a re-run) is never built again. It records the digests of everything pushed as outputs of the run and in its summary.
    - **`sign`**: one leg per staged artifact that does not verify with the release key yet or has no attestation, through the shared signing action, which signs and then attests; skipped when all verify and are attested. The train attests every artifact it stages: each provider pack, the kit and the bill of materials. An attestation is the tag `sha256-<hex>.att` beside the artifact (keyless on GitHub's runners, with the release key on the repository's own runner, so `release-publish` holds that it is there and, after a copy, that the release holds the candidate's digest of it; it does not verify who attested). **An artifact without its attestation is not ready at every step**: `record` lists it as not attested (`unattested=`, and its leg of `sign`), and the flight's check and `publish` refuse it with a sentence that names it and the missing tag.
    - **The flight**, before its wipe (on a resume, before its fire): the bill of materials and the kit at the candidate's tag hold the recorded digests, and every staged artifact verifies with the release key and is attested; else no flight, and on a flight nothing was wiped. Its summary lists the digests.
    - **`publish`** runs after `verdict` and **builds nothing**. It refuses unless every `required` check of the verdict of the records on `main` is green and every one proven in the cloud is green on a pair of records of this candidate, and unless the flight's check holds still. Before its first write it refuses a version tag `<path>:<version>` that holds another digest (a published version never changes). Then for the provider packs, the kit and last the bill of materials: it copies the recorded digest from the candidates repository to the release path by digest (`oras cp`, no tag) with its signature and attestation (the tags `sha256-<hex>.sig` and `.att` that cosign 2.4.1 writes beside what it signs; they are no OCI referrers, so `oras cp -r` would not carry them), refuses unless the copy is there, verifies with the release key at `ghcr.io/<path>` and its tag `.att` there holds the candidate's attestation, and only then sets the version tag and reads it back. Last it moves the tag `stable` of `openova-io/release/catalyst-kit` and then of `catalyst-bom`, only when both verify with the release key at the origin and every artifact of `release.yaml` is there by digest; otherwise it names each one missing and the channel stays where it was. A second run for the same candidate copies, signs and moves nothing. Copying the closure into an origin that does not hold it is the closure copy of plan entry SOV-230.
@@ -472,8 +473,6 @@ If the operator re-provisioned the same FQDN >5 times in 7 days (LE "Duplicate C
 2. Browser will warn; acceptable for in-window operator testing.
 3. When the limit expires, switch back to `letsencrypt-prod`; Certificate renews automatically.
 
-**An Organization's certificate whose issuance failed.** The authority answers some reads from a replica that lags its own writes, so an Order can fail with `404 urn:ietf:params:acme:error:malformed` for a challenge, an order or a certificate it has just made (`No such challenge`, `No order for ID`, `Certificate not found`). cert-manager takes the answer as final and pauses for an hour, then two, four and so on; no release up to v1.22.0 repairs it (cert-manager issue 8939). For the console certificate of an Organization the organization-controller asks again by itself; how often depends on what the failure can have cost. A failure before the last step (the order was not made, or its DNS proof failed) used no certificate: it is asked for again after 1, 15 and 44 minutes, then every hour for a day, then every 6 hours, as long as it fails. Any other failure can have used one of the five certificates of the week: it is asked for again twice, after 1 and 3 minutes, and then cert-manager asks after its own back-off, about 4 hours later at the earliest; the annotation `openova.io/certificate-lost-failures` on the Certificate counts these. Each repeat is a new Order, also where it carries the name of the old one. An Order that stays `pending` although one of its Challenges has failed is ended after 5 minutes and counts as a failure that used no certificate. A refusal under the rate limit is asked for again after 6 hours, but not for a name that has already lost three tries at the last step. Each failing Organization can make 6 orders in 3 hours, so about 50 that fail at once reach the 300 new orders the authority allows one account in 3 hours. `kubectl get organization <slug> -o jsonpath='{.status.conditions}'` shows it: `TLSReady` is `False` with the reason `IssuanceRefused` and the number of the try, or `RateLimited`, and `Ready` is `False` with the reason `ProvisioningIncomplete` until the certificate is issued. Do not delete the Certificate to force a new try: that clears both counts, and then only the authority's own limits bound the tries. Any other certificate is asked for again with `cmctl renew -n <namespace> <certificate>`, after counting the week's tries.
-
 ### 2.6 StorageClass missing (legacy)
 
 **Symptom:** fresh Sovereign reaches `flux-bootstrap`, bootstrap-kit Kustomization stuck `Ready=False` 10+ min, every PVC `Pending` with `no persistent volumes available for this claim and no storage class is set`.
@@ -613,7 +612,9 @@ registry at the release's own paths and version tag; after the cutover every
 reader finds it there. A candidate that is gone from the origin stops the step
 before it copies anything: move the environment to a promoted release first.
 When a Workspace reports that it cannot find the tag, read
-the log of the last Job of that CronJob.
+the log of the last Job of that CronJob. On a pack without a module for a
+Workspace (given servers) the CronJob is suspended by the pack's constant
+`PACK_PUSH_SUSPEND`, and the repository stays empty: nothing there reads it.
 
 ### 2.11 Per-instance verification ledger
 
@@ -3821,6 +3822,284 @@ The order is fixed: the target is stopped (`StoppingTarget`), the source gets it
 
 ---
 
+## §16 — One server that exists already
+
+A machine its owner has already, for example one strong server, can carry a
+whole Sovereign: control plane, worker and every part of the kit. No cloud is
+asked for anything. The provider pack `given-server` does it: its module plans the
+first-boot document and makes no resource (`infra/providers/given-server`), its
+adapter reaches the machine over SSH, and the first-boot program does every
+change on it (`core/cmd/sovereign-ops/internal/firstboot/machine.go`, contract
+`core/cmd/sovereign-ops/internal/firstboot/given-machine.schema.json`).
+
+**What works today:** the actions on the machine (16.3) and the pack with tests
+against a stand-in machine. No real server has been installed with it. Two things
+are missing before the console can: the engine does not yet hand the planned
+document to the adapter, so an installation ends before anything on the server is
+changed; and it asks every request for an object store, so leave the store out
+only when that is changed. On an arm64 server the installation ends at the first
+look until the node content is built for arm64.
+
+### 16.1 What one machine means
+
+- **When the machine is lost, the installation is lost up to its last backup.**
+  The same is true when a data disk without a mirror is lost. There is no second
+  machine that takes over. Keep the backups outside the machine.
+- **Without an object store outside the machine there is no backup, and a lost
+  machine is a lost installation.** The kit then keeps its files in its own
+  store, which lies on the same disks, and leaves the backup release out
+  (`BACKUP_HR_SUSPEND`). A store can be given later (16.6).
+- Two named disks are not a mirror: the first holds the control plane's store
+  and the images, the second the Pods' files and the volumes. Losing either one
+  is a loss. For a mirror let the disk controller make one and name its disk.
+- The volumes of the Applications are logical volumes in the LVM volume group
+  `kube-data`. The storage driver of the pack makes, grows and removes them; it
+  does not make the group, and `machine-prepare` does not make it yet either:
+  the partition it mounts for the volumes stays empty. Make the group on a disk
+  of its own before the first boot
+  (`vgcreate kube-data /dev/disk/by-id/<the empty disk>`); without it every claim
+  stays Pending. A disk joins it later with `vgextend`, while the volumes are in
+  use.
+- A restart of the machine is an outage of the whole installation.
+- Some kernels have no WireGuard. One machine sends nothing to another one, so
+  this is stated and not refused. A second machine cannot join while it is so.
+- The machine's own firewall must be off, because it removes the rules of the
+  cluster's network. **The network in front of the machine is then the only
+  guard:** admit 80 and 443, port 53 (TCP and UDP) only when the installation
+  answers for its own DNS zone, and SSH from your own addresses. Close the rest;
+  6443 above all.
+
+### 16.2 The plan
+
+The pack writes the plan from the owner's answers (16.5). By hand it is:
+
+```json
+{
+  "installation": "0123456789abcdef",
+  "architecture": "arm64",
+  "nodeIP": "192.0.2.10",
+  "clusterCIDR": "10.42.0.0/16",
+  "serviceCIDR": "10.96.0.0/16",
+  "disks": ["/dev/disk/by-id/nvme-EXAMPLE"],
+  "nameServers": ["192.0.2.53"],
+  "selinuxPermissive": false,
+  "minimum": {"cpus": 16, "memoryMiB": 65536, "rootGiB": 60, "disksGiB": 500}
+}
+```
+
+`installation` is the id of the deployment: a machine that carries another one is
+refused, so two installations are never laid over each other. The numbers of
+`minimum` are an example. Name each disk as
+`ls -l /dev/disk/by-id` shows it: a name like `/dev/sdb` can mean another disk
+after a restart and is refused. A name of `/dev/disk/by-path` is taken too, but
+it names the slot and not the disk: use it only for a disk without an
+identifier. `clusterCIDR` and `serviceCIDR` must not meet each other nor any
+network the machine reaches. The plan holds no secret.
+
+### 16.3 Look, prepare, remove
+
+Put only the program on the machine first (`/usr/local/bin/sovereign-ops`), not
+the node content: its files would count as an earlier cluster. Run as root:
+
+```bash
+sovereign-ops firstboot machine-check --plan plan.json
+sovereign-ops firstboot machine-prepare --plan plan.json
+sovereign-ops firstboot machine-content --want <version> --layer-sha256 <sum> < layer.tar.gz
+sovereign-ops firstboot run --document-file=- < document
+sovereign-ops firstboot machine-remove
+sovereign-ops firstboot machine-remove --erase-data
+```
+
+**`machine-check` changes nothing.** It names every reason at once, each with
+the act that repairs it:
+
+| Looked at | Refused when |
+|---|---|
+| Earlier cluster | Another cluster, or what is left of one, is on the machine; or a file of yours lies where the installation puts its own, for example your own `helm` |
+| Places | `/var`, `/var/lib`, `/opt` or a data folder is a link |
+| Architecture | It is not the plan's, or the memory pages are not 4096 bytes |
+| Control groups | Version 1, and the boot menu is not understood: the entry that starts by default must start the kernel and the kernel line that run now; a controller is switched off |
+| Kernel modules | One the network or the container runtime needs is missing |
+| Security module | SELinux enforces, and the plan does not allow `selinuxPermissive` |
+| Firewall | `firewalld`, `ufw` or `nftables` runs, or would after a restart |
+| Programs, time | A program is missing; no time service keeps the clock |
+| Name and address | The host name cannot name a node; the address is not the machine's |
+| Networks | A network of the cluster meets an address or a route of the machine, perhaps the one you come in by; the refusal names two that are free |
+| Mount table | `/etc/fstab` cannot be read |
+| Name servers | None is usable, one does not answer, or one lies in the cluster's networks |
+| Room, ports | Less than `minimum`; another program listens on a port of the cluster |
+| Disks | Not named by a lasting name, not whole, in use, with partitions, not empty, under 100 GiB |
+| Record | It is that of another machine; a removal has begun here and has not ended |
+
+"Empty" is read, not assumed: the first and the last 64 MiB and 64 places
+between them must all be zero. It is no proof that no byte is anywhere on the
+disk. Name only a disk you do not need.
+
+**`machine-prepare` looks again** and changes something only when nothing is
+refused. It writes each change into `/var/lib/catalyst/firstboot/machine.json`
+before it makes it. When a run breaks off, run it again: it goes on where it
+stopped. Two runs at once are not possible, the first boot (`run`) counts as one:
+the second one is refused. The last line is one of two:
+
+- `restart-needed`: the machine ran control groups version 1. Restart it once,
+  then run the same command again. The new boot menu was taken only because the
+  entry that starts by default differs from the running kernel line in the one
+  added word. If it differs in another word, the run is refused before anything
+  is changed and names the word: write it into `GRUB_CMDLINE_LINUX` in
+  `/etc/default/grub`.
+- `ready`: the first boot can run. It refuses a machine that is not ready.
+
+**`machine-content`** lays the k3s program, its images and the tools of the node
+content onto a prepared machine. The version is marked last and only when the
+whole layer had the sum. While the cluster runs it changes nothing, and it
+refuses another version. **`run`** is the first boot. Started again it skips the
+steps that ended.
+
+The old boot menu and the old `/etc/fstab` stay beside the new ones, with the
+ending `.before-kube` (`.before-kube-2` when that name was taken). A machine that
+does not start is repaired from its console with them. A removal deletes them.
+
+If a data disk is missing at a start, the machine still starts and k3s does not:
+it never writes into the empty folder on the system disk instead.
+
+### 16.4 What a removal leaves
+
+`machine-remove` stops the cluster, takes every mount away before it deletes
+anything, deletes what the cluster made, puts the owner's files and settings back
+and looks once more. It fails and names what is left when anything is. Run it
+again after a run that broke off.
+
+- **Without `--erase-data`** the volumes of the Applications stay on their disk,
+  untouched (file system `kube-volumes`). The record stays too, and names the
+  disk and what proves it. **The key of the secret store stays in `/var/lib/catalyst/seal`: save it
+  with the data, without it nobody can open that store.** The control plane's store and the images are deleted. A new installation
+  is refused while kept data is there.
+- **With `--erase-data`** the installation's own disks are written with zeros and
+  are empty again, and the key of the secret store is deleted. This cannot be undone and can take hours on a large disk.
+  Before the first write the program proves that the disk is the one it prepared:
+  the machine's identity, what the disk itself says it is, the identifier of the
+  partition table and those of the file systems must be the ones in the record. A
+  disk that differs in one of them is not touched, also when it is empty; the
+  answer says what differs and what you can do, for example the command with which
+  you erase it yourself. The same holds for each partition. It may hold the file
+  system the record names, or zeros. Everything else is yours, and nothing on that
+  disk is written: another file system, data that has no name (an encrypted volume
+  without a header, a raw store), a partition that cannot be read, and a file
+  system of this program that was mounted before the record says it is made. A
+  large partition is not read whole: the program looks at the first and the last
+  64 MiB and at 64 places of 1 MiB between. Once the erase of a disk has begun,
+  it looks only at the first 16 MiB of each partition of that disk whose file system
+  it had made, also of one the zeros have not reached yet, because the
+  installation's own data can still lie behind them.
+  **Data that has no name and lies only between these places is not seen, and is
+  lost.** A repeated `machine-prepare` looks in the same way before it formats.
+  The program can also refuse a state it left itself: after a power cut or a disk
+  error inside a step of the erase, or when `machine-prepare` was ended inside a
+  format. Nothing is written then. When nothing on the disk is needed, unmount
+  its partitions, erase it yourself with `blkdiscard --zeroout <disk>` and do what
+  the refusal says next. At a terminal `blkdiscard` refuses a disk that still has a
+  partition table (measured on a real disk): add `--force` then; never do that
+  when it says that the disk is in use, because `--force` switches that check off too.
+  **`--erase-data` erases every disk of the installation, not only the one the
+  refusal names.** When another disk holds data you need, run `machine-remove`
+  without it after the erase by hand: that keeps the other disk's data.
+  A disk without an identity of its own (no serial number, no WWID) cannot be told,
+  empty, from another one. When `machine-remove` refuses such a disk while it still
+  removes the cluster, an erase by hand does not help: take the disk out of the
+  machine and run `machine-remove` again. The program has no other way on there.
+  It writes the zeros over the whole of each given disk, which took about 24
+  minutes for 500 GB on a test machine. It does so in steps of at most 1 GiB, and
+  keeps the disk open for itself alone from the proof to the last step: a disk that
+  is mounted, is swap or carries another device (a volume group, an array) is
+  refused, and nobody can mount it or a partition of it meanwhile. A program that
+  has the raw disk open without claiming it, for example `dd` or a virtual machine
+  that was given the disk, is not seen: end it first.
+  `machine-prepare` does not hold the disk: `sfdisk` and `mkfs.ext4` open it by its
+  name right after the look, so do not change or use the disk while it runs.
+  Before each step it proves the disk again: which one it is, its table, what is on
+  its partitions, and that nobody uses it in one of these ways. When one of these changed it writes
+  nothing more and says how far it came; what was written until then is gone. When the run
+  is ended (Ctrl-C, `kill`, or the end of its terminal unless it was started with
+  `nohup`), the step that has begun is ended, about three seconds on that machine,
+  and nothing is written after it. An SSH command without a terminal is not ended
+  with its connection: use `ssh -t`. The next run looks at the disk again and
+  starts the zeros from the beginning, on the same disk and on no other. The
+  tokens and values of the first boot are deleted before the first zero is written.
+  The removal takes the program's own file away too, so a later preparation needs
+  the program laid onto the machine again.
+- The last line says "nothing of the cluster is left" only when that is so. A
+  finding `left` names what this program could not take away or put back: a disk
+  that is gone, a boot menu that could not be written (the machine then starts as
+  it runs), or `/etc/apt/apt.conf.d/20auto-upgrades` on a machine that an older
+  program prepared. The cluster switches the machine's own updates off in that
+  file, and the removal puts back what was there before.
+- A removal that has begun has to end: until its last line begins with `removed`
+  no preparation and no first boot is accepted.
+- Kernel modules, kernel settings and the network's policy routes (`ip rule`)
+  stay until the next restart. When the machine has no program `tc`, the
+  network's filters on its card stay until then as well. When the kernel line was
+  changed, the old one is used again only after a restart.
+- The uninstall program of k3s, which the removal runs, also deletes network
+  namespaces named `cni-...`, packet rules named `CNI-...` and the routes a
+  Tailscale client announces, also when they are yours.
+- `/var/log/cloud-init-output.log` stays when the machine had one before, with
+  the lines of the first boot in it.
+- A machine without a record is left alone: this program changed nothing there.
+- `--installation <id>` removes only that installation. The pack always gives it.
+
+### 16.5 From the console: what the owner gives
+
+| Field | What to give |
+|---|---|
+| Address | The IPv4 address the parent reaches; `:port` when SSH does not listen on 22 |
+| Host key | On the server's own console: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, the part `SHA256:...`. Another key ends the run: nothing is accepted at first sight |
+| User, key | `root`, or a user with `sudo` without a password. A key made for this only, without a passphrase. Take it off the server after the installation |
+| Disks | One or two empty ones, `ls -l /dev/disk/by-id` |
+| Object store | Address, region, bucket and keys of a store **outside** the server, for the backups. Without one there is no backup (16.1) |
+
+- **The key is kept nowhere.** It is in the memory of the run that uses it. After
+  a restart of the parent's API and for a removal it is asked again. The keys of
+  the object store are kept as every pack keeps a cloud's keys: in the variables
+  and the state of the deployment at the parent.
+- **When the run says that the server needs a restart:** restart it, wait until it
+  answers, then `POST /api/v1/deployments/{id}/phases/tofu-apply/retry`. The same
+  call finishes a run that broke off. It takes no new key: when the parent's API
+  was restarted in between, end the deployment and create it again.
+- **A wipe keeps the data.** It takes the cluster off and leaves the volumes and
+  the key of the secret store. The last lines name them. To erase them, bring the
+  program onto the server and run `machine-remove --erase-data`. Until then the
+  server takes no new installation.
+- **Encryption between nodes** is off only when the machine's kernel has no
+  WireGuard: the first boot writes that one word for the one node. Every other
+  installation keeps it on.
+
+### 16.6 An object store given later
+
+An installation without a store outside the machine can be given one without a
+new installation. **Not tried on a machine yet.** The store is one for the whole
+installation: with it move the registry's images, the archives of every database,
+the snapshots of the secret store and of the cluster's state, and the backup.
+
+1. Make the bucket and a key that reaches only this bucket. Copy what the kit's
+   own bucket holds into it first: the registry finds none of its images in an
+   empty one.
+2. In the ConfigMap `flux-system/sovereign-variables` set `SEAWEEDFS_LOGIN_SECRET`
+   to `"seaweedfs-login"`, a Secret that does not exist, and wait until the
+   HelmRelease `bp-seaweedfs` is Ready again. The kit's own store then keeps the
+   login it has. Without this step it would take the key of the new store as its
+   administrator's key.
+3. In the Secret `flux-system/bootstrap-seed` set `OBJECT_STORAGE_ENDPOINT`,
+   `OBJECT_STORAGE_REGION`, `OBJECT_STORAGE_BUCKET`, `OBJECT_STORAGE_ACCESS_KEY`
+   and `OBJECT_STORAGE_SECRET_KEY`. The text of each is the base64 form of the
+   value. Flux writes the Secret `flux-system/object-storage` from them, and every
+   reader has that one or a copy of it.
+4. In the ConfigMap `flux-system/sovereign-variables` set the same endpoint,
+   region and bucket as plain text, and `BACKUP_HR_SUSPEND` to `"false"`.
+5. On the machine write the same store into
+   `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml` and restart k3s.
+6. Read back: the HelmRelease `bp-velero` is Ready, its BackupStorageLocation is
+   `Available`, and each database's condition `ContinuousArchiving` is `True`.
+
 ## See also
 
 - [`DOD.md`](DOD.md) — end-user Definition of Done (5 pillars + Phase 0/1/2 deterministic test)
@@ -3839,5 +4118,5 @@ The order is fixed: the target is stopped (`StoppingTarget`), the source gets it
 - `scripts/operator-recover-sovereign.sh` — §2.2 idempotent recovery (Hetzner alternate path)
 - [`docs/runbooks/preflight-sovereign-provision.md`](runbooks/preflight-sovereign-provision.md) — §0 companion GO/NO-GO checklist (#4485)
 - `scripts/prov-preflight.sh` — §0.3 mandatory pre-fire gate (VPC/EIP/foreign-Sovereign checks + check 7, the Phase-1 image path through the mothership proxy)
-- `scripts/check-mothership-proxy-image-path.sh` — §0.3 check 7 standalone: walks every image a fresh install applies (kit with its values, raw manifests, k3s, Phase 0) tag → index → amd64 child → config and every layer through the node's mirror path with the node's robot login; `--list-only [--first-party]` prints the list (the warmup and check 5 of `check-train-coherent.sh` use it); `--release <candidate id>` reads the list the release workflow built once and signed with that candidate instead of building it, and refuses one whose signature or release does not fit (the flight does this through `PREFLIGHT_RELEASE`); `--self-test` runs it against a stand-in registry and a fixture kit (#6778)
+- `scripts/check-mothership-proxy-image-path.sh` — §0.3 check 7 standalone: walks every image a fresh install applies (kit with its values, raw manifests, k3s, Phase 0) tag → index → amd64 child → config and every layer through the node's mirror path with the node's robot login; `--list-only [--first-party]` prints the list (the warmup and check 5 of `check-train-coherent.sh` use it); `--self-test` runs it against a stand-in registry and a fixture kit (#6778)
 - `scripts/reset-uat.py` — §0.3 carry-forward UAT re-mark, run AFTER the env reaches `ready` (never pre-fire; carry-forward not flush since 2026-08-11)
