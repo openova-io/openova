@@ -125,12 +125,6 @@ jobs:
       - name: 'no-direct-cluster-write | No new direct cluster write'
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
         run: python3 scripts/check-no-direct-cluster-write.py
-      - name: 'no-new-polling | Self-test of the guard'
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
-        run: python3 scripts/check-no-new-polling.py --self-test
-      - name: 'no-new-polling | No new polling loop'
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
-        run: python3 scripts/check-no-new-polling.py
       - name: 'vendor-disk-library | Self-test (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: bash scripts/check-no-vendor-disk-library.sh --self-test
@@ -405,6 +399,15 @@ jobs:
         with:
           go-version-file: tools/guards/go.mod
           cache: false
+      - name: 'no-new-polling | Tests of the command that reads the waits on a timer in a loop'
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        run: cd tools/guards && go test -count=1 ./cmd/timer-loops
+      - name: 'no-new-polling | Self-test of the guard'
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        run: python3 scripts/check-no-new-polling.py --self-test
+      - name: 'no-new-polling | No new polling loop'
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        run: python3 scripts/check-no-new-polling.py
       - name: 'python-shrinks | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./...
@@ -827,6 +830,12 @@ jobs:
       - name: 'product-rights | The rights of the door of the products that the chart puts in force are those of the one rights file, two for each product and no third'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/product-rights
+      - name: 'api-format | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/api-format
+      - name: 'api-format | Every Go file of the control-plane API that the change touches is in the form of gofmt'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/api-format --base HEAD^1
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |
