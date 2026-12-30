@@ -59,11 +59,6 @@ export interface CartState {
 
 const STORAGE_KEY = 'org-cart';
 
-// Default parent domain — kept in sync with the picker in AddonsStep.svelte
-// (`tlds` array). Single source of truth so a future change to the default
-// is a one-liner.
-export const DEFAULT_TLD = 'omani.rest';
-
 const defaultCart: CartState = {
   plan: null,
   planName: '',
@@ -71,7 +66,9 @@ const defaultCart: CartState = {
   addons: [],
   orgName: '',
   subdomain: '',
-  tld: DEFAULT_TLD,
+  // No domain is known here: the installation's own list names the first one
+  // (lib/address.ts).
+  tld: '',
   email: '',
   appConfigs: {},
   packageSku: null,
@@ -272,14 +269,15 @@ export function cartForOrder(doc: PublicPackages | null): OrderCart {
 
 /**
  * Where the tenant made for an order is cached: under the user, the order's
- * plan id (the package's sku tail, `cartForOrder(...).planId`) and the slug.
+ * plan id (the package's sku tail, `cartForOrder(...).planId`) and the address
+ * (slug and domain: the same name under another domain is another address).
  * A key stored under any other plan id (another package, or the catalog plan
  * id a cart held before the storefront read the offer) is simply not found,
  * and a new tenant is made: a tenant made for one package is never reused for
  * an order of another, whose billing would read the first package's plan.
  */
-export function tenantCacheKey(userId: string, planId: string, slug: string): string {
-  return `org-tenant:${userId}:${planId}:${slug}`;
+export function tenantCacheKey(userId: string, planId: string, slug: string, tld: string): string {
+  return `org-tenant:${userId}:${planId}:${slug}.${tld}`;
 }
 
 export function cartItemCount(cart: CartState): number {

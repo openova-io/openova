@@ -5,7 +5,7 @@ THE DEFECT THIS EXISTS FOR (#5919, measured on hw292 2026-08-10). The sovereignt
 cutover pivots two things that must move together:
 
   * registry-pivot rewrites the pull Secret to the local Harbor
-  * step-06 helmrepository-patches rewrites the HelmRepository URLs
+  * helmrepository-patches rewrites the HelmRepository URLs
 
 On hw292 only the first happened. `flux-system/ghcr-pull` carried exactly one
 auth entry -- `registry.hw292.omani.works` -- while **62 HelmRepositories still
@@ -20,7 +20,7 @@ bp-cilium is at the root of the dependency graph, so **53 of 71 HelmReleases**
 went Ready=False, every one of them reading `dependency ... is not ready`. One
 root, presented as fifty-three faults.
 
-WHY "step-06 completed" IS NOT ENOUGH. It is an action, and an action can succeed
+WHY "helmrepository-patches completed" IS NOT ENOUGH. It is an action, and an action can succeed
 while leaving the system inconsistent. This asserts the INVARIANT instead: after
 the pivot, no HelmRepository may name a host its own Secret cannot authenticate.
 That is false the moment either half moves without the other, and it cannot pass
@@ -28,7 +28,7 @@ vacuously -- a cluster with zero HelmRepositories is reported as INCONCLUSIVE,
 never as clean.
 
 It also catches a sovereignty problem the deny-egress proof structurally cannot.
-Step-08 holds egress shut for 600s and watches for breakage; charts already in
+egress-block-test holds egress shut for 600s and watches for breakage; charts already in
 local storage do not re-fetch during that window, so a declared ghcr.io source is
 invisible to it. hw292 reached `cutoverComplete=true` carrying 62 such tethers.
 

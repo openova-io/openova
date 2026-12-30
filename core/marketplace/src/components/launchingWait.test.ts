@@ -55,6 +55,7 @@ const stages = () =>
   ]);
 const announced = () => (document.querySelector('[role="status"]')?.textContent ?? '').trim();
 const wayIn = () => document.querySelector<HTMLAnchorElement>('[data-testid="launching-open-console"]');
+const actions = () => [...document.querySelectorAll('a, button')].map((e) => e.textContent!.trim());
 const statusOf = (name: string) => stages().find(([t]) => t!.includes(name))?.[1];
 
 async function settle() {
@@ -217,10 +218,35 @@ describe('the wait for the console', () => {
     expect(text()).toContain('Something went wrong at the Provisioning vCluster stage');
     expect(stages()).toHaveLength(1);
     expect(announced()).toBe("Provisioning didn't finish. Something went wrong at the Provisioning vCluster stage.");
-    expect([...document.querySelectorAll('a, button')].map((e) => e.textContent!.trim())).toEqual(['Try again', 'Back to checkout']);
+    // the order is paid: nothing here leads to a second one
+    expect(text()).toContain('please do not order or pay again');
+    expect(actions()).toEqual(['Check again']);
     consoleAnswers();
     await wait(10 * MIN);
     expect(forwards).toEqual([]);
+  });
+
+  it('checks a failed provision again: still failed, then started again by support, then forwards', async () => {
+    const checkAgain = async () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="launching-retry"]')!.click();
+      await settle();
+      Source.all.at(-1)!.send({ type: 'ready', cluster: 'c1', kinds: ['pod'], at: '2026-12-07T10:00:00Z' });
+      await settle();
+    };
+    await open();
+    answers[PROV] = provision('failed', ['Provisioning vCluster', 'failed']);
+    await connect();
+    await checkAgain();
+    expect(text()).toContain("Provisioning didn't finish");
+    expect(actions()).toEqual(['Check again']);
+    answers[PROV] = provision('provisioning', ['Provisioning vCluster', 'running']);
+    await checkAgain();
+    expect(text()).toContain('Setting up your console');
+    expect(statusOf('Provisioning vCluster')).toBe('running');
+    expect(actions()).toEqual([]);
+    consoleAnswers();
+    await wait(8_000);
+    expect(forwards).toEqual([forwardOf('tok-hand')]);
   });
 
   it('keeps forwarding when a status read that was under way reports a failure', async () => {

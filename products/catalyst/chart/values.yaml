@@ -2178,6 +2178,8 @@ orgServices:
     # per-Org public route).
     tenantParentDomain: ""
     # seededPoolDomains (SOV-330): the pool domains the parent seeds (global.orgPoolDomains).
+    # The tenant, provisioning and domain services read one pool; the storefront
+    # offers exactly that pool and an order outside it is refused.
     seededPoolDomains: omani.homes,omani.rest,omani.trade,omani.works
 
 # ─── Catalog (qa-loop iter-16 Fix #65) ─────────────────────────────────

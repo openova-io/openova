@@ -64,7 +64,7 @@ func TestDispatchFunnelCartInstall_DispatchesDeployableAppsSkipsSandbox(t *testi
 		Apps:      []string{"wordpress", "sandbox", "umami"},
 	}
 
-	h.dispatchFunnelCartInstall(context.Background(), tenant)
+	h.dispatchFunnelCartInstall(context.Background(), tenant, "")
 
 	got := appSlugsFromInstallEvents(t, prod.published)
 	want := map[string]bool{"wordpress": true, "umami": true}
@@ -89,11 +89,11 @@ func TestDispatchFunnelCartInstall_EmptyCartNoOp(t *testing.T) {
 	prod := &recordingProducer{}
 	h := &Handler{Producer: prod}
 
-	h.dispatchFunnelCartInstall(context.Background(), &store.Tenant{ID: "tid", Subdomain: "acme"})
+	h.dispatchFunnelCartInstall(context.Background(), &store.Tenant{ID: "tid", Subdomain: "acme"}, "")
 	if len(prod.published) != 0 {
 		t.Fatalf("expected zero events for empty cart, got %d", len(prod.published))
 	}
 
 	// nil tenant must not panic.
-	h.dispatchFunnelCartInstall(context.Background(), nil)
+	h.dispatchFunnelCartInstall(context.Background(), nil, "")
 }
