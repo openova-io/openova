@@ -12,7 +12,7 @@
 #   - #4788/PR #4789 — clusters/_template ProviderConfig/default on
 #     tf.upbound.io/v1beta1 → the CR could never be served → EVERY adopt-*
 #     Workspace stuck Synced=False "ProviderConfig ... default not found"
-#     (live-proven hw225, UAT rows 206/207/239).
+#     (live-proven, UAT rows 206/207/239).
 # Nothing structural stopped a third recurrence — this guard does.
 # (SOV-450 deleted that adoption path: the Composition, its XRD and the
 # ProviderConfig default. The consumers below are the ones left.)
@@ -48,7 +48,7 @@ fail() {
 
 # The only upbound API groups a Sovereign serves today: provider-opentofu's, the
 # cluster-scoped opentofu.upbound.io and the namespaced opentofu.m.upbound.io (v1.1.11
-# serves both: docs/ledger/plan/spikes/CLD-050.md row E1; step 08 reads both, SOV-344).
+# serves both: docs/ledger/plan/spikes/CLD-050.md row E1; egress-block-test reads both, SOV-344).
 ALLOWED_GROUPS='opentofu\.(m\.)?upbound\.io'
 
 SCAN_ROOTS=(platform products clusters infra core)

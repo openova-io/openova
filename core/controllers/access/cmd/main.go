@@ -218,7 +218,8 @@ func setupSessions(mgr ctrl.Manager, sessionNS, internalAddr, recordingLimit, pr
 		Images: map[string]string{"guacd": getenv("ACCESS_IMAGE_GUACD"), "agent": getenv("ACCESS_IMAGE_AGENT"),
 			"dbProxy": getenv("ACCESS_IMAGE_DB_PROXY"), "toolPsql": getenv("ACCESS_IMAGE_TOOL_PSQL"), "browser": getenv("ACCESS_IMAGE_BROWSER"),
 			"toolDbDesktop": getenv("ACCESS_IMAGE_TOOL_DB_DESKTOP")},
-		Ingest: "http://access-controller." + sessionNS + ".svc.cluster.local:8081"}
+		PullSecrets: names(getenv("ACCESS_SESSION_PULL_SECRETS")),
+		Ingest:      "http://access-controller." + sessionNS + ".svc.cluster.local:8081"}
 	remover := &controller.Remover{Store: store, Sessions: mgr.GetAPIReader(), Now: time.Now}
 	if err := mgr.Add(remover); err != nil {
 		return nil, err
@@ -226,6 +227,17 @@ func setupSessions(mgr ctrl.Manager, sessionNS, internalAddr, recordingLimit, pr
 	r := &controller.SessionReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Env: env, ProxyCAFile: proxyCAFile, Signals: signals, Internal: internal,
 		TTL: time.Duration(ttlDays) * 24 * time.Hour, Now: time.Now, Ingest: ingest, Store: store, Remover: remover, Signer: signer, KeyVersion: rec.keyVersion, Tokens: rec.client()}
 	return r, r.SetupWithManager(mgr)
+}
+
+// names splits a comma-separated list of names and leaves out the empty ones.
+func names(list string) []string {
+	var out []string
+	for _, n := range strings.Split(list, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // recordingFlags name the recording store (ACC-111): the directory of the

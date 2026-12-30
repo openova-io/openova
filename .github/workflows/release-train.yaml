@@ -9,12 +9,17 @@ name: release-train
 #            on it, whose worst-case surfaces and limits go into the summary.
 #   stage    A RELEASE IS BUILT ONCE AND PROMOTED BY DIGEST. The release of the candidate, built once with its version
 #            (1.<yyyymmdd>.<hhmmss> of its cut) on channel stable, its charts and images verified with the release key,
-#            and its provider packs, kit and bill of materials pushed under the candidate's own tag <id> into the
+#            and its provider packs, kit, image list and bill of materials pushed under the candidate's own tag <id> into the
 #            candidates repository, apart from the releases. A candidate staged before (a stage exit, a candidate given
-#            again, a resume, a re-run) is never built again. Its digests are outputs of the train. A resume builds
-#            nothing: of a candidate that was never staged it is refused before anything is built.
+#            again, a resume, a re-run) is never built again. Its image list alone is built again while the staged one is
+#            not signed, and a difference is refused, so a list changed after the stage is never signed. Its digests are
+#            outputs of the train. A resume builds nothing: of a candidate that was never staged it is refused before
+#            anything is built.
 #   sign     one leg per staged artifact that does not verify with the release key yet or has no attestation (each
-#            provider pack, the kit and the bill of materials is signed and attested), through the shared action.
+#            provider pack, the kit, the image list and the bill of materials is signed and attested), through the shared action.
+#   fill     asks the cache that the machines of an installation pull from for every image of the signed list, so it holds
+#            them before anybody creates. It writes to no registry; publish does not wait for it. Red: an image the origin
+#            lacks, or a cache that did not finish; a re-run of this job goes on where the cache stands.
 #   verdict  (publish=true) the verdict table of main, which the gate runs of release-gate.yaml write.
 #   publish  (FND-144) the verdict passed for this candidate; it builds nothing: the recorded digests are copied from the
 #            candidates repository into the release repository at the root origin by digest with their signatures,
@@ -150,11 +155,9 @@ jobs:
           # The week rule is the flight's (release-flight.yaml, on the verified commit of the candidate it installs).
           { echo "id=$id"; echo "commit=$commit"; } >> "$GITHUB_OUTPUT"
           echo "Candidate: rc/$id at $commit" >> "$GITHUB_STEP_SUMMARY"
-      - name: Install OpenTofu (the cloud-init render)
+      - name: OpenTofu from the check machine's store (the cloud-init render)
         if: github.event_name == 'workflow_dispatch'
-        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
-        with:
-          tofu_version: 1.11.6
+        run: sh scripts/ci-runner/stored-tofu.sh
       - name: "Flight: the cloud-init size gate on the candidate (32 KiB of node start-up data)"
         id: size
         if: github.event_name == 'workflow_dispatch'
@@ -240,7 +243,8 @@ jobs:
           set -euo pipefail
           cd tools/guards
           go run ./cmd/release-publish staged -candidate "$CANDIDATE_ID" -origin "$ORIGIN" -candidates "$CANDIDATES" \
-            -resume "$RESUME" -oras "$RUNNER_TEMP/tools/oras" >> "$GITHUB_OUTPUT"
+            -resume "$RESUME" -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" \
+            -oras "$RUNNER_TEMP/tools/oras" -cosign "$RUNNER_TEMP/tools/cosign" >> "$GITHUB_OUTPUT"
       - name: Build the release of the candidate, once
         if: steps.before.outputs.built == 'false'
         env:
@@ -259,7 +263,18 @@ jobs:
           go run ./cmd/release-key-resign list -release "$RUNNER_TEMP/release/release.yaml" > "$RUNNER_TEMP/matrix.json"
           go run ./cmd/release-key-resign verify -matrix "$RUNNER_TEMP/matrix.json" \
             -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -cosign "$RUNNER_TEMP/tools/cosign"
-      - name: Push the provider packs, the kit and last the bill of materials under the candidate's tag
+      - name: "The image list of the candidate, built from its own tree: to stage it, and again while the staged one is not signed, to compare it"
+        if: steps.before.outputs.list == 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/tools/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+          echo "a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7  $RUNNER_TEMP/tools/yq" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/tools/yq"
+          mkdir -p "$RUNNER_TEMP/release"
+          git worktree add --detach "$RUNNER_TEMP/candidate" "$COMMIT"
+          PATH="$RUNNER_TEMP/tools:$PATH" bash scripts/check-mothership-proxy-image-path.sh --list-only \
+            --release-list "$CANDIDATE_ID" --root "$RUNNER_TEMP/candidate" > "$RUNNER_TEMP/release/images.txt"
+      - name: Push the provider packs, the kit, the image list and last the bill of materials under the candidate's tag
         if: steps.before.outputs.built == 'false'
         run: |
           set -euo pipefail
@@ -272,7 +287,8 @@ jobs:
           set -euo pipefail
           cd tools/guards
           go run ./cmd/release-publish record -candidate "$CANDIDATE_ID" -origin "$ORIGIN" -candidates "$CANDIDATES" \
-            -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -oras "$RUNNER_TEMP/tools/oras" -cosign "$RUNNER_TEMP/tools/cosign" > "$RUNNER_TEMP/record"
+            -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -list "$RUNNER_TEMP/release/images.txt" \
+            -oras "$RUNNER_TEMP/tools/oras" -cosign "$RUNNER_TEMP/tools/cosign" > "$RUNNER_TEMP/record"
           cat "$RUNNER_TEMP/record" >> "$GITHUB_OUTPUT"
           { echo "### rc/$CANDIDATE_ID, built once, in the candidates repository"; echo '```'; sed -n 's/^staged=//p' "$RUNNER_TEMP/record" | tr ' ' '\n'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
@@ -329,6 +345,57 @@ jobs:
           sbom-source: ${{ steps.content.outputs.sbom-source }}
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+
+  fill:
+    name: fill the cache the machines of an installation pull from
+    needs: [cut, stage, sign]
+    if: ${{ !cancelled() && needs.stage.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: read
+    env:
+      CANDIDATE_ID: ${{ needs.cut.outputs.candidate_id }}
+      COMMIT: ${{ needs.cut.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install oras v1.2.2 and cosign v2.4.1 (checksum-verified)
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/tools"
+          mkdir -p "$d"
+          curl -fsSL -o "$d/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
+          echo "8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign" | sha256sum -c -
+          curl -fsSL -o "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
+          echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
+          tar -xzf "$d/oras.tgz" -C "$d" oras
+          chmod +x "$d/cosign" "$d/oras"
+      - name: Ask the cache for every image of the signed list (the check before a create, run once ahead of it)
+        env:
+          HARBOR_ROBOT_USER: 'robot$openova-bot'
+          HARBOR_ROBOT_TOKEN: ${{ secrets.BASTION_HARBOR_PULL_TOKEN }}
+          PROBE_FILL_WAIT: 1h
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/candidate" "$COMMIT"
+          rc=0
+          ORAS="$RUNNER_TEMP/tools/oras" COSIGN="$RUNNER_TEMP/tools/cosign" bash scripts/check-mothership-proxy-image-path.sh \
+            --fill --release "$CANDIDATE_ID" --root "$RUNNER_TEMP/candidate" | tee "$RUNNER_TEMP/fill.log" || rc=$?
+          { echo "### The images of rc/$CANDIDATE_ID in the cache"; grep '^IMAGE-PATH ' "$RUNNER_TEMP/fill.log" || echo "The check ended without a verdict (exit $rc)."; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
 
   verdict:
     name: verdict

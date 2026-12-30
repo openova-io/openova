@@ -57,14 +57,17 @@ on:
       - 'core/services/gateway/**'
       - 'core/services/model-meter/**'
       - 'core/services/notification/**'
+      - 'core/services/provisioning/**'
       - 'core/services/rule-loader/**'
       - 'core/services/shared/**'
       - 'core/services/tenant/**'
       - 'products/catalyst/bootstrap/ui/**'
+      - 'products/catalyst/chart/**'
       - 'products/fingate/**'
       - 'products/ops-records/**'
       - 'tools/chart-upgrade/**'
       - 'scripts/ci-runner/**'
+      - 'tests/record-overlap/**'
       - '.github/actions/sign-and-attest/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
@@ -90,14 +93,17 @@ on:
       - 'core/services/gateway/**'
       - 'core/services/model-meter/**'
       - 'core/services/notification/**'
+      - 'core/services/provisioning/**'
       - 'core/services/rule-loader/**'
       - 'core/services/shared/**'
       - 'core/services/tenant/**'
       - 'products/catalyst/bootstrap/ui/**'
+      - 'products/catalyst/chart/**'
       - 'products/fingate/**'
       - 'products/ops-records/**'
       - 'tools/chart-upgrade/**'
       - 'scripts/ci-runner/**'
+      - 'tests/record-overlap/**'
       - '.github/actions/sign-and-attest/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
@@ -281,6 +287,26 @@ jobs:
       - name: test-host-place.sh
         run: sh scripts/ci-runner/test-host-place.sh
 
+  # The common line of all check machines (light-run.sh, pick-light.sh -probe, ownci turn): which
+  # machine takes the next waiting light workflow, and what happens when that machine, or the one
+  # with the line, is gone. The real scripts and an ownci built here, on three machines that are
+  # folders of this one. About five minutes, most of it waits.
+  runner-any-machine:
+    name: sh test — scripts/ci-runner (the common line of all machines)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: scripts/ci-runner/ownci/go.mod
+          cache: false
+      - name: build ownci
+        working-directory: scripts/ci-runner/ownci
+        run: go build -o "$RUNNER_TEMP/bin/ownci" .
+      - name: test-any-machine.sh
+        run: OWNCI_BIN="$RUNNER_TEMP/bin/ownci" sh scripts/ci-runner/test-any-machine.sh
+
   # The runner's tool as its deploy builds it. deploy-runner.sh takes scripts/ci-runner of the
   # commit alone (git archive into /opt/ownci/releases/<commit>.stage/src) and runs go vet, go test
   # and go build in src/ownci; the go-modules entry above tests the same module inside the whole
@@ -410,6 +436,58 @@ jobs:
           if [ "${rc}" -ne 0 ]; then
             echo "::error::core/pool-domain-manager go test exited ${rc} — see the FAIL output above."
             exit "${rc}"
+          fi
+
+  record-overlap:
+    name: go test — tests/record-overlap (+ document database on PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        # The same fixed image as the ops-records job below.
+        image: postgres:16-alpine@sha256:f377d590e5474681d4d7838635031a2b50647923b7abfa803ce9b5ff35d5c663
+        env:
+          POSTGRES_USER: overlap
+          POSTGRES_PASSWORD: overlap
+          POSTGRES_DB: overlap_test
+        options: >-
+          --health-cmd "pg_isready -U overlap"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    env:
+      # The tests start the document database inside their own process, on this
+      # PostgreSQL, and skip without the variable.
+      RECORD_OVERLAP_TEST_DSN: postgres://overlap:overlap@localhost:5432/overlap_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tests/record-overlap/go.mod
+          cache: false
+
+      # No test may be skipped, as in the ops-records job below: a skip means
+      # that the database did not reach the tests.
+      - name: go test
+        working-directory: tests/record-overlap
+        run: |
+          set +e
+          go test -race -count=1 -v ./... 2>&1 | tee /tmp/out.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          n=$(grep -c '^--- PASS' /tmp/out.txt || true)
+          s=$(grep -c '^--- SKIP' /tmp/out.txt || true)
+          echo "::notice::tests/record-overlap ran ${n} test functions, skipped ${s}"
+          if [ "${rc}" -ne 0 ]; then
+            echo "::error::tests/record-overlap go test exited ${rc}; see the FAIL output above."
+            exit "${rc}"
+          fi
+          if [ "${n:-0}" -eq 0 ] || [ "${s:-0}" -gt 0 ]; then
+            echo "::error::tests/record-overlap ran ${n} and skipped ${s} test functions: the PostgreSQL service or the DSN is broken."
+            exit 1
           fi
 
   ops-records:

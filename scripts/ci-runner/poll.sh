@@ -24,6 +24,8 @@
 #   - starts run-pr.sh for each head that has no run yet, in its own systemd unit, at most
 #     OWNCI_MAX_ACTIVE (12) runs at once on each machine, in this order: the priority file,
 #     branches fix/, then the oldest pull request first.
+# Before all of that it shreds the logins of a flight that nobody judged for 72 hours (ownci flight
+# expire): a flight and its gate run on this machine, and no workflow may start here for days.
 #
 # Machines (/etc/ownci/machines, lines "<name> <private address>", "local" for this one; this
 # machine alone without the file). A head belongs to ONE machine: its run is there and its gate is
@@ -57,6 +59,9 @@ TOKEN_FILE=/root/.config/ownci/token
 DRY="${OWNCI_POLL_DRY:-}"
 
 log() { printf '%s poll: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+
+# Before the lock and the API: neither a poll that still runs nor GitHub's silence keeps a login alive.
+[ "$DRY" = 1 ] || ownci flight expire || log "old logins of a flight could not be shredded, see above"
 
 mkdir -p "$CI"
 exec 9> "$CI/poll.lock"
@@ -307,8 +312,17 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
     [ ! -f "$f" ] || sel="$f" # the newest run: the folders carry the time
   done
   [ -n "$sel" ] || continue
-  excl="$(awk 'NR == FNR { if ($1 !~ /^#/ && $3 == "install") inst[$1 " " $2] = 1; next }
-    ($2 " " $3) in inst {print $5}' "$here/host-jobs.txt" FS='\t' "$sel" | sort -u | paste -s -d, -)"
+  # The install checks run-pr.sh judged on this head (its install-own.txt) are judged here too. A
+  # list that is missing, empty or cut short (no "# end") leaves no check out: nobody can tell then
+  # which were judged, and a skipped one is a success anyway.
+  excl=""
+  if grep -q -x "# end" "${sel%/*}/install-own.txt" 2> /dev/null; then
+    excl="$(awk -v own="${sel%/*}/install-own.txt" 'BEGIN {while ((getline w < own) > 0) mine[w] = 1}
+      NR == FNR { if ($1 !~ /^#/ && $3 == "install" && !($1 in mine)) inst[$1 " " $2] = 1; next }
+      ($2 " " $3) in inst {print $5; only[$2] = 1; next}
+      $1 == "run" {judged[$2] = 1}
+      END {for (w in only) if (!(w in judged)) print "ownci ledger (" w ")"}' "$here/host-jobs.txt" FS='\t' "$sel" | sort -u | paste -s -d, -)"
+  fi
   ownci settle -repo "$REPO" -sha "$sha" -select "$sel" -exclude "$excl" -limit "${OWNCI_WAIT_LIMIT:-12h}" < /dev/null \
     || log "pull request $pr: a wait of $sha that ended without a result could not be settled"
 done < "$tmp/prs.tsv"

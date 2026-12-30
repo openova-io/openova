@@ -20,12 +20,12 @@
 # Finding: the engine version is 1.20 or later and a legacy policy object exists. Each such file is printed.
 # Rule A: no file git tracks under platform/, products/ or clusters/ holds the text
 #   acknowledgeLegacyPoliciesNotEnforced. Each such file is printed.
-# Rule B: the legacy policy objects of each file equal its entry under the metric legacy_policy_objects of
+# Rule B: the legacy policy objects of each file are at most its entry under the metric legacy_policy_objects of
 #   scripts/baselines/kyverno-legacy.json; a file absent from the baseline is allowed zero. The baseline is
 #   {"schema": "openova.io/guard-baseline/v1", "counts": {"legacy_policy_objects": {"<path>": <n>}},
 #   "allow": []}: exactly these three keys, one metric, an empty allow list, every entry a whole number
-#   of 1 or more. A count above its entry fails; a count below its entry fails too, so a change that
-#   removes a legacy policy lowers the baseline in the same change, and a file at zero leaves it.
+#   of 1 or more. A count above its entry fails; a count below its entry passes, and one line "slack ..."
+#   says by how much, so two changes that each remove a legacy policy do not edit the same number.
 # Every run that reads the engine version prints the line legacy_policy_objects=<total>.
 # Exit code 0: the rules hold. 1: a finding, or the engine version or the baseline cannot be read. 2: wrong usage.
 set -euo pipefail
@@ -117,8 +117,7 @@ for p in sorted(set(have) | set(allowed)):
         print(me + "%s holds %d legacy policy objects, the baseline allows %d" % (p, h, a))
         fails += 1
     elif h < a:
-        print(me + "%s holds %d legacy policy objects, the baseline still says %d; lower the baseline in the same change" % (p, h, a))
-        fails += 1
+        print("kyverno-legacy-policies: slack %s: %s: %s: at %d, baseline %d, room %d" % (name, metric, p, h, a, a - h))
 sys.exit(1 if fails else 0)
 '
 
@@ -233,8 +232,8 @@ self_test() {
   t 0 "no legacy object and an empty metric" "$V" "$METRIC=0" "$B" "$H"'{}}}'
   t 1 "one more object than the baseline allows" "$O" "FAIL, $P holds 2 legacy policy objects, the baseline allows 1" "$P" "$CP"$'\n---\n'"$CP" "$B" "$H"'{"'"$P"'": 1}}}'
   t 1 "a new file that the baseline does not name" "$O" "FAIL, $P holds 1 legacy policy objects, the baseline allows 0" "$P" "$CP" "$B" "$H"'{}}}'
-  t 1 "an object that left without a lower baseline" "$O" "FAIL, $P holds 1 legacy policy objects, the baseline still says 2" "$P" "$CP" "$B" "$H"'{"'"$P"'": 2}}}'
-  t 1 "a file that left and is still in the baseline" "$O" "holds 0 legacy policy objects, the baseline still says 1" "$B" "$H"'{"'"$P"'": 1}}}'
+  t 0 "an object that left without a lower baseline passes" "$O" "slack $B: $METRIC: $P: at 1, baseline 2, room 1" "$P" "$CP" "$B" "$H"'{"'"$P"'": 2}}}'
+  t 0 "a file that left and is still in the baseline passes" "$O" "$P: at 0, baseline 1, room 1" "$B" "$H"'{"'"$P"'": 1}}}'
   t 1 "the baseline also holds at 1.20 and later" "$V" "the baseline allows 0" "$P" "$CP" "$B" "$H"'{}}}'
   t 1 "a missing baseline" "$O" "$B is missing" "$P" "$CP" "$B" "absent"
   t 1 "a baseline that is not JSON" "$O" "cannot be read" "$B" "counts: none"

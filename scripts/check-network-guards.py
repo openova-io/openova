@@ -5,8 +5,8 @@
 
 check (default) runs every guard; gN runs one. A guard finds offences per tracked file (`git ls-files`).
 It fails (exit 1) when a file offends more than its baseline line allows, when a file offends without a
-baseline line, when a baseline line names a file that no longer offends (remove the line in the same
-change), and when a G2 exception names a file that no longer offends. A count below its line is a note.
+baseline line, and when a G2 exception names a file that no longer offends. A count below its line
+passes, also at zero, and one line "slack ..." says by how much.
 baseline: writes the baseline from the offences of now; when the file exists it only lowers counts and
 drops lines, and refuses (exit 2, nothing written) a raise or an added line. report: one line per guard.
 self-test: proves on a Git repository of its own that each rule can fail. Exit 2: a malformed list.
@@ -334,10 +334,10 @@ def listener_copies(repo, names):
         if isinstance(d, dict) and d.get("kind") == "Gateway":
             for l in (d.get("spec") or {}).get("listeners") or []:
                 listeners += 1
-                if l.get("allowedRoutes") != want:
+                if l.get("allowedRoutes") != ({"namespaces": {"from": "Same"}} if l.get("protocol") == "HTTP" else want):
                     problems.append(f"{SLOT_COPY}: listener {l.get('name')} of Gateway "
                                     f"{(d.get('metadata') or {}).get('name')} does not admit exactly "
-                                    f"the namespaces of {ALLOWLIST}")
+                                    f"the namespaces of {ALLOWLIST} (plain HTTP: the Gateway's own only)")
     if not listeners and not problems:
         problems.append(f"{SLOT_COPY}: no Gateway listener found")
     try:
@@ -401,11 +401,8 @@ def run_check(repo, guards, names=None):
             print(f"FAIL {g} {p}: {have} offences, " + ("and no baseline line" if allow is None
                                                         else f"the baseline allows {allow}"))
             print("".join(f"     {h}\n" for h in result[g][p]), end="")
-        elif have == 0:
-            failed = True
-            print(f"FAIL {g} {p}: no offence left; remove its baseline line in this change (run: baseline)")
         elif have < allow:
-            print(f"note {g} {p}: {have} offences, the baseline allows {allow}; lower it (run: baseline)")
+            print(f"slack {BASELINE}: {g}: {p}: at {have}, baseline {allow}, room {allow - have}")
     if "G2" in guards:
         for p in sorted(exc):
             if p not in result["G2"]:
@@ -480,8 +477,8 @@ def self_test():
                   "  namespace: flux-system\nspec:\n  targetNamespace: {ns}\n  chart:\n    spec:\n"
                   "      chart: bp-rt\n---\n")
         kit_gw = ("apiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata:\n  name: gw\n"
-                  "  namespace: kube-system\nspec:\n  listeners:\n    - name: https\n      allowedRoutes:\n"
-                  "        namespaces:\n          from: Selector\n          selector:\n"
+                  "  namespace: kube-system\nspec:\n  listeners:\n    - {{name: http, protocol: HTTP, allowedRoutes: "
+                  "{{namespaces: {{from: Same}}}}}}\n    - name: https\n      allowedRoutes:\n        namespaces:\n          from: Selector\n          selector:\n"
                   "            matchExpressions:\n              - key: kubernetes.io/metadata.name\n"
                   "                operator: In\n                values:\n{vals}")
         def vals(names, pad):
@@ -573,11 +570,11 @@ def self_test():
         put("core/c/tls.go", 'x := map[string]any{"from": "All"}\ny := map[string]any{"from": "All"}\n')
         case("a rise above the baseline turns the check red", chk, 1, "2 offences, the baseline allows 1")
         put("core/c/tls.go", "x := 1\n")
-        case("an offence removed without shrinking the list turns the check red", chk, 1,
-             "FAIL G4 core/c/tls.go: no offence left")
+        case("an offence removed without shrinking the list passes, and the slack is printed", chk, 0,
+             f"slack {BASELINE}: G4: core/c/tls.go: at 0, baseline 1, room 1")
         put("platform/x/chart/templates/np.yaml", "kind: NetworkPolicy\n")
-        case("a count below its line is a note and passes", f"m.run_check({tmp!r}, ('G2',), n)", 0,
-             "note G2 platform/x/chart/templates/np.yaml: 1 offences, the baseline allows 2")
+        case("a count below its line passes with a line of slack", f"m.run_check({tmp!r}, ('G2',), n)", 0,
+             f"slack {BASELINE}: G2: platform/x/chart/templates/np.yaml: at 1, baseline 2, room 1")
         case("baseline lowers a count and drops a stale line", base, 0)
         case("the check is green after baseline", chk, 0)
         case("the lowered baseline holds the new count", "0" if "G2\tplatform/x/chart/templates/np.yaml\t1\n"
@@ -616,13 +613,12 @@ def self_test():
         case("G4: a route under clusters/ in a namespace the list lacks turns the check red", g4, 1,
              "clusters/k/route.yaml:1: HTTPRoute in namespace other")
         drop("clusters/k/route.yaml")
-        put(SLOT_COPY, kit_hr.format(ns="rt") + kit_gw.format(vals=vals(["rt"], " " * 18)))
-        case("G4: a kit listener that admits other namespaces turns the check red", g4, 1,
-             "listener https of Gateway gw does not admit exactly")
-        put(SLOT_COPY, kit_hr.format(ns="rt") + kit_gw.format(vals=vals(["lit", "rt"], " " * 18)).replace(
-            "          from: Selector\n", "          from: Same\n"))
-        case("G4: a kit listener that admits by another rule turns the check red", g4, 1,
-             "listener https of Gateway gw does not admit exactly")
+        for was, now, who, what in (("- lit\n", "- x\n", "https", "admits other namespaces"),
+                                    ("from: Selector\n", "from: Same\n", "https", "admits by another rule"),
+                                    ("from: Same}", "from: All}", "http", "hands plain HTTP to a service")):
+            put(SLOT_COPY, slot.replace(was, now))
+            case(f"G4: a kit {who} listener that {what} turns the check red", g4, 1,
+                 f"listener {who} of Gateway gw does not admit exactly")
         put(SLOT_COPY, kit_hr.format(ns="rt"))
         case("G4: a kit slot file without a Gateway listener turns the check red", g4, 1,
              "no Gateway listener found")

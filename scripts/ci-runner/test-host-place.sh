@@ -12,7 +12,10 @@
 #   6. host-run.sh: a workflow that is sent on again and again pauses before each placement and ends
 #      with an error after OWNCI_HOST_MOVES moves.
 #   7. light-remote.sh (the real one): the other machine is told where the run's list of machines is.
-# Prints each case; exits 1 on any failure. Takes about two minutes (flock and GNU date).
+#   8. ... the contact is cut: the workflow there goes on while it is looked at, ends by itself
+#      after OWNCI_LIGHT_LOST seconds without a look, and runs here.
+#   9. ... the workflow is stopped on the other machine: 143, as from this one.
+# Prints each case; exits 1 on any failure. Takes about four minutes (flock and GNU date).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 
@@ -153,6 +156,9 @@ running a
 want "a host workflow runs here: another machine" "b c" 7 "$now"
 queued b
 want "... and one waits on b" c 7 "$now"
+: > "$LAB/c/ci/queue/light.waits"
+want "... and one of the common line found no room on c just now" none -free 7 "$now"
+rm "$LAB/c/ci/queue/light.waits"
 light c
 want "... and light ones wait on c, the head is young" c 7 "$now"
 want "... for one that waits here: none would start it now" none -free 7 "$now"
@@ -389,6 +395,103 @@ env PATH="$LAB/seven:$PATH" OWNCI_HOST_AT="a:$LAB/run-9/host-at" \
 code=$?
 [ "$code" -eq 77 ] && grep -q -F -e "--setenv=OWNCI_HOST_AT='a:$LAB/run-9/host-at'" "$LAB/seven/started"
 verdict "the workflow on b is told where the run's list is, and its 77 comes back (exit $code)" $?
+grep -q -F -e '--property=KillMode=control-group ' "$LAB/seven/started"
+verdict "... and a stop of its unit there is one of every process of it" $?
+
+# 8 and 9. Machine b keeps units as systemd does: a unit is a process group of its own, a stop sends
+# TERM to all of it, and what is left of it goes when its first process ends.
+mkdir -p "$LAB/units"
+sed -e "s#/root/.ssh/ownci_workers#$LAB/key#" -e "s#/etc/ownci/machines#$LAB/machines#g" \
+  -e "s#/var/lib/ci/.installed#$LAB/key#" "$here/light-remote.sh" > "$LAB/units/light-remote.sh"
+cp "$LAB/seven/rsync" "$LAB/seven/ownci" "$LAB/units/"
+cat > "$LAB/units/ssh" << 'EOF'
+#!/bin/sh
+[ ! -e "$LAB/units/cut" ] || exit 255
+for c in "$@"; do :; done
+eval "$(printf '%s' "$c" | sed "s#/opt/ownci/src#$LAB/units/there#g")"
+EOF
+cat > "$LAB/units/systemd-run" << 'EOF'
+#!/bin/sh
+while :; do
+  case "$1" in
+    --unit=*) u="$LAB/units/${1#--unit=}" ;;
+    --*) ;;
+    *) break ;;
+  esac
+  shift
+done
+export u
+setsid sh -c '"$@" & echo $! > "$u.main"; echo $$ > "$u.group"; trap : TERM; wait $!; c=$?
+  while kill -0 "$(cat "$u.main")" 2> /dev/null; do wait "$(cat "$u.main")"; c=$?; done
+  echo "$c" > "$u.code"; trap - TERM; kill -TERM 0' sh "$@" > /dev/null 2>&1 < /dev/null &
+until [ -s "$u.group" ]; do sleep 0.1; done
+EOF
+cat > "$LAB/units/systemctl" << 'EOF'
+#!/bin/sh
+verb="$1"
+for u in "$@"; do :; done
+u="$LAB/units/$u"
+case "$verb" in
+  stop) kill -TERM "-$(cat "$u.group")" ;;
+  is-active) if [ -e "$u.code" ]; then echo failed; else echo active; fi ;;
+  show) printf 'ExecMainCode=1\nExecMainStatus=%s\n' "$(cat "$u.code")" ;;
+esac
+EOF
+chmod +x "$LAB/units/ssh" "$LAB/units/systemd-run" "$LAB/units/systemctl"
+mkdir -p "$LAB/units/there"
+cat > "$LAB/units/there/run-workflow.sh" << 'EOF'
+#!/bin/sh
+trap 'echo stopped >> "$1/there"; exit 143' TERM
+echo started >> "$1/there"
+n=0
+while [ "$n" -lt 150 ]; do sleep 1; n=$((n + 1)); done
+EOF
+printf '#!/bin/sh\necho here >> "$1/here"\n' > "$LAB/units/run-workflow.sh"
+# remote <run>: light-remote.sh with a workflow on b, in the background; started: it runs there.
+remote() {
+  mkdir -p "$LAB/$1/src"
+  printf 'PR=9\nHEAD_SHA=0123456789abcdef\n' > "$LAB/$1/head.env"
+  env PATH="$LAB/units:$PATH" OWNCI_LIGHT_LOST=30 sh "$LAB/units/light-remote.sh" "$LAB/$1" x.yaml 1 b > "$LAB/$1/out" 2>&1 &
+  caller=$!
+  n=0
+  until [ -s "$LAB/$1/there" ] || [ "$n" -ge 20 ]; do sleep 1; n=$((n + 1)); done
+}
+# left <group>: the processes of a group that still run. Not kill -0: that also counts one that has
+# ended and that nobody waited for (state Z), and in a job's container no process collects those
+# whose parent is gone, so they stay as long as the container.
+left() {
+  cat /proc/[0-9]*/stat 2> /dev/null | sed -n 's/^\([0-9]*\) (.*) /\1 /p' |
+    awk -v g="$1" '$4 == g && $2 != "Z" && $2 != "X" {print $1}'
+}
+unit() { cat "$LAB/units/ownci-wf-9-0123456789ab-x-$1.$2" 2> /dev/null; }
+
+remote run-10
+sleep 50
+[ "$(cat "$LAB/run-10/there")" = started ] && [ ! -e "$LAB/run-10/here" ]
+verdict "a workflow on b that is looked at outlives the time without contact" $?
+: > "$LAB/units/cut"
+wait "$caller"
+code=$?
+[ "$code" -eq 0 ] && [ "$(cat "$LAB/run-10/here" 2> /dev/null)" = here ]
+verdict "the contact is cut: the workflow runs here (exit $code)" $?
+n=0
+until [ "$(unit 10 code)" = 143 ] || [ "$n" -ge 30 ]; do sleep 1; n=$((n + 1)); done
+[ "$(unit 10 code)" = 143 ] && [ "$(cat "$LAB/run-10/there")" = "$(printf 'started\nstopped')" ]
+verdict "... and the one on b ended by itself, with its own cleaning up (${n}s later)" $?
+group="$(unit 10 group)"
+n=0
+while [ -n "$group" ] && [ -n "$(left "$group")" ] && [ "$n" -lt 15 ]; do sleep 1; n=$((n + 1)); done
+[ -n "$group" ] && [ -z "$(left "$group")" ]
+verdict "... and left no process there (${n}s)" $?
+[ -z "$group" ] || kill -KILL "-$group" 2> /dev/null
+rm -f "$LAB/units/cut"
+
+remote run-11
+env PATH="$LAB/units:$PATH" systemctl stop ownci-wf-9-0123456789ab-x-11
+wait "$caller"
+code=$?
+[ "$code" -eq 143 ] && [ ! -e "$LAB/run-11/here" ] && grep -q 'x.yaml was stopped on b$' "$LAB/run-11/out"
+verdict "a workflow that is stopped on b ends with 143 here, and says so (exit $code)" $?
 
 [ "$rc" -eq 0 ] && echo "test-host-place: all as it must be" || echo "test-host-place: FAILED"
 exit "$rc"

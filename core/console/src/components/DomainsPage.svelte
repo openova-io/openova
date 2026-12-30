@@ -1,5 +1,6 @@
 <script lang="ts">
   import PortalShell from './PortalShell.svelte';
+  import { ADDRESS_UNKNOWN, orgAddress } from '../lib/orgAddress';
   import { getDomains, type User, type Org, type Domain } from '../lib/api';
 
   let domains = $state<Domain[]>([]);
@@ -20,7 +21,7 @@
       <div class="mt-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
         <div class="flex items-center justify-between">
           <div>
-            <p class="font-mono text-sm text-[var(--color-accent)]">{org.slug}.omani.rest</p>
+            <p class="font-mono text-sm text-[var(--color-accent)]">{orgAddress(org) ?? ADDRESS_UNKNOWN}</p>
             <p class="text-xs text-[var(--color-text-dim)]">Default subdomain</p>
           </div>
           <span class="flex items-center gap-1 text-xs text-[var(--color-success)]">

@@ -6,6 +6,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,25 @@ var realFillBound = fillBound
 
 func init() {
 	fillPause, fillPauseMax, fillBound = 4*time.Millisecond, 20*time.Millisecond, 10*time.Second
+	retryPause, retryPauseMax, restDefault = 2*time.Millisecond, 8*time.Millisecond, 20*time.Millisecond
+	retryBound = 10 * time.Second
+}
+
+// boundPauses bounds a copy of this test to n pauses, however long the machine
+// takes for the rest of it: the clock of the bound moves one retryPauseMax at
+// each reading, which is the start of the copy and each pause. An artifact that
+// fails alone, with no rest longer than a pause, is tried n times; artifacts
+// that fail side by side share the n. A bound in wall time is not used here: on
+// a loaded machine the artifacts before the one that fails took all of it, and
+// the one that fails was tried once.
+func boundPauses(t *testing.T, n int) {
+	t.Helper()
+	wasBound, wasClock := retryBound, boundClock
+	var reads atomic.Int64
+	start := time.Now()
+	retryBound = time.Duration(n) * retryPauseMax
+	boundClock = func() time.Time { return start.Add(time.Duration(reads.Add(1)-1) * retryPauseMax) }
+	t.Cleanup(func() { retryBound, boundClock = wasBound, wasClock })
 }
 
 // filling makes f a mirror that fills itself: a GET of a blob answers 404 n

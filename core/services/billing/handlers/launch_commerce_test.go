@@ -61,8 +61,13 @@ func TestSettlementLaunchBody_LegacyOrderHandsOverOnlyWhatItHas(t *testing.T) {
 	if b.OrderID != "ord-0" || b.PackageSKU != "" || len(b.Addons) != 0 {
 		t.Errorf("legacy launch body: %+v", b)
 	}
-	for _, key := range []string{`"package_sku"`, `"addons"`} {
-		if strings.Contains(string(wire), key) {
+	// What the Organization CR gets; the cart is the order as it was bought.
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(wire, &top); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"package_sku", "addons"} {
+		if _, leaked := top[key]; leaked {
 			t.Errorf("legacy launch body leaked %s: %s", key, wire)
 		}
 	}
