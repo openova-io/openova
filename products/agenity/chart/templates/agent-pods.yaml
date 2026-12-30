@@ -144,6 +144,10 @@ spec:
             - --most-memory={{ int $most.memoryMiB }}
             - --most-disk={{ required "agentPods.most.disk: write a size, for example 10Gi" $most.disk }}
             - --most-pods={{ int $most.pods }}
+            # With what the cluster fetches the image of an agent: the same as for the workspace.
+            {{- range .Values.imagePullSecrets }}
+            - --pull-secret={{ .name }}
+            {{- end }}
           ports:
             - name: orders
               containerPort: 9091
@@ -186,6 +190,8 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
             app.kubernetes.io/component: agent-pod
+            # Its own agents: a second installation in the namespace has agents too.
+            agenity.org/pods-of: {{ include "agenity.fullname" . | quote }}
           matchExpressions:
             - key: vcluster.loft.sh/managed-by
               operator: DoesNotExist
@@ -213,7 +219,8 @@ spec:
             - port: "1"
               endPort: 65535
               protocol: UDP
-    # The port itself, for every Pod that is no agent's Pod of this namespace.
+    # The port itself, for every Pod that is no agent's Pod of this
+    # installation in this namespace.
     # A Pod of the vCluster has the labels it was given there: they prove
     # nothing.
     - fromEndpoints:
@@ -233,6 +240,12 @@ spec:
               operator: NotIn
               values:
                 - agent-pod
+        - matchExpressions:
+            {{- include "agenity.anyPod" . | nindent 12 }}
+            - key: agenity.org/pods-of
+              operator: NotIn
+              values:
+                - {{ include "agenity.fullname" . | quote }}
       toPorts:
         - ports:
             - port: {{ $port | quote }}

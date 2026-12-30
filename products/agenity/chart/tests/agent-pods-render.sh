@@ -8,6 +8,7 @@
 #      the program that creates the Pods, never the workspace's.
 #   4. That program runs restricted, asks for as much as its limit and for no
 #      more than 500m, and takes orders from the workspace's account alone.
+#      The agents' image is fetched with the workspace's pull secrets.
 #   5. Both images come through the platform's registry when it is set.
 #   6. The workspace gets the addresses and a token that is good for this
 #      program only, in no other container.
@@ -93,7 +94,12 @@ workspace_image="$(pick "$with" StatefulSet "$name" '.spec.template.spec.contain
 is "its image is the workspace's" "$(part .image)" "$workspace_image"
 is "its command" "$(part .command)" '["/usr/local/bin/agenity"]'
 is "its arguments" "$(part .args)" \
-  "[\"pods\",\"--listen=:9091\",\"--from=system:serviceaccount:acme:$(yq '.toolIdentity.serviceAccount' "$chart_dir/values.yaml")\",\"--owner=$name\",\"--agent-image=ghcr.io/agenity-org/agenity-agent:v0.18.1\",\"--most-cpus=2\",\"--most-memory=8192\",\"--most-disk=10Gi\",\"--most-pods=20\"]"
+  "[\"pods\",\"--listen=:9091\",\"--from=system:serviceaccount:acme:$(yq '.toolIdentity.serviceAccount' "$chart_dir/values.yaml")\",\"--owner=$name\",\"--agent-image=ghcr.io/agenity-org/agenity-agent:v0.18.1\",\"--most-cpus=2\",\"--most-memory=8192\",\"--most-disk=10Gi\",\"--most-pods=20\",\"--pull-secret=ghcr-pull\"]"
+secrets() { yq -N "select(.kind == \"Deployment\" and .metadata.name == \"$pods\") | .spec.template.spec.containers[0].args[] | select(test(\"pull-secret\"))" <<<"$1" | paste -sd' '; }
+two="$(on --set "imagePullSecrets[0].name=one" --set "imagePullSecrets[1].name=two")" || fail "the chart does not render with two pull secrets"
+is "an agent's image is fetched with the workspace's pull secrets" "$(secrets "$two")" "--pull-secret=one --pull-secret=two"
+none="$(on --set-json 'imagePullSecrets=[]')" || fail "the chart does not render without a pull secret"
+is "no pull secret, no word of it" "$(secrets "$none")" ""
 is "the workspace runs as the account it hears" "$(pick "$with" StatefulSet "$name" '.spec.template.spec.serviceAccountName')" \
   "\"$(yq '.toolIdentity.serviceAccount' "$chart_dir/values.yaml")\""
 is "its security" "$(part .securityContext)" \

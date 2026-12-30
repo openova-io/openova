@@ -5,7 +5,8 @@
 #   1. An agent's Pod reaches the port of the agents' tools and no other port of
 #      the workspace, also when it carries the gate's label. Nobody else reaches
 #      that port: not the gate, not another Pod, not an agent's Pod of another
-#      namespace or of the vCluster. The page is the gate's alone.
+#      namespace, of the vCluster or of a second installation in the same
+#      namespace. The page is the gate's alone.
 #   2. The program that creates the Pods is reached by the workspace alone.
 #   3. The workspace reaches that program, which calls the Kubernetes API and
 #      the DNS and nothing else.
@@ -108,10 +109,13 @@ expect() {
   [ "$got" = "$1" ] || fail "$2, port $6 ${7:-TCP}: $got, expected $1"
 }
 
-agent="$(caller app.kubernetes.io/component=agent-pod)"
-agent_as_gate="$(caller app.kubernetes.io/component=agent-pod catalyst.openova.io/component=oidc-gate-agenity-acme)"
-agent_elsewhere="$(caller app.kubernetes.io/component=agent-pod io.kubernetes.pod.namespace=other)"
-agent_vcluster="$(caller app.kubernetes.io/component=agent-pod vcluster.loft.sh/managed-by=acme)"
+mine=agenity.org/pods-of=agenity-bp-agenity
+agent="$(caller app.kubernetes.io/component=agent-pod "$mine")"
+agent_second="$(caller app.kubernetes.io/component=agent-pod agenity.org/pods-of=second-bp-agenity)"
+agent_nobodys="$(caller app.kubernetes.io/component=agent-pod)"
+agent_as_gate="$(caller "$mine" app.kubernetes.io/component=agent-pod catalyst.openova.io/component=oidc-gate-agenity-acme)"
+agent_elsewhere="$(caller "$mine" app.kubernetes.io/component=agent-pod io.kubernetes.pod.namespace=other)"
+agent_vcluster="$(caller "$mine" app.kubernetes.io/component=agent-pod vcluster.loft.sh/managed-by=acme)"
 other="$(caller app.kubernetes.io/name=wordpress app.kubernetes.io/instance=agenity)"
 
 echo "[agent-pods-network] Case 1: the workspace"
@@ -129,6 +133,8 @@ expect refused "the gate to the agents' tools" in "$workspace" "$gate" 9090
 for port in 8080 9090; do
   expect refused "an agent's Pod of another namespace" in "$workspace" "$agent_elsewhere" "$port"
   expect refused "an agent's Pod of the vCluster" in "$workspace" "$agent_vcluster" "$port"
+  expect refused "an agent's Pod of a second installation" in "$workspace" "$agent_second" "$port"
+  expect refused "an agent's Pod that names no installation" in "$workspace" "$agent_nobodys" "$port"
   expect refused "another Pod of the namespace" in "$workspace" "$other" "$port"
   expect refused "the program that creates the Pods" in "$workspace" "$program" "$port"
   for entity in ingress world remote-node; do
@@ -166,7 +172,7 @@ load --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1 --set oidcGa
 expect reached "the gateway to the page" in "$workspace" ingress 8080
 expect reached "an agent's Pod to the agents' tools" in "$workspace" "$agent" 9090
 expect refused "an agent's Pod to the page" in "$workspace" "$agent" 8080
-for one in "$other" "$agent_elsewhere" "$agent_vcluster"; do
+for one in "$other" "$agent_elsewhere" "$agent_vcluster" "$agent_second" "$agent_nobodys"; do
   expect refused "a Pod that is no agent's Pod of the namespace to the agents' tools" in "$workspace" "$one" 9090
 done
 # With no policy but the chart's own, the port has to be opened by the chart.
