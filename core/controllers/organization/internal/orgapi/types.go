@@ -143,6 +143,10 @@ type OrganizationSpec struct {
 	OverageStoppedUntil string `json:"overageStoppedUntil,omitempty"`
 	OverageStopReason   string `json:"overageStopReason,omitempty"`
 
+	// AgentPodModelProvider (SEC-627) lets the Organization's agent Pods reach
+	// four names of the model provider on 443. Absent = off.
+	AgentPodModelProvider bool `json:"agentPodModelProvider,omitempty"`
+
 	// Owners is the initial owner roster.
 	Owners []OrganizationOwner `json:"owners"`
 
@@ -240,7 +244,7 @@ type OrganizationCostSource struct {
 	// Kind is the cost-source kind, the kind a chargeback collector serves;
 	// the chargeback application marks a source of any other kind failed.
 	Kind string `json:"kind"`
-	// Region is the cloud region of the project (e.g. me-east-215).
+	// Region is the cloud region of the project.
 	Region string `json:"region"`
 	// ProjectID is the cloud project id metered for this Organization.
 	ProjectID string `json:"projectId"`

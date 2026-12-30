@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/openova-io/openova/products/chargeback/internal/adapter/openova/platformscope"
 	"github.com/openova-io/openova/products/chargeback/internal/metrics"
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 	"github.com/openova-io/openova/products/chargeback/internal/window"
@@ -136,7 +138,10 @@ func isVClusterControlPlane(labels, annotations map[string]string) bool {
 // bp-wordpress-tenant and bp-stalwart-tenant are the customer's purchase and
 // stay metered, as does anything else a customer installs from the catalog —
 // including a customer workload synced from the vCluster under a
-// -x-<org>-x-vcluster suffix. As with the control plane, the platform-overhead
+// -x-<org>-x-vcluster suffix. So does an agent Pod: the agent workspace starts
+// it under its own labels, but its component label (platformscope, the
+// definition the org-controller scopes the plan's quota by) says that it works
+// for the customer. As with the control plane, the platform-overhead
 // line is where these DO count: the Sovereign's own namespaces keep their
 // keycloak / newapi / agenity pods, so that line still reconciles to the cloud
 // total (#6850).
@@ -173,11 +178,15 @@ func isPlatformStack(labels map[string]string) bool {
 
 // overheadExcluded decides, for a resource in a namespace attributed to org,
 // whether it is the Organization's vCluster control plane or its platform
-// stack — overhead that must stay off the customer's meters. Only customer
+// stack — overhead that must stay off the customer's meters. A component that
+// is the customer's usage inside a platform release never is. Only customer
 // Organizations exclude it; the platform-overhead line counts it. Callers hold
 // c.mu.
 func (c *PlatformCollector) overheadExcluded(org string, labels, annotations map[string]string) bool {
 	if org == c.overheadOrg {
+		return false
+	}
+	if slices.Contains(platformscope.CustomerComponents(), labels[platformscope.ComponentLabel]) {
 		return false
 	}
 	return isVClusterControlPlane(labels, annotations) || isPlatformStack(labels)

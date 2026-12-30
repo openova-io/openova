@@ -1,0 +1,48 @@
+[
+  {
+    "name": "agent",
+    "labels": {
+      "app.kubernetes.io/instance": "bp-agenity",
+      "app.kubernetes.io/name": "bp-agenity",
+      "app.kubernetes.io/component": "agent-pod",
+      "catalyst.openova.io/blueprint": "bp-agenity"
+    },
+    "platform": false
+  },
+  {
+    "name": "agent-of-a-renamed-release",
+    "labels": {
+      "app.kubernetes.io/instance": "agenity-main",
+      "app.kubernetes.io/name": "bp-agenity",
+      "app.kubernetes.io/component": "agent-pod"
+    },
+    "platform": false
+  },
+  {
+    "name": "agent-workspace",
+    "labels": {
+      "app.kubernetes.io/instance": "bp-agenity",
+      "app.kubernetes.io/name": "bp-agenity",
+      "catalyst.openova.io/blueprint": "bp-agenity"
+    },
+    "platform": true
+  },
+  {
+    "name": "agent-spawner",
+    "labels": {
+      "app.kubernetes.io/instance": "bp-agenity",
+      "app.kubernetes.io/name": "bp-agenity",
+      "app.kubernetes.io/component": "agent-spawner"
+    },
+    "platform": true
+  },
+  {
+    "name": "keycloak",
+    "labels": {
+      "app.kubernetes.io/instance": "bp-keycloak",
+      "app.kubernetes.io/name": "keycloak",
+      "app.kubernetes.io/component": "keycloak"
+    },
+    "platform": true
+  }
+]
