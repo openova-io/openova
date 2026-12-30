@@ -8,6 +8,7 @@
   } from '../lib/api';
   import { getAppStateStore } from '../lib/stores/appState.svelte';
   import { path } from '../lib/config';
+  import { ADDRESS_UNKNOWN, appAddress } from '../lib/orgAddress';
 
   const ACTIVE_ORG_KEY = 'org-active-org';
 
@@ -222,7 +223,12 @@
   // user still gets *somewhere* to land.
   function fallbackOpenRunning(org: Org) {
     if (!app) return;
-    window.open(`https://${org.slug}.omani.rest/${app.slug}`, '_blank', 'noopener,noreferrer');
+    const url = appAddress(org, app.slug);
+    if (!url) {
+      flash(`${app.name}: ${ADDRESS_UNKNOWN}`, 'error');
+      return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
   }
 
   async function launchApp(org: Org) {

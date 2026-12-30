@@ -1142,11 +1142,10 @@ spec:
       version: "${RELEASE_RUNNING_VERSION:=}"
       candidate: "${RELEASE_VERSION:=}"
       candidateKit: "${CATALOG_URL:=}"
-      # Where the copy reads the artifacts of other registries: the keys the
-      # nodes' own registry rule has. No quoting keeps JSON a string here: Flux
-      # hands the chart an object, which the chart writes back as JSON.
+      # Which registry an artifact of another registry is of; the copy reads it at
+      # that registry. No quoting keeps JSON a string here: Flux hands the chart
+      # an object, which the chart writes back as JSON.
       proxyProjectsJSON: '${REGISTRY_PROXY_PROJECTS_JSON:=}'
-      originProxyEndpointsJSON: '${ORIGIN_PROXY_ENDPOINTS_JSON:=}'
       xpkgPath: "${REGISTRY_PATH_XPKG:=proxy-xpkg}"
     # The path of the provider mirror, where step 3 copies the release's packages.
     tofuProviders:
