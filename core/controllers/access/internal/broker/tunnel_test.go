@@ -369,17 +369,26 @@ func (g *rig) waitTunnel(t *testing.T) {
 	}
 }
 
-// TestEvents_Stream: a frame per change of phase, a comment each 20 s, the end at 60 s.
+// TestEvents_Stream: a frame per change of phase, a comment each 20 s, the end at 60 s. Each step begins
+// when the stream has armed the keep-alive of its round: it waits for that, never for a time.
 func TestEvents_Stream(t *testing.T) {
 	g := newRig(t, target(true), grant("g", jane, accessv1.PhaseActive), session("s-1", jane, accessv1.PhaseStarting))
+	after, armed := g.b.After, make(chan struct{}, 8)
+	g.b.After = func(d time.Duration, f func()) func() bool {
+		stop := after(d, f)
+		if d == keepAlive {
+			armed <- struct{}{}
+		}
+		return stop
+	}
 	hr, _ := http.NewRequest("GET", g.srv.URL+"/api/v1/sessions/acme/s-1/events", nil)
 	hr.Header.Set("Authorization", "Bearer "+g.mint(jane, "", ""))
 	resp, _ := http.DefaultClient.Do(hr)
 	defer func() { _ = resp.Body.Close() }()
 	got, buf := "", make([]byte, 4096)
-	for _, step := range []func(){func() {}, func() { s := session("s-1", jane, accessv1.PhaseActive); g.put(s); g.b.Changed(s, false) },
-		func() { g.clk.waitFor(t, keepAlive); g.clk.Advance(keepAlive) }, func() { g.clk.waitFor(t, keepAlive); g.clk.Advance(keepAlive) },
-		func() { g.clk.waitFor(t, keepAlive); g.clk.Advance(StreamFor - 2*keepAlive) }} {
+	for _, step := range []func(){func() {}, func() { <-armed; s := session("s-1", jane, accessv1.PhaseActive); g.put(s); g.b.Changed(s, false) },
+		func() { <-armed; g.clk.Advance(keepAlive) }, func() { <-armed; g.clk.Advance(keepAlive) },
+		func() { <-armed; g.clk.Advance(StreamFor - 2*keepAlive) }} {
 		step()
 		n, _ := resp.Body.Read(buf)
 		got += string(buf[:n])
@@ -387,6 +396,41 @@ func TestEvents_Stream(t *testing.T) {
 	rest, _ := io.ReadAll(resp.Body)
 	if got += string(rest); got != "event: phase\ndata: {\"endReason\":\"\",\"phase\":\"Starting\"}\n\nevent: phase\ndata: {\"endReason\":\"\",\"phase\":\"Active\"}\n\n"+
 		": keep-alive\n\n: keep-alive\n\nretry: 1000\n\n" || resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("the stream %q", got)
+	}
+}
+
+// flushHook is a recorder that calls flushed at each flush, inside the handler that flushes.
+type flushHook struct {
+	*httptest.ResponseRecorder
+	flushed func()
+}
+
+func (f flushHook) Flush() { f.flushed() }
+
+// TestEvents_EndWhileFlushing: StreamFor runs out while a comment is being flushed: the stream
+// still says when to come back before it ends.
+func TestEvents_EndWhileFlushing(t *testing.T) {
+	g := newRig(t, target(true), grant("g", jane, accessv1.PhaseActive), session("s-1", jane, accessv1.PhaseActive))
+	after, ticked := g.b.After, false
+	g.b.After = func(d time.Duration, f func()) func() bool {
+		stop := after(d, f)
+		if d == keepAlive && !ticked {
+			ticked = true
+			g.clk.Advance(keepAlive)
+		}
+		return stop
+	}
+	w, ended := httptest.NewRecorder(), false
+	hr := httptest.NewRequest("GET", "/api/v1/sessions/acme/s-1/events", nil)
+	hr.Header.Set("Authorization", "Bearer "+g.mint(jane, "", ""))
+	g.b.ServeHTTP(flushHook{w, func() {
+		if !ended && strings.HasSuffix(w.Body.String(), ": keep-alive\n\n") {
+			ended = true
+			g.clk.Advance(StreamFor - keepAlive)
+		}
+	}}, hr)
+	if got := w.Body.String(); !ended || got != "event: phase\ndata: {\"endReason\":\"\",\"phase\":\"Active\"}\n\n: keep-alive\n\nretry: 1000\n\n" {
 		t.Fatalf("the stream %q", got)
 	}
 }
