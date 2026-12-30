@@ -1000,8 +1000,8 @@ func TestAddVariablesIfMissing(t *testing.T) {
 // they are not 0, a kept file keeps its own value and is not written again for
 // a key it rightly lacks.
 func TestReleaseAfterHoursInTheVariablesDocument(t *testing.T) {
-	const apiURL, key = "https://console.openova.io/sovereign", "PARENT_RELEASE_AFTER_HOURS"
-	req := Request{SovereignFQDN: "t31.omani.works"}
+	const apiURL, key = "https://console.parent.example.org/sovereign", "PARENT_RELEASE_AFTER_HOURS"
+	req := Request{SovereignFQDN: "alpha.example.org"}
 	plain, err := childVariables(req, apiURL)
 	if err != nil {
 		t.Fatal(err)

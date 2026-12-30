@@ -20,6 +20,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/releasehold"
 )
 
 // holdBench is one cluster on which several API processes run one after another.
@@ -34,11 +35,11 @@ type holdBench struct {
 
 func newHoldBench(t *testing.T, hours string) *holdBench {
 	t.Helper()
-	t.Setenv(envReleaseAfterHours, hours)
+	t.Setenv(releasehold.EnvHours, hours)
 	b := &holdBench{t: t, now: time.Now().UTC().Truncate(time.Second).Add(time.Hour)}
-	old := cutoverHoldNow
-	cutoverHoldNow = func() time.Time { b.mu.Lock(); defer b.mu.Unlock(); return b.now }
-	t.Cleanup(func() { cutoverHoldNow = old })
+	old := releasehold.Now
+	releasehold.Now = func() time.Time { b.mu.Lock(); defer b.mu.Unlock(); return b.now }
+	t.Cleanup(func() { releasehold.Now = old })
 
 	b.h, b.cluster = fakeHandlerWithCutover(t,
 		makeCutoverStepCM("cutover-step-04-ownership-pivot", cutoverreconcile.PivotStep, 4, cutoverModeJob, minimalPodSpecYAML, ""),
@@ -137,14 +138,14 @@ func TestReleaseHold_StandsUntilItsEndAndGoesOnByItself(t *testing.T) {
 		t.Errorf("the hold looks like a failure, a running step or an attempt: %v", held)
 	}
 
-	t.Setenv(envReleaseAfterHours, "24")
+	t.Setenv(releasehold.EnvHours, "24")
 	for _, now := range []time.Time{started.Add(time.Minute), until.Add(-time.Second)} {
 		b.setNow(now)
 		b.restart()
 		b.h.ResumeInterruptedCutover(context.Background())
 		waitCutoverIdle(t, b.h)
 		b.fire()
-		b.h.runReleaseHoldPass(context.Background())
+		releasehold.Pass(context.Background(), cutoverOps(b.h), b.h.log)
 		b.h.runCutoverReconcilePass(context.Background())
 		if body := b.start(http.StatusConflict); !strings.Contains(body, "release-hold") || !strings.Contains(body, until.Format(time.RFC3339)) {
 			t.Errorf("the refused start says %s", body)
@@ -156,7 +157,7 @@ func TestReleaseHold_StandsUntilItsEndAndGoesOnByItself(t *testing.T) {
 
 	b.setNow(until)
 	b.restart()
-	b.h.runReleaseHoldPass(context.Background()) // the pass of a Sovereign whose reconciler is dormant
+	releasehold.Pass(context.Background(), cutoverOps(b.h), b.h.log) // the pass of a Sovereign whose reconciler is dormant
 	waitCutoverIdle(t, b.h)
 	done := b.status()
 	if b.steps() != allSteps || done["cutoverComplete"] != "true" || done["failedStep"] != "" {
@@ -181,7 +182,7 @@ func TestReleaseHold_DormantPassStartsNothingWithoutAHold(t *testing.T) {
 		if _, err := b.cluster.CoreV1().ConfigMaps(cutoverTestNS).Update(context.Background(), cm, metav1.UpdateOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		b.h.runReleaseHoldPass(context.Background())
+		releasehold.Pass(context.Background(), cutoverOps(b.h), b.h.log)
 		waitCutoverIdle(t, b.h)
 		if b.steps() != "" {
 			t.Fatalf("steps %q ran on %v", b.steps(), data)
@@ -205,13 +206,13 @@ func TestReleaseHold_StatusRouteAndOperationState(t *testing.T) {
 	rec := httptest.NewRecorder()
 	b.h.HandleCutoverStatus(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sovereign/cutover/status", nil))
 	var got struct {
-		ReleaseHold *cutoverHoldView `json:"releaseHold"`
+		ReleaseHold *releasehold.View `json:"releaseHold"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
 	s := b.status()
-	want := &cutoverHoldView{StartedAt: s[cutoverreconcile.HoldStartedKey], Until: s[cutoverreconcile.HoldUntilKey], RequestedHours: 6}
+	want := &releasehold.View{StartedAt: s[cutoverreconcile.HoldStartedKey], Until: s[cutoverreconcile.HoldUntilKey], RequestedHours: 6}
 	if !reflect.DeepEqual(got.ReleaseHold, want) || want.Until == "" {
 		t.Errorf("releaseHold = %+v, want %+v", got.ReleaseHold, want)
 	}

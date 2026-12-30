@@ -128,11 +128,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverlogs"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverphase"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/registrypivot"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/releasehold"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/retrycall"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -1870,7 +1872,7 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 	for i, step := range steps {
 		var stepErr error
 		if priorStatus["step."+step.stepName+".result"] != "success" {
-			held, err := h.heldBeforeRelease(ctx, deps, bus, step.stepName, i, totalSteps, priorStatus)
+			held, err := releasehold.Before(ctx, cutoverOps(h), h.log, step.stepName, i, totalSteps, priorStatus)
 			if held {
 				return // the run ends without a failure; the reconciler goes on after the hold (ADR-0061)
 			}
@@ -2408,7 +2410,9 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 		tailDone := make(chan struct{})
 		go func() {
 			defer close(tailDone)
-			h.tailCutoverStepJobLogs(tailCtx, deps, step.stepName, jobOrDS)
+			if ab := h.cutoverActivityBridge(); ab != nil {
+				cutoverlogs.Tail(tailCtx, deps.core, deps.ns, ab, step.stepName, jobOrDS)
+			}
 		}()
 		cond, err := watchJobToCompletion(ctx, deps, jobOrDS, cutoverStepDeadline(step))
 		stopTail()
@@ -2624,7 +2628,7 @@ func (h *Handler) ResumeInterruptedCutover(ctx context.Context) {
 		return
 	}
 
-	if hold, rests := cutoverRests(status); rests {
+	if hold, rests := releasehold.Rests(status); rests {
 		h.log.Info("cutover-resume: the Sovereign stands complete until its parent lets go; nothing to resume", "until", hold.Until.Format(time.RFC3339))
 		return
 	}
@@ -2758,7 +2762,7 @@ type cutoverStatusResponse struct {
 	LastError                   string `json:"lastError,omitempty"`
 	ownerkey.View
 	// ReleaseHold is the hold before the parent lets go (ADR-0061); absent where none was recorded.
-	ReleaseHold *cutoverHoldView `json:"releaseHold,omitempty"`
+	ReleaseHold *releasehold.View `json:"releaseHold,omitempty"`
 	// SettledRollOverrides (#5391) — the audit record step-03 Phase A0
 	// writes when the settled-roll gate passed WITH NAMED operator overrides:
 	// newline-joined "<ns>/<name>=<reason>"; empty without an override.
@@ -2830,8 +2834,8 @@ func (h *Handler) HandleCutoverStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Before anything is recorded: a start during the hold is neither a retry nor a way past it (ADR-0061).
-	if hold, rests := cutoverRests(status); rests {
-		writeJSON(w, http.StatusConflict, cutoverRestBody(hold))
+	if hold, rests := releasehold.Rests(status); rests {
+		writeJSON(w, http.StatusConflict, releasehold.Refusal(hold))
 		return
 	}
 
@@ -3114,7 +3118,7 @@ func buildCutoverStatusResponseFromMap(status map[string]string, stepNames []str
 	resp.FailedStep = status["failedStep"]
 	resp.LastError = status["lastError"]
 	resp.View = ownerkey.ViewOf(status)
-	resp.ReleaseHold = cutoverHoldViewOf(status)
+	resp.ReleaseHold = releasehold.ViewOf(status)
 	resp.SettledRollOverrides = status["settledRollOverrides"]
 	resp.SettledRollOverridesAt = status["settledRollOverridesAt"]
 

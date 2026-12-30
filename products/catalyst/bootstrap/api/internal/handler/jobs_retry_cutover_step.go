@@ -50,6 +50,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/releasehold"
 )
 
 // errCutoverRunInFlight marks a Re-run request that arrived while a cutover
@@ -125,8 +126,8 @@ func (h *Handler) retryCutoverStep(ctx context.Context, slug string) (string, er
 
 	// The hold before the parent lets go is no failure to re-run (ADR-0061).
 	if status, err := readCutoverStatus(ctx, deps); err == nil {
-		if hold, rests := cutoverRests(status); rests {
-			return "", fmt.Errorf("%s: %w", cutoverRestBody(hold)["detail"], errNotDirectlyRetryable)
+		if hold, rests := releasehold.Rests(status); rests {
+			return "", fmt.Errorf("%s: %w", releasehold.Refusal(hold)["detail"], errNotDirectlyRetryable)
 		}
 	}
 

@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/releasehold"
 )
 
 // operationGroupSlugs are the group slugs whose non-terminal presence
@@ -96,7 +97,7 @@ func (h *Handler) operationInProgress(deploymentID string) bool {
 		return false
 	}
 	// Nothing runs while the Sovereign stands complete until its parent lets go (ADR-0061).
-	return hasRunning || !h.cutoverRestsNow()
+	return hasRunning || !releasehold.RestsNow(cutoverOps(h))
 }
 
 // isStartedJobStatus reports whether an operation step has progressed past

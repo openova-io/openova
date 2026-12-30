@@ -96,6 +96,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverphase"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/releasehold"
 )
 
 // The runner SA name, the env overrides and the TokenReview mechanism live
@@ -450,7 +451,7 @@ func (h *Handler) spawnCutoverEngine(ctx context.Context, deps *cutoverDeps, sou
 		return cutoverSpawnResult{outcome: cutoverSpawnHandoverIncomplete}, nil
 	}
 
-	if _, rests := cutoverRests(status); rests {
+	if _, rests := releasehold.Rests(status); rests {
 		return cutoverSpawnResult{outcome: cutoverSpawnReleaseHold, status: status}, nil
 	}
 
@@ -587,8 +588,8 @@ func (h *Handler) runCutoverFromTrigger(w http.ResponseWriter, r *http.Request, 
 			"detail": "a cutover is already running on this catalyst-api Pod",
 		})
 	case cutoverSpawnReleaseHold:
-		hold, _ := cutoverRests(res.status)
-		writeJSON(w, http.StatusConflict, cutoverRestBody(hold))
+		hold, _ := releasehold.Rests(res.status)
+		writeJSON(w, http.StatusConflict, releasehold.Refusal(hold))
 	case cutoverSpawnChartBelowFloor:
 		// 412 Precondition Failed — the request is well-formed and authorized;
 		// the Sovereign's own installed chart fails a precondition the server
