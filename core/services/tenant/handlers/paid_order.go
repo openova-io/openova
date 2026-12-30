@@ -103,6 +103,8 @@ func (h *Handler) setStatus(w http.ResponseWriter, r *http.Request, s adminStore
 			switch from := t.Status; {
 			case status == statusProvisioning && from == statusPendingPayment:
 				instead = func() { h.launchIfPaid(w, r, s, id) }
+			case status == statusProvisioning && relaunchable(t) && namesAnOrder(t):
+				instead = func() { h.relaunchPaid(w, r, s, id, from) }
 			case status == statusProvisioning && relaunchable(t):
 				instead = func() { h.adminRelaunch(w, r, s, id, from, store.Commerce{}) }
 			case status == statusProvisioning && from == statusDeleted:
@@ -131,15 +133,31 @@ var errNoPlainWrite = errors.New("this status is not written as it is")
 // launchIfPaid launches an order that waits for billing, when billing says that
 // it is paid, with what was paid.
 func (h *Handler) launchIfPaid(w http.ResponseWriter, r *http.Request, s launchStore, id string) {
+	if paid := h.askForPaidOrder(w, r, id); paid != nil {
+		h.adminRelaunch(w, r, s, id, statusPendingPayment, launchCommerce(*paid))
+	}
+}
+
+// relaunchPaid launches an order again whose launch failed or got stuck, with
+// what billing says was paid. The record is no statement of that: its owner can
+// change it.
+func (h *Handler) relaunchPaid(w http.ResponseWriter, r *http.Request, s launchStore, id, from string) {
+	if paid := h.askForPaidOrder(w, r, id); paid != nil {
+		h.adminRelaunch(w, r, s, id, from, launchedAlready(launchCommerce(*paid)))
+	}
+}
+
+// askForPaidOrder is paidOrder for a person: nil means that he has his answer.
+func (h *Handler) askForPaidOrder(w http.ResponseWriter, r *http.Request, id string) *launchRequest {
 	paid, err := h.paidOrder(r.Context(), r.Header.Get("Authorization"), id)
 	if err != nil {
 		slog.Error("launch: billing did not say whether the order is paid", "tenant_id", id, "error", err)
 		respond.Error(w, http.StatusServiceUnavailable, "billing did not say whether this order is paid; nothing was changed, try again")
-		return
+		return nil
 	}
 	if paid == nil {
 		respond.Error(w, http.StatusConflict, "this order is not paid; nothing was changed")
-		return
+		return nil
 	}
-	h.adminRelaunch(w, r, s, id, statusPendingPayment, launchCommerce(*paid))
+	return paid
 }

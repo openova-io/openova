@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -732,14 +733,38 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	updated, _ := changeOrganization(w, r, h.Store, id, "organization not found", "failed to update organization",
+	updateOrganization(w, r, h.Store, id, body, planID)
+}
+
+// updateOrganization is UpdateOrg after its checks of the request.
+func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger, id string, body orgUpdate, planID *string) {
+	updated, refused := changeOrganization(w, r, s, id, "organization not found", "failed to update organization",
 		func(t *store.Tenant) error {
+			before := *t
 			body.applyTo(t, planID)
+			if paidContentsChanged(&before, t) {
+				return errPaidContents
+			}
 			return nil
 		})
-	if updated != nil {
+	switch {
+	case refused != nil:
+		respond.Error(w, http.StatusConflict, refused.Error())
+	case updated != nil:
 		respond.OK(w, updated)
 	}
+}
+
+// errPaidContents refuses a change of what was paid for and does not run yet.
+var errPaidContents = errors.New("this Organization is paid for and does not run yet; its plan and its add-ons can be changed once it runs. Nothing was changed")
+
+// paidContentsChanged: the plan or the add-ons differ, of an Organization whose
+// paid order is launched and does not run yet. Such an order can be launched
+// again, and it is launched with what was paid; a change accepted here would be
+// lost without a word.
+func paidContentsChanged(before, after *store.Tenant) bool {
+	return namesAnOrder(before) && relaunchable(before) &&
+		(before.PlanID != after.PlanID || !slices.Equal(before.AddOns, after.AddOns))
 }
 
 // orgUpdate is the partial body of PUT /organizations/{id}: a nil or absent

@@ -42,9 +42,10 @@ func (s *Store) LaunchAnnounced(ctx context.Context, id, run string) error {
 }
 
 // TakeOverAnnouncement gives the caller the announcement of a launch whose own
-// process did not finish it in time, and returns the launched record. nil: no
-// announcement of this tenant is overdue.
-func (s *Store) TakeOverAnnouncement(ctx context.Context, id, launched string) (*Tenant, error) {
+// process did not finish it in time, writes the purchase c onto the record in
+// the same call, and returns the record as it is after it. nil: no announcement
+// of this tenant is overdue and nothing was written.
+func (s *Store) TakeOverAnnouncement(ctx context.Context, id, launched string, c Commerce) (*Tenant, error) {
 	o, err := s.LockOrganization(ctx, id)
 	if err != nil {
 		return nil, err
@@ -54,7 +55,7 @@ func (s *Store) TakeOverAnnouncement(ctx context.Context, id, launched string) (
 	filter := append(statusFilter(id, launched),
 		bson.E{Key: "announce_by", Value: bson.D{{Key: "$lte", Value: now}}})
 	t, err := o.updateAndRead(ctx, filter, func(*Tenant) bson.D {
-		return bson.D{{Key: "$set", Value: bson.D{{Key: "announce_by", Value: now.Add(AnnounceLimit)}}}}
+		return withField(launchUpdate(c, launched, now), "$set", "announce_by", now.Add(AnnounceLimit))
 	})
 	if err != nil {
 		return nil, fmt.Errorf("store: take over the announcement of tenant %s: %w", id, err)

@@ -52,7 +52,7 @@ func paymentRefusal(t *store.Tenant) string {
 type launchStore interface {
 	LaunchTenant(ctx context.Context, id, from, to, run string, c store.Commerce) (*store.Tenant, error)
 	LaunchAnnounced(ctx context.Context, id, run string) error
-	TakeOverAnnouncement(ctx context.Context, id, launched string) (*store.Tenant, error)
+	TakeOverAnnouncement(ctx context.Context, id, launched string, c store.Commerce) (*store.Tenant, error)
 	EndLaunch(ctx context.Context, id, from, run, to, reason string) (bool, error)
 	GiveUpLaunch(ctx context.Context, id, run, reason string, is store.LaunchStatuses) (string, error)
 }
@@ -112,9 +112,11 @@ func (h *Handler) announceLaunch(ctx context.Context, s launchStore, t *store.Te
 }
 
 // finishLaunch announces a launch that was written and never announced: its
-// process ended in between. nil without an error: there is none.
-func (h *Handler) finishLaunch(ctx context.Context, s launchStore, id string) (*store.Tenant, error) {
-	t, err := s.TakeOverAnnouncement(ctx, id, statusProvisioning)
+// process ended in between. It announces the purchase c, which is written onto
+// the record again: the record may have been changed since the launch. nil
+// without an error: there is none.
+func (h *Handler) finishLaunch(ctx context.Context, s launchStore, id string, c store.Commerce) (*store.Tenant, error) {
+	t, err := s.TakeOverAnnouncement(ctx, id, statusProvisioning, launchedAlready(c))
 	if err != nil || t == nil {
 		return nil, err
 	}
@@ -243,9 +245,10 @@ func (h *Handler) InternalLaunchTenant(w http.ResponseWriter, r *http.Request) {
 
 // launchPaid launches the paid order, or finishes the launch it has already.
 func (h *Handler) launchPaid(w http.ResponseWriter, r *http.Request, s paidStore, id string, launch launchRequest) {
-	t, err := h.launchFrom(r.Context(), s, id, statusPendingPayment, launchCommerce(launch))
+	paid := launchCommerce(launch)
+	t, err := h.launchFrom(r.Context(), s, id, statusPendingPayment, paid)
 	if err == nil && t == nil {
-		t, err = h.finishLaunch(r.Context(), s, id)
+		t, err = h.finishLaunch(r.Context(), s, id, paid)
 	}
 	if err != nil {
 		slog.Error("internal launch: not launched, billing tries again",
@@ -390,6 +393,23 @@ func launchCommerce(req launchRequest) store.Commerce {
 	return c
 }
 
+// launchedAlready is the purchase for an order whose first launch wrote it onto
+// the record. The applications have no price and the owner may have added one
+// since, so the record keeps its list; everything that is paid for comes from
+// the order again.
+func launchedAlready(c store.Commerce) store.Commerce {
+	if c.Cart != nil {
+		cart := *c.Cart
+		cart.Apps = nil
+		c.Cart = &cart
+	}
+	return c
+}
+
+// namesAnOrder: the record says that it was bought. Whether that is so, only
+// billing knows.
+func namesAnOrder(t *store.Tenant) bool { return t.OrderID != "" || t.PrepaidAmount != "" }
+
 // relaunchable: the administrator may launch an Organization again whose
 // launch failed or got stuck. The Organization resource is made once, however
 // often it is asked for.
@@ -398,8 +418,8 @@ func relaunchable(t *store.Tenant) bool {
 }
 
 // adminRelaunch is the administrator's launch of an Organization that has the
-// status `from`. An empty purchase launches again what the record holds, which
-// is the paid order.
+// status `from`, with the purchase c. An empty purchase launches what the record
+// holds: only for an Organization that names no order (setStatus).
 func (h *Handler) adminRelaunch(w http.ResponseWriter, r *http.Request, s launchStore, id, from string, c store.Commerce) {
 	ctx, cancel := context.WithTimeout(r.Context(), userWait)
 	defer cancel()

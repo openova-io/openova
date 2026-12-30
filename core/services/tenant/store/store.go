@@ -307,7 +307,8 @@ type Commerce struct {
 	PrepaidAmount string
 }
 
-// Cart is what the paid order bought beside its plan.
+// Cart is what the paid order bought beside its plan. Apps nil leaves the
+// record's list alone; an empty list empties it.
 type Cart struct {
 	Apps     []string
 	AddOns   []string
@@ -342,9 +343,8 @@ func launchUpdate(c Commerce, to string, now time.Time) bson.D {
 	field("spend_limit_month", c.SpendLimitMonth, c.SpendLimitMonth != "", whole || c.ClearGrow)
 	field("prepaid_amount", c.PrepaidAmount, c.PrepaidAmount != "", whole)
 	if whole {
-		set = append(set,
-			bson.E{Key: "apps", Value: append([]string{}, c.Cart.Apps...)},
-			bson.E{Key: "addons", Value: append([]string{}, c.Cart.AddOns...)})
+		field("apps", c.Cart.Apps, c.Cart.Apps != nil, false)
+		field("addons", append([]string{}, c.Cart.AddOns...), true, false)
 		field("topology", c.Cart.Topology, c.Cart.Topology != "", true)
 		if c.Cart.Topology != topologyStandby {
 			// The storefront keeps the choice of a standby in this app config

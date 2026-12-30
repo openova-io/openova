@@ -36,11 +36,28 @@ func (s *oneTenantStore) LaunchTenant(_ context.Context, id, from, to, run strin
 	due := time.Now().Add(store.AnnounceLimit)
 	s.t.AnnounceBy = &due
 	s.t.UpdatedAt = s.t.UpdatedAt.Add(time.Second)
-	if c.Cart != nil {
-		s.t.Apps, s.t.AddOns, s.t.Topology = c.Cart.Apps, c.Cart.AddOns, c.Cart.Topology
-	}
+	s.write(c)
 	after := s.t
 	return &after, nil
+}
+
+// write puts the purchase onto the record (store.launchUpdate).
+func (s *oneTenantStore) write(c store.Commerce) {
+	if c.PlanID != "" {
+		s.t.PlanID = c.PlanID
+	}
+	if c.PackageSKU != "" {
+		s.t.PackageSKU = c.PackageSKU
+	}
+	if c.OrderID != "" {
+		s.t.OrderID = c.OrderID
+	}
+	if c.Cart != nil {
+		s.t.AddOns, s.t.Topology = c.Cart.AddOns, c.Cart.Topology
+		if c.Cart.Apps != nil {
+			s.t.Apps = c.Cart.Apps
+		}
+	}
 }
 
 func (s *oneTenantStore) EndLaunch(ctx context.Context, id, from, run, to, reason string) (bool, error) {
@@ -64,12 +81,13 @@ func (s *oneTenantStore) LaunchAnnounced(ctx context.Context, id, run string) er
 	return ctx.Err()
 }
 
-func (s *oneTenantStore) TakeOverAnnouncement(_ context.Context, id, launched string) (*store.Tenant, error) {
+func (s *oneTenantStore) TakeOverAnnouncement(_ context.Context, id, launched string, c store.Commerce) (*store.Tenant, error) {
 	if s.t.ID != id || s.t.Status != launched || s.t.AnnounceBy == nil || s.t.AnnounceBy.After(time.Now()) {
 		return nil, nil
 	}
 	due := time.Now().Add(store.AnnounceLimit)
 	s.t.AnnounceBy = &due
+	s.write(c)
 	after := s.t
 	return &after, nil
 }

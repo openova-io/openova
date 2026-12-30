@@ -67,6 +67,20 @@ func TestLaunchUpdate(t *testing.T) {
 			},
 		},
 		{
+			// A launch again: the record keeps its applications, also one that
+			// was added since, and takes everything that is paid for.
+			name: "the cart of an order that is launched again",
+			in:   Commerce{PlanID: "s", OrderID: "o1", Cart: &Cart{AddOns: []string{"addon.backup"}, Topology: "active-hot-standby"}},
+			want: bson.D{
+				{Key: "$set", Value: bson.D{{Key: "status", Value: "provisioning"}, {Key: "updated_at", Value: now},
+					{Key: "plan_id", Value: "s"}, {Key: "order_id", Value: "o1"}, {Key: "addons", Value: []string{"addon.backup"}},
+					{Key: "topology", Value: "active-hot-standby"}}},
+				{Key: "$unset", Value: bson.D{{Key: "failure_reason", Value: ""}, {Key: "package_sku", Value: ""},
+					{Key: "price_source", Value: ""}, {Key: "overage_mode", Value: ""}, {Key: "grow_ceiling", Value: ""},
+					{Key: "spend_limit_month", Value: ""}, {Key: "prepaid_amount", Value: ""}}},
+			},
+		},
+		{
 			name: "a paid standby stays",
 			in: Commerce{PlanID: "m", PackageSKU: "plan.m", PriceSource: "catalog", OrderID: "o1", OverageMode: "grow",
 				GrowCeiling: ceil, SpendLimitMonth: "25.000", ClearGrow: true, PrepaidAmount: "5.990",
