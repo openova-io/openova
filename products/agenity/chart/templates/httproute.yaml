@@ -93,6 +93,9 @@ spec:
         - name: {{ include "agenity.fullname" . }}
           port: {{ .Values.service.port }}
     {{- end }}
+    {{- if include "agenity.phonesHost" . }}
+    {{- include "agenity.phonesRule" . | nindent 4 }}
+    {{- end }}
     # ── Rule 2b: everything else → the daemon (assets, API, /app/*, WS) ────
     - matches:
         - path:

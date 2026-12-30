@@ -95,6 +95,34 @@ guard so both agree on the host.
 {{- end -}}
 
 {{- /*
+agenity.phonesHost — the host under which the app on a phone reaches this
+workspace, empty when phones are off or there is no host.
+*/ -}}
+{{- define "agenity.phonesHost" -}}
+{{- if .Values.phones.enabled -}}
+{{- include "agenity.gateHostname" . -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+agenity.phonesRule — the rule of the HTTPRoute that sends the two paths of the
+phones to their own port. It goes past the sign-in gate, and may do that only
+because nothing but phones is answered there.
+*/ -}}
+{{- define "agenity.phonesRule" -}}
+- matches:
+    - path:
+        type: PathPrefix
+        value: /v2/rooms
+    - path:
+        type: Exact
+        value: /phone
+  backendRefs:
+    - name: {{ include "agenity.fullname" . | quote }}
+      port: {{ .Values.phones.port }}
+{{- end -}}
+
+{{- /*
 agenity.mcpTenantHost — the Organization console host (console.<slug>.<pool>)
 the openova MCP forwards as X-Tenant-Host on the org-scoped install path
 (#4116). The catalyst-api base URL is the SOVEREIGN host (console.<sov-fqdn>)

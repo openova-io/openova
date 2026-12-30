@@ -56,15 +56,37 @@ spec:
         - ports:
             - port: {{ .Values.service.port | quote }}
               protocol: TCP
+            {{- if include "agenity.phonesHost" . }}
+            - port: {{ .Values.phones.port | quote }}
+              protocol: TCP
+            {{- end }}
   {{- else }}
   enableDefaultDeny:
     ingress: false
     egress: false
   ingressDeny:
+    {{- if include "agenity.phonesHost" . }}
+    {{- $phones := int .Values.phones.port }}
+    - fromEntities:
+        - remote-node
+        - world
+    # The gateway calls the port of the phones itself, and no other one.
+    - fromEntities:
+        - ingress
+      toPorts:
+        - ports:
+            - port: "1"
+              endPort: {{ sub $phones 1 }}
+              protocol: ANY
+            - port: {{ add $phones 1 | quote }}
+              endPort: 65535
+              protocol: ANY
+    {{- else }}
     - fromEntities:
         - ingress
         - remote-node
         - world
+    {{- end }}
     # Every Pod that is not the gate. The key of the cluster is in each selector
     # because Cilium means only its own cluster when none is named.
     - fromEndpoints:

@@ -200,7 +200,18 @@ spec:
               containerPort: {{ .Values.service.port }}
             - name: mcp
               containerPort: {{ include "agenity.mcpPort" . }}
+            {{- if include "agenity.phonesHost" . }}
+            - name: phones
+              containerPort: {{ .Values.phones.port }}
+            {{- end }}
           env:
+            {{- with include "agenity.phonesHost" . }}
+            # The phones' own port, and the address that the code on the page names.
+            - name: CHEPHERD_PHONES_LISTEN
+              value: {{ printf ":%v" $.Values.phones.port | quote }}
+            - name: CHEPHERD_PHONES_ADDRESS
+              value: {{ printf "https://%s" . | quote }}
+            {{- end }}
             {{- if .Values.agent.forceLocalSpawner }}
             # ── Force the in-pod (BareExec/podman-sidecar) spawner ──────────
             # The chepherd daemon auto-detects KUBERNETES_SERVICE_HOST and picks

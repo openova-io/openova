@@ -407,6 +407,10 @@ a cloud ELB). VERIFIED live on agnstar (#4556).
             path:
               type: ReplaceFullPath
               replaceFullPath: {{ printf "%s?token=%s" ($g.spaTokenSeed.dashboardPath | default "/app/") ($g.spaTokenSeed.value | default "sso") | quote }}
+    {{- if include "agenity.phonesHost" . }}
+    # Past the gate: the phones of this workspace (values.yaml, phones).
+    {{- include "agenity.phonesRule" . | nindent 4 }}
+    {{- end }}
     - matches:
         - path:
             type: PathPrefix

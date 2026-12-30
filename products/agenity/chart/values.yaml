@@ -198,6 +198,17 @@ service:
   # The key was named metricsPort; a value under that name is still read.
   mcpPort: 9090
 
+# ── The phones of this workspace ──────────────────────────────────────────
+# An app has no browser for the sign-in gate, so the gateway sends two paths of
+# the workspace's host past it, to a port where the daemon answers nothing but
+# phones: /v2/rooms/, where each request is signed with a key that the person
+# has let in with a code from the page, and /phone, a page that opens the app.
+# The dashboard, the API and the agents' tools are not on that port. Needs
+# Agenity 0.35.0 or newer.
+phones:
+  enabled: false
+  port: 8083
+
 # ── Zero-click SSO gate (bp-oidc-gate companion, #4553/#4556) ─────────────
 # Every per-Org agenity install lands behind a bp-oidc-gate oauth2-proxy that
 # brings the agenity host under the Sovereign zero-click SSO contract (fresh
