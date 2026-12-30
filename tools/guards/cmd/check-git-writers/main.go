@@ -38,7 +38,7 @@
 // first. Rules, each shown to fail by main_test.go:
 //
 //	a file's count is above its entry         FAIL (a new Git writer)
-//	an entry is above the file's count        FAIL (lower the baseline in the same change)
+//	an entry is above the file's count        a line with the room; cmd/ratchet-slack keeps it short
 //	an allow entry is above the file's count  FAIL (lower the allow entry in the same change)
 //	the baseline or an allow entry is malformed, or the tree holds no commit library,
 //	no non-test Go file or no chart           FAIL (nothing can be judged)
@@ -346,17 +346,17 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// Check judges the tree at root: the findings, the total of each metric after the allow
-// list, and an error when the tree cannot be read (no totals then). A baseline that
+// Check judges the tree at root: the findings, a line for each entry above its count, the
+// total of each metric after the allow list, and an error when the tree cannot be read (no totals then). A baseline that
 // cannot be read is one finding, and the totals are then the counts before the allow list.
-func Check(root string) ([]string, map[string]int, error) {
+func Check(root string) (findings, slack []string, totals map[string]int, err error) {
 	tree := os.DirFS(root)
 	found, err := Measure(tree)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	have := map[string]map[string]int{}
-	totals := map[string]int{}
+	totals = map[string]int{}
 	for _, metric := range Metrics {
 		have[metric] = map[string]int{}
 		for p, at := range found[metric] {
@@ -366,9 +366,8 @@ func Check(root string) ([]string, map[string]int, error) {
 	}
 	allowed, allow, err := Read(tree)
 	if err != nil {
-		return []string{Baseline + " " + err.Error()}, totals, nil
+		return []string{Baseline + " " + err.Error()}, nil, totals, nil
 	}
-	var findings []string
 	for _, a := range allow {
 		now := have[a.Metric][a.Path]
 		if a.Count > now {
@@ -398,11 +397,11 @@ func Check(root string) ([]string, map[string]int, error) {
 				}
 				findings = append(findings, fmt.Sprintf("%s: %s has %d, the baseline allows %d (lines %s); a new Git writer is not allowed, commit through %s", metric, p, h, a, strings.Join(at, ", "), Library))
 			case h < a:
-				findings = append(findings, fmt.Sprintf("%s: %s has %d, the baseline still says %d; lower the baseline in the same change", metric, p, h, a))
+				slack = append(slack, fmt.Sprintf("slack %s: %s: %s: at %d, baseline %d, room %d", Baseline, metric, p, h, a, a-h))
 			}
 		}
 	}
-	return findings, totals, nil
+	return findings, slack, totals, nil
 }
 
 func repositoryRoot() (string, error) {
@@ -432,13 +431,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		*root = r
 	}
-	findings, totals, err := Check(*root)
+	findings, slack, totals, err := Check(*root)
 	if err != nil {
 		say(stdout, "%s%v\n", me, err)
 		return 1
 	}
 	for _, f := range findings {
 		say(stdout, "%s%s\n", me, f)
+	}
+	for _, s := range slack {
+		say(stdout, "check-git-writers: %s\n", s)
 	}
 	for _, metric := range Metrics {
 		say(stdout, "%s=%d\n", metric, totals[metric])

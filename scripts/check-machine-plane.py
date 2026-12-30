@@ -12,8 +12,9 @@ since #7922: no node reboots itself; kured alone restarts nodes.
 The counts are compared with scripts/baselines/machine-plane.json (form
 openova.io/guard-baseline/v1: counts per metric per path, and allow entries with metric, path,
 count, reason and owner, subtracted first). A path absent from a metric is allowed zero. Every
-metric but moving-image-tag is a hard zero: no count and no allow entry. Exit 1 when a count is above or
-below its entry, an allow entry is above its count or malformed, or a hard zero has an entry.
+metric but moving-image-tag is a hard zero: no count and no allow entry. A count below its entry passes
+("slack ..." says by how much). Exit 1 when a count is above its entry, an allow entry is above its count
+or malformed, or a hard zero has an entry.
 A baseline only goes down: --write-baseline refuses to raise an entry or add a path, and keeps
 the allow list. Usage: check-machine-plane.py [--write-baseline | --self-test] [--root <dir>].
 Exit codes: 0 pass; 1 a rule is broken; 2 the tree, a scanned file or the baseline cannot be
@@ -292,7 +293,7 @@ def compare(have, after, entries):
                 at = ", ".join(have[metric].get(path, []))
                 out.append((True, "%s: %s has %d, the baseline allows %d (at: %s); %s" % (metric, path, now, entry, at, WHY[metric])))
             elif now < entry:
-                out.append((False, "%s: %s has %d, the baseline still says %d; lower the baseline in the same change" % (metric, path, now, entry)))
+                out.append((False, "slack %s: %s: %s: at %d, baseline %d, room %d" % (BASELINE, metric, path, now, entry, entry - now)))
     return out
 
 def run(root, write=False, say=print):
@@ -323,13 +324,13 @@ def run(root, write=False, say=print):
         say("%s: cannot judge: %s" % (ME, e))
         return 2
     after, over = net(have, allow)
-    fails += over + [line for rose, line in compare(have, after, entries)]
+    fails += over + [line for rose, line in compare(have, after, entries) if rose]
     for metric in METRICS:
         say("%s=%d" % (metric, sum(len(found) for found in have[metric].values())))
-    for line in fails:
-        say("%s: FAIL %s" % (ME, line))
+    for line in ["FAIL " + f for f in fails] + [line for rose, line in compare(have, after, entries) if not rose]:
+        say("%s: %s" % (ME, line))
     if fails:
-        say("%s: %d failure(s). To lower the baseline after a finding left: python3 scripts/%s.py --write-baseline" % (ME, len(fails), ME))
+        say("%s: %d failure(s)" % (ME, len(fails)))
     return 1 if fails else 0
 
 # ---- self-test: every rule is shown to fail on a tree built here; no repository state is read
@@ -499,7 +500,7 @@ def self_test():
         ("a count for node-auto-reboot fails: it is a hard zero", baseline(lambda doc: doc["counts"]["node-auto-reboot"].__setitem__(CP, 1)), False, 1, "node-auto-reboot is a hard zero"),
         ("an allow entry for node-auto-reboot fails", both(edit(CP, "\"false\"", "\"true\""), set_allow(entry(metric="node-auto-reboot", path=CP))), False, 1, "node-auto-reboot is a hard zero: it takes no allow entry"),
         ("--write-baseline refuses to take in an automatic reboot", edit(WORKER, "\"false\"", "\"true\""), True, 1, "the baseline was not written"),
-        ("a moving tag that left without a lower baseline fails", edit(TAGGED, "  image = \"ubuntu-24.04\"", "  image = var.image_id"), False, 1, "FAIL moving-image-tag: %s has 0, the baseline still says 1" % TAGGED),
+        ("a moving tag that left without a lower baseline passes, and the slack is printed", edit(TAGGED, "  image = \"ubuntu-24.04\"", "  image = var.image_id"), False, 0, "slack %s: moving-image-tag: %s: at 0, baseline 1, room 1" % (BASELINE, TAGGED)),
         ("--write-baseline lowers the baseline after a finding left", edit(TAGGED, "  image = \"ubuntu-24.04\"", "  image = var.image_id"), True, 0, "moving-image-tag=0"),
         ("--write-baseline refuses to raise an entry", edit(HETZNER, "  image = data", "  image = \"debian-12\"\n  image = data"), True, 1, "the baseline was not written"),
         ("--write-baseline refuses to add a file", new_tag, True, 1, "the baseline was not written"),

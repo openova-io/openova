@@ -38,6 +38,8 @@ on:
       - '.github/workflows/build-bp-kagent.yaml'
       - 'scripts/helm-dep.sh'
       - 'scripts/check-upstream-images.sh'
+      - 'scripts/lib/image-origin.sh'
+      - 'core/controllers/pkg/fluxsource/fluxsource.go'
   push:
     branches: [main]
     paths:

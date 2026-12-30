@@ -376,9 +376,12 @@ func TestAsksTheNextPlace(t *testing.T) {
 }
 
 // An artifact no place hands out ends the copy, named with the answer of each
-// place, and nothing wrong is stored.
+// place, and nothing wrong is stored. The bound is counted in pauses: the
+// throttled place rests restDefault after its 429, and the pauses of the
+// artifact take longer than that before they reach the bound, however loaded the
+// machine, so the place is asked again.
 func TestNamesTheAnswerOfEachPlace(t *testing.T) {
-	bound(t, 300*time.Millisecond)
+	boundPauses(t, 30)
 	r := newRegion(t)
 	d := r.amd64Layer()
 	r.first.locked(func() {
