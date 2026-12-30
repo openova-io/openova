@@ -288,8 +288,44 @@ func TestNobodyIsToldToEndASharedKey(t *testing.T) {
 	}
 	r := askedRig(t, "first-key-still-valid")
 	r.status[fingerprintsKey] = ""
+	r.status[noticeKey] = strings.ReplaceAll(r.status[noticeKey], oldPrint, "")
 	if _, v := r.read(t, owner); v.Notice.MayDeleteOldKey || !v.Notice.KeepOldKey {
 		t.Errorf("a key without a fingerprint: %+v", v.Notice)
+	}
+}
+
+// TestNoticeOfAnotherKeyThanTheOldOne: the marks and the acts speak of the old
+// key of the status, so a notice that names another key offers none of them.
+func TestNoticeOfAnotherKeyThanTheOldOne(t *testing.T) {
+	left := strings.Repeat("e", 64)
+	for _, reason := range []string{"use-unreadable", "end-refused", "first-key-still-valid"} {
+		for name, tc := range map[string]struct {
+			print, old, replacedAt string
+			earlier, keep          bool
+		}{
+			"a key left earlier":                    {left, oldPrint, "2026-12-28T10:00:00Z", true, false},
+			"a key left earlier, no old key now":    {left, "", "2026-12-28T10:00:00Z", true, false},
+			"a key left earlier, readers on an old": {left, oldPrint, "", true, false},
+			"the key in use":                        {currentPrint, oldPrint, "2026-12-28T10:00:00Z", true, false},
+			"it does not say which":                 {"", oldPrint, "2026-12-28T10:00:00Z", false, true},
+			"nobody knows which":                    {"", "", "2026-12-28T10:00:00Z", false, true},
+		} {
+			r := askedRig(t, reason)
+			r.status[noticeKey] = `{"reason":"` + reason + `","provider":"aws","fields":["access_key"],"keyIdEnd":"ED01","fingerprint":"` + tc.print + `"}`
+			r.status[fingerprintsKey] = `{"current":"` + currentPrint + `","old":"` + tc.old + `"}`
+			r.status[replacedAtKey] = tc.replacedAt
+			w, v := r.read(t, owner)
+			n := v.Notice
+			if n.MayDeleteOldKey || n.CanConfirmUnused || n.EarlierKey != tc.earlier || n.KeepOldKey != tc.keep || n.KeyIDEnd != "ED01" {
+				t.Errorf("%s, %s: %+v", reason, name, n)
+			}
+			if strings.Contains(w.Body.String(), left) || strings.Contains(w.Body.String(), currentPrint) || strings.Contains(w.Body.String(), oldPrint) {
+				t.Errorf("%s, %s: the answer holds a fingerprint", reason, name)
+			}
+			if w := r.unused(owner, `{"key":"old"}`); w.Code != http.StatusConflict || len(r.store.writes) != 0 {
+				t.Errorf("%s, %s: the old key was confirmed under a notice of another one: %d", reason, name, w.Code)
+			}
+		}
 	}
 }
 

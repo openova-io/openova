@@ -298,6 +298,7 @@ This section records where the first build of package B and of `roll-storage-nod
 13. The way back probes the first key before it moves a reader and again directly before the new key goes. Where the cloud refuses the first key and accepts the new one, the replacement turns round and every reader is moved to the new key. Where it refuses both, nothing is removed and a new reason, `no-key-accepted`, asks for another key.
 14. The record of the replacement is written by check-and-set, so a run that outlived its Lease stops at its next write.
 15. "You can delete the old key" is judged when the page is read, by the mark of the old key itself. A mark that cannot be read counts as one.
+16. A key that is left to its owner is named with the answer that was given for it: a key entered as one that something else uses is named `shared-key`, also when the replacement was taken back before any reader moved. A notice carries the fingerprint of its key. The end of a key is offered only where that key is the old key of the status; a notice of a key left earlier offers nothing.
 
 **The key of the etcd snapshots (package B2).**
 

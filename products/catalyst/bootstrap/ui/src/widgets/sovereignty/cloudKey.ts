@@ -31,6 +31,8 @@ export interface CloudKeyNoticeData {
   canConfirmUnused: boolean
   /** Something else uses the old key, or whether it does cannot be read. */
   keepOldKey: boolean
+  /** The notice speaks of a key that was left before, not of the old key the owner can act on here. */
+  earlierKey: boolean
   /** The access key page of the cloud; '' when none is known. */
   accessKeysURL: string
   /** The same place through single sign-on; '' when none is set. */
@@ -97,6 +99,7 @@ export function parseCloudKeyView(raw: unknown): CloudKeyView | null {
           mayDeleteOldKey: n.mayDeleteOldKey === true,
           canConfirmUnused: n.canConfirmUnused === true,
           keepOldKey: n.keepOldKey === true,
+          earlierKey: n.earlierKey === true,
           accessKeysURL: httpsAddress(n.accessKeysURL),
           signInURL: httpsAddress(n.signInURL),
           steps: texts(n.steps),

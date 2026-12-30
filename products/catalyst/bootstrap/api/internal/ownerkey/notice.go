@@ -118,7 +118,10 @@ type Notice struct {
 	// CanConfirmUnused: the owner can say that nothing else uses the old key.
 	CanConfirmUnused bool `json:"canConfirmUnused"`
 	// KeepOldKey: the old key is marked as shared, or its mark cannot be read.
-	KeepOldKey    bool     `json:"keepOldKey"`
+	KeepOldKey bool `json:"keepOldKey"`
+	// EarlierKey: the notice speaks of a key that was left before, not of the old
+	// key of the status. Nothing about it is offered.
+	EarlierKey    bool     `json:"earlierKey"`
 	AccessKeysURL string   `json:"accessKeysURL,omitempty"`
 	SignInURL     string   `json:"signInURL,omitempty"`
 	Steps         []string `json:"steps"`
@@ -197,7 +200,11 @@ func canMark(status map[string]string, v KeyView) []string {
 
 func noticeOf(status map[string]string, v KeyView) *Notice {
 	n := Notice{Steps: []string{}}
-	if !parse(status[noticeKey], &n.record) || n.Reason == "" || !providerName.MatchString(n.Provider) {
+	// The fingerprint of the key the notice speaks of; it is in no answer.
+	var of struct {
+		Fingerprint string `json:"fingerprint"`
+	}
+	if !parse(status[noticeKey], &n.record) || !parse(status[noticeKey], &of) || n.Reason == "" || !providerName.MatchString(n.Provider) {
 		return nil
 	}
 	if id := []rune(n.KeyIDEnd); len(id) > 4 {
@@ -211,8 +218,14 @@ func noticeOf(status map[string]string, v KeyView) *Notice {
 	// more. Where the key in use is not shared, the notice speaks of another one.
 	left := n.Reason == "shared-key" && (v.ReplacedAt != "" || !v.Shared)
 	n.TakesKey = a.takesKey && !left && fieldNames(n.Fields)
-	n.MayDeleteOldKey = a.endsKey && !v.Shared && v.ReplacedAt != ""
-	n.CanConfirmUnused = a.asksUse && !v.Shared && v.ReplacedAt != "" && printsOf(status).Old != ""
+	old, ends := printsOf(status).Old, a.endsKey || a.asksUse
+	n.EarlierKey = ends && of.Fingerprint != "" && of.Fingerprint != old
+	// The end of a key is offered only where the notice names the old key itself:
+	// every mark and every act of the owner speaks of that one.
+	if ends && !v.Shared && v.ReplacedAt != "" && !n.EarlierKey {
+		known := old != "" && of.Fingerprint == old
+		n.MayDeleteOldKey, n.CanConfirmUnused, n.KeepOldKey = known && a.endsKey, known && a.asksUse, !known
+	}
 	return &n
 }
 

@@ -307,7 +307,8 @@ func (rt *Route) offer(ctx context.Context, status map[string]string, view *KeyV
 	}
 }
 
-// guardOld reads the mark of the old key itself where the notice offers its end:
+// guardOld reads the mark of the old key itself where the notice offers its end,
+// which it does only for the key that the status calls old:
 // the owner may have marked it after the notice was written. A mark that cannot
 // be read counts as one.
 func (rt *Route) guardOld(ctx context.Context, status map[string]string, view *KeyView) {

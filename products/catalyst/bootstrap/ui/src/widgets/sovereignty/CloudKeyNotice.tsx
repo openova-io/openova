@@ -54,6 +54,12 @@ interface Words {
 function wordsOf(view: CloudKeyView, n: CloudKeyNoticeData): Words {
   const cloud = n.provider || 'your cloud'
   const newKey = `Create a new access key at ${cloud} and enter it here.`
+  if (n.earlierKey) {
+    return {
+      title: 'An earlier cloud key was left as it is',
+      ask: `${cloud} may still accept the earlier key${ending(n)}. The Sovereign can no longer check whether something else uses it, so it does not end it and asks nothing of you.`,
+    }
+  }
   switch (n.reason) {
     case 'shared-key':
       return view.replacedAt || !view.shared
@@ -177,6 +183,8 @@ function MarkShared({ view, onDone }: { view: CloudKeyView; onDone: () => void }
   const [result, setResult] = useState<ActResult | null>(null)
   const old = view.canMarkShared.includes('old') && view.state !== 'first'
   const current = view.canMarkShared.includes('current')
+  // Beside a notice of an earlier key, "the old key" would say the wrong one.
+  const oldName = view.notice?.earlierKey ? 'the key that is being replaced now' : 'the old key'
 
   async function mark(key: 'current' | 'old') {
     setSending(true)
@@ -194,7 +202,7 @@ function MarkShared({ view, onDone }: { view: CloudKeyView; onDone: () => void }
         <div className="mt-2 flex flex-wrap gap-2">
           {old ? (
             <Button size="sm" variant="secondary" onClick={() => void mark('old')} loading={sending} data-testid="cloud-key-mark-old">
-              {view.state === 'disabled' ? 'Something still uses the old key: switch it on again' : 'Something else uses the old key: do not end it'}
+              {view.state === 'disabled' ? `Something still uses ${oldName}: switch it on again` : `Something else uses ${oldName}: do not end it`}
             </Button>
           ) : null}
           {current ? (
@@ -254,7 +262,7 @@ function ConfirmUnused({ onDone }: { onDone: () => void }) {
 function CloudLink({ n }: { n: CloudKeyNoticeData }) {
   const url = n.signInURL || n.accessKeysURL
   // Nothing is to be done at the cloud there.
-  if (url === '' || n.keepOldKey || n.reason === 'use-unreadable') return null
+  if (url === '' || n.keepOldKey || n.earlierKey || n.reason === 'use-unreadable') return null
   return (
     <p className="mt-3">
       <a href={url} target="_blank" rel="noopener noreferrer" className={LINK} data-testid="cloud-key-link">
@@ -270,6 +278,13 @@ function OldKey({ view, n }: { view: CloudKeyView; n: CloudKeyNoticeData }) {
     return (
       <p data-testid="cloud-key-delete-old" className="mt-3 font-semibold text-[var(--color-text-strong)]">
         You can delete the old key now{n.keyIdEnd ? `: its ID ends in ${n.keyIdEnd}` : ''}.
+      </p>
+    )
+  }
+  if (n.earlierKey) {
+    return (
+      <p data-testid="cloud-key-keep-old" className="mt-3">
+        Others may still use that key. Do not delete it unless you know that nothing does.
       </p>
     )
   }

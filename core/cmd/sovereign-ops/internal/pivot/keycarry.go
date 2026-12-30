@@ -621,6 +621,9 @@ func (c *ckRun) foreign(ctx context.Context, why string) error {
 	if err := c.tell(ctx, map[string]string{ckKeyDisabledAt: ""}); err != nil {
 		return err
 	}
+	if err := c.leaveMarked(ctx); err != nil {
+		return err
+	}
 	return &ckRest{reason: whyStillValid, keyID: c.saga.FirstKeyID, detail: why + "; nothing is switched off, its owner is asked"}
 }
 

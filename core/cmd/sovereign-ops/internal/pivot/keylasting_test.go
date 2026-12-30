@@ -2,6 +2,7 @@ package pivot
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -581,5 +582,238 @@ func TestOvertakenRun(t *testing.T) {
 				t.Errorf("in use %s, the cloud has %s", c.cloud.name(c.inUse()), c.cloud.has())
 			}
 		})
+	}
+}
+
+// noticed is the notice as the console reads it.
+func (c *ckWorld) noticed() ckNotice {
+	var n ckNotice
+	_ = json.Unmarshal([]byte(c.status()[ckKeyNotice]), &n)
+	return n
+}
+
+// TestFirstKeyMarkedAnywhere: the owner marks the first key at every single
+// effect of a whole replacement, alone or with the end of the process there or
+// at the next effect. As long as the key exists it goes on working.
+func TestFirstKeyMarkedAnywhere(t *testing.T) {
+	c := newCkWorld(t)
+	c.effects = 0
+	c.settled()
+	total := c.effects
+	if total < 50 {
+		t.Fatalf("a whole replacement has %d effects", total)
+	}
+	for n := 1; n <= total; n++ {
+		for stop := 0; stop <= 2; stop++ {
+			t.Run(fmt.Sprintf("effect %d, stop %d", n, stop), func(t *testing.T) {
+				t.Parallel()
+				c := newCkWorld(t)
+				c.unchecked, c.effects = true, 0
+				if stop > 0 {
+					c.die = n + stop - 1
+				}
+				at, gone, offFor := "", false, time.Duration(0)
+				c.each = func(what string) {
+					if c.effects == n && at == "" {
+						at, gone = what, c.cloud.keys[firstAK] == nil
+						c.say(ckListShared, ownKeyFix)
+					}
+				}
+				for i := 0; i < 100 && at == ""; i++ {
+					c.slot()
+					if at == "" {
+						c.now = c.now.Add(5 * hour)
+					}
+				}
+				if at == "" {
+					t.Fatal("the effect did not come")
+				}
+				if gone {
+					return
+				}
+				// Ten slots of the CronJob, then longer than the quiet time and the
+				// seven days together.
+				for i := 0; i < 34; i++ {
+					gap := 10 * time.Minute
+					if i >= 10 {
+						gap = 12 * hour
+					}
+					if k := c.cloud.keys[firstAK]; k != nil && k.off {
+						offFor += gap
+					}
+					c.slots(1, gap)
+				}
+				if !c.works(firstAK) || offFor > 50*time.Minute {
+					t.Errorf("marked after %q: works %v, off for %s, calls %s, notice %s, %v", at, c.works(firstAK), offFor, c.cloud.changes(), c.notice(), c.err)
+				}
+			})
+		}
+	}
+}
+
+// TestEnteredSharedKeyIsLeft: the owner enters a key and says that something
+// else uses it, the run ends after any of its effects, and the owner enters
+// another key. What he said of the first one stays: no notice says that the
+// cloud's user may end it.
+func TestEnteredSharedKeyIsLeft(t *testing.T) {
+	for _, api := range []string{"caller", "none"} {
+		left := 0
+		for n := 1; n <= 12; n++ {
+			c := newCkWorld(t)
+			c.unchecked = true
+			c.api(api)
+			c.knows(newKeyFix, "new", "u")
+			c.enter(newKeyFix, true)
+			c.effects, c.die = 0, n
+			c.slots(1, 10*time.Minute)
+			after := c.diedAfter
+			c.knows(key3Fix, "entered", "u")
+			c.enter(key3Fix, false)
+			for i := 0; i < 60; i++ {
+				gap := hour
+				if i >= 12 {
+					gap = 8 * hour
+				}
+				c.slots(1, gap)
+				if o := c.noticed(); o.KeyIDEnd == keyEnd(newAK) && o.Reason != whyShared {
+					t.Errorf("api %s, ended after %q: the notice of the key that something else uses says %s", api, after, o.Reason)
+					break
+				}
+			}
+			for _, l := range c.saga().Left {
+				if l.KeyIDEnd == keyEnd(newAK) && l.Reason == whyShared && l.Fingerprint == fpOf(newKeyFix) {
+					left++
+				}
+			}
+			if !c.works(newAK) || c.inUse() != key3Fix["access_key"] {
+				t.Errorf("api %s, ended after %q: calls %s, in use %s", api, after, c.cloud.changes(), c.cloud.name(c.inUse()))
+			}
+		}
+		if left == 0 {
+			t.Errorf("api %s: no case left the key by a record", api)
+		}
+	}
+}
+
+// TestMarkBeforeAKeyIsForeign: the mark of the first key is read once more where
+// the Sovereign finds that it cannot end that key.
+func TestMarkBeforeAKeyIsForeign(t *testing.T) {
+	c, marked := newCkWorld(t), false
+	c.knows(key3Fix, "entered", "someone")
+	c.enter(key3Fix, false)
+	c.cloud.before = func(verb string) {
+		if verb == "inspect" && c.saga().Step >= 7 && !marked {
+			marked = true
+			c.say(ckListShared, ownKeyFix)
+		}
+	}
+	c.until(5*hour, 12*day, "marked", func() bool { return marked })
+	c.until(5*hour, 12*day, "told", func() bool {
+		if c.notice() == whyStillValid {
+			t.Fatal("the owner of a marked key is told that he may end it")
+		}
+		return c.notice() == whyShared
+	})
+	if c.cloud.changes() != "" {
+		t.Errorf("calls %s", c.cloud.changes())
+	}
+}
+
+// TestSharedOfTheKeyInUse: what the status says of the key in use holds a mark
+// that came during the move, on the way there and on the way back.
+func TestSharedOfTheKeyInUse(t *testing.T) {
+	for _, back := range []bool{false, true} {
+		c, marked, now := newCkWorld(t), false, key3Fix
+		c.knows(key3Fix, "entered", "u")
+		if back {
+			c.up[peerID].refusedAK, now = key3Fix["access_key"], ownKeyFix
+		}
+		c.enter(key3Fix, false)
+		c.onPut = func(_ string, data map[string]interface{}) {
+			if data["moving"] == true && !marked {
+				marked = true
+				c.say(ckListShared, now)
+			}
+		}
+		c.until(hour, day, "in use", func() bool {
+			return marked && c.inUse() == now["access_key"] && (!back || c.notice() == whyRefused)
+		})
+		if c.status()[ckKeyShared] != "true" {
+			t.Errorf("back %v: the status says shared %q", back, c.status()[ckKeyShared])
+		}
+	}
+}
+
+// TestNoticeNamesItsKey: a notice carries the fingerprint of the key it speaks
+// of, and a key the owner enters again is not named as one that was left.
+func TestNoticeNamesItsKey(t *testing.T) {
+	c := newCkWorld(t)
+	c.api("none")
+	c.knows(newKeyFix, "new", "u")
+	c.enter(newKeyFix, false)
+	c.until(hour, day, "asked", func() bool { return c.notice() == whyStillValid })
+	var p struct{ Old string }
+	_ = json.Unmarshal([]byte(c.status()[ckKeyFingerprints]), &p)
+	if n := c.noticed(); n.Fingerprint != fpOf(ownKeyFix) || n.Fingerprint != p.Old || n.KeyIDEnd != keyEnd(firstAK) {
+		t.Errorf("the notice names %s ending in %s, the status %s", n.Fingerprint, n.KeyIDEnd, p.Old)
+	}
+	// The first key is left for good; a third one comes, and then the first again.
+	c.knows(key3Fix, "entered", "u")
+	c.enter(key3Fix, false)
+	c.until(hour, day, "on the third key", func() bool { return c.inUse() == key3Fix["access_key"] && c.saga().Step >= 7 })
+	if l := c.saga().Left; len(l) != 1 || l[0].Fingerprint != fpOf(ownKeyFix) {
+		t.Fatalf("left %v", l)
+	}
+	c.enter(ownKeyFix, false)
+	c.until(hour, day, "on the first key again", func() bool {
+		if n := c.noticed(); c.inUse() == firstAK && n.KeyIDEnd == keyEnd(firstAK) {
+			t.Fatalf("the key in use is named as %s", n.Reason)
+		}
+		return c.inUse() == firstAK && c.saga().Step >= 7
+	})
+	for _, l := range c.saga().Left {
+		if l.Fingerprint == fpOf(ownKeyFix) {
+			t.Errorf("the key in use counts as left: %v", l)
+		}
+	}
+}
+
+// TestPackFields: the names of the object storage's key pair come out of every
+// pack's main.tf the same, whatever stands around their lines.
+func TestPackFields(t *testing.T) {
+	root := filepath.Join("..", "..", "..", "..", "..", "infra", "providers")
+	mains, _ := filepath.Glob(filepath.Join(root, "*", "main.tf"))
+	if len(mains) < 4 {
+		t.Fatalf("packs %v", mains)
+	}
+	for _, m := range mains {
+		pack := filepath.Dir(m)
+		provider := filepath.Base(pack)
+		want, err := packObjectStorageFields(pack, provider)
+		must(t, err)
+		raw, err := os.ReadFile(m)
+		must(t, err)
+		profile, err := os.ReadFile(filepath.Join(pack, "profile.yaml"))
+		must(t, err)
+		all, named := string(raw), len(storageLine.FindAllString(string(raw), -1)) > 0
+		for name, tc := range map[string]struct {
+			text string
+			want map[string]string
+			fail bool
+		}{
+			"CRLF":           {strings.ReplaceAll(all, "\n", "\r\n"), want, false},
+			"blank before":   {strings.ReplaceAll(all, "    object_storage_", "\n\n    object_storage_"), want, false},
+			"commented":      {strings.ReplaceAll(all, "    object_storage_", "    # object_storage_"), map[string]string{}, false},
+			"one other half": {all + "\n  object_storage_secret_key = var.other\n", want, named},
+			"no last break":  {strings.TrimRight(all, "\n") + "\n  object_storage_access_key = var.other", want, named},
+		} {
+			dir := t.TempDir()
+			must(t, os.WriteFile(filepath.Join(dir, "main.tf"), []byte(tc.text), 0o600))
+			must(t, os.WriteFile(filepath.Join(dir, "profile.yaml"), profile, 0o600))
+			got, err := packObjectStorageFields(dir, provider)
+			if (err != nil) != tc.fail || err == nil && fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Errorf("%s, %s: %v %v, want %v (an error: %v)", provider, name, got, err, tc.want, tc.fail)
+			}
+		}
 	}
 }

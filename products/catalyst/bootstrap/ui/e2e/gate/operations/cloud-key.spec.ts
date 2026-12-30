@@ -20,6 +20,7 @@ const notice = (reason: string, more: Record<string, unknown> = {}) => ({
   mayDeleteOldKey: false,
   canConfirmUnused: false,
   keepOldKey: false,
+  earlierKey: false,
   accessKeysURL: 'https://cloud.example.test/keys',
   steps: [],
   ...more,
@@ -163,6 +164,18 @@ test('CTL-628 Nobody is told to delete an old key that something else uses', asy
   const now = await serve(page, view({ ...REPLACED, notice: notice('first-key-still-valid', { keepOldKey: true }) }))
   const asked = (await openSettings(page)).getByTestId('cloud-key-notice')
   await expect(asked.getByTestId('cloud-key-keep-old')).toContainText('Do not delete it')
+  for (const id of ['cloud-key-delete-old', 'cloud-key-confirm-unused', 'cloud-key-steps', 'cloud-key-link']) {
+    await expect(asked.getByTestId(id), id).toHaveCount(0)
+  }
+  expect(now.sent).toEqual([])
+})
+
+test('CTL-628 A notice of an earlier key offers no end of any key', async ({ page }) => {
+  const now = await serve(page, view({ ...REPLACED, state: 'replacing', canMarkShared: ['old'], notice: notice('first-key-still-valid', { earlierKey: true, keyIdEnd: 'ED01' }) }))
+  const box = await openSettings(page)
+  const asked = box.getByTestId('cloud-key-notice')
+  await expect(asked).toContainText('the earlier key whose ID ends in ED01')
+  await expect(box.getByTestId('cloud-key-mark-old')).toContainText('the key that is being replaced now')
   for (const id of ['cloud-key-delete-old', 'cloud-key-confirm-unused', 'cloud-key-steps', 'cloud-key-link']) {
     await expect(asked.getByTestId(id), id).toHaveCount(0)
   }

@@ -61,6 +61,9 @@ type ckNotice struct {
 	Since     string   `json:"since"`
 	CheckedAt string   `json:"checkedAt"`
 	Detail    string   `json:"detail,omitempty"`
+	// Fingerprint is that of the key the notice speaks of, where that key was in
+	// use before: the console offers its end only while it is still the old key.
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // ckRest ends a run that waits for the owner: nothing runs again until the
@@ -130,7 +133,7 @@ func (c *ckRun) tell(ctx context.Context, facts map[string]string) error {
 
 // noticeJSON is a notice as cloudKey.notice holds it. The time since when it
 // stands is kept while it speaks of the same thing.
-func (c *ckRun) noticeJSON(reason, keyID, since, detail string) (string, error) {
+func (c *ckRun) noticeJSON(reason, keyID, fp, since, detail string) (string, error) {
 	now := c.stamp()
 	if since == "" {
 		since = now
@@ -144,8 +147,17 @@ func (c *ckRun) noticeJSON(reason, keyID, since, detail string) (string, error) 
 		detail = detail[:600]
 	}
 	raw, err := json.Marshal(ckNotice{Reason: reason, Provider: c.kit.provider, Fields: c.fields, KeyIDEnd: keyEnd(keyID),
-		Since: since, CheckedAt: now, Detail: detail})
+		Since: since, CheckedAt: now, Detail: detail, Fingerprint: fp})
 	return string(raw), err
+}
+
+// firstPrint is the fingerprint of the key with this id where it is the first
+// key of the running replacement, else "".
+func (c *ckRun) firstPrint(keyID string) string {
+	if c.saga == nil || keyID != c.saga.FirstKeyID {
+		return ""
+	}
+	return c.saga.FirstFingerprint
 }
 
 // outcome writes how the run ended into the record and the status, and returns
@@ -160,7 +172,7 @@ func (c *ckRun) outcome(ctx context.Context, err error) error {
 	facts := map[string]string{ckKeyNext: "", ckKeyNotice: "", ckKeyStep: "", ckKeyAttempts: "", keyRotationError: ""}
 	if len(c.left) > 0 {
 		l := c.left[len(c.left)-1]
-		n, merr := c.noticeJSON(l.Reason, "0000"+l.KeyIDEnd, l.Since, "an earlier key of this Sovereign that it can no longer check is left to its owner")
+		n, merr := c.noticeJSON(l.Reason, "0000"+l.KeyIDEnd, l.Fingerprint, l.Since, "an earlier key of this Sovereign that it can no longer check is left to its owner")
 		if merr != nil {
 			return merr
 		}
@@ -168,7 +180,7 @@ func (c *ckRun) outcome(ctx context.Context, err error) error {
 	}
 	if c.saga != nil && c.saga.Refused != nil {
 		r := c.saga.Refused
-		n, merr := c.noticeJSON(r.Reason, "0000"+r.KeyIDEnd, r.Since, "the entered key is not used; the running replacement was not touched and goes on")
+		n, merr := c.noticeJSON(r.Reason, "0000"+r.KeyIDEnd, "", r.Since, "the entered key is not used; the running replacement was not touched and goes on")
 		if merr != nil {
 			return merr
 		}
@@ -195,7 +207,7 @@ func (c *ckRun) outcome(ctx context.Context, err error) error {
 			}
 		}
 		state = ckNoticed
-		n, merr := c.noticeJSON(rest.reason, rest.keyID, "", rest.detail)
+		n, merr := c.noticeJSON(rest.reason, rest.keyID, c.firstPrint(rest.keyID), "", rest.detail)
 		if merr != nil {
 			return merr
 		}
@@ -203,7 +215,7 @@ func (c *ckRun) outcome(ctx context.Context, err error) error {
 		c.ev, err = append(c.ev, "waits for the owner: "+rest.Error()), nil
 	case errors.As(err, &pause):
 		if pause.reason != "" {
-			n, merr := c.noticeJSON(pause.reason, pause.keyID, "", pause.detail)
+			n, merr := c.noticeJSON(pause.reason, pause.keyID, c.firstPrint(pause.keyID), "", pause.detail)
 			if merr != nil {
 				return merr
 			}

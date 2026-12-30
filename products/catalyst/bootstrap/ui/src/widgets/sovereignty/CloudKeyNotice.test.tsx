@@ -123,6 +123,18 @@ describe('each reason', () => {
     }
   })
 
+  it.each(['use-unreadable', 'end-refused', 'first-key-still-valid'])('%s about an earlier key offers nothing and tells the two keys apart', async (reason) => {
+    serve(viewOf({ ...REPLACED, state: 'replacing', canMarkShared: ['old'], notice: notice(reason, { earlierKey: true, keyIdEnd: 'ED01' }) }))
+    draw(<CloudKeyNotice />)
+    const box = await screen.findByTestId('cloud-key-notice')
+    expect(box.textContent).toMatch(/An earlier cloud key was left as it is.*earlier key whose ID ends in ED01.*asks nothing of you/)
+    expect(box.textContent).not.toMatch(/old key/)
+    expect(screen.getByTestId('cloud-key-mark-old').textContent).toBe('Something else uses the key that is being replaced now: do not end it')
+    for (const id of ['cloud-key-delete-old', 'cloud-key-confirm-unused', 'cloud-key-steps', 'cloud-key-link']) {
+      expect(screen.queryByTestId(id), id).toBeNull()
+    }
+  })
+
   it('says that a key beside the one in use was left, and asks for nothing', async () => {
     serve(viewOf({ shared: false, notice: notice('shared-key') }))
     draw(<CloudKeyNotice />)

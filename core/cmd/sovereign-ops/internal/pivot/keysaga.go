@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,9 +81,10 @@ const (
 
 // ckLeft is a key that a replacement left to its owner.
 type ckLeft struct {
-	Reason   string `json:"reason"`
-	KeyIDEnd string `json:"keyIdEnd"`
-	Since    string `json:"since"`
+	Reason      string `json:"reason"`
+	KeyIDEnd    string `json:"keyIdEnd"`
+	Since       string `json:"since"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // ckSaga is the record of one replacement, at mintedPath.
@@ -310,7 +312,7 @@ func (c *ckRun) drop(ctx context.Context) error {
 	}
 	left := []interface{}{}
 	for _, l := range c.left {
-		left = append(left, map[string]interface{}{"reason": l.Reason, "keyIdEnd": l.KeyIDEnd, "since": l.Since})
+		left = append(left, map[string]interface{}{"reason": l.Reason, "keyIdEnd": l.KeyIDEnd, "since": l.Since, "fingerprint": l.Fingerprint})
 	}
 	return c.write(ctx, map[string]interface{}{"state": ckUndone, "left": left})
 }
@@ -586,6 +588,10 @@ func (c *ckRun) only(i ckIdentity, first string) error {
 func (c *ckRun) start(ctx context.Context, s *ckSaga) error {
 	s.RequestID, s.IntentAt = c.o.requestID, c.stamp()
 	c.saga = s
+	// A key the owner entered again is not one that was left any more.
+	c.left = slices.DeleteFunc(slices.Clone(c.left), func(l ckLeft) bool {
+		return l.Fingerprint != "" && l.Fingerprint == s.Fingerprint
+	})
 	if err := c.save(ctx); err != nil {
 		c.saga = nil
 		return err
@@ -776,21 +782,28 @@ func (c *ckRun) leave(ctx context.Context) error {
 	return c.leaveKey(ctx, c.saga.FirstKeyID, c.saga.FirstFingerprint, c.saga.EndBy == ckByNobody)
 }
 
-// leaveKey notes a key as left to its owner, who is asked to delete it only
-// where nothing else is known to use it.
-func (c *ckRun) leaveKey(ctx context.Context, id, fp string, shared bool) error {
-	if !shared {
-		var err error
-		if shared, err = c.marked(ctx, fp); err != nil {
-			return err
-		}
+// isShared tells whether something else uses the key fp: said is what its record
+// holds, which a mark set later wins over.
+func (c *ckRun) isShared(ctx context.Context, fp string, said bool) (bool, error) {
+	if said {
+		return true, nil
+	}
+	return c.marked(ctx, fp)
+}
+
+// leaveKey notes a key as left to its owner. said is what the record of the
+// replacement holds of it: whether something else uses it.
+func (c *ckRun) leaveKey(ctx context.Context, id, fp string, said bool) error {
+	shared, err := c.isShared(ctx, fp, said)
+	if err != nil {
+		return err
 	}
 	reason := whyStillValid
 	if shared {
 		reason = whyShared
 	}
 	if !c.isLeft(reason, id) {
-		c.left = append(c.left, ckLeft{Reason: reason, KeyIDEnd: keyEnd(id), Since: c.stamp()})
+		c.left = append(c.left, ckLeft{Reason: reason, KeyIDEnd: keyEnd(id), Since: c.stamp(), Fingerprint: fp})
 	}
 	return nil
 }
@@ -1042,7 +1055,11 @@ func (c *ckRun) move(ctx context.Context) error {
 	if err := c.takeNext(ctx, s.Fingerprint); err != nil {
 		return err
 	}
-	if err := c.tell(ctx, map[string]string{ckKeyShared: fmt.Sprint(s.Shared), ckKeyFingerprints: c.prints(s.Fingerprint, s.FirstFingerprint)}); err != nil {
+	shared, err := c.isShared(ctx, s.Fingerprint, s.Shared)
+	if err != nil {
+		return err
+	}
+	if err := c.tell(ctx, map[string]string{ckKeyShared: fmt.Sprint(shared), ckKeyFingerprints: c.prints(s.Fingerprint, s.FirstFingerprint)}); err != nil {
 		return err
 	}
 	if err := c.give(ctx, first, next, false); err != nil {
@@ -1099,7 +1116,11 @@ func (c *ckRun) goBack(ctx context.Context) error {
 		if err := c.install(ctx, first); err != nil {
 			return err
 		}
-		if err := c.tell(ctx, map[string]string{ckKeyReplacedAt: "", ckKeyShared: fmt.Sprint(first.shared),
+		shared, err := c.isShared(ctx, s.FirstFingerprint, first.shared)
+		if err != nil {
+			return err
+		}
+		if err := c.tell(ctx, map[string]string{ckKeyReplacedAt: "", ckKeyShared: fmt.Sprint(shared),
 			ckKeyFingerprints: c.prints(s.FirstFingerprint, "")}); err != nil {
 			return err
 		}
@@ -1141,7 +1162,7 @@ func (c *ckRun) goBack(ctx context.Context) error {
 	}
 	why, owner, id := s.Back, s.Owner, s.KeyID
 	if owner && c.waiting != nil {
-		if err := c.leaveKey(ctx, id, s.Fingerprint, false); err != nil {
+		if err := c.leaveKey(ctx, id, s.Fingerprint, s.Shared); err != nil {
 			return err
 		}
 	}
