@@ -223,10 +223,14 @@ refuse "modelAlias with a leading hyphen" "modelAlias must name" --set modelAlia
 refuse "modelAlias with a trailing hyphen" "modelAlias must name" --set modelAlias=agent-
 refuse "modelAlias with a leading digit" "modelAlias must name" --set modelAlias=1agent
 refuse "empty modelAlias" "modelAlias must name" --set modelAlias=
-renders "opsRecords.url over https" --set opsRecords.url=https://records.example.test/mcp
+renders "opsRecords.url over https, in another namespace" --set opsRecords.url=https://ops-records.records.svc.cluster.local/mcp
+refuse "opsRecords.url of a public host" "no other host is accepted" --set opsRecords.url=https://records.example.test/mcp
+refuse "opsRecords.url of another Organization's agent controller" "no other host is accepted" --set opsRecords.url=http://kagent-controller.acme.svc.cluster.local:8083/mcp
+refuse "opsRecords.url of another Service of that namespace" "no other host is accepted" --set opsRecords.url=http://other.ops-records.svc.cluster.local:8080/mcp
+refuse "opsRecords.url whose host only begins like the Service" "no other host is accepted" --set opsRecords.url=http://ops-records.ops-records.svc.cluster.local.example.test/mcp
 refuse "empty opsRecords.url" "opsRecords.url must be" --set opsRecords.url=
-refuse "opsRecords.url with credentials" "opsRecords.url must be" --set opsRecords.url=http://a:b@records.example.test/mcp
-refuse "opsRecords.url with a query" "opsRecords.url must be" --set opsRecords.url='http://records.example.test/mcp?org=acme'
+refuse "opsRecords.url with credentials" "opsRecords.url must be" --set opsRecords.url=http://a:b@ops-records.ops-records.svc.cluster.local:8080/mcp
+refuse "opsRecords.url with a query" "opsRecords.url must be" --set opsRecords.url='http://ops-records.ops-records.svc.cluster.local:8080/mcp?org=acme'
 refuse "timeZone not IANA" "timeZone must be" --set timeZone=berlin
 refuse "language not BCP 47" "language must be" --set language=English
 

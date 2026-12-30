@@ -510,6 +510,20 @@ compliancePolicies:
   baseWorkspaceMaintenanceWindow:
     enabled: true
 
+  # AIP-622 — templates/baseline/28-agent-destinations.yaml refuses an agent
+  # object (api.kagent.dev) whose address names the agent controller of another
+  # Organization, or port 8083 of anything but the controller of its own
+  # namespace. The action is a fixed Deny and no namespace is exempt.
+  agentDestinations:
+    enabled: true
+
+  # AIP-622 — templates/baseline/29-agent-worker-deployments.yaml holds the
+  # Deployments that the ServiceAccount ate-controller writes in ate-system to
+  # the shape of an Organization's agent workers. The action is a fixed Deny and
+  # no namespace is exempt.
+  agentWorkerDeployments:
+    enabled: true
+
   # G98 (Refs #2644, 2026-06-01) — MUTATE policy that auto-stamps
   # `catalyst.openova.io/application` label on Pods cluster-wide.
   # Without this label, the Compliance scorecard's per-Application

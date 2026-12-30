@@ -1,0 +1,52 @@
+# Suite of the policy agent-worker-deployments-bounded
+# (templates/baseline/29-agent-worker-deployments.yaml), AIP-622: the Substrate
+# controller (user-info.yaml) writes only an Organization's workers in ate-system.
+#
+# policy.yaml is the render of the template with the chart defaults;
+# tests/suites-current.sh fails when it is not the current render.
+# Run: kyverno test platform/kyverno-policies/chart/tests/agent-worker-deployments-bounded
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: agent-worker-deployments-bounded-test
+policies:
+  - policy.yaml
+resources:
+  - resources.yaml
+userinfo: user-info.yaml
+results:
+  - policy: agent-worker-deployments-bounded
+    isValidatingPolicy: true
+    kind: Deployment
+    resources:
+      - ate-system/agents-acme
+      - ate-system/agents-micro
+    result: pass
+  - policy: agent-worker-deployments-bounded
+    isValidatingPolicy: true
+    kind: Deployment
+    resources:
+      - ate-system/atenet-egress
+      - ate-system/agents-as-the-signer
+      - ate-system/agents-as-another
+      - ate-system/agents-secret
+      - ate-system/agents-configmap
+      - ate-system/agents-csi
+      - ate-system/agents-projected-secret
+      - ate-system/agents-projected-token
+      - ate-system/agents-other-signer
+      - ate-system/agents-node-path
+      - ate-system/agents-env-secret
+      - ate-system/agents-env-from
+      - ate-system/agents-other-image
+      - ate-system/agents-image-by-tag
+      - ate-system/agents-privileged
+      - ate-system/agents-host-network
+      - ate-system/agents-init-container
+    result: fail
+  - policy: agent-worker-deployments-bounded
+    isValidatingPolicy: true
+    kind: Deployment
+    resources:
+      - acme/elsewhere
+    result: skip

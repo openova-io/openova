@@ -1,0 +1,6 @@
+apiVersion: cli.kyverno.io/v1alpha1
+kind: UserInfo
+metadata:
+  name: another-writer
+userInfo:
+  username: system:serviceaccount:flux-system:helm-controller

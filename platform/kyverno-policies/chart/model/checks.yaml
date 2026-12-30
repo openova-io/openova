@@ -293,7 +293,36 @@ checks:
     remediation: >-
       Set the scope's openova.io/org value to your own Organization, or ask
       the owner of the management Organization to sign the grant.
+  - id: agent-worker-deployments-bounded
+    title: The Substrate controller writes only worker Deployments in ate-system
+    source: kyverno
+    axis: hardening
+    severity: high
+    ownerSide: sovereign
+    valuesKey: agentWorkerDeployments
+    description: >-
+      A Deployment that the ServiceAccount ate-controller writes in ate-system
+      is the workers of one Organization: named agents-<Organization>, with the
+      ServiceAccount of that name, a worker image pinned by digest, and no
+      Secret, ConfigMap or other ServiceAccount's credential.
+    remediation: >-
+      Write the workers of an Organization through its WorkerPool
+      agents-<Organization>, with the ServiceAccount of the same name.
   # zero-trust (security)
+  - id: agent-destinations-own-organization
+    title: An agent reaches no other Organization's agent controller
+    source: kyverno
+    axis: zero-trust
+    severity: high
+    ownerSide: organization
+    valuesKey: agentDestinations
+    description: >-
+      An address in an agent object may not name the agent controller of
+      another Organization's namespace, and port 8083 is allowed only to the
+      controller of the object's own namespace.
+    remediation: >-
+      Name a Service of the platform or a public address in the agent object, and
+      serve a tool or a model endpoint on a port other than 8083.
   - id: cilium-l7-mtls
     title: Workloads must be covered by a Cilium L7 policy
     source: kyverno

@@ -61,6 +61,8 @@ SUITES=(
   "forbid-nodeport-service baseline/24-forbid-nodeport-service.yaml"
   "useraccess-boundary baseline/25-useraccess-boundary.yaml"
   "base-workspace-maintenance-window baseline/27-base-workspace-maintenance-window.yaml"
+  "agent-destinations-own-organization baseline/28-agent-destinations.yaml"
+  "agent-worker-deployments-bounded baseline/29-agent-worker-deployments.yaml"
 )
 
 # A suite whose copy holds more than one policy is kept current by its own

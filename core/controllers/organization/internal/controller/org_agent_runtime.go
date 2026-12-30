@@ -110,7 +110,9 @@ func agentRuntimeSourceOf(obj client.Object) gitops.AgentRuntimeInputs {
 // back. It is True only when Flux reports the release Ready for the release's
 // current specification, that specification carries the version the installation
 // runs, and the Organization's WorkerPool reports every worker it asks for, at
-// least one, ready. It does not say that an agent answers.
+// least one, ready. It does not say that an agent answers. The workers are what
+// the WorkerPool last reported: its status names no generation and no time, so
+// while the Substrate's controller is down a lost worker is not seen here.
 // A failed read is Unknown and is returned as well, after which the caller
 // writes the status and lets the work queue retry.
 func (r *Reconciler) agentRuntimeReadyCondition(ctx context.Context, slug string, rt agentRuntime) (orgapi.Condition, error) {

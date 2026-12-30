@@ -1,0 +1,87 @@
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: agent-destinations-own-organization
+  labels:
+    app.kubernetes.io/name: bp-kyverno
+    app.kubernetes.io/component: compliance-policy
+    catalyst.openova.io/policy-tier: compliance
+    catalyst.openova.io/policy-domain: security
+  annotations:
+    policies.kyverno.io/title: An agent reaches no other Organization's agent controller
+    policies.kyverno.io/category: catalyst-security-invariant
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/subject: Agent, AgentTemplate, EgressPolicy, Harness, ModelConfig, ModelProviderConfig, RemoteMCPServer
+    policies.kyverno.io/description: >-
+      An address in an agent object may not name the agent controller of
+      another Organization's namespace, and port 8083 is allowed only to the
+      controller of the object's own namespace.
+spec:
+  # HARDCODED Deny — NOT the bootstrap-window helper. See the header comment.
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["api.kagent.dev"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources:
+          - agents
+          - agenttemplates
+          - egresspolicies
+          - harnesses
+          - modelconfigs
+          - modelproviderconfigs
+          - remotemcpservers
+  matchConditions:
+    - name: not-being-deleted
+      expression: "!has(object.metadata.deletionTimestamp)"
+  variables:
+    - name: template
+      expression: >-
+        object.kind == 'AgentTemplate' ? object.spec :
+        object.kind == 'Agent' ? object.spec.?template.?inline.orValue(dyn({})) : dyn({})
+    - name: sources
+      expression: >-
+        (variables.template.?skills.orValue([]) + variables.template.?plugins.orValue([])).map(a,
+        a.?source.?git.?url.orValue('') + ' ' + a.?source.?bucket.?s3.?endpoint.orValue(''))
+    # The addresses as they are written, separated by spaces. An address with no
+    # scheme gets '://' in front, so that every one is found the same way.
+    - name: written
+      expression: >-
+        object.kind == 'EgressPolicy' ? object.spec.?destinations.orValue([]).map(d, string(d.origin)) :
+        object.kind == 'RemoteMCPServer' ? [(object.spec.url.contains('//') ? '' : '://') + object.spec.url.trim()] :
+        object.kind in ['Agent', 'AgentTemplate'] ? variables.sources :
+        ['%s'.format([object.spec]), '://' + object.spec.?ollama.?host.orValue('').trim()]
+    # '://' and all up to the path, the query or the fragment: user, host, port.
+    - name: authorities
+      expression: >-
+        variables.written.join(' ').lowerAscii().findAll(r'://[^/?#\s]*')
+    - name: refused
+      expression: >-
+        variables.authorities.filter(a,
+        (a.matches(r':0*8083([^0-9]|$)') &&
+        !a.matches(r'^://kagent-controller\.' + object.metadata.namespace + r'(\.svc(\.cluster\.local)?)?\.?:8083[^0-9a-z@:._-]*$')) ||
+        (a.matches(r'^://(.*@)?(kagent-controller\.[a-z0-9-]+(\.svc(\.cluster\.local)?)?|\*(\.[a-z0-9-]+)*\.(svc|cluster\.local|svc\.cluster\.local))\.?(:[0-9]*)?[^0-9a-z@:._-]*$') &&
+        !a.matches(r'^://(.*@)?(kagent-controller|\*)\.' + object.metadata.namespace + r'(\.svc(\.cluster\.local)?)?\.?(:[0-9]*)?[^0-9a-z@:._-]*$')))
+  validations:
+    - expression: "variables.refused.size() == 0"
+      message: >-
+        This agent object names the agent controller of another Organization, or
+        port 8083 of an address that is not the controller of its own
+        namespace. Agents of one Organization do not reach another
+        Organization's controller. Name a Service of the platform or a public
+        address, and serve a tool or a model endpoint on a port other than 8083.
+      messageExpression: >-
+        'This agent object may not reach `' +
+        variables.refused.map(a, a.replace('://', '').split('@')[a.split('@').size() - 1]).join('`, `') +
+        '`: it names the agent controller of another Organization, or port 8083 of an address that is not kagent-controller.' +
+        object.metadata.namespace +
+        '.svc.cluster.local. Name a Service of the platform or a public address, and serve a tool or a model endpoint on a port other than 8083.'
+    - expression: >-
+        object.kind != 'ModelConfig' || !has(object.spec.foundry) || !has(object.spec.foundry.endpointFrom)
+      message: >-
+        spec.foundry.endpointFrom takes the address from a ConfigMap, where it is
+        not judged. Write the address itself in spec.foundry.endpoint.

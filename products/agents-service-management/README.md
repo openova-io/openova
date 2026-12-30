@@ -98,13 +98,14 @@ yet, so no case is scored against an answer.
 | `timeZone` | `UTC` | the IANA time zone the agents write times in (the requests carry UTC) |
 | `language` | `en` | the BCP 47 tag of the language of the free text |
 | `modelAlias` | `agent-default` | the `ModelConfig` (an alias of the model gateway) the agents run on |
-| `opsRecords.url` | `http://ops-records.ops-records.svc.cluster.local:8080/mcp` | the tool endpoint of the operations records |
+| `opsRecords.url` | `http://ops-records.ops-records.svc.cluster.local:8080/mcp` | the tool endpoint of the operations records; the host is always `ops-records.<namespace>.svc.cluster.local` |
 
 The chart refuses to render a time zone that is not IANA, a language that is not
 BCP 47, a model alias that bp-kagent would not take as an alias
 (`^[a-z][a-z0-9-]{0,30}[a-z0-9]$`, the pattern written above `aliases:` in
 `platform/kagent/chart/values.yaml`; `tests/render.sh` fails when the two differ),
-an `opsRecords.url` that is not a plain http or https address, and an `organizationName` that is not one line of at most 100 characters (counted
+an `opsRecords.url` whose host is not the Service of the operations records (the
+agents send the caller's own token there), and an `organizationName` that is not one line of at most 100 characters (counted
 as characters, not bytes; a control character, U+0085, U+2028 and U+2029 are
 refused).
 
