@@ -22,7 +22,10 @@ name: release flight
 # stopped, wipes nothing and ends green (tools/guards/cmd/release-publish/wiring_test.go runs the
 # step and evaluates the guards for each of those cases).
 #
-# Its secrets, CATALYST_MOTHERSHIP_KEY and ACCEPTANCE_PARENT_KUBECONFIG, come from root-only files under
+# The installation is owned by the gate's own mailbox, never by a person: each job that signs a session takes the address
+# from the mailbox file (scripts/sovereign-lifecycle.sh owner-env), and no log, summary or output shows it.
+#
+# Its secrets, CATALYST_MOTHERSHIP_KEY, ACCEPTANCE_PARENT_KUBECONFIG and ACCEPTANCE_OWNER_MAILBOX, come from root-only files under
 # /dev/shm/ownci-train (scripts/ci-runner/push-secrets.txt; a missing file refuses the run before any
 # job). Every file this workflow writes with them goes under /dev/shm/ownci-train/run, for one run. The
 # facts the gate needs (the region kubeconfigs, base64, the deployment, the candidate) go into the
@@ -141,6 +144,12 @@ jobs:
         run: |
           python3 -m pip install --quiet --target "$RUN/py" pyyaml pyjwt cryptography
           echo "PYTHONPATH=$RUN/py" >> "$GITHUB_ENV"
+      - name: The owner of the flight is the gate's own mailbox (no address, no flight)
+        env:
+          MAILBOX: ${{ secrets.ACCEPTANCE_OWNER_MAILBOX }}
+        run: |
+          set -o pipefail
+          printf '%s' "$MAILBOX" | bash scripts/sovereign-lifecycle.sh owner-env || { echo "::error::No owner for this flight: $KEYS/owner-mailbox must name the address of the gate's own mailbox (docs/RUNBOOKS.md section 0.8). Nothing was wiped or created."; exit 1; }
       - name: Self-test of the lifecycle script (no network)
         run: bash scripts/sovereign-lifecycle.sh --self-test
       - name: The fresh installation of the standing deployment and the flights of its candidate in a row, from the records on main
@@ -229,7 +238,8 @@ jobs:
           if ! bash scripts/sovereign-lifecycle.sh stored "$PREV_ID" "$d/stored" || ! bash scripts/sovereign-lifecycle.sh resume-check "$d/stored" "$GIVEN"; then
             echo "::error::The flight that wiped $PREV_ID cannot be continued from its stored artifact (it expires after 14 days): install by hand with docs/RUNBOOKS.md section 0.7."; exit 1
           fi
-          # The files byte for byte: the job flight checks their signature again.
+          # The files byte for byte: the job flight checks their signature again. The body names the owner, so the log blanks it.
+          echo "::add-mask::$(base64 -w0 "$d/stored/body.json")"
           { echo "body=$(base64 -w0 "$d/stored/body.json")"; echo "vars=$(base64 -w0 "$d/stored/vars.sealed")"; echo "sig=$(base64 -w0 "$d/stored/flight.sig")"; } >> "$GITHUB_OUTPUT"
       - name: Set up the Go of tools/guards (the image list and the registry walk of the cut)
         if: github.event_name == 'workflow_dispatch'
@@ -403,6 +413,12 @@ jobs:
           cd tools/guards
           go run ./cmd/release-publish check -candidate "$CANDIDATE_ID" -origin "$ORIGIN" -candidates "$CANDIDATES" -bom "$BOM" -kit "$KIT" \
             -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -oras "$RUNNER_TEMP/tools/oras" -cosign "$RUNNER_TEMP/tools/cosign" >> "$GITHUB_STEP_SUMMARY"
+      - name: The owner of the flight is the gate's own mailbox
+        env:
+          MAILBOX: ${{ secrets.ACCEPTANCE_OWNER_MAILBOX }}
+        run: |
+          set -o pipefail
+          printf '%s' "$MAILBOX" | bash scripts/sovereign-lifecycle.sh owner-env || { echo "::error::No owner for this flight: $KEYS/owner-mailbox must name the address of the gate's own mailbox (docs/RUNBOOKS.md section 0.8). Nothing was wiped or created."; exit 1; }
       - name: The mothership key and the parent kubeconfig (never echoed)
         env:
           K: ${{ secrets.CATALYST_MOTHERSHIP_KEY }}
@@ -453,8 +469,9 @@ jobs:
           set -euo pipefail
           nodes="$(bash scripts/sovereign-lifecycle.sh nodes "$FIRE_BODY")"
           providers="$(bash scripts/sovereign-lifecycle.sh providers "$FIRE_BODY")"
-          { echo "body=$(jq -c . "$FIRE_BODY")"; echo "nodes=$nodes"; echo "providers=$providers"; } >> "$GITHUB_OUTPUT"
-          { echo "### The fire body of ${FQDN}, nodes requested ${nodes}, providers requested ${providers}"; echo '```'; jq . "$FIRE_BODY"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # The output (the job ready reads its regions) and the summary leave the owner's address out.
+          { echo "body=$(jq -c 'del(.orgEmail)' "$FIRE_BODY")"; echo "nodes=$nodes"; echo "providers=$providers"; } >> "$GITHUB_OUTPUT"
+          { echo "### The fire body of ${FQDN}, nodes requested ${nodes}, providers requested ${providers}"; echo '```'; jq '.orgEmail = "(the gate'"'"'s mailbox)"' "$FIRE_BODY"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           bash scripts/sovereign-lifecycle.sh certs "$FIRE_BODY" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: "Before the wipe: the tools, the kept variables document, one cloud listing (its shape, the headroom after the wipe), the pre-flight checks that need no wiped state, the rule of the same candidate"
         if: ${{ !inputs.resume }}
@@ -558,6 +575,12 @@ jobs:
         run: |
           python3 -m pip install --quiet --target "$RUN/py" pyyaml pyjwt cryptography
           echo "PYTHONPATH=$RUN/py" >> "$GITHUB_ENV"
+      - name: The owner of the flight is the gate's own mailbox
+        env:
+          MAILBOX: ${{ secrets.ACCEPTANCE_OWNER_MAILBOX }}
+        run: |
+          set -o pipefail
+          printf '%s' "$MAILBOX" | bash scripts/sovereign-lifecycle.sh owner-env || { echo "::error::No owner for this flight: $KEYS/owner-mailbox must name the address of the gate's own mailbox (docs/RUNBOOKS.md section 0.8); the deployment $ID stands and this job reads it as that owner."; exit 1; }
       - name: The mothership key (never echoed)
         env:
           K: ${{ secrets.CATALYST_MOTHERSHIP_KEY }}
@@ -647,7 +670,7 @@ jobs:
     steps:
       # The stored flight (the fire body, the sealed variables document, its signature) stays in the store for a
       # resume: it holds no key. The gate of this flight shreds the store when it ends (ownci flight end).
-      - name: Shred the run directory and the mothership key; the parent kubeconfig and the region kubeconfigs too, unless the gate of this flight follows
+      - name: Shred the run directory and the mothership key; the parent kubeconfig, the mailbox and the region kubeconfigs too, unless the gate of this flight follows
         env:
           HANDED: ${{ needs.ready.result == 'success' }}
         run: |
@@ -656,7 +679,7 @@ jobs:
           if [ -d "$RUN" ]; then find "$RUN" -type f -exec shred -fu -- {} + || rc=1; rm -rf -- "$RUN" || rc=1; fi
           gone "$KEYS/mothership-key"
           if [ "$HANDED" != true ]; then
-            gone "$KEYS/parent-kubeconfig"
+            gone "$KEYS/parent-kubeconfig"; gone "$KEYS/owner-mailbox"
             gone "$OWNCI_FLIGHT_STORE/kubeconfig-a"; gone "$OWNCI_FLIGHT_STORE/kubeconfig-b"
           fi
           exit "$rc"

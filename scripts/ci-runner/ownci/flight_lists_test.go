@@ -14,13 +14,14 @@ const (
 )
 
 // The names that can wipe or reach a Sovereign: the mothership's key and the kubeconfigs of the
-// parent and of the two regions. Only the flight and the gate of an installation receive them.
-var wipeCapable = []string{"ACCEPTANCE_KUBECONFIG_A", "ACCEPTANCE_KUBECONFIG_B", "ACCEPTANCE_PARENT_KUBECONFIG", "CATALYST_MOTHERSHIP_KEY"}
+// parent and of the two regions, and the mailbox that gets the owner's sign-in code. Only the
+// flight and the gate of an installation receive them.
+var wipeCapable = []string{"ACCEPTANCE_KUBECONFIG_A", "ACCEPTANCE_KUBECONFIG_B", "ACCEPTANCE_OWNER_MAILBOX", "ACCEPTANCE_PARENT_KUBECONFIG", "CATALYST_MOTHERSHIP_KEY"}
 
 // What push-secrets.txt hands a dispatch of the flight and of the gate: exactly their named
 // secrets, plus the two "*" names every workflow without a line of its own receives.
 var flightAndGateSecrets = map[string]string{
-	flightWorkflow: "ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN CATALYST_MOTHERSHIP_KEY GITHUB_TOKEN OWNCI_REGISTRY_TOKEN",
+	flightWorkflow: "ACCEPTANCE_OWNER_MAILBOX ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN CATALYST_MOTHERSHIP_KEY GITHUB_TOKEN OWNCI_REGISTRY_TOKEN",
 	gateWorkflow:   "ACCEPTANCE_KUBECONFIG_A ACCEPTANCE_KUBECONFIG_B ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN RELEASE_WRITER_KEY",
 }
 

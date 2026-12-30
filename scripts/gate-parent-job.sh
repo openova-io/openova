@@ -1020,8 +1020,8 @@ kc() { # kcadm.sh inside region A's identity provider; the password never leaves
     exec "$k" "$@" --config "$c"' sh "$@"
 }
 
-mint() { # $1 the e-mail, or empty for the owner session as scripts/acceptance-sovereign.sh mints it
-  local issuer signer
+mint() { # $1 the e-mail, or empty for the owner of the installation
+  local issuer signer owner
   issuer="$(kubectl --kubeconfig "$KA" -n catalyst-system get deploy catalyst-api \
     -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="CATALYST_PIN_ISSUER")].value}')"
   issuer="${issuer:-https://console.$ENV_LABEL.omani.works}"
@@ -1032,8 +1032,11 @@ mint() { # $1 the e-mail, or empty for the owner session as scripts/acceptance-s
     kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
       | sovereign-acceptance mint-session --key - --issuer "$issuer" --email "$1" --ttl "${2:-1h}"
   else
+    # The owner the create request named, as the installation keeps it; the suite's own default when it keeps none.
+    owner="$(kubectl --kubeconfig "$KA" -n catalyst-system get configmap sovereign-fqdn -o jsonpath='{.data.orgEmail}' 2>/dev/null)" || owner=""
+    [[ "$owner" =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]] || owner=""
     kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
-      | sovereign-acceptance mint-session --key - --issuer "$issuer"
+      | sovereign-acceptance mint-session --key - --issuer "$issuer" ${owner:+--email "$owner"}
   fi
 }
 
@@ -2287,6 +2290,14 @@ STUB
   grep -q '^gate: the ConfigMap flux-system/sovereign-network-registry of region b (203.0.113.24) could not be read: Error from server (Forbidden)' "$T/w9.out" \
     && grep -q '^outside-addresses: no control-plane node of region a has an ExternalIP address' "$T/w9.out" && grep -qx 'GATE-OUTPUT rc=1' "$T/w9.out"
   ok $? "addresses: a region without an outside address is an error that names it"
+  # The session of the owner: minted for the address the installation keeps as its owner, for the suite's default when it
+  # keeps none or cannot be read; and an address given by the caller stays that one.
+  minted() { ( kubectl() { case "$*" in *orgEmail*) [ "$OWNED" != unreadable ] && printf '%s' "$OWNED" ;; *) printf x ;; esac; }
+    sovereign-acceptance() { cat > /dev/null; echo "$*"; }; OWNED="$1" KA=ka ENV_LABEL=t1; mint "$2" ); }
+  o="mint-session --key - --issuer x"
+  [ "$(minted gate@mail.test '')" = "$o --email gate@mail.test" ] && [ "$(minted '' '')" = "$o" ] && [ "$(minted unreadable '')" = "$o" ] \
+    && [ "$(minted 'no address' '')" = "$o" ] && [ "$(minted gate@mail.test user@t1.test)" = "$o --email user@t1.test --ttl 1h" ]
+  ok $? "the owner session of the gate is the installation's own owner's, and the suite's default when it names none"
   # An installation created from an older release: its program answers with its usage line and exit 2.
   ( export STUB_OLD_PROGRAM=1 STUB_NO_RECORD=1; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
     inner_setup; inner_addresses ) > "$T/w11.out" 2>&1
