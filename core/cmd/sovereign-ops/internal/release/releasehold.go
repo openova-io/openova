@@ -9,18 +9,14 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/holdkeys"
+	"github.com/openova-io/openova/core/controllers/pkg/upstream"
 )
 
 // The hold before the parent lets go (ADR-0061). The cutover engine records it
 // in the status ConfigMap before it starts this step; the hours asked for at the
 // create stand in the Sovereign's variables.
 const (
-	hoursVariable = "PARENT_RELEASE_AFTER_HOURS"
-	holdStarted   = "releaseHold.startedAt"
-	holdUntil     = "releaseHold.until"
-	holdHours     = "releaseHold.requestedHours"
-	pivotEnded    = "step.ownership-pivot.finishedAt"
-
 	longestHold = 24 * time.Hour
 	clockSlack  = 5 * time.Minute // how far ahead of this clock another machine's may have written a start
 )
@@ -39,13 +35,13 @@ func holdIsOver(ctx context.Context, c cluster, status map[string]string, now ti
 	if vals == nil {
 		return errors.New("the ConfigMap flux-system/sovereign-variables does not exist, so the hours before the parent lets go cannot be read and nothing is released")
 	}
-	asked := strings.TrimSpace(vals[hoursVariable])
-	recorded := status[holdStarted] != "" || status[holdUntil] != ""
+	asked := strings.TrimSpace(vals[upstream.ParentReleaseAfterHoursKey])
+	recorded := status[holdkeys.Started] != "" || status[holdkeys.Until] != ""
 	if n, err := strconv.Atoi(asked); !recorded && (asked == "" || (err == nil && n == 0)) {
 		return nil
 	}
 	if !recorded {
-		return fmt.Errorf("%s is %q and the status of the cutover records no hold: the engine records one before it starts this step, so nothing is released", hoursVariable, asked)
+		return fmt.Errorf("%s is %q and the status of the cutover records no hold: the engine records one before it starts this step, so nothing is released", upstream.ParentReleaseAfterHoursKey, asked)
 	}
 	until, err := holdEnd(status, now)
 	if err != nil {
@@ -59,18 +55,18 @@ func holdIsOver(ctx context.Context, c cluster, status map[string]string, now ti
 
 // holdEnd is the end of the recorded hold, at most longestHold after its start.
 func holdEnd(status map[string]string, now time.Time) (time.Time, error) {
-	start, err := time.Parse(time.RFC3339, status[holdStarted])
+	start, err := time.Parse(time.RFC3339, status[holdkeys.Started])
 	if err != nil || start.After(now.Add(clockSlack)) {
-		start, err = time.Parse(time.RFC3339, status[pivotEnded])
+		start, err = time.Parse(time.RFC3339, status[holdkeys.PivotEnded])
 	}
 	if err != nil || start.After(now.Add(clockSlack)) {
-		return time.Time{}, fmt.Errorf("the record of the hold before the parent lets go cannot be read (%s is %q, %s is %q), so nothing is released", holdStarted, status[holdStarted], pivotEnded, status[pivotEnded])
+		return time.Time{}, fmt.Errorf("the record of the hold before the parent lets go cannot be read (%s is %q, %s is %q), so nothing is released", holdkeys.Started, status[holdkeys.Started], holdkeys.PivotEnded, status[holdkeys.PivotEnded])
 	}
 	longest := start.Add(longestHold)
-	until, err := time.Parse(time.RFC3339, status[holdUntil])
+	until, err := time.Parse(time.RFC3339, status[holdkeys.Until])
 	if err != nil {
 		until = longest
-		if n, err := strconv.Atoi(strings.TrimSpace(status[holdHours])); err == nil && n > 0 {
+		if n, err := strconv.Atoi(strings.TrimSpace(status[holdkeys.Hours])); err == nil && n > 0 {
 			until = start.Add(time.Duration(n) * time.Hour)
 		}
 	}
