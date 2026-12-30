@@ -172,7 +172,10 @@ on:
       - 'platform/kyverno-policies/chart/**'
       - 'platform/machine-operations/chart/**'
       - 'platform/object-bucket/**'
+      - 'platform/postgres/chart/**'
+      - 'platform/secrets-lib/chart/**'
       - 'platform/self-sovereign-cutover/**'
+      - 'platform/topology-lib/chart/**'
       - 'platform/wordpress-tenant/**'
       - 'products/catalyst/bootstrap/ui/src/pages/sovereign/posture/history-answer.json'
       - 'products/catalyst/chart/templates/api-deployment-kustomize.yaml'
@@ -180,6 +183,7 @@ on:
       - 'products/chargeback/internal/offerpub/testdata/published-offer.json'
       - 'products/machine-runner/content/playbooks/**'
       - 'products/openova-mcp/**'
+      - 'scripts/helm-dep.sh'
       - 'scripts/oscal/oscal_assessment-results_schema.json'
       - 'scripts/oscal/oscal_component_schema.json'
   workflow_dispatch:

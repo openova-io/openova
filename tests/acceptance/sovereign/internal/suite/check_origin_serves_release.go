@@ -8,11 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/imageorigin"
 )
 
 // Check SOV-G00, Origin serves the release (contract 4.4 of the Sovereign
@@ -23,12 +23,19 @@ import (
 // manifest of <path>/catalyst-bom:<channel> has one layer, release.yaml in the
 // JSON form sovereign-ops release-build writes; the tag of its version has
 // the same digest; every artifact and the kit answer HEAD of their manifest by
-// digest at their path. A 401 Bearer challenge is answered with a token, asked
+// digest: at the origin, at their path, when the platform publishes them there
+// or when the origin is a registry of an installation, which holds the whole
+// release; else at the registry they are published on, which
+// REGISTRY_PROXY_PROJECTS_JSON or the artifact's source names. The parent
+// registry is never asked for one: it would fetch the image (package
+// imageorigin). A 401 Bearer challenge is answered with a token, asked
 // with the host's login of the Docker client configuration when there is one.
 // SOV-225 writes the check; FND-144, whose train publishes, makes it required.
 const originReleaseID = "SOV-G00"
 
-type originReleaseCheck struct{}
+type originReleaseCheck struct {
+	base func(host string) string // the address of a registry other than the origin; nil: https
+}
 
 func init() { RegisterCheck(originReleaseCheck{}) }
 
@@ -38,10 +45,25 @@ func (originReleaseCheck) ID() string { return originReleaseID }
 type bom struct {
 	Version   string
 	Kit       struct{ Path, Digest string }
-	Artifacts []struct{ Path, Digest string }
+	Artifacts []bomArtifact
 }
 
-func (originReleaseCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
+type bomArtifact struct{ Path, Digest, Source, Fetch string }
+
+// askedAt returns the registry and the repository the presence of a is asked
+// at, for an origin named host. projects is REGISTRY_PROXY_PROJECTS_JSON.
+func (a bomArtifact) askedAt(projects map[string]string, host string) (string, string, error) {
+	if projects[host] == "" && !imageorigin.IsParent(parentRegistry, host) {
+		return host, a.Path, nil // a registry of an installation: it holds what the release lists
+	}
+	at, repo, err := imageorigin.Origin(parentRegistry, projects, host, a.Path)
+	if a.Source != "" && (err != nil || at == host) {
+		return a.Source, a.Path, nil
+	}
+	return at, repo, err
+}
+
+func (c originReleaseCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
 	var v map[string]string
 	rec.Step(originReleaseID+".1", "the primary region's variables document names the origin registry, the release path and the channel", func(ev Evidence) error {
 		if len(cc.Regions) == 0 {
@@ -55,7 +77,7 @@ func (originReleaseCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 			if meta, _ := cm["metadata"].(map[string]any); meta["name"] == "sovereign-variables" {
 				data, _ := cm["data"].(map[string]any)
 				v = map[string]string{}
-				for _, k := range []string{"ORIGIN_REGISTRY_SCHEME", "ORIGIN_REGISTRY_HOST", "REGISTRY_PATH_RELEASE", "RELEASE_CHANNEL"} {
+				for _, k := range []string{"ORIGIN_REGISTRY_SCHEME", "ORIGIN_REGISTRY_HOST", "REGISTRY_PATH_RELEASE", "RELEASE_CHANNEL", "REGISTRY_PROXY_PROJECTS_JSON"} {
 					v[k], _ = data[k].(string)
 					ev[k] = v[k]
 					if v[k] == "" {
@@ -108,15 +130,33 @@ func (originReleaseCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 		}
 		return err
 	})
-	rec.Step(originReleaseID+".4", "every artifact of the release and its kit is present at the origin by digest", func(ev Evidence) error {
+	rec.Step(originReleaseID+".4", "every artifact of the release and its kit is present by digest at the registry it is published on", func(ev Evidence) error {
 		if channelDigest == "" {
 			return errors.New("not measured: the release of the channel was not read")
 		}
+		var projects map[string]string
+		if err := json.Unmarshal([]byte(v["REGISTRY_PROXY_PROJECTS_JSON"]), &projects); err != nil {
+			return fmt.Errorf("REGISTRY_PROXY_PROJECTS_JSON is not a JSON object of strings: %w", err)
+		}
+		ask := imageorigin.New(imageorigin.Transport{Parent: parentRegistry, Holds: o.host}, imageorigin.DockerLogins())
+		ask.Base = func(host string) string {
+			switch {
+			case host == o.host:
+				return o.base
+			case c.base != nil:
+				return c.base(host)
+			}
+			return "https://" + imageorigin.Endpoint(host)
+		}
 		var missing []string
-		all := append(rel.Artifacts, struct{ Path, Digest string }{rel.Kit.Path, rel.Kit.Digest})
+		all := append(rel.Artifacts, bomArtifact{Path: rel.Kit.Path, Digest: rel.Kit.Digest})
 		for _, a := range all {
-			if _, _, err := o.get(ctx, "/v2/"+a.Path+"/manifests/"+a.Digest, true); err != nil {
-				missing = append(missing, err.Error())
+			at, repo, err := a.askedAt(projects, o.host)
+			if err == nil {
+				_, err = ask.Digest(ctx, at, repo, a.Digest)
+			}
+			if err != nil {
+				missing = append(missing, at+"/"+repo+"@"+a.Digest+": "+err.Error())
 			}
 		}
 		ev["present"], ev["missing"] = len(all)-len(missing), missing
@@ -185,7 +225,7 @@ func (o origin) login(ctx context.Context, challenge string) error {
 	if err != nil {
 		return err
 	}
-	if auth := dockerAuth(o.host); auth != "" {
+	if auth := imageorigin.DockerLogins()[o.host]; auth != "" {
 		req.Header.Set("Authorization", "Basic "+auth)
 	}
 	resp, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
@@ -204,22 +244,4 @@ func (o origin) login(ctx context.Context, challenge string) error {
 		o.tokens[o.host] = t.AccessToken
 	}
 	return nil
-}
-
-// dockerAuth is the login of host in the Docker client configuration
-// (DOCKER_CONFIG, else ~/.docker), or "".
-func dockerAuth(host string) string {
-	dir := os.Getenv("DOCKER_CONFIG")
-	if dir == "" {
-		home, _ := os.UserHomeDir()
-		dir = filepath.Join(home, ".docker")
-	}
-	var cfg struct {
-		Auths map[string]struct{ Auth string } `json:"auths"`
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "config.json")) // #nosec G304 -- the Docker client configuration
-	if err != nil || json.Unmarshal(b, &cfg) != nil {
-		return ""
-	}
-	return cfg.Auths[host].Auth
 }
