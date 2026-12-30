@@ -70,7 +70,7 @@ func TestTheContractNamesEveryField(t *testing.T) {
 			t.Errorf("%s: the answer has %v (always %v), the contract %v (always %v)", name, fields, always, named, c.node.Required)
 		}
 	}
-	for name, want := range map[string][]string{"account": {In, Out, NotRead}, "rows": {Current, Behind, NotRead}} {
+	for name, want := range map[string][]string{"account": {In, Out, NotRead}, "requests": {In, Out, NotRead, NoAPI}, "rows": {Current, Behind, NotRead}} {
 		if got := region.Properties[name].Properties["state"].Enum; !slices.Equal(got, want) {
 			t.Errorf("the states of %s: %v, want %v", name, got, want)
 		}

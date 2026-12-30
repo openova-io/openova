@@ -16,12 +16,21 @@ import (
 // report (internal/parentaccess) with ReadLine, and the acceptance suite, a
 // module of its own, with a function that is held to the same lines
 // (testdata/signed-call-lines.json).
+//
+// One other line matters to them: a call that was refused because the parent's
+// key could not be read (ReadUnknown). It may have been the parent's or
+// anybody's, so it is no call of the parent, and no silence either.
 
 // LineMessage names the line in the API's log.
 const LineMessage = "signed call of the parent"
 
 // lineCaller is who called: the holder of the key this Sovereign was born with.
 const lineCaller = "parent"
+
+const (
+	refusedMessage = "hand-over call refused" // the line of every refusal
+	keyNotRead     = "parent-key-unavailable" // its error, when no signature could be verified
+)
 
 // Outcome is what became of a call.
 type Outcome string
@@ -54,10 +63,6 @@ type Call struct {
 // timestamps. Any other line is no call. A caller cannot make one: what he sends
 // reaches the log only as an encoded value inside another line.
 func ReadLine(line []byte) (Call, bool) {
-	stamp, rest, _ := bytes.Cut(line, []byte(" "))
-	if !bytes.HasPrefix(rest, []byte("{")) {
-		return Call{}, false
-	}
 	var l struct {
 		Msg     string  `json:"msg"`
 		Caller  string  `json:"caller"`
@@ -65,11 +70,32 @@ func ReadLine(line []byte) (Call, bool) {
 		Status  int     `json:"status"`
 		Outcome Outcome `json:"outcome"`
 	}
-	if json.Unmarshal(rest, &l) != nil || l.Msg != LineMessage || l.Caller != lineCaller {
+	at, ok := read(line, &l)
+	if !ok || l.Msg != LineMessage || l.Caller != lineCaller {
 		return Call{}, false
 	}
+	return Call{At: at, Route: l.Route, Status: l.Status, Outcome: l.Outcome}, true
+}
+
+// ReadUnknown reads the line of a call that was refused because the parent's key
+// could not be read, and gives its time. Whose call it was is not known.
+func ReadUnknown(line []byte) (time.Time, bool) {
+	var l struct {
+		Msg   string `json:"msg"`
+		Error string `json:"error"`
+	}
+	at, ok := read(line, &l)
+	return at, ok && l.Msg == refusedMessage && l.Error == keyNotRead
+}
+
+// read takes the kubelet's time and the JSON object of a line apart.
+func read(line []byte, into any) (time.Time, bool) {
+	stamp, rest, _ := bytes.Cut(line, []byte(" "))
+	if !bytes.HasPrefix(rest, []byte("{")) || json.Unmarshal(rest, into) != nil {
+		return time.Time{}, false
+	}
 	at, err := time.Parse(time.RFC3339Nano, string(stamp))
-	return Call{At: at, Route: l.Route, Status: l.Status, Outcome: l.Outcome}, err == nil
+	return at, err == nil
 }
 
 // answer keeps the status of what is written through it.

@@ -37,6 +37,7 @@ type cluster struct {
 	started time.Time // the API's container was started again then
 	before  string    // the log of the container before it; empty when the kubelet has none
 	noPod   bool
+	noAPI   bool          // no Deployment of the API either
 	status  int           // an answer for everything
 	hang    chan struct{} // answers wait for it
 	calls   int
@@ -149,11 +150,17 @@ func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !c.started.IsZero() {
 			status["containerStatuses"] = []any{map[string]any{"name": "catalyst-api", "restartCount": 1, "state": map[string]any{"running": map[string]any{"startedAt": stamp(c.started)}}}}
 		}
-		if !c.noPod {
+		if !c.noPod && !c.noAPI {
 			items = append(items, map[string]any{"metadata": map[string]any{"name": "old", "creationTimestamp": stamp(testNow.Add(-time.Hour))}, "status": map[string]any{"phase": "Succeeded"}},
 				map[string]any{"metadata": map[string]any{"name": "api-1", "creationTimestamp": stamp(testNow.Add(-2 * time.Hour))}, "status": status})
 		}
 		answer(http.StatusOK, map[string]any{"kind": "PodList", "apiVersion": "v1", "items": items})
+	case p == "/apis/apps/v1/namespaces/catalyst-system/deployments/catalyst-api":
+		if c.noAPI {
+			refuse(http.StatusNotFound, "NotFound")
+			return
+		}
+		answer(http.StatusOK, map[string]any{"kind": "Deployment", "apiVersion": "apps/v1", "metadata": map[string]any{"name": "catalyst-api"}})
 	case p == "catalyst-system/pods/api-1/log":
 		if q := r.URL.Query(); q.Get("container") != "catalyst-api" || q.Get("timestamps") != "true" || q.Get("sinceTime") == "" {
 			c.t.Errorf("the log was asked for with %s", r.URL.RawQuery)
@@ -215,8 +222,12 @@ func (w *world) installation() Installation {
 	return Installation{Cutover: w.cutover(), Regions: func(context.Context) ([]Source, []string) { return srcs, w.missing }, Nodes: func() map[types.UID]time.Time { return w.copied }}
 }
 
+// newWorld is a released installation of two regions as the kit installs them:
+// the API runs in the first one alone.
 func newWorld(t *testing.T) *world {
-	return &world{a: released(t, "ra"), b: released(t, "rb"), status: releasedStatus(),
+	b := released(t, "rb")
+	b.noAPI, b.log = true, ""
+	return &world{a: released(t, "ra"), b: b, status: releasedStatus(),
 		copied: map[types.UID]time.Time{"node-ra": testNow.Add(-2 * time.Minute), "node-rb": testNow.Add(-7 * time.Minute)}}
 }
 
@@ -271,38 +282,53 @@ func TestReport(t *testing.T) {
 			w.b.vars["ORIGIN_REGISTRY_HOST"], w.b.vars["SOVEREIGN_CONSUME"], w.b.secret = "", "local", map[string]any{"name": "pull"}
 		}, Out, nil},
 		{"nothing names the origin", func(w *world) { delete(w.b.vars, "ORIGIN_REGISTRY_HOST") }, NotRead, nil},
-		{"the parent called after the release", func(w *world) { w.b.log += call(at(-1), routes[1], 201) }, In, func(r *Report) (any, any) {
-			q := r.Regions[1].Requests
+		{"the parent called after the release", func(w *world) { w.a.log += call(at(-1), routes[1], 201) }, In, func(r *Report) (any, any) {
+			q := r.Regions[0].Requests
 			return fmt.Sprint(q.Count, q.Accepted, " ", q.Last, " ", q.Released), "1 1 2026-12-06T12:59:00Z true"
 		}},
 		{"a call that failed inside is counted and lets nobody in", func(w *world) {
-			w.b.log += call(at(-1), routes[0], 500) + call(at(-1), routes[0], 503)
+			w.a.log += call(at(-1), routes[0], 500) + call(at(-1), routes[0], 503)
 		}, Out, func(r *Report) (any, any) {
-			return fmt.Sprint(r.Regions[1].Requests.Count, r.Regions[1].Requests.Accepted), "2 0"
+			return fmt.Sprint(r.Regions[0].Requests.Count, r.Regions[0].Requests.Accepted), "2 0"
 		}},
 		{"what anybody sends to the parent's routes is no call of the parent", func(w *world) {
 			for _, route := range routes {
-				w.b.log += anybody(at(-1), http.MethodGet, route, 405) + anybody(at(-1), http.MethodPost, route, 401) + anybody(at(-1), http.MethodPost, route, 503)
+				w.a.log += anybody(at(-1), http.MethodGet, route, 405) + anybody(at(-1), http.MethodPost, route, 401) + anybody(at(-1), http.MethodPost, route, 503)
 			}
 		}, Out, func(r *Report) (any, any) {
-			return fmt.Sprint(r.Regions[1].Requests.Count, " ", r.Regions[1].Requests.Last), "0 "
+			return fmt.Sprint(r.Regions[0].Requests.Count, " ", r.Regions[0].Requests.Last), "0 "
 		}},
-		{"a refused call is counted and lets nobody in", func(w *world) { w.b.log += call(at(-1), routes[3], 401) }, Out, func(r *Report) (any, any) {
-			return fmt.Sprint(r.Regions[1].Requests.Count, r.Regions[1].Requests.Accepted), "1 0"
+		{"a refused call is counted and lets nobody in", func(w *world) { w.a.log += call(at(-1), routes[3], 401) }, Out, func(r *Report) (any, any) {
+			return fmt.Sprint(r.Regions[0].Requests.Count, r.Regions[0].Requests.Accepted), "1 0"
 		}},
-		{"a call before the release is not counted", func(w *world) { w.b.log = call(at(-31), routes[0], 201) + w.b.log }, Out, nil},
-		{"a line longer than the buffer is passed over", func(w *world) { w.b.log = strings.Repeat("x", 200_000) + "\n" + w.b.log }, Out, nil},
+		{"a call before the release is not counted", func(w *world) { w.a.log = call(at(-31), routes[0], 201) + w.a.log }, Out, nil},
+		{"a line longer than the buffer is passed over", func(w *world) { w.a.log = strings.Repeat("x", 200_000) + "\n" + w.a.log }, Out, nil},
 		{"the log covers too little", func(w *world) {
 			w.status[releaseStep+"finishedAt"] = stamp(at(-9))
 		}, NotRead, func(r *Report) (any, any) {
-			return r.Regions[1].Requests.Why, "the log covers 8m0s since the release, less than 10m0s"
+			return r.Regions[0].Requests.Why, "the log covers 8m0s since the release, less than 10m0s"
 		}},
-		{"the log begins after the release", func(w *world) { w.b.log = quietLog(at(-12), 11) }, NotRead, func(r *Report) (any, any) {
-			return r.Regions[1].Requests.Why, "the log of the API begins at 2026-12-06T12:48:00Z, after the release at 2026-12-06T12:30:00Z: what came between is not known"
+		{"the log begins after the release", func(w *world) { w.a.log = quietLog(at(-12), 11) }, NotRead, func(r *Report) (any, any) {
+			return r.Regions[0].Requests.Why, "the log of the API begins at 2026-12-06T12:48:00Z, after the release at 2026-12-06T12:30:00Z: what came between is not known"
 		}},
-		{"the log ends before the release", func(w *world) { w.b.log = quietLog(at(-45), 5) }, NotRead, nil},
-		{"the log is empty", func(w *world) { w.b.log = "" }, NotRead, nil},
-		{"no API in the second region", func(w *world) { w.b.noPod = true }, NotRead, nil},
+		{"the log ends before the release", func(w *world) { w.a.log = quietLog(at(-45), 5) }, NotRead, nil},
+		{"the log is empty", func(w *world) { w.a.log = "" }, NotRead, nil},
+		{"the second region runs no API of its own", func(*world) {}, Out, func(r *Report) (any, any) {
+			q := r.Regions[1].Requests
+			return fmt.Sprint(q.State, " ", q.Why, q.Count, q.Proof == nil, q.SinceThen == nil, r.Regions[0].Requests.Proof != nil, proven(r)),
+				NoAPI + " this region runs no API of its own, another region's API answers its requests: there is no log to read here0 true true true true"
+		}},
+		{"the API of the second region is down", func(w *world) { w.b.noAPI, w.b.noPod = false, true }, NotRead, func(r *Report) (any, any) {
+			return fmt.Sprint(r.Regions[1].Requests.State, " ", r.Regions[1].Requests.Why, proven(r)), NotRead + " the log of the API could not be read: the API of this region does not runfalse"
+		}},
+		{"the log of the second region's API is empty", func(w *world) { w.b.noAPI = false }, NotRead, nil},
+		{"both regions run an API", func(w *world) { w.b.noAPI, w.b.log = false, w.a.log }, Out, func(r *Report) (any, any) {
+			return fmt.Sprint(r.Regions[1].Requests.State, r.Regions[1].Requests.Proof != nil, proven(r)), "outtrue true"
+		}},
+		{"no region runs an API", func(w *world) { w.a.noAPI = true }, NotRead, func(r *Report) (any, any) {
+			return fmt.Sprint(r.Regions[0].Requests.State, r.Regions[1].Requests.State, proven(r)), NoAPI + NoAPI + "false"
+		}},
+		{"the only API is down", func(w *world) { w.a.noPod = true }, NotRead, func(r *Report) (any, any) { return proven(r), false }},
 		{"the parent is not released yet", func(w *world) { delete(w.status, "step.parent-release.result") }, In, func(r *Report) (any, any) {
 			return fmt.Sprint(r.Regions[0].Requests.Since, " ", r.Regions[0].Requests.Released), "2026-12-06T10:00:00Z false"
 		}},

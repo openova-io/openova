@@ -114,9 +114,9 @@ func (r reader) notRead(what string, err error) Fact {
 
 var errContent = errors.New("unexpected content")
 
-// region also gives the silence that this reading shows, or nil, and whether
-// the region says its own name: only then can the record speak of it.
-func (r reader) region(ctx context.Context, name string, primary bool) (Region, Hold, *Silence, bool) {
+// region also gives what this reading of the log shows, and whether the region
+// says its own name: only then can the record speak of it.
+func (r reader) region(ctx context.Context, name string, primary bool) (Region, Hold, shown, bool) {
 	out := Region{Region: name, Primary: primary, Account: r.account(ctx), Rows: r.rows(ctx)}
 	q, fresh := r.requests(ctx)
 	out.Requests = q
@@ -340,16 +340,21 @@ func (r reader) rows(ctx context.Context) Rows {
 // requests counts the parent's calls in the log: the calls that carried its
 // signature (parentcall.ReadLine), and no others. Where the log goes back to the
 // release and shows its silence for Window, it also gives that silence.
-func (r reader) requests(ctx context.Context) (Requests, *Silence) {
+//
+// A region without an API of its own has no log: the kit runs the API in the
+// first region alone, and it answers for the others. Such a region is told by
+// its Deployment, which is not there. One whose API is there and gives no log is
+// not read.
+func (r reader) requests(ctx context.Context) (Requests, shown) {
 	if r.rec.since.IsZero() {
-		return Requests{Fact: r.fact(NotRead, "the cutover's record does not say when it began")}, nil
+		return Requests{Fact: r.fact(NotRead, "the cutover's record does not say when it began")}, shown{}
 	}
 	out := Requests{Since: stamp(r.rec.since), Released: r.rec.released}
 	const what = "the log of the API"
 	pods, err := r.core.CoreV1().Pods(apiNS).List(ctx, metav1.ListOptions{LabelSelector: apiSelector})
 	if err != nil {
 		out.Fact = r.notRead(what, err)
-		return out, nil
+		return out, shown{}
 	}
 	var pod *corev1.Pod
 	for i := range pods.Items {
@@ -359,8 +364,15 @@ func (r reader) requests(ctx context.Context) (Requests, *Silence) {
 		}
 	}
 	if pod == nil {
-		out.Fact = r.fact(NotRead, what+" could not be read: no API runs in this region")
-		return out, nil
+		switch _, err := r.core.AppsV1().Deployments(apiNS).Get(ctx, apiName, metav1.GetOptions{}); {
+		case apierrors.IsNotFound(err):
+			out.Fact = r.fact(NoAPI, "this region runs no API of its own, another region's API answers its requests: there is no log to read here")
+		case err != nil:
+			out.Fact = r.notRead("whether this region runs an API of its own", err)
+		default:
+			out.Fact = r.fact(NotRead, what+" could not be read: the API of this region does not run")
+		}
+		return out, shown{}
 	}
 	log, err := r.log(ctx, pod.Name, false)
 	if began := startedAgain(pod); err == nil && r.rec.released && began.After(r.rec.since) && !log.reaches(r.rec.since) {
@@ -372,9 +384,10 @@ func (r reader) requests(ctx context.Context) (Requests, *Silence) {
 	if log.calls > 0 {
 		out.Last = stamp(log.lastCall)
 	}
+	saw := shown{unknown: r.rec.released && log.unknown > 0}
 	if err != nil && log.accepted == 0 {
 		out.Fact = r.notRead(what, err)
-		return out, nil
+		return out, saw
 	}
 	if !log.first.IsZero() {
 		out.CoveredFrom = stamp(log.first.Add(time.Second - 1)) // never earlier than the log began
@@ -385,6 +398,8 @@ func (r reader) requests(ctx context.Context) (Requests, *Silence) {
 		out.Fact = r.fact(In, fmt.Sprintf("the parent was let in %d time(s), its last call was at %s", out.Accepted, out.Last))
 	case !r.rec.released:
 		out.Fact = r.fact(In, "the parent has not been released yet")
+	case saw.unknown:
+		out.Fact = r.fact(NotRead, fmt.Sprintf("%d call(s) came while the parent's key could not be read, the last at %s: whose they were is not known", log.unknown, stamp(log.lastUnknown)))
 	case log.first.IsZero():
 		out.Fact = r.fact(NotRead, what+" holds no line since the release")
 	case !log.reaches(r.rec.since):
@@ -393,9 +408,9 @@ func (r reader) requests(ctx context.Context) (Requests, *Silence) {
 		out.Fact = r.fact(NotRead, fmt.Sprintf("the log covers %s since the release, less than %s", covered.Truncate(time.Second), Window))
 	default:
 		out.Fact = r.fact(Out, "")
-		return out, &Silence{Since: out.Since, Until: out.CoveredTo, Count: out.Count}
+		saw.silence = &Silence{Since: out.Since, Until: out.CoveredTo, Count: out.Count}
 	}
-	return out, nil
+	return out, saw
 }
 
 // startedAgain is when the API's present container was started, when it is not
@@ -410,11 +425,14 @@ func startedAgain(pod *corev1.Pod) time.Time {
 }
 
 // span is what a log held: its first line of any kind, its first and last
-// request, and the parent's calls since the release among them.
+// request, the parent's calls since the release among them, and the calls since
+// then of which nobody can tell whose they were (parentcall.ReadUnknown).
 type span struct {
 	began, first, last time.Time
 	calls, accepted    int
 	lastCall           time.Time
+	unknown            int
+	lastUnknown        time.Time
 }
 
 func (s span) reaches(t time.Time) bool { return !s.first.IsZero() && !s.first.After(t) }
@@ -426,6 +444,10 @@ func (s span) after(before span, whole bool) span {
 	s.accepted += before.accepted
 	if s.lastCall.IsZero() {
 		s.lastCall = before.lastCall
+	}
+	s.unknown += before.unknown
+	if s.lastUnknown.IsZero() {
+		s.lastUnknown = before.lastUnknown
 	}
 	if whole && !before.first.IsZero() {
 		s.first = before.first
@@ -472,6 +494,10 @@ func count(log io.Reader, since time.Time) (span, error) {
 			if c.Outcome == parentcall.LetIn {
 				s.accepted++
 			}
+		}
+		if at, ok := parentcall.ReadUnknown(line); ok && !long && !at.Before(since) {
+			s.unknown++
+			s.lastUnknown = at
 		}
 		m := accessLine.FindSubmatch(line)
 		for long && err == nil { // the rest of a line longer than the buffer

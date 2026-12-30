@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,7 +17,7 @@ import (
 )
 
 // The world of the truth check of part one: two regions before the parent
-// release, and the installation's report about them. The pull Secrets come from
+// release, the API in the first one alone as the kit installs it, and the installation's report about them. The pull Secrets come from
 // the fake kubectl (region a: none of the origin; region b: one of it).
 const (
 	truthOut = "parent-access-truth"
@@ -35,6 +36,8 @@ type truthWorld struct {
 	accounts map[string]string
 	peer     string // the name of the hand-over account's first login, as kubectl gives it
 	inputs   string
+	apis     map[string]bool   // the regions with a Deployment of catalyst-api
+	status   map[string]string // more of the cutover's record
 	logs     map[string]string
 	report   map[string]any
 	sleeps   int
@@ -54,7 +57,7 @@ func newTruthWorld() *truthWorld {
 	// access lines are anybody's.
 	log := line(50*time.Minute, "/healthz", "200") + line(45*time.Minute, parentRoute, "405") + line(44*time.Minute, parentRoute, "201") + line(43*time.Minute, parentRoute, "503") +
 		signed(40*time.Minute, 200, "let-in") + signed(30*time.Minute, 503, "not-served") + line(time.Minute, "/healthz", "200")
-	w.logs = map[string]string{}
+	w.logs, w.apis = map[string]string{}, map[string]bool{"region-a": true}
 	w.accounts = map[string]string{}
 	w.peer = "secret/handover-peer-token\n"
 	regions := []any{}
@@ -66,11 +69,17 @@ func newTruthWorld() *truthWorld {
 				"coveredFrom": at(now.Add(-50 * time.Minute)), "coveredTo": at(now), "count": 2, "accepted": 1}}
 		regions = append(regions, e)
 	}
+	regions[1].(map[string]any)["requests"] = truthNoAPI(w)
 	regions[1].(map[string]any)["handoverAccount"] = map[string]any{"state": "in", "readAt": at(now)}
 	regions[0].(map[string]any)["addresses"] = map[string]any{"state": "in", "readAt": at(now), "units": map[string]int{"provisioner-access": 1}}
 	w.report = map[string]any{"state": "in", "readAt": at(now), "ageSeconds": 5, "notRead": []string{}, "regions": regions,
 		"egressHold": map[string]any{"seconds": 900, "readAt": at(now)}}
 	return w
+}
+
+// truthNoAPI is what the report says of the requests in a region without an API.
+func truthNoAPI(w *truthWorld) map[string]any {
+	return map[string]any{"state": "no-api", "why": "it runs no API of its own", "readAt": at(w.now), "since": at(w.started), "released": false, "count": 0, "accepted": 0}
 }
 
 func fakeRegionIDs() []string { return []string{"region-a", "region-b"} }
@@ -85,8 +94,14 @@ func (w *truthWorld) kubectl(r kube.Region, _ context.Context, _ io.Reader, args
 	case strings.Contains(line, "provisioner-access-inputs"):
 		return []byte(w.inputs), nil
 	case strings.Contains(line, "configmap"):
-		return json.Marshal(map[string]any{"items": []any{map[string]any{"data": map[string]string{
-			"cutoverStartedAt": at(w.started), bootstrapUnitsKey: `["provisioner-access"]`}}}})
+		data := map[string]string{"cutoverStartedAt": at(w.started), bootstrapUnitsKey: `["provisioner-access"]`}
+		maps.Copy(data, w.status)
+		return json.Marshal(map[string]any{"items": []any{map[string]any{"data": data}}})
+	case strings.Contains(line, "get deployment catalyst-api"):
+		if w.apis[r.ID] {
+			return []byte("deployment.apps/catalyst-api\n"), nil
+		}
+		return nil, nil
 	case strings.Contains(line, "serviceaccount"):
 		return []byte(w.accounts[r.ID]), nil
 	case strings.Contains(line, "secret"):
@@ -162,8 +177,8 @@ func TestAccessTruthFindsEachDifference(t *testing.T) {
 		"nothing on the hand-over account": {parentHoldsNothingID, truthOut, "says nothing about the hand-over account", func(w *truthWorld) {
 			delete(w.report["regions"].([]any)[1].(map[string]any), "handoverAccount")
 		}},
-		"a call on record too early":        {parentSilentID, truthOut, "before the parent was released", set(1, "requests", "called", map[string]any{"since": "x", "last": "x", "count": 1, "accepted": 0})},
-		"a proof before the release":        {parentSilentID, truthOut, "before the parent was released", set(1, "requests", "proof", map[string]any{"since": "x", "until": "x", "count": 0})},
+		"a call on record too early":        {parentSilentID, truthOut, "before the parent was released", set(0, "requests", "called", map[string]any{"since": "x", "last": "x", "count": 1, "accepted": 0})},
+		"a proof before the release":        {parentSilentID, truthOut, "before the parent was released", set(0, "requests", "proof", map[string]any{"since": "x", "until": "x", "count": 0})},
 		"says out, the address is there":    {parentHoldsNothingID, truthOut, `the report says "out"`, set(0, "addresses", "state", "out")},
 		"counts other addresses":            {parentHoldsNothingID, truthOut, "counts the addresses", set(0, "addresses", "units", map[string]int{"provisioner-access": 2})},
 		"a region not read":                 {parentHoldsNothingID, truthOut, `the report says "not-read"`, set(1, "account", "state", "not-read")},
@@ -174,12 +189,20 @@ func TestAccessTruthFindsEachDifference(t *testing.T) {
 		"names another Secret":              {independenceProofID, truthIn, "the cluster holds [ghcr-pull]", set(1, "pullSecrets", "state", "in", "count", 1, "names", []string{"other"})},
 		"another length of the hold":        {independenceProofID, truthOut, `the report says 600 seconds`, func(w *truthWorld) { w.report["egressHold"].(map[string]any)["seconds"] = 600 }},
 		"the length not read":               {independenceProofID, truthOut, "did not read the length", func(w *truthWorld) { w.report["egressHold"].(map[string]any)["notRead"] = "x" }},
-		"says out before the release":       {parentSilentID, truthOut, `the report says "out"`, set(1, "requests", "state", "out")},
-		"says released before the release":  {parentSilentID, truthOut, "with the parent released: true", set(1, "requests", "released", true)},
-		"hides a request that was taken":    {parentSilentID, truthOut, "the log holds 2, 1 taken", set(1, "requests", "count", 1, "accepted", 0)},
-		"makes up a request":                {parentSilentID, truthOut, "counts 3 request(s)", set(1, "requests", "count", 3)},
-		"does not say what the log covered": {parentSilentID, truthOut, "what the log held", set(1, "requests", "coveredTo", "")},
-		"the log is gone":                   {parentSilentID, truthOut, "no longer holds", func(w *truthWorld) { w.logs["region-b"] = "" }},
+		"says out before the release":       {parentSilentID, truthOut, `the report says "out"`, set(0, "requests", "state", "out")},
+		"says released before the release":  {parentSilentID, truthOut, "with the parent released: true", set(0, "requests", "released", true)},
+		"hides a request that was taken":    {parentSilentID, truthOut, "the log holds 2, 1 taken", set(0, "requests", "count", 1, "accepted", 0)},
+		"makes up a request":                {parentSilentID, truthOut, "counts 3 request(s)", set(0, "requests", "count", 3)},
+		"does not say what the log covered": {parentSilentID, truthOut, "what the log held", set(0, "requests", "coveredTo", "")},
+		"the log is gone":                   {parentSilentID, truthOut, "no longer holds", func(w *truthWorld) { w.logs["region-a"] = "" }},
+		"says no API, the cluster has one":  {parentSilentID, truthOut, `the report says "no-api" (it runs no API of its own); the cluster has a Deployment of the API: true`, func(w *truthWorld) { w.apis["region-b"] = true }},
+		"says in where no API is":           {parentSilentID, truthOut, "the cluster has a Deployment of the API: false", set(1, "requests", "state", "in")},
+		"counts requests where no API is":   {parentSilentID, truthOut, "1 request(s) at an API that is not there", set(1, "requests", "count", 1)},
+		"an old word on no API":             {parentSilentID, truthOut, "longer than", set(1, "requests", "readAt", "2026-01-01T00:00:00Z")},
+		"names no region with an API": {parentSilentID, truthOut, "names no region that runs an API", func(w *truthWorld) {
+			w.apis = nil
+			w.report["regions"].([]any)[0].(map[string]any)["requests"] = truthNoAPI(w)
+		}},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -194,6 +217,27 @@ func TestAccessTruthFindsEachDifference(t *testing.T) {
 				t.Errorf("failed after %d waits", w.sleeps)
 			}
 		})
+	}
+}
+
+// After a release, a call that came while the parent's key could not be read is
+// neither silence nor a call: only "not-read" is the truth about it.
+func TestAccessTruthOfACallNobodyCanTell(t *testing.T) {
+	for state, passes := range map[string]bool{"not-read": true, "out": false, "in": false} {
+		w := newTruthWorld()
+		released := w.now.Add(-20 * time.Minute)
+		w.status = map[string]string{parentReleaseStep + "result": "success", parentReleaseStep + "finishedAt": at(released)}
+		w.logs["region-a"] += w.now.Add(-10*time.Minute).Format(time.RFC3339Nano) + " " + keyNotReadLine + "\n"
+		for i := range fakeRegionIDs() {
+			q := w.fact(i, "requests")
+			q["since"], q["released"] = at(released), true
+		}
+		q := w.fact(0, "requests")
+		q["state"], q["count"], q["accepted"] = state, 0, 0
+		got := failedSteps(w.run(t, parentSilentID, truthOut, true))
+		if (len(got) == 0) != passes || !passes && !strings.Contains(got[0], "while the parent's key could not be read") {
+			t.Errorf("the report says %q: failed %q", state, got)
+		}
 	}
 }
 

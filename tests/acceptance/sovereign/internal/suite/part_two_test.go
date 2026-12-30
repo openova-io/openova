@@ -87,11 +87,11 @@ func TestPartTwoFindsEachFault(t *testing.T) {
 	report := func(change func(w *partTwoWorld, rep map[string]any)) func(*partTwoWorld) {
 		return func(w *partTwoWorld) { w.access = func(rep map[string]any) { change(w, rep) } }
 	}
-	// proof changes keys of the proof of the silence that region rb has on record.
+	// proof changes keys of the proof of the silence that region ra has on record.
 	proof := func(key string, value any) func(*partTwoWorld) {
 		return report(func(_ *partTwoWorld, rep map[string]any) {
 			// The report has no proof before the silence lasted long enough.
-			if p, ok := rep["regions"].([]any)[1].(map[string]any)["requests"].(map[string]any)["proof"].(map[string]any); ok {
+			if p, ok := rep["regions"].([]any)[0].(map[string]any)["requests"].(map[string]any)["proof"].(map[string]any); ok {
 				p[key] = value
 			}
 		})
@@ -105,7 +105,8 @@ func TestPartTwoFindsEachFault(t *testing.T) {
 		accounts = "region rb no longer holds the account"
 		pulls    = "no pull Secret of region rb"
 		handover = "region rb no longer holds the first login of its hand-over account"
-		requests = "no request of the parent reached the API of region rb"
+		requests = "no request of the parent reached the API of region ra"
+		noAPI    = "no request of the parent reached the API of region rb"
 		length   = "the hold lasted what this installation is set to"
 		speaks   = "speaks of every region"
 	)
@@ -121,28 +122,38 @@ func TestPartTwoFindsEachFault(t *testing.T) {
 		})},
 		{"a login of the origin is in", pulls, Fail, "not out", fact(1, "pullSecrets", "state", "in", "count", 1)},
 		{"says out and counts a login", pulls, Fail, "counts 1 pull", fact(1, "pullSecrets", "count", 1)},
-		{"a request of the parent was taken", requests, Fail, "not out", fact(1, "requests", "state", "in", "count", 1, "accepted", 1)},
-		{"a request of the parent was refused", requests, Fail, "sent 1 request", fact(1, "requests", "count", 1)},
-		{"a recorded request that was let in", requests, Fail, "holds 1 request(s) that the parent sent after its release, 1 of them let in", fact(1, "requests", "called", called(1))},
-		{"a recorded request that was refused", requests, Fail, "0 of them let in", fact(1, "requests", "called", called(0))},
-		{"a recorded request, and nothing else was read", requests, Fail, "0 of them let in", fact(1, "requests", "state", "not-read", "why", "x", "proof", nil, "called", called(0))},
+		{"a request of the parent was taken", requests, Fail, "not out", fact(0, "requests", "state", "in", "count", 1, "accepted", 1)},
+		{"a request of the parent was refused", requests, Fail, "sent 1 request", fact(0, "requests", "count", 1)},
+		{"a recorded request that was let in", requests, Fail, "holds 1 request(s) that the parent sent after its release, 1 of them let in", fact(0, "requests", "called", called(1))},
+		{"a recorded request that was refused", requests, Fail, "0 of them let in", fact(0, "requests", "called", called(0))},
+		{"a recorded request, and nothing else was read", requests, Fail, "0 of them let in", fact(0, "requests", "state", "not-read", "why", "x", "proof", nil, "called", called(0))},
 		{"a present log of five seconds", requests, Skip, "the present log holds 5s", report(func(w *partTwoWorld, rep map[string]any) {
-			q := rep["regions"].([]any)[1].(map[string]any)["requests"].(map[string]any)
+			q := rep["regions"].([]any)[0].(map[string]any)["requests"].(map[string]any)
 			q["coveredFrom"], q["coveredTo"] = at(w.clk.Add(-5*time.Second)), at(w.clk)
 		})},
-		{"requests counted from another time", requests, Skip, "not from the end", fact(1, "requests", "since", "2026-01-01T00:00:00Z")},
+		{"a call that nobody can tell the caller of, with a proof on record", requests, Skip, "whose they were is not known",
+			fact(0, "requests", "state", "not-read", "why", "1 call(s) came while the parent's key could not be read: whose they were is not known")},
+		{"the API of the second region is down", noAPI, Skip, "the API of this region does not run", fact(1, "requests", "state", "not-read", "why", "the API of this region does not run")},
+		{"no region runs an API", noAPI, Skip, "no other region's API could be judged", fact(0, "requests", "state", "no-api", "why", "x")},
+		{"no region runs an API, the first one's step", requests, Skip, "no other region's API could be judged", fact(0, "requests", "state", "no-api", "why", "x")},
+		{"no API, and the other region has no proof", noAPI, Skip, "no other region's API could be judged", fact(0, "requests", "proof", nil)},
+		{"no API, and requests counted", noAPI, Skip, "no-api", fact(1, "requests", "count", 1)},
+		{"no API, and a call on record", noAPI, Fail, "0 of them let in", fact(1, "requests", "called", called(0))},
+		{"no API, read long ago", noAPI, Skip, "longer than", fact(1, "requests", "readAt", "2026-01-01T00:00:00Z")},
+		{"no API is no word about the account", accounts, Skip, "no-api", fact(1, "account", "state", "no-api")},
+		{"requests counted from another time", requests, Skip, "not from the end", fact(0, "requests", "since", "2026-01-01T00:00:00Z")},
 		{"a request of the parent is in the proof", requests, Fail, "sent 2 request", proof("count", 2)},
-		{"no proof of the silence", requests, Skip, "no proof of the silence", fact(1, "requests", "proof", nil)},
+		{"no proof of the silence", requests, Skip, "no proof of the silence", fact(0, "requests", "proof", nil)},
 		{"a proof of another release", requests, Skip, "the proof on record goes from", proof("since", "2026-01-01T00:00:00Z")},
 		{"a proof without its count", requests, Skip, "the proof on record goes from", proof("count", nil)},
 		{"a proof that ends in the future", requests, Skip, "the proof on record goes from", proof("until", "2099-01-01T00:00:00Z")},
-		{"the present log was not read", requests, Skip, "what the present log holds", fact(1, "requests", "coveredFrom", "")},
+		{"the present log was not read", requests, Skip, "what the present log holds", fact(0, "requests", "coveredFrom", "")},
 		{"the hand-over login is still good", handover, Fail, "not out", fact(1, "handoverAccount", "state", "in", "why", "x")},
 		{"the hand-over login was not read", handover, Skip, "not-read", fact(1, "handoverAccount", "state", "not-read", "why", "x")},
 		{"nothing is said about the hand-over login", handover, Skip, "says nothing about the hand-over account", report(func(_ *partTwoWorld, rep map[string]any) {
 			delete(rep["regions"].([]any)[1].(map[string]any), "handoverAccount")
 		})},
-		{"requests counted before a release", requests, Skip, "not from the end", fact(1, "requests", "released", false)},
+		{"requests counted before a release", requests, Skip, "not from the end", fact(0, "requests", "released", false)},
 		{"a proof too short", requests, Skip, "asked for are 10m0s", func(w *partTwoWorld) {
 			released, _ := time.Parse(time.RFC3339, w.raw["step.parent-release.finishedAt"])
 			proof("until", at(released.Add(9*time.Minute)))(w)
@@ -249,7 +260,7 @@ func TestPartTwoANewLogIsNotSilence(t *testing.T) {
 		released := w.clk.Add(-45 * time.Minute)
 		w.raw["step.parent-release.finishedAt"] = at(released)
 		w.access = func(rep map[string]any) {
-			q := rep["regions"].([]any)[1].(map[string]any)["requests"].(map[string]any)
+			q := rep["regions"].([]any)[0].(map[string]any)["requests"].(map[string]any)
 			q["coveredFrom"], q["coveredTo"] = at(released.Add(30*time.Minute)), at(released.Add(42*time.Minute))
 			q["proof"].(map[string]any)["until"] = at(released.Add(12 * time.Minute))
 			if !proven {
@@ -260,7 +271,7 @@ func TestPartTwoANewLogIsNotSilence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := w.step(run, "no request of the parent reached the API of region rb")
+		s := w.step(run, "no request of the parent reached the API of region ra")
 		if gap, _ := s.Evidence["not_known_between"].(string); (s.Status == Pass) != proven || (gap != "") != proven {
 			t.Errorf("proof on record %t: %s %s, %v", proven, s.Status, s.Error, s.Evidence)
 		}

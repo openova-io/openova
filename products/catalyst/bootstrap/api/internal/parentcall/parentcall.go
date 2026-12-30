@@ -133,7 +133,7 @@ func (v Verifier) Only(purpose Purpose) func(http.Handler) http.Handler {
 			}
 			key, err := v.ParentKey()
 			if err != nil {
-				v.refuse(w, r, purpose, http.StatusServiceUnavailable, "parent-key-unavailable",
+				v.refuse(w, r, purpose, http.StatusServiceUnavailable, keyNotRead,
 					"the parent's public key cannot be read here", err)
 				return
 			}
@@ -226,7 +226,7 @@ func verify(raw string, key *rsa.PublicKey, own string, purpose Purpose) error {
 // refuse answers in the API's error shape. The reason goes to the log only.
 func (v Verifier) refuse(w http.ResponseWriter, r *http.Request, purpose Purpose, status int, code, detail string, reason error) {
 	if v.Log != nil {
-		v.Log.Warn("hand-over call refused", "purpose", string(purpose), "path", r.URL.Path,
+		v.Log.Warn(refusedMessage, "purpose", string(purpose), "path", r.URL.Path,
 			"status", status, "error", code, "reason", reason)
 	}
 	w.Header().Set("Content-Type", "application/json")

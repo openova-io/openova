@@ -19,7 +19,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
 )
 
-// signedLines are the lines that both readers are held to: ReadLine here, and
+// signedLines are the lines that both readers are held to: ReadLine and ReadUnknown here, and
 // the acceptance suite's own (check_parent_silent.go).
 type signedLines struct {
 	Calls []struct {
@@ -27,6 +27,10 @@ type signedLines struct {
 		At                time.Time
 		Status            int
 		Outcome           Outcome
+	}
+	Unknown []struct {
+		Name, Line string
+		At         time.Time
 	}
 	NoCalls []struct{ Name, Line string } `json:"no_calls"`
 }
@@ -38,7 +42,7 @@ func fixture(t *testing.T) signedLines {
 		t.Fatal(err)
 	}
 	var f signedLines
-	if err := json.Unmarshal(raw, &f); err != nil || len(f.Calls) < 3 || len(f.NoCalls) < 8 {
+	if err := json.Unmarshal(raw, &f); err != nil || len(f.Calls) < 3 || len(f.NoCalls) < 11 || len(f.Unknown) == 0 {
 		t.Fatalf("%v; %d calls and %d other lines", err, len(f.Calls), len(f.NoCalls))
 	}
 	return f
@@ -50,8 +54,22 @@ func TestReadLine(t *testing.T) {
 		if c, ok := ReadLine([]byte(l.Line)); !ok || !c.At.Equal(l.At) || c.Route != l.Route || c.Status != l.Status || c.Outcome != l.Outcome || outcomeOf(l.Status) != l.Outcome {
 			t.Errorf("%s: %+v %t", l.Name, c, ok)
 		}
+		if _, ok := ReadUnknown([]byte(l.Line)); ok {
+			t.Errorf("%s: the caller of a signed call is not known", l.Name)
+		}
+	}
+	for _, l := range f.Unknown {
+		if at, ok := ReadUnknown([]byte(l.Line)); !ok || !at.Equal(l.At) {
+			t.Errorf("%s: %s %t", l.Name, at, ok)
+		}
+		if c, ok := ReadLine([]byte(l.Line)); ok {
+			t.Errorf("%s is taken for a call of the parent: %+v", l.Name, c)
+		}
 	}
 	for _, l := range f.NoCalls {
+		if _, ok := ReadUnknown([]byte(l.Line)); ok {
+			t.Errorf("%s is taken for a call that nobody can tell the caller of", l.Name)
+		}
 		if c, ok := ReadLine([]byte(l.Line)); ok {
 			t.Errorf("%s is taken for a call of the parent: %+v", l.Name, c)
 		}
@@ -140,7 +158,8 @@ func TestASignedCallLeavesOneLine(t *testing.T) {
 }
 
 // TestACallWithoutTheParentsSignatureLeavesNoLine: it is refused, and it is
-// nobody's call.
+// nobody's call. Only where the parent's key could not be read, the line says
+// that its caller is not known.
 func TestACallWithoutTheParentsSignatureLeavesNoLine(t *testing.T) {
 	parent, stranger := newSigner(t), newSigner(t)
 	for name, c := range map[string]struct {
@@ -162,6 +181,9 @@ func TestACallWithoutTheParentsSignatureLeavesNoLine(t *testing.T) {
 			srv.Close()
 			if status != c.want || !strings.Contains(log.String(), "hand-over call refused") || strings.Contains(log.String(), LineMessage) {
 				t.Errorf("%d, want %d; log %s", status, c.want, log.String())
+			}
+			if _, unknown := ReadUnknown([]byte("2026-12-06T12:40:04Z " + strings.TrimSpace(log.String()))); unknown != (c.want == 503) {
+				t.Errorf("the caller is not known: %t; log %s", unknown, log.String())
 			}
 		})
 	}
