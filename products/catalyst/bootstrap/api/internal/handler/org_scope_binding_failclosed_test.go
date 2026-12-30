@@ -11,7 +11,7 @@
 //
 // Both empty cases were reachable:
 //
-//   - `orgSlugFromHost` returns "" for any registered tenant host that is not
+//   - `routehosts.OrgSlug` returns "" for any registered tenant host that is not
 //     `<console|api|marketplace|auth>.<slug>.<zone>` — a 2-label vanity host,
 //     or one fronted by a different service label. resolveOrgScope already
 //     KNEW this, which is why it falls back to the tenant id when the slug is
@@ -42,7 +42,7 @@ import (
 )
 
 // failClosedRegistry registers two Org tenants whose hosts carry NO derivable
-// slug (`orgSlugFromHost` returns "" for both — the leading label is not one
+// slug (`routehosts.OrgSlug` returns "" for both — the leading label is not one
 // of console/api/marketplace/auth), plus one ordinary console-host Org used as
 // the control.
 func failClosedRegistry(t *testing.T) *TenantIndex {

@@ -55,6 +55,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/routehosts"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -159,7 +160,7 @@ func (h *Handler) ResolveOrganization(w http.ResponseWriter, r *http.Request) (s
 	// silently read as an absent constraint, which is the identical defect
 	// class that cost this chain a week under a different name (a missing
 	// `deployment_id` claim reading as "no deployment"). The two holes were
-	// real, not theoretical: `orgSlugFromHost` returns "" for any registered
+	// real, not theoretical: `routehosts.OrgSlug` returns "" for any registered
 	// tenant host that is not `<service>.<slug>.<zone>`, and an Org-scoped
 	// session (tier=org-admin) with an empty `org` claim skipped the binding
 	// entirely. Either one let an Org session resolve — and, via
@@ -176,7 +177,7 @@ func (h *Handler) ResolveOrganization(w http.ResponseWriter, r *http.Request) (s
 	}
 	if claimsAreOrgScoped(claims) {
 		sessionOrg := strings.ToLower(strings.TrimSpace(claims.Org))
-		boundOrg := strings.ToLower(strings.TrimSpace(orgSlugFromHost(host)))
+		boundOrg := strings.ToLower(strings.TrimSpace(routehosts.OrgSlug(host)))
 		if boundOrg == "" {
 			// Same fallback resolveOrgScope uses when the host shape carries
 			// no slug — that IS the value stamped into the session's claim.
@@ -323,7 +324,7 @@ func (h *Handler) HandleListOrgUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owners, err := orgAccess(h).OwnersOf(r.Context(), orgaccess.Scope{
-		Org: orgSlugFromHost(tenant.Host), TenantID: tenant.TenantID, Namespace: tenant.OrganizationNamespace,
+		Org: routehosts.OrgSlug(tenant.Host), TenantID: tenant.TenantID, Namespace: tenant.OrganizationNamespace,
 	})
 	if err != nil {
 		h.log.Error("org-users: the Organization's owners could not be read", "tenant", tenant.TenantID, "err", err)

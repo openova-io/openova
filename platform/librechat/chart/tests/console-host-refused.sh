@@ -26,3 +26,22 @@ for key in route.host; do
     echo "  ok    $key=$host is refused"
   done
 done
+
+# The table the policy and the API are tested with too: the column chart.
+TABLE="$CHART_DIR/../../kyverno-policies/chart/tests/route-host-ownership/hosts.tsv"
+n=0
+while IFS=$'\t' read -r host _ want _; do
+  case "$host" in ''|'#'*) continue ;; esac
+  n=$((n + 1))
+  got=refuse
+  if render --set-string "route.host=$host"; then
+    got=admit
+    yq -N 'select(.kind == "HTTPRoute") | .spec.hostnames[]' "$TMP/out.yaml" > "$TMP/hosts"
+    grep -Fx -- "$host" "$TMP/hosts" >/dev/null || { echo "FAIL: route.host=$host renders, and no route names it"; exit 1; }
+  else
+    grep -F "route.host names" "$TMP/err" >/dev/null || { echo "FAIL: route.host=$host is refused without naming the value:"; cat "$TMP/err"; exit 1; }
+  fi
+  [ "$got" = "$want" ] || { echo "FAIL: route.host=$host: the render says $got, the table $want"; exit 1; }
+done < "$TABLE"
+[ "$n" -ge 20 ] || { echo "FAIL: only $n hosts read from $TABLE"; exit 1; }
+echo "  ok    the render agrees with the table on $n hosts"

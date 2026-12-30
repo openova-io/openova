@@ -312,7 +312,7 @@ func (h *Handler) HandleApplicationPreview(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-	if msg := routehosts.Refusal(body.Parameters, h.orgConsoleHostFor(body.OrganizationRef)); msg != "" {
+	if msg := routehosts.Refusal(body.Parameters, h.routeOwners(body.OrganizationRef)); msg != "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": routehosts.RefusalCode, "detail": msg})
 		return
 	}
@@ -434,7 +434,7 @@ func (h *Handler) renderApplicationPreview(
 			"detail": "parameters do not satisfy Blueprint.spec.configSchema",
 		}
 	}
-	if msg := routehosts.Refusal(body.Parameters, h.orgConsoleHostFor(body.OrganizationRef)); msg != "" {
+	if msg := routehosts.Refusal(body.Parameters, h.routeOwners(body.OrganizationRef)); msg != "" {
 		return applicationPreviewResponse{}, http.StatusBadRequest, map[string]string{"error": routehosts.RefusalCode, "detail": msg}
 	}
 

@@ -26,7 +26,7 @@ func TestRefusal(t *testing.T) {
 		"no parameters":                 {nil, console, ""},
 		"no host given":                 {host(""), console, ""},
 		"console host":                  {host("console.acme.example.test"), console, "gateway.host"},
-		"console host, other case, dot": {host(" Console.Acme.example.test. "), console, `"console.acme.example.test"`},
+		"console host, other case, dot": {host(" Console.Acme.example.test. "), console, "console"},
 		"console host, no registration": {host("console.acme.example.test"), "", "console"},
 		"console of another":            {host("console.beta.example.test"), console, "console"},
 		"wildcard of the console":       {host("*.console.acme.example.test"), console, "console"},
@@ -34,13 +34,13 @@ func TestRefusal(t *testing.T) {
 		"wildcard of the zone":          {list("*.acme.example.test"), console, "wildcard"},
 		"wildcard above the zone":       {list("*.example.test"), console, "wildcard"},
 		"every host":                    {list("*"), console, "wildcard"},
-		"wildcard below the zone":       {list("*.shop.acme.example.test"), console, ""},
+		"wildcard below the zone":       {list("*.shop.acme.example.test"), console, "wildcard"},
 		"wildcard, no registration":     {list("*.shop.acme.example.test"), "", "wildcard"},
 		"a host the chart only announces": {map[string]interface{}{"organization": map[string]interface{}{"tenantHost": console},
 			"openovaMCP": map[string]interface{}{"tenantHost": console}}, console, ""},
 		"a name that only begins like it": {host("consoles.acme.example.test"), console, ""},
 	} {
-		got := Refusal(c.params, c.console)
+		got := Refusal(c.params, Owners{ConsoleHost: c.console})
 		if (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q, want a message with %q", name, got, c.want)
 		}

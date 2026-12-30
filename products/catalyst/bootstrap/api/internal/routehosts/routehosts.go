@@ -4,8 +4,11 @@ package routehosts
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/openova-io/openova/core/services/shared/orgslug"
 )
 
 // consoleHostLabel is the first label of every console host. The policy
@@ -16,30 +19,54 @@ const consoleHostLabel = "console"
 // RefusalCode is the error code of every door that refuses a host.
 const RefusalCode = "host-not-admitted"
 
-// routeHostKeys are the parameters under which a Blueprint takes the public host
-// of its own route: gateway.host, route.host, httpRoute.hostnames,
-// ingress.webmail.host. A key that names a host the chart only calls or
-// announces (tenantHost, issuerHost, smtpHost) is not one of them.
-var routeHostKeys = map[string]bool{
-	"host": true, "hosts": true, "hostname": true, "hostnames": true,
-	"publicHost": true, "webmailHost": true, "adminHost": true,
+// Owners is what the API knows about who owns which host: the namespace the
+// Application goes to, and the zones of the Sovereign. A field that is empty is
+// not known, and the check it serves is left to the admission policy.
+type Owners struct {
+	Namespace    string            // the namespace of the Organization
+	ConsoleHost  string            // console.<zone> of the Organization
+	Installation string            // the Sovereign's own name
+	Parents      []string          // the domains the Sovereign serves zones of Organizations under
+	Registered   map[string]string // the console host of every Organization, and its namespace
 }
+
+// hostKeys are the parameters that hold a public host in the Blueprints' values.
+var hostKeys = map[string]bool{"host": true, "hosts": true, "hostname": true, "hostnames": true}
+
+// ownHostKeys always name a host the chart serves itself.
+var ownHostKeys = map[string]bool{"publicHost": true, "webmailHost": true, "adminHost": true}
+
+// routeBlocks are the values blocks of a chart's OWN route, in lower case. A
+// host anywhere else is one the chart calls or announces (smtp.host,
+// postgresql.host, egress.hosts), and only the console's name is refused there.
+var routeBlocks = map[string]bool{
+	"gateway": true, "route": true, "httproute": true, "ingress": true,
+	"webmail": true, "adminroute": true, "publish": true, "hubbleui": true,
+}
+
+type hostKind int
+
+const (
+	noHost     hostKind = iota
+	namedHost           // a host the chart calls or announces
+	servedHost          // a host of the chart's own route
+)
 
 // Refusal returns the plain line that refuses the parameters of an
-// Application, or "" when they are fine. It refuses the console host, and a
-// wildcard that is not strictly below the zone of the Organization, which is
-// orgConsoleHost without its first label; with no zone known every wildcard is
-// refused. The admission policy holds the whole rule against the live Gateways;
-// this check answers before anything is written, at the field the person typed.
-func Refusal(params map[string]interface{}, orgConsoleHost string) string {
-	zone, found := strings.CutPrefix(normalHost(orgConsoleHost), consoleHostLabel+".")
-	if !found {
-		zone = ""
-	}
-	return refusalAt("", params, false, zone)
+// Application, or "" when they are fine. It is the decision of the admission
+// policy route-host-ownership, given before anything is written and at the
+// field the person typed; both are tested with the one table
+// platform/kyverno-policies/chart/tests/route-host-ownership/hosts.tsv.
+func Refusal(params map[string]interface{}, o Owners) string {
+	return refusalAt("", params, noHost, true, o)
 }
 
-func refusalAt(path string, v interface{}, isHost bool, zone string) string {
+// refusalAt walks the parameters. inRoute says that a host key at this place
+// belongs to the chart's own route: at the top, or below a routeBlocks key.
+func refusalAt(path string, v interface{}, kind hostKind, inRoute bool, o Owners) string {
+	each := func(i int, x interface{}) string {
+		return refusalAt(fmt.Sprintf("%s[%d]", path, i), x, kind, inRoute, o)
+	}
 	switch t := v.(type) {
 	case map[string]interface{}:
 		keys := make([]string, 0, len(t))
@@ -48,43 +75,113 @@ func refusalAt(path string, v interface{}, isHost bool, zone string) string {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			at := k
+			at, in := k, routeBlocks[strings.ToLower(k)]
 			if path != "" {
-				at = path + "." + k
+				at, in = path+"."+k, in || inRoute
 			}
-			if msg := refusalAt(at, t[k], routeHostKeys[k], zone); msg != "" {
+			kind := noHost
+			switch {
+			case ownHostKeys[k], hostKeys[k] && inRoute:
+				kind = servedHost
+			case hostKeys[k]:
+				kind = namedHost
+			}
+			if msg := refusalAt(at, t[k], kind, in, o); msg != "" {
 				return msg
 			}
 		}
 	case []interface{}:
 		for i, x := range t {
-			if msg := refusalAt(fmt.Sprintf("%s[%d]", path, i), x, isHost, zone); msg != "" {
+			if msg := each(i, x); msg != "" {
 				return msg
 			}
 		}
 	case []string:
 		for i, x := range t {
-			if msg := refusalAt(fmt.Sprintf("%s[%d]", path, i), x, isHost, zone); msg != "" {
+			if msg := each(i, x); msg != "" {
 				return msg
 			}
 		}
 	case string:
-		if isHost {
-			return hostRefusal(path, normalHost(t), zone)
+		if kind == noHost || strings.TrimSpace(t) == "" {
+			return ""
+		}
+		if why := o.refuse(t, kind); why != "" {
+			return fmt.Sprintf("the parameter %s names %q: %s", path, t, why)
 		}
 	}
 	return ""
 }
 
-func hostRefusal(path, host, zone string) string {
-	bare, wildcard := strings.CutPrefix(host, "*.")
-	if first, _, _ := strings.Cut(bare, "."); first == consoleHostLabel {
-		return fmt.Sprintf("the parameter %s names %q: a host that begins with %q belongs to the console and only the platform serves pages there. Choose another first name, for example the name of the Application.", path, host, consoleHostLabel+".")
+// hostForm is the form of a host in the Gateway API, as the policy holds it.
+var hostForm = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+
+// refuse says why the Organization may not serve the host, or "".
+func (o Owners) refuse(raw string, kind hostKind) string {
+	host := normalHost(raw)
+	if first, _, _ := strings.Cut(strings.TrimPrefix(host, "*."), "."); first == consoleHostLabel {
+		return fmt.Sprintf("a host that begins with %q belongs to the console and only the platform serves pages there. Choose another first name, for example the name of the Application.", consoleHostLabel+".")
 	}
-	if (wildcard || host == "*") && (zone == "" || !strings.HasSuffix(bare, "."+zone)) {
-		return fmt.Sprintf("the parameter %s names %q: a wildcard covers hosts that are not this Application's alone. Name the exact host.", path, host)
+	if kind != servedHost {
+		return ""
+	}
+	if strings.HasPrefix(host, "*") {
+		return "a wildcard covers hosts that are not this Application's alone. Name the exact host."
+	}
+	if !hostForm.MatchString(raw) {
+		return "a host is written in lower case with letters, digits, dashes and dots, and without a dot at the end."
+	}
+	installation := normalHost(o.Installation)
+	if orgslug.Reserved(o.Namespace) {
+		return "" // a namespace of the platform: the admission policy judges it
+	}
+	// The platform's names come first: a zone that is, or holds, the Sovereign's
+	// own name is no Organization's.
+	zoneOf := func(consoleHost string) string {
+		zone, ok := strings.CutPrefix(normalHost(consoleHost), consoleHostLabel+".")
+		if !ok || installation != "" && below(installation, zone, true) {
+			return ""
+		}
+		return zone
+	}
+	if zone := zoneOf(o.ConsoleHost); zone != "" && below(host, zone, false) {
+		return ""
+	}
+	other := ""
+	for consoleHost, namespace := range o.Registered {
+		if zone := zoneOf(consoleHost); zone != "" && below(host, zone, false) {
+			if namespace == o.Namespace {
+				return ""
+			}
+			other = zone
+		}
+	}
+	if other != "" {
+		return "it lies in the zone of another Organization. Choose a host under the zone of this Organization, as <name>.<zone>, or under a domain of its own."
+	}
+	parents := append([]string{installation}, o.Parents...)
+	for _, p := range parents {
+		parent := normalHost(p)
+		if parent == "" || !below(host, parent, true) {
+			continue
+		}
+		// <name>.<namespace>.<parent> while the zone is not registered yet.
+		coming := o.Namespace + "." + parent
+		if rest, ok := strings.CutSuffix(host, "."+coming); ok && !strings.Contains(rest, ".") && zoneOf(consoleHostLabel+"."+coming) != "" {
+			return ""
+		}
+	}
+	for _, p := range parents {
+		if parent := normalHost(p); parent != "" && below(host, parent, true) {
+			return "it belongs to the platform. Choose a host under the zone of this Organization, as <name>.<zone>, or under a domain of its own."
+		}
 	}
 	return ""
+}
+
+// below says that host lies under zone, or is it when bare is given.
+func below(host, zone string, bare bool) bool {
+	return strings.HasSuffix(host, "."+zone) || bare && host == zone
 }
 
 func normalHost(h string) string {

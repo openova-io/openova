@@ -516,9 +516,10 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 	// 404'd `tenant-not-registered` (live-proven on hw220 2026-07-04: 404
 	// with the Sovereign host, 201 the moment the env was set to the Org
 	// host). Empty (mothership / no registry row) ⇒ no stamp, fail-closed.
-	orgConsoleHost := h.orgConsoleHostFor(body.OrganizationRef)
+	owners := h.routeOwners(body.OrganizationRef)
+	orgConsoleHost := owners.ConsoleHost
 	// SEC-648 — the hosts the caller typed, before the platform stamps its own.
-	if msg := routehosts.Refusal(body.Parameters, orgConsoleHost); msg != "" {
+	if msg := routehosts.Refusal(body.Parameters, owners); msg != "" {
 		writeApplicationInstallSoftError(w, routehosts.RefusalCode, http.StatusBadRequest, msg)
 		return
 	}
@@ -1016,7 +1017,7 @@ func isSovereignOperatorClaim(claims *auth.Claims) bool {
 // metadata + status).
 //
 // orgConsoleHost — the Org's public console host (console.<slug>.<pool>),
-// resolved by the caller from the tenant registry (h.orgConsoleHostFor).
+// resolved by the caller from the tenant registry (h.routeOwners).
 // Stamped as spec.parameters.openovaMCP.tenantHost for bp-agenity (#4624)
 // so the agent-side MCP's X-Tenant-Host targets the ORG, not the Sovereign
 // console host. Empty ⇒ no stamp (fail-closed).

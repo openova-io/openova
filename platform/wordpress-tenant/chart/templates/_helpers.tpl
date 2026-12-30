@@ -698,9 +698,10 @@ application-controller names one (openova.identity.idpHint), else ssoIdpHint.
 
 {{- /*
 bp-wordpress-tenant.ownHost: the host of a route of this chart, checked: a host under
-`console.` belongs to the console, and a wildcard covers hosts that are not this
-Application's alone. The policy
-route-host-ownership refuses such a route at admission; the render says it first.
+`console.` belongs to the console, a wildcard covers hosts that are not this
+Application's alone, and a host is written as the Gateway API asks. The API and the
+policy route-host-ownership say the same; who owns a host is theirs alone, a chart
+does not know the zones.
 Argument: dict host <host> value <the value that names it>.
 */ -}}
 {{- define "bp-wordpress-tenant.ownHost" -}}
@@ -710,6 +711,9 @@ Argument: dict host <host> value <the value that names it>.
 {{- end -}}
 {{- if hasPrefix "*" $h -}}
 {{- fail (printf "%s names %q: a wildcard covers hosts that are not this Application's alone. Name the exact host." .value .host) -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" (toString .host)) -}}
+{{- fail (printf "%s names %q: a host is written in lower case with letters, digits, dashes and dots, and without a dot at the end." .value .host) -}}
 {{- end -}}
 {{- .host -}}
 {{- end -}}
