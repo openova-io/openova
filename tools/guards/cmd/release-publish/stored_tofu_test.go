@@ -142,7 +142,7 @@ func TestAReleaseTakesOpenTofuFromTheStore(t *testing.T) {
 	for _, c := range []struct{ file, job, cond, user string }{
 		{"release-train.yaml", "cut", "github.event_name == 'workflow_dispatch'", "cloudinit-size-check.sh both"},
 		{"release-flight.yaml", "rules", "github.event_name == 'workflow_dispatch'", "cloudinit-size-check.sh both"},
-		{"foundation-gate.yaml", "unit", "github.event_name != 'pull_request'", "go test -count=1 ./..."},
+		{"foundation-gate.yaml", "unit", "github.event_name != 'pull_request'", "go test -count=1 -timeout 30m ./..."},
 	} {
 		store, user, in := -1, -1, false
 		lines := workflowFile(t, c.file)

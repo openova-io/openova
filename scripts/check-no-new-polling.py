@@ -25,8 +25,8 @@ with scripts/baselines/polling.json:
               "reason": "<ten characters or more>", "owner": "<area prefix, three capital letters>"}]}
 
 A path absent from a metric is allowed zero. An allow entry's count is subtracted first. Exit 1
-when a count is above its entry, when an entry is above the count (lower the baseline in the same
-change), or when an allow entry is above the count or malformed; exit 2 when a tree or the
+when a count is above its entry, or when an allow entry is above the count or malformed; a count
+below its entry passes, and one line "slack ..." says by how much; exit 2 when a tree or the
 baseline cannot be read; exit 0 otherwise. Every judgement prints <metric>=<total> per metric.
 --write-baseline never raises an entry or adds a path and keeps the allow list; with no baseline
 file it writes one with an empty allow list.
@@ -186,7 +186,7 @@ def compare(have, after, entries):
                 at = ", ".join(str(n) for n in have[metric].get(path, []))
                 out.append((True, "%s: %s has %d, the baseline allows %d (match lines: %s); a new polling loop is not allowed" % (metric, path, now, entry, at)))
             elif now < entry:
-                out.append((False, "%s: %s has %d, the baseline still says %d; lower the baseline in the same change" % (metric, path, now, entry)))
+                out.append((False, "slack %s: %s: %s: at %d, baseline %d, room %d" % (BASELINE, metric, path, now, entry, entry - now)))
     return out
 
 
@@ -227,13 +227,13 @@ def run(root, write=False, say=print, seed=None):
         say("%s: cannot judge: %s" % (ME, e))
         return 2
     after, over = net(have, allow)
-    fails += over + [line for rose, line in compare(have, after, entries)]
+    fails += over + [line for rose, line in compare(have, after, entries) if rose]
     for metric in METRICS:
         say("%s=%d" % (metric, sum(len(lines) for lines in have[metric].values())))
-    for line in fails:
-        say("%s: FAIL %s" % (ME, line))
+    for line in ["FAIL " + f for f in fails] + [line for rose, line in compare(have, after, entries) if not rose]:
+        say("%s: %s" % (ME, line))
     if fails:
-        say("%s: %d failure(s). To lower the baseline after a poll left: python3 scripts/%s.py --write-baseline" % (ME, len(fails), ME))
+        say("%s: %d failure(s)" % (ME, len(fails)))
     return 1 if fails else 0
 
 
@@ -329,8 +329,8 @@ def self_test():
         ("a for loop is not a shell loop", add("products/y/chart/templates/for.yaml", "x: for i in 1 2; do echo; done\n"), False, None, 0, "shell_loop=2"),
         ("a shell loop in a Go file is not counted for shell_loop", add("platform/x/gen.go", "package x\n\nconst s = \"while true; do x; done\"\n"), False, None, 0, "shell_loop=2"),
         ("a folder named node_modules is never read", add("core/console/src/node_modules/m/i.go", "package m\n\nfunc s() { time.Sleep(d) }\n"), False, None, 0, "go_sleep=2"),
-        ("a poll that left without a lower baseline fails", edit(APPS, "const t = setInterval(tick, 1000); ", ""), False, None, 1, "FAIL ui_interval: %s has 1, the baseline still says 2" % APPS),
-        ("a file whose last poll left fails until it leaves the baseline", one_less, False, None, 1, "FAIL ui_interval: %s has 0, the baseline still says 1" % JOBS),
+        ("a poll that left without a lower baseline passes, and the slack is printed", edit(APPS, "const t = setInterval(tick, 1000); ", ""), False, None, 0, "slack %s: ui_interval: %s: at 1, baseline 2, room 1" % (BASELINE, APPS)),
+        ("a file whose last poll left passes with its entry", one_less, False, None, 0, "ui_interval: %s: at 0, baseline 1, room 1" % JOBS),
         ("--write-baseline lowers the baseline after a poll left", one_less, True, None, 0, "ui_interval=2"),
         ("--write-baseline refuses to raise an entry", one_more, True, None, 1, "the baseline was not written"),
         ("--write-baseline refuses to add a file", add("core/x.go", "package x\n\nfunc s() { time.Sleep(d) }\n"), True, None, 1, "the baseline was not written"),

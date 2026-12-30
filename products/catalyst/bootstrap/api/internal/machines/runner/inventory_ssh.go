@@ -92,17 +92,27 @@ func openScan(ctx context.Context, cfg Config, env Env) (*scanSession, *taskResu
 		return fail(taskResult{outcome: runresult.IdentityMismatch, message: "the machine at " + cfg.Address +
 			" does not report the fingerprint the inventory knows; nothing was collected"})
 	}
-	out, err := sshCommander{client}.output(ctx, scanDirCommand)
+	// A cancel waits for the name of the folder: only a folder with a name can be removed.
+	mctx, cancel := outlive(ctx, stopBudget)
+	defer cancel()
+	out, err := sshCommander{client}.output(mctx, scanDirCommand)
 	dir := strings.TrimSpace(out)
+	named := scanDirRE.MatchString(dir) && filepath.Clean(dir) == dir
+	s := &scanSession{client: client, dir: dir}
 	switch {
 	case ctx.Err() != nil:
-		return fail(taskResult{outcome: runresult.Cancelled, message: "cancelled while the work folder was made"})
+		t := &taskResult{outcome: runresult.Cancelled, message: "cancelled while the work folder was made"}
+		if err == nil && named {
+			return nil, s.end(ctx, t)
+		}
+		t.message += "; the machine did not give its name, so an empty work folder may be left there"
+		return fail(*t)
 	case err != nil:
 		return fail(failed("the work folder was not made on the machine: %v", err))
-	case !scanDirRE.MatchString(dir) || filepath.Clean(dir) != dir:
+	case !named:
 		return fail(failed("the work folder made on the machine has an unexpected name: %q", dir))
 	}
-	return &scanSession{client: client, dir: dir}, nil
+	return s, nil
 }
 
 // path is the path of a file of the work folder on the machine.
@@ -147,6 +157,11 @@ func (s *scanSession) run(ctx context.Context, command string, stdin io.Reader, 
 // gives Failed with the end of the command's error output.
 func (s *scanSession) step(ctx context.Context, what, command string, stdin io.Reader, stdout io.Writer, ok ...int) *taskResult {
 	code, stderr, err := s.run(ctx, command, stdin, stdout)
+	return verdict(ctx, what, code, stderr, err, ok)
+}
+
+// verdict is the result of a step whose command ended with code, or did not end and gave err.
+func verdict(ctx context.Context, what string, code int, stderr string, err error, ok []int) *taskResult {
 	switch {
 	case ctx.Err() != nil:
 		return &taskResult{outcome: runresult.Cancelled, message: "cancelled during " + what}
@@ -170,7 +185,7 @@ func (s *scanSession) put(ctx context.Context, name string, content io.Reader, e
 	if executable {
 		command += " && chmod 0700 " + shellWord(s.path(name))
 	}
-	return s.step(ctx, "the copy of "+name, command, content, nil, 0)
+	return s.writingStep(ctx, "the copy of "+name, command, content, 0)
 }
 
 // fetch reads one file of the work folder on the machine into the work folder of the run.
@@ -207,7 +222,8 @@ func (s *scanSession) fetch(ctx context.Context, name string, env Env) *taskResu
 }
 
 // end removes the work folder from the machine and closes the session. The folder is
-// removed even when the run was cancelled. A folder that was not removed turns a scan
+// removed even when the run was cancelled, and after every command that writes into it has
+// ended (writingStep). A folder that was not removed turns a scan
 // that succeeded so far into Failed, and is named in the message of any other result.
 func (s *scanSession) end(ctx context.Context, t *taskResult) *taskResult {
 	defer func() { _ = s.client.Close() }()
@@ -289,8 +305,8 @@ func inventorySSH(ctx context.Context, cfg Config, env Env) taskResult {
 	}
 	t = s.put(ctx, "trivy", bin, true)
 	if t == nil {
-		command := "sudo -n env " + shellLine(trivyEnv) + " " + shellLine(trivyArgs(s.dir, scanBudgetSeconds))
-		t = s.step(ctx, "trivy", command, nil, nil, 0)
+		command := stoppable("env " + shellLine(trivyEnv) + " " + shellLine(trivyArgs(s.dir, scanBudgetSeconds)))
+		t = s.writingStep(ctx, "trivy", command, nil, 0)
 	}
 	if t == nil {
 		t = s.fetch(ctx, FileSBOM, env)
