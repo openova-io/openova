@@ -884,13 +884,18 @@ storeAccountScope:
 # below the namespace that the token names, in mounted/ and in the apps
 # prefix, and nothing else. The namespace's reader is role eso-ns, which
 # serves every namespace.
-# templates/organization-label-writers.yaml refuses the label to every
-# identity but `labelWriters`. templates/auth-delegator-rbac.yaml lets the
-# server read namespaces, which it needs to match a selector.
+# templates/organization-label-writers.yaml refuses the label, and every key of
+# `lockedLabels`, to every identity but `labelWriters`: a label belongs there
+# when a component of the platform grants a namespace something by it.
+# openova.io/organization-kind is one: bp-sso-bridge reads it in a region
+# without the Organization object, and `internal` lets the namespace register
+# its clients in the platform's realm. templates/auth-delegator-rbac.yaml lets
+# the server read namespaces, which it needs to match a selector.
 # bp-plane-isolation admits the same namespaces to the store on 8202 (and on
 # 8200 during the listener roll, SEC-330).
 organizationNamespaces:
   label: openova.io/tier
+  lockedLabels: [openova.io/tier, openova.io/organization-kind]
   tiers: [org, corporate]
   labelWriters:
     - system:serviceaccount:flux-system:kustomize-controller

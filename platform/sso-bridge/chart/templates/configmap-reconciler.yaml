@@ -971,7 +971,13 @@ data:
     #
     #   - the label openova.io/organization of the ConfigMap's Namespace, which
     #     the organization-controller writes (value = Organization = namespace);
-    #   - spec.kind of the cluster-scoped Organization;
+    #   - spec.kind of the cluster-scoped Organization; in a region whose API
+    #     server does not serve that object, the same kind from the label
+    #     openova.io/organization-kind of the Namespace. The
+    #     organization-controller writes it to Git, and only Flux's
+    #     kustomize-controller may set it on a Namespace: admission policy
+    #     organization-namespace-label of bp-openbao (lockedLabels) refuses it
+    #     to every other identity;
     #   - APP_REG_PLATFORM_NAMESPACES, a chart value with a closed schema.
     #
     #   namespace                      realm it may register in

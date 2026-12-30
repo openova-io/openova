@@ -442,6 +442,9 @@ const upgradeRetryInterval = "1m"
 // region is demoted already, so no region serves, and the next try promotes it
 // once more. A failed upgrade is therefore tried again on the state it
 // reached. Who is Primary changes by a new desired state only.
+// Its one caller hands it the region files of an Application that a Continuum
+// governs (active-hot-standby or active-passive with a standby region); an
+// active-active Application, whose Primary never moves, keeps the rollback.
 // Returns the number of carriers changed.
 func RetryUpgradesWithoutRollback(objs []*unstructured.Unstructured) (int, error) {
 	changed := 0

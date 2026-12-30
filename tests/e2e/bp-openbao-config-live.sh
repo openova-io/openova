@@ -66,8 +66,8 @@
 #       deletes the archive, after which it is gone.
 #   L11 SEC-259, against a REAL Kubernetes API (etcd and kube-apiserver of
 #       envtest, downloaded here) and the chart's own RBAC and admission
-#       policy: only kustomize-controller sets openova.io/tier on a
-#       Namespace (an identity that may write Namespaces and their status is
+#       policy: only kustomize-controller sets openova.io/tier and
+#       openova.io/organization-kind on a Namespace (for each of the two, an identity that may write Namespaces and their status is
 #       refused adding, changing or creating with it, also through the status
 #       subresource, and may set another label); after one
 #       tick of each reconciler logged in through Kubernetes auth, with a
@@ -917,19 +917,28 @@ for n in openbao/openbao openbao/openbao-config openbao/openbao-sso-configure or
   "${K[@]}" -n "${n%/*}" create serviceaccount "${n#*/}" >/dev/null
 done
 
-# (c) only the platform sets the label.
-if ! lbl "$INTRUDER" plain openova.io/tier=org && grep -q 'marks an Organization' "$TMP/label.err" \
-  && ! lbl "$INTRUDER" orgc openova.io/tier=org && grep -q 'marks an Organization' "$TMP/label.err" \
-  && ! "${K[@]}" --as "$INTRUDER" patch namespace plain --subresource=status --type=merge -p '{"metadata":{"labels":{"openova.io/tier":"org"}}}' >/dev/null 2>"$TMP/label.err" \
-  && grep -q 'marks an Organization' "$TMP/label.err" \
-  && ! printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: evil\n  labels:\n    openova.io/tier: org\n' | "${K[@]}" --as "$INTRUDER" create -f - >/dev/null 2>"$TMP/label.err" \
-  && grep -q 'marks an Organization' "$TMP/label.err"; then
-  pass "L11 an identity that may write Namespaces is refused the label: adding it, changing its value, creating a namespace with it, adding it through the status subresource"
-else
-  fail "L11 the intruder set the label, or was refused for another reason: $(cat "$TMP/label.err")"
-fi
-[ "$("${K[@]}" get namespace plain -o jsonpath='{.metadata.labels.openova\.io/tier}')" = "" ] && [ "$("${K[@]}" get namespace orgc -o jsonpath='{.metadata.labels.openova\.io/tier}')" = corporate ] \
-  || fail "L11 a refused request changed a label"
+# (c) only the platform sets the labels: the tier, and the Organization's kind,
+# by which bp-sso-bridge admits a namespace to the platform's realm.
+lbl "$KC" orgc openova.io/organization-kind=customer \
+  && pass "L11 kustomize-controller sets openova.io/organization-kind on orgc (customer)" || fail "L11 kustomize-controller was refused the kind label: $(cat "$TMP/label.err")"
+refused() { grep -q "label $1 of a Namespace marks an Organization" "$TMP/label.err"; }
+locked() {  # $1 key  $2 the value the intruder wants  $3 the value orgc has
+  local at="{.metadata.labels.${1//./\\.}}"
+  if ! lbl "$INTRUDER" plain "$1=$2" && refused "$1" \
+    && ! lbl "$INTRUDER" orgc "$1=$2" && refused "$1" \
+    && ! "${K[@]}" --as "$INTRUDER" patch namespace plain --subresource=status --type=merge -p "{\"metadata\":{\"labels\":{\"$1\":\"$2\"}}}" >/dev/null 2>"$TMP/label.err" \
+    && refused "$1" \
+    && ! printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: evil\n  labels:\n    %s: %s\n' "$1" "$2" | "${K[@]}" --as "$INTRUDER" create -f - >/dev/null 2>"$TMP/label.err" \
+    && refused "$1"; then
+    pass "L11 an identity that may write Namespaces is refused $1: adding it, changing its value, creating a namespace with it, adding it through the status subresource"
+  else
+    fail "L11 the intruder set $1, or was refused for another reason: $(cat "$TMP/label.err")"
+  fi
+  [ "$("${K[@]}" get namespace plain -o jsonpath="$at")" = "" ] && [ "$("${K[@]}" get namespace orgc -o jsonpath="$at")" = "$3" ] \
+    || fail "L11 a refused request changed $1"
+}
+locked openova.io/tier org corporate
+locked openova.io/organization-kind internal customer
 lbl "$INTRUDER" orga team=blue && "${K[@]}" --as "$INTRUDER" create namespace free >/dev/null 2>&1 \
   && pass "L11 the same identity may set another label on orga and create a namespace without the label (the refusal is the policy's)" || fail "L11 the intruder could not write a Namespace at all: $(cat "$TMP/label.err")"
 
