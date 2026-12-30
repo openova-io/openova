@@ -175,7 +175,7 @@ func TestFanoutApplicationNamesOutsideTheOrganization(t *testing.T) {
 			r, fg := newFanoutDNSReconcilerOf(t, tc.org, tc.host, fanoutApp("mgmt-A", "mgmt-B"), networkRegistry("203.0.113.10", "203.0.113.20"))
 			reconcileAndApplyAll(t, r, fg, "acme", "obs")
 			got, _ := fg.get("openova", "sovereign-regions", "main", dnsItemsPath(dnsTestFQDN))
-			items, _ := parseDNSItems(got)
+			items, _, _ := parseDNSItems(got)
 			marked, all := releasesWithDNSWriter(fg)
 			if all == 0 {
 				t.Fatal("no release was written")
@@ -188,6 +188,56 @@ func TestFanoutApplicationNamesOutsideTheOrganization(t *testing.T) {
 			}
 			if len(items) != 1 || items[0].item.Hostname != tc.want || marked != all {
 				t.Fatalf("items = %#v, %d of %d releases marked, want %s and all", items, marked, all, tc.want)
+			}
+		})
+	}
+}
+
+// TestApplicationOfASharedDomain: with a second Organization of the same domain
+// an Application gets its item only while DNSReady of its Organization's present
+// generation says that the names are its own; a standing item stays.
+func TestApplicationOfASharedDomain(t *testing.T) {
+	ctx := context.Background()
+	public := func(name, subdomain string) *unstructured.Unstructured {
+		o := makeOrg(name)
+		o.SetGeneration(2)
+		o.Object["spec"].(map[string]interface{})["tenantPublic"] = map[string]interface{}{"parentDomain": "omani.homes", "subdomain": subdomain}
+		return o
+	}
+	ready := func(status string, generation int64) map[string]interface{} {
+		return map[string]interface{}{"observedGeneration": generation, "conditions": []interface{}{
+			map[string]interface{}{"type": "DNSReady", "status": status},
+		}}
+	}
+	for _, tc := range []struct {
+		name   string
+		other  string
+		status map[string]interface{}
+		want   int
+	}{
+		{"another domain", "beta", nil, 1},
+		{"no status", "Acme", nil, 0},
+		{"not ready", "acme", ready("False", 2), 0},
+		{"ready before the last change", "acme", ready("True", 1), 0},
+		{"ready", "acme", ready("True", 2), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			org := public("acme", "")
+			if tc.status != nil {
+				org.Object["status"] = tc.status
+			}
+			r, fg := newFanoutDNSReconcilerOf(t, org, "grafana.{OrgDomain}", fanoutApp("mgmt-A", "mgmt-B"), public("beta", tc.other), networkRegistry("203.0.113.10", "203.0.113.20"))
+			want := forOrganization(org, []dnsItem{{Hostname: "grafana.acme.omani.homes", Regions: []string{testRegionA, testRegionB}}})
+			if err := r.syncDNSItems(ctx, "acme/earlier", []dnsItem{{Hostname: "earlier.acme.omani.homes"}}, true); err != nil {
+				t.Fatal(err)
+			}
+			note, err := r.syncAppDNSItems(ctx, org, "acme/obs", want, []string{testRegionA, testRegionB})
+			got, released := dnsFileOf(t, fg)
+			if err != nil || len(got) != 1+tc.want || len(released) != 0 {
+				t.Fatalf("items %#v, released %q, err %v; want %d of the Application", got, released, err, tc.want)
+			}
+			if says := strings.Contains(note, "Organization beta has the domain acme.omani.homes too"); says != (tc.want == 0) {
+				t.Fatalf("note %q", note)
 			}
 		})
 	}
@@ -287,7 +337,7 @@ func TestFanoutApplicationWithoutAnAddress(t *testing.T) {
 			t.Fatal(err)
 		}
 		moved := []dnsItem{{Hostname: "grafana.acme.omani.homes", Door: "console", Regions: []string{testRegionB, testRegionA}, TTL: 60, ProbePort: 443}}
-		note, err := r.syncAppDNSItems(ctx, "acme/obs", moved, []string{testRegionB, testRegionA})
+		note, err := r.syncAppDNSItems(ctx, makeOrg("acme"), "acme/obs", moved, []string{testRegionB, testRegionA})
 		if err != nil || !strings.Contains(note, "publishes no console address for "+testRegionB) ||
 			!strings.Contains(note, "grafana.acme.omani.homes written earlier stands and answers in the order "+testRegionA+", "+testRegionB) {
 			t.Fatalf("note %q, err %v", note, err)

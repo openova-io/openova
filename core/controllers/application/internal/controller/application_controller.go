@@ -1369,7 +1369,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	if governed {
 		dnsPrimary = r.filesPrimary(ctx, orgSlug, tenantRepo, tenantBranch, regionfile.OrgLayout, app.GetName(), dnsRegions)
 	}
-	dnsNote, err := r.syncAppDNSItems(ctx, app.GetNamespace()+"/"+app.GetName(), forOrganization(org, appDNSItems(appEndpoints, dnsDomain, dnsPrimary, dnsRegions)), dnsRegions)
+	dnsNote, err := r.syncAppDNSItems(ctx, org, app.GetNamespace()+"/"+app.GetName(), forOrganization(org, appDNSItems(appEndpoints, dnsDomain, dnsPrimary, dnsRegions)), dnsRegions)
 	if err != nil {
 		if errors.Is(err, errRegionFileMoved) {
 			return err // requeue (backoff) and read the file again

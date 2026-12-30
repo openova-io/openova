@@ -260,7 +260,9 @@ func TestIdentityStep_TheManagerRunsTheStepAfterTheDNSStep(t *testing.T) {
 	calls := &callLog{}
 	pdns := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.add(r.Method + " " + r.URL.Path)
-		w.WriteHeader(http.StatusNoContent)
+		if !emptyZone(w, r) {
+			w.WriteHeader(http.StatusNoContent)
+		}
 	}))
 	defer pdns.Close()
 

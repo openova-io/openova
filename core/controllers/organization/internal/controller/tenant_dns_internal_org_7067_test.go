@@ -40,8 +40,8 @@ func TestTenantDNSParent(t *testing.T) {
 // zoneServer is a PowerDNS stub that holds the zones in held and records every
 // request: a GET of a zone answers 200 with the record sets of its last PATCH
 // when held and 404 otherwise (the answer of PowerDNS, measured 2026-11-15 on
-// 5.0.3), a PATCH answers 204. The controller looks for no zone: only the
-// teardown reads the one it deletes from.
+// 5.0.3), a PATCH answers 204. The controller looks for no zone: it
+// reads the one it writes to or deletes from.
 type zoneServer struct {
 	held map[string]bool
 
@@ -64,7 +64,7 @@ func (s *zoneServer) start(t *testing.T) *httptest.Server {
 			s.gets = append(s.gets, zone)
 			if s.held[zone] {
 				w.WriteHeader(http.StatusOK)
-				_, _ = io.WriteString(w, cmp.Or(s.last[zone], `{"name":"`+zone+`"}`))
+				_, _ = io.WriteString(w, cmp.Or(s.last[zone], `{"name":"`+zone+`","rrsets":[]}`))
 				return
 			}
 			w.WriteHeader(http.StatusNotFound)
@@ -127,13 +127,13 @@ func TestReconcileTenantDNS_InternalOrgWritesIntoTheSovereignZone(t *testing.T) 
 	if want := []string{"hw307.omani.works.", "hw307.omani.works."}; !reflect.DeepEqual(s.patches, want) {
 		t.Fatalf("teardown PATCHed zones %v, want %v", s.patches, want)
 	}
-	if want := s.patches[:1]; !reflect.DeepEqual(s.gets, want) {
-		t.Fatalf("GET zones %v, want the zone of the teardown alone %v", s.gets, want)
+	if want := s.patches; !reflect.DeepEqual(s.gets, want) {
+		t.Fatalf("GET zones %v, want the zone written to and no other %v", s.gets, want)
 	}
 }
 
-// A customer Organization has one zone, its pool parent: no GET is made.
-func TestReconcileTenantDNS_CustomerOrgAsksNoZone(t *testing.T) {
+// A customer Organization has one zone, its pool parent: no other is read.
+func TestReconcileTenantDNS_CustomerOrgAsksNoOtherZone(t *testing.T) {
 	s := &zoneServer{held: map[string]bool{"omani.rest.": true}}
 	srv := s.start(t)
 	defer srv.Close()
@@ -143,8 +143,8 @@ func TestReconcileTenantDNS_CustomerOrgAsksNoZone(t *testing.T) {
 	if _, err := r.reconcileTenantDNS(context.Background(), orgWithTenantPublic("omani.rest", "acme")); err != nil {
 		t.Fatalf("reconcileTenantDNS: %v", err)
 	}
-	if len(s.gets) != 0 {
-		t.Fatalf("GET zones %v, want none", s.gets)
+	if want := []string{"omani.rest."}; !reflect.DeepEqual(s.gets, want) {
+		t.Fatalf("GET zones %v, want %v", s.gets, want)
 	}
 	if want := []string{"omani.rest."}; !reflect.DeepEqual(s.patches, want) {
 		t.Fatalf("PATCHed zones %v, want %v", s.patches, want)

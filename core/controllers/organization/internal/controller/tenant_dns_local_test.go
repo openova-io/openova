@@ -81,8 +81,8 @@ func TestReconcileTenantDNS_LocalNamesGoToTheSovereignsOwnPowerDNSOnly(t *testin
 	if want := []string{"omani.homes.", "omani.homes.", "hw307.omani.works.", "hw307.omani.works."}; !reflect.DeepEqual(s.patches, want) {
 		t.Fatalf("PATCHed zones %v, want %v", s.patches, want)
 	}
-	if want := []string{s.patches[0], s.patches[2]}; !reflect.DeepEqual(s.gets, want) {
-		t.Fatalf("zones asked %v, want each once, by its teardown: %v", s.gets, want)
+	if want := s.patches; !reflect.DeepEqual(s.gets, want) {
+		t.Fatalf("zones asked %v, want the one of each change before it: %v", s.gets, want)
 	}
 	// CTL-202: the six names of orgdns.Prefixes, written then deleted.
 	six := func(label, parent string) []string {
@@ -130,7 +130,7 @@ func TestReconcileTenantDNS_TheOneSwitchAloneMovesTheWriterOffTheParent(t *testi
 func TestDNSStep_WritesAndDeletesEveryNameInTheSovereignsOwnPowerDNS(t *testing.T) {
 	var mu sync.Mutex
 	var patches []string
-	last := ""
+	last := `{"rrsets":[]}`
 	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		var body struct {
@@ -169,6 +169,7 @@ func TestDNSStep_WritesAndDeletesEveryNameInTheSovereignsOwnPowerDNS(t *testing.
 		return strings.Join(out, " ")
 	}
 	want := []string{
+		"GET k-local omani.homes.",
 		"PATCH k-local omani.homes. " + names("REPLACE"),
 		"GET k-local omani.homes.",
 		"PATCH k-local omani.homes. " + names("DELETE"),

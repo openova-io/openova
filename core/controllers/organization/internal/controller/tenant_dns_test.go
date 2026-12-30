@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -34,15 +35,15 @@ type capturedPatch struct {
 	path   string
 	apiKey string
 	body   map[string]any
-	// zone answers the GET of the teardown; "" where none is expected.
+	// zone answers the GET before a change; "" is a zone without record sets.
 	zone string
 }
 
 func newPDNSStub(t *testing.T, cap *capturedPatch) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && cap.zone != "" {
-			_, _ = io.WriteString(w, cap.zone)
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, cmp.Or(cap.zone, `{"rrsets":[]}`))
 			return
 		}
 		if r.Method != http.MethodPatch {

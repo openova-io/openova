@@ -37,8 +37,12 @@ package controller
 // first makes this one requeue and read again). A file that is not readable
 // (parseDNSItems) is never written over, as it may hold the items of other
 // Applications: the Application says so in its status and tries again, until
-// the file is restored from its history or deleted; then it is written again
-// from the Applications.
+// the file is restored from its history.
+//
+// The file also names the hostnames whose item was taken out of it
+// (geoFailover.released): the organization controller deletes the records of
+// those names and of no others. So a file that was made anew, which holds only
+// the items of the Applications that were reconciled since, deletes nothing.
 
 import (
 	"context"
@@ -96,7 +100,8 @@ var configMapGVR = schema.GroupVersionResource{Version: "v1", Resource: "configm
 
 // dnsItemsHeader opens the file.
 const dnsItemsHeader = `# Written by the Application controller (ADR-0027 R9). Do not edit: the
-# controller writes this file again from the Applications.
+# controller keeps it. A file that was removed or changed by hand is restored
+# from its history.
 `
 
 // dnsItemsPath is the file of the DNS items in the fleet repository.
@@ -126,8 +131,9 @@ type dnsItemsMeta struct {
 	Labels    map[string]string `json:"labels,omitempty"`
 }
 
-// renderDNSItems renders the file of items, sorted by hostname.
-func renderDNSItems(items []ownedItem) ([]byte, error) {
+// renderDNSItems renders the file of items, sorted by hostname, and of the
+// released hostnames.
+func renderDNSItems(items []ownedItem, released []string) ([]byte, error) {
 	sorted := append([]ownedItem(nil), items...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].item.Hostname < sorted[j].item.Hostname })
 	records := make([]dnsItem, 0, len(sorted))
@@ -136,7 +142,7 @@ func renderDNSItems(items []ownedItem) ([]byte, error) {
 		records = append(records, o.item)
 		owners[o.item.Hostname] = o.owner
 	}
-	values, err := dnsitems.Render(records)
+	values, err := dnsitems.Render(records, released)
 	if err != nil {
 		return nil, err
 	}
@@ -161,40 +167,47 @@ func renderDNSItems(items []ownedItem) ([]byte, error) {
 	return append([]byte(dnsItemsHeader), doc...), nil
 }
 
-// parseDNSItems reads a file renderDNSItems wrote. An item without an
-// owner, or whose hostname is not a valid name, is dropped. A file without the
-// list of items, with another number of items than it says (dnsitems.Parse), or
-// with items and no owners at all, is an error.
-func parseDNSItems(data []byte) ([]ownedItem, error) {
+// parseDNSItems reads a file renderDNSItems wrote: the items and the released
+// hostnames. A file without the list of items, with another number of items than
+// it says (dnsitems.Parse), with a hostname that is not a valid name or stands
+// twice, or whose owners are not one for each item, is an error.
+func parseDNSItems(data []byte) ([]ownedItem, []string, error) {
 	var doc dnsItemsConfigMapDoc
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if doc.Kind != "ConfigMap" || doc.Metadata.Name != dnsItemsConfigMap {
-		return nil, fmt.Errorf("not the ConfigMap %s", dnsItemsConfigMap)
+		return nil, nil, fmt.Errorf("not the ConfigMap %s", dnsItemsConfigMap)
 	}
 	// A file written before the count existed is read, and gets it with the
 	// next write.
-	records, _, err := dnsitems.Parse(doc.Data[dnsItemsValuesKey])
+	list, err := dnsitems.Parse(doc.Data[dnsItemsValuesKey])
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", dnsItemsValuesKey, err)
+		return nil, nil, fmt.Errorf("%s: %w", dnsItemsValuesKey, err)
 	}
 	owners := map[string]string{}
 	if err := yaml.Unmarshal([]byte(doc.Data[dnsItemsOwnersKey]), &owners); err != nil {
-		return nil, err
-	}
-	if len(owners) == 0 && len(records) > 0 {
-		return nil, fmt.Errorf("%s names no owner of the %d items", dnsItemsOwnersKey, len(records))
+		return nil, nil, fmt.Errorf("%s: %w", dnsItemsOwnersKey, err)
 	}
 	var out []ownedItem
-	for _, it := range records {
-		owner := owners[it.Hostname]
-		if owner == "" || dnsItemHostname(it.Hostname) != it.Hostname {
-			continue
+	seen := map[string]bool{}
+	for _, it := range list.Items {
+		host := it.Hostname
+		switch {
+		case dnsItemHostname(host) != host:
+			return nil, nil, fmt.Errorf("%s: %q is not a hostname", dnsItemsValuesKey, host)
+		case seen[host]:
+			return nil, nil, fmt.Errorf("%s: two items for %s", dnsItemsValuesKey, host)
+		case owners[host] == "":
+			return nil, nil, fmt.Errorf("%s names no owner of the item %s", dnsItemsOwnersKey, host)
 		}
-		out = append(out, ownedItem{item: it, owner: owner})
+		seen[host] = true
+		out = append(out, ownedItem{item: it, owner: owners[host]})
 	}
-	return out, nil
+	if len(owners) != len(out) {
+		return nil, nil, fmt.Errorf("%s names %d owners, %s holds %d items", dnsItemsOwnersKey, len(owners), dnsItemsValuesKey, len(out))
+	}
+	return out, list.Released, nil
 }
 
 // dnsItemHostname normalises a hostname; "" when it is not a DNS name of
@@ -280,12 +293,66 @@ func appDNSItems(eps []endpoints.Endpoint, domain, primary string, placed []stri
 }
 
 // forOrganization names org in items as the Organization their records are
-// written for.
+// written for, by its mark in the zone.
 func forOrganization(org *unstructured.Unstructured, items []dnsItem) []dnsItem {
 	for i := range items {
-		items[i].Organization = org.GetName()
+		items[i].Organization = dnsitems.Mark(org.GetName())
 	}
 	return items
+}
+
+// domainNotOwn says why the names below the public domain of org are not known
+// to be its own, "" when they are: another Organization has the same domain, and
+// the DNS step of org did not end with its own records at it (DNSReady of the
+// present generation). Of two such Organizations only the one that holds the
+// records gets items.
+func (r *Reconciler) domainNotOwn(ctx context.Context, org *unstructured.Unstructured) (string, error) {
+	domain := orgPublicDomain(org, r.Cfg.SovereignFQDN)
+	if domain == "" {
+		return "", nil
+	}
+	orgs, err := r.Dynamic.Resource(OrganizationGVR).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", fmt.Errorf("list the Organizations that may have the domain %s too: %w", domain, err)
+	}
+	for i := range orgs.Items {
+		other := &orgs.Items[i]
+		if other.GetName() == org.GetName() || orgPublicDomain(other, r.Cfg.SovereignFQDN) != domain {
+			continue
+		}
+		seen, _, _ := unstructured.NestedInt64(org.Object, "status", "observedGeneration")
+		conditions, _, _ := unstructured.NestedSlice(org.Object, "status", "conditions")
+		for _, c := range conditions {
+			m, _ := c.(map[string]interface{})
+			if m["type"] == "DNSReady" && m["status"] == "True" && seen == org.GetGeneration() {
+				return "", nil
+			}
+		}
+		return fmt.Sprintf("Organization %s has the domain %s too, and DNSReady of Organization %s does not say that the names are its own", other.GetName(), domain, org.GetName()), nil
+	}
+	return "", nil
+}
+
+// releasedNames are the hostnames whose records may go once the items cur of
+// the file become next: the ones released before and those of the items that are
+// taken out, without the names that have an item again.
+func releasedNames(released []string, cur, next []ownedItem) []string {
+	names := map[string]bool{}
+	for _, host := range released {
+		names[host] = true
+	}
+	for _, o := range cur {
+		names[o.item.Hostname] = true
+	}
+	for _, o := range next {
+		delete(names, o.item.Hostname)
+	}
+	out := make([]string, 0, len(names))
+	for host := range names {
+		out = append(out, host)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // mergeDNSItems replaces the items of owner with want. A hostname another
@@ -332,8 +399,9 @@ func (r *Reconciler) syncDNSItems(ctx context.Context, owner string, want []dnsI
 		return fmt.Errorf("read %s: %w", path, err)
 	}
 	var cur []ownedItem
+	var released []string
 	if !absent {
-		if cur, err = parseDNSItems(data); err != nil {
+		if cur, released, err = parseDNSItems(data); err != nil {
 			return dnsItemsUnreadable(path, err)
 		}
 	}
@@ -345,7 +413,8 @@ func (r *Reconciler) syncDNSItems(ctx context.Context, owner string, want []dnsI
 		// (reconcilePlatformRegionFiles), which also ensure this file.
 		sha = gitwrite.AbsentSHA
 	}
-	next, err := renderDNSItems(mergeDNSItems(cur, owner, want))
+	items := mergeDNSItems(cur, owner, want)
+	next, err := renderDNSItems(items, releasedNames(released, cur, items))
 	if err != nil {
 		return err
 	}
@@ -367,7 +436,7 @@ func (r *Reconciler) syncDNSItems(ctx context.Context, owner string, want []dnsI
 
 // dnsItemsUnreadable is the error of a file that stands and is not readable.
 func dnsItemsUnreadable(path string, err error) error {
-	return fmt.Errorf("the file %s is not readable, so it is not written over: %w; restore it from its history, or delete it and it is written again from the Applications", path, err)
+	return fmt.Errorf("the file %s is not readable, so it is not written over: %w; restore it from its history", path, err)
 }
 
 // writesDNSItems: a Sovereign of one region has no items.
@@ -480,7 +549,7 @@ func (r *Reconciler) standingDNSItems(ctx context.Context) ([]ownedItem, error) 
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	items, err := parseDNSItems(data)
+	items, _, err := parseDNSItems(data)
 	if err != nil {
 		return nil, dnsItemsUnreadable(path, err)
 	}
@@ -500,18 +569,25 @@ func (r *Reconciler) dnsItemsRepo() gitwrite.Repo {
 }
 
 // syncAppDNSItems writes the items of the Application owner, or takes them
-// away when it has none (one region, or no name). With an address missing it
-// writes no item and changes no standing one, and returns what the status of
+// away when it has none (one region, or no name). With an address missing, or
+// with names that are not known to be those of its Organization org
+// (domainNotOwn), it writes no item and changes no standing one, and returns what the status of
 // the Application says about it: also that an item of it still stands, whose
 // regions are the ones of the placement it was written for.
-func (r *Reconciler) syncAppDNSItems(ctx context.Context, owner string, want []dnsItem, placed []string) (note string, err error) {
+func (r *Reconciler) syncAppDNSItems(ctx context.Context, org *unstructured.Unstructured, owner string, want []dnsItem, placed []string) (note string, err error) {
 	if len(want) == 0 || !r.writesDNSItems() {
 		return "", r.syncDNSItems(ctx, owner, want, true)
 	}
 	missing, err := r.regionsWithoutDoor(ctx, placed)
+	notOwn := ""
+	if err == nil {
+		notOwn, err = r.domainNotOwn(ctx, org)
+	}
 	switch {
 	case err != nil:
 		note = dnsItemsNotWritten + err.Error()
+	case notOwn != "":
+		note = dnsItemsNotWritten + notOwn
 	case len(missing) > 0:
 		note = dnsItemsNotWritten + "the network registry publishes no console address for " + strings.Join(missing, ", ")
 	default:

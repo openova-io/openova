@@ -76,6 +76,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	"github.com/openova-io/openova/core/controllers/pkg/dnsitems"
 	"github.com/openova-io/openova/core/controllers/pkg/orgdns"
 )
 
@@ -122,7 +123,11 @@ type poolDNSRecord struct {
 //     ZoneNotServed (that PowerDNS does not hold the zone: the pool domain was
 //     not given to it), DNSItemsUnknown (which names the DNS engine writes is
 //     not readable, tenant_dns_items.go), LabelNotAllowed (the label of the
-//     Organization holds a dot) or PowerDNSError;
+//     Organization holds a dot), NameHeldByAnotherOrganization (one of its names
+//     is another Organization's, tenant_dns_holder.go),
+//     NameHeldByAFailoverRecord (a failover record stands at one of its names
+//     that no DNS item of its own claims or released), OrganizationsUnknown
+//     (whether another one has the same names is not readable) or PowerDNSError;
 //   - Unknown, NotAttempted: the Organization has no names of its own, or the
 //     pass stopped before the step. Never True from a step that did not write.
 const (
@@ -136,6 +141,9 @@ const (
 	dnsReasonPowerDNSError  = "PowerDNSError"
 	dnsReasonItemsUnknown   = "DNSItemsUnknown"
 	dnsReasonLabel          = "LabelNotAllowed"
+	dnsReasonNameHeld       = "NameHeldByAnotherOrganization"
+	dnsReasonFailoverHeld   = "NameHeldByAFailoverRecord"
+	dnsReasonOrgsUnknown    = "OrganizationsUnknown"
 )
 
 // dottedLabel says why an Organization whose label holds a dot has no names:
@@ -255,19 +263,34 @@ func (r *Reconciler) tenantDNS(ctx context.Context, org *orgapi.Organization) (o
 	// current console-ELB IP.
 	// The names come from core/controllers/pkg/orgdns, the function the wipe of
 	// the parent's engine uses to release them.
-	rrsets := ownRecordSets(org.Name, names, consoleIP)
+	mark := dnsitems.Mark(org.Name)
+	rrsets := ownRecordSets(mark, names, consoleIP)
 
 	// A name a DNS item claims has the DNS engine as its one writer (CTL-824).
-	claimed, hasItems, err := r.claimedNames(ctx)
+	items, err := r.dnsItemNames(ctx)
 	if err != nil {
 		return dnsCondition("False", dnsReasonItemsUnknown, err.Error()), err
 	}
+	others, older, err := r.sameDomain(ctx, org)
+	if err != nil {
+		return dnsCondition("False", dnsReasonOrgsUnknown, err.Error()), err
+	}
+	// The zone is read before every write: whose a standing record set is says
+	// its mark alone (tenant_dns_holder.go).
 	var left []string
-	if hasItems {
-		var held zoneSets
-		if held, err = r.readZoneSets(ctx, local, zone, subdomain+"."+parentDomain); err == nil {
-			rrsets, left = besideTheEngine(org.Name, rrsets, claimed, held)
+	var heldAs, heldBy string
+	held, err := r.readZoneSets(ctx, local, zone, subdomain+"."+parentDomain)
+	if err == nil {
+		foreign, unclaimed, own := heldNames(mark, names, items, held)
+		if older != "" && !own {
+			err := fmt.Errorf("the domain %s.%s is the one of Organization %s too, which is older: nothing is written for %s", subdomain, parentDomain, older, org.Name)
+			if len(foreign) > 0 {
+				err = fmt.Errorf("%w; standing: %s", err, strings.Join(foreign, ", "))
+			}
+			return dnsCondition("False", dnsReasonNameHeld, err.Error()), err
 		}
+		heldAs, heldBy = heldReason(foreign, unclaimed)
+		rrsets, left = besideTheEngine(mark, rrsets, items, held, len(others) > 0)
 	}
 	if err == nil && len(rrsets) > 0 {
 		err = r.patchPoolZone(ctx, local.url, local.key, zone, rrsets)
@@ -292,7 +315,7 @@ func (r *Reconciler) tenantDNS(ctx context.Context, org *orgapi.Organization) (o
 		}
 	}
 	for _, fqdn := range names {
-		if claimed[canonicalName(fqdn)] {
+		if items.claimedBy(mark, fqdn) {
 			follow++
 		}
 	}
@@ -301,11 +324,17 @@ func (r *Reconciler) tenantDNS(ctx context.Context, org *orgapi.Organization) (o
 	if follow > 0 {
 		message += fmt.Sprintf("; %d names follow their Application's Primary and are written by the DNS engine", follow)
 	}
-	return dnsCondition("True", dnsReasonWritten, message+leftStanding(left)), nil
+	message += leftStanding(left)
+	if heldAs != "" {
+		err := errors.New(heldBy + "; " + message)
+		return dnsCondition("False", heldAs, err.Error()), err
+	}
+	return dnsCondition("True", dnsReasonWritten, message), nil
 }
 
-// ownRecordSets are the A-records of the DNS step of org, with its mark.
-func ownRecordSets(org string, names []string, consoleIP string) []poolDNSRRSet {
+// ownRecordSets are the A-records of the DNS step of the Organization with this
+// mark.
+func ownRecordSets(mark string, names []string, consoleIP string) []poolDNSRRSet {
 	rrsets := make([]poolDNSRRSet, 0, len(names))
 	for _, fqdn := range names {
 		rrsets = append(rrsets, poolDNSRRSet{
@@ -314,7 +343,7 @@ func ownRecordSets(org string, names []string, consoleIP string) []poolDNSRRSet 
 			TTL:        poolDNSTTL,
 			ChangeType: "REPLACE",
 			Records:    []poolDNSRecord{{Content: consoleIP, Disabled: false}},
-			Comments:   ownerMark(org),
+			Comments:   ownerMark(mark),
 		})
 	}
 	return rrsets
@@ -326,8 +355,8 @@ func ownRecordSets(org string, names []string, consoleIP string) []poolDNSRRSet 
 // is deleted — otherwise the stale records survive the Org and a later
 // re-prov of the same slug points at a DEAD console-ELB IP (#4459). It reads
 // the zone first and deletes (PATCH changetype=DELETE) only what carries this
-// Organization's mark, or no mark and exactly what the step would write; the
-// log names every other record set it finds below the Organization's domain.
+// Organization's mark, or no mark and exactly what the step would write (with
+// another Organization of the same domain the mark alone counts); the log names every other record set it finds below the Organization's domain.
 // Returns (changed, err). An Org without a pool parentDomain has only the
 // records of the DNS engine to remove. No-op (false, nil) when the names are
 // not local: this Sovereign holds no key to the
@@ -364,14 +393,19 @@ func (r *Reconciler) teardownTenantDNS(ctx context.Context, org *orgapi.Organiza
 
 	// The records of the DNS engine go with the Organization, claimed or not;
 	// but as long as the items are unknown, none is deleted.
-	if _, _, err := r.claimedNames(ctx); err != nil {
+	if _, err := r.dnsItemNames(ctx); err != nil {
+		return false, err
+	}
+	others, _, err := r.sameDomain(ctx, org)
+	if err != nil {
 		return false, err
 	}
 	held, err := r.readZoneSets(ctx, local, zone, subdomain+"."+parentDomain)
 	if err != nil {
 		return false, fmt.Errorf("read pool zone %q for %q: %w", parentDomain, subdomain, err)
 	}
-	rrsets, left := ownSets(org.Name, ownRecordSets(org.Name, names, r.tenantConsoleLBIPv4()), held)
+	mark := dnsitems.Mark(org.Name)
+	rrsets, left := ownSets(mark, ownRecordSets(mark, names, r.tenantConsoleLBIPv4()), held, len(others) > 0)
 	if len(left) > 0 {
 		r.Log.Info("tenant-dns teardown"+leftStanding(left), "organization", org.Name)
 	}

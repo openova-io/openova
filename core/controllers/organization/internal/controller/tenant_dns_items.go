@@ -6,13 +6,17 @@
 // ConfigMap, so the DNS step of the Organization (tenant_dns.go) leaves a
 // claimed name alone and takes it back when its item goes.
 //
+// That no item claims a name does not say that its record may go: the list may
+// have been made anew. A failover record is deleted only when the list names it
+// as released (dnsitems.List), by an Organization whose mark it carries.
+//
 // A read that fails is never "no item": the step writes nothing, what the
 // PowerDNS holds stays, and the pass is retried. Only a ConfigMap that does
 // exist means that no name is claimed, as on a Sovereign of one region; a list
 // of items that is missing, cut short or empty without saying so is unknown.
 //
 // Every record set of an Organization carries the mark of its owner: a comment
-// with the content dnsitems.OwnerMark and the Organization's name as account,
+// with the content dnsitems.OwnerMark and dnsitems.Mark of its name as account,
 // the field `comments` of a record set in the API of the PowerDNS. The step and
 // the hook of the engine write it with the records, and a record set is deleted
 // only when its mark names this Organization (zoneSet.deletable).
@@ -53,56 +57,73 @@ const (
 // (platform/powerdns/chart/templates/zone-bootstrap-job.yaml).
 const failoverRecordForm = "ifportup("
 
-// claimedNames returns the names DNS items hold, each with one trailing dot
-// and in lower case, and whether the Sovereign has DNS items at all.
-func (r *Reconciler) claimedNames(ctx context.Context) (map[string]bool, bool, error) {
+// itemNames is what the DNS items say about names, each with one trailing dot
+// and in lower case. The zero value says nothing: no name is claimed and none
+// was released.
+type itemNames struct {
+	exist    bool              // the Sovereign has a list of items
+	claimed  map[string]string // name -> the Organization's mark in its item, "" in an item without one
+	released map[string]bool
+}
+
+// claimedBy says whether an item of the Organization with this mark holds name.
+func (n itemNames) claimedBy(mark, name string) bool {
+	of, ok := n.claimed[canonicalName(name)]
+	return ok && (of == "" || of == mark)
+}
+
+// dnsItemNames reads the DNS items.
+func (r *Reconciler) dnsItemNames(ctx context.Context) (itemNames, error) {
 	if r.DNSItemsReader == nil {
-		return nil, false, nil
+		return itemNames{}, nil
 	}
 	var cm corev1.ConfigMap
 	err := r.DNSItemsReader.Get(ctx, client.ObjectKey{Namespace: dnsItemsNamespace, Name: dnsItemsName}, &cm)
 	if apierrors.IsNotFound(err) {
-		return nil, false, nil
+		return itemNames{}, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("read the DNS items %s/%s: %w", dnsItemsNamespace, dnsItemsName, err)
+		return itemNames{}, fmt.Errorf("read the DNS items %s/%s: %w", dnsItemsNamespace, dnsItemsName, err)
 	}
 	raw, ok := cm.Data[dnsItemsKey]
 	if !ok {
-		return nil, false, fmt.Errorf("the DNS items %s/%s have no key %s", dnsItemsNamespace, dnsItemsName, dnsItemsKey)
+		return itemNames{}, fmt.Errorf("the DNS items %s/%s have no key %s", dnsItemsNamespace, dnsItemsName, dnsItemsKey)
 	}
-	records, counted, err := dnsitems.Parse(raw)
-	if err == nil && len(records) == 0 && !counted {
+	list, err := dnsitems.Parse(raw)
+	if err == nil && len(list.Items) == 0 && !list.Counted {
 		// Written before the count existed; the next pass of the application
 		// controller adds it.
 		err = errors.New("geoFailover.records is empty and geoFailover.count does not say so")
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("the DNS items %s/%s are not readable: %w", dnsItemsNamespace, dnsItemsName, err)
+		return itemNames{}, fmt.Errorf("the DNS items %s/%s are not readable: %w", dnsItemsNamespace, dnsItemsName, err)
 	}
-	claimed := map[string]bool{}
-	for i, rec := range records {
-		if strings.TrimSpace(rec.Hostname) == "" {
-			return nil, false, fmt.Errorf("the DNS items %s/%s: record %d names no host", dnsItemsNamespace, dnsItemsName, i)
+	out := itemNames{exist: true, claimed: map[string]string{}, released: map[string]bool{}}
+	for _, it := range list.Items {
+		out.claimed[canonicalName(it.Hostname)] = it.Organization
+	}
+	for _, host := range list.Released {
+		if _, claimed := out.claimed[canonicalName(host)]; !claimed {
+			out.released[canonicalName(host)] = true
 		}
-		claimed[canonicalName(rec.Hostname)] = true
 	}
-	return claimed, true, nil
+	return out, nil
 }
 
 func canonicalName(name string) string {
 	return strings.ToLower(poolZoneCanonical(strings.TrimSpace(name)))
 }
 
-// ownerMark is the comment of every record set written for the Organization org.
-func ownerMark(org string) []poolDNSComment {
-	return []poolDNSComment{{Content: dnsitems.OwnerMark, Account: org}}
+// ownerMark is the comment of every record set written for the Organization
+// with this mark.
+func ownerMark(mark string) []poolDNSComment {
+	return []poolDNSComment{{Content: dnsitems.OwnerMark, Account: mark}}
 }
 
 // zoneSet is a record set that stands in the zone.
 type zoneSet struct {
 	poolDNSRRSet
-	owner string // the Organization its mark names, "" without a mark
+	owner string // the mark of its Organization, "" without one; two different marks are nobody's
 }
 
 // failover says whether the set is in the form the engine's hook writes.
@@ -118,21 +139,26 @@ func (s zoneSet) failover() bool {
 	return false
 }
 
-// deletable says whether the set is org's to delete: its mark names org, or it
-// has no mark and equals want, what the step would write (a record of a
-// controller before the mark existed). Nil want: only the mark counts.
-func (s zoneSet) deletable(org string, want *poolDNSRRSet) bool {
+// deletable says whether the set may be deleted by the Organization with this
+// mark: it carries the mark, or it has none and equals want, what the step would
+// write (a record of a controller before the mark existed). Nil want: only the
+// mark counts.
+func (s zoneSet) deletable(mark string, want *poolDNSRRSet) bool {
 	if s.owner != "" || want == nil {
-		return s.owner == org && org != ""
+		return s.owner == mark && mark != ""
 	}
 	return s.TTL == want.TTL && len(want.Records) > 0 && slices.Equal(s.Records, want.Records)
 }
 
-// label names the set and its owner for a person.
-func (s zoneSet) label() string {
-	of := "no owner's mark"
-	if s.owner != "" {
-		of = "of Organization " + s.owner
+// label names the set and its owner for a person who looks at the Organization
+// with this mark.
+func (s zoneSet) label(mark string) string {
+	of := "of Organization " + s.owner
+	switch s.owner {
+	case "":
+		of = "no owner's mark"
+	case mark:
+		of = "this Organization's, its item was not released"
 	}
 	return fmt.Sprintf("%s %s (%s)", s.Name, s.Type, of)
 }
@@ -142,9 +168,6 @@ func (s zoneSet) label() string {
 type zoneSets map[string]zoneSet
 
 func zoneKey(kind, name string) string { return kind + " " + canonicalName(name) }
-
-// failoverAt says whether a record in the form of the engine's stands at name.
-func (z zoneSets) failoverAt(name string) bool { return z[zoneKey("LUA", name)].failover() }
 
 // readZoneSets reads the A and LUA record sets of the zone below subtree.
 func (r *Reconciler) readZoneSets(ctx context.Context, local localOrgDNSTarget, zone, subtree string) (zoneSets, error) {
@@ -177,6 +200,9 @@ func (r *Reconciler) readZoneSets(ctx context.Context, local localOrgDNSTarget, 
 	if err := json.NewDecoder(resp.Body).Decode(&held); err != nil {
 		return nil, fmt.Errorf("powerdns GET: decode the zone: %w", err)
 	}
+	if held.RRSets == nil {
+		return nil, errors.New("powerdns GET: the answer holds no list of record sets")
+	}
 	below := "." + canonicalName(subtree)
 	out := zoneSets{}
 	for _, set := range held.RRSets {
@@ -185,8 +211,12 @@ func (r *Reconciler) readZoneSets(ctx context.Context, local localOrgDNSTarget, 
 		}
 		s := zoneSet{poolDNSRRSet: set}
 		for _, c := range set.Comments {
-			if c.Content == dnsitems.OwnerMark {
+			switch {
+			case c.Content != dnsitems.OwnerMark || c.Account == s.owner:
+			case s.owner == "":
 				s.owner = c.Account
+			default:
+				s.owner += " and " + c.Account
 			}
 		}
 		out[zoneKey(set.Type, set.Name)] = s
@@ -200,43 +230,47 @@ func (r *Reconciler) readZoneSets(ctx context.Context, local localOrgDNSTarget, 
 //   - a claimed name is left alone; the Organization's own A-record that still
 //     stands beside the engine's record is deleted, as one name must not answer
 //     from both;
-//   - the engine's record of a name no item claims any more is deleted in the
+//   - the engine's record of a name the items name as released is deleted in the
 //     same request that writes the Organization's own record again. The names
 //     the step does not write itself are then answered by its wildcard.
 //
-// Only a record set that is this Organization's to delete is deleted. Any other
-// one stays, no A-record is written beside it, and left names it.
-func besideTheEngine(org string, rrsets []poolDNSRRSet, claimed map[string]bool, held zoneSets) (out []poolDNSRRSet, left []string) {
+// Only a record set that is this Organization's to delete is deleted, and none
+// with the mark of another one is written over (heldNames). Any other one stays,
+// no A-record is written beside it, and left names it. shared: another
+// Organization has the same domain, so only a mark says whose a set is.
+func besideTheEngine(mark string, rrsets []poolDNSRRSet, items itemNames, held zoneSets, shared bool) (out []poolDNSRRSet, left []string) {
 	kept := map[string]bool{}
 	for _, set := range held {
 		name := canonicalName(set.Name)
 		switch {
-		case !set.failover() || claimed[name]:
-		case set.deletable(org, nil):
+		case !set.failover() || items.claimedBy(mark, name):
+		case items.released[name] && set.deletable(mark, nil):
 			out = append(out, poolDNSRRSet{Name: name, Type: "LUA", ChangeType: "DELETE"})
 		default:
 			kept[name] = true
-			if set.owner == "" {
-				left = append(left, set.label())
+			if set.owner == "" || set.owner == mark {
+				left = append(left, set.label(mark))
 			}
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	for _, set := range rrsets {
-		name := canonicalName(set.Name)
-		standing, stands := held[zoneKey("A", name)]
+	for i := range rrsets {
+		set := &rrsets[i]
+		standing, stands := held[zoneKey("A", set.Name)]
+		foreign := stands && standing.owner != "" && standing.owner != mark
+		want := set
+		if shared {
+			want = nil
+		}
 		switch {
-		case kept[name]:
-			if other := held[zoneKey("LUA", name)]; other.owner != "" {
-				left = append(left, other.label())
-			}
-		case !claimed[name]:
-			out = append(out, set)
-		case !held.failoverAt(name) || !stands:
-		case standing.deletable(org, &set):
+		case kept[canonicalName(set.Name)] || foreign:
+		case !items.claimedBy(mark, set.Name):
+			out = append(out, *set)
+		case !held[zoneKey("LUA", set.Name)].failover() || !stands:
+		case standing.deletable(mark, want):
 			out = append(out, poolDNSRRSet{Name: set.Name, Type: "A", TTL: set.TTL, ChangeType: "DELETE"})
 		default:
-			left = append(left, standing.label())
+			left = append(left, standing.label(mark))
 		}
 	}
 	sort.Strings(left)
@@ -244,21 +278,35 @@ func besideTheEngine(org string, rrsets []poolDNSRRSet, claimed map[string]bool,
 }
 
 // ownSets are the deletes of the record sets that are this Organization's: the
-// engine's below its domain, and those of rrsets, the A-records of the step.
-// left names the ones that stand there and are not.
-func ownSets(org string, rrsets []poolDNSRRSet, held zoneSets) (out []poolDNSRRSet, left []string) {
-	out, left = besideTheEngine(org, nil, nil, held)
-	for _, set := range rrsets {
-		standing, stands := held[zoneKey("A", set.Name)]
+// engine's below its domain, claimed or not, and those of rrsets, the A-records
+// of the step. left names the ones that stand there and are not.
+func ownSets(mark string, rrsets []poolDNSRRSet, held zoneSets, shared bool) (out []poolDNSRRSet, left []string) {
+	out, left = engineSets(mark, held)
+	for i := range rrsets {
+		standing, stands := held[zoneKey("A", rrsets[i].Name)]
+		want := &rrsets[i]
+		if shared {
+			want = nil
+		}
 		switch {
 		case !stands:
-		case standing.deletable(org, &set):
-			out = append(out, poolDNSRRSet{Name: set.Name, Type: "A", TTL: set.TTL, ChangeType: "DELETE"})
+		case standing.deletable(mark, want):
+			out = append(out, poolDNSRRSet{Name: rrsets[i].Name, Type: "A", TTL: rrsets[i].TTL, ChangeType: "DELETE"})
 		default:
-			left = append(left, standing.label())
+			left = append(left, standing.label(mark))
 		}
 	}
 	return out, left
+}
+
+// engineSets are the deletes of every failover record with this mark, for the
+// end of the Organization; left names the ones without any mark.
+func engineSets(mark string, held zoneSets) (out []poolDNSRRSet, left []string) {
+	all := itemNames{released: map[string]bool{}}
+	for _, set := range held {
+		all.released[canonicalName(set.Name)] = true
+	}
+	return besideTheEngine(mark, nil, all, held, false)
 }
 
 // leftStanding is the sentence of the record sets a pass did not touch, "" for
@@ -267,13 +315,13 @@ func leftStanding(left []string) string {
 	if len(left) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("; %d record sets without this Organization's mark stand below its domain and are left as they are, delete them by hand when nobody needs them: %s", len(left), strings.Join(left, ", "))
+	return fmt.Sprintf("; %d record sets stand below its domain that are not known to be this Organization's to delete, they are left as they are, delete them by hand when nobody needs them: %s", len(left), strings.Join(left, ", "))
 }
 
 // releaseFailoverNames removes the engine's records of an Organization that has
 // no names of its own: the ones below `<label>.<Sovereign>`, the domain the
 // endpoints of its Applications have then. A pass removes those whose item
-// went; all removes every one, for the end of the Organization. It writes no
+// was released; all removes every one, for the end of the Organization. It writes no
 // address: the names are then answered by the wildcard of the Sovereign.
 //
 // It returns whether it removed a record, the sentence of the records it left
@@ -286,11 +334,11 @@ func (r *Reconciler) releaseFailoverNames(ctx context.Context, orgName string, o
 	if !local.on || label == "" || !strings.Contains(zone, ".") {
 		return false, "", "", nil
 	}
-	claimed, hasItems, err := r.claimedNames(ctx)
+	items, err := r.dnsItemNames(ctx)
 	if err != nil {
 		return false, "", dnsReasonItemsUnknown, err
 	}
-	if !hasItems {
+	if !items.exist {
 		return false, "", "", nil
 	}
 	if local.key == "" {
@@ -303,10 +351,11 @@ func (r *Reconciler) releaseFailoverNames(ctx context.Context, orgName string, o
 	if err != nil {
 		return false, "", dnsReasonPowerDNSError, fmt.Errorf("read zone %q for %q: %w", zone, label, err)
 	}
+	mark := dnsitems.Mark(orgName)
+	stale, others := besideTheEngine(mark, nil, items, held, false)
 	if all {
-		claimed = nil
+		stale, others = engineSets(mark, held)
 	}
-	stale, others := besideTheEngine(orgName, nil, claimed, held)
 	left = leftStanding(others)
 	if len(stale) == 0 {
 		return false, left, "", nil

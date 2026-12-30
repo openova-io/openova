@@ -11,14 +11,50 @@ import (
 // A list Render wrote is read back whole, an empty one too, and says so.
 func TestRenderedItemsAreReadBack(t *testing.T) {
 	for _, items := range [][]Item{{}, {{Hostname: "shop.acme.example.org", Organization: "acme", Door: "console", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}}} {
-		raw, err := Render(items)
-		if err != nil {
-			t.Fatal(err)
+		for _, released := range [][]string{nil, {"old.acme.example.org"}} {
+			raw, err := Render(items, released)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Parse(string(raw))
+			if want := (List{Items: items, Released: released, Counted: true}); err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s read back as %+v, %v", raw, got, err)
+			}
 		}
-		got, counted, err := Parse(string(raw))
-		if err != nil || !counted || !reflect.DeepEqual(got, items) {
-			t.Errorf("%s read back as %v, counted %v, %v", raw, got, counted, err)
+	}
+}
+
+// Values that end early release no name before their items are whole.
+func TestValuesThatEndEarlyReleaseNothingBeforeTheItemsAreWhole(t *testing.T) {
+	items := []Item{{Hostname: "a.acme.example.org", Regions: []string{"a", "b"}}, {Hostname: "b.acme.example.org", Regions: []string{"a", "b"}}}
+	raw, err := Render(items, []string{"old.acme.example.org"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range raw {
+		if got, err := Parse(string(raw[:i])); err == nil && len(got.Released) > 0 && !reflect.DeepEqual(got.Items, items) {
+			t.Fatalf("%d bytes read as %+v", i, got)
 		}
+	}
+}
+
+// Mark fits the column of the zone's database, is the name where that fits, and
+// differs for two names with the same beginning.
+func TestMark(t *testing.T) {
+	forty := strings.Repeat("a", 40)
+	if got := Mark(forty); got != forty {
+		t.Errorf("Mark of 40 characters = %q", got)
+	}
+	one, two := Mark(forty+"-one"), Mark(forty+"-two")
+	if len(one) != 40 || len(two) != 40 || one == two || one != Mark(forty+"-one") || !strings.HasPrefix(one, "aaaa") {
+		t.Errorf("Mark = %q and %q", one, two)
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "platform", "powerdns", "chart", "templates", "cnpg-cluster.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(string(raw)), " "), "account VARCHAR(40) DEFAULT NULL, comment ") {
+		t.Error("comments.account is no longer VARCHAR(40)")
 	}
 }
 
@@ -39,22 +75,23 @@ func TestParseTellsAnEmptyListFromAMissingOne(t *testing.T) {
 		"geoFailover: {records: null}":         {err: "missing"},
 		"geoFailover: {count: 0}":              {err: "missing"},
 		"geoFailover: {count: 2, records: []}": {err: "count says 2"},
-		"geoFailover: {count: 0, records: " + one + "}": {err: "count says 0"},
+		"geoFailover: {count: 0, records: " + one + "}":       {err: "count says 0"},
+		"geoFailover: {count: 1, records: [{hostname: ' '}]}": {err: "names no host"},
 		"geoFailover: [":                                {err: "yaml"},
 		"geoFailover: {count: 0, records: []}":          {counted: true},
 		"geoFailover: {count: 1, records: " + one + "}": {items: 1, counted: true},
 		"geoFailover: {records: []}":                    {},
 		"geoFailover: {records: " + one + "}":           {items: 1},
 	} {
-		items, counted, err := Parse(raw)
+		got, err := Parse(raw)
 		if want.err != "" {
-			if err == nil || !strings.Contains(err.Error(), want.err) || items != nil {
-				t.Errorf("%q: items %v, error %v; want an error with %q", raw, items, err, want.err)
+			if err == nil || !strings.Contains(err.Error(), want.err) || got.Items != nil {
+				t.Errorf("%q: %+v, error %v; want an error with %q", raw, got, err, want.err)
 			}
 			continue
 		}
-		if err != nil || len(items) != want.items || counted != want.counted {
-			t.Errorf("%q: %d items, counted %v, %v", raw, len(items), counted, err)
+		if err != nil || len(got.Items) != want.items || got.Counted != want.counted {
+			t.Errorf("%q: %+v, %v", raw, got, err)
 		}
 	}
 }
