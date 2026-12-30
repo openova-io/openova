@@ -289,7 +289,8 @@ func readContracts(tree fs.FS, schema *jsonschema.Schema) (map[string]contractFi
 }
 
 // checkBlueprint: each provides and requires entry names a contract file and one of its versions; no
-// capability is provided twice and no alias required twice.
+// capability is provided twice and no alias required twice; a requires entry names a service account only where
+// its kind can keep a binding for one (Requirement.CheckServiceAccount).
 func checkBlueprint(rel string, bp blueprintFile, contracts map[string]contractFile) []string {
 	var errs []string
 	known := func(field, capability, version string) {
@@ -320,6 +321,9 @@ func checkBlueprint(rel string, bp blueprintFile, contracts map[string]contractF
 		}
 		aliases[r.Alias] = true
 		known("requires", r.Capability, r.Contract)
+		if err := r.CheckServiceAccount(""); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: spec.requires: %v", rel, err))
+		}
 	}
 	return errs
 }

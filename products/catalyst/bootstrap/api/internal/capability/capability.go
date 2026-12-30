@@ -13,7 +13,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"sort"
+	"strconv"
+	"strings"
 )
 
 // Contract is one version of one capability.
@@ -57,6 +61,60 @@ type Requirement struct {
 	Contract   string `json:"contract" yaml:"contract"`
 	Alias      string `json:"alias" yaml:"alias"`
 	Optional   bool   `json:"optional,omitempty" yaml:"optional,omitempty"`
+	// ServiceAccount is the one service account of the consumer that reads the binding; empty: every service
+	// account of the consumer's namespace reads it. CheckServiceAccount says which kinds offer it.
+	ServiceAccount string `json:"serviceAccount,omitempty" yaml:"serviceAccount,omitempty"`
+}
+
+// The one kind whose binding can belong to one service account: PostgreSQL in the cluster.
+const (
+	accountCapability     = "postgres"
+	accountImplementation = "bp-postgres"
+)
+
+// lastWithoutAccounts is the last released chart of accountImplementation that refuses a binding for one service
+// account: every release after it keeps one. An installed Application stays on its version until its own update.
+var lastWithoutAccounts = []int{0, 2, 54}
+
+// KeepsAccountBindings reports whether accountImplementation at this version keeps a binding for one service
+// account. A version it cannot read does not.
+func KeepsAccountBindings(version string) bool {
+	core, _, _ := strings.Cut(version, "-")
+	parts := strings.Split(core, ".")
+	if len(parts) != len(lastWithoutAccounts) {
+		return false
+	}
+	numbers := make([]int, len(parts))
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return false
+		}
+		numbers[i] = n
+	}
+	return slices.Compare(numbers, lastWithoutAccounts) > 0
+}
+
+var serviceAccountName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+
+// CheckServiceAccount refuses a serviceAccount of a requires entry whose kind cannot keep a binding for one
+// service account, and one that is not a service account's name. implementation is the Blueprint that serves
+// the entry, or empty where it is not chosen yet (the check of the tree). An entry without a serviceAccount
+// always passes.
+func (r Requirement) CheckServiceAccount(implementation string) error {
+	switch {
+	case r.ServiceAccount == "":
+		return nil
+	case !serviceAccountName.MatchString(r.ServiceAccount):
+		return fmt.Errorf("serviceAccount %q of %q is not the name of a service account (lower-case letters, digits and '-', at most 63)", r.ServiceAccount, r.Alias)
+	case r.Capability != accountCapability:
+		return fmt.Errorf("%q names the service account %s, and a binding of the capability %s cannot belong to one service account; only %s in the cluster (%s) offers it",
+			r.Alias, r.ServiceAccount, r.Capability, accountCapability, accountImplementation)
+	case implementation != "" && implementation != accountImplementation:
+		return fmt.Errorf("%q names the service account %s, and %s cannot keep a binding for one service account; choose %s",
+			r.Alias, r.ServiceAccount, implementation, accountImplementation)
+	}
+	return nil
 }
 
 // ConsumerNamespace is the Placement namespace of an implementation whose instance lives in the consumer's

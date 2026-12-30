@@ -53,6 +53,12 @@ Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
 `<instance>-<owner>`), `consumer.{blueprint,mode}` (Consumers-table display), and
 `reflect.{secretName,namespaces}` (where to mirror the connection Secret).
 
+An entry with `capability: postgres` is a capability binding instead: the platform writes it. With
+`consumer.serviceAccount` the binding is for that one service account (`binding.path` lies under
+`sa/<service account>/`), and `binding.previous` keeps the login of the path the Application leaves
+until it runs on the new one. Both logins are members of the owner role of the one database. The
+rules stand at `databases` in `chart/values.yaml` (SEC-622).
+
 ## Operational notes
 
 - **Topology.** `active-hot-standby` renders the synchronous-replication shape

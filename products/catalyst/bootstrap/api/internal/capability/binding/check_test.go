@@ -130,7 +130,7 @@ func TestCheckBeforeCommitReadsThePendingEpochAsAnEpoch(t *testing.T) {
 	if err := CheckContext("bp-object-bucket", entry); err == nil {
 		t.Fatal("the pending path itself is not an epoch the chart renders")
 	}
-	if b := entry["binding"].(map[string]interface{}); b["path"] != PendingPath("acme", "objects", "object-storage") {
+	if b := entry["binding"].(map[string]interface{}); b["path"] != PendingPath("acme", "", "objects", "object-storage") {
 		t.Fatalf("the check changed the entry: %v", b["path"])
 	}
 	r.Context["retentionDays"] = float64(256)

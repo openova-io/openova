@@ -228,6 +228,19 @@ spec:
                         type: boolean
                         description: true = the dialog may be submitted with no selection for this entry.
                         default: false
+                      serviceAccount:
+                        type: string
+                        description: |
+                          The one service account of the Application that
+                          reads this binding. The binding then lies under a
+                          path of this account, and no other service account of
+                          the namespace reads it. Without this field every
+                          service account of the namespace reads the binding.
+                          Offered for PostgreSQL in the cluster (capability
+                          postgres, implementation bp-postgres); every other
+                          kind refuses it.
+                        maxLength: 63
+                        pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'
                 owner:
                   type: object
                   properties:

@@ -840,6 +840,9 @@ carries `capability` is a Context the install API wrote for a consumer:
   {name, capability: postgres, contract: v1, alias,
    consumer: {blueprint, application, namespace, mode},
    binding: {path: mounted/data/<namespace>/shared/binding-<alias>/e<N>}}
+A binding for one service account (SEC-622) names it in consumer.serviceAccount
+and lies at mounted/data/<namespace>/sa/<service account>/binding-<alias>/e<N>.
+While a consumer moves, binding.previous holds the path its running pods read.
 Every other entry is a database of the chart's own (ADR-0010) and keeps its
 meaning: bp-postgres.legacyDatabases lists those, and every template that
 reads name, owner, passwordSecret or reflect reads that list.
@@ -859,7 +862,13 @@ reads name, owner, passwordSecret or reflect reads that list.
 bp-postgres.capabilityContexts: the checked Contexts as a JSON list. Each
 element: key (<namespace>/<name>/<alias>), name, alias, namespace, path,
 role (the login role, which is also the database's name) and resource (the
-name of its Database CR). The render fails on an entry that is not a Context
+name of its Database CR). A Context has one element per login: the binding at
+binding.path and, during a move, the one at binding.previous. The login of a
+shared binding is the role itself. A binding of one service account has a login
+of its own, a member of the role, and its element carries login (its name),
+database (the name of the Database CR) and a resource of its own: the list
+keeps the two logins apart, so a dropped one is removed and the role, the
+database and the other login stay. The render fails on an entry that is not a Context
 of postgres v1, on a consumer outside the instance's namespace (the binding
 Job writes from there, and OpenBao names the caller's namespace in the path
 it may write), on a binding path that is not the consumer's own, on a Context
@@ -895,22 +904,49 @@ a digit or pg_ gets the prefix c_.
 {{- if ne $cns $ns }}{{ fail (printf "%s: consumer.namespace %q is not %s, the namespace of the instance: the binding Job writes the consumer's binding from there" $at $cns $ns) }}{{ end -}}
 {{- $binding := $e.binding | default dict -}}
 {{- if not (kindIs "map" $binding) }}{{ fail (printf "%s: binding is not a map" $at) }}{{ end -}}
+{{- $account := toString ($consumer.serviceAccount | default "") -}}
+{{- if and $account (not (regexMatch $dns $account)) }}{{ fail (printf "%s: consumer.serviceAccount %q is not a service account name" $at $account) }}{{ end -}}
 {{- $path := toString ($binding.path | default "") -}}
-{{- if not (regexMatch (printf "^mounted/data/%s/shared/binding-%s/e[1-9][0-9]{0,8}$" $ns $alias) $path) -}}
-{{- fail (printf "%s: binding.path %q is not mounted/data/%s/shared/binding-%s/e<N>" $at $path $ns $alias) -}}
+{{- $where := ternary (printf "sa/%s" $account) "shared" (ne $account "") -}}
+{{- if not (regexMatch (printf "^mounted/data/%s/%s/binding-%s/e[1-9][0-9]{0,8}$" $ns $where $alias) $path) -}}
+{{- fail (printf "%s: binding.path %q is not mounted/data/%s/%s/binding-%s/e<N>" $at $path $ns $where $alias) -}}
+{{- end -}}
+{{- $paths := list $path -}}
+{{- with $binding.previous -}}
+{{- $old := toString . -}}
+{{- if not (regexMatch (printf "^mounted/data/%s/(shared|sa/[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)/binding-%s/e[1-9][0-9]{0,8}$" $ns $alias) $old) -}}
+{{- fail (printf "%s: binding.previous %q is not a binding path of alias %s in %s" $at $old $alias $ns) -}}
+{{- end -}}
+{{- if eq (dir $old) (dir $path) }}{{ fail (printf "%s: binding.previous %q is the binding of binding.path: a move goes to another service account" $at $old) }}{{ end -}}
+{{- $paths = append $paths $old -}}
 {{- end -}}
 {{- $key := printf "%s/%s/%s" $ns $name $alias -}}
 {{- if hasKey $seen $key }}{{ fail (printf "%s: the Context %s is listed twice" $at $key) }}{{ end -}}
 {{- $_ := set $seen $key true -}}
-{{- $base := printf "mounted/data/%s/shared/binding-%s" $ns $alias -}}
+{{- range $paths -}}
+{{- $base := dir . -}}
 {{- if hasKey $bound $base }}{{ fail (printf "%s: the Context %s is bound to %s, the binding of the Context %s: two consumers of one binding path read each other's credentials" $at $key $base (get $bound $base)) }}{{ end -}}
 {{- $_ := set $bound $base $key -}}
+{{- end -}}
 {{- $role := printf "%s_%s" (trunc 52 $name | trimSuffix "-" | replace "-" "_") (sha256sum $key | trunc 8) -}}
 {{- if regexMatch "^([0-9]|pg_)" $role }}{{ $role = printf "c_%s" $role }}{{ end -}}
 {{- if hasKey $taken $role }}{{ fail (printf "%s: role and database %s of the Context %s is a database or owner of databases[] already" $at $role $key) }}{{ end -}}
 {{- $_ := set $taken $role true -}}
 {{- $resource := printf "%s-%s" (printf "%s-%s" $inst $name | trunc 54 | trimSuffix "-") (sha256sum $key | trunc 8) -}}
-{{- $out = append $out (dict "key" $key "name" $name "alias" $alias "namespace" $ns "path" $path "role" $role "resource" $resource) -}}
+{{- range $paths -}}
+{{- $el := dict "key" $key "name" $name "alias" $alias "namespace" $ns "path" . "role" $role "resource" $resource -}}
+{{- if hasPrefix (printf "mounted/data/%s/sa/" $ns) . -}}
+{{- $digest := sha256sum (printf "%s|%s" $key (index (splitList "/" .) 4)) | trunc 8 -}}
+{{- $login := printf "%s_%s" (trunc 52 $name | trimSuffix "-" | replace "-" "_") $digest -}}
+{{- if regexMatch "^([0-9]|pg_)" $login }}{{ $login = printf "c_%s" $login }}{{ end -}}
+{{- if hasKey $taken $login }}{{ fail (printf "%s: login %s of the Context %s is a database or owner of databases[] already" $at $login $key) }}{{ end -}}
+{{- $_ := set $taken $login true -}}
+{{- $_ := set $el "login" $login -}}
+{{- $_ := set $el "database" $resource -}}
+{{- $_ := set $el "resource" (printf "%s-%s" (printf "%s-%s" $inst $name | trunc 54 | trimSuffix "-") $digest) -}}
+{{- end -}}
+{{- $out = append $out $el -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- toJson $out -}}
@@ -1011,7 +1047,10 @@ spec:
             - --cluster={{ $inst }}
             - --namespace={{ $ns }}
             - --database={{ $ctx.role }}
-            - --role={{ $ctx.role }}
+            - --role={{ $ctx.login | default $ctx.role }}
+            {{- if $ctx.login }}
+            - --owner={{ $ctx.role }}
+            {{- end }}
             {{- if eq .mode "bind" }}
             - --host={{ include "bp-postgres.capabilityHost" $root }}
             - --port=5432
@@ -1124,10 +1163,10 @@ hashed ones too.
 {{- end -}}
 {{- range $app := without ($apps | uniq) "" -}}
 {{- if le (len $app) 63 }}{{ $out = append $out $app }}{{ end -}}
-{{- range $token := list "rtz-A" "rtz-B" "mgmt-A" "mgmt-B" "dmz-A" "dmz-B" -}}
-{{- $name := printf "%s-%s" $app $token | lower -}}
+{{- range $cluster := list "rtz-A" "rtz-B" "mgmt-A" "mgmt-B" "dmz-A" "dmz-B" -}}
+{{- $name := printf "%s-%s" $app $cluster | lower -}}
 {{- if gt (len $name) 63 -}}
-{{- $name = printf "%s-%s" (regexReplaceAll "-+$" (trunc 57 $name) "") (printf "%s\x00%s" $app $token | sha256sum | trunc 5) -}}
+{{- $name = printf "%s-%s" (regexReplaceAll "-+$" (trunc 57 $name) "") (printf "%s\x00%s" $app $cluster | sha256sum | trunc 5) -}}
 {{- end -}}
 {{- if gt (len $name) 53 }}{{ $name = printf "%s-%s" (trunc 40 $name) (sha256sum $name | trunc 12) }}{{ end -}}
 {{- $out = append $out $name -}}

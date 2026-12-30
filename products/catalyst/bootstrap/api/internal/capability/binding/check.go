@@ -219,12 +219,12 @@ func CheckBeforeCommit(r *Resolved, implementation, consumerNS string, entry map
 	for k, v := range entry {
 		committed[k] = v
 	}
-	if b, ok := entry["binding"].(map[string]interface{}); ok && b["path"] == PendingPath(consumerNS, r.Alias, r.Capability) {
+	if b, ok := entry["binding"].(map[string]interface{}); ok && b["path"] == PendingPath(consumerNS, r.ServiceAccount, r.Alias, r.Capability) {
 		nb := make(map[string]interface{}, len(b))
 		for k, v := range b {
 			nb[k] = v
 		}
-		nb["path"] = Path(consumerNS, r.Alias, 1)
+		nb["path"] = Path(consumerNS, r.ServiceAccount, r.Alias, 1)
 		committed["binding"] = nb
 	}
 	return CheckContext(implementation, committed)

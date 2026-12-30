@@ -31,6 +31,7 @@ package handler
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -300,7 +301,7 @@ func placementTargetsToUnstructured(targets []bpv1.PlacementTarget) []interface{
 //
 // Returns the updated parameters tree and whether anything changed.
 func repointPostgresTopologyMode(params map[string]interface{}, blueprint, canonMode string) (map[string]interface{}, bool) {
-	if !isPostgresBlueprint(blueprint) {
+	if !instances.IsPostgres(blueprint) {
 		return params, false
 	}
 	topo, _ := params["topology"].(map[string]interface{})
@@ -316,14 +317,8 @@ func repointPostgresTopologyMode(params map[string]interface{}, blueprint, canon
 		return params, false
 	}
 
-	out := make(map[string]interface{}, len(params))
-	for k, v := range params {
-		out[k] = v
-	}
-	nextTopo := make(map[string]interface{}, len(topo))
-	for k, v := range topo {
-		nextTopo[k] = v
-	}
+	out := maps.Clone(params)
+	nextTopo := maps.Clone(topo)
 	nextTopo["mode"] = want
 	out["topology"] = nextTopo
 	stampPostgresPrimaryRegion(out)
@@ -485,6 +480,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	var target map[string]interface{} // the Blueprint version the Application has after this update, when it was read
 	// If the caller is changing the blueprintRef.version OR parameters,
 	// re-validate against the target Blueprint's configSchema. The
 	// catalog is the source-of-truth for both.
@@ -515,6 +511,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 			})
 			return
 		}
+		target = bp.Raw
 		// Validate parameters when supplied; otherwise skip — the
 		// existing parameters are already reconciled and the controller
 		// will surface drift on next pass.
@@ -543,6 +540,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		if bpName != "" && bpVersion != "" {
 			bp, fetchErr := h.catalogClient.GetVersion(r.Context(), bpName, bpVersion, applicationSessionToken(r))
 			if fetchErr == nil && bp != nil {
+				target = bp.Raw
 				rep, vErr := validate.Parameters(blueprintConfigSchema(bp), body.Parameters)
 				if vErr == nil && !rep.Valid {
 					// Parameters failed Blueprint.spec.configSchema, so
@@ -580,12 +578,21 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 
 	// CTL-162 — the edit is committed to the Application's file (a live one with none is adopted first); Flux applies it.
 	if !intent.PlatformOwned(cur) {
-		d, err := intent.Ready(r.Context(), h.appIntent, cur.GetNamespace(), cur)
+		moves, err := binding.PlanUpdate(r.Context(), client, ApplicationGVR(), cur, target)
+		if err != nil {
+			intent.WriteRefusal(w, err)
+			return
+		}
+		d, err := intent.Ready(r.Context(), h.appIntent, cur.GetNamespace(), append(moves.Live(), cur)...)
 		var out intent.Outcome
 		var committed *unstructured.Unstructured // the file as committed: both answers carry its parameters
 		if err == nil {
 			out, err = intent.UpdateApplication(r.Context(), d, cur.GetNamespace(), cur.GetName(), strings.Trim(r.Header.Get("If-Match"), `" `),
-				func(f *unstructured.Unstructured) error { applicationUpdatePatch(f, body); committed = f; return nil }, intentAuthor(r.Context()), gitwrite.ViaAPI)
+				func(f *unstructured.Unstructured) error {
+					applicationUpdatePatch(f, body)
+					committed = f
+					return moves.Consumer(f)
+				}, intentAuthor(r.Context()), gitwrite.ViaAPI, moves.Providers()...)
 		}
 		if err != nil {
 			h.log.Warn("application update: commit failed", "depId", depID, "name", name, "err", err)
@@ -612,7 +619,7 @@ func applicationUpdatePatch(patched *unstructured.Unstructured, body application
 		_ = unstructured.SetNestedField(patched.Object, body.BlueprintRef.Version, "spec", "blueprintRef", "version")
 	}
 	if body.Parameters != nil {
-		_ = unstructured.SetNestedMap(patched.Object, instances.KeepServerName(patched, body.Parameters), "spec", "parameters")
+		_ = unstructured.SetNestedMap(patched.Object, binding.Keep(patched, instances.KeepServerName(patched, body.Parameters)), "spec", "parameters")
 	}
 	if body.Placement != nil {
 		// One vocabulary (#3375 DoD-1) + one dual-form producer (#6136): the
