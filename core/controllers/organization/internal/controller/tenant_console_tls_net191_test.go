@@ -17,7 +17,7 @@ import (
 )
 
 // redirectOnlyAdmission is the allowedRoutes the plain listener must carry.
-const redirectOnlyAdmission = `{"namespaces":{"from":"Same"}}`
+const redirectOnlyAdmission = `{"kinds":[{"kind":"HTTPRoute"}],"namespaces":{"from":"Same"}}`
 
 // wantPairAdmission fails unless the pair of acme carries the admission of the
 // two namespaces on the HTTPS listener and the redirect's on the plain one.
@@ -34,8 +34,8 @@ func wantPairAdmission(t *testing.T, got map[string]string, orgNS, consoleNS str
 }
 
 // net191Admission is the allowedRoutes the HTTPS listener must carry, written
-// out in full: HTTPRoute as the only kind, and a selector on the built-in name label with exactly these two values in
-// this order.
+// out in full: HTTPRoute as the only kind, and a selector on the built-in name
+// label with exactly these two values in this order.
 func net191Admission(orgNS, consoleNS string) string {
 	return `{"kinds":[{"kind":"HTTPRoute"}],"namespaces":{"from":"Selector","selector":{"matchExpressions":[` +
 		`{"key":"kubernetes.io/metadata.name","operator":"In","values":["` + orgNS + `","` + consoleNS + `"]}]}}}`

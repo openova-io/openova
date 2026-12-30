@@ -132,14 +132,15 @@ func TestMergePassthrough_NET195_ConvergesOnlyTheOrganizationsListeners(t *testi
 	}
 }
 
-// The plain listener admits the Gateway's own namespace and nothing else, so no
-// Application's route attaches to it, with or without a sectionName.
+// The plain listener admits HTTPRoutes of the Gateway's own namespace and
+// nothing else, so no Application's route attaches to it, with or without a
+// sectionName.
 func TestRedirectOnlyRoutes_AdmitsTheGatewaysNamespaceOnly(t *testing.T) {
 	b, err := json.Marshal(RedirectOnlyRoutes())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"namespaces":{"from":"Same"}}`; string(b) != want {
+	if want := `{"kinds":[{"kind":"HTTPRoute"}],"namespaces":{"from":"Same"}}`; string(b) != want {
 		t.Errorf("RedirectOnlyRoutes():\n got %s\nwant %s", b, want)
 	}
 }

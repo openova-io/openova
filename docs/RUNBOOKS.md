@@ -2514,7 +2514,55 @@ Test harness lives at the D31 acceptance test (PR #2075).
 
 `Continuum` (group `dr.openova.io/v1`) orchestrates switchover with a Cloudflare-KV or DNS-quorum lease witness (anti-split-brain). Schema in `products/continuum/chart/crds/continuum.yaml`. Controller lives in EPIC-6 (#1101).
 
+**Rolling Continuum back to a version before the lease branch.** The lease of a move is a file in Git, `continuum/transitions/<group>.yaml` (in the Sovereign region repository below `clusters/<fqdn>/`), on the branch `continuum-leases` (ADR-0015). On `main` the same path holds a mark, `holder: moved-to-continuum-leases`. An earlier version obeys the mark as a lease of another holder: after a rollback it starts no move of that group, also not when a region is lost, until the mark is removed. The sovereign-admin removes it, per group, with one commit on `main` in the writer's Gitea that deletes the file, when all of this holds:
+
+1. Every region runs the earlier version.
+2. No move runs: every region file of the group's Applications names the same primary, and that region's database is the running primary.
+
+In the middle of a move do not delete the mark: the earlier version does not see the record and the demotion token of that move. Install the newer version again, let the move finish, then roll back. A later upgrade hands the lease over again; the lease that the branch still holds from before is ignored.
+
+**A move that is stuck and still renews on `main`.** A move that was already running at the upgrade keeps its lease on `main` until it ends. If it does not end, each renewal (about two a minute, also when the move is Failed) is a commit on `main`, and the other changes of that Organization wait. You see that it is this when all three hold:
+
+1. The Continuum of the group is not Ready with the reason `TransitionFailed` or `Transitioning` for longer than its phase timeout.
+2. In the Organization's repository, the history of `continuum/transitions/<group>.yaml` on `main` grows by commits `continuum(<region>): <group> — ...`, and the file's `holder` is a region, not `moved-to-continuum-leases`.
+3. The Kustomization of the Organization's intent waits for its dependency.
+
+First read the condition's message: it names the step and what it waits for. To end the move, set the Primary in the placement back to the region that the file names under `transition.from`. Continuum then names that region in every region file again and the lease is released; the next move uses the lease branch. This is for a move whose new region is not promoted yet (its region file does not name itself). After the promotion, setting the Primary back is a move of its own, with its own demotion token.
+
+**A region is lost during the upgrade.** A surviving region that still runs the earlier version does not promote a group that carries the mark, also when the policy allows it. Upgrade Continuum in the surviving region: it then reads the lease branch and acts by the group's policy. Do not delete the mark for this while any region runs the newer version.
+
+**Blocked, "region files disagree on the primary".** Continuum promotes nothing, because the files do not say where the writer is; the message names the recorded move that does not explain them. One cause is a lease branch put back to an older state. What ends it is one commit that names the right region. The wrong region is promoted without a demotion token, and writes are lost, so read the databases first, not the files and not the console.
+
+*Read.* In every region of the placement, with that region's own access, for the database of each Application of the group:
+
+```bash
+kubectl get clusters.postgresql.cnpg.io -A -o json | jq -r '.items[]
+  | [.metadata.namespace, .metadata.name,
+     "runs-primary=\(if .status.instancesReportedState then ([.status.instancesReportedState[].isPrimary] | any) else "unknown" end)",
+     "demotion-token=\((.status.demotionToken // "") != "")"] | @tsv'
+```
+
+A database is the running primary when `status.instancesReportedState.<pod>.isPrimary` is `true` for one of its Pods. Do not go by `status.currentPrimary` or `spec.replica.primary`: a replica Cluster has them too. `unknown`, or a region you cannot read, is not "no": bring that region or its Pods back and read again before you commit anything.
+
+*Then one of three cases.*
+
+1. **Exactly one region runs the primary.** Name that region, in one commit on `main`, in every region file of every Application of the group (`openova.topology.primary` in the values of the `HelmRelease`; leave the other fields). The group is then Ready, or a move that is still wanted starts from there with a new demotion token. An old recorded move to that same region is closed by itself, once every other region answers and runs no primary. Until then the group is Blocked with "two databases may run as the primary", and the message names the region: bring it back if it does not answer; if it runs a primary for longer than Flux needs to apply the commit, go on with case 2. Do not change the files again and do not delete the lease file for this.
+2. **Two regions run a primary. Stop: name none.** Both databases may have taken writes, and the one you do not name loses its own. Leave the region files and the lease as they are. Stop the writes: in both regions suspend the Application's `HelmRelease` and the Flux Kustomization that applies it, then scale the Application's own workload (not the database) to zero and check that it stays there. Take a backup of both databases. Let the owner of the data say which one is kept, and take over by hand what only the other one holds. Only then set the Application's Primary to the kept region, so that no move starts, name that region as in case 1, and resume both in both regions. The other database must come back as a replica of the kept one; if its Cluster does not become Ready, it has to be cloned again.
+3. **No region runs a primary, and every region was read.** The old primary was demoted and nothing was promoted after it. Two reads must agree on that region. First, its Cluster is the only one that shows a demotion token (`status.demotionToken`). The token alone is not enough: a region demoted in an EARLIER move can still show the token of that move, and it is then the region that is behind. Second, it is also the last one whose own region file named itself, in the history of `main`. In a full clone of the repository with the region files, run this once per region and Application:
+
+   ```bash
+   git log -1 --first-parent -m --format='%cI %h %s' -G 'primary: <region>$' origin/main -- regions/<region>/apps/<application>.yaml
+   ```
+
+   It prints the last commit in which the region's own file began or ceased to name that region. The region with the newest of these commits is the last one. If both reads give the same region, for every Application of the group, it holds every write: name it as in case 1. If they differ, if no region or more than one shows a token, or if two region files name their own region now, name none, take the backups and treat it as case 2.
+
+If the group is `TransitionFailed` after case 1 and the message still speaks of the recorded move, Continuum could not read the running primary at that moment. Read the databases again. When the named region is still the only one that runs a primary, delete the group's lease file `continuum/transitions/<group>.yaml` on the branch that holds it: `continuum-leases`, or `main` when the file there names no `moved-to-continuum-leases`. Never delete it while the region files disagree.
+
+**Do not leave the upgrade half done.** While one region still runs the earlier version and the lease on `main` is not yet marked, that region follows an outdated record as it always did, and the protection above does not hold. Upgrade Continuum in every region of the Sovereign in one go, and start no move of a Primary in between.
+
 Required pattern: lease-based failover with cloud-witness. DMZ data plane over public IPs with WireGuard encryption (never RFC1918 tunnels depending on cloud-provider VPC peering).
+
+**A failed version upgrade of such an Application does not return to the old version by itself.** This holds for an `active-hot-standby` or `active-passive` Application that a `Continuum` governs. Which region is the Primary is a value of its release, so a rollback would also undo a move of the Primary. Flux tries the failed upgrade again one minute after each failure, on the state it reached. The way back is a change of the desired state: set `spec.blueprintRef.version` of the `Application` to the old version; Flux then upgrades to that one. While a try runs, up to 15 minutes, the Application reads `Provisioning`; the cause of the failure before stands in the condition `Released` of the `HelmRelease`, in the region where it fails. An Application of another placement keeps Flux's rollback.
 
 ### 6.3 cnpg-pair Blueprint (PR #2071)
 

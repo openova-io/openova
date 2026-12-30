@@ -258,6 +258,11 @@ parses it as the materialised listener list.
        added here or its listener won't accept it — the deliberate, testable
        cost of a specific (non-wildcard) listener. */}}
 {{- $consoleHosts := default (list "console" "api" "marketplace") $consoleCfg.hostPrefixes }}
+{{- /* Every listener of the console Gateway names HTTPRoute as its one kind; an
+       Organization's passthrough listener names TLSRoute (orglistener in
+       core/controllers/pkg). Cilium judges the kind of a route without a
+       sectionName over all listeners of the Gateway together. */}}
+{{- $consoleAdmit := merge (dict "kinds" (list (dict "kind" "HTTPRoute"))) $admit }}
 {{- $consoleListeners := list }}
 {{- range $hp := $consoleHosts }}
 {{-   $consoleHost := printf "%s.%s" $hp $fqdn }}
@@ -270,14 +275,14 @@ parses it as the materialised listener list.
           "mode" "Terminate"
           "certificateRefs" (list (dict "kind" "Secret" "name" $secretName))
         )
-        "allowedRoutes" $admit
+        "allowedRoutes" $consoleAdmit
       ) }}
 {{-   $consoleListeners = append $consoleListeners (dict
         "name" (printf "%s-http" $hp)
         "port" $consoleHttpPort
         "protocol" "HTTP"
         "hostname" $consoleHost
-        "allowedRoutes" $admit
+        "allowedRoutes" $consoleAdmit
       ) }}
 {{- end }}
 ---

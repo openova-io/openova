@@ -46,10 +46,12 @@ func (f fakeRoutes) List(id, kind string, sel labels.Selector) ([]*unstructured.
 	case "httproute":
 		return f.regions[id], 0, nil
 	case "gateway":
-		if g := f.gateways[id]; g != nil {
-			return []*unstructured.Unstructured{g}, 0, nil
+		console := f.gateways[id]
+		if console == nil {
+			console = gateway(listener("*.acme.pool.test", "HTTPS", "HTTPRoute"), listener("*.acme.pool.test", "HTTP", "HTTPRoute"))
 		}
-		return []*unstructured.Unstructured{gateway(listener("*.acme.pool.test", "HTTPS", "HTTPRoute"), listener("*.acme.pool.test", "HTTP"))}, 0, nil
+		// The shared Gateway stands beside it and names no kind.
+		return []*unstructured.Unstructured{gateway(listener("*.pool.test", "HTTPS")), console}, 0, nil
 	case "namespace":
 		if !sel.Matches(labels.Set{"kubernetes.io/metadata.name": "kube-system"}) || sel.Matches(labels.Set{"kubernetes.io/metadata.name": "acme"}) {
 			return nil, 0, errors.New("another namespace than kube-system is read")
@@ -138,6 +140,10 @@ func TestSignInStep(t *testing.T) {
 		"the listener admits only another kind":     {withGateway(listener("*.acme.pool.test", "HTTPS", "GRPCRoute")), 2, false},
 		"a second listener names the host itself":   {withGateway(ownListener, listener(console, "TLS", "TLSRoute")), 2, false},
 		"a region is without the listener":          {withGateway(listener("*.pool.test", "HTTPS", "HTTPRoute")), 2, false},
+		"the plain listener names no kind":          {withGateway(ownListener, listener("*.acme.pool.test", "HTTP")), 2, false},
+		"the Sovereign's listener names no kind":    {withGateway(listener("console.pool.test", "HTTPS"), ownListener), 2, false},
+		"the Sovereign's listener admits another":   {withGateway(ownListener, listener("console.pool.test", "HTTPS", "HTTPRoute", "GRPCRoute")), 2, false},
+		"an HTTPS listener names TLSRoute":          {withGateway(ownListener, listener("api.acme.pool.test", "HTTPS", "TLSRoute")), 2, false},
 		"another host is passed through":            {withGateway(ownListener, listener("api.acme.pool.test", "TLS", "TLSRoute")), 2, true},
 		"no region is known":                        {fakeRoutes{}, 0, false},
 		"the routes are not read at all, no reader": {nil, 0, false},
