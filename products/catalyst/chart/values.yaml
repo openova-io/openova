@@ -1191,6 +1191,25 @@ services:
 agentTokens:
   callers: '[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}]'
 
+# ─── productDoor: the two rights of each product (SEC-635) ────────────────
+# The one file of the rights of the products' door, the workload through
+# which the teams of the products deliver. Each line of products has exactly
+# the keys name, organization and environment, and gives that product two
+# rights in that Organization and Environment, never a third:
+#   - to store its own outside key: a credential named <name> or <name>-<word>
+#     (PUT /api/v1/internal/organizations/{org}/products/{product}/credentials/{name});
+#   - to order an item of its own: a bp-postgres Application <name>-<word>
+#     (POST /api/v1/internal/organizations/{org}/products/{product}/items).
+# The door calls as the ServiceAccount catalyst-product-door with a
+# short-lived token whose audience is product-door:<name>, so a token made
+# for one product is refused for every other. A list with one product or more
+# creates that account; the empty default creates none and both routes refuse
+# everyone. A list that does not parse makes them answer 503. The Sovereign's
+# own list stands in its platform settings, never in this file; the guard
+# tools/guards/cmd/product-rights compares it with what is in force.
+productDoor:
+  products: []
+
 # ─── provisioner: who reaches a new Sovereign's API port (NET-011) ────────
 # A new Sovereign opens its Kubernetes API port 6443 to its own addresses
 # and to two lists that catalyst-api passes to OpenTofu:

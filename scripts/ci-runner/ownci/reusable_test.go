@@ -38,6 +38,12 @@ var dispatchRE = regexp.MustCompile(`gh workflow run ([A-Za-z0-9._-]+\.ya?ml)`)
 // from the comment on the steps left out to the line that points $file at the copy.
 func preparation(t *testing.T) string {
 	t.Helper()
+	return scriptPart(t, prepStart, prepEnd)
+}
+
+// scriptPart returns the lines of run-workflow.sh from the line first to the line last.
+func scriptPart(t *testing.T, first, last string) string {
+	t.Helper()
 	b, err := os.ReadFile("../run-workflow.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -46,20 +52,20 @@ func preparation(t *testing.T) string {
 	start, end := -1, -1
 	for i, l := range lines {
 		switch strings.TrimSpace(l) {
-		case prepStart:
+		case first:
 			if start >= 0 {
-				t.Fatal("run-workflow.sh names the preparation of the copy twice")
+				t.Fatalf("run-workflow.sh has %q twice", first)
 			}
 			start = i
-		case prepEnd:
+		case last:
 			if end >= 0 {
-				t.Fatalf("run-workflow.sh has %s twice", prepEnd)
+				t.Fatalf("run-workflow.sh has %q twice", last)
 			}
 			end = i
 		}
 	}
 	if start < 0 || end < start {
-		t.Fatalf("run-workflow.sh has no preparation from %q to %s", prepStart, prepEnd)
+		t.Fatalf("run-workflow.sh has no part from %q to %q", first, last)
 	}
 	return strings.Join(lines[start:end+1], "\n")
 }
