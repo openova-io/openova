@@ -89,8 +89,9 @@ func TestWhatCannotBeReadIsTaken(t *testing.T) {
 		want     string                       // part of the refusal, "" when it passes
 	}{
 		"its Blueprint is gone":                   {sibling: app("wiki", "bp-none", wikiMark, nil), want: `"bp-none" is not in this cluster`},
-		"no release yet":                          {sibling: app("wiki", "bp-plain", wikiMark, nil), want: "no release yet"},
-		"another version than the proven one":     {sibling: other, want: "no release yet"},
+		"no release yet":                          {sibling: app("wiki", "bp-plain", wikiMark, nil), want: `"wiki" has no inventory`},
+		"another version than the proven one":     {sibling: other, want: `"wiki" has no inventory`},
+		"a release under the Application's name":  {sibling: app("wiki", "bp-plain", wikiMark, nil), releases: []*unstructured.Unstructured{release("wiki", "wiki", "x")}},
 		"a release that is not there":             {sibling: legs(app("wiki", "bp-plain", wikiMark, nil), "wiki-rtz-a"), want: `"wiki-rtz-a" has no inventory`},
 		"a release without an inventory":          {sibling: legs(app("wiki", "bp-plain", wikiMark, nil), "wiki-rtz-a"), releases: []*unstructured.Unstructured{bare}, want: `"wiki-rtz-a" has no inventory`},
 		"a release with one":                      {sibling: legs(app("wiki", "bp-plain", wikiMark, nil), "wiki-rtz-a"), releases: []*unstructured.Unstructured{release("wiki-rtz-a", "wiki", "x")}},

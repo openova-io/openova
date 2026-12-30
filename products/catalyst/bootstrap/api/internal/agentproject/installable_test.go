@@ -108,7 +108,7 @@ func TestBlueprintRefusal(t *testing.T) {
 // address, and has the test of its chart that proves the mark. The catalog in
 // the cluster says the same as the Blueprint. A new mark is named here.
 func TestInstallableBlueprints(t *testing.T) {
-	seed, err := os.ReadFile(filepath.Join(repository, "products", "catalyst", "chart", "templates", "catalog-seed", "blueprints.yaml"))
+	seed, err := os.ReadFile(filepath.Clean(filepath.Join(repository, "products", "catalyst", "chart", "templates", "catalog-seed", "blueprints.yaml")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestInstallableBlueprints(t *testing.T) {
 				t.Errorf("%s: the address %q is not the Application's own", bp.GetName(), host)
 			}
 		}
-		proof, err := os.ReadFile(filepath.Join(dir, "chart", "tests", "agent-installable.sh"))
+		proof, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "chart", "tests", "agent-installable.sh")))
 		if err != nil || !strings.Contains(string(proof), "scripts/check-agent-installable.sh") {
 			t.Errorf("%s: no test of its chart runs scripts/check-agent-installable.sh: %v", bp.GetName(), err)
 		}

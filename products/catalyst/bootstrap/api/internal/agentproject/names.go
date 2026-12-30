@@ -132,7 +132,7 @@ func nameRefusal(ctx context.Context, d intent.Deps, org, project, create, name 
 		case owned && app == name && ours[app]:
 			mine = append(mine, names...)
 		case owned && ours[app]:
-		case !whole && !(owned && told[app]):
+		case !whole && (!owned || !told[app]):
 			return unread(fmt.Sprintf("release %q", release.GetName()), "it has no inventory")
 		default:
 			for _, n := range names {
@@ -227,8 +227,8 @@ func givenNames(d intent.Deps, copies, releases []*unstructured.Unstructured) (g
 	if proven {
 		return given, databases, ""
 	}
-	if len(expected) == 0 {
-		return nil, nil, "it has no release yet"
+	if len(expected) == 0 { // not installed yet, or by a Blueprint without a topology, whose release has its name
+		expected = []any{map[string]any{"hr": copies[0].GetName()}}
 	}
 	for _, leg := range expected {
 		of, _ := leg.(map[string]any)

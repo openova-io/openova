@@ -171,6 +171,7 @@ on:
       - 'products/chargeback/cmd/chargeback/database.go'
       - 'products/ops-records/internal/judge/fixer.go'
       - 'scripts/chart-tests-pr-matrix.sh'
+      - 'scripts/check-agent-installable.sh'
       - 'scripts/check-kube-access-rendered.sh'
       - 'scripts/helm-dep.sh'
       - 'scripts/netpol-render-inputs.json'
