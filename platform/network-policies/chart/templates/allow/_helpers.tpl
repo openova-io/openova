@@ -291,7 +291,7 @@ lists with this source); mirror.gcr.io is the second place of Docker Hub's
 images (core/cmd/sovereign-ops/internal/closure/sources.go). ghcr.io is a rule
 of each file already. registry.k8s.io hands its blobs out from Artifact Registry
 (*.pkg.dev), but to a reader on a cloud it keeps buckets on from the bucket of
-that reader's region, a name under the cloud's own domain
+that reader's region, each named here whole, under the cloud's own domain
 (.Values.cloudAPIDomain; empty: no rule). Called with the root context. The kit's registry has no
 buckets in front of its name: only the name itself is admitted.
 */}}
@@ -313,9 +313,11 @@ buckets in front of its name: only the name itself is admitted.
     {{- end }}
     - matchPattern: "*.quay.io"
     - matchPattern: "*.pkg.dev"
-    {{- with .Values.cloudAPIDomain }}
-    - matchPattern: {{ printf "prod-registry-k8s-io-*.s3.dualstack.*.%s" . | quote }}
-    - matchName: {{ printf "767373bbdcb8270361b96548387bf2a9ad0d48758c35-eu-west-2.s3.dualstack.eu-west-2.%s" . | quote }}
+    {{- with $cloud := .Values.cloudAPIDomain }}
+    - matchName: {{ printf "767373bbdcb8270361b96548387bf2a9ad0d48758c35-eu-west-2.s3.dualstack.eu-west-2.%s" $cloud | quote }}
+    {{- range splitList " " "af-south-1 ap-east-1 ap-northeast-1 ap-northeast-2 ap-northeast-3 ap-south-1 ap-south-2 ap-southeast-1 ap-southeast-2 ap-southeast-3 ap-southeast-4 ap-southeast-5 ap-southeast-6 ap-southeast-7 ca-central-1 ca-west-1 eu-central-1 eu-central-2 eu-north-1 eu-south-1 eu-south-2 eu-west-1 eu-west-3 il-central-1 me-central-1 mx-central-1 sa-east-1 us-east-1 us-east-2 us-west-1 us-west-2" }}
+    - matchName: {{ printf "prod-registry-k8s-io-%s.s3.dualstack.%s.%s" . . $cloud | quote }}
+    {{- end }}
     {{- end }}
   toPorts: [{ports: [{port: "443", protocol: TCP}]}]
 {{- end -}}
