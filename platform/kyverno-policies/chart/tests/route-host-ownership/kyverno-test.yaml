@@ -1,0 +1,123 @@
+# Suite of the policy route-host-ownership
+# (templates/baseline/28-route-host-ownership.yaml), SEC-648: a route is
+# admitted only when its namespace owns every host it names, read from the
+# listeners of the two Gateways in cluster-resources.yaml.
+#
+# policy.yaml is the render of the template with the chart defaults;
+# tests/suites-current.sh fails when it is not the current render.
+# Run: kyverno test platform/kyverno-policies/chart/tests/route-host-ownership
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: route-host-ownership-test
+clusterResources:
+  - cluster-resources.yaml
+policies:
+  - policy.yaml
+resources:
+  - resources.yaml
+results:
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: GRPCRoute
+    resources:
+      - acme/grpc-console-host
+      - acme/grpc-no-host
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: Gateway
+    resources:
+      - acme/own-gateway
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: HTTPRoute
+    resources:
+      - acme/console-host
+      - acme/console-beside-own-host
+      - acme/below-console-host
+      - acme/console-of-own-domain
+      - fresh/console-before-its-listener
+      - gamma/console-label-is-not-the-namespace
+      - acme/no-host
+      - catalyst-system/platform-no-host
+      - acme/wildcard-own-zone
+      - acme/wildcard-one-up
+      - acme/wildcard-two-up
+      - fresh/wildcard-before-its-listener
+      - acme/host-of-beta
+      - acme/console-of-beta
+      - acme/host-of-the-platform
+      - acme/console-of-the-sovereign
+      - acme/the-zone-of-another-label
+      - fresh/host-of-beta
+      - cloud/namespace-named-like-the-sovereign
+      - catalyst-system/app-host-of-acme
+      - keycloak/console-of-acme
+      - keycloak/wildcard-of-acme
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: ListenerSet
+    resources:
+      - acme/own-listeners
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: TCPRoute
+    resources:
+      - acme/tcp
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: TLSRoute
+    resources:
+      - acme/tls-console-host
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: UDPRoute
+    resources:
+      - acme/udp
+    result: fail
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: GRPCRoute
+    resources:
+      - acme/grpc-own-host
+    result: pass
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: Gateway
+    resources:
+      - kube-system/platform-gateway
+    result: pass
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: HTTPRoute
+    resources:
+      - acme/own-host
+      - acme/own-host-two-labels
+      - acme/own-wildcard-below
+      - gamma/label-is-not-the-namespace
+      - acme/own-domain
+      - fresh/before-its-listener
+      - catalyst-system/sovereign-console
+      - catalyst-system/acme-console
+      - kube-system/acme-redirect
+      - keycloak/sign-in
+    result: pass
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: TLSRoute
+    resources:
+      - acme/tls-own-host
+    result: pass
+  - policy: route-host-ownership
+    isValidatingPolicy: true
+    kind: HTTPRoute
+    resources:
+      - acme/service-parent
+      - acme/no-parent
+    result: skip

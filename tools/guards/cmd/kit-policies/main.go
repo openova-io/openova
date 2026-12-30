@@ -29,6 +29,11 @@
 // (spec.test.enable) and its spec.test.filters do not leave it out, the only
 // case in which helm-controller creates it.
 //
+// The Gateways (gateways.go). The Kustomization clusters/_template/sovereign-tls
+// holds the Gateways of the kit and one route; they are substituted with the
+// listeners the render gives and judged with the rest, because a policy reads
+// the owner of a host from them (SEC-648). They count as one more release.
+//
 // The types (valuetypes.go). Flux substitutes the text kustomize built, which
 // holds no quotes, so a kit value whose substituted text is a JSON object, a
 // JSON list, a number or a boolean reaches the chart in that type, whatever the
@@ -162,6 +167,12 @@ func run(args []string, out, errw io.Writer) int {
 	}
 	for _, line := range e.switchedOff {
 		say(out, "kit-policies: SWITCHED OFF %s\n", line)
+	}
+	if gateways, ok, err := e.renderGateways(releases); err != nil {
+		say(errw, "kit-policies: %v\n", err)
+		return 2
+	} else if ok {
+		releases = append(releases, gateways)
 	}
 	var all []obj
 	for _, r := range releases {

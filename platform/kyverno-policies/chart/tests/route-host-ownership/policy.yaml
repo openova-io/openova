@@ -1,0 +1,126 @@
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: route-host-ownership
+  labels:
+    app.kubernetes.io/name: bp-kyverno
+    app.kubernetes.io/component: compliance-policy
+    catalyst.openova.io/policy-tier: compliance
+    catalyst.openova.io/policy-domain: network-exposure
+  annotations:
+    policies.kyverno.io/title: A route names only hosts its namespace owns
+    policies.kyverno.io/category: catalyst-network-exposure
+    policies.kyverno.io/severity: critical
+    policies.kyverno.io/subject: HTTPRoute, GRPCRoute, TLSRoute, TCPRoute, UDPRoute, Gateway, ListenerSet
+    policies.kyverno.io/description: >-
+      On the platform's Gateways a host belongs to one owner. A route is
+      admitted only when its namespace owns every host it names: the console
+      host of an Organization and the platform's own hosts admit routes of the
+      platform's namespaces only, and a route that names no host is refused.
+      Gateways and ListenerSets are written in the platform's namespaces only.
+    catalyst.openova.io/reports-read-checksum: "0a6e9e930b715f2f"
+spec:
+  # HARDCODED Deny — NOT the bootstrap-window helper. See the header comment.
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["v1", "v1beta1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["httproutes", "gateways"]
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["grpcroutes", "listenersets"]
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["v1", "v1alpha2", "v1alpha3"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["tlsroutes"]
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["v1", "v1alpha2"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["tcproutes", "udproutes"]
+  matchConditions:
+    - name: not-being-deleted
+      expression: "!has(object.metadata.deletionTimestamp)"
+    # A Gateway or a ListenerSet is judged by its namespace; a route when it
+    # has a parent other than a Service (a route between Services is no route
+    # of a Gateway).
+    - name: attaches-to-a-gateway
+      expression: >-
+        object.kind in ['Gateway', 'ListenerSet'] ||
+        object.spec.?parentRefs.orValue([]).exists(p, p.?kind.orValue('Gateway') != 'Service')
+  variables:
+    - name: ns
+      expression: "object.metadata.?namespace.orValue('')"
+    - name: isRoute
+      expression: "!(object.kind in ['Gateway', 'ListenerSet'])"
+    - name: platform
+      expression: "variables.ns in ['catalyst-system', 'chargeback', 'gitea', 'grafana', 'harbor', 'keycloak', 'kube-system', 'model-gateway', 'notification', 'oidc-gate', 'openbao', 'powerdns', 'powerdns-admin']"
+    - name: hosts
+      expression: "object.spec.?hostnames.orValue([])"
+    - name: gateways
+      expression: >-
+        dyn(resource.List("gateway.networking.k8s.io/v1", "gateways", "kube-system").items)
+    # The hosts under the zone of the Organization of this namespace: strictly
+    # below *.<zone> of a listener that admits the namespace.
+    - name: ownHosts
+      expression: >-
+        variables.hosts.filter(h, variables.gateways.exists(g, g.spec.?listeners.orValue([]).exists(l,
+        l.name.startsWith('console-https-') && l.?hostname.orValue('').startsWith('*.') &&
+        h.replace('*.', '').endsWith(l.hostname.substring(1)) &&
+        l.?allowedRoutes.?namespaces.?selector.?matchExpressions.orValue([]).exists(e,
+        e.operator == 'In' && variables.ns in e.?values.orValue([])))))
+    # The hosts under the zone of any Organization, and the wildcards over one.
+    - name: organizationHosts
+      expression: >-
+        variables.hosts.filter(h, variables.gateways.exists(g, g.spec.?listeners.orValue([]).exists(l,
+        l.name.startsWith('console-https-') && l.?hostname.orValue('').startsWith('*.') &&
+        (h.replace('*.', '').endsWith(l.hostname.substring(1)) ||
+        (h.startsWith('*.') && ('.' + l.hostname.substring(2)).endsWith(h.substring(1)))))))
+    # The hosts a listener carries; one without a host name carries all.
+    - name: carriedHosts
+      expression: >-
+        variables.hosts.filter(h, variables.gateways.exists(g, g.spec.?listeners.orValue([]).exists(l,
+        l.?hostname.orValue('') == '' || l.hostname == h ||
+        (l.hostname.startsWith('*.') && ('.' + h).endsWith(l.hostname.substring(1))))))
+    # The hosts <label>.<namespace>.<parent> whose zone no listener names yet.
+    - name: comingHosts
+      expression: >-
+        variables.hosts.filter(h, h.split('.').size() > 2 && h.split('.')[1] == variables.ns &&
+        !(h in variables.organizationHosts) &&
+        !variables.gateways.exists(g, g.spec.?listeners.orValue([]).exists(l,
+        ('.' + l.?hostname.orValue('')).endsWith(h.substring(h.indexOf('.'))))))
+    # The hosts this namespace may not name.
+    - name: refusedHosts
+      expression: >-
+        variables.platform ?
+        (variables.ns == 'kube-system' ? [] :
+        variables.organizationHosts.filter(h, variables.ns != 'catalyst-system' || !h.startsWith('console.'))) :
+        variables.hosts.filter(h, h.replace('*.', '').startsWith('console.') ||
+        (!(h in variables.ownHosts) && (h.startsWith('*.') ||
+        (h in variables.carriedHosts && !(h in variables.comingHosts)))))
+  validations:
+    - expression: "variables.isRoute || variables.platform"
+      messageExpression: >-
+        object.kind + ' ' + variables.ns + '/' + object.metadata.name +
+        ' is refused: only the platform writes Gateways and listeners. Attach a route to the Gateway kube-system/cilium-gateway-console instead.'
+      message: Only the platform writes Gateways and listeners.
+    - expression: "!variables.isRoute || size(variables.hosts) > 0"
+      messageExpression: >-
+        object.kind + ' ' + variables.ns + '/' + object.metadata.name +
+        ' is refused: it names no host, so it would answer for every host of the Gateway. Name the hosts it serves in spec.hostnames of an HTTPRoute, a GRPCRoute or a TLSRoute.'
+      message: A route of the platform's Gateways names the hosts it serves.
+    - expression: "!variables.isRoute || variables.platform || size(variables.gateways) > 0"
+      message: >-
+        The route is refused: the platform's Gateways could not be found, so the
+        owner of its hosts is not known. Try again when they stand.
+    - expression: "!variables.isRoute || size(variables.refusedHosts) == 0"
+      messageExpression: >-
+        object.kind + ' ' + variables.ns + '/' + object.metadata.name +
+        ' is refused: the namespace ' + variables.ns + ' does not own the host ' + variables.refusedHosts.join(', ') +
+        '. An Organization serves its Applications under its own zone, as <name>.<zone>; console.<zone> and the hosts of the platform are served by the platform alone.'
+      message: The namespace of the route does not own a host it names.

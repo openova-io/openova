@@ -510,6 +510,34 @@ compliancePolicies:
   baseWorkspaceMaintenanceWindow:
     enabled: true
 
+  # SEC-648 — templates/baseline/28-route-host-ownership.yaml admits a route of
+  # the platform's Gateways only when its namespace owns every host it names.
+  # The action is a fixed Deny (the template reads no action). The three values
+  # below are the only exceptions. platformNamespaces: the namespaces of the
+  # kit that own a route; keep it equal to routeNamespaces of
+  # platform/sovereign-tls-vars (tests/route-host-ownership-namespaces.sh fails
+  # when they differ). consoleRouteNamespace: the one that writes console.<zone>
+  # of an Organization. gatewayNamespace: the one of the Gateways, whose
+  # listeners name the owner of a host, and of the redirects to https.
+  routeHostOwnership:
+    enabled: true
+    gatewayNamespace: kube-system
+    consoleRouteNamespace: catalyst-system
+    platformNamespaces:
+      - catalyst-system
+      - chargeback
+      - gitea
+      - grafana
+      - harbor
+      - keycloak
+      - kube-system
+      - model-gateway
+      - notification
+      - oidc-gate
+      - openbao
+      - powerdns
+      - powerdns-admin
+
   # G98 (Refs #2644, 2026-06-01) — MUTATE policy that auto-stamps
   # `catalyst.openova.io/application` label on Pods cluster-wide.
   # Without this label, the Compliance scorecard's per-Application
