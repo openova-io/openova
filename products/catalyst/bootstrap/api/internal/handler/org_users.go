@@ -340,13 +340,11 @@ func (h *Handler) HandleListOrgUsers(w http.ResponseWriter, r *http.Request) {
 // HandleDeleteOrgUser — DELETE /api/v1/org/users/{uuid}.
 //
 // Marks the record `state=deleted` (the row stays as an audit trail) and
-// emits the "deleted" event when an emitter is wired. From then on
-// OrgScopeGuard, which reads the records on every request, refuses the person
-// in this Organization, on every replica. Nothing outside this Organization
-// changes: the person's sessions and Keycloak user stay, because the same
-// person may belong to other Organizations. Returns 204 on success, also for a
-// user who is removed already (nothing is written or emitted then), 404 if the
-// uuid is unknown.
+// emits the "deleted" event when an emitter is wired. OrgScopeGuard reads the
+// records on every request and refuses the person in this Organization at once,
+// on every replica. Sessions and Keycloak user stay: the person may belong to
+// other Organizations. Returns 204, also for a user removed before (nothing is
+// written or emitted then), 404 if the uuid is unknown.
 func (h *Handler) HandleDeleteOrgUser(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := h.ResolveOrganization(w, r)
 	if !ok || !admitUserManager(h, w, r, tenant) {
@@ -373,17 +371,12 @@ func (h *Handler) HandleDeleteOrgUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The Keycloak user delete is not done on the synchronous path: we
-	// record the deletion intent and emit the event so subscribers
-	// (billing, audit) can de-provision.
+	// Subscribers of the event (billing, audit) de-provision.
 	rec.State = store.UPSDeleted
 	rec.UpdatedAt = time.Now().UTC()
 	if err := h.orgDeps.UserProvisionStore.Put(rec); err != nil {
 		h.log.Error("org-users: the removal was not written", "uuid", uuidStr, "tenant", tenant.TenantID, "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error":  "persist-failed",
-			"detail": "the user was not removed; try again",
-		})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "persist-failed", "detail": "the user was not removed; try again"})
 		return
 	}
 
