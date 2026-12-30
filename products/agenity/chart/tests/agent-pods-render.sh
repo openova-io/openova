@@ -11,7 +11,8 @@
 #      The agents' image is fetched with the workspace's pull secrets.
 #   5. Both images come through the platform's registry when it is set.
 #   6. The workspace gets the addresses and a token that is good for this
-#      program only, in no other container.
+#      program only, in no other container. It listens to other Pods on the port
+#      that the agents are told, and only while agents have Pods.
 #   7. A value that would open a limit or pin no version stops the render, and
 #      so does a cluster or a value that leaves the network rules out.
 #   8. The workspace may call the Organization's Git server, and with the switch
@@ -64,7 +65,7 @@ without="$(render)" || fail "the chart does not render"
 with="$(on)" || fail "the chart does not render with agentPods.enabled"
 
 echo "[agent-pods] Case 1: off renders nothing of it"
-got="$(grep -inE "agent-pod|agenity-pods|$pods|AGENITY_PODS|AGENITY_LINE|agenity-agent|signal\.|gitea\." <<<"$without" || true)"
+got="$(grep -inE "agent-pod|agenity-pods|$pods|AGENITY_PODS|AGENITY_LINE|MCP_LISTEN|agenity-agent|signal\.|gitea\." <<<"$without" || true)"
 is "lines about it" "$got" ""
 is "with the switch off by name" "$(render --set agentPods.enabled=false)" "$without"
 
@@ -122,6 +123,11 @@ if grep -q "ghcr\.io/" <<<"$got"; then fail "an image still comes from outside: 
 echo "[agent-pods] Case 6: what the workspace gets"
 is "its addresses" "$(pick "$with" StatefulSet "$name" '.spec.template.spec.containers[0].env | map(select(.name == "AGENITY_PODS_*" or .name == "AGENITY_LINE_URL"))')" \
   "[{\"name\":\"AGENITY_PODS_URL\",\"value\":\"http://$pods.acme.svc:9091\"},{\"name\":\"AGENITY_PODS_TOKEN_FILE\",\"value\":\"/var/run/agenity/pods/token\"},{\"name\":\"AGENITY_LINE_URL\",\"value\":\"ws://$name.acme.svc:9090/line\"}]"
+# listens <render>: where the agents' tools listen, and the address the agents get.
+listens() { pick "$1" StatefulSet "$name" '[.spec.template.spec.containers[0].env[] | select(.name == "CHEPHERD_MCP_LISTEN" or .name == "AGENITY_LINE_URL") | .value]'; }
+is "where it listens to the agents" "$(listens "$with")" "[\"0.0.0.0:9090\",\"ws://$name.acme.svc:9090/line\"]"
+out="$(on --set service.mcpPort=9191)" || fail "the chart does not render with another port"
+is "where it listens with another port" "$(listens "$out")" "[\"0.0.0.0:9191\",\"ws://$name.acme.svc:9191/line\"]"
 is "its token" "$(pick "$with" StatefulSet "$name" '.spec.template.spec.volumes[] | select(.name == "pods-token")')" \
   '{"name":"pods-token","projected":{"sources":[{"serviceAccountToken":{"path":"token","audience":"agenity-pods","expirationSeconds":600}}]}}'
 is "the containers that hold the token" "$(yq -N -o json -I 0 '.' <<<"$with" | jq -c '.spec.template.spec | select(.) | ((.initContainers // []) + .containers)[] | .name as $box | (.volumeMounts // [])[] | select(.name == "pods-token") | [$box, .mountPath, .readOnly]')" \

@@ -300,6 +300,13 @@ spec:
             # ── Agents in Pods of their own (templates/agent-pods.yaml) ──────
             # The program that creates the Pods, the token it knows this
             # workspace by, and the address an agent's Pod calls back at.
+            # The daemon's own default for the port of the agents' tools is
+            # 127.0.0.1, which is right while all agents run in here, and an
+            # agent's Pod finds nobody there. On every address of the Pod the
+            # rules of templates/agent-pods.yaml say who gets to the port: this
+            # installation's agents. A call without a credential gets 401.
+            - name: CHEPHERD_MCP_LISTEN
+              value: {{ printf "0.0.0.0:%v" (include "agenity.mcpPort" .) | quote }}
             - name: AGENITY_PODS_URL
               value: {{ printf "http://%s.%s.svc:9091" (include "agenity.podsName" .) .Release.Namespace | quote }}
             - name: AGENITY_PODS_TOKEN_FILE

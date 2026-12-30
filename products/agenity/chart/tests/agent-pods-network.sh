@@ -19,6 +19,10 @@
 #      Pod. The guests' port stays the gateway's, and closed to an agent's Pod.
 #   8. The sign-ins of Claude on claims (agentPods.signIns) open no way: every
 #      policy of the chart stays as it is.
+#   9. The port on which the workspace really listens to other Pods
+#      (CHEPHERD_MCP_LISTEN) is the one that the rules hold, also when it is
+#      moved, with the gate and without it. With the switch off it listens to
+#      its own Pod only.
 #
 # The rendered policies are read as Cilium's documentation says: a denial wins,
 # an admission is needed, NotIn also means a Pod without the key, a selector
@@ -255,5 +259,31 @@ grep -q -- "--account-claims" <<<"$out" || fail "the sign-ins are not on, the te
 expect refused "the program calls the maker of Claude" out "$program" world 443
 expect refused "an agent's Pod to the page" in "$workspace" "$agent" 8080
 expect refused "an agent's Pod to the program" in "$program" "$agent" 9091
+
+echo "[agent-pods-network] Case 9: the port that listens to other Pods"
+# listens: the address of the agents' tools in the workspace, empty for the daemon's own, 127.0.0.1.
+listens() { yq -N 'select(.kind == "StatefulSet") | .spec.template.spec.containers[].env[] | select(.name == "CHEPHERD_MCP_LISTEN") | .value' <<<"$out"; }
+for moved in 9090 9191; do
+  for gate_on in true false; do
+    load --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1 --set service.mcpPort=$moved --set oidcGate.enabled=$gate_on
+    # Whatever another rule of the namespace admits: only denials hold here.
+    rules+="$every_pod"
+    port="$(listens)"
+    [ "$port" = "0.0.0.0:$moved" ] || fail "the agents' tools listen on '$port', expected 0.0.0.0:$moved: an agent's Pod finds nobody"
+    port="${port##*:}"
+    expect reached "an agent's Pod to the port that listens" in "$workspace" "$agent" "$port"
+    for one in "$other" "$program" "$agent_second" "$agent_nobodys" "$agent_elsewhere" "$agent_vcluster" "$(far "$other")" "$(far "$agent_second")" "$(far "$agent_nobodys")"; do
+      expect refused "a Pod that is no agent's Pod of this installation to the port that listens: $one" in "$workspace" "$one" "$port"
+    done
+    if [ "$gate_on" = true ]; then expect refused "the gate to the port that listens" in "$workspace" "$gate" "$port"; fi
+    # The one that is not closed (templates/agent-pods.yaml says why). Without a
+    # rule of somebody else that admits the other region it is refused.
+    expect reached "an agent's Pod of the same name in another region" in "$workspace" "$(far "$agent")" "$port"
+    rules="${rules%"$every_pod"}"
+    expect refused "an agent's Pod of the same name in another region" in "$workspace" "$(far "$agent")" "$port"
+  done
+done
+load
+[ -z "$(listens)" ] || fail "with the switch off the agents' tools listen on $(listens), expected the daemon's own address"
 
 echo "[agent-pods-network] PASS"

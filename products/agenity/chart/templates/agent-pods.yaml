@@ -199,6 +199,10 @@ spec:
 # each call shows a credential, and on no other: the page stays closed to it.
 # The Organization's own policy admits every Pod of the namespace to every
 # port, so the closed ones are denied, and a deny wins.
+# Not closed: a Pod that was made in this namespace with the two labels of an
+# agent of this installation, and one in the namespace of the same name of
+# another region where a rule of somebody else admits that region. This chart
+# does not know its cluster's name, and to the port they need a credential too.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
