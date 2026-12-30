@@ -64,7 +64,7 @@ func unrun(p *poster, run, wf, runner string, code int) error {
 		return err
 	}
 	results := filepath.Join(run, "results.tsv")
-	rs, err := latestResults(results)
+	rs, unexpanded, err := readResults(results)
 	if err != nil {
 		return err
 	}
@@ -77,7 +77,13 @@ func unrun(p *poster, run, wf, runner string, code int) error {
 		context string
 	}
 	var left []open
-	for _, j := range unjudged(all, rs, wf) {
+	judged := append([]result{}, rs...)
+	for _, r := range unexpanded {
+		if r.State != "pending" {
+			judged = append(judged, r)
+		}
+	}
+	for _, j := range unjudged(all, judged, wf) {
 		left = append(left, open{j, j.Name})
 	}
 	// A context an earlier try judged and the latest one did not (latestResults: pending).
@@ -120,8 +126,9 @@ func unrun(p *poster, run, wf, runner string, code int) error {
 	w := &watcher{p: p, logdir: logdir, results: results, workflow: wf, runner: runner, shared: sharedContexts(all), try: try, began: began}
 	for i := range left {
 		o := &left[i]
-		w.result(o.job.ID, o.context, "error", 0, out)
-		w.report(&entry{job: &o.job, context: o.context}, "error", desc)
+		e := &entry{job: &o.job, context: o.context, unexpanded: o.job.matrix() && o.context == o.job.Name}
+		w.result(o.job.ID, e.row(), "error", 0, out)
+		w.report(e, "error", desc)
 	}
 	return fmt.Errorf("%s: %d job(s) had no final state and got error: %s", wf, len(left), desc)
 }

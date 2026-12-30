@@ -80,7 +80,22 @@ type entry struct {
 	softFailure bool // act printed "Failed but continue next step": its next Failure line is that step's
 	// needsFailed names the jobs it needs that failed, when that is why it did not run.
 	needsFailed string
+	// unexpanded: a matrix job judged as a whole, before act made its combinations; its context
+	// is the template of a name.
+	unexpanded bool
 }
+
+// row is the context the entry's line of results.tsv carries: none for a matrix job that was
+// never expanded. The template of a name is no job a later try could judge (readResults).
+func (e *entry) row() string {
+	if e.unexpanded {
+		return ""
+	}
+	return e.context
+}
+
+// matrix is true for a job that act expands into combinations.
+func (j *selJob) matrix() bool { return len(j.MatrixKeys) > 0 || matrixExpr.MatchString(j.Name) }
 
 type watcher struct {
 	p        *poster
@@ -439,8 +454,13 @@ func (w *watcher) keep(b []byte) bool {
 }
 
 // inRetry is true when one of the jobs named has a run (a combination) that failed in a setup
-// step and waits for the run again.
+// step and waits for the run again, or waits itself for such a job (needs form no circle).
 func (w *watcher) inRetry(ids []string) bool {
+	for _, id := range ids {
+		if w.inRetry(w.failedNeeds(w.jobs[id])) {
+			return true
+		}
+	}
 	for _, k := range w.order {
 		e := w.entries[k]
 		for _, id := range ids {
@@ -495,7 +515,7 @@ func (w *watcher) entryOf(j *selJob, matrix map[string]any, announce bool) *entr
 		return e
 	}
 	ctx := contextName(j.Name, j.MatrixKeys, matrix)
-	e := &entry{job: j, context: ctx, start: time.Now()}
+	e := &entry{job: j, context: ctx, start: time.Now(), unexpanded: len(matrix) == 0 && j.matrix()}
 	name := fileName(ctx)
 	if w.dupNames[j.Name] {
 		name += "--" + fileName(stem(w.workflow))
@@ -610,7 +630,10 @@ func (w *watcher) complete(e *entry, res, note string) {
 				e.log = nil
 			}
 			w.diskFull = append(w.diskFull, e.context)
-			w.result(e.job.ID, e.context, "error", e.seconds, e.logPath)
+			w.result(e.job.ID, e.row(), "error", e.seconds, e.logPath)
+			if e.unexpanded {
+				return // the run again posts under the names of the combinations, never this one
+			}
 			w.report(e, "error", fmt.Sprintf("runner disk full: %.1f GB free on %s when the job ended; queued again; log %s", gb, w.runner, filepath.Base(e.logPath)))
 			return
 		}
@@ -624,7 +647,7 @@ func (w *watcher) complete(e *entry, res, note string) {
 				e.log = nil
 			}
 			w.retry = append(w.retry, e.context)
-			w.result(e.job.ID, e.context, "pending", e.seconds, e.logPath)
+			w.result(e.job.ID, e.row(), "pending", e.seconds, e.logPath)
 			w.report(e, "pending", fmt.Sprintf("failed in the setup step %s: runs once more on %s", e.failedStep, w.runner))
 			return
 		}
@@ -667,7 +690,7 @@ func (w *watcher) complete(e *entry, res, note string) {
 	// The log by its name in the head folder (/var/lib/ci/<pr>/<sha>/, known from the pull
 	// request and the head): the whole path cut the name off at GitHub's 140 characters.
 	d += "; log " + filepath.Base(e.logPath)
-	w.result(e.job.ID, e.context, state, e.seconds, e.logPath)
+	w.result(e.job.ID, e.row(), state, e.seconds, e.logPath)
 	w.report(e, state, d)
 }
 
@@ -746,8 +769,9 @@ func (w *watcher) finish(code int, rawPath string) error {
 			continue
 		}
 		j := w.jobs[id]
-		// A matrix job that never ran keeps the expression in its name, as GitHub shows it.
-		e := &entry{job: j, context: j.Name, start: time.Now(), logPath: rawPath}
+		// The status of a matrix job that never ran keeps the expression in its name, as GitHub
+		// shows it; results.tsv gets no such name (row).
+		e := &entry{job: j, context: j.Name, start: time.Now(), logPath: rawPath, unexpanded: j.matrix()}
 		var bad []string
 		for _, n := range j.Needs {
 			if w.outcome(n, done, seen, map[string]bool{}, code) == "failure" {
@@ -775,6 +799,11 @@ func (w *watcher) finish(code int, rawPath string) error {
 	}
 	if failed || code != 0 {
 		return fmt.Errorf("%s: a job failed or did not run (act exit code %d)", w.workflow, code)
+	}
+	// The evidence that this try judged every job and all passed: a matrix may be smaller in it
+	// than in the try before, and only this line makes that try's combinations history.
+	if !w.p.cancelled.Load() {
+		w.result("", "", "end", 0, rawPath)
 	}
 	return nil
 }
@@ -925,8 +954,9 @@ func queueAll(p *poster, all []selJob, logdir, runner string, began int64) {
 }
 
 // result appends one line to results.tsv: workflow, context, state, seconds, log, try and the
-// job's id (a matrix combination's line names the id of its job; the start line has none), and
-// when the try started.
+// job's id (a matrix combination's line names the id of its job; the start line and the end
+// line have none; a matrix job that was never expanded has its id and no context), and when the
+// try started.
 func (w *watcher) result(job, ctx, state string, secs int, logPath string) {
 	f, err := os.OpenFile(w.results, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // G304: the results file the caller names
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -189,6 +190,42 @@ func TestTheEndOfARunRepairsAStalePost(t *testing.T) {
 	}
 	if got := p.lastPosted("x"); got != "" {
 		t.Errorf("a context that is right was posted again: %q", got)
+	}
+}
+
+// The end of a run records what the latest try says, with that try's start: a combination only the
+// first try had is no waiting part once the second ended green, and is one while it goes on; a
+// matrix job that was never expanded is recorded under the template it is posted under.
+func TestTheEndOfARunRecordsWhatTheLatestTrySays(t *testing.T) {
+	jobs := []selJob{{ID: "sign", File: "a.yaml", Name: signName}, {ID: "report", File: "a.yaml", Name: "report ${{ matrix.p }}"}}
+	lines := "a.yaml\t\tstart\t0\t\t1\t\t1000\na.yaml\tsign a\tsuccess\t1\tl\t1\tsign\t1000\n" +
+		"a.yaml\tsign b\tpending\t1\tl\t1\tsign\t1000\na.yaml\t\tskipped\t0\tl\t1\treport\t1000\n" +
+		"a.yaml\t\tstart\t0\t\t2\t\t2000\na.yaml\tsign b\tsuccess\t1\tl\t2\tsign\t2000\n"
+	const report = "report ${{ matrix.p }}"
+	for more, want := range map[string]string{
+		"": report + " pending 2000, sign a pending 2000, sign b success 2000",
+		"a.yaml\t\tsuccess\t0\tl\t2\treport\t2000\na.yaml\t\tend\t0\t\t2\t\t2000\n": report + " success 2000, sign b success 2000",
+	} {
+		dir := t.TempDir()
+		res := filepath.Join(t.TempDir(), "results.tsv")
+		write(t, res, lines+more, 0)
+		p := newPoster("o/r", "sha", "", true)
+		p.led = ledgerIn(dir)
+		if !restateNewest(p, jobs, res) {
+			t.Fatal("not restated from the ledger")
+		}
+		parts, err := changeLedger(dir, "sha", func(have []share) []share { return have })
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range parts {
+			got = append(got, fmt.Sprintf("%s %s %d", e.Context, e.State, e.Start))
+		}
+		sort.Strings(got)
+		if strings.Join(got, ", ") != want {
+			t.Errorf("after %q the ledger holds %s\nwant %s", more, strings.Join(got, ", "), want)
+		}
 	}
 }
 

@@ -135,9 +135,19 @@ func restateNewest(p *poster, all []selJob, results string) bool {
 	if p.led == nil {
 		return false
 	}
-	rs, err := latestResults(results)
+	rs, unexpanded, err := readResults(results)
 	if err != nil {
 		return false
+	}
+	// A matrix job that was never expanded has its status under the template of its name.
+	for _, r := range unexpanded {
+		for _, j := range all {
+			if j.File == r.Workflow && j.ID == r.Job {
+				r.Context = j.Name
+				rs = append(rs, r)
+				break
+			}
+		}
 	}
 	shared := sharedContexts(all)
 	own := map[string]int64{}
