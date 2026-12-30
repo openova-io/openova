@@ -512,7 +512,7 @@ func (h *Internal) chunk(w http.ResponseWriter, r *http.Request, uid types.UID, 
 	next := recording.Next(st.chain, digest)
 	err = h.Ingest.Store.Put(r.Context(), recording.ChunkKey(prefix, stream, seq), body,
 		map[string]string{"chain": hex.EncodeToString(next[:]), "prev": hex.EncodeToString(st.chain[:])},
-		s.CreationTimestamp.Add(time.Duration(days+1)*24*time.Hour))
+		recording.ChunkLock(s.CreationTimestamp.Time, days))
 	h.Ingest.stored(uid, err)
 	if err != nil {
 		fail(w, http.StatusServiceUnavailable, "store-unavailable", "the chunk was not stored: "+err.Error())

@@ -29,8 +29,10 @@ import {
   actionText,
   disposeFinding,
   findingState,
+  keepingTimeEnded,
   momentOf,
   orderedFindings,
+  removalDue,
   replayAt,
   sentenceOf,
   useAccessSessionList,
@@ -149,6 +151,12 @@ export function SessionReviewPage({ namespace, name }: { namespace: string; name
             {OWN_SESSION}
           </p>
         ) : null}
+        {keepingTimeEnded(s) ? (
+          <p data-testid="access-review-not-kept" className="mb-2 text-sm text-[var(--color-text-dim)]">
+            The recording is no longer kept for replay: its keeping time ended on {when(s.status?.recording?.retainUntil)}. Its removal is due by{' '}
+            {removalDue(s)}.
+          </p>
+        ) : null}
         {findings.length === 0 ? (
           <p data-testid="access-review-empty" className="text-sm text-[var(--color-text-dim)]">
             No finding.
@@ -166,7 +174,7 @@ export function SessionReviewPage({ namespace, name }: { namespace: string; name
                   <td className={cell}>{f.severity ?? ''}</td>
                   <td className={`${cell} whitespace-nowrap`} data-testid="access-review-moment">
                     {momentOf(f)}
-                    {fqdn && f.clock === 'recording' ? (
+                    {fqdn && f.clock === 'recording' && !keepingTimeEnded(s) ? (
                       <a
                         data-testid="access-review-jump"
                         className={`${buttonClass} ml-2`}

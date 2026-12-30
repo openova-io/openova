@@ -145,6 +145,26 @@ type RecordingSealed struct {
 	RetainUntil    string `json:"retainUntil"`
 }
 
+// SubjectRecordingRemoved: a recording was removed after its keeping time
+// (ACC-643). The Remover sends it, acknowledged, once the store holds nothing
+// of the recording and its entry is written, and again with the same id after
+// a restart in between.
+const SubjectRecordingRemoved = "catalyst.access.recording_removed.v1"
+
+// RecordingRemoved is the data of SubjectRecordingRemoved: which recording,
+// until when it was kept, and who removed it, when and why. It names nobody
+// who was recorded.
+type RecordingRemoved struct {
+	SessionUID  string `json:"sessionUID"`
+	Namespace   string `json:"namespace"`
+	Session     string `json:"session"`
+	Prefix      string `json:"prefix"`
+	RetainUntil string `json:"retainUntil"`
+	RemovedAt   string `json:"removedAt"`
+	RemovedBy   string `json:"removedBy"`
+	Reason      string `json:"reason"`
+}
+
 // SubjectRecordingReplayed: a reviewer read a stream of a sealed recording
 // (ACC-112). The broker sends it, acknowledged, before the first byte of the
 // stream; a replay it cannot record is refused.
