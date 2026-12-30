@@ -114,11 +114,6 @@ etcdSnapshotKey:
     configMap: openbao-listener-ca
     key: ca.crt
 
-# The stage of the store's listener, set by the bootstrap-kit slot from
-# OPENBAO_LISTENER_STAGE (templates/_openbao-listener.tpl).
-global:
-  openbaoListenerStage: ""
-
 # The Plan api-admission-gate, for a region that was installed before its boot
 # template turned on MutatingAdmissionPolicy: control-plane node by
 # control-plane node it writes the two API-server settings and restarts k3s,

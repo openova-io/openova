@@ -10,7 +10,7 @@
 //
 //  1. the node's API server and its etcd are healthy, or nothing is changed;
 //  2. the pair is read from the region's secrets store, with a token the Job
-//     requests for its own service account, and must be the pair that the
+//     requests for its own service account and over TLS alone, and must be the pair that the
 //     Plan's version names;
 //  3. the new file is written beside the old one, read back and compared, and
 //     the bucket is listed with it: a key the storage refuses changes nothing;
@@ -47,7 +47,7 @@ import (
 )
 
 const (
-	usage = "usage: sovereign-ops etcd-snapshot-key --host <mounted root of the node> --node <name> --store <address of OpenBao> --namespace <namespace> --account <ServiceAccount and store role>\n" +
+	usage = "usage: sovereign-ops etcd-snapshot-key --host <mounted root of the node> --node <name> --store <https address of OpenBao> --namespace <namespace> --account <ServiceAccount and store role>\n" +
 		"       sovereign-ops etcd-snapshot-key --timer --host / --node <name>"
 
 	// Changing is the value of bringup.SnapshotMark while the key of the node's
@@ -139,7 +139,7 @@ func parse(args []string, stderr io.Writer) (options, error) {
 		return o, nil
 	}
 	u, err := url.Parse(o.store)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || o.namespace == "" || o.account == "" {
+	if err != nil || u.Scheme != "https" || u.Host == "" || o.namespace == "" || o.account == "" {
 		return o, errors.New(usage)
 	}
 	return o, nil
@@ -233,6 +233,9 @@ func converge(ctx context.Context, k *kube, s *store, h *host, o options, planVe
 		return evidence, fmt.Errorf("nothing is changed on this node: %w", err)
 	}
 	if next != "" {
+		if err := h.forget(); err != nil {
+			return evidence, fmt.Errorf("nothing is changed on this node: %w", err)
+		}
 		if err := os.Rename(h.path(next), h.path(bringup.SnapshotFile)); err != nil {
 			return evidence, fmt.Errorf("nothing is changed on this node: %w", err)
 		}

@@ -600,6 +600,56 @@ func TestTheJobSaysWhatK3sLoadedBeforeItChangesTheFile(t *testing.T) {
 	}
 }
 
+// k3s starts with the old pair after an attempt whose way back did not end: the
+// next attempt must not read that start as one with the new pair.
+func TestLoadedIsNeverTheNewPairAfterAWayBackThatDidNotEnd(t *testing.T) {
+	for name, killed := range map[string]bool{"k3s is down at the way back": false, "the process dies between the old file and its record": true} {
+		t.Run(name, func(t *testing.T) {
+			n := node(t)
+			n.marks[bringup.SnapshotMark] = bringup.Fingerprint(first)
+			n.silent = true
+			inner, shows := run, 0
+			run = func(ctx context.Context, root, program string, args ...string) ([]byte, []byte, error) {
+				if program == systemctl && args[0] == "show" {
+					if shows++; shows == 2 { // 1 is the record of the new pair, 2 the one of the way back
+						if killed {
+							panic("killed")
+						}
+						return []byte("0\n"), nil, nil
+					}
+				}
+				return inner(ctx, root, program, args...)
+			}
+			func() {
+				defer func() { _ = recover() }()
+				_, _ = n.job(versionOf(t, second, false))
+			}()
+			if shows != 2 || n.holds() != "first" {
+				t.Fatalf("%d calls, the file holds the %s pair", shows, n.holds())
+			}
+			n.restartK3s() // with the first pair, which is in the file
+			n.silent = false
+			n.clock = n.clock.Add(time.Minute)
+			if _, err := n.job(versionOf(t, second, false)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := n.timer(); err != nil {
+				t.Fatal(err)
+			}
+			if n.marks[LoadedMark] == bringup.Fingerprint(second) {
+				t.Fatal("the node says k3s has loaded the new pair, and k3s runs with the first")
+			}
+			n.restartK3s()
+			if _, err := n.timer(); err != nil {
+				t.Fatal(err)
+			}
+			if n.marks[LoadedMark] != bringup.Fingerprint(second) {
+				t.Fatalf("loaded %q after a start with the new pair", n.marks[LoadedMark])
+			}
+		})
+	}
+}
+
 // A record for the same pair stays: k3s may have been started since.
 func TestARecordForTheSamePairStays(t *testing.T) {
 	n, ctx := node(t), context.Background()
@@ -659,6 +709,7 @@ func TestParse(t *testing.T) {
 		{"--timer", "--host", "/"}, {"--timer", "--host", "/", "--node", "a b"}, {"--timer", "--host", "/", "--node", "$(NODE)"},
 		{"--host", "host", "--node", "cp-1", "--store", "https://store", "--namespace", "n", "--account", "a"},
 		{"--host", "/host", "--node", "cp-1", "--store", "store:8200", "--namespace", "n", "--account", "a"},
+		{"--host", "/host", "--node", "cp-1", "--store", "http://store:8200", "--namespace", "n", "--account", "a"},
 	} {
 		if _, err := parse(bad, io.Discard); err == nil || err.Error() != usage {
 			t.Errorf("case %d: error %v", i, err)
@@ -680,7 +731,7 @@ func TestMain_(t *testing.T) {
 	if _, err := storeClient("https://store", "x"); err == nil {
 		t.Fatal("an authority that is no certificate is taken")
 	}
-	if _, err := storeClient("http://store", ""); err != nil {
-		t.Fatal(err)
+	if _, err := storeClient("http://store", ""); err == nil || errors.Is(err, ops.ErrTransient) {
+		t.Fatalf("a store without TLS is taken: %v", err)
 	}
 }

@@ -1433,7 +1433,7 @@ The kit installs the chart versions it pins, and those pins are release-owned. A
 
 A Sovereign installed before SEC-330 walks:
 
-1. Keep `OPENBAO_LISTENER_STAGE` unset or `both-clients-plain`; wait until the kit's releases are Ready. The releases that carry the stage dial 8200. The CSI provider of bp-openbao dials 8202 at every stage, so on a Sovereign whose server still serves 8200 alone (the server rolls `OnDelete`), delete the server Pods first and let them come back with both listeners before any client rolls.
+1. Keep `OPENBAO_LISTENER_STAGE` unset or `both-clients-plain`; wait until the kit's releases are Ready. The releases that carry the stage dial 8200. The CSI provider of bp-openbao and the Plan `etcd-snapshot-key` dial 8202 at every stage, so on a Sovereign whose server still serves 8200 alone (the server rolls `OnDelete`), delete the server Pods first and let them come back with both listeners before any client rolls.
 2. Delete the server pods one at a time: `kubectl -n openbao delete pod openbao-0`; wait for Ready before the next. Run the function test.
 3. Set `both-clients-tls`; wait until the releases are Ready and the client Jobs and pods have rolled. Run the function test.
 4. Set `tls`, wait for Ready, then delete the server pods again as in step 2 and run the function test.

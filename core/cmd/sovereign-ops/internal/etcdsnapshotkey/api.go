@@ -188,10 +188,14 @@ type store struct {
 	addr string
 }
 
-// storeClient is the store at addr. The authority of an https listener is the
-// published certificate that the Plan gives the Job as a variable.
+// storeClient is the store at addr. The key pair crosses the network, so the
+// store is reached over TLS alone. Its authority is the published certificate
+// that the Plan gives the Job as a variable.
 func storeClient(addr, ca string) (*store, error) {
-	if strings.HasPrefix(addr, "https://") && strings.TrimSpace(ca) == "" {
+	if !strings.HasPrefix(addr, "https://") {
+		return nil, fmt.Errorf("%s is not an https address: the key pair never crosses the network in the clear", addr)
+	}
+	if strings.TrimSpace(ca) == "" {
 		return nil, ops.Transient(fmt.Errorf("%s speaks TLS and the variable %s holds no authority yet", addr, caVariable))
 	}
 	c, err := httpClient([]byte(strings.TrimSpace(ca)))

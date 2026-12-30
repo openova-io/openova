@@ -13,7 +13,9 @@ old file back.
 
 The Job is root on the node, as the Jobs of the two Plans beside this one. Its
 ServiceAccount may request a token of itself, for the store, and read and mark
-Nodes. /readyz is open to every signed-in account of the cluster.
+Nodes. It dials the store's TLS listener, which serves at every stage of
+SEC-330: the key pair crosses the node's network and never does so in the clear.
+/readyz is open to every signed-in account of the cluster.
 */ -}}
 {{- if .Values.etcdSnapshotKey.enabled }}
 {{- $k := .Values.etcdSnapshotKey }}
@@ -141,7 +143,7 @@ spec:
       - --node
       - $(SYSTEM_UPGRADE_NODE_NAME)
       - --store
-      - {{ include "suc.openbao.address" . | quote }}
+      - "https://openbao.openbao.svc.cluster.local:8202"
       - --namespace
       - {{ .Release.Namespace | quote }}
       - --account

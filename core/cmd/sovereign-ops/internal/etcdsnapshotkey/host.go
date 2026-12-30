@@ -178,6 +178,9 @@ func (h *host) prepare(old *snapshotFile, pair map[string]string) (string, error
 // putBack restores the old file and what is recorded with it, then removes what
 // the failed attempts of this node leave above the retention on its disk.
 func (h *host) putBack(ctx context.Context, old *snapshotFile, fingerprint string) error {
+	if err := h.forget(); err != nil {
+		return err
+	}
 	if err := write(h.path(bringup.SnapshotFile), bytes.NewReader(old.body), 0o600); err != nil {
 		return err
 	}
@@ -329,7 +332,8 @@ func (h *host) state() (state, error) {
 // record notes, once the file holds the pair, which k3s runs. It is called
 // after the rename: a k3s that starts between the two is taken for one that has
 // not read the pair, never the other way round. A record for the same pair
-// stays, or a k3s started since would be forgotten.
+// stays, or a k3s started since would be forgotten; forget has removed the
+// record of every change before this one.
 func (h *host) record(ctx context.Context, fingerprint string) error {
 	s, err := h.state()
 	if err != nil || s.Fingerprint == fingerprint {
@@ -347,6 +351,23 @@ func (h *host) record(ctx context.Context, fingerprint string) error {
 		return err
 	}
 	return write(h.path(stateFile), bytes.NewReader(b), 0o600)
+}
+
+// forget takes the record away before the file changes. A record that outlived
+// the change could name the pair of a later attempt while k3s was started with
+// the file in between; without one nothing is said of what k3s has loaded. The
+// folder is synced, so that the removal is on disk before the file's rename.
+func (h *host) forget() error {
+	if err := os.Remove(h.path(stateFile)); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	d, err := os.Open(filepath.Dir(h.path(stateFile)))
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
 }
 
 // loaded marks the Node with the pair k3s has read at its start, once another

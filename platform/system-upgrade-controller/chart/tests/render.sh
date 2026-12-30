@@ -37,7 +37,7 @@
 # C11 The Plan etcd-snapshot-key: absent by default; switched on it is one Plan for
 #    the control-plane nodes, one at a time, with no window, cordon or drain, at the
 #    image and pin of the Plan node-ssh-trust; its version is the channel's answer
-#    and the pin counts besides; it dials the store at the listener's stage; its
+#    and the pin counts besides; it dials the store over TLS at every stage; its
 #    ServiceAccount may read and mark Nodes and request a token of itself, and
 #    nothing else; no Secret object is rendered or named.
 set -euo pipefail
@@ -261,17 +261,16 @@ check "C10 its rights: Services in the namespace of the Gateways, the one releas
 check "C11 the defaults render no Plan etcd-snapshot-key" \
   test "$(grep -c 'etcd-snapshot-key' "$TMP/none.yaml" || true)" = 0
 render "$TMP/key.yaml" --set etcdSnapshotKey.enabled=true --set global.openbaoListenerStage=both-clients-plain
-render "$TMP/keytls.yaml" --set etcdSnapshotKey.enabled=true
 EK='select(.kind == "Plan" and .metadata.name == "etcd-snapshot-key") | .spec'
 check "C11 the control-plane nodes, one at a time, whatever their taints: no window, cordon, drain or prepare step" \
   test "$(q "$EK"' | (.concurrency | tostring) + " " + (.nodeSelector.matchExpressions | length | tostring) + " " + (.nodeSelector.matchExpressions[0] | .key + " " + .operator + " " + (.values | join(","))) + " " + .tolerations[0].operator + " " + ([has("window"), has("cordon"), has("drain"), has("prepare")] | map(tostring) | join(","))' "$TMP/key.yaml")" = \
   "1 1 node-role.kubernetes.io/control-plane In true Exists false,false,false,false"
-check "C11 it runs the subcommand on its node and the store of the plain stage, through the image's entrypoint" \
+check "C11 it runs the subcommand on its node and the store's TLS listener at the plain stage of the clients too, through the image's entrypoint" \
   test "$(q "$EK"' | .upgrade | (has("command") | tostring) + " " + (.args | join(" "))' "$TMP/key.yaml")" = \
-  'false etcd-snapshot-key --host /host --node $(SYSTEM_UPGRADE_NODE_NAME) --store http://openbao.openbao.svc.cluster.local:8200 --namespace kube-system --account etcd-snapshot-key'
-check "C11 without a stage it dials the TLS listener, with the published authority, which may be missing" \
-  test "$(q "$EK"' | .upgrade | .args[6] + " " + (.envs[] | .name + "=" + (.valueFrom.configMapKeyRef | .name + "/" + .key + "/" + (.optional | tostring)))' "$TMP/keytls.yaml")" = \
-  "https://openbao.openbao.svc.cluster.local:8202 OPENBAO_CA=openbao-listener-ca/ca.crt/true"
+  'false etcd-snapshot-key --host /host --node $(SYSTEM_UPGRADE_NODE_NAME) --store https://openbao.openbao.svc.cluster.local:8202 --namespace kube-system --account etcd-snapshot-key'
+check "C11 no plain address of the store, and the published authority, which may be missing" \
+  test "$(q "$EK"' | .upgrade | .args[6] + " " + (.envs[] | .name + "=" + (.valueFrom.configMapKeyRef | .name + "/" + .key + "/" + (.optional | tostring)))' "$TMP/key.yaml") $(grep -c ':8200' "$TMP/key.yaml" || true)" = \
+  "https://openbao.openbao.svc.cluster.local:8202 OPENBAO_CA=openbao-listener-ca/ca.crt/true 0"
 check "C11 it runs again for a new pair, a way back and a new pin: no fixed version, and the image counts" \
   test "$(q "$EK"' | (has("version") | tostring) + " " + .channel' "$TMP/key.yaml") $(q 'select(.kind == "Plan" and .metadata.name == "etcd-snapshot-key") | .metadata.annotations["upgrade.cattle.io/digest"]' "$TMP/key.yaml")" = \
   "false http://machine-controller-inventory.machine-ops.svc:8082/channels/etcd-snapshot-key spec.upgrade.image"
@@ -287,8 +286,6 @@ check "C11 no Secret object" \
   test "$(grep -cE '^kind: Secret$|secretKeyRef|secretRef' "$TMP/key.yaml" || true)" = 0
 check "C11 refuses a channel that is no address" refused 'etcdSnapshotKey.channel must be the address that answers with the version of the key pair' \
   --set etcdSnapshotKey.enabled=true --set etcdSnapshotKey.channel=etcd-snapshot-key
-check "C11 refuses a stage the store does not have" refused 'global.openbaoListenerStage "plain"' \
-  --set etcdSnapshotKey.enabled=true --set global.openbaoListenerStage=plain
 
 if [ "$FAIL" -ne 0 ]; then
   echo "bp-system-upgrade-controller chart test: FAIL"

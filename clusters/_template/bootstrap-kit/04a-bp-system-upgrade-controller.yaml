@@ -64,8 +64,6 @@ spec:
       valuesKey: values.yaml
       optional: true
   values:
-    global:
-      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     k3s:
       version: "${K3S_VERSION:=}"
       agentConcurrency: "${K3S_UPGRADE_CONCURRENCY:=1}"
