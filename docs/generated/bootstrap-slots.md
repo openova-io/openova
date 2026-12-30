@@ -26,7 +26,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 04a | 04a-bp-system-upgrade-controller.yaml | bp-system-upgrade-controller | system-upgrade-controller | kube-system | bp-system-upgrade-controller | bp-cilium | `values.gatewayAdmission.enabled=${CILIUM_GATEWAY_HOSTNETWORK_ENABLED:=false}` | same |
 | 04b | 04b-bp-kured.yaml | bp-kured | kured | kube-system | bp-kured | bp-cilium | - | same |
 | 05a | 05a-reflector.yaml | bp-reflector | reflector | reflector | bp-reflector | bp-cert-manager | - | same |
-| 06 | 06-bp-dragonfly.yaml | bp-dragonfly | dragonfly | dragonfly | bp-dragonfly | bp-cilium | - | same |
+| 06 | 06-bp-dragonfly.yaml | bp-dragonfly | dragonfly | dragonfly | bp-dragonfly | bp-cilium, storage-ready | - | same |
 | 07 | 07-nats-jetstream.yaml | bp-nats-jetstream | nats-jetstream | nats-system | bp-nats-jetstream | storage-ready | - | same |
 | 08 | 08-openbao.yaml | bp-openbao | openbao | openbao | bp-openbao | bp-gateway-api, bp-cnpg, bp-cert-manager | - | same |
 | 09 | 09-keycloak.yaml | bp-keycloak | keycloak | keycloak | bp-keycloak | bp-cert-manager, bp-gateway-api, bp-postgres-shared, bp-external-secrets-stores, bp-secrets-store-csi | - | same |
@@ -45,7 +45,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 14 | 14-crossplane-claims.yaml | bp-crossplane-claims | crossplane-claims | crossplane-system | bp-crossplane-claims | bp-crossplane | - | same |
 | 15 | 15-external-secrets.yaml | bp-external-secrets | external-secrets | external-secrets-system | bp-external-secrets | bp-cert-manager | - | same |
 | 15a | 15a-external-secrets-stores.yaml | bp-external-secrets-stores | external-secrets-stores | external-secrets-system | bp-external-secrets-stores | bp-external-secrets, bp-openbao | - | same |
-| 15b | 15b-storage-ready.yaml | storage-ready | storage-ready | flux-system | bp-storage-ready | bp-flux | - | same |
+| 15b | 15b-storage-ready.yaml | storage-ready | storage-ready | flux-system | bp-storage-ready | bp-flux, ${STORAGE_DRIVER_RELEASE:=STORAGE_DRIVER_RELEASE-is-empty} | - | same |
 | 15b | 15b-bp-secrets-store-csi.yaml | bp-secrets-store-csi | secrets-store-csi | kube-system | bp-secrets-store-csi | bp-openbao | - | same |
 | 16 | 16-cnpg.yaml | bp-cnpg | cnpg | cnpg-system | bp-cnpg | bp-flux, storage-ready | - | same |
 | 16a | 16a-bp-postgres-shared.yaml | bp-postgres-shared | shared-pg | shared-data | bp-postgres | bp-cnpg, bp-reflector, bp-external-secrets-stores, bp-secrets-store-csi | `values.enabled=${SOVEREIGN_ENABLE_SHARED_PG:=false}` | same |
@@ -54,15 +54,15 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 16c | 16c-bp-postgres-shared-b.yaml | bp-postgres-shared-retire | shared-pg-retire | shared-data | bp-postgres | bp-postgres-shared, bp-postgres-shared-b, bp-postgres-shared-c, bp-keycloak, bp-harbor | `values.enabled=false`, `values.retireGate.enabled=${SOVEREIGN_ENABLE_SHARED_PG:=false}` | same |
 | 16d | 16d-bp-postgres-shared-c.yaml | bp-postgres-shared-c | shared-pg-c | shared-data | bp-postgres | bp-cnpg, bp-reflector, bp-external-secrets-stores, bp-secrets-store-csi | `values.enabled=${SOVEREIGN_ENABLE_SHARED_PG:=false}` | same |
 | 17 | 17-valkey.yaml | bp-valkey | valkey | valkey | bp-valkey | bp-flux, storage-ready | - | same |
-| 18 | 18-seaweedfs.yaml | bp-seaweedfs | seaweedfs | seaweedfs | bp-seaweedfs | bp-flux, bp-cert-manager | `values.crossRegion.enabled=${SOVEREIGN_ENABLE_CNPG_PAIR:-false}` | same |
+| 18 | 18-seaweedfs.yaml | bp-seaweedfs | seaweedfs | seaweedfs | bp-seaweedfs | bp-flux, bp-cert-manager, storage-ready | `values.crossRegion.enabled=${SOVEREIGN_ENABLE_CNPG_PAIR:-false}` | same |
 | 19 | 19-harbor.yaml | bp-harbor | harbor | harbor | bp-harbor | bp-reflector, bp-cnpg, bp-cert-manager, bp-gateway-api, bp-external-secrets, bp-postgres-shared, bp-external-secrets-stores, bp-secrets-store-csi | `values.crossRegion.enabled=${SOVEREIGN_ENABLE_CNPG_PAIR:=false}` | same |
 | 06a | 06a-bp-self-sovereign-cutover.yaml | bp-self-sovereign-cutover | self-sovereign-cutover | catalyst | bp-self-sovereign-cutover | bp-gitea, bp-harbor, bp-dragonfly | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 | 06c | 06c-release-sync.yaml | (none) | - | - | - | - | - | - |
 | 19c | 19c-opentelemetry-operator.yaml | bp-opentelemetry-operator | opentelemetry-operator | opentelemetry | bp-opentelemetry-operator | bp-cert-manager | - | same |
 | 20 | 20-opentelemetry.yaml | bp-opentelemetry | opentelemetry | opentelemetry | bp-opentelemetry | bp-cert-manager, bp-opentelemetry-operator | - | same |
-| 22 | 22-loki.yaml | bp-loki | loki | loki | bp-loki | - | - | same |
-| 23 | 23-mimir.yaml | bp-mimir | mimir | mimir | bp-mimir | - | - | same |
-| 24 | 24-tempo.yaml | bp-tempo | tempo | tempo | bp-tempo | - | - | same |
+| 22 | 22-loki.yaml | bp-loki | loki | loki | bp-loki | storage-ready | - | same |
+| 23 | 23-mimir.yaml | bp-mimir | mimir | mimir | bp-mimir | storage-ready | - | same |
+| 24 | 24-tempo.yaml | bp-tempo | tempo | tempo | bp-tempo | storage-ready | - | same |
 | 25 | 25-grafana.yaml | bp-grafana | grafana | grafana | bp-grafana | bp-cnpg, bp-loki, bp-mimir, bp-tempo, bp-keycloak, bp-gateway-api, bp-external-secrets, bp-postgres-shared-b, bp-secrets-store-csi | - | same |
 | 26 | 26-network-policies.yaml | bp-network-policies | network-policies | catalyst-system | bp-network-policies | bp-cilium | `values.enabled=true` | same |
 | 26b | 26b-bp-plane-isolation.yaml | bp-plane-isolation | plane-isolation | catalyst-system | bp-plane-isolation | bp-cilium, bp-network-policies | - | same |
@@ -74,7 +74,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 30 | 30-trivy.yaml | bp-trivy | trivy | trivy-system | bp-trivy | bp-cert-manager | - | same |
 | 31 | 31-falco.yaml | bp-falco | falco | falco | bp-falco | bp-cilium | - | same |
 | 34 | 34-velero.yaml | bp-velero | velero | velero | bp-velero | - | - | same |
-| 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | - | `values.enabled=${SOVEREIGN_VLLM_ENABLED:=false}` | same |
+| 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | storage-ready | `values.enabled=${SOVEREIGN_VLLM_ENABLED:=false}` | same |
 | 42 | 42-bp-bge.yaml | bp-bge | bge | model-serving | bp-bge | storage-ready | `values.enabled=${MODEL_PLANE_EMBEDDINGS:=false}` | same |
 | 49 | 49-bp-cert-manager-powerdns-webhook.yaml | bp-cert-manager-powerdns-webhook | cert-manager-powerdns-webhook | cert-manager | bp-cert-manager-powerdns-webhook | bp-cert-manager, bp-powerdns | - | same |
 | 50 | 50-cluster-autoscaler-source.yaml | (none) | - | - | - | - | - | - |
@@ -84,7 +84,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 62 | 62-bp-continuum.yaml | bp-continuum | continuum | catalyst-system | bp-continuum | - | `values.continuum.enabled=${CONTINUUM_ENABLED:-false}` | same |
 | 63 | 63-bp-object-bucket.yaml | bp-object-bucket | object-bucket | seaweedfs | bp-object-bucket | bp-seaweedfs, bp-openbao | - | same |
 | 64 | 64-bp-machine-operations.yaml | bp-machine-operations | machine-operations | machine-ops | bp-machine-operations | bp-openbao, bp-object-bucket, bp-secrets-store-csi | `values.enabled=true` | same |
-| 81 | 81-bp-model-gateway.yaml | bp-model-gateway | model-gateway | model-gateway | bp-model-gateway | bp-cilium, bp-nats-jetstream, bp-axon, bp-model-gateway-controller, bp-secrets-store-csi | - | same |
+| 81 | 81-bp-model-gateway.yaml | bp-model-gateway | model-gateway | model-gateway | bp-model-gateway | bp-cilium, bp-nats-jetstream, bp-axon, bp-model-gateway-controller, bp-secrets-store-csi, bp-catalyst-platform | - | same |
 | 81a | 81a-bp-model-gateway-controller.yaml | bp-model-gateway-controller | model-gateway-controller | model-gateway | bp-model-gateway | bp-gateway-api, bp-cilium | - | same |
 | 82 | 82-bp-axon.yaml | bp-axon | axon | axon | bp-axon | bp-openbao, bp-secrets-store-csi, bp-cilium | - | same |
 | 83 | 83-bp-ops-records.yaml | bp-ops-records | ops-records | ops-records | bp-ops-records | bp-reflector, bp-cnpg, bp-openbao, bp-secrets-store-csi, bp-cilium, bp-catalyst-platform | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |

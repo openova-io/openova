@@ -27,7 +27,7 @@ spec:
     loadBalancer: {mode: external-hostport}
   seal: {kind: static-node-file}
   bootstrap: {userDataLimitBytes: 0}
-  identity: {mode: minted}
+  identity: {mode: minted, ownKey: {keyIdField: "", keySecretField: ""}}
   capabilities: {multiRegion: true, multiCloudRegion: false}
   # No objectbucket (CLD-221): a local Sovereign's buckets are SeaweedFS
   # buckets of the one release bp-object-bucket. A key scoped to one bucket

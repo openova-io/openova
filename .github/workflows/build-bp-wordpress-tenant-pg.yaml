@@ -4,7 +4,7 @@ name: Build bp-wordpress-tenant PG image
 # official `wordpress:6-php8.3-apache` base EXTENDED with the PostgreSQL PHP
 # extensions (`pdo_pgsql` / `pgsql`) that pg4wp needs (#4152, Refs #3858 #4139).
 #
-# WHY (root-caused live on omantel.biz demo Org / kom4dc):
+# WHY (root-caused live on a demo Organization):
 # bp-wordpress-tenant runs WordPress against bp-cnpg PostgreSQL (#800). pg4wp's
 # wp-content/db.php sets DB_DRIVER='pgsql', but `php -m` in the official
 # wordpress image shows only mysqli/PDO/pdo_sqlite — NO pgsql/pdo_pgsql — so
@@ -28,8 +28,8 @@ name: Build bp-wordpress-tenant PG image
 #      artifact carries the new image pin. (blueprint-release auto-locksteps
 #      blueprint.yaml spec.version to the Chart.yaml version.)
 #
-# On a Sovereign the containerd registry mirror rewrites ghcr.io ->
-# harbor.openova.io/proxy-ghcr transparently, so the chart references the full
+# On a Sovereign the containerd registry mirror rewrites ghcr.io to
+# the registry's proxy-ghcr project transparently, so the chart references the full
 # ghcr path verbatim (the _helpers.tpl wordpressImage host-qualified skip
 # prevents a global.imageRegistry double-prefix).
 #
@@ -63,6 +63,8 @@ jobs:
       packages: write
       actions: write
       id-token: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -104,8 +106,6 @@ jobs:
           push: false
           load: false
           platforms: linux/amd64
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
           # provenance=false: containerd 1.7.x on k3s cannot pull the OCI
           # image-index buildx emits by default (matches every other build-*).
           provenance: false
@@ -127,8 +127,6 @@ jobs:
             org.opencontainers.image.title=wordpress-tenant-pg
             org.opencontainers.image.description=Official WordPress + pdo_pgsql/pgsql for pg4wp -> bp-cnpg Postgres (#4152)
           platforms: linux/amd64
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
           provenance: false
 
       # Sign the image and attest its bill of materials through the shared
@@ -211,3 +209,18 @@ jobs:
             echo "- Chart bumped to: \`${CHART_NEW_VERSION:-unchanged}\`"
             echo "- #4152 (pg4wp pdo_pgsql/pgsql), Refs #3858 #4139"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The last step of publishing (SOV-646): the copy in the parent registry, which the nodes of an
+  # installation pull from, so no pin of this image is held or merged without its copy there.
+  copy-to-parent-registry:
+    needs: build-and-publish
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/warmup-bastion-harbor.yaml
+    with:
+      images: ghcr.io/openova-io/openova/wordpress-tenant-pg:${{ needs.build-and-publish.outputs.tag }}
+    secrets:
+      bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}

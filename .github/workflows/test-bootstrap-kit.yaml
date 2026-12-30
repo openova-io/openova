@@ -10,6 +10,8 @@ on:
   push:
     paths:
       - 'tests/e2e/bootstrap-kit/**'
+      - 'docs/RUNBOOKS.md'
+      - 'docs/adr/0033-access-plane.md'
       - 'platform/**/blueprint.yaml'
       - 'platform/**/chart/**'
       - 'products/**/chart/**'
@@ -40,6 +42,8 @@ on:
   pull_request:
     paths:
       - 'tests/e2e/bootstrap-kit/**'
+      - 'docs/RUNBOOKS.md'
+      - 'docs/adr/0033-access-plane.md'
       - 'platform/**/blueprint.yaml'
       - 'platform/**/chart/**'
       - 'products/**/chart/**'

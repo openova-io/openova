@@ -138,9 +138,9 @@ func (c *Client) follower(f Follower) *Client {
 	return fc
 }
 
-// notMirrored are the repositories no push mirror carries: the cutover copies
-// openova/openova into each region itself and rewrites it there (steps 01 and
-// 06 and their follower legs), so a push mirror would overwrite each region's
+// notMirrored are the repositories no push mirror carries: the bootstrap kit
+// seeds openova/openova in each region itself and the cutover commits there
+// (upstream-flip, ownership-pivot), so a push mirror would overwrite each region's
 // own commits. The same list as mirror.skipRepos of bp-gitea.
 var notMirrored = map[string]bool{"openova/openova": true}
 
@@ -162,6 +162,22 @@ func (c *Client) copyToFollowers(ctx context.Context, owner, repo string, privat
 		fctx, cancel := context.WithTimeout(ctx, followerTimeout)
 		_, err := c.mirrorTo(fctx, f, owner, repo, private, true)
 		cancel()
+		if errors.Is(err, ErrFollowerAhead) {
+			// The repository and its push mirror are in place and the follower
+			// answers: no back-off of the region, which would delay every other
+			// repository. The follower reconcile names the fault at each pass.
+			c.memo.record(f.Region, key, nil)
+			slog.Warn("gitea: a repository is not pushed to a follower region that holds commits the writer lacks",
+				"region", f.Region, "repository", owner+"/"+repo, "err", err)
+			continue
+		}
+		if errors.Is(err, errHeldByAnother) {
+			// Not this region's fault, so no back-off of it; not recorded as
+			// done either: a later EnsureRepo asks for the push again.
+			slog.Warn("gitea: the push of a repository to a follower region was not confirmed, because the push to another follower region is held",
+				"region", f.Region, "repository", owner+"/"+repo, "err", err)
+			continue
+		}
 		c.memo.record(f.Region, key, err)
 		if err != nil {
 			slog.Warn("gitea: the repository is not copied to a follower region yet; a later EnsureRepo and the next pass of the follower reconcile of the organization-controller try again",
@@ -173,8 +189,9 @@ func (c *Client) copyToFollowers(ctx context.Context, owner, repo string, privat
 // mirrorTo creates the organisation and the repository on the follower when
 // they are missing (an empty repository: the push fills it), then ensures the
 // push mirror on the writer and starts a push: always when push is true, else
-// only when it made something or the follower's repository is empty. It
-// reports whether it made something.
+// only when it made something, the follower's repository is empty, or the last
+// push was refused because the follower is ahead. It reports whether it made
+// something.
 func (c *Client) mirrorTo(ctx context.Context, f Follower, owner, repo string, private, push bool) (bool, error) {
 	fc := c.follower(f)
 	made := false
@@ -211,6 +228,35 @@ func (c *Client) mirrorTo(ctx context.Context, f Follower, owner, repo string, p
 // pushMirror is a push mirror as GET /repos/{owner}/{repo}/push_mirrors answers it.
 type pushMirror struct {
 	RemoteAddress string `json:"remote_address"`
+	LastError     string `json:"last_error"`
+}
+
+// followerAheadPhrase is how the hook pre-push of the writer's Git server
+// (platform/gitea/chart/templates/mirror-hooks.yaml, CTL-615) begins the reason
+// of a push it refused because the follower holds a commit the writer lacks.
+// Git's own words reach the controllers as the last error of the push mirror.
+const followerAheadPhrase = "the follower region is ahead of the writer"
+
+// ErrFollowerAhead: the last push to a follower region was refused because the
+// follower holds commits the writer lacks. The follower stays as it is until
+// those commits are on the writer or are removed on the follower.
+var ErrFollowerAhead = errors.New("gitea: " + followerAheadPhrase)
+
+// errHeldByAnother: the push asked for did not end well, and the push mirror
+// that is held belongs to another follower region of the same repository.
+var errHeldByAnother = errors.New("gitea: the push mirror of this repository toward another follower region is held")
+
+// aheadError returns ErrFollowerAhead with the ref and the commit the hook
+// named, or nil when the last push did not end that way. Nothing else is
+// concluded from the last error: it is not a health signal (decision record
+// 0027).
+func (m pushMirror) aheadError() error {
+	_, detail, ok := strings.Cut(m.LastError, followerAheadPhrase)
+	if !ok {
+		return nil
+	}
+	detail, _, _ = strings.Cut(detail, "\n")
+	return fmt.Errorf("%w%s", ErrFollowerAhead, detail)
 }
 
 // pushMirrorCreate is the body of POST /repos/{owner}/{repo}/push_mirrors.
@@ -224,8 +270,11 @@ type pushMirrorCreate struct {
 
 // ensurePushMirror creates the push mirror of owner/repo toward f when none
 // has its address, then asks for a push of every mirror of the repository
-// (the first push, or one the follower missed) when push is true or the
-// mirror is new. It reports whether it created the mirror.
+// (the first push, or one the follower missed) when push is true, the mirror
+// is new, or the last push to f was refused because f is ahead of the writer:
+// a push that finds the commits on the writer by then goes through, so the
+// mirror resumes by itself. It reports whether it created the mirror. The
+// error is ErrFollowerAhead when the push asked for was refused again.
 func (c *Client) ensurePushMirror(ctx context.Context, f Follower, owner, repo string, push bool) (bool, error) {
 	base := fmt.Sprintf("/repos/%s/%s/push_mirrors", url.PathEscape(owner), url.PathEscape(repo))
 	want := strings.TrimRight(f.BaseURL, "/") + "/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + ".git"
@@ -237,6 +286,7 @@ func (c *Client) ensurePushMirror(ctx context.Context, f Follower, owner, repo s
 	for _, m := range list {
 		if m.RemoteAddress == want {
 			found = true
+			push = push || m.aheadError() != nil
 			break
 		}
 	}
@@ -246,12 +296,45 @@ func (c *Client) ensurePushMirror(ctx context.Context, f Follower, owner, repo s
 			return false, fmt.Errorf("create the push mirror to %s: %w", want, err)
 		}
 	}
-	if push || !found {
-		if _, _, err := c.do(ctx, http.MethodPost, base+"-sync", nil, nil); err != nil {
-			return !found, fmt.Errorf("start the push: %w", err)
-		}
+	if !push && found {
+		return false, nil
+	}
+	if _, _, err := c.do(ctx, http.MethodPost, base+"-sync", nil, nil); err != nil {
+		return !found, c.pushFault(ctx, base, want, err)
 	}
 	return !found, nil
+}
+
+// pushFault says why the push asked for ended with err. The Git server pushes
+// before it answers and answers 500 when one mirror of the repository fails,
+// whichever it is, so the status alone would read as a lost follower region;
+// the last errors of the mirrors name the one that is held. Any fault that is
+// not a held push stays err.
+func (c *Client) pushFault(ctx context.Context, base, want string, err error) error {
+	err = fmt.Errorf("start the push: %w", err)
+	var he *HTTPError
+	if !errors.As(err, &he) {
+		return err
+	}
+	var list []pushMirror
+	if _, _, lerr := c.do(ctx, http.MethodGet, base, nil, &list); lerr != nil {
+		return err
+	}
+	var another error
+	for _, m := range list {
+		switch ahead := m.aheadError(); {
+		case m.RemoteAddress == want && ahead != nil:
+			return ahead
+		case m.RemoteAddress == want && m.LastError != "":
+			return err // this follower's own push failed for another reason
+		case ahead != nil:
+			another = errHeldByAnother
+		}
+	}
+	if another != nil {
+		return another
+	}
+	return err
 }
 
 // DefaultFollowerReconcileInterval is the interval of the follower reconcile
@@ -306,7 +389,8 @@ func (c *Client) writerRepos(ctx context.Context) ([]searchedRepo, error) {
 // the copy: it lists every repository of this (the writer's) Git server and,
 // for each one an organisation owns (never openova/openova), makes it exist on
 // every follower with its push mirror, and starts a push where it made
-// something or the follower's copy is empty. Unlike EnsureRepo it does not
+// something, the follower's copy is empty, or the last push was refused
+// because the follower is ahead of the writer. Unlike EnsureRepo it does not
 // trust a copy it remembers and does not wait out the back-off of a follower
 // that failed before. A follower that cannot be reached (followerLost) is
 // skipped for the rest of the pass; a repository a follower refuses is logged

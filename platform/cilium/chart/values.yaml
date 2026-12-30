@@ -489,6 +489,11 @@ catalystOverlay:
     gatewayRef:
       name: cilium-gateway
       namespace: kube-system
+      # The port of the Gateway's https listeners (NET-623). This route lives in
+      # the Gateway's own namespace, the one namespace the plain-HTTP listeners
+      # admit, so without a port it would answer over plain HTTP there instead
+      # of the redirect to https.
+      port: 443
     # Authentication mode at the gateway boundary.
     #
     # G117.5 W3.D1 #2744 (2026-06-02) — DECORATIVE-GATE REMOVED. Pre-fix
@@ -722,7 +727,7 @@ catalystOverlay:
     # with its other pins.
     placer:
       repository: "ghcr.io/openova-io/openova/sovereign-ops"
-      tag: "2510098"  # sovereign-ops pin
+      tag: "3fa92a2"  # sovereign-ops pin
     # The placer image is in the private project openova-io of the Sovereign's
     # registry after the cutover: the pod pulls it with ghcr-pull, which the
     # reflector mirrors into kube-system.

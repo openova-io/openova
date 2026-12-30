@@ -44,7 +44,7 @@
 #     -o jsonpath='{.spec.chart.spec.version}'   -> 1.4.146
 #
 # hw292's `bootstrap-kit` Kustomization tracks GitRepository `openova` (its
-# own local Gitea mirror of this catalog, self-sovereign-cutover step 1),
+# own local Gitea mirror of this catalog, seeded by the bootstrap kit),
 # refreshed on the Sovereign's OWN sync schedule (default daily) — not on
 # every commit to this repo. A chart-render test can never see this: it
 # proves the SOURCE renders correctly, never what a given live Sovereign is

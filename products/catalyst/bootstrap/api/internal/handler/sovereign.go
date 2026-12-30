@@ -5,7 +5,7 @@
 // Until this file landed, every page in the freshly-handed-over
 // Sovereign Console rendered a "integration pending" placeholder
 // because the only data path was via the mothership at
-// console.openova.io/sovereign/* — useless at handover, since the
+// the first parent's console — useless at handover, since the
 // operator just severed every visual tether to the mothership.
 //
 // Routes:
@@ -527,12 +527,12 @@ type sovereignAppItem struct {
 	// (id, slug, blueprint, status) tuple, so even when a customer Org's
 	// Application CRs were listed there was nothing on the wire for the
 	// grid to attribute or group them by. The walker's exact observation on
-	// hw292 was "no Org grouping, no scope filter" — that half of the row
+	// one installation was "no Org grouping, no scope filter" — that half of the row
 	// was a projection gap, not a listing gap.
 	//
 	// EMITTED FOR EVERY INSTANCE, spine included. The spine's own CRs carry
 	// organizationRef = the Sovereign self-org (spineOrganizationSlug, e.g.
-	// `hw292-omani-works`, labelled `openova.io/scope: platform`), which is
+	// `<sovereign>`, labelled `openova.io/scope: platform`), which is
 	// the truthful answer for them — suppressing it server-side would mean
 	// the wire could not distinguish "belongs to the platform org" from
 	// "attribution unknown". The FE decides what to PAINT: it renders the
@@ -703,7 +703,7 @@ func (h *Handler) HandleSovereignApps(w http.ResponseWriter, r *http.Request) {
 				hr := hrList[i]
 				name := hr.GetName()
 				// ADR-0015 D7 — the grid's slot rows key HRs by NAME, and two
-				// HRs may share one (hw307: flux-system/bp-keycloak Ready,
+				// HRs may share one (seen: flux-system/bp-keycloak Ready,
 				// acmewalk307/bp-keycloak UpgradeFailed). Map iteration used
 				// to let whichever came last win. The bootstrap-kit identity
 				// (flux-system) owns the name; any other namespace only fills
@@ -1002,7 +1002,7 @@ func (h *Handler) HandleSovereignApps(w http.ResponseWriter, r *http.Request) {
 			}
 			// #6249 (UAT rows 19/15) — THE ESTATE IS APPLICATION-KEYED.
 			//
-			// Measured on hw296 2026-08-13: the grid drew 11 estate cards
+			// Measured on 2026-08-13: the grid drew 11 estate cards
 			// against 10 Application CRs, and the console's own
 			// reconciliation lens counted `Application 10/10` on the same
 			// page load. The surplus card was `valkey` — a HelmRelease
@@ -1010,7 +1010,7 @@ func (h *Handler) HandleSovereignApps(w http.ResponseWriter, r *http.Request) {
 			// anywhere. It is this pass that drew it, and the card it drew
 			// was not merely extra: it carried environment "dev" (the
 			// resolveAppEnvironment fallback) while the only Environments on
-			// that Sovereign were hw296-omani-works-cp and -prod. An
+			// that Sovereign were <sovereign>-cp and -prod. An
 			// operator counting the estate got a number no other surface
 			// agreed with, and a chip naming an Environment that does not
 			// exist.
@@ -1407,7 +1407,7 @@ func (h *Handler) HandleSovereignCloud(w http.ResponseWriter, r *http.Request) {
 	}
 	pairs := []clientPair{}
 	if h.k8sCache != nil {
-		for _, cid := range h.k8sCache.Clusters() {
+		for _, cid := range h.k8sCache.Scope("").Clusters() {
 			cc := h.k8sCache.CoreClient(cid)
 			if cc == nil {
 				continue

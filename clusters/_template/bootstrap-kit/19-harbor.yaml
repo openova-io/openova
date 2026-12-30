@@ -246,7 +246,7 @@ spec:
       # single-zone Sovereigns; Org-pool Sovereigns name it https-<zone-dashed>).
       # It parents the wildcard listener by hostname like every other route.
       # hw305 live: harbor.<fqdn> 404 (Accepted=False NoMatchingParent) → fixed.
-      version: 1.2.76
+      version: 1.2.78
       sourceRef:
         kind: HelmRepository
         name: bp-harbor
@@ -398,6 +398,35 @@ spec:
                           readOnly: true
                           volumeAttributes:
                             secretProviderClass: harbor-core-db
+          # The job service logs in to the same database without a login of its
+          # own: at its start it reads the core's configuration, password
+          # included, over the core's API, opens its connections with it and
+          # never asks again. So it is replaced together with the core: the
+          # same class named on the Deployment, which Reloader follows without
+          # a mount. A job service that starts while an old copy of the core
+          # still answers gets the old password, fails its first ping of the
+          # database and ends; the kubelet starts it again.
+          - target:
+              kind: Deployment
+              name: harbor-jobservice
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-jobservice
+                annotations:
+                  openova.io/harbor-database: own-cluster-${SOVEREIGN_HARBOR_PG_OWN_CLUSTER:=true}
+          - target:
+              kind: Deployment
+              name: harbor-jobservice
+              annotationSelector: openova.io/harbor-database=own-cluster-false
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-jobservice
+                annotations:
+                  secretproviderclass.reloader.stakater.com/reload: harbor-core-db
   # ── Vendor-agnostic Object Storage backend wiring (issue #383 / #425) ──
   #
   # Each entry below pulls a single key from the canonical
@@ -604,7 +633,7 @@ spec:
         charts: ${REGISTRY_PATH_CHARTS:=openova-io}
         release: ${REGISTRY_PATH_RELEASE:=openova-io/release}
         providerPacks: ${REGISTRY_PATH_PROVIDER_PACKS:=openova-io/provider-packs}
-        tofuProviders: ${REGISTRY_PATH_TOFU_PROVIDERS:=tofu-providers}
+        tofuProviders: ${REGISTRY_PATH_TOFU_PROVIDERS:=openova-io/tofu-providers}
         nodeArtifacts: ${REGISTRY_PATH_NODE_ARTIFACTS:=node-artifacts}
       xpkgPath: ${REGISTRY_PATH_XPKG:=proxy-xpkg}
       # SOV-336: the pull-through project of the vulnerability database.
@@ -615,10 +644,13 @@ spec:
         scheme: ${ORIGIN_REGISTRY_SCHEME:=https}
     # SOV-161: the pull robot's login goes into the pull Secret named by
     # REGISTRY_PULL_SECRET, under this region's registry host. Without
-    # LOCAL_REGISTRY_HOST the chart renders no Job.
+    # LOCAL_REGISTRY_HOST the chart renders no Job. Once the region consumes
+    # its own registry the Job runs again and writes the login for the
+    # first-party images' public name too (SOV-677).
     pullRobot:
       host: "${LOCAL_REGISTRY_HOST:=}"
       originHost: "${ORIGIN_REGISTRY_HOST:=}"
+      consume: "${SOVEREIGN_CONSUME:=origin}"
       secretName: ${REGISTRY_PULL_SECRET:=ghcr-pull}
       regionKey: "${SOVEREIGN_REGION_KEY:=}"
     harbor:

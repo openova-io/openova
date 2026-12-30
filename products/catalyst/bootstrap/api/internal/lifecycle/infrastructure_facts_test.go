@@ -283,7 +283,14 @@ func TestDeliverInfrastructureFacts_TwoRegions(t *testing.T) {
 		"fedcba9876543210":            applyingClient(variablesConfigMap(regionVars("t99-region-a", "1"))),
 	}, broken: map[string]bool{"0123456789abcdef-region-e-4": true}}
 
-	got := DeliverInfrastructureFacts(context.Background(), factsState(t, baseFacts(), doc), "0123456789abcdef", cache, ApplyInfrastructureFacts)
+	// A key this program does not know is delivered too: the acceptance suite
+	// reads control_plane_public_ips_json where the cloud sets no ExternalIP.
+	facts := func() map[string]string {
+		f := baseFacts()
+		f["control_plane_public_ips_json"] = `{"region-a":"192.0.2.10","region-b":"192.0.2.20"}`
+		return f
+	}
+	got := DeliverInfrastructureFacts(context.Background(), factsState(t, facts(), doc), "0123456789abcdef", cache, ApplyInfrastructureFacts)
 	want := []string{
 		"0123456789abcdef: region region-a",
 		"0123456789abcdef-region-b-1: region region-b",
@@ -296,7 +303,7 @@ func TestDeliverInfrastructureFacts_TwoRegions(t *testing.T) {
 	}
 	for id, code := range map[string]string{"0123456789abcdef": "region-a", "0123456789abcdef-region-b-1": "region-b"} {
 		held := factsHeld(t, cache.clients[id])
-		wantDoc := baseFacts()
+		wantDoc := facts()
 		wantDoc["region_code"], wantDoc["sovereign_fqdn"], wantDoc["deployment_id"] = code, "t99.example.test", "0123456789abcdef"
 		if !reflect.DeepEqual(held, wantDoc) {
 			t.Errorf("%s holds %v, want %v", id, held, wantDoc)

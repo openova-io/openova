@@ -117,7 +117,7 @@ func packPush(ctx context.Context, getenv func(string) string, gitLogin, registr
 	}
 	// To is the registry pushPack reads the pack from; this run copies nothing.
 	o := Options{Version: version, To: src, ReleasePath: getenv("REGISTRY_PATH_RELEASE"), Candidate: cand, Key: key, Pack: repo,
-		Workers: Workers, Attempts: Attempts, TempDir: tmp, Log: stderr}
+		Workers: Workers, TempDir: tmp, Log: stderr}
 	rel, _, err := o.readRelease(ctx, src)
 	if err != nil {
 		return nil, err

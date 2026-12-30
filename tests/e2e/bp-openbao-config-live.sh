@@ -66,10 +66,14 @@
 #       deletes the archive, after which it is gone.
 #   L11 SEC-259, against a REAL Kubernetes API (etcd and kube-apiserver of
 #       envtest, downloaded here) and the chart's own RBAC and admission
-#       policy: only kustomize-controller sets openova.io/tier on a
-#       Namespace (an identity that may write Namespaces and their status is
-#       refused adding, changing or creating with it, also through the status
-#       subresource, and may set another label); after one
+#       policy: only kustomize-controller sets openova.io/tier and
+#       openova.io/organization-kind on a Namespace (for each of the two, an
+#       identity that may write Namespaces, their status and finalize is
+#       refused adding, changing or creating with it, also through those
+#       subresources and by a server-side apply under Flux's field manager
+#       name; helm-controller is refused creating a Namespace with it; the
+#       identity may remove it, not put it back, and may set another label);
+#       after one
 #       tick of each reconciler logged in through Kubernetes auth, with a
 #       token of the audience its Pod mounts (read from the render, as is the
 #       audience of its role), roles openbao-config-admin and sso-configure
@@ -119,8 +123,16 @@
 #       valid true for a/x's signature over the record and valid false over
 #       another input; b/x's peer token, of another namespace, logs in to B
 #       and is refused a/x's public key.
+#   L15 a pass that lasts longer than its login's token (a role with a token
+#       life of 5 s, three ops that each wait about 3 s for their probe)
+#       converges: every op is applied and none is refused;
+#   L16 a login that the store itself ends inside a pass (a token of four uses:
+#       two listings and two ops): the third op is sent once more with a new
+#       login and the pass converges;
+#   L17 an op that the role may not do is sent once, reported with its cause, and
+#       asks for no new login.
 #
-# The ONLY stand-ins (L1 to L10, L12 to L14): the reconciler and the B-side ESO log in through a
+# The ONLY stand-ins (L1 to L10, L12 to L17): the reconciler and the B-side ESO log in through a
 # `jwt` mount (`login-jwt`) instead of Kubernetes TokenReview (there is no
 # apiserver here; the login request shape is identical). For L8, L9, L13 and L14 a
 # stand-in role per generic role carries the same policies and maps the token's
@@ -405,6 +417,58 @@ want = 'path "secret/data/{{identity.entity.aliases.%s.metadata.service_account_
 assert acc and got == want, (got, want)
 PYEOF
 
+# ── L15 to L17 the login of a pass, on A ──
+# A curl in front of the real one: it waits 3 s before a probe that says so, and
+# notes the address of every call (never a token: that is on standard input).
+mkdir "$TMP/slow-bin"
+printf '#!/bin/sh\nfor url; do :; done\necho "$url" >> "%s"\ncase "$url" in *slow=*) sleep 3 ;; esac\nexec "%s" "$@"\n' \
+  "$TMP/calls" "$(command -v curl)" > "$TMP/slow-bin/curl"
+chmod +x "$TMP/slow-bin/curl"
+config_role_login() {  # $1 token_ttl $2 token_max_ttl $3 token_num_uses (0 = no limit)
+  BAO_TOKEN=root timeout 20 bao write auth/login-jwt/role/openbao-config-admin role_type=jwt user_claim=sub \
+    bound_audiences=openbao-live bound_subject=system:serviceaccount:openbao:openbao-config \
+    token_policies=openbao-config-admin token_ttl="$1" token_max_ttl="$2" token_num_uses="$3" >/dev/null
+}
+one_pass() {  # $1 desired dir → pass_rc, $TMP/pass.log, $TMP/calls
+  local from; from=$(( $(wc -l < "$TMP/reconcile-$PA.log") + 1 ))
+  : > "$TMP/calls"; pass_rc=0
+  PATH="$TMP/slow-bin:$PATH" run_reconciler "$PA" "$1" || pass_rc=$?
+  tail -n "+$from" "$TMP/reconcile-$PA.log" > "$TMP/pass.log"
+}
+policies() { BAO_TOKEN=root timeout 20 bao policy list | grep -c "^$1-" || true; }
+mkdir "$TMP/desired-long" "$TMP/desired-ended" "$TMP/desired-refused"
+for i in 1 2 3; do
+  echo "write sys/policies/acl/long-pass-$i http://127.0.0.1:$PA/v1/sys/health?slow=$i" >> "$TMP/desired-long/manifest"
+  echo "write sys/policies/acl/ended-pass-$i" >> "$TMP/desired-ended/manifest"
+  echo '{"policy":"path \"secret/data/long-pass\" { capabilities = [\"read\"] }"}' \
+    | tee "$TMP/desired-long/sys.policies.acl.long-pass-$i.json" > "$TMP/desired-ended/sys.policies.acl.ended-pass-$i.json"
+done
+echo "write secret/data/refused" > "$TMP/desired-refused/manifest"
+echo '{"data":{"k":"v"}}' > "$TMP/desired-refused/secret.data.refused.json"
+
+config_role_login 5s 5s 0
+one_pass "$TMP/desired-long"
+if [ "$pass_rc" = 0 ] && [ "$(policies long-pass)" = 3 ] && ! grep -q WARN "$TMP/pass.log"; then
+  pass "L15 a pass longer than the life of its token keeps its login to its end"
+else
+  fail "L15 a pass longer than the life of its token: $(policies long-pass) of 3 ops applied"; tail -n 5 "$TMP/pass.log"
+fi
+config_role_login 1h 0 4
+one_pass "$TMP/desired-ended"
+if [ "$pass_rc" = 0 ] && [ "$(policies ended-pass)" = 3 ] && ! grep -q WARN "$TMP/pass.log" && [ "$(grep -c '/login$' "$TMP/calls")" = 2 ]; then
+  pass "L16 a login that the store ends inside a pass is replaced and the refused op sent once more"
+else
+  fail "L16 a login that the store ends inside a pass: $(policies ended-pass) of 3 ops applied"; tail -n 5 "$TMP/pass.log"
+fi
+config_role_login 1h 0 0
+one_pass "$TMP/desired-refused"
+if [ "$pass_rc" != 0 ] && grep -q 'WARN: write secret/data/refused failed: HTTP 403: .*permission denied' "$TMP/pass.log" \
+   && [ "$(grep -c '/login$' "$TMP/calls")" = 1 ] && [ "$(grep -c '/secret/data/refused$' "$TMP/calls")" = 1 ]; then
+  pass "L17 an op refused for another reason is sent once and reported with its cause"
+else
+  fail "L17 an op refused for another reason was hidden or sent again"; tail -n 5 "$TMP/pass.log" "$TMP/calls"
+fi
+
 # ── L6 peer trust: a B-minted token writes into A ──
 export BAO_ADDR="http://127.0.0.1:$PB" BAO_TOKEN=root
 timeout 20 bao write auth/login-jwt/role/eso-sim role_type=jwt user_claim=sub bound_audiences=openbao-live \
@@ -618,10 +682,14 @@ HR="$BAO_ADDR/v1/secret/data/openova/apps/machine-ops"
   && [ "$(code "${O[@]}" -X POST -d '{"data":{"password":"x"}}' "$HR/other/e1")" = 403 ] \
   && pass "L10 sovereign-ops writes the reader path machine-ops/cloud-credential/e1 of handoverReaders and is refused machine-ops/other/e1" \
   || fail "L10 sovereign-ops could not write machine-ops/cloud-credential/e1, or wrote machine-ops/other/e1"
-for p in catalyst/tofu-phase0-archive catalyst/other/x sso/x; do "${CURL[@]}" "${RT[@]}" -X POST -o /dev/null -d '{"data":{"bundle":"b"}}' "$BAO_ADDR/v1/secret/data/$p"; done
+for p in catalyst/tofu-phase0-archive catalyst/tofu-phase0-archive/0a/000 catalyst/other/x sso/x; do "${CURL[@]}" "${RT[@]}" -X POST -o /dev/null -d '{"data":{"bundle":"b"}}' "$BAO_ADDR/v1/secret/data/$p"; done
 has "$("${CURL[@]}" "${O[@]}" "$AR")" '"data":{"bundle":"b"}' && [ "$(code "${O[@]}" -X POST -d '{"data":{"bundle":"x"}}' "$AR")" = 403 ] \
   && [ "$(code "${O[@]}" "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive")" = 200 ] \
   && pass "L10 sovereign-ops reads the hand-over archive and its metadata and cannot rewrite it" || fail "L10 sovereign-ops archive read, or it rewrote the archive"
+# SOV-655: the parts of the archive lie below its index.
+has "$("${CURL[@]}" "${O[@]}" "$AR/0a/000")" '"data":{"bundle":"b"}' && [ "$(code "${O[@]}" -X POST -d '{"data":{"bundle":"x"}}' "$AR/0a/000")" = 403 ] \
+  && [ "$(code "${O[@]}" -X LIST "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive/0a")" = 200 ] \
+  && pass "L10 sovereign-ops reads and lists the parts of the hand-over archive and cannot rewrite one" || fail "L10 sovereign-ops archive part read or list, or it rewrote a part"
 [ "$(code "${O[@]}" "$BAO_ADDR/v1/secret/data/catalyst/other/x")" = 403 ] && [ "$(code "${O[@]}" -X POST -d '{"data":{"k":"v"}}' "$BAO_ADDR/v1/secret/data/catalyst/other/x")" = 403 ] \
   && [ "$(code "${O[@]}" -X POST -d '{"data":{"k":"v"}}' "$BAO_ADDR/v1/secret/data/catalyst/mothership/cloud/p1")" = 403 ] && [ "$(code "${O[@]}" "$BAO_ADDR/v1/secret/data/sso/x")" = 403 ] \
   && [ "$(code "${O[@]}" -X LIST "$BAO_ADDR/v1/secret/metadata/catalyst")" = 403 ] && [ "$(code "${O[@]}" -X DELETE "$BAO_ADDR/v1/secret/metadata/catalyst/tofu/sovereign-base-inputs")" = 403 ] \
@@ -631,7 +699,8 @@ CT2="$("${CURL[@]}" "${O[@]}" -X POST -d '{}' "$BAO_ADDR/v1/transit/datakey/plai
 [ -n "$CT2" ] && [ "$(code "${O[@]}" -X POST -d "{\"ciphertext\":\"$CT2\"}" "$BAO_ADDR/v1/transit/decrypt/tofu-state")" = 200 ] \
   && pass "L10 sovereign-ops encrypts and decrypts with the state key" || fail "L10 sovereign-ops could not use the state key"
 [ "$(code "${O[@]}" -X DELETE "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive")" = 204 ] && [ "$(code "${RT[@]}" "$AR")" = 404 ] \
-  && pass "L10 sovereign-ops deletes the hand-over archive, every version" || fail "L10 sovereign-ops could not delete the hand-over archive"
+  && [ "$(code "${RT[@]}" "$AR/0a/000")" = 200 ] && [ "$(code "${O[@]}" -X DELETE "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive/0a/000")" = 204 ] && [ "$(code "${RT[@]}" "$AR/0a/000")" = 404 ] \
+  && pass "L10 sovereign-ops deletes the hand-over archive and its parts, every version" || fail "L10 sovereign-ops could not delete the hand-over archive"
 
 # ── L14 PRD-607: a workload signs with its own transit keys and reads their
 # public keys in every region (on A and B, before L11 rewrites the accessor) ──
@@ -827,9 +896,11 @@ K=("$EB/kubectl" --kubeconfig /dev/null --server "https://127.0.0.1:$PK" --token
 for _ in $(seq 90); do "${K[@]}" get --raw /readyz >/dev/null 2>&1 && break; sleep 1; done
 "${K[@]}" get --raw /readyz >/dev/null 2>&1 || die "L11 kube-apiserver on :$PK did not become ready"
 KC=system:serviceaccount:flux-system:kustomize-controller   # the one writer of the label (labelWriters)
-INTRUDER=system:serviceaccount:orga:intruder                # may write Namespaces (RBAC), not the label
+HC=system:serviceaccount:flux-system:helm-controller        # Flux too, and no writer of the label
+INTRUDER=system:serviceaccount:orga:intruder               # may write Namespaces (RBAC), not the label
 "${K[@]}" create clusterrolebinding flux-kustomize-controller --clusterrole cluster-admin --serviceaccount flux-system:kustomize-controller >/dev/null
-"${K[@]}" create clusterrole namespace-writer --verb create,update,patch,get --resource namespaces,namespaces/status >/dev/null
+"${K[@]}" create clusterrole namespace-writer --verb create,update,patch,get --resource namespaces,namespaces/status,namespaces/finalize >/dev/null
+"${K[@]}" create clusterrolebinding flux-helm-controller --clusterrole cluster-admin --serviceaccount flux-system:helm-controller >/dev/null
 "${K[@]}" create clusterrolebinding namespace-writer --clusterrole namespace-writer --serviceaccount orga:intruder >/dev/null
 # The chart's own objects, as it renders them: the store's namespace read and the label's writer lock.
 helm template openbao "$CHART" --namespace openbao --show-only templates/auth-delegator-rbac.yaml > "$TMP/rbac.yaml"
@@ -852,19 +923,48 @@ for n in openbao/openbao openbao/openbao-config openbao/openbao-sso-configure or
   "${K[@]}" -n "${n%/*}" create serviceaccount "${n#*/}" >/dev/null
 done
 
-# (c) only the platform sets the label.
-if ! lbl "$INTRUDER" plain openova.io/tier=org && grep -q 'marks an Organization' "$TMP/label.err" \
-  && ! lbl "$INTRUDER" orgc openova.io/tier=org && grep -q 'marks an Organization' "$TMP/label.err" \
-  && ! "${K[@]}" --as "$INTRUDER" patch namespace plain --subresource=status --type=merge -p '{"metadata":{"labels":{"openova.io/tier":"org"}}}' >/dev/null 2>"$TMP/label.err" \
-  && grep -q 'marks an Organization' "$TMP/label.err" \
-  && ! printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: evil\n  labels:\n    openova.io/tier: org\n' | "${K[@]}" --as "$INTRUDER" create -f - >/dev/null 2>"$TMP/label.err" \
-  && grep -q 'marks an Organization' "$TMP/label.err"; then
-  pass "L11 an identity that may write Namespaces is refused the label: adding it, changing its value, creating a namespace with it, adding it through the status subresource"
-else
-  fail "L11 the intruder set the label, or was refused for another reason: $(cat "$TMP/label.err")"
-fi
-[ "$("${K[@]}" get namespace plain -o jsonpath='{.metadata.labels.openova\.io/tier}')" = "" ] && [ "$("${K[@]}" get namespace orgc -o jsonpath='{.metadata.labels.openova\.io/tier}')" = corporate ] \
-  || fail "L11 a refused request changed a label"
+# (c) only the platform sets the labels: the tier, and the Organization's kind,
+# by which bp-sso-bridge admits a namespace to the platform's realm.
+lbl "$KC" orgc openova.io/organization-kind=customer \
+  && pass "L11 kustomize-controller sets openova.io/organization-kind on orgc (customer)" || fail "L11 kustomize-controller was refused the kind label: $(cat "$TMP/label.err")"
+refused() { grep -q "label $1 of a Namespace marks an Organization" "$TMP/label.err"; }
+nsjson() { jq -n --arg n "$1" --arg k "$2" --arg v "$3" '{apiVersion: "v1", kind: "Namespace", metadata: {name: $n, labels: {($k): $v}}, spec: {finalizers: ["kubernetes"]}}' > "$TMP/ns.json"; }   # $1 ns $2 key $3 value
+deny() {  # $1 key  $2 the request in words  $3... the kubectl arguments
+  local key="$1" what="$2"; shift 2
+  if ! "${K[@]}" "$@" >/dev/null 2>"$TMP/label.err" && refused "$key"; then pass "L11 $what is refused $key"
+  else fail "L11 $what set $key, or was refused for another reason: $(cat "$TMP/label.err")"; fi
+}
+locked() {  # $1 key  $2 the value the intruder wants  $3 the value orgc has
+  local at="{.metadata.labels.${1//./\\.}}"
+  if ! lbl "$INTRUDER" plain "$1=$2" && refused "$1" \
+    && ! lbl "$INTRUDER" orgc "$1=$2" && refused "$1" \
+    && ! "${K[@]}" --as "$INTRUDER" patch namespace plain --subresource=status --type=merge -p "{\"metadata\":{\"labels\":{\"$1\":\"$2\"}}}" >/dev/null 2>"$TMP/label.err" \
+    && refused "$1" \
+    && ! printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: evil\n  labels:\n    %s: %s\n' "$1" "$2" | "${K[@]}" --as "$INTRUDER" create -f - >/dev/null 2>"$TMP/label.err" \
+    && refused "$1"; then
+    pass "L11 an identity that may write Namespaces is refused $1: adding it, changing its value, creating a namespace with it, adding it through the status subresource"
+  else
+    fail "L11 the intruder set $1, or was refused for another reason: $(cat "$TMP/label.err")"
+  fi
+  nsjson plain "$1" "$2"
+  deny "$1" "an update through the finalize subresource" --as "$INTRUDER" replace --raw /api/v1/namespaces/plain/finalize -f "$TMP/ns.json"
+  deny "$1" "a server-side apply under the field manager name kustomize-controller by another identity" --as "$INTRUDER" apply --server-side --field-manager kustomize-controller -f "$TMP/ns.json"
+  nsjson released "$1" "$2"
+  deny "$1" "helm-controller creating a Namespace" --as "$HC" create -f "$TMP/ns.json"
+  [ "$("${K[@]}" get namespace plain -o jsonpath="$at")" = "" ] && [ "$("${K[@]}" get namespace orgc -o jsonpath="$at")" = "$3" ] \
+    || fail "L11 a refused request changed $1"
+  # A removal is not judged: it takes a grant away. Only the platform puts the label back.
+  if "${K[@]}" --as "$INTRUDER" label namespace orgc "$1-" >/dev/null 2>"$TMP/label.err" && [ "$("${K[@]}" get namespace orgc -o jsonpath="$at")" = "" ]; then
+    pass "L11 an identity that may write Namespaces can remove $1"
+  else
+    fail "L11 the removal of $1 was refused or changed nothing: $(cat "$TMP/label.err")"
+  fi
+  deny "$1" "the same identity putting the removed label back" --as "$INTRUDER" label namespace orgc "$1=$3"
+  lbl "$KC" orgc "$1=$3" && [ "$("${K[@]}" get namespace orgc -o jsonpath="$at")" = "$3" ] \
+    && pass "L11 kustomize-controller puts $1 back" || fail "L11 kustomize-controller could not put $1 back: $(cat "$TMP/label.err")"
+}
+locked openova.io/tier org corporate
+locked openova.io/organization-kind internal customer
 lbl "$INTRUDER" orga team=blue && "${K[@]}" --as "$INTRUDER" create namespace free >/dev/null 2>&1 \
   && pass "L11 the same identity may set another label on orga and create a namespace without the label (the refusal is the policy's)" || fail "L11 the intruder could not write a Namespace at all: $(cat "$TMP/label.err")"
 

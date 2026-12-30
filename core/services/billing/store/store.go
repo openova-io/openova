@@ -1077,6 +1077,38 @@ func (e *InsufficientCreditError) Error() string {
 }
 func (e *InsufficientCreditError) Unwrap() error { return ErrInsufficientFunds }
 
+// ErrOrderAlreadyPaid is returned by CreditOnlyCheckout when the order's
+// tenant has a paid order. One tenant is one order in the storefront; a second
+// one would take the customer's money and start nothing. The transaction rolls
+// back: no order, no debit, and the voucher is not redeemed.
+var ErrOrderAlreadyPaid = errors.New("store: the tenant has a paid order")
+
+// refuseSecondPaymentTx returns ErrOrderAlreadyPaid when the tenant has a paid
+// order. The lock on the tenant's id is held until the transaction ends, so
+// two checkouts of one tenant are judged one after the other, also when they
+// come from two customers; the read is a statement of its own, so the second
+// sees what the first committed. An order without a tenant is not judged.
+func refuseSecondPaymentTx(ctx context.Context, tx *sql.Tx, tenantID string) error {
+	if tenantID == "" {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended('order-payment:' || $1::text, 0))`, tenantID,
+	); err != nil {
+		return fmt.Errorf("store: credit-only lock tenant: %w", err)
+	}
+	var paid bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM orders WHERE tenant_id = $1 AND status = 'completed')`, tenantID,
+	).Scan(&paid); err != nil {
+		return fmt.Errorf("store: credit-only read the tenant's orders: %w", err)
+	}
+	if paid {
+		return ErrOrderAlreadyPaid
+	}
+	return nil
+}
+
 // ErrUnknownOrder is returned by DebitWallet when no order has the identifier.
 var ErrUnknownOrder = errors.New("store: unknown order")
 
@@ -1233,13 +1265,14 @@ func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amo
 // *InsufficientCreditError and rolls back. A refused checkout therefore leaves
 // nothing behind: no order, no debit, and the voucher not redeemed, because
 // the database undoes the redemption with the rest. A voucher that cannot be
-// redeemed returns *PromoCodeError, also with nothing written. Either the
+// redeemed returns *PromoCodeError, and a tenant that has a paid order
+// ErrOrderAlreadyPaid, also with nothing written. Either the
 // order and its debit both land or neither does (#92); the order is the record
 // of what was bought, and no subscription row is written. balanceAfterMicro is
 // the balance after the debit, read under the lock.
 //
-// Lock order is customer row, then promo_codes row; no other path takes them
-// the other way round.
+// Lock order is customer row, then the tenant's id, then promo_codes row; no
+// other path takes them the other way round.
 //
 // `order` is populated with the returned ID + timestamp, so the caller can
 // emit the order.placed event with the real ID after Commit.
@@ -1282,6 +1315,9 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order) (balanceAf
 		`SELECT id FROM customers WHERE id = $1 FOR UPDATE`, order.CustomerID,
 	).Scan(&lockedID); err != nil {
 		return 0, fmt.Errorf("store: credit-only lock customer: %w", err)
+	}
+	if err := refuseSecondPaymentTx(ctx, tx, order.TenantID); err != nil {
+		return 0, err
 	}
 	credit := 0
 	if order.PromoCode != "" {

@@ -1,7 +1,7 @@
 // clustermesh_primary_kubeconfig.go — #5131 primary (local) kubeconfig
 // self-materialization for the in-cluster (chroot) Sovereign.
 //
-// Root cause (#5131, root-caused live on hw259, a healthy fresh 2-region
+// Root cause (#5131, root-caused live on a healthy fresh 2-region
 // Huawei Sovereign):
 //
 //	The mothership writes each provisioned Sovereign's PRIMARY (region-a)
@@ -49,9 +49,9 @@ var inClusterConfigForMaterialize = rest.InClusterConfig
 
 // chrootServesDeployment reports whether THIS catalyst-api is the in-cluster
 // (chroot) Sovereign that OWNS dep — i.e. SOVEREIGN_FQDN is set on the process
-// AND equals dep.Request.SovereignFQDN. Mirrors sovereignDynamicClient /
-// tryDynamicClientLocked exactly so the primary-kubeconfig materialization uses
-// the identical discriminator: a chroot only ever self-materializes for the
+// AND names dep.Request.SovereignFQDN, in any case, as the import of the record
+// reads it (sovereignDynamicClient / tryDynamicClientLocked take the exact
+// spelling only, else the stored kubeconfig). A chroot only ever self-materializes for the
 // single deployment it runs on, and the mothership (SOVEREIGN_FQDN unset) never
 // materializes at all.
 func (h *Handler) chrootServesDeployment(dep *Deployment) bool {
@@ -62,7 +62,31 @@ func (h *Handler) chrootServesDeployment(dep *Deployment) bool {
 	dep.mu.Lock()
 	depFQDN := strings.TrimSpace(dep.Request.SovereignFQDN)
 	dep.mu.Unlock()
-	return depFQDN != "" && depFQDN == selfFQDN
+	return strings.EqualFold(depFQDN, selfFQDN)
+}
+
+// childDeployments is the ids of the records a Sovereign that is itself a
+// parent holds of its children: every record that names another Sovereign. It
+// is empty on the first parent, which runs on none of its deployments. It
+// locks each record: no caller may hold a dep.mu.
+func childDeployments(h *Handler) (ids []string) {
+	if !isChroot() {
+		return nil
+	}
+	h.deployments.Range(func(key, value any) bool {
+		dep, ok := value.(*Deployment)
+		if !ok || dep == nil || h.chrootServesDeployment(dep) {
+			return true
+		}
+		dep.mu.Lock()
+		defer dep.mu.Unlock()
+		if strings.TrimSpace(dep.Request.SovereignFQDN) != "" { // a record without a name says nothing
+			id, _ := key.(string)
+			ids = append(ids, id, strings.TrimSpace(dep.ID))
+		}
+		return true
+	})
+	return ids
 }
 
 // inClusterKubeconfigYAML serializes the in-cluster rest.Config into a
@@ -82,8 +106,8 @@ func (h *Handler) chrootServesDeployment(dep *Deployment) bool {
 // EMPTY. client-go's NewBearerAuthWithRefreshRoundTripper builds a
 // NON-refreshing round-tripper when the token file is empty, so every one of
 // those long-lived reflectors kept presenting the ORIGINAL token forever.
-// Once the bound token rotated (~1h post-cutover, after the step-08 deny-egress
-// hold / step-04 node rolls tore down the watch streams), every watch + every
+// Once the bound token rotated (~1h post-cutover, after the egress-block-test deny-egress
+// hold / registry-pivot node rolls tore down the watch streams), every watch + every
 // resource-GET on the local region-a client flooded 401 Unauthorized and the
 // console went DEGRADED — even though a freshly-read token authenticates 200.
 //

@@ -22,6 +22,12 @@ type poster struct {
 	// cancelled is set when the run was told to stop (a new head superseded it): from then on
 	// nothing is posted, and the statuses that have not ended are marked by ownci supersede.
 	cancelled atomic.Bool
+	// led orders the results of all runs of the commit (ledger.go); nil: each post stands alone.
+	led *ledger
+	// markMu: one mark at a time is read and written (mark).
+	markMu sync.Mutex
+	// refused counts the statuses that could not be posted, or not be compared at the end of a run.
+	refused atomic.Int32
 	// dryPosted keeps, in dry mode, the last state and description of each context (tests).
 	dryMu     sync.Mutex
 	dryPosted map[string]string
@@ -42,14 +48,14 @@ func newPoster(repo, sha, tokenFile string, dry bool) *poster {
 const maxDescription = 140
 
 // fitDescription cuts a description longer than GitHub keeps. One that ends with the name of its
-// log ("; log <file>") keeps that name whole: the text before it is cut (the name was cut off in
+// log ("; log <file>") or with its try (tryMark) keeps that end whole: the text before it is cut (the name was cut off in
 // 23 of 35 statuses of one head once the names carried the run and the machine).
 func fitDescription(d string) string {
 	r := []rune(d)
 	if len(r) <= maxDescription {
 		return d
 	}
-	if i := strings.LastIndex(d, "; log "); i >= 0 {
+	if i := max(strings.LastIndex(d, "; log "), strings.LastIndex(d, tryMark)); i >= 0 {
 		head, tail := []rune(d[:i]), []rune(d[i:])
 		if keep := maxDescription - 1 - len(tail); keep >= 0 && keep < len(head) {
 			return string(head[:keep]) + "…" + string(tail)
@@ -79,6 +85,7 @@ func (p *poster) post(context, state, description, targetURL string) error {
 	}
 	tok, err := os.ReadFile(p.tokenFile)
 	if err != nil {
+		p.refused.Add(1)
 		return fmt.Errorf("token: %w", err)
 	}
 	body := map[string]string{"state": state, "context": context, "description": description}
@@ -111,6 +118,7 @@ func (p *poster) post(context, state, description, targetURL string) error {
 		}
 		time.Sleep(time.Duration(attempt*attempt) * time.Second)
 	}
+	p.refused.Add(1)
 	return fmt.Errorf("status %s %s: %w", context, state, last)
 }
 

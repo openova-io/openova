@@ -35,6 +35,9 @@ func (h *Handler) Routes() http.Handler {
 	// Balance — current user's credit balance.
 	mux.HandleFunc("GET /billing/balance", h.GetBalance)
 
+	// The order an Organization has paid: its customer and a superadmin.
+	mux.HandleFunc("GET /billing/tenants/{id}/paid-order", h.PaidOrder)
+
 	// Admin — settings (Stripe keys).
 	mux.HandleFunc("GET /billing/admin/settings", h.GetAdminSettings)
 	mux.HandleFunc("PUT /billing/admin/settings", h.UpdateAdminSettings)

@@ -68,11 +68,17 @@ type Kit struct {
 
 // Artifact is one entry of the closure. Path is the repository path relative
 // to the registry host, the same on every registry in the chain.
+//
+// Source is the host of the registry the artifact is published on, set only
+// where Path does not say it: the host has no project of its own in
+// REGISTRY_PROXY_PROJECTS_JSON, so Path is the bare repository. There it is
+// <Source>/<Path>. A release built before the field existed has none.
 type Artifact struct {
 	Path   string   `json:"path"`
 	Digest string   `json:"digest"`
 	Kind   string   `json:"kind"`
 	Tags   []string `json:"tags,omitempty"`
+	Source string   `json:"source,omitempty"`
 }
 
 var (
@@ -83,6 +89,7 @@ var (
 	digestRe  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	pathRe    = regexp.MustCompile(`^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$`)
 	tagRe     = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+	hostRe    = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`)
 )
 
 // Parse reads release.yaml.
@@ -164,6 +171,8 @@ func (r *Release) Validate() error {
 			return bad(f+".digest", a.Digest, "sha256:<64 hex>")
 		case !contains(kinds, a.Kind):
 			return bad(f+".kind", a.Kind, strings.Join(kinds, " | "))
+		case a.Source != "" && !hostRe.MatchString(a.Source):
+			return bad(f+".source", a.Source, "a registry host")
 		case seen[a.Path+"@"+a.Digest]:
 			return fmt.Errorf("release.yaml: %s@%s is listed twice", a.Path, a.Digest)
 		}

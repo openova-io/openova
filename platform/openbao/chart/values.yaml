@@ -38,6 +38,18 @@ openbao:
     # SEC-130). The update strategy stays OnDelete: a new pod spec rolls only
     # when the pod is deleted.
     podManagementPolicy: Parallel
+    # The two labels that the mutating policies of bp-kyverno-policies add to a
+    # Pod template that lacks them (stamp-cilium-enforced-label and
+    # app-label-mutate, which copies app.kubernetes.io/instance, the release
+    # name openbao). The kit installs this chart without waiting for the
+    # policies. Stamped at a later upgrade, the template would get a revision
+    # that no pod runs, because the set updates OnDelete, and the cutover's
+    # pre-flight would wait for it without end. The subchart puts extraLabels
+    # on the Pod template alone, never on the selector, which is immutable.
+    # Held by tests/seal-render.sh (S5) and tools/guards/cmd/kit-policies.
+    extraLabels:
+      catalyst.openova.io/application: openbao
+      policy.cilium.io/enforced: "true"
     # SEC-162 — seal, self-initialisation and audit. The server loads every
     # .hcl file of ConfigMap openbao-seal-config (templates/seal-config.yaml)
     # as an extra configuration directory, and reads its seal key from the
@@ -310,7 +322,7 @@ listenerCA:
   # (tests/kyverno-harbor-proxy-images.sh).
   image:
     repository: harbor.openova.io/proxy-ghcr/openova-io/openova/sovereign-ops
-    tag: "2510098"  # sovereign-ops pin
+    tag: "3fa92a2"  # sovereign-ops pin
   # The image is first-party: after the cutover the Sovereign's registry
   # serves it only to a pull with a login, the Secret ghcr-pull every kit
   # namespace holds (tools/guards/cmd/pull-credentials).
@@ -365,7 +377,8 @@ kubernetesAuth:
   tokenMaxTTL: "24h"
   # ─── #3376 — catalyst-api handover-archive writer role ────────────────
   # The Sovereign's catalyst-api seals the phase0 tofu archive at
-  # secret/catalyst/tofu-phase0-archive (ReceiveTofuArchive) — the durable
+  # secret/catalyst/tofu-phase0-archive (ReceiveTofuArchive), in parts below
+  # that key and an index at the key, written last — the durable
   # handover marker the cutover's 425 gate keys on. It authenticates via
   # this Kubernetes-auth role (bound to the catalyst-api Pod's SA) and a
   # write policy scoped to secret/{data,metadata}/catalyst/*. No
@@ -871,13 +884,20 @@ storeAccountScope:
 # below the namespace that the token names, in mounted/ and in the apps
 # prefix, and nothing else. The namespace's reader is role eso-ns, which
 # serves every namespace.
-# templates/organization-label-writers.yaml refuses the label to every
-# identity but `labelWriters`. templates/auth-delegator-rbac.yaml lets the
-# server read namespaces, which it needs to match a selector.
+# templates/organization-label-writers.yaml refuses the label, and every key of
+# `lockedLabels`, to every identity but `labelWriters`: a label belongs there
+# when a component of the platform grants a namespace something by it.
+# openova.io/organization-kind is one: bp-sso-bridge reads it in a region
+# without the Organization object, and `internal` lets the namespace register
+# its clients in the platform's realm. The list can only add keys: `label` and
+# openova.io/organization-kind stay locked when it leaves them out.
+# templates/auth-delegator-rbac.yaml lets the server read namespaces, which it
+# needs to match a selector.
 # bp-plane-isolation admits the same namespaces to the store on 8202 (and on
 # 8200 during the listener roll, SEC-330).
 organizationNamespaces:
   label: openova.io/tier
+  lockedLabels: [openova.io/tier, openova.io/organization-kind]
   tiers: [org, corporate]
   labelWriters:
     - system:serviceaccount:flux-system:kustomize-controller

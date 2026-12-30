@@ -43,6 +43,8 @@ jobs:
       contents: write
       packages: write
       actions: write
+    outputs:
+      digest: ${{ steps.mirror.outputs.digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -60,6 +62,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Mirror guacamole/guacd → ghcr.io/openova-io/openova/guacd
+        id: mirror
         run: |
           set -euo pipefail
           src="docker.io/guacamole/guacd@${GUACD_UPSTREAM_DIGEST}"
@@ -75,6 +78,7 @@ jobs:
           pinned="$(docker buildx imagetools inspect "${dst}" --format '{{.Manifest.Digest}}')"
           case "${pinned}" in sha256:*) ;; *) echo "::error::${dst} names no digest: '${pinned}'"; exit 1 ;; esac
           echo "GUACD_DIGEST=${pinned}" >> "$GITHUB_ENV"
+          echo "digest=${pinned}" >> "$GITHUB_OUTPUT"
 
       - name: Install yq
         run: |
@@ -122,3 +126,17 @@ jobs:
             -f blueprint=guacamole \
             -f tree=platform
           echo "blueprint-release dispatched for platform/guacamole @ main"
+
+  # The last step of publishing (SOV-646): the copy in the parent registry, which the nodes of an
+  # installation pull from, so no pin of this image is held or merged without its copy there.
+  copy-to-parent-registry:
+    needs: mirror
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/warmup-bastion-harbor.yaml
+    with:
+      images: ghcr.io/openova-io/openova/guacd@${{ needs.mirror.outputs.digest }}
+    secrets:
+      bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}

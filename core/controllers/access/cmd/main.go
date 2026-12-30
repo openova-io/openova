@@ -155,6 +155,7 @@ func main() {
 	fatal((&controller.TargetReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SessionNamespace: sessionNS,
 		DeniedNamespaces: deniedList, Roles: rec.client()}).SetupWithManager(mgr), "set up the target reconciler", 1)
 	sessions.Events, sessions.Source, sessions.Sovereign, sessions.Region = pub, source, fqdn, region
+	sessions.Remover.Events, sessions.Remover.Source = pub, source
 	handler, err := setupBroker(mgr, sessions, "https://guacamole."+fqdn, regionalHosts, breakGlassGroup, maxPerGrant, idleMinutes, tok, rf)
 	fatal(err, "set up the broker", 1)
 	fatal(mgr.Add(httpServer{srv: &http.Server{Addr: httpAddr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}}), "add the HTTP server", 1)
@@ -217,10 +218,26 @@ func setupSessions(mgr ctrl.Manager, sessionNS, internalAddr, recordingLimit, pr
 		Images: map[string]string{"guacd": getenv("ACCESS_IMAGE_GUACD"), "agent": getenv("ACCESS_IMAGE_AGENT"),
 			"dbProxy": getenv("ACCESS_IMAGE_DB_PROXY"), "toolPsql": getenv("ACCESS_IMAGE_TOOL_PSQL"), "browser": getenv("ACCESS_IMAGE_BROWSER"),
 			"toolDbDesktop": getenv("ACCESS_IMAGE_TOOL_DB_DESKTOP")},
-		Ingest: "http://access-controller." + sessionNS + ".svc.cluster.local:8081"}
+		PullSecrets: names(getenv("ACCESS_SESSION_PULL_SECRETS")),
+		Ingest:      "http://access-controller." + sessionNS + ".svc.cluster.local:8081"}
+	remover := &controller.Remover{Store: store, Sessions: mgr.GetAPIReader(), Now: time.Now}
+	if err := mgr.Add(remover); err != nil {
+		return nil, err
+	}
 	r := &controller.SessionReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Env: env, ProxyCAFile: proxyCAFile, Signals: signals, Internal: internal,
-		TTL: time.Duration(ttlDays) * 24 * time.Hour, Now: time.Now, Ingest: ingest, Store: store, Signer: signer, KeyVersion: rec.keyVersion, Tokens: rec.client()}
+		TTL: time.Duration(ttlDays) * 24 * time.Hour, Now: time.Now, Ingest: ingest, Store: store, Remover: remover, Signer: signer, KeyVersion: rec.keyVersion, Tokens: rec.client()}
 	return r, r.SetupWithManager(mgr)
+}
+
+// names splits a comma-separated list of names and leaves out the empty ones.
+func names(list string) []string {
+	var out []string
+	for _, n := range strings.Split(list, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // recordingFlags name the recording store (ACC-111): the directory of the
@@ -289,7 +306,7 @@ func (c *recordingFlags) verifier(keyFile string) (recording.Store, recording.Ve
 // verdict is the one JSON line of the subcommand verify.
 type verdict struct {
 	Prefix   string              `json:"prefix"`
-	Verdict  string              `json:"verdict"` // valid, integrity-failed or not-checked
+	Verdict  string              `json:"verdict"` // valid, integrity-failed, no-longer-kept or not-checked
 	Detail   string              `json:"detail,omitempty"`
 	Manifest *recording.Manifest `json:"manifest,omitempty"`
 }
@@ -297,7 +314,8 @@ type verdict struct {
 // verify is `access-controller verify --prefix <prefix>`, run in the
 // controller's pod with its flags: it checks one recording with the
 // controller's binding and transit key, prints one verdict, and ends 0 when
-// the recording is whole, 1 when it is not, and 2 when it was not checked.
+// the recording is whole, 1 when it is not, and 2 when it was not checked or
+// is no longer kept.
 // With --public-key-file it checks the signature with the public keys of the
 // transit key in that file, without OpenBao, so it needs only the binding
 // that reads the store: an auditor who cannot sign judges the recording.
@@ -318,16 +336,24 @@ func verify(ctx context.Context, args []string, out, errOut io.Writer) int {
 	if err != nil {
 		return report(out, verdict{Prefix: *prefix, Verdict: "not-checked", Detail: err.Error()}, 2)
 	}
-	return check(ctx, store, signer, *prefix, out)
+	return check(ctx, store, signer, *prefix, time.Now(), out)
 }
 
 // check verifies the recording under prefix and reports it: valid, with its
-// manifest; integrity-failed, with what is broken; or not-checked, when the
-// store or OpenBao did not answer.
-func check(ctx context.Context, st recording.Store, v recording.Verifier, prefix string, out io.Writer) int {
-	m, err := recording.Verify(ctx, st, v, prefix)
+// manifest; no-longer-kept, from the end of its keeping time on, which it asks
+// first, as every reader does;
+// integrity-failed, with what is broken; or not-checked, when the store or
+// OpenBao did not answer.
+func check(ctx context.Context, st recording.Store, v recording.Verifier, prefix string, now time.Time, out io.Writer) int {
+	var m *recording.Manifest
+	_, ended, err := recording.Ended(ctx, st, prefix, now)
+	if err == nil && ended == nil {
+		m, err = recording.Verify(ctx, st, v, prefix)
+	}
 	var broken *recording.IntegrityError
 	switch {
+	case ended != nil:
+		return report(out, verdict{Prefix: prefix, Verdict: "no-longer-kept", Detail: ended.NoLongerKept()}, 2)
 	case errors.As(err, &broken):
 		return report(out, verdict{Prefix: prefix, Verdict: "integrity-failed", Detail: broken.Detail}, 1)
 	case err != nil:

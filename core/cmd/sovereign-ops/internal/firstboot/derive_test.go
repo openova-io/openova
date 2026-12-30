@@ -1,6 +1,7 @@
 package firstboot
 
 import (
+	"encoding/json"
 	"maps"
 	"path/filepath"
 	"strings"
@@ -29,6 +30,46 @@ func TestRegistriesEqualTheRenderedDocument(t *testing.T) {
 		}
 		if want := chomp(v.Str("registry_mirror_yaml")); got != want {
 			t.Errorf("%s: the derived mirror document differs\n--- derived\n%s\n--- rendered by the packs\n%s", name, got, want)
+		}
+	}
+}
+
+// The Sovereign's own registry answers only once its Blueprint is installed,
+// and containerd waits its whole dial time on an address that does not answer,
+// for each request, before it asks the next one. So while the Sovereign
+// consumes from the origin, every name that has a second address asks the
+// origin first and the own registry last (SOV-654).
+func TestNoNodeWaitsOnTheOwnRegistryWhileItConsumesFromTheOrigin(t *testing.T) {
+	for _, name := range layouts(t) {
+		v := loadLayout(t, name)
+		if v.Vars()["SOVEREIGN_CONSUME"] != "origin" {
+			continue
+		}
+		raw, err := renderRegistries(v)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var doc struct {
+			Mirrors map[string]struct {
+				Endpoint []string `json:"endpoint"`
+			} `json:"mirrors"`
+		}
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		own := "https://" + coalesce(v.Str("registry_host"), v.Vars()["LOCAL_REGISTRY_HOST"])
+		pairs := 0
+		for host, m := range doc.Mirrors {
+			if len(m.Endpoint) < 2 {
+				continue
+			}
+			pairs++
+			if m.Endpoint[0] == own || m.Endpoint[len(m.Endpoint)-1] != own {
+				t.Errorf("%s: %s asks %v: the own registry must come last while SOVEREIGN_CONSUME is origin", name, host, m.Endpoint)
+			}
+		}
+		if pairs == 0 {
+			t.Errorf("%s: no name has a second address, so the order is not tested", name)
 		}
 	}
 }
@@ -64,7 +105,7 @@ func TestRegistriesFromTheirSources(t *testing.T) {
 		errHas string
 	}{
 		{name: "origin with an endpoint of its own", v: with(nil),
-			want: `{"configs":{"edge.example":{"auth":{"password":"pw","username":"robot$openova-bot"}}},"mirrors":{"*":{"endpoint":["https://reg.example"]},"origin.example":{"endpoint":["https://reg.example","https://origin.example"]},"quay.io":{"endpoint":["https://reg.example","https://edge.example/v2"],"rewrite":{"(.*)":"proxy-quay/$1"}},"reg.example":{"endpoint":["https://reg.example"]}}}`},
+			want: `{"configs":{"edge.example":{"auth":{"password":"pw","username":"robot$openova-bot"}}},"mirrors":{"*":{"endpoint":["https://reg.example"]},"origin.example":{"endpoint":["https://origin.example","https://reg.example"]},"quay.io":{"endpoint":["https://edge.example/v2","https://reg.example"],"rewrite":{"(.*)":"proxy-quay/$1"}},"reg.example":{"endpoint":["https://reg.example"]}}}`},
 		{name: "local only, host from the variables, user named", v: with(func(v Values, vars map[string]any) {
 			delete(v, "registry_host")
 			v["registry_pull_user"] = "puller"

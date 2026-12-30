@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -93,39 +94,25 @@ func podSecurityFinding(c *ComplianceHandler, cluster, name string) (compliance.
 	return "", "", false
 }
 
-// The aggregator judges an Organization namespace on its pod security level
-// (CMP-068) from what the cache holds when the watch starts, with no event:
-// the namespaces were added before the aggregator subscribed. When the fanout
-// drops an event of the aggregator, the watch loop re-reads the namespaces from
-// the cache (compliance.NamespaceReread, whose tests hold the mechanism).
-func TestCompliancePodSecurityWiring(t *testing.T) {
-	const cluster = "region-a"
-	f := namespaceFactory(t, cluster, 1,
-		podSecurityNamespace("acme-prod", "acme", "privileged"),
-		podSecurityNamespace("acme-dev", "acme", "restricted"),
-		podSecurityNamespace("kube-system", "", "privileged"))
-	checks := map[string]compliance.Source{adapters.CheckNamespacePodSecurityEnforced: compliance.SourceEvaluator}
-	result := func(c *ComplianceHandler, name string) compliance.Result {
-		r, _, _ := podSecurityFinding(c, cluster, name)
-		return r
-	}
-
-	// A score written while armed holds the watch loop until release closes;
-	// prodScores counts the scores of acme-prod the handler published.
-	var armed atomic.Bool
-	var prodScores atomic.Int32
-	entered, release := make(chan struct{}), make(chan struct{})
-	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), f)
-	loadTestModel(t, c, cluster, checks)
+// holdWatchLoop makes the next score the handler publishes after armed is set
+// hold the watch loop until release closes; entered closes when it is held.
+func holdWatchLoop(c *ComplianceHandler, seen func(Score)) (armed *atomic.Bool, entered, release chan struct{}) {
+	armed, entered, release = new(atomic.Bool), make(chan struct{}), make(chan struct{})
 	c.scored = func(_ string, s Score) {
-		if s.ID == "namespace//acme-prod" {
-			prodScores.Add(1)
+		if seen != nil {
+			seen(s)
 		}
 		if armed.CompareAndSwap(true, false) {
 			close(entered)
 			<-release
 		}
 	}
+	return armed, entered, release
+}
+
+// startAndWait starts the aggregator and returns once it subscribed.
+func startAndWait(t *testing.T, c *ComplianceHandler) {
+	t.Helper()
 	c.Start(context.Background())
 	t.Cleanup(c.Stop)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -133,35 +120,116 @@ func TestCompliancePodSecurityWiring(t *testing.T) {
 	if err := c.WaitReady(ctx); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The aggregator judges an Organization namespace on its pod security level
+// (CMP-068) from what the cache holds when the watch starts, with no event:
+// the namespaces were added before the aggregator subscribed
+// (compliance.SweepNamespaces, whose tests hold the mechanism).
+func TestCompliancePodSecurityWiring(t *testing.T) {
+	const cluster = "region-a"
+	f := namespaceFactory(t, cluster, 1,
+		podSecurityNamespace("acme-prod", "acme", "privileged"),
+		podSecurityNamespace("acme-dev", "acme", "restricted"),
+		podSecurityNamespace("kube-system", "", "privileged"))
+	var prodScores atomic.Int32
+	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), f)
+	loadTestModel(t, c, cluster, map[string]compliance.Source{adapters.CheckNamespacePodSecurityEnforced: compliance.SourceEvaluator})
+	c.scored = func(_ string, s Score) {
+		if s.ID == "namespace//acme-prod" {
+			prodScores.Add(1)
+		}
+	}
+	startAndWait(t, c)
 	for name, want := range map[string]compliance.Result{"acme-prod": compliance.Fail, "acme-dev": compliance.Pass, "kube-system": ""} {
-		if got := result(c, name); got != want {
+		if got, _, _ := podSecurityFinding(c, cluster, name); got != want {
 			t.Fatalf("at start the namespace %s has the result %q; want %q", name, got, want)
 		}
 	}
 	if got := prodScores.Load(); got != 1 {
-		t.Fatalf("the re-read at start published %d scores of acme-prod; want 1", got)
+		t.Fatalf("the sweep at start published %d scores of acme-prod; want 1", got)
+	}
+}
+
+// While the watch loop is busy, a burst larger than any buffer arrives, as at
+// the start of a new installation, when the evaluators publish every row once.
+// Nothing of it may be lost: the evaluator row of an Application that no later
+// event touches is shown, the deletion of a namespace closes its runtime
+// finding (CMP-101) also when the namespace came back at once, and the newest
+// of several events of one subject is the one that stays.
+func TestComplianceWatchLosesNoSubjectOfABurst(t *testing.T) {
+	const cluster, check, burst = "region-a", "flux-managed", 200
+	t.Setenv("SOVEREIGN_FQDN", "t99.omani.works")
+	f := namespaceFactory(t, cluster, 4,
+		podSecurityNamespace("acme-prod", "acme", "privileged"),
+		podSecurityNamespace("acme-dev", "acme", "restricted"))
+	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), f)
+	loadTestModel(t, c, cluster, map[string]compliance.Source{
+		adapters.CheckNamespacePodSecurityEnforced: compliance.SourceEvaluator, check: compliance.SourceEvaluator})
+	c.runtime.Rules = func(string) *compliance.RuntimeRules {
+		return &compliance.RuntimeRules{MinPriority: "warning", OpenDays: 7}
+	}
+	c.runtime.Synced = func() bool { return true }
+	armed, entered, release := holdWatchLoop(c, nil)
+	startAndWait(t, c)
+	c.runtime.Add(adapters.RuntimeEvent{Rule: "Read sensitive file untrusted", Priority: "warning", Time: time.Now(), Namespace: "acme-dev", Pod: "reader"})
+	if fs := c.runtime.Findings(); len(fs) != 1 {
+		t.Fatalf("runtime findings %+v; want one", fs)
+	}
+	namespace := func(typ k8scache.EventType, o *unstructured.Unstructured) {
+		f.Publish(k8scache.Event{Cluster: cluster, Kind: "namespace", Type: typ, At: time.Now(), Object: o})
+	}
+	row := func(result, name string) {
+		f.Publish(k8scache.Event{Cluster: cluster, Kind: k8scache.KindComplianceEvaluator, Type: k8scache.EventModified, At: time.Now(),
+			Object: mkSyntheticReport(check, result, "Deployment", "acme-prod", name)})
+	}
+	rowOf := func(name string) compliance.Result {
+		v, _ := c.model.Subject(compliance.SubjectKey{Cluster: cluster, Namespace: "acme-prod", Kind: "Deployment", Name: name})
+		for _, r := range v.Results {
+			if r.Check == check {
+				return r.Result
+			}
+		}
+		return ""
 	}
 
-	// An event that says acme-prod is restricted holds the loop; the next two
-	// overflow its buffer of one, so the first of them is dropped.
 	armed.Store(true)
-	f.Publish(k8scache.Event{Cluster: cluster, Kind: "namespace", Type: k8scache.EventModified, At: time.Now(), Object: podSecurityNamespace("acme-prod", "acme", "restricted")})
+	namespace(k8scache.EventModified, podSecurityNamespace("acme-prod", "acme", "restricted"))
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the watch loop never published the namespace acme-prod")
 	}
-	if got := result(c, "acme-prod"); got != compliance.Pass {
-		t.Fatalf("the event left acme-prod with the result %q; want pass", got)
-	}
-	for range 2 {
-		f.Publish(k8scache.Event{Cluster: cluster, Kind: "namespace", Type: k8scache.EventModified, At: time.Now(), Object: podSecurityNamespace("kube-system", "", "privileged")})
-	}
-	if f.Dropped(compliance.AggregatorSubscriber) == 0 {
-		t.Fatal("the fanout dropped no event of the aggregator")
+	row("fail", "quiet")
+	row("fail", "twice")
+	namespace(k8scache.EventDeleted, podSecurityNamespace("acme-dev", "acme", "restricted"))
+	namespace(k8scache.EventAdded, podSecurityNamespace("acme-dev", "acme", "restricted"))
+	row("pass", "twice")
+	for i := range burst {
+		row("pass", "busy-"+strconv.Itoa(i))
 	}
 	close(release)
-	// The cache, which still holds acme-prod privileged, is judged again.
-	waitFor(t, 5*time.Second, func() bool { return result(c, "acme-prod") == compliance.Fail })
-	waitFor(t, 5*time.Second, func() bool { return prodScores.Load() == 3 }) // at start, the event, the re-read
+
+	waitFor(t, 5*time.Second, func() bool { return rowOf("busy-"+strconv.Itoa(burst-1)) == compliance.Pass })
+	if got := rowOf("quiet"); got != compliance.Fail {
+		t.Errorf("the row of the quiet Application has the result %q after the burst; want fail", got)
+	}
+	if got := rowOf("twice"); got != compliance.Pass {
+		t.Errorf("the Application judged twice has the result %q; want pass, the newest", got)
+	}
+	for i := range burst {
+		if got := rowOf("busy-" + strconv.Itoa(i)); got != compliance.Pass {
+			t.Errorf("the row of busy-%d has the result %q; want pass", i, got)
+			break
+		}
+	}
+	if fs := c.runtime.Findings(); len(fs) != 0 {
+		t.Errorf("runtime findings %+v; the deletion of the namespace closes them", fs)
+	}
+	if got, _, _ := podSecurityFinding(c, cluster, "acme-dev"); got != compliance.Pass {
+		t.Errorf("the namespace that came back has the result %q; want pass", got)
+	}
+	if got := f.Dropped(compliance.AggregatorSubscriber); got != 0 {
+		t.Errorf("the fan-out dropped %d events of the aggregator; want none", got)
+	}
 }

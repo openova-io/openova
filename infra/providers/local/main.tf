@@ -265,7 +265,7 @@ locals {
     # 01-cilium.yaml). The front door of this pack is the control-plane
     # machine, so it carries the label (without the edge taint: it runs
     # every workload).
-    registry_mirror_yaml          = var.registry_mirror_yaml
+    registry_mirror_yaml          = local.registry_mirror_yaml
     cloud_credentials_secret_yaml = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ntype: Opaque\ndata: {}"
     crossplane_provider_yaml      = ""
     provider_id_cmd               = ""
@@ -336,9 +336,36 @@ locals {
     k3s_token            = random_password.k3s_agent_token[m.region].result
     k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
     k3s_version          = var.k3s_version
-    registry_mirror_yaml = var.registry_mirror_yaml
+    registry_mirror_yaml = local.registry_mirror_yaml
     machine_resolver     = local.machine_resolver_step
   }) }
+}
+
+# ── The node registry file ───────────────────────────────────────────────────
+
+locals {
+  # While the Sovereign consumes its origin the file is the body given
+  # (registry_mirror_yaml). After the switch (the pivot writes
+  # SOVEREIGN_CONSUME local into the inputs) every address in it is the
+  # Sovereign's own registry, so the login a pod brings goes nowhere else, and
+  # "*" leaves no name to a public address. ghcr.io has two rules, the hosted
+  # project and proxy-ghcr, as in the other packs (#4049): containerd applies
+  # them in no fixed order, so no name may match both.
+  consume_local = lookup(var.variables, "SOVEREIGN_CONSUME", "origin") == "local"
+  own_registry  = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+  own_endpoint  = { endpoint = ["https://${local.own_registry}"] }
+  own_rewrites = {
+    "ghcr.io" = {
+      "^openova-io/openova/(.*)"                                                                                                                                                                     = "openova-io/openova/$1"
+      "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0"
+    }
+  }
+  own_mirrors = merge(
+    { for n, p in jsondecode(lookup(var.variables, "REGISTRY_PROXY_PROJECTS_JSON", "{}")) : n =>
+    merge(local.own_endpoint, { for k, v in { rewrite = lookup(local.own_rewrites, n, { "(.*)" = "${p}/$1" }) } : k => v if p != "" || n == "ghcr.io" }) },
+    { (local.own_registry) = local.own_endpoint, "*" = local.own_endpoint },
+  )
+  registry_mirror_yaml = local.consume_local ? jsonencode({ mirrors = local.own_mirrors }) : var.registry_mirror_yaml
 }
 
 # ── Machine image ────────────────────────────────────────────────────────────

@@ -489,4 +489,19 @@ func TestGetLaunchURL_FailsLoud_OnUnresolvedToken(t *testing.T) {
 			t.Fatalf("error response still carries url=%q — no consumer may be handed a dead link", resp.URL)
 		}
 	})
+
+	t.Run("an address of an Organization without one names what is missing", func(t *testing.T) {
+		h, _ := newTestHandlerWithEndpoint(t)
+		h.SetCatalogClient(fakeBlueprintInCatalog("demo", ep("demo.{{.OrgDomain}}"), false, []string{"singleton"}))
+
+		rec := httptest.NewRecorder()
+		newTestRouter(h).ServeHTTP(rec, httptest.NewRequest("GET", "/catalyst/v1/apps/demo/launch-url", nil))
+		var body struct{ Code, URL string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if rec.Code != http.StatusConflict || body.Code != "organization-required" || body.URL != "" {
+			t.Fatalf("launch-url = %d %+v, want 409 organization-required and no url", rec.Code, body)
+		}
+	})
 }

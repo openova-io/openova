@@ -21,11 +21,13 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
 	kfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 )
 
 var (
@@ -79,9 +81,8 @@ func newEnvNames(t *testing.T, names []string, entries []Entry, coreObjs map[str
 		e.dynCalls++
 		return e.dyn[strings.TrimPrefix(path, "/kc/")], nil
 	}
-	e.w.Write = func(ctx context.Context, dyn dynamic.Interface, name string, body []byte) error {
-		_, err := dyn.Resource(kustomizationGVR).Namespace(FluxNamespace).Patch(ctx, name, types.MergePatchType, body, metav1.PatchOptions{})
-		return err
+	e.w.Write = func(ctx context.Context, c Cluster, dyn dynamic.Interface, kustomizations []string, values map[string]string) (bool, error) {
+		return crossregion.Wiring{CallTimeout: time.Second}.Write(ctx, c.Core, dyn, kustomizations, values)
 	}
 	e.w.Budget, e.w.Interval = 5*time.Second, 10*time.Millisecond
 	e.w.Now = func() time.Time { return t0 }
@@ -100,7 +101,10 @@ func kust(name string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
 		"metadata": map[string]any{"name": name, "namespace": FluxNamespace},
-		"spec":     map[string]any{"postBuild": map[string]any{"substitute": map[string]any{"SOVEREIGN_FQDN": "t1.example.io"}}},
+		"spec": map[string]any{"postBuild": map[string]any{
+			"substitute":     map[string]any{"SOVEREIGN_FQDN": "t1.example.io"},
+			"substituteFrom": []any{map[string]any{"kind": "ConfigMap", "name": crossregion.WiringConfigMap, "optional": true}},
+		}},
 	}}
 }
 
@@ -130,7 +134,7 @@ func (e *env) substitute(t *testing.T, cluster, name string) map[string]string {
 	if err != nil {
 		t.Fatalf("get %s/%s: %v", cluster, name, err)
 	}
-	sub, _, err := unstructured.NestedStringMap(obj.Object, "spec", "postBuild", "substitute")
+	sub, err := crossregion.KitSubstitutes(context.Background(), e.core[cluster], obj, time.Second)
 	if err != nil {
 		t.Fatalf("substitute %s/%s: %v", cluster, name, err)
 	}
@@ -151,6 +155,26 @@ func (e *env) patches(cluster string) []k8stesting.PatchAction {
 	for _, a := range e.dyn[cluster].Actions() {
 		if p, ok := a.(k8stesting.PatchAction); ok {
 			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// written is the data of every write to the wiring's ConfigMap, in order.
+func (e *env) written(t *testing.T, cluster string) (out []map[string]string) {
+	t.Helper()
+	for _, a := range e.core[cluster].Actions() {
+		switch a := a.(type) {
+		case k8stesting.CreateAction:
+			out = append(out, a.GetObject().(*corev1.ConfigMap).Data)
+		case k8stesting.PatchAction:
+			var body struct {
+				Data map[string]string `json:"data"`
+			}
+			if err := json.Unmarshal(a.GetPatch(), &body); err != nil {
+				t.Fatalf("patch body: %v", err)
+			}
+			out = append(out, body.Data)
 		}
 	}
 	return out
@@ -466,15 +490,19 @@ func TestRun_WiresPeerThenMesh(t *testing.T) {
 			}
 		}
 		// the mesh keys come after every tunnel write
-		p := e.patches(cluster)
-		last := p[len(p)-1]
-		if !bytes.Contains(last.GetPatch(), []byte(KeyMeshEnabled)) {
-			t.Errorf("%s: last patch is not the mesh wiring: %s", cluster, last.GetPatch())
+		w := e.written(t, cluster)
+		if len(w) < 2 || w[len(w)-1][KeyMeshEnabled] == "" {
+			t.Fatalf("%s: last of %d writes is not the mesh wiring: %v", cluster, len(w), w)
 		}
-		for _, a := range p {
-			if bytes.Contains(a.GetPatch(), []byte(KeyMeshEnabled)) && bytes.Contains(a.GetPatch(), []byte(KeyTunnel)) {
-				t.Errorf("%s: tunnel and mesh keys in one patch", cluster)
+		for _, data := range w {
+			if data[KeyMeshEnabled] != "" && data[KeyTunnel] != "" {
+				t.Errorf("%s: tunnel and mesh keys in one write", cluster)
 			}
+		}
+		// both Kustomizations are asked after the one mesh write, sovereign-tls first
+		p := e.patches(cluster)
+		if n := len(p); n < 2 || p[n-2].GetName() != SovereignTLS || p[n-1].GetName() != BootstrapKit {
+			t.Errorf("%s: the mesh wiring did not ask sovereign-tls, then bootstrap-kit: %v", cluster, p)
 		}
 	}
 }
@@ -549,11 +577,13 @@ func TestRun_KeyLifecycle(t *testing.T) {
 
 	e.dyn["mesh-a"].ClearActions()
 	e.dyn["mesh-b"].ClearActions()
+	e.core["mesh-a"].ClearActions()
+	e.core["mesh-b"].ClearActions()
 	if err := e.w.Run(ctx); err != nil {
 		t.Fatalf("unchanged Run: %v", err)
 	}
-	if n := len(e.patches("mesh-a")) + len(e.patches("mesh-b")); n != 0 {
-		t.Fatalf("%d patches for an unchanged state, want 0", n)
+	if n := len(e.patches("mesh-a")) + len(e.patches("mesh-b")) + len(e.written(t, "mesh-a")) + len(e.written(t, "mesh-b")); n != 0 {
+		t.Fatalf("%d writes for an unchanged state, want 0", n)
 	}
 
 	if _, err := e.core["mesh-b"].CoreV1().ConfigMaps(StatusNamespace).Update(ctx, status(pubB2, fresh("mesh-a")), metav1.UpdateOptions{}); err != nil {
@@ -575,6 +605,44 @@ func TestRun_KeyLifecycle(t *testing.T) {
 	}
 	if got := e.tunnel(t, "mesh-a").Peers; len(got) != 1 || got[0].PublicKey != pubB2 {
 		t.Fatalf("peers of mesh-a = %+v, want the key written before", got)
+	}
+}
+
+// deadGit is a crossregion.GitWiring whose server refuses every call.
+type deadGit struct{ calls int }
+
+func (g *deadGit) SetWiring(context.Context, kubernetes.Interface, map[string]string) (bool, error) {
+	g.calls++
+	return false, errors.New("the Git server does not answer")
+}
+
+// A working tunnel is reported as working while the Sovereign's Git is down.
+func TestRun_AnsweringTunnelOutlivesAGitOutage(t *testing.T) {
+	e := newEnv(t, []Entry{entryA(), entryB()}, answering())
+	if err := e.w.Run(context.Background()); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	for _, name := range e.names {
+		cms := e.core[name].CoreV1().ConfigMaps(FluxNamespace)
+		cm, err := cms.Get(context.Background(), crossregion.WiringConfigMap, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cm.Labels = map[string]string{"kustomize.toolkit.fluxcd.io/name": "sovereign-region"}
+		if _, err := cms.Update(context.Background(), cm, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := &deadGit{}
+	e.w.Budget = 200 * time.Millisecond
+	e.w.Write = func(ctx context.Context, c Cluster, dyn dynamic.Interface, kustomizations []string, values map[string]string) (bool, error) {
+		return crossregion.Wiring{Git: git, CallTimeout: time.Second}.Write(ctx, c.Core, dyn, kustomizations, values)
+	}
+	if err := e.w.Run(context.Background()); err != nil {
+		t.Errorf("run while Git is down: %v", err)
+	}
+	if git.calls == 0 {
+		t.Error("Git was never tried, so this proves nothing about its outage")
 	}
 }
 
@@ -651,23 +719,25 @@ func TestRun_NeverPassesAPrivateKey(t *testing.T) {
 	seen := strings.Join(e.events, "\n")
 	for _, cluster := range []string{"mesh-a", "mesh-b"} {
 		for _, a := range e.core[cluster].Actions() {
-			if a.GetVerb() != "get" {
-				t.Errorf("%s: %s on %s; the status object is only read", cluster, a.GetVerb(), a.GetResource().Resource)
+			if a.GetVerb() == "get" {
+				continue
+			}
+			if a.GetNamespace() != FluxNamespace || a.GetResource().Resource != "configmaps" {
+				t.Errorf("%s: %s on %s/%s; the status object is only read", cluster, a.GetVerb(), a.GetNamespace(), a.GetResource().Resource)
 			}
 		}
 		for _, p := range e.patches(cluster) {
-			seen += "\n" + string(p.GetPatch())
-			var body struct {
-				Spec struct {
-					PostBuild struct {
-						Substitute map[string]string `json:"substitute"`
-					} `json:"postBuild"`
-				} `json:"spec"`
+			if bytes.Contains(p.GetPatch(), []byte("postBuild")) {
+				t.Errorf("%s: the Kustomization's own values were patched: %s", cluster, p.GetPatch())
 			}
-			if err := json.Unmarshal(p.GetPatch(), &body); err != nil {
-				t.Fatalf("patch body: %v", err)
-			}
-			for k, v := range body.Spec.PostBuild.Substitute {
+		}
+		w := e.written(t, cluster)
+		if len(w) == 0 {
+			t.Fatalf("%s: nothing written", cluster)
+		}
+		for _, data := range w {
+			for k, v := range data {
+				seen += "\n" + k + "=" + v
 				switch k {
 				case KeyTunnel:
 					var values []map[string]any

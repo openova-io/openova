@@ -12,13 +12,14 @@
 import { useNavigate } from '@tanstack/react-router'
 import { useSession } from '@/shared/lib/useSession'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
-import { useAccessSessionList, watchURL, when, type AccessSessionObject } from './access.api'
+import { keepingTimeEnded, useAccessSessionList, watchURL, when, type AccessSessionObject } from './access.api'
 import { Loading, ReadFailed, Table, buttonClass, cell, primaryClass, rowClass } from './parts'
 
 const startOf = (s: AccessSessionObject) => s.status?.startedAt || s.metadata.creationTimestamp || ''
 
-/** What the recording of a session holds: failed when its state or its end reason says so. */
+/** What the recording of a session holds: failed when its state or its end reason says so, and that it is not replayed once its keeping time has ended. */
 function recordingOf(s: AccessSessionObject): string {
+  if (keepingTimeEnded(s)) return 'no longer kept for replay: its keeping time has ended'
   const end = s.status?.endReason
   if (s.status?.recording?.state === 'failed' || end === 'recording-failed' || end === 'recording-volume-full') return 'recording failed'
   return s.spec?.controls?.keystrokes ? 'keystrokes recorded' : 'screen only'

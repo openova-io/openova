@@ -34,14 +34,14 @@ keyed off the data instance (`<instance>`) instead of `<fullname>-primary`.
 {{- /* #4460: the secondary-side stub renders whenever the multi-region
    meshGlobalServices signal is set AND this is the SECONDARY side — DECOUPLED
    from $ahs/renderReplicaHalf. In the PRE-FLIP singleton window region-B is
-   side=secondary but $ahs=false, so it renders the singleton primary Cluster
-   (cluster.yaml) — whose local managed Services are #4460-suppressed on the
-   secondary side precisely so this zero-backend stub owns the `-mesh`/`-mesh-rw`
-   names instead. That makes the secondary's baked `-mesh-rw` host route
-   cross-mesh to region-A's primary the moment the mesh peers, NOT to region-B's
-   own pre-flip singleton DB. Post-flip (renderReplicaHalf=true) the render is
+   side=secondary but $ahs=false: it runs no Cluster (SOV-649) and this
+   zero-backend stub owns the `-mesh`/`-mesh-rw` names. That makes the secondary's baked `-mesh-rw` host route
+   cross-mesh to region-A's primary the moment the mesh peers, never to a
+   database of region-B. Post-flip (renderReplicaHalf=true) the render is
    byte-identical to the prior gate. */ -}}
-{{- /* #6796 — the stub is zero-backend ONLY if its selector matches no local Pod,
+{{- /* SOV-649: the placeholder below is one of a chart before SOV-649, which the
+   upgrade removes; the extra term holds while its Pods still run.
+   #6796 — the stub is zero-backend ONLY if its selector matches no local Pod,
    and in the PRE-FLIP window it did not: the selector below is byte-identical to
    CNPG's own `-rw` selector (`cnpg.io/cluster: <instance>` + `instanceRole:
    primary`), and the #4460 placeholder singleton `<instance>` Cluster on this

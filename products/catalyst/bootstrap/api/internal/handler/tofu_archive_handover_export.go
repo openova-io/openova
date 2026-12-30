@@ -15,7 +15,7 @@
 // `secret/catalyst/tofu-phase0-archive` in OpenBao, which is the durable
 // handover marker the cutover's 425 gate keys on. Sealing it fires the
 // Self-Sovereignty Cutover engine (CATALYST_FIRE_CUTOVER_ON_HANDOVER,
-// #3127), whose Step 09 mints the real Gitea API token + patches
+// #3127), whose step gitea-token-mint (earlier charts) minted and patched
 // `secret/org-services/provisioning-github-token` with the
 // `catalyst.openova.io/token-source=self-sovereign-cutover-step-09`
 // annotation. The `org-services/provisioning` Pod's `wait-for-cutover-token` init
@@ -180,7 +180,9 @@ func mintReleaseToken(h *Handler, depID string) (string, bool) {
 // catalyst-api k8s-auth login (#3376) may still be settling. Split out so the
 // network half is unit-testable with an injected client.
 func (h *Handler) postTofuArchiveWithRetry(client *http.Client, url string, body []byte, depID string) {
+	var last error
 	outcome := postHandoverExportWithRetry(client, url, body, func(attempt int, kind string, status int, err error) {
+		last = err
 		switch kind {
 		case "request-error":
 			h.log.Error("tofu-archive-export: NewRequest failed",
@@ -192,11 +194,11 @@ func (h *Handler) postTofuArchiveWithRetry(client *http.Client, url string, body
 			)
 		case "5xx":
 			h.log.Warn("tofu-archive-export: child 5xx (will retry — receiver may still be wiring its OpenBao token)",
-				"id", depID, "url", url, "attempt", attempt, "status", status,
+				"id", depID, "url", url, "attempt", attempt, "status", status, "err", err,
 			)
 		case "4xx":
 			h.log.Error("tofu-archive-export: child 4xx (giving up)",
-				"id", depID, "url", url, "attempt", attempt, "status", status,
+				"id", depID, "url", url, "attempt", attempt, "status", status, "err", err,
 			)
 		case "ok":
 			h.log.Info("tofu-archive-export: phase0 archive sealed on child",
@@ -205,8 +207,8 @@ func (h *Handler) postTofuArchiveWithRetry(client *http.Client, url string, body
 		}
 	})
 	if outcome == handoverExportGaveUpBudget {
-		h.log.Error("tofu-archive-export: gave up after export budget exhausted (backend never reachable — operator can re-mint via /mint-handover-token)",
-			"id", depID, "url", url, "budget", handoverExportBudget().String(),
+		h.log.Error("tofu-archive-export: gave up after export budget exhausted (the child is not marked handed over and nothing sends the archive again by itself — once the last answer is repaired, re-mint via /mint-handover-token)",
+			"id", depID, "url", url, "budget", handoverExportBudget().String(), "err", last,
 		)
 	}
 }
