@@ -189,7 +189,7 @@ func run(mode string, args []string) int {
 	fs.StringVar(&cfg.Partial, "partial", env("ACCEPT_PARTIAL", ""), "part two: the partial record of part one")
 	fs.StringVar(&cfg.PartialSHA256, "partial-sha256", env("ACCEPT_PARTIAL_SHA256", ""), "part two: the seal of the partial record, the SHA-256 of its finished bytes (64 hexadecimal digits)")
 	fs.StringVar(&cfg.OwnerMailbox, "owner-mailbox", env("ACCEPT_OWNER_MAILBOX_FILE", ""), "part two: the file of the gate's own mailbox, one JSON object (README: The two parts)")
-	fs.StringVar(&cfg.OldLogins, "old-logins", env("ACCEPT_OLD_LOGINS", ""), "the folder with the logins the parent had, <region>.kubeconfig and, of a further region, <region>.peer.kubeconfig: part one records which peer login works, part two tries each and deletes them at its end")
+	fs.StringVar(&cfg.OldLogins, "old-logins", env("ACCEPT_OLD_LOGINS", ""), "part two: the folder with the logins the parent had, one *.kubeconfig per region: each is tried, must be refused, and is deleted at the end")
 	fs.StringVar(&cfg.ParentConsole, "parent-console", env("ACCEPT_PARENT_CONSOLE", ""), "part two: the parent's console with its path prefix; the owner signs in there to read the custody report")
 	fs.DurationVar(&cfg.ChainWait, "chain-wait", envDur("ACCEPT_CHAIN_WAIT", 2*time.Hour), "part two: how long to wait for the end of the hand-over chain")
 	fs.BoolVar(&cfg.Record, "record", false, "write docs/ledger/acceptance/<env>-<runid>.json")

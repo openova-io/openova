@@ -157,3 +157,76 @@ func TestReaderJoin(t *testing.T) {
 		t.Error("PASS and an unknown status give PASS")
 	}
 }
+
+// The second login of a further region is not given to the gate: not judged.
+func TestReader2NoPeerLoginFile(t *testing.T) {
+	w := newPartTwoWorld(t)
+	w.editPartial(func(d map[string]any) { d["peer_logins"] = map[string]any{} })
+	w.seal()
+	run, _, err := w.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := w.step(run, "refuses the login the parent had for the first region")
+	if s.Status != Skip || !strings.Contains(s.Error, "is not known") {
+		t.Errorf("without the file the clause is %s: %s, want NOT JUDGED", s.Status, s.Error)
+	}
+	if run.Result != Fail {
+		t.Errorf("a clause that is not judged leaves the record %s", run.Result)
+	}
+}
+
+// No step fails, some required checks are not judged: the record is FAIL.
+func TestReader2NotJudgedFailsTheRecord(t *testing.T) {
+	w := newPartTwoWorld(t)
+	run, _, err := w.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	skipped := 0
+	for _, s := range run.Steps {
+		if s.Status == Fail {
+			t.Errorf("%s fails: %s", s.ID, s.Error)
+		}
+	}
+	for _, c := range run.Checks {
+		if c.Status == Skip {
+			skipped++
+		}
+	}
+	if skipped == 0 || run.Result != Fail {
+		t.Errorf("%d checks not judged and the record is %s", skipped, run.Result)
+	}
+}
+
+// errorPage answers the first request for a code with a proxy's error page.
+type errorPage struct {
+	next  http.RoundTripper
+	calls *int
+}
+
+func (e errorPage) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !strings.HasSuffix(r.URL.Path, "/pin/issue") {
+		return e.next.RoundTrip(r)
+	}
+	if *e.calls++; *e.calls > 1 {
+		return e.next.RoundTrip(r)
+	}
+	page := "<html><body style=\"color: #333333\">502 Bad Gateway</body></html>"
+	return &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{"Content-Type": {"text/html"}},
+		Body: io.NopCloser(strings.NewReader(page)), Request: r}, nil
+}
+
+// Six digits in an error page are no code: the request is made again.
+func TestReader2ErrorPageIsNoCode(t *testing.T) {
+	w := newPartTwoWorld(t)
+	d, calls := w.deps(), 0
+	d.http = &http.Client{Transport: errorPage{d.http.Transport, &calls}}
+	run, err := executePartTwo(context.Background(), w.cfg, io.Discard, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := w.step(run, "owner"); calls < 2 || s.Status != Pass {
+		t.Errorf("after %d requests the owner's sign-in is %s: %s", calls, s.Status, s.Error)
+	}
+}

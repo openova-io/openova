@@ -133,7 +133,9 @@ func (m ownerMailbox) issue(ctx context.Context, c *api.Client, sleep sleeper, e
 			}
 			bad := json.Unmarshal(res.Body, &got)
 			// The code itself is never used and never recorded.
-			handed := got.Pin != nil && got.Pin != "" || sixDigits.Match(res.Body)
+			// Six digits count in a JSON answer only: the error page of a proxy
+			// holds colours and numbers of its own.
+			handed := got.Pin != nil && got.Pin != "" || json.Valid(res.Body) && sixDigits.Match(res.Body)
 			ev["code_in_answer"] = handed
 			switch {
 			case handed:

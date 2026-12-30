@@ -1471,7 +1471,7 @@ Part two of a judgment signs in as the owner with a mailed code (`tests/acceptan
 | the console answered with the code itself | Anybody who knows the owner's address could sign in as the owner | A finding of the installation, at once: its API runs with `CATALYST_PIN_ECHO` on, which no installation with users may have |
 | a region's Node `was last heard at ...` | The console still shows that region's last rows and no longer hears it | Look at the region itself, then at the console's connection to it |
 | releases that part one recorded `are gone` | They were there before the parent let go | Find what removed them. A release in an Organization's namespace is not counted |
-| FAIL at the login the parent had for the first region | That second login still works in the further region, or part one was not given it | A finding of the parent release; or lay `<region id>.peer.kubeconfig` into the folder of the old logins for both parts |
+| `NOT JUDGED` at the login the parent had for the first region | That second login of a further region is not given to the gate | Nothing in the flight. Whether it still works is not known from part two |
 
 ## §3 — Blueprint authoring
 

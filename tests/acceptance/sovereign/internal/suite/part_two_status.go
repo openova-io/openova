@@ -252,12 +252,14 @@ func (p *partTwo) parentHoldsNothing(ctx context.Context, cc *CheckContext) erro
 
 // peerLogin tries the second login the parent had to a further region: the one
 // that region gave out at its first boot for the first region to reach it with
-// (kube-system/handover-peer). Part one recorded its digest only after the
-// region had taken it: the refusal of a login that never worked proves nothing.
+// (kube-system/handover-peer). That login is not given to the gate, so the
+// clause ends as not judged. Where a caller does give it, part one records its
+// digest only after the region took it: the refusal of a login that never worked
+// proves nothing.
 func (p *partTwo) peerLogin(ctx context.Context, region string, ev Evidence) error {
 	digest := p.one.PeerLogins[region]
 	if digest == "" {
-		return errors.New("part one did not see this login work, so it cannot be shown to be refused now: it counts as still good")
+		return notJudged("the login the parent had for the first region is not given to this gate, so whether it still works is not known")
 	}
 	outcome, why := tryOldLogin(ctx, p.r.cfg.OldLogins, region, digest, p.sleep, ev)
 	ev["outcome"] = string(outcome)
