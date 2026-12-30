@@ -2,7 +2,7 @@
 // CUTOVER execution into the jobs/activity store as a `Cutover` group of
 // step Job rows with dependency edges (issue #3646).
 //
-// # Problem (issue #3646, founder-caught on hw149)
+// # Problem (issue #3646, founder-caught on a test Sovereign)
 //
 // The console /jobs page showed `install-self-sovereign-cutover` as
 // "Succeeded" — but that "Succeeded" is the chart INSTALL (the
@@ -351,7 +351,7 @@ func parseCutoverStatusTime(s string) time.Time {
 // Reading the sequence off fromStatus produced a plausible-looking tree
 // in which every one of the eleven steps was in the wrong slot, with the
 // step-08 deny-egress sovereignty proof rendered third (measured on
-// hw293, 2026-08-11). So order comes from `ordered`, always.
+// a test Sovereign, 2026-08-11). So order comes from `ordered`, always.
 //
 // They are unioned rather than chosen between, because each covers a
 // case the other misses. `ordered` misses a step whose ConfigMap is gone

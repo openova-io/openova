@@ -1,7 +1,6 @@
 // cutover_snapshot_steps.go — #5437: skip-on-success is WRONG for a step whose
 // output is a snapshot of a moving external source.
-// The numbered steps below are of earlier charts: SOV-240 deleted gitea-mirror and
-// the others. Without a snapshot step in the installed chart this is a no-op.
+// The numbered steps below are of earlier charts (SOV-240 deleted them); without a snapshot step this is a no-op.
 //
 // ── The defect (live, hw290 2026-07-27) ─────────────────────────────────────
 //
