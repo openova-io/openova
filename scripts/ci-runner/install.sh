@@ -100,10 +100,13 @@ if ! has_version "$KUBECTL_VERSION" kubectl version --client; then
   install -m 0755 "$tmp/kubectl" /usr/local/bin/kubectl
 fi
 
-if ! has_version "v${TOFU_VERSION}" tofu version; then
+# By checksum, not by the version it prints: a job of a release accepts this program only so
+# (stored-tofu.sh).
+if ! printf '%s  %s\n' "$TOFU_BIN_SHA256" /usr/local/bin/tofu | sha256sum -c - > /dev/null 2>&1; then
   log "tofu $TOFU_VERSION"
   fetch "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.tar.gz" "$tmp/tofu.tgz" "$TOFU_SHA256"
   tar -xzf "$tmp/tofu.tgz" -C "$tmp" tofu
+  printf '%s  %s\n' "$TOFU_BIN_SHA256" "$tmp/tofu" | sha256sum -c - > /dev/null
   install -m 0755 "$tmp/tofu" /usr/local/bin/tofu
 fi
 

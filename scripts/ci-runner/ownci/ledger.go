@@ -74,6 +74,50 @@ func newer(old, next share) bool { return next.Start >= old.Start }
 // waits: the entry is no result, its try goes on.
 func waits(e share) bool { return e.State == "pending" }
 
+// tryMark precedes, at the end of a pending status's description, the start of the try that posted
+// it: the version the ledger orders by, carried by the status itself. A run whose watcher did not
+// reach the ledger is known at the commit only, and this says which of two tries is the newer
+// without a comparison of a posting time with a machine's clock.
+const tryMark = "; try "
+
+func withTry(desc string, start int64) string { return desc + tryMark + strconv.FormatInt(start, 10) }
+
+// tryOf is the start of the try a pending status is of; 0: it names none.
+func tryOf(s commitStatus) int64 {
+	if s.State != "pending" {
+		return 0
+	}
+	return tryIn(s.Description)
+}
+
+// tryIn is the start of the try a description ends with; 0: it names none.
+func tryIn(desc string) int64 {
+	i := strings.LastIndex(desc, tryMark)
+	if i < 0 {
+		return 0
+	}
+	n, err := strconv.ParseInt(desc[i+len(tryMark):], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// waitsFor is desc, the description of a pending status, ending with the newest try it waits for; the
+// part that reported last may have been a green one, which names none. 0: that is not known.
+func waitsFor(desc string, try int64) string {
+	if own := tryIn(desc); own > 0 {
+		if try <= own {
+			return desc
+		}
+		desc = desc[:strings.LastIndex(desc, tryMark)]
+	}
+	if try == 0 {
+		return desc
+	}
+	return withTry(desc, try)
+}
+
 // partsOf is where the ledger has the result and the waiting try of one workflow's part of a
 // context; -1: it has none.
 func partsOf(all []share, context, workflow string) (result, waiting int) {
@@ -215,14 +259,15 @@ func sweepLedgers(dir string, before time.Time) {
 type ledger struct {
 	// exchange records parts and returns what the ledger then has of their contexts.
 	exchange func([]share) ([]share, error)
-	pause    time.Duration // how long a ledger that did not answer is left alone
 	mu       sync.Mutex
-	until    time.Time
+	down     bool // it did not answer: this program asks it no more
 }
 
 const (
-	ledgerDir     = "/var/lib/ci/ledger"
-	ledgerTimeout = 20 * time.Second
+	ledgerDir = "/var/lib/ci/ledger"
+	// ledgerTimeout is the limit of one question to the ledger of another machine. The watchers of
+	// a machine wait for each other's reports, so it is short.
+	ledgerTimeout = 5 * time.Second
 )
 
 // newLedger is the ledger of the commit on the home machine of the machines file; without such a
@@ -230,7 +275,7 @@ const (
 func newLedger(machines, key, sha string) *ledger {
 	list, _ := os.ReadFile(machines) //nolint:gosec // G304: the machines file; missing: this machine alone
 	name, addr := homeOf(string(list))
-	l := &ledger{pause: time.Minute}
+	l := &ledger{}
 	if name == "" || name == machineName() {
 		l.exchange = func(ps []share) ([]share, error) { return recordParts(ledgerDir, sha, ps) }
 		return l
@@ -257,17 +302,19 @@ func newLedger(machines, key, sha string) *ledger {
 	return l
 }
 
-// record exchanges parts with the ledger; false: it does not answer, and is left alone for a while.
+// record exchanges parts with the ledger; false: it does not answer. It is then left alone until
+// this program ends: a watcher pays for a ledger out of reach once, not at each report. The next
+// program of the run asks afresh, so that ownci restate records at the end what was left out.
 func (l *ledger) record(ps []share) ([]share, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if time.Now().Before(l.until) {
+	if l.down {
 		return nil, false
 	}
 	got, err := l.exchange(ps)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ownci: posting without the ledger:", err)
-		l.until = time.Now().Add(l.pause)
+		l.down = true
 		return nil, false
 	}
 	return got, true
@@ -286,7 +333,7 @@ func (p *poster) withLedger() *poster {
 // workflow, with the state this machine knows ("" is pending): a shared status is never success
 // from one part alone. The description ends with that of the part of workflow own, when it has one.
 func contextState(parts []share, others map[string]string, own string) (string, string) {
-	states, desc := map[string]string{}, ""
+	states, desc, try := map[string]string{}, "", int64(0)
 	for f, s := range others {
 		if s == "" {
 			s = "pending"
@@ -295,6 +342,9 @@ func contextState(parts []share, others map[string]string, own string) (string, 
 	}
 	for _, e := range parts {
 		states[fileName(stem(e.Workflow))] = e.State
+		if waits(e) {
+			try = max(try, e.Start)
+		}
 		if desc == "" || e.Workflow == own {
 			desc = e.Desc
 		}
@@ -317,6 +367,9 @@ func contextState(parts []share, others map[string]string, own string) (string, 
 	}
 	if len(names) > 1 {
 		desc = fmt.Sprintf("%s (%s); %s", agg, strings.Join(list, ", "), desc)
+	}
+	if agg == "pending" {
+		desc = waitsFor(desc, try)
 	}
 	return agg, desc
 }
@@ -362,10 +415,11 @@ func (p *poster) postNewest(mine []share, others func(context string) map[string
 			if posted[c] == state+"\t"+desc {
 				continue
 			}
-			posted[c], moved = state+"\t"+desc, true
 			if err := p.post(c, state, desc, ""); err != nil {
-				fmt.Fprintln(os.Stderr, "ownci:", err)
+				fmt.Fprintln(os.Stderr, "ownci:", err) // ownci restate posts it again (restate.go)
+				continue
 			}
+			posted[c], moved = state+"\t"+desc, true
 		}
 		if !moved {
 			break

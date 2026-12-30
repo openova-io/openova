@@ -15,6 +15,16 @@ const (
 	list  = "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces"
 	chart = "name: fixture\nversion: 0.1.0\n"
 
+	allowed   = "reflector.v1.k8s.emberstack.com/reflection-allowed"
+	allowedTo = "reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces"
+
+	// The same annotations as a JSON patch names them, each up to its value.
+	addMark    = "      - op: add\n        path: /metadata/annotations/reflector.v1.k8s.emberstack.com~1reflection-auto-enabled\n        value: "
+	addList    = "      - op: add\n        path: /metadata/annotations/reflector.v1.k8s.emberstack.com~1reflection-auto-namespaces\n        value: "
+	addAllowed = "      - op: add\n        path: /metadata/annotations/reflector.v1.k8s.emberstack.com~1reflection-allowed\n        value: "
+	inJSON     = `{"op":"add","path":"/metadata/annotations/reflector.v1.k8s.emberstack.com~1reflection-auto-enabled","value":"true"}`
+	listInJSON = `{"op":"add","path":"/metadata/annotations/reflector.v1.k8s.emberstack.com~1reflection-auto-namespaces","value":"a,b"}`
+
 	allowedFile = "infra/p/t.tftpl"
 )
 
@@ -44,6 +54,19 @@ func controls() map[string]string {
 		"core/a/marked.go": "package a\n\nconst mark = \"" + mark + "\"\n\nfunc f() {\n" +
 			"\ta[p+\"reflection-auto-enabled\"] = \"true\"\n\ta[p+\"reflection-auto-namespaces\"] = list\n" +
 			"\tif a[\"" + mark + "\"] == \"true\" {\n\t}\n}\n",
+		placement: "spec:\n  slots:\n    - {file: 01-a.yaml, hr: bp-a, namespace: kit-a}\n",
+		// The two forms of SEC-643, each with its list.
+		"platform/b/chart/Chart.yaml": chart,
+		"clusters/c/annotate.sh":      "kubectl annotate secret x \\\n  \"" + allowed + "=true\" \\\n  \"" + allowedTo + "=kit-a\" \\\n  y=z\n",
+		"platform/a/chart/values.yaml": "store:\n  secretAnnotations:\n    " + allowed + ": \"true\"\n    " +
+			allowedTo + ": 'kit-a,(?!(?:default|kube-system|kit-a)$)[a-z][a-z0-9-]*'\nother:\n  annotations:\n    " +
+			mark + ": \"true\"\n    " + list + ": \"a,b\"\n",
+		"platform/a/chart/charts/up/values.yaml": "annotations:\n  " + mark + ": \"true\"\n",
+		"clusters/c/patch.yaml": "patches:\n  - patch: |\n" + addMark + "\"true\"\n" + addList + "\"a,b\"\n" +
+			"  - patch: |\n" + strings.Replace(addMark, "add", "remove", 1) + "\"\"\n" +
+			"  - patch: |\n" + addMark + "\"false\"\n",
+		"clusters/c/patch-json.yaml": "    kubectl patch secret x --type=json -p '[" + inJSON + "," + listInJSON + "]'\n",
+		"core/a/allowed.go":          "package a\n\nfunc g() {\n\ta[\"" + allowed + "\"] = \"true\"\n}\n",
 	}
 }
 
@@ -134,6 +157,25 @@ func TestEachRuleCanFail(t *testing.T) {
 		"a mark with an empty list, once": {"clusters/d/n.yaml", "    " + mark + ": \"true\"\n    " + list + ": \"\"\n", "2"},
 		"an ExternalSecret on the legacy store": {template, "kind: ExternalSecret\nspec:\n  secretStoreRef:\n" +
 			"    name: {{ .Values.store | default \"vault-region1\" }}\n", "4"},
+		"an automatic mark without a list in a values file": {"platform/b/chart/values.yaml",
+			"annotations:\n  " + mark + ": \"true\"\n", "2"},
+		"a mark on request without a list in a values file": {"platform/b/chart/values.yaml",
+			"annotations:\n  " + allowed + ": \"true\"\n", "2"},
+		"a mark without a list in the values file of a profile": {"platform/b/chart/values-small.yaml",
+			"annotations:\n  " + mark + ": \"true\"\n", "2"},
+		"a list on request that is empty":               {"clusters/d/s.yaml", "    " + allowedTo + ": \"\"\n", "1"},
+		"a list on request that admits the platform":    {"clusters/d/s.yaml", "    " + allowedTo + ": \"x,[a-z][a-z0-9-]*\"\n", "1"},
+		"a list on request that misses a kit namespace": {"clusters/d/s.yaml", "    " + allowedTo + ": '(?!(?:default|kube-system)$)[a-z-]*'\n", "1"},
+		"a list on request on the next lines":           {"clusters/d/s.yaml", "    " + allowedTo + ": >-\n      .*\n", "1"},
+		"a list on request that is no pattern":          {"clusters/d/s.yaml", "    " + allowedTo + ": \"(a\"\n", "1"},
+		"a patch without a list":                        {"clusters/d/p.yaml", "patches:\n  - patch: |\n" + addMark + "\"true\"\n", "4"},
+		"a patch on request without a list":             {"clusters/d/p.yaml", "patches:\n  - patch: |\n" + addAllowed + "\"true\"\n", "4"},
+		"a patch with an empty list":                    {"clusters/d/p.yaml", "patches:\n  - patch: |\n" + addList + "\"\"\n", "4"},
+		"a patch whose list belongs to another patch": {"clusters/d/p.yaml", "patches:\n  - patch: |\n" + addMark + "\"true\"\n" +
+			"  - patch: |\n" + addList + "\"a\"\n", "4"},
+		"a patch in JSON without a list": {"clusters/d/p.yaml", "  -p '[" + inJSON + "]'\n", "1"},
+		"a patch in JSON whose list belongs to another patch": {"clusters/d/p.yaml",
+			"a: '[" + inJSON + "]'\nb: '[" + listInJSON + "]'\n", "1"},
 		"a PushSecret on the legacy store": {template, "kind: PushSecret\nspec:\n  secretStoreRefs:\n    - name: vault-region1\n", "4"},
 	} {
 		t.Run(name, func(t *testing.T) {

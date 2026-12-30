@@ -9,10 +9,13 @@ import (
 	"testing"
 )
 
+// firstParty is where the platform's own images are published.
+const firstParty = "ghcr.io/openova-io/openova/"
+
 // TestTheReleaseListsTheImagesAControllerStarts: the images of the Jobs and
 // Pods that a controller of the kit starts are artifacts of the release. Such
-// an image stands in no image field of the chart, only in an argument or an
-// environment variable of the controller; an installed environment's registry
+// an image stands in no image field of the chart, only in an argument, an
+// environment variable or a ConfigMap of the controller; an installed environment's registry
 // holds what the release lists and nothing else, so an image the build leaves
 // out ends in ImagePullBackOff. The charts are those of this tree, rendered
 // with the values of their slots in the real kit.
@@ -25,9 +28,13 @@ func TestTheReleaseListsTheImagesAControllerStarts(t *testing.T) {
 		release, chart string
 		images         []string
 	}{
-		{"bp-machine-operations", "platform/machine-operations/chart", []string{"machine-runner"}},
-		{"bp-guacamole", "platform/guacamole/chart", []string{"guacd", "access-session-agent", "access-db-proxy",
-			"access-tool-psql", "access-browser", "access-tool-db-desktop"}},
+		{"bp-machine-operations", "platform/machine-operations/chart", []string{firstParty + "machine-runner"}},
+		{"bp-guacamole", "platform/guacamole/chart", []string{firstParty + "guacd", firstParty + "access-session-agent",
+			firstParty + "access-db-proxy", firstParty + "access-tool-psql", firstParty + "access-browser", firstParty + "access-tool-db-desktop"}},
+		{"bp-system-upgrade-controller", "platform/system-upgrade-controller/chart", []string{"rancher/kubectl"}},
+		// No slot installs it, and without a binding it starts nothing: its
+		// image stands in its values.
+		{"bp-capability-probe", "platform/capability-probe/chart", []string{firstParty + "capability-probe"}},
 	} {
 		t.Run(c.release, func(t *testing.T) {
 			chart := filepath.Join(t.TempDir(), c.release)
@@ -51,6 +58,9 @@ func TestTheReleaseListsTheImagesAControllerStarts(t *testing.T) {
 					j = &chartJob{r: s.chart, where: s.where, slots: []*slot{s}}
 				}
 			}
+			if c.release == "bp-capability-probe" {
+				j = probeJob(t)
+			}
 			if j == nil {
 				t.Fatalf("the kit has no slot of %s", c.release)
 			}
@@ -68,16 +78,41 @@ func TestTheReleaseListsTheImagesAControllerStarts(t *testing.T) {
 			for _, name := range c.images {
 				listed := ""
 				for _, f := range images {
-					if strings.HasPrefix(f.value, firstParty+name+":") || strings.HasPrefix(f.value, firstParty+name+"@") {
+					if v := "/" + f.value; strings.Contains(v, "/"+name+":") || strings.Contains(v, "/"+name+"@") {
 						listed = f.value
 					}
 				}
 				if listed == "" {
-					t.Errorf("the renderings of %s list no image %s%s, which its controller starts", j.where, firstParty, name)
+					t.Errorf("the renderings of %s list no image %s, which it starts", j.where, name)
 					continue
 				}
 				t.Logf("listed: %s", listed)
 			}
 		})
 	}
+}
+
+// probeJob is the build's job of the capability probe's chart, taken from the
+// Blueprints of this tree the way the build takes them: the catalog's charts
+// without those that say their image is not built.
+func probeJob(t *testing.T) *chartJob {
+	t.Helper()
+	bps, err := blueprintCharts(realTree, "ghcr.io", "openova-io")
+	if err == nil {
+		bps, err = withoutUnbuilt(realTree, bps, nil)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range bps {
+		if f.where == "platform/capability-probe/blueprint.yaml" {
+			r, err := parseRef(f.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &chartJob{r: r, where: f.where}
+		}
+	}
+	t.Fatal("the capability probe is no chart of the release")
+	return nil
 }

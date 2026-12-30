@@ -170,7 +170,7 @@ func Run(ctx context.Context, o Options) ([]string, error) {
 			rel.Version, rel.Channel, src, o.at(bomRepo), bomDigest, n, o.ListCharts)}, nil
 	}
 	items := o.closureOf(rel, bomRepo, bomDigest)
-	o.until, o.large = time.Now().Add(retryBound), make(chan struct{}, 1)
+	o.until, o.large = boundClock().Add(retryBound), make(chan struct{}, 1)
 	o.named = sync.OnceValues(func() (map[string]bool, error) { return o.namedDigests(ctx, items) })
 	ev := []string{fmt.Sprintf("release %s (channel %s): %s/%s@%s and the kit %s@%s verify with the release key; %d artifacts",
 		rel.Version, rel.Channel, src, o.at(bomRepo), bomDigest, o.at(rel.Kit.Path), rel.Kit.Digest, len(items))}
