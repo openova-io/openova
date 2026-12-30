@@ -2,68 +2,39 @@ package ownerwait
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
-	"time"
 )
 
-var at = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-
-func same(s string) string { return s }
-
-func TestAWaitIsRecordedThroughItsWrappers(t *testing.T) {
-	cause := errors.New("cause")
-	err := fmt.Errorf("a sub-step: %w", &Error{Reason: OwnKeyRequired, Provider: "somecloud", Fields: []string{"a", "b"}, Err: fmt.Errorf("no key: %w", cause)})
-	if !errors.Is(err, cause) {
-		t.Fatal("the wait hides its cause")
-	}
-	got := Patch(err, "ownership-pivot", at, func(s string) string { return strings.ReplaceAll(s, "cause", "***") }, nil)
-	var w Wait
-	if e := json.Unmarshal([]byte(got[KeyWait]), &w); e != nil {
-		t.Fatal(e)
-	}
-	want := Wait{Reason: OwnKeyRequired, Step: "ownership-pivot", Provider: "somecloud", Detail: "no key: ***", CheckedAt: "2026-01-02T03:04:05Z"}
-	if w != want {
-		t.Errorf("wait = %+v, want %+v", w, want)
-	}
-	if got[KeyStep] != "ownership-pivot" {
-		t.Errorf("%s = %q", KeyStep, got[KeyStep])
-	}
-	if got[KeyRequest] != `{"provider":"somecloud","fields":["a","b"]}` {
-		t.Errorf("%s = %q", KeyRequest, got[KeyRequest])
-	}
-}
-
-func TestAWaitWithoutAKeyLeavesTheRequestAlone(t *testing.T) {
-	got := Patch(&Error{Reason: BootstrapKeyStillValid, Provider: "somecloud", Err: errors.New(strings.Repeat("ü", 2*maxDetail))}, "parent-release", at, same, nil)
-	if _, there := got[KeyRequest]; there {
-		t.Errorf("the wait writes %s: %q", KeyRequest, got[KeyRequest])
-	}
-	var w Wait
-	if e := json.Unmarshal([]byte(got[KeyWait]), &w); e != nil || len([]rune(w.Detail)) != maxDetail {
-		t.Errorf("detail of %d characters, error %v", len([]rune(w.Detail)), e)
-	}
-}
-
-func TestAnyOtherEndRemovesTheWait(t *testing.T) {
-	held := map[string]string{KeyWait: "{}", KeyStep: "ownership-pivot"}
-	for name, err := range map[string]error{"success": nil, "another error": errors.New("no network")} {
-		got := Patch(err, "ownership-pivot", at, same, held)
-		if len(got) != 2 || got[KeyWait] != "" || got[KeyStep] != "" {
-			t.Errorf("%s: patch %v", name, got)
+func TestAnOldWaitIsRemoved(t *testing.T) {
+	refused := fmt.Errorf("credential-install: %w", &KeyRefused{Provider: "aws", Fields: []string{"a", "b"}, Err: errors.New("refused")})
+	request := `{"fields":["a","b"],"provider":"aws"}`
+	for name, c := range map[string]struct {
+		status map[string]string
+		err    error
+		want   map[string]string
+	}{
+		"nothing stands":         {map[string]string{"release.access-revoke": "done"}, nil, nil},
+		"a wait and its request": {map[string]string{KeyWait: "{}", KeyStep: "ownership-pivot", KeyRequest: "{}"}, nil, map[string]string{KeyWait: "", KeyStep: "", KeyRequest: ""}},
+		"the request alone":      {map[string]string{KeyRequest: "{}"}, nil, map[string]string{KeyRequest: ""}},
+		"the time of a dead key": {map[string]string{KeyBootstrapDeadAt: "2026-01-02T03:04:05Z"}, nil, nil},
+		"every key is refused":   {map[string]string{KeyWait: "{}"}, refused, map[string]string{KeyWait: "", KeyRequest: request}},
+		"refused once more":      {map[string]string{KeyRequest: request}, refused, nil},
+		"a cloud not taken over": {map[string]string{KeyRequest: request}, fmt.Errorf("release-call: %w", &PivotOwed{Err: errors.New("r1")}), map[string]string{KeyPivotOwed: "true"}},
+		"the pivot has run":      {map[string]string{KeyPivotOwed: "true"}, nil, map[string]string{KeyPivotOwed: ""}},
+		"the pivot has failed":   {map[string]string{KeyPivotOwed: "true"}, errors.New("no answer"), nil},
+		"another error":          {map[string]string{KeyRequest: request, KeyStep: "s"}, errors.New("no answer"), map[string]string{KeyStep: ""}},
+	} {
+		if got := Patch(c.status, c.err); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: patch %v, want %v", name, got, c.want)
 		}
-		if got := Patch(err, "ownership-pivot", at, same, map[string]string{}); got != nil {
-			t.Errorf("%s: a status without a wait is written: %v", name, got)
-		}
-	}
-}
-
-func TestAPackWithoutACloudKeyRequestsNone(t *testing.T) {
-	if got := RequestValue("somecloud", nil); got != "" {
-		t.Errorf("request %q", got)
 	}
 }
 
@@ -113,5 +84,41 @@ func TestAPatchThatIsNotWrittenIsSaid(t *testing.T) {
 	tries := 0
 	if _, err := Record(ctx, nil, cause, map[string]string{"a": "b"}, clean, func(map[string]string) error { tries++; return cause }); tries != 1 || !errors.Is(err, cause) {
 		t.Errorf("an ended run: %d tries, %v", tries, err)
+	}
+}
+
+// TestNoCutoverStepCanWaitForTheOwner: outside this package the code of
+// sovereign-ops names none of the wait's keys as text, and names them through
+// this package only to empty them or to ask whether the request stands.
+func TestNoCutoverStepCanWaitForTheOwner(t *testing.T) {
+	text := regexp.MustCompile(`"` + "(" + KeyWait + "|" + KeyStep + "|" + KeyRequest + `)"`)
+	named := regexp.MustCompile(`ownerwait\.Key(Wait|Step|Request)\b(: ""|\] != "")?`)
+	files := 0
+	err := filepath.WalkDir("../..", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || path == "../../internal/ownerwait/ownerwait.go" {
+			return err
+		}
+		raw, err := os.ReadFile(filepath.Clean(path))
+		if err != nil {
+			return err
+		}
+		files++
+		if m := text.Find(raw); m != nil {
+			t.Errorf("%s names %s: a step could wait for the owner", path, m)
+		}
+		for _, m := range named.FindAllSubmatch(raw, -1) {
+			if len(m[2]) == 0 {
+				t.Errorf("%s uses %s for more than to empty it or to see whether it stands", path, m[0])
+			}
+		}
+		return nil
+	})
+	if err != nil || files < 50 {
+		t.Fatalf("%d files read: %v", files, err)
+	}
+	for k, v := range Patch(map[string]string{KeyWait: "{}", KeyStep: "s", KeyRequest: "{}"}, nil) {
+		if v != "" {
+			t.Errorf("Patch writes %q to %s", v, k)
+		}
 	}
 }

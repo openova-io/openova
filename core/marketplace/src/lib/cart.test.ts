@@ -144,13 +144,13 @@ describe('tenantCacheKey: a tenant made for one package is never reused for anot
     // holds the catalog plan id the cart had then, which no package carries.
     localStorage.setItem('org-tenant:u1:cat-uuid-l:acme', 'tenant-made-for-l');
     localStorage.setItem('org-tenant:u1:l:acme', 'tenant-of-l');
-    const key = tenantCacheKey('u1', order.planId, 'acme');
-    expect(key).toBe('org-tenant:u1:m:acme');
+    const key = tenantCacheKey('u1', order.planId, 'acme', 'one.example');
+    expect(key).toBe('org-tenant:u1:m:acme.one.example');
     expect(localStorage.getItem(key)).toBeNull();
     expect(localStorage.getItem('org-tenant:u1:cat-uuid-l:acme')).toBe('tenant-made-for-l');
     expect(localStorage.getItem('org-tenant:u1:l:acme')).toBe('tenant-of-l');
     localStorage.setItem(key, 'tenant-of-m');
-    expect(localStorage.getItem(tenantCacheKey('u1', order.planId, 'acme'))).toBe('tenant-of-m');
+    expect(localStorage.getItem(tenantCacheKey('u1', order.planId, 'acme', 'one.example'))).toBe('tenant-of-m');
   });
 });
 

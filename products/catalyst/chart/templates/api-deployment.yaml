@@ -335,7 +335,7 @@ spec:
             # field so dashboards can correlate api-version <-> chart-
             # version on a single probe.
             - name: CATALYST_BUILD_SHA
-              value: "2510098"
+              value: "3fa92a2"
             - name: CATALYST_CHART_VERSION
               value: "1.4.95"
             # #2940 (2026-06-03): was hardcoded to the parent's console URL.
@@ -1773,7 +1773,7 @@ spec:
               value: "false"
           resources:
             requests:
-              cpu: 100m
+              cpu: {{ .Values.catalystApi.resources.requests.cpu }}
               # Wave 5.15 (#2165) trimmed this 512Mi → 192Mi to make space on
               # the single-VM mothership. Wave 5.59 (#2306, 2026-05-24)
               # trims further 192Mi → 96Mi after the mothership node hit

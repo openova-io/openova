@@ -1,16 +1,12 @@
 package operations
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"net"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -520,44 +516,13 @@ func (b *logbook) next(t *testing.T, parts ...string) {
 	}
 }
 
-// jetStreamServer runs the server of the chart (natstest.Binary) with JetStream in a folder of the test, and returns its URL and the functions that
-// kill it and start it again on the same port and folder. A start returns once the server
-// logged "Server is ready".
+// jetStreamServer runs the server of the chart with JetStream in a folder of the test, and
+// returns its URL and the functions that kill it and start it again on the same port and
+// folder.
 func jetStreamServer(t *testing.T) (string, func(), func()) {
 	t.Helper()
-	bin := natstest.Binary(t)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	url, port := "nats://"+l.Addr().String(), fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
-	_ = l.Close()
-	store := t.TempDir()
-	var srv *exec.Cmd
-	start := func() {
-		srv = &exec.Cmd{Path: bin, Args: []string{bin, "-a", "127.0.0.1", "-p", port, "-js", "-sd", store}}
-		logs, err := srv.StderrPipe()
-		if err != nil || srv.Start() != nil {
-			t.Fatal("cannot start nats-server")
-		}
-		ready := make(chan struct{})
-		go func() {
-			for s := bufio.NewScanner(logs); s.Scan(); {
-				if strings.HasSuffix(s.Text(), "Server is ready") {
-					close(ready)
-				}
-			}
-		}()
-		select {
-		case <-ready:
-		case <-time.After(10 * time.Second):
-			t.Fatal("nats-server did not listen within 10 s")
-		}
-	}
-	kill := func() { _ = srv.Process.Kill(); _ = srv.Wait() }
-	start()
-	t.Cleanup(func() { kill() })
-	return url, kill, start
+	srv := natstest.Start(t, t.TempDir())
+	return srv.URL, srv.Kill, func() { t.Helper(); srv.Restart(t) }
 }
 
 // publishOn creates stream CATALYST_ORG on the server at url if it is not there and publishes

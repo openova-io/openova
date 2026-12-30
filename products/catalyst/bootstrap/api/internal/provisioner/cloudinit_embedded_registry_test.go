@@ -191,9 +191,13 @@ var packsWithoutRegistryMap = map[string]string{
 
 var registryMapLocal = regexp.MustCompile(`(?m)^  registry_mirror_yaml_[a-z0-9]+ = jsonencode\(\{`)
 
-// registryMapProblem judges the main.tf of one pack: without is the pack's
-// reason in packsWithoutRegistryMap, or "".
-func registryMapProblem(mainTF, without string) string {
+// registryMirrorsTemplate builds the mirrors of every cloud's registries.yaml.
+const registryMirrorsTemplate = "_shared/node-registry-mirrors.tftpl"
+
+// registryMapProblem judges the main.tf of one pack: mirrors is the text of
+// registryMirrorsTemplate, which a map may read; without is the pack's reason
+// in packsWithoutRegistryMap, or "".
+func registryMapProblem(mainTF, mirrors, without string) string {
 	const wildcard = `{ "*" = { endpoint = [`
 	loc := registryMapLocal.FindStringIndex(mainTF)
 	switch {
@@ -205,6 +209,9 @@ func registryMapProblem(mainTF, without string) string {
 		return "builds a registries.yaml: remove it from packsWithoutRegistryMap"
 	}
 	body, _, _ := strings.Cut(mainTF[loc[1]:], "\n  })\n")
+	if strings.Contains(body, `/../`+registryMirrorsTemplate+`"`) {
+		body = mirrors
+	}
 	if !strings.Contains(body, wildcard) {
 		return "has no wildcard entry " + strconv.Quote(wildcard) + " in its registries.yaml: the peers share only the names that have an entry"
 	}
@@ -214,11 +221,12 @@ func registryMapProblem(mainTF, without string) string {
 // TestEmbeddedRegistry_EveryNameIsMirrored: fact 4.
 func TestEmbeddedRegistry_EveryNameIsMirrored(t *testing.T) {
 	packs := map[string]bool{}
+	mirrors := readProviderFile(t, registryMirrorsTemplate)
 	for _, f := range providerGlob(t, filepath.Join("*", "main.tf")) {
 		pack := filepath.Dir(f)
 		packs[pack] = true
 		without := packsWithoutRegistryMap[pack]
-		if p := registryMapProblem(readProviderFile(t, f), without); p != "" {
+		if p := registryMapProblem(readProviderFile(t, f), mirrors, without); p != "" {
 			t.Errorf("SOV-136: %s %s", f, p)
 		} else if without != "" {
 			t.Logf("SOV-136: %s builds no registries.yaml: %s", f, without)
@@ -239,16 +247,20 @@ func TestEmbeddedRegistry_APackWithoutAMapIsReported(t *testing.T) {
 	const (
 		none = "locals {\n  other = 1\n}\n"
 		full = "locals {\n  registry_mirror_yaml_x = jsonencode({\n    mirrors = merge(\n      { \"*\" = { endpoint = [local.r] } },\n    )\n  })\n}\n"
+		read = "locals {\n  registry_mirror_yaml_x = jsonencode({\n    mirrors = jsondecode(templatefile(\"${path.module}/../_shared/node-registry-mirrors.tftpl\", {}))\n  })\n}\n"
+		tmpl = "${jsonencode(merge(\n  { \"*\" = { endpoint = [own] } },\n))}\n"
 		bare = "locals {\n  registry_mirror_yaml_x = jsonencode({\n    mirrors = {}\n  })\n}\n"
 	)
-	for _, c := range []struct{ name, mainTF, without, want string }{
-		{"a pack without a map that nobody named", none, "", "builds no registries.yaml"},
-		{"a pack without a map, named", none, "a reason", ""},
-		{"a map with the wildcard", full, "", ""},
-		{"a map without the wildcard", bare, "", "has no wildcard entry"},
-		{"a named pack that gained a map", full, "a reason", "remove it from packsWithoutRegistryMap"},
+	for _, c := range []struct{ name, mainTF, mirrors, without, want string }{
+		{"a pack without a map that nobody named", none, tmpl, "", "builds no registries.yaml"},
+		{"a pack without a map, named", none, tmpl, "a reason", ""},
+		{"a map with the wildcard", full, "", "", ""},
+		{"a map that reads the template with the wildcard", read, tmpl, "", ""},
+		{"a map that reads a template without it", read, "${jsonencode({})}\n", "", "has no wildcard entry"},
+		{"a map without the wildcard", bare, tmpl, "", "has no wildcard entry"},
+		{"a named pack that gained a map", full, tmpl, "a reason", "remove it from packsWithoutRegistryMap"},
 	} {
-		got := registryMapProblem(c.mainTF, c.without)
+		got := registryMapProblem(c.mainTF, c.mirrors, c.without)
 		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}

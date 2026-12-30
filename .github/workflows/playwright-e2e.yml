@@ -230,6 +230,7 @@ jobs:
           - rbac-management
           - rbac-membership
           - resource-detail
+          - sign-in-page
           - sovereignty
     defaults:
       run:

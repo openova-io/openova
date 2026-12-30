@@ -206,7 +206,7 @@ func TestSetK8sCacheWiresTheAccessRoutesAndStartsTheWriter(t *testing.T) {
 		}
 
 		h := handler.NewWithJobsStore(log, nil) // a handler with a logger and nothing else
-		setK8sCache(log, h, f, k8scache.NewSARCache(), "")
+		setK8sCache(testServer(t), log, h, f, k8scache.NewSARCache(), "")
 
 		deadline := time.Now().Add(30 * time.Second)
 		for g.file(c.path) == nil {

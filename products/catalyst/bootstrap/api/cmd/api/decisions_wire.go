@@ -23,7 +23,7 @@ func newDecisionRoutes(log *slog.Logger, h *handler.Handler, getenv func(string)
 	var store compliance.Lister
 	clusters := func() []string { return nil }
 	if f := h.K8sCache(); f != nil {
-		store, clusters = f, f.Clusters
+		store, clusters = f, f.Scope("").Clusters // never a child's
 	}
 	src := decisions.NewSource(store)
 	route := &decisions.Routes{FQDN: strings.TrimSpace(getenv("SOVEREIGN_FQDN")), Source: src, Clusters: clusters,

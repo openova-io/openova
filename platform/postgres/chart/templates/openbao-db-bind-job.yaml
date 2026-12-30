@@ -26,7 +26,7 @@ copies of the static entries of another namespace (Keycloak, Harbor, Grafana,
 PowerDNS-Admin) also reach the stores of the other regions, whose consumers
 log in to this database before the regions form a pair. Only the primary side
 has entries: a pre-flip secondary (bp-postgres.preFlipSecondary) gets none,
-its placeholder Cluster is thrown away at the flip (tests/owner-roles-retired.sh
+and no binder either: it runs no Cluster until the pair is on (tests/owner-roles-retired.sh
 R3 renders both sides and one region). The function test reads its static role
 (bp-postgres.functionTestRole) through SecretProviderClass
 <release>-function-test (openova.dbCredentials), with the binder's regions.
@@ -42,7 +42,7 @@ allow/openbao.yaml is its egress side).
 */ -}}
 {{- $dc := .Values.databaseCredentials | default dict -}}
 {{- $static := (include "bp-postgres.staticRoles" . | fromJson).static -}}
-{{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (or $static $dc.dynamic) }}
+{{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (or $static $dc.dynamic) (not (include "bp-postgres.preFlipSecondary" .)) }}
 {{- $cluster := include "bp-postgres.instanceName" . }}
 {{- $regions := dict }}
 {{- $peers := list }}

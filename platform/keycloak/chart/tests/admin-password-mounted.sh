@@ -96,25 +96,27 @@ for ((j = 0; j < NP; j++)); do
 done
 # The annotations the post-render selects, as the slot sets them (values
 # keycloak.statefulsetAnnotations); a sovereign render below takes them (ANN).
-# Flux has not substituted them: the SEC-292 patch, which selects
-# own-cluster-false, applies only in the renders of the shared database below.
+# The first patch writes the annotation the SEC-292 patch selects by.
 yq 'select(.kind == "HelmRelease") | {"keycloak": {"statefulsetAnnotations": .spec.values.keycloak.statefulsetAnnotations}}' "$SLOT" >"$TMP/ann.yaml"
 ANN=(-f "$TMP/ann.yaml")
 
-ptr() { # JSON pointer -> yq path; refuses what this applier cannot read
+ptr() { # JSON pointer (~1 is /) -> yq path; refuses what this applier cannot read
   local p="$1" out="" tok
   case "$p" in /*) ;; *) return 1 ;; esac
   IFS=/ read -r -a toks <<<"${p#/}"
   for tok in "${toks[@]}"; do
+    tok=${tok//\~1//}
     if [[ "$tok" =~ ^[0-9]+$ ]]; then out="$out[$tok]"
-    elif [[ "$tok" =~ ^[A-Za-z0-9_.-]+$ ]]; then out="$out[\"$tok\"]"
+    elif [[ "$tok" =~ ^[A-Za-z0-9_./-]+$ ]]; then out="$out[\"$tok\"]"
     else return 1; fi
   done
   printf '.%s' "$out"
 }
 # postrender IN OUT: the StatefulSet keycloak of IN with the slot's patches,
 # each applied in order, as kustomize does, when the target's annotation
-# matches; every other document unchanged.
+# matches; every other document unchanged. OWN_CLUSTER is the value Flux puts for
+# SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER in the patches: true, the slot's default, or
+# false, the shared database, for which alone the SEC-292 patch applies.
 postrender() {
   local in="$1" out="$2" n i j op path q sel last
   yq 'select(.kind == "StatefulSet" and .metadata.name == "keycloak")' "$in" >"$TMP/sts.yaml"
@@ -127,7 +129,8 @@ postrender() {
     for ((i = 0; i < n; i++)); do
       op="$(yq ".[$i].op" "$TMP/ops$j.yaml")"
       path="$(yq ".[$i].path" "$TMP/ops$j.yaml")"
-      yq ".[$i].value" "$TMP/ops$j.yaml" >"$TMP/val.yaml"
+      yq ".[$i].value" "$TMP/ops$j.yaml" | sed "s/\${SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER:=true}/${OWN_CLUSTER:-true}/g" >"$TMP/val.yaml"
+      ! grep -q '\${' "$TMP/val.yaml" || die "post-render: the value at $path holds a substitution this test does not make"
       case "$op" in
         test)
           q="$(ptr "$path")" || die "post-render: cannot read path $path"
@@ -409,8 +412,8 @@ for m in sovereign tenant; do
 done
 
 echo "[M11] SEC-292: with the shared database Keycloak logs in as its static role"
-# The slot's database values and StatefulSet annotations as Flux substitutes
-# them: the shared database (OWN_CLUSTER false) and Keycloak's own cluster.
+# The slot's database values, StatefulSet annotations and patches as Flux
+# substitutes them: the shared database (OWN_CLUSTER false) and Keycloak's own cluster.
 kitdb() { # OWN_CLUSTER OUT
   yq 'select(.kind == "HelmRelease") | {"keycloak": {"statefulsetAnnotations": .spec.values.keycloak.statefulsetAnnotations, "postgresql": .spec.values.keycloak.postgresql, "externalDatabase": .spec.values.keycloak.externalDatabase}} | ... comments = ""' "$SLOT" \
     | sed -e "s/\${SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER:=true}/$1/g" -e 's/\${SOVEREIGN_KEYCLOAK_PG_HOST:=\([^}]*\)}/\1/g' >"$2"
@@ -420,8 +423,8 @@ kitdb false "$TMP/kit-shared.yaml"
 kitdb true "$TMP/kit-own.yaml"
 render "$TMP/sh.yaml" -f "$TMP/kit-shared.yaml" || die "the render with the shared database failed: $(cat "$TMP/sh.yaml.err")"
 render "$TMP/ow.yaml" -f "$TMP/kit-own.yaml" || die "the render with Keycloak's own cluster failed: $(cat "$TMP/ow.yaml.err")"
-postrender "$TMP/sh.yaml" "$TMP/sh.post.yaml" || die "the post-render's test operations fail on the render with the shared database"
-postrender "$TMP/ow.yaml" "$TMP/ow.post.yaml" || die "the post-render's test operations fail on the render with Keycloak's own cluster"
+OWN_CLUSTER=false postrender "$TMP/sh.yaml" "$TMP/sh.post.yaml" || die "the post-render's test operations fail on the render with the shared database"
+OWN_CLUSTER=true postrender "$TMP/ow.yaml" "$TMP/ow.post.yaml" || die "the post-render's test operations fail on the render with Keycloak's own cluster"
 cmdata() { yq -o=json -I=0 'select(.kind == "ConfigMap" and .metadata.name == "keycloak-admin-file") | .data' "$1"; }
 dbobj() { yq 'select(.kind == "SecretProviderClass" and .metadata.name == "keycloak-admin") | .spec.parameters.objects' "$1" | yq -o=json -I=0 '[.[] | select(.objectName == "db-password")]'; }
 stsq() { yq 'select(.kind == "StatefulSet" and .metadata.name == "keycloak")' "$1" | yq -o=json -I=0 "$2"; }
@@ -464,6 +467,10 @@ csi="$(stsq "$TMP/sh.post.yaml" '[.spec.template.spec.volumes[] | select(.name =
 [ "$src" = '["keycloak-database-secret/true"]' ] && [ "$csi" = '["keycloak-admin"]' ] \
   && pass "M11 after the post-render the owner's Secret keycloak-database-secret is an optional source and the class is mounted" \
   || fail "M11 projected sources $src, CSI classes $csi"
+db="$(stsq "$TMP/sh.post.yaml" '.metadata.annotations["bp-keycloak.openova.io/database"]') $(stsq "$TMP/ow.post.yaml" '.metadata.annotations["bp-keycloak.openova.io/database"]')"
+[ "$db" = '"own-cluster-false" "own-cluster-true"' ] \
+  && pass "M11 the first patch writes the annotation the second selects by, from the slot's switch" \
+  || fail "M11 the annotation bp-keycloak.openova.io/database is $db (shared database, own cluster)"
 [ "$(stsq "$TMP/sh.post.yaml" '.metadata.annotations["secretproviderclass.reloader.stakater.com/reload"]')" = '"keycloak-admin"' ] \
   && pass "M11 Reloader rolls the StatefulSet on a new version of SecretProviderClass keycloak-admin" \
   || fail "M11 the Reloader annotation is $(stsq "$TMP/sh.post.yaml" '.metadata.annotations["secretproviderclass.reloader.stakater.com/reload"]')"

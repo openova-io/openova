@@ -27,6 +27,15 @@
 # mounts from ConfigMap crossplane-system/opentofu-cli-config: one oci_mirror,
 # no other method, so no provider comes from the public registry.
 #
+# The credential .git-credentials (SOV-716) is the login of the Sovereign's own
+# Git server, for the Workspaces of source Remote: provider-opentofu v1.1.11
+# writes it and points git's credential store at it for the clone of the module.
+# Gitea answers no request without a login and the repository provider-pack is
+# private. Its source is Secret crossplane-system/provider-pack-reader
+# (provider-pack-reader.yaml), which exists as soon as slot 10 has installed the
+# Git server, on every pack; until then every Workspace of this object, the state
+# canary included, waits for it and is tried again.
+#
 # The cloud credential is not part of this object, and no story adds it: a
 # credentials entry here is read for every Workspace of it, the state canary
 # included, so the canary would fail before the hand-over, and always on a
@@ -46,6 +55,12 @@ spec:
       source: Filesystem
       fs:
         path: /etc/opentofu/cli/.tofurc
+    - filename: .git-credentials
+      source: Secret
+      secretRef:
+        namespace: crossplane-system
+        name: provider-pack-reader
+        key: .git-credentials
   configuration: |
     terraform {
       backend "s3" {

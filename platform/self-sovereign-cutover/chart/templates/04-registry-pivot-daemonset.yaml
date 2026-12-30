@@ -128,14 +128,13 @@ data:
     # #4975 (Refs #3379 #3695) — PER-UPSTREAM-HOST containerd certs.d rewrite.
     #
     # REPLACES the single `_default/hosts.toml` dfdaemon catch-all. Under the
-    # step-08 deny-egress hold a dfdaemon back-to-source to the flipped upstream
-    # only serves images the dfdaemon already fetched; a workload image that was
-    # never node-cached ImagePullBackOffs. The systemic fix is a COMPLETE local
-    # Harbor mirror (step-03 Phase A3 pushes every image) + per-host containerd
+    # step-08 hold a dfdaemon serves only what it already fetched. The fix is a COMPLETE
+    # local Harbor mirror (step-03 Phase A3 pushes every image) + per-host containerd
     # entries that resolve each upstream host DIRECTLY to the exact local path:
     #   • host with project P → mirror https://<local>/v2/<P> + override_path=true
-    #     so a pull of `<host>/<repo>` resolves to `<local>/v2/<P>/<repo>` (the
-    #     Phase-A3 push dest);
+    #     so a pull of `<host>/<repo>` resolves to `<local>/v2/<P>/<repo>`;
+    #   • before it, for a name of hostedRewrites, the block node-registries rendered from
+    #     those rules: first-party images from their hosted project (SOV-677);
     #   • MOTHERSHIP host (empty project) → mirror https://<local> WITHOUT
     #     override_path so the path (which already carries the proxy-<x> segment,
     #     e.g. proxy-ghcr/cloudnative-pg/postgresql) is PRESERVED — a pure host
@@ -218,6 +217,7 @@ data:
           {
             echo "# managed by bp-self-sovereign-cutover registry-pivot (#4975) — DO NOT EDIT"
             [ -z "${blk}" ] || printf '%s\n' "${blk}"
+            cat "${rendered_dir:-/render}/${h}.hosts.toml" 2>/dev/null
             echo "[host.\"https://${LOCAL_REGISTRY_HOST}/v2/${p}\"]"
             echo "  capabilities = [\"pull\", \"resolve\"]"
             echo "  override_path = true"

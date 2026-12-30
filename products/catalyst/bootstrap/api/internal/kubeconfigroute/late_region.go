@@ -79,6 +79,22 @@ func ExportKeys(regions []provisioner.RegionSpec, onDisk []string) [][]string {
 	return out
 }
 
+// Unreported names each region after the first that has no kubeconfig among the
+// stored ones, by the first name under which it may report in.
+func Unreported(regions []provisioner.RegionSpec, stored map[string]string) []string {
+	var out []string
+	for i, r := range regions {
+		if i == 0 {
+			continue
+		}
+		keys := secondaryKeys(r, i)
+		if len(keys) > 0 && !slices.ContainsFunc(keys, func(k string) bool { return stored[k] != "" }) {
+			out = append(out, keys[0])
+		}
+	}
+	return out
+}
+
 // LandedKey returns the key under which a kubeconfig is stored in dir, or the
 // first key while there is none. The export asks it at each round of its wait.
 func LandedKey(dir, depID string, keys []string) string {

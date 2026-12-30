@@ -1,35 +1,49 @@
 package pivot
 
 import (
-	"strings"
+	"reflect"
 	"testing"
-
-	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
 )
 
-// TestAKeyThatSharesAPartWithTheBootstrapKey: the owner's own key is no own
-// key while one part of it is still the bootstrap key's, whatever project it
-// names; no plan starts with it, and the owner is asked again.
-func TestAKeyThatSharesAPartWithTheBootstrapKey(t *testing.T) {
-	for name, key := range map[string]map[string]string{
-		"the whole key under another project": {"access_key": bootKey["access_key"], "secret_key": bootKey["secret_key"], "project_id": "another-project"},
-		"the access key only":                 {"access_key": bootKey["access_key"], "secret_key": ownKeyFix["secret_key"], "project_id": "another-project"},
-		"the secret key only":                 {"access_key": ownKeyFix["access_key"], "secret_key": bootKey["secret_key"], "project_id": "another-project"},
+// TestSharesKey: one identifying part in common is enough, the project is none.
+// Whoever ends the one key would end that part of the other too.
+func TestSharesKey(t *testing.T) {
+	for name, c := range map[string]struct {
+		own  map[string]string
+		want bool
+	}{
+		"the same key":                        {bootKey, true},
+		"another key of the same project":     {ownKeyFix, false},
+		"the whole key under another project": {map[string]string{"access_key": bootKey["access_key"], "secret_key": bootKey["secret_key"], "project_id": "another"}, true},
+		"the access key only":                 {map[string]string{"access_key": bootKey["access_key"], "secret_key": ownKeyFix["secret_key"]}, true},
+		"the secret key only":                 {map[string]string{"access_key": ownKeyFix["access_key"], "secret_key": bootKey["secret_key"]}, true},
 	} {
-		t.Run(name, func(t *testing.T) {
-			w := newWorld(t, "huawei", "supplied")
-			w.setOwnKey(key)
-			_, err := w.run()
-			if err == nil || !strings.Contains(err.Error(), "is the bootstrap key, which the parent holds") {
-				t.Fatalf("run: %v", err)
-			}
-			if got := waitOf(t, w.status()); got.Reason != ownerwait.OwnKeyRequired {
-				t.Errorf("wait %+v", got)
-			}
-			if len(w.tofuArgs) != 0 {
-				t.Errorf("a plan ran with it: %v", w.tofuArgs)
-			}
-			noKeyIn(t, w.status())
-		})
+		if got := SharesKey(c.own, bootKey); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// TestAMintedKeyIsNeverTheFirstOne: the hand-over of mode minted ends the first
+// key, so a stored key that shares a part of it stops the run there.
+func TestAMintedKeyIsNeverTheFirstOne(t *testing.T) {
+	w := newWorld(t, "local", "minted")
+	w.setOwnKey(map[string]string{"access_key": bootKey["access_key"], "secret_key": ownKeyFix["secret_key"], "project_id": "another"})
+	_, err := w.run()
+	wantErr(t, err, "is the bootstrap key, which the parent holds")
+	if len(w.tofuArgs) != 0 {
+		t.Errorf("a plan ran with it: %v", w.tofuArgs)
+	}
+}
+
+// TestAddToListKeepsEveryOtherField: the list has more than one writer.
+func TestAddToListKeepsEveryOtherField(t *testing.T) {
+	held := map[string]interface{}{"fingerprints": []interface{}{"a"}, "replaced": []interface{}{"a"}}
+	got, err := AddToList(held, "huawei", bootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got["replaced"], held["replaced"]) || !Listed(got, "huawei", bootKey) || Listed(held, "huawei", bootKey) {
+		t.Errorf("added %v to %v", got, held)
 	}
 }

@@ -149,6 +149,9 @@ func (p *pivot) inputs(ctx context.Context) (*baseVars, error) {
 	if json.Unmarshal(raw, &doc) != nil {
 		return nil, errors.New("the bootstrap run's variables are not a JSON object")
 	}
+	if err := consumeLocal(doc); err != nil {
+		return nil, err
+	}
 	in := &baseVars{strings: map[string]string{}, dir: dir}
 	secret, plain := map[string]json.RawMessage{}, map[string]json.RawMessage{}
 	for k, v := range doc {
@@ -184,6 +187,24 @@ func (p *pivot) inputs(ctx context.Context) (*baseVars, error) {
 	}
 	p.base = in
 	return in, nil
+}
+
+// consumeLocal sets SOVEREIGN_CONSUME of the bootstrap run's variables document
+// to local. The bootstrap ran before the switch, so its document says origin;
+// this step runs after upstream-flip, and the base inputs are what the module
+// renders a machine's registry file from: with origin, a worker replaced later
+// would ask the parent's registry first and offer it the Sovereign's own pull
+// login. A run without the key keeps its document.
+func consumeLocal(doc map[string]json.RawMessage) error {
+	const key = "SOVEREIGN_CONSUME"
+	var vars map[string]json.RawMessage
+	if json.Unmarshal(doc["variables"], &vars) != nil || vars[key] == nil {
+		return nil
+	}
+	vars[key] = json.RawMessage(`"local"`)
+	b, err := json.Marshal(vars)
+	doc["variables"] = b
+	return err
 }
 
 // self is the Sovereign's own region.

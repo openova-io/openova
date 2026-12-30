@@ -190,24 +190,8 @@ func TestReceiveTofuArchive_AddrOnlyClientReturns503(t *testing.T) {
 func TestReceiveTofuArchive_SealsToOpenBao(t *testing.T) {
 	h := newTestHandler(t)
 
-	var (
-		gotPath string
-		gotData map[string]any
-	)
-	bao := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		raw, _ := io.ReadAll(r.Body)
-		var wrap struct {
-			Data map[string]any `json:"data"`
-		}
-		_ = json.Unmarshal(raw, &wrap)
-		gotData = wrap.Data
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer bao.Close()
-	c := openbao.New(bao.URL, "test-token")
-	c.HTTP = bao.Client()
-	h.SetOpenBao(c)
+	bao := &fakeBaoKV{}
+	h.SetOpenBao(bao.client(t))
 
 	body, _ := json.Marshal(tofuArchiveRequest{
 		DeploymentID:  "dep-1",
@@ -224,6 +208,7 @@ func TestReceiveTofuArchive_SealsToOpenBao(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rec.Code, rec.Body.String())
 	}
+	gotData := bao.entry("catalyst/tofu-phase0-archive")
 	// SOV-430: the child seals the release token with the archive.
 	if gotData["releaseToken"] != "the-release-token" {
 		t.Errorf("the release token is not sealed with the archive: %v", gotData["releaseToken"])
@@ -236,23 +221,13 @@ func TestReceiveTofuArchive_SealsToOpenBao(t *testing.T) {
 	if ack.SecretPath != "secret/catalyst/tofu-phase0-archive" {
 		t.Errorf("ack.secretPath: %q", ack.SecretPath)
 	}
-	if gotPath != "/v1/secret/data/catalyst/tofu-phase0-archive" {
-		t.Errorf("openbao path: %q", gotPath)
-	}
 	if gotData["deploymentId"] != "dep-1" {
 		t.Errorf("missing deploymentId in payload: %v", gotData)
 	}
 	if gotData["sovereignFqdn"] != "ten.example" {
 		t.Errorf("missing sovereignFqdn: %v", gotData)
 	}
-	filesJSON, ok := gotData["files"].(string)
-	if !ok {
-		t.Fatalf("files not stringified JSON: %v", gotData["files"])
-	}
-	var roundTripped map[string]string
-	if err := json.Unmarshal([]byte(filesJSON), &roundTripped); err != nil {
-		t.Fatalf("files JSON not parseable: %v", err)
-	}
+	roundTripped := bao.files(t)
 	if _, ok := roundTripped["terraform.tfstate"]; !ok {
 		t.Errorf("files missing tfstate: %v", roundTripped)
 	}
@@ -295,13 +270,7 @@ func TestReceiveTofuArchive_FiresCutoverEngineOnSeal(t *testing.T) {
 	h := newTestHandler(t)
 
 	// Real OpenBao seam (httptest) so the seal succeeds and returns 200.
-	bao := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer bao.Close()
-	c := openbao.New(bao.URL, "test-token")
-	c.HTTP = bao.Client()
-	h.SetOpenBao(c)
+	h.SetOpenBao((&fakeBaoKV{}).client(t))
 
 	// A deps factory so cutoverDepsFor() succeeds (a Sovereign WITH the
 	// cutover chart installed). The engine seam does not use the fake
@@ -370,13 +339,7 @@ func TestReceiveTofuArchive_FiresCutoverEngineOnSeal(t *testing.T) {
 func TestReceiveTofuArchive_SealSucceedsWhenCutoverNotConfigured(t *testing.T) {
 	h := newTestHandler(t)
 
-	bao := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer bao.Close()
-	c := openbao.New(bao.URL, "test-token")
-	c.HTTP = bao.Client()
-	h.SetOpenBao(c)
+	h.SetOpenBao((&fakeBaoKV{}).client(t))
 
 	// Deps factory returns an error → cutover not configured on this
 	// Sovereign. The async fire branch must be skipped entirely.

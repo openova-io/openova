@@ -128,7 +128,8 @@ sed "s#/secondary-kubeconfigs/#${TMP}/kc/#g" "${TMP}/tail.sh" >"${TMP}/tail-loca
 run_tail() { # $1 POLICY_APPLIED, $2 ENFORCE_CIDR_BLOCK, $3 regions that do not answer
   : >"${TMP}/record.txt"
   RECORD="${TMP}/record.txt" STATE="${TMP}/state" UNREACHABLE="$3" PATH="${TMP}/bin:${PATH}" sh -c "set -eu
-new_failures=0
+new_failures=0; RUN_ID=7; DEFAULT_DENY_EGRESS=true
+status_record() { :; }
 POLICY_APPLIED='$1'
 ENFORCE_CIDR_BLOCK='$2'
 DURATION_SECONDS=600

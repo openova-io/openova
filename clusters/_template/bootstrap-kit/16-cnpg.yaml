@@ -67,8 +67,8 @@ spec:
   # A PVC minted before the durable default StorageClass exists freezes ""
   # and stays Pending. So bp-cnpg waits for the neutral storage gate
   # storage-ready (slot 15b): its hook Job succeeds only when the class named
-  # by SOVEREIGN_CNPG_STORAGE_CLASS is the cluster default. No shared slot
-  # depends on a cloud-specific disk-driver release.
+  # by SOVEREIGN_CNPG_STORAGE_CLASS is the cluster default. The gate
+  # waits for the cloud's disk-driver release; this slot names none.
   dependsOn:
     - name: bp-flux
     - name: storage-ready
@@ -113,7 +113,7 @@ spec:
       #         reasserter Job BackoffLimitExceeded — /bin/sh (dash) rejected
       #         `set -o pipefail`; switched to /bin/bash. Both halves end the
       #         recurring caBundle re-hijack for good.
-      version: 1.0.20
+      version: 1.0.21
       sourceRef:
         kind: HelmRepository
         name: bp-cnpg

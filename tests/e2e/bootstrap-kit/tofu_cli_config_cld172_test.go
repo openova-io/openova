@@ -203,6 +203,8 @@ func cldPodFiles(docs []map[string]any) (map[string]string, []string) {
 
 // cldFolder is what provider-opentofu writes into a Workspace's folder for the
 // credentials of its provider config (a Filesystem source from the pod's files).
+// The one Secret source is the Git login .git-credentials (SOV-716), which only
+// git reads; its value is not in the render, so the folder holds it empty.
 func cldFolder(pc map[string]any, pod map[string]string) (map[string]string, []string) {
 	folder, problems := map[string]string{}, []string(nil)
 	creds, _ := mcGet(pc, "spec.credentials")
@@ -220,7 +222,11 @@ func cldFolder(pc map[string]any, pod map[string]string) (map[string]string, []s
 			}
 			folder[name] = content
 		default:
-			problems = append(problems, fmt.Sprintf("%s: credential %s has source %v; this test models only None and Filesystem", mcID(pc), name, c["source"]))
+			if name == ".git-credentials" && c["source"] == "Secret" {
+				folder[name] = ""
+				continue
+			}
+			problems = append(problems, fmt.Sprintf("%s: credential %s has source %v; this test models only None, Filesystem and the Secret of .git-credentials", mcID(pc), name, c["source"]))
 		}
 	}
 	return folder, problems
@@ -354,6 +360,11 @@ func TestCLD172_EachRuleFails(t *testing.T) {
 			func(docs []map[string]any) { cred(docs)["fs"] = map[string]any{"path": "/etc/opentofu/.tofurc"} }},
 		{"a Secret source", cldCloud + ": credential .tofurc has source Secret",
 			func(docs []map[string]any) { cred(docs)["source"] = "Secret" }},
+		{"a second Secret source under another name", cldCloud + ": credential cloud.auto.tfvars has source Secret",
+			func(docs []map[string]any) {
+				creds, _ := mcGet(cldOne(docs, cldCloud), "spec.credentials")
+				cldList(creds)[1]["filename"] = "cloud.auto.tfvars"
+			}},
 		{"the pod mounts no such ConfigMap", cldCloud + ": credential .tofurc reads /etc/opentofu/cli/.tofurc, which is no file",
 			func(docs []map[string]any) {
 				cldOne(docs, "ConfigMap crossplane-system/opentofu-cli-config")["metadata"] = map[string]any{"name": "x"}

@@ -121,18 +121,23 @@ func TestApplyGuardedCopy_LeavesExternalSecretOwned_CLD168(t *testing.T) {
 		t.Fatalf("CopyOf = %+v, want src's name and data in shared-data with no server-side or owner metadata", desired.ObjectMeta)
 	}
 	owned := esOwner("external-secrets.io/v1", "ExternalSecret")
+	cluster := esOwner("postgresql.cnpg.io/v1", "Cluster")
 	cases := []struct {
-		name                 string
-		owners               []metav1.OwnerReference
-		pw                   string
-		leave                []func(*corev1.Secret) bool
-		write, changed, left bool
+		name           string
+		owners         []metav1.OwnerReference
+		pw             string
+		leave          []func(*corev1.Secret) bool
+		write, changed bool
+		left           error
 	}{
-		{"owned and drifted, guarded: left alone", owned, "region-b", []func(*corev1.Secret) bool{OwnedByExternalSecret}, false, false, true},
-		{"owned and matching, guarded: left alone, not orphaned", owned, "region-a", []func(*corev1.Secret) bool{OwnedByExternalSecret}, false, false, true},
-		{"plain and drifted, guarded: rewritten", nil, "region-b", []func(*corev1.Secret) bool{OwnedByExternalSecret}, true, true, false},
-		{"plain and matching, guarded: nothing to write", nil, "region-a", []func(*corev1.Secret) bool{OwnedByExternalSecret}, false, false, false},
-		{"owned and drifted, no guard: overwritten and orphaned (#7922)", owned, "region-b", nil, true, true, false},
+		{"owned and drifted, guarded: left alone", owned, "region-b", []func(*corev1.Secret) bool{OwnedByExternalSecret}, false, false, ErrOwnedByExternalSecret},
+		{"owned and matching, guarded: left alone, not orphaned", owned, "region-a", []func(*corev1.Secret) bool{OwnedByExternalSecret}, false, false, ErrOwnedByExternalSecret},
+		{"plain and drifted, guarded: rewritten", nil, "region-b", []func(*corev1.Secret) bool{OwnedByExternalSecret}, true, true, nil},
+		{"plain and matching, guarded: nothing to write", nil, "region-a", []func(*corev1.Secret) bool{OwnedByExternalSecret}, false, false, nil},
+		{"owned and drifted, no guard: overwritten and orphaned (#7922)", owned, "region-b", nil, true, true, nil},
+		{"a database Cluster's own, other content: left alone (SOV-649)", cluster, "region-b", nil, false, false, ErrOwnedByDatabaseCluster},
+		{"a database Cluster's own, equal content: orphaned, no byte changes (#7922)", cluster, "region-a", nil, true, false, nil},
+		{"another group's Cluster: overwritten", esOwner("example.com/v1", "Cluster"), "region-b", nil, true, true, nil},
 	}
 	for _, c := range cases {
 		existing := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "hub", OwnerReferences: c.owners}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"password": []byte(c.pw)}}
@@ -140,8 +145,8 @@ func TestApplyGuardedCopy_LeavesExternalSecretOwned_CLD168(t *testing.T) {
 		if write != c.write || changed != c.changed || left != c.left {
 			t.Errorf("%s: write=%v changed=%v left=%v, want write=%v changed=%v left=%v", c.name, write, changed, left, c.write, c.changed, c.left)
 		}
-		if left && (string(existing.Data["password"]) != c.pw || !OwnedByExternalSecret(existing)) {
-			t.Errorf("%s: a destination left to its operator was changed: %+v", c.name, existing)
+		if left != nil && (string(existing.Data["password"]) != c.pw || len(existing.OwnerReferences) != 1) {
+			t.Errorf("%s: a destination left to its owner was changed: %+v", c.name, existing)
 		}
 	}
 }

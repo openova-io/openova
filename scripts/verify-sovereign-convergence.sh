@@ -2,16 +2,16 @@
 # verify-sovereign-convergence.sh <deployment-id> — one-command post-convergence
 # battery for a (multi-region) Sovereign, run from the bastion.
 #
-# Codifies the hw125 forensic playbook (2026-06-10) so a converged prov is
+# Codifies a forensic playbook (2026-06-10) so a converged prov is
 # verified in seconds, identically every time, by any operator/agent:
 #   1. Pull region kubeconfigs off the mothership catalyst-api PVC
-#      (/var/lib/catalyst/kubeconfigs/<id>[.region].yaml — no SSH on kom4dc).
+#      (/var/lib/catalyst/kubeconfigs/<id>[.region].yaml — no SSH to a node).
 #   2. Region-A: all bp-* HelmReleases Ready (the convergence gate).
 #   3. Region-B (if present): nodes Ready + cilium DS rolled out (the #3232
 #      IPv6-CNI class) + clustermesh-apiserver present.
 #   4. ClusterMesh: distinct cluster ids on both sides.
-#   5. The #3238 flip: bootstrap-kit Kustomization carries
-#      SOVEREIGN_ENABLE_CNPG_PAIR="true" after mesh establishment.
+#   5. The #3238 flip: SOVEREIGN_ENABLE_CNPG_PAIR="true" is in force for the
+#      bootstrap-kit Kustomization of BOTH regions after mesh establishment.
 #   6. cnpg-pair: HR Ready + CNPG Cluster CRs present in the cnpg namespace.
 #
 # Read-only. Exit 0 = all checks pass; non-zero = the count of failed checks.
@@ -27,6 +27,18 @@ FAIL=0
 say()  { printf '%s\n' "$*"; }
 pass() { say "  ✅ $*"; }
 fail() { say "  ❌ $*"; FAIL=$((FAIL + 1)); }
+
+# wiring_value <kubeconfig> <key>: the value in force for bootstrap-kit. The
+# wiring stands in the ConfigMap sovereign-wiring; an older release wrote it
+# inline into the Kustomization, and Flux lets an inline value win.
+wiring_value() {
+  local v
+  v="$(kubectl --kubeconfig "$1" -n flux-system get kustomization bootstrap-kit \
+    -o jsonpath="{.spec.postBuild.substitute.$2}" 2>/dev/null || true)"
+  [ -n "$v" ] || v="$(kubectl --kubeconfig "$1" -n flux-system get configmap sovereign-wiring \
+    -o jsonpath="{.data.$2}" 2>/dev/null || true)"
+  printf '%s' "$v"
+}
 
 # ── 1. kubeconfigs off the catalyst-api PVC ──────────────────────────────
 API_POD="$(kubectl --kubeconfig "$MOTHERSHIP_KUBECONFIG" -n catalyst get pods \
@@ -100,10 +112,11 @@ if [ -n "$SECONDARY" ] && [ -f "$SECONDARY" ]; then
 
   # ── 5. The #3238 flip ─────────────────────────────────────────────────
   say "== #3238: mesh-gated cnpg-pair flip =="
-  FLIP="$(kubectl --kubeconfig "$PRIMARY" -n flux-system get kustomization bootstrap-kit \
-    -o jsonpath='{.spec.postBuild.substitute.SOVEREIGN_ENABLE_CNPG_PAIR}' 2>/dev/null || true)"
-  [ "$FLIP" = "true" ] && pass "SOVEREIGN_ENABLE_CNPG_PAIR=true (mesh confirmed → flip landed)" \
-    || fail "SOVEREIGN_ENABLE_CNPG_PAIR='$FLIP' (flip not landed — mesh not fully established, or pre-#3238 catalyst-api)"
+  for region in "region-A=$PRIMARY" "region-B=$SECONDARY"; do
+    FLIP="$(wiring_value "${region#*=}" SOVEREIGN_ENABLE_CNPG_PAIR)"
+    [ "$FLIP" = "true" ] && pass "${region%%=*} SOVEREIGN_ENABLE_CNPG_PAIR=true (mesh confirmed → flip landed)" \
+      || fail "${region%%=*} SOVEREIGN_ENABLE_CNPG_PAIR='$FLIP' (flip not landed — mesh not fully established, or the region's wiring is not written)"
+  done
 
   # ── 6. cnpg-pair materialization ──────────────────────────────────────
   say "== cnpg-pair materialization =="
@@ -120,7 +133,7 @@ fi
 # single-region Sovereign has the same exposure on its one control-plane node.
 # `cilium-config` saying encrypt-node=true is not evidence — the agent applies
 # a per-node opt-out from `--node-encryption-opt-out-labels` (upstream default
-# `node-role.kubernetes.io/control-plane`), so on hw292 both control-plane
+# `node-role.kubernetes.io/control-plane`), so on one installation both control-plane
 # agents reported NodeEncryption=OptedOut behind a ConfigMap that read clean.
 # The guard asserts every agent's state is the one its node's labels imply and
 # fails closed on anything else. See docs/SECURITY.md §2.1.

@@ -1,17 +1,20 @@
 #!/bin/sh
-# light-remote.sh <run dir> <workflow file> <port> [machine]
-# Runs one light workflow of a pull request head on the light machine (the line of
-# /etc/ownci/machines whose third word is "light"), for run-pr.sh of an install machine.
+# light-remote.sh <run dir> <workflow file> <port> [machine] [light|host]
+# Runs one workflow of a pull request head on another machine: a light one (the default) for
+# run-pr.sh, on the machine named or on the light machine (the line of /etc/ownci/machines whose
+# third word is "light"); a host one for host-run.sh, on the machine named.
 # The run folder (checkout, event, selection) is copied there once per run, at the same path;
 # the workflow runs there in its own systemd unit, in that machine's queue (its places, the
 # priority file first), and writes its statuses there; this script waits for the unit, then
 # copies the workflow's output, its job logs and its results back here. When the light machine
 # cannot be reached, or stops answering for OWNCI_LIGHT_LOST (180) seconds, the workflow runs
-# here instead (run-workflow.sh). A stop (TERM) stops the unit there.
+# here instead (run-workflow.sh). A stop (TERM) stops the unit there. A host workflow takes its
+# age and the place of its run's list of machines there (OWNCI_HOST_SINCE, OWNCI_HOST_AT); one that gives its place up there ends with 77 here too (host-run.sh).
 set -u
 run="$1"
 wf="$2"
 port="$3"
+mode="${5:-light}"
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(dirname "$run")"
 stem="${wf%.y*ml}"
@@ -27,7 +30,7 @@ else
 fi
 name="${lm%% *}"
 addr="${lm#* }"
-local_run() { exec sh "$here/run-workflow.sh" "$run" "$wf" light "$port"; }
+local_run() { exec sh "$here/run-workflow.sh" "$run" "$wf" "$mode" "$port"; }
 if [ -z "$lm" ] || [ "$name" = "$(hostname)" ] || [ ! -s "$key" ]; then local_run; fi
 if ! $SSH "root@$addr" "test -f /var/lib/ci/.installed" < /dev/null 2> /dev/null; then
   echo "light-remote: $name does not answer: $wf runs here"
@@ -37,6 +40,8 @@ fi
 # The run folder, once per run (without other workflows' output).
 (
   flock 8
+  # A host workflow may come hours after the first copy: a folder that was cleared there is copied again.
+  if [ -f "$run/.copied-$name" ] && ! $SSH "root@$addr" "test -d '$run/src'" < /dev/null 2> /dev/null; then rm -f "$run/.copied-$name"; fi
   if [ ! -f "$run/.copied-$name" ]; then
     $SSH "root@$addr" "mkdir -p '$run'" < /dev/null &&
       rsync -a --exclude 'out-*' --exclude 'artifacts' --exclude 'variants' -e "$SSH" "$run/" "root@$addr:$run/" < /dev/null &&
@@ -48,21 +53,26 @@ if [ ! -f "$run/.copied-$name" ]; then
   local_run
 fi
 
-u="ownci-wf-${PR}-$(printf '%.12s' "$HEAD_SHA")-$(printf '%s' "$stem" | tr -c 'A-Za-z0-9_-' '_' | cut -c1-60)"
+u="ownci-wf-${PR}-$(printf '%.12s' "$HEAD_SHA")-$(printf '%s' "$stem" | tr -c 'A-Za-z0-9_-' '_' | cut -c1-60)-${run##*-}"
+# The name ends in the run's own number: a run of one workflow by name (run-pr.sh <pr> <workflow>)
+# goes on beside the head's whole run, and systemd-run refuses the name of a unit that is loaded.
 # Without --collect: it unloads a unit that failed the moment it ends, and systemctl show answers
 # for an unloaded unit with the defaults, ExecMainStatus 0: a workflow that had died in its first
 # second was reported "exit 0". The failed unit stays until its status is read below; one that an
 # earlier run left under this name is cleared first (systemd-run refuses a name that is loaded).
-if ! $SSH "root@$addr" "systemctl reset-failed '$u' 2> /dev/null; systemd-run --quiet --unit='$u' --property=TimeoutStopSec=180 --property=KillMode=control-group \
+# The stop is set before the start: a stop that comes between the two would leave the unit there.
+trap '$SSH "root@$addr" "systemctl stop '"'$u'"'; systemctl reset-failed '"'$u'"' 2> /dev/null" < /dev/null; exit 143' TERM INT
+if ! $SSH "root@$addr" "rm -f '$run/out-$stem.txt'; systemctl reset-failed '$u' 2> /dev/null; systemd-run --quiet --unit='$u' --property=TimeoutStopSec=180 --property=KillMode=control-group \
   --property=StandardOutput='file:$run/out-$stem.txt' --property=StandardError='file:$run/out-$stem.txt' \
   --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
   --setenv=OWNCI_PRIORITY='${OWNCI_PRIORITY:-1.9999999999}' \
-  /bin/sh /opt/ownci/src/run-workflow.sh '$run' '$wf' light '$port'" < /dev/null; then
+  --setenv=OWNCI_HOST_SINCE='${OWNCI_HOST_SINCE:-}' --setenv=OWNCI_HOST_REPICK='${OWNCI_HOST_REPICK:-0}' \
+  --setenv=OWNCI_HOST_AT='${OWNCI_HOST_AT:-}' \
+  /bin/sh /opt/ownci/src/run-workflow.sh '$run' '$wf' '$mode' '$port'" < /dev/null; then
   echo "light-remote: $u could not be started on $name: $wf runs here"
   local_run
 fi
 echo "light-remote: $wf runs on $name ($u)"
-trap '$SSH "root@$addr" "systemctl stop '"'$u'"'; systemctl reset-failed '"'$u'"' 2> /dev/null" < /dev/null; exit 143' TERM INT
 
 lost=0
 while :; do

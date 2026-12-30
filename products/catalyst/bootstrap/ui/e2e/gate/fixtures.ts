@@ -10,8 +10,8 @@
  *
  * - page / context: signed in as the run's user. `test.use({ identity:
  *   'viewer' })` signs them in as another identity: 'run' (the run's user,
- *   sovereign-admins and sovereign-viewers), 'second' (a second member of
- *   sovereign-admins, tier admin) or 'viewer' (sovereign-viewers only).
+ *   sovereign-admins and sovereign-viewers), 'second' (a second person in
+ *   the same two groups, tier admin) or 'viewer' (sovereign-viewers only).
  * - signIn(identity): a further browser context signed in as that identity,
  *   closed after the test.
  * - openHost(page, sub, path): another host of the same Sovereign (for

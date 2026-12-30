@@ -94,7 +94,8 @@ const prdG10KCScript = `set -eu
 k=/opt/bitnami/keycloak/bin/kcadm.sh
 c=/tmp/gate-prd-g10.kcadm
 trap 'rm -f "$c"' EXIT
-"$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null
+p=$(cat "$KC_BOOTSTRAP_ADMIN_PASSWORD_FILE")
+"$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$p" >/dev/null
 kc() { "$k" "$@" --config "$c" -r "$REALM"; }
 for pair in $PAIRS; do
 	for id in $(kc get users -q username="${pair%%:*}" -q exact=true --fields id --format csv --noquotes); do kc delete "users/$id"; done
@@ -117,7 +118,8 @@ const prdG10ClientSetScript = `set -eu
 k=/opt/bitnami/keycloak/bin/kcadm.sh
 c=/tmp/gate-prd-g10-secret.kcadm
 trap 'rm -f "$c"' EXIT
-"$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null
+p=$(cat "$KC_BOOTSTRAP_ADMIN_PASSWORD_FILE")
+"$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$p" >/dev/null
 kc() { "$k" "$@" --config "$c" -r "$REALM"; }
 id=$(kc get clients -q clientId="$CLIENT" --fields id --format csv --noquotes)
 [ -n "$id" ] || { echo absent; exit 0; }

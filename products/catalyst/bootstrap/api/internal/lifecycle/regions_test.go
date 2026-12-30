@@ -99,7 +99,8 @@ func nrVars(region, role, mesh, meshID string) map[string]string {
 		meshIDKey: meshID, localRegistryKey: nrRegistry, "REGISTRY_HOST": "harbor.origin.example.test", "REGISTRY_SCHEME": "http",
 		"SOVEREIGN_CONSUME": "origin", "ORIGIN_REGISTRY_HOST": "harbor.origin.example.test", "ORIGIN_PARENT_FQDN": "origin.example.test",
 		"ORIGIN_PROXY_ENDPOINTS_JSON": `{"harbor":"10.0.0.1"}`, "ORIGIN_PARENT_MODEL_UPSTREAM": "true", regionsJSONKey: nrListOne,
-		configuredRegionsKey: nrNamesOne, "MODEL_PLANE_EMBEDDINGS": "false"}
+		configuredRegionsKey: nrNamesOne, "MODEL_PLANE_EMBEDDINGS": "false",
+		"REGION_POD_CIDR": "10.5" + meshID + ".0.0/16", "REGION_CLOUD_ROUTES": "true"}
 }
 
 func nrDoc(t *testing.T, data map[string]string) []byte {
@@ -784,7 +785,8 @@ func TestRegionVariableClasses(t *testing.T) {
 			t.Errorf("classOf(%s) = %d, want %d", k, got, c)
 		}
 	}
-	for _, k := range []string{"CILIUM_K8S_SERVICE_HOST", "CILIUM_LB_IPAM_CIDRS", "SOVEREIGN_LB_IP", "SOVEREIGN_CONTROL_PLANE_IP"} {
+	for _, k := range []string{"CILIUM_K8S_SERVICE_HOST", "CILIUM_LB_IPAM_CIDRS", "SOVEREIGN_LB_IP", "SOVEREIGN_CONTROL_PLANE_IP",
+		"REGION_POD_CIDR", "REGION_CLOUD_ROUTES"} {
 		if variableClasses[k] != classLeftOut {
 			t.Errorf("%s is a region's own, known only when it exists: class %d", k, variableClasses[k])
 		}
@@ -794,8 +796,8 @@ func TestRegionVariableClasses(t *testing.T) {
 			t.Errorf("%s is fed by a module line from the number of regions or a region's position: class %d", k, variableClasses[k])
 		}
 	}
-	if count[classCopied] != 101 || count[classComputed] != 40 || count[classLeftOut] != 4 {
-		t.Errorf("classes: copied %d, computed %d, left out %d; want 101, 40, 4", count[classCopied], count[classComputed], count[classLeftOut])
+	if count[classCopied] != 106 || count[classComputed] != 40 || count[classLeftOut] != 6 {
+		t.Errorf("classes: copied %d, computed %d, left out %d; want 106, 40, 6", count[classCopied], count[classComputed], count[classLeftOut])
 	}
 	t.Logf("%d keys: copied %d, computed %d, left out %d", len(want), count[classCopied], count[classComputed], count[classLeftOut])
 }
