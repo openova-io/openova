@@ -451,6 +451,7 @@ func TestAPlannedMoveThatIsOvertakenIsClosed(t *testing.T) {
 	}{"first step done": {true, "tok-new"}, "no token in the file": {true, ""}, "first step not done": {false, "tok-new"}} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, []string{"a", "b"}, []Member{m}, "b")
+			w.live[m.Key()]["a"].DB.RunningPrimary = False
 			w.live[m.Key()]["b"].DB.RunningPrimary = True
 			w.live[m.Key()]["b"].DB.LastPromotionToken = tc.token
 			f := w.files[m.Key()]["b"]
@@ -459,9 +460,16 @@ func TestAPlannedMoveThatIsOvertakenIsClosed(t *testing.T) {
 			rec := &Record{ID: "a-to-b-1", From: "a", To: "b", Outcome: OutcomeFailed}
 			if tc.done {
 				rec.Tokens = map[string]string{m.Key(): "tok-old"}
-				rec.Activity = []Activity{{ID: step{PhaseTrafficOff, m}.id(), Phase: PhaseTrafficOff, State: StateSucceeded}}
+				rec.Activity = []Activity{{ID: step{PhaseTrafficOff, m}.id(), Phase: PhaseTrafficOff, State: StateSucceeded, Message: "demoted"},
+					{ID: step{PhaseDataPrimary, m}.id(), Phase: PhaseDataPrimary, State: StateFailed, StartedAt: ts(w.now), Message: "not reached"},
+					{ID: step{PhaseTrafficOn, m}.id(), Phase: PhaseTrafficOn, State: StatePending}}
 			}
 			res, rec := w.run(g, rec, policy, 200)
+			for i, a := range rec.Activity {
+				if a.State != StateSucceeded || i > 0 && (a.StartedAt == "" || a.FinishedAt == "" || !strings.Contains(a.Message, "not done by this move")) || i == 0 && a.Message != "demoted" {
+					t.Fatalf("a step of the closed move stays open, or a done one was changed: %+v", a)
+				}
+			}
 			if res.Outcome != OutcomeConverged || len(w.commits) != 0 || rec.InFlight() || !strings.Contains(res.Message, "a-to-b-1") {
 				t.Fatalf("want the move closed and nothing committed, got %s (%s) %s", res.Outcome, res.Message, commitsString(w.commits))
 			}
@@ -471,6 +479,50 @@ func TestAPlannedMoveThatIsOvertakenIsClosed(t *testing.T) {
 				t.Fatalf("the closed move was taken up again: %s (%s)", res.Outcome, res.Message)
 			}
 		})
+	}
+}
+
+// The same group, but the database of another region runs as a primary, or does
+// not say: that is Blocked, the move stays open and nothing is committed. Once
+// every other region answers and runs none, the move is closed.
+func TestAnOvertakenMoveStaysOpenBesideASecondPrimary(t *testing.T) {
+	m := db("a", "b", "c")
+	g := Group{ID: "g", Members: []Member{m}}
+	for name, tc := range map[string]struct {
+		set  func(w *world, r string)
+		says string
+	}{
+		"runs as a primary":       {func(w *world, r string) { w.live[m.Key()][r].DB.RunningPrimary = True }, "runs as a primary too"},
+		"reports no instance":     {func(w *world, r string) { w.live[m.Key()][r].DB.RunningPrimary = Unknown }, "does not show whether"},
+		"the region is not there": {func(w *world, r string) { w.down[r] = w.now }, "does not show whether"},
+	} {
+		for _, r := range []string{"a", "c"} {
+			for _, done := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s: %s, first step done %v", r, name, done), func(t *testing.T) {
+					w := newWorld(t, m.Regions, []Member{m}, "b")
+					for _, x := range m.Regions {
+						w.live[m.Key()][x].DB.RunningPrimary = False
+					}
+					w.live[m.Key()]["b"].DB.RunningPrimary = True
+					rec := &Record{ID: "a-to-b-1", From: "a", To: "b", Outcome: OutcomeFailed}
+					if done {
+						rec.Tokens = map[string]string{m.Key(): "tok-old"}
+						rec.Activity = []Activity{{ID: step{PhaseTrafficOff, m}.id(), Phase: PhaseTrafficOff, State: StateSucceeded}}
+					}
+					tc.set(w, r)
+					res := Plan(g, rec, w.view(), policy)
+					if res.Outcome != OutcomeBlocked || res.Commit != nil || !res.Record.InFlight() ||
+						!strings.Contains(res.Message, "two databases may run as the primary") || !strings.Contains(res.Message, " in "+r+" "+tc.says) {
+						t.Fatalf("want Blocked, got %s (%s) %+v", res.Outcome, res.Message, res.Commit)
+					}
+					delete(w.down, r)
+					w.live[m.Key()][r].DB.RunningPrimary = False
+					if res = Plan(g, res.Record, w.view(), policy); res.Outcome != OutcomeConverged || res.Record.InFlight() || res.Commit != nil {
+						t.Fatalf("want the move closed, got %s (%s)", res.Outcome, res.Message)
+					}
+				})
+			}
+		}
 	}
 }
 

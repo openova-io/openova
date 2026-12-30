@@ -152,6 +152,44 @@ func overtaken(g Group, rec *Record, committed string, v View) bool {
 	return other
 }
 
+// secondPrimary names a database outside region to that runs as a primary, or
+// does not show that it runs none. Empty when every other region answers and
+// none runs one.
+func secondPrimary(g Group, to string, v View) string {
+	for _, m := range g.Members {
+		if !m.Stateful {
+			continue
+		}
+		for _, r := range m.Regions {
+			ms := v.Regions[r].Members[m.Key()]
+			switch {
+			case r == to || ms.DB.RunningPrimary == False:
+			case ms.DB.RunningPrimary == True:
+				return fmt.Sprintf("the one of %s in %s runs as a primary too", m.App, r)
+			default:
+				return fmt.Sprintf("the one of %s in %s does not show whether it runs as a primary", m.App, r)
+			}
+		}
+	}
+	return ""
+}
+
+// closeSteps ends the steps a closed move did not do. The state is succeeded,
+// as for every step with nothing to do; the message says why.
+func (r *Record) closeSteps(now time.Time) {
+	for i := range r.Activity {
+		a := &r.Activity[i]
+		if a.State == StateSucceeded {
+			continue
+		}
+		if a.StartedAt == "" {
+			a.StartedAt = ts(now)
+		}
+		a.State, a.FinishedAt = StateSucceeded, ts(now)
+		a.Message = fmt.Sprintf("not done by this move, and not needed: %s runs the primary already", r.To)
+	}
+}
+
 // Plan evaluates one group. rec is the persisted record of the group's
 // current or last transition (nil when none was ever started).
 func Plan(g Group, rec *Record, v View, p Policy) Result {
@@ -222,10 +260,16 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 		// placement is converged onto again (a planned move back). A move
 		// TO the declared primary says nothing about the loss of that one.
 	case committed == desired && overtaken(g, rec, committed, v):
+		if second := secondPrimary(g, desired, v); second != "" {
+			res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
+			res.Message = fmt.Sprintf("two databases may run as the primary: every region file names %s, and its database runs as the primary, but %s. Nothing is committed, and the recorded move (%s) stays open. Read the database in every region before anything is changed in Git", desired, second, rec.ID)
+			return res
+		}
 		rec = paused(rec, v, p).clone()
 		rec.Interruption = nil
 		res.Outcome, res.Record = OutcomeConverged, rec
 		res.Message = fmt.Sprintf("every region file names %s, and its database runs as the primary, but not by the recorded move (%s): that move is closed", desired, rec.ID)
+		rec.closeSteps(v.Now)
 		rec.settle(res.Outcome, res.Message, v.Now)
 		return res
 	case inFlight && rec.To == desired:
