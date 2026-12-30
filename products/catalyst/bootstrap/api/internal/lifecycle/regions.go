@@ -185,7 +185,7 @@ var variableClasses = map[string]varClass{
 	// :573-826, each cloud's provider-substitutes and the one var.dns_edge_only).
 	"CATALOG_URL": classCopied, "CILIUM_CLUSTERMESH_PROXY_ENABLED": classCopied,
 	"CILIUM_CLUSTERMESH_PROXY_PORT": classCopied, "CILIUM_GATEWAY_HOSTNETWORK_ENABLED": classCopied,
-	"CILIUM_LB_IPAM_ENABLED": classCopied, "CILIUM_MTU": classCopied,
+	"CILIUM_AGENT_MEMORY_LIMIT": classCopied, "CILIUM_LB_IPAM_ENABLED": classCopied, "CILIUM_MTU": classCopied,
 	"CLOUD_API_DOMAIN": classCopied, "CLOUD_API_INSECURE_TLS": classCopied, "CLOUD_AUTH_URL": classCopied,
 	"CLOUD_INSTALLATION": classCopied, "CLOUD_OBJECT_CHECKSUM_ALGORITHM": classCopied,
 	"CLOUD_STORAGE_DRIVER":       classCopied,
