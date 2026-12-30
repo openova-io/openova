@@ -144,7 +144,7 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 
 	// 3. Which transition (if any) applies.
 	desiredLost, _ := lost(v, desired, p)
-	inFlight := rec != nil && rec.Outcome != OutcomeConverged
+	inFlight := rec.InFlight()
 	switch {
 	case rec != nil && rec.LossMode && desiredLost:
 		// A region-loss move away from the declared primary stands while
@@ -179,6 +179,14 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 		}
 	default:
 		from := committed
+		if from == "" && rec != nil && !inFlight {
+			// A finished move left every file on one primary, so it does not
+			// say where the writer is now: a move it knows nothing of is
+			// under way. Taking its From would promote without a token.
+			res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
+			res.Message = fmt.Sprintf("region files disagree on the primary, but the last recorded move (%s) is finished and does not explain it: a move without a record is under way or was cut off. Nothing is committed. Find the region whose database is the running primary and name it in every region file in Git", rec.ID)
+			return res
+		}
 		if from == "" && rec != nil {
 			// A previous transition was re-targeted mid-way: its data-primary
 			// commit decides where the writer is now.

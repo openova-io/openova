@@ -16,14 +16,16 @@ package transition
 //   - The lease has a branch of its own in that repo (regionfile.LeaseBranch).
 //     The Flux sources follow main, so neither a renewal nor a change of the
 //     record is a revision that the Kustomizations of the repo have to apply.
+//     A group's lease moves there once, by the hand-over mark (HandOverMark);
+//     until main carries it, the file on main is the lease.
 //   - The lease file also carries the transition RECORD (from, to, tokens,
 //     per-phase activity), so whichever region holds the lease next resumes
 //     the transition from Git, and every region mirrors the same activity
 //     into its own Continuum status.
 //
 // The lease is held, and renewed every third of its TTL, only while a
-// transition runs or stands Failed; an idle group writes nothing. Fencing between a holder that lost the
-// lease and the new holder: both evaluate the same record against the same
+// transition runs or stands Failed; an idle group writes nothing. Fencing
+// between a holder that lost the lease and the new holder: both evaluate the same record against the same
 // Git files, so the commits they could make are identical desired-state
 // writes, each itself compare-and-swapped on the region file's SHA.
 
@@ -32,6 +34,8 @@ import (
 	"time"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
 )
 
 // LeaseFile is the content of continuum/transitions/<group>.yaml on the lease
@@ -46,7 +50,37 @@ type LeaseFile struct {
 	TTLSeconds int `json:"ttlSeconds"`
 	// Transition is the current or last transition record.
 	Transition *Record `json:"transition,omitempty"`
+	// HandedOver is, in a lease on the lease branch, the RenewedAt of the mark
+	// on main it was written under. A file there that names another mark or
+	// none (the copy of main the branch was made from, a lease of before a
+	// rollback) is no lease.
+	HandedOver string `json:"handedOver,omitempty"`
 }
+
+const (
+	// HandOverHolder is the holder a hand-over mark names. It is no region id.
+	HandOverHolder = "moved-to-" + regionfile.LeaseBranch
+	// handOverTTLSeconds is a hundred years.
+	handOverTTLSeconds = 100 * 365 * 24 * 3600
+)
+
+// HandOverMark is what replaces a group's lease on main, once, when the lease
+// moves to the lease branch. A Continuum of before that branch reads main only
+// and obeys the TTL in the file, so to it the mark is a live lease of another
+// holder: it commits nothing. last is the finished record of the lease the
+// mark replaces, kept as history; a record in flight is never handed over.
+func HandOverMark(group string, last *Record, now time.Time) LeaseFile {
+	if last.InFlight() {
+		last = nil
+	}
+	return LeaseFile{Group: group, Holder: HandOverHolder, RenewedAt: ts(now), TTLSeconds: handOverTTLSeconds, Transition: last}
+}
+
+// IsHandOverMark reports whether l is a hand-over mark.
+func (l LeaseFile) IsHandOverMark() bool { return l.Holder == HandOverHolder }
+
+// InFlight reports whether r is a transition that has not converged.
+func (r *Record) InFlight() bool { return r != nil && r.Outcome != OutcomeConverged }
 
 // ParseLease decodes a lease file (empty input = zero lease).
 func ParseLease(data []byte) (LeaseFile, error) {

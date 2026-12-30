@@ -7,4 +7,7 @@ package regionfile
 // with a dependsOn on another one of the same source runs only when that one
 // has applied the newest revision: revisions that come faster than its retry
 // (30 seconds) hold it back for as long as they come.
+//
+// The branch is made from main, so it starts with a copy of every file there.
+// A lease on it counts only under the hand-over mark of its group on main.
 const LeaseBranch = "continuum-leases"

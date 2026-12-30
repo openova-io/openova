@@ -193,7 +193,7 @@ func TestPlatformPair_TwoRegions_ThreeCommitProtocol(t *testing.T) {
 		if strings.Contains(path, "/regions/") {
 			fileCommits = append(fileCommits, path)
 			actors[strings.SplitN(strings.SplitN(c, "continuum(", 2)[1], ")", 2)[0]] = true
-		} else if !strings.HasPrefix(path, regionfile.LeaseBranch+":"+platformLayout.Root+"/continuum/transitions/") {
+		} else if !strings.HasPrefix(strings.TrimPrefix(path, regionfile.LeaseBranch+":"), platformLayout.Root+"/continuum/transitions/") {
 			t.Fatalf("commit outside the platform layout: %s", c)
 		}
 	}

@@ -116,6 +116,9 @@ type Controller struct {
 	localReboot *transition.RebootStatus
 	holdWanted  bool
 	holdUnknown bool
+	// standing is, per group, the reason last logged why it stands still
+	// without a lease on the lease branch.
+	standing map[string]string
 }
 
 func (c *Controller) now() time.Time {
@@ -443,17 +446,15 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 
 	// Lease + record.
 	leasePath := layout.LeasePath(g.ID)
-	ldata, lsha, err := c.readLease(ctx, repo, leasePath)
+	held, err := c.readLease(ctx, repo, leasePath)
 	if err != nil {
 		return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked,
 			message: fmt.Sprintf("read lease %s: %v", leasePath, err)})
 	}
-	lease, err := transition.ParseLease(ldata)
-	if err != nil {
-		return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked, message: err.Error()})
-	}
+	lease := held.LeaseFile
 
 	res := transition.Plan(g, lease.Transition, view, policy)
+	res = c.withoutLease(g.ID, held, view, res)
 	st := groupStatus{group: g.ID, outcome: res.Outcome, message: res.Message, committed: res.Committed, desired: res.Desired, lease: lease, record: lease.Transition,
 		known: true, interruption: res.Interruption}
 
@@ -479,7 +480,11 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return c.statusAll(ctx, members, st)
 	}
 
-	next := transition.LeaseFile{Group: g.ID, Holder: c.Region, RenewedAt: now.Format(time.RFC3339), TTLSeconds: int(ttl / time.Second), Transition: res.Record}
+	if held.repo == repo && lease.Expired(now) && !lease.Transition.InFlight() {
+		return c.handOver(ctx, members, st, held, leasePath)
+	}
+
+	next := transition.LeaseFile{Group: g.ID, Holder: c.Region, RenewedAt: now.Format(time.RFC3339), TTLSeconds: int(ttl / time.Second), Transition: res.Record, HandedOver: held.HandedOver}
 	if !transitioning && res.Commit == nil {
 		next.Holder, next.RenewedAt = "", "" // release: the transition is over (or nothing is moving)
 	}
@@ -488,7 +493,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return err
 	}
 	msg := fmt.Sprintf("continuum(%s): %s — %s", c.Region, g.ID, res.Message)
-	if err := c.Store.Write(ctx, repo.Leases(), leasePath, body, lsha, msg); err != nil {
+	if err := c.Store.Write(ctx, held.repo, leasePath, body, held.sha, msg); err != nil {
 		if err == ErrConflict {
 			c.log().Info("lease compare-and-swap lost; another region acted", "group", g.ID)
 			return c.statusAll(ctx, members, st)
@@ -505,22 +510,6 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		}
 	}
 	return c.statusAll(ctx, members, st)
-}
-
-// readLease reads a group's lease from the lease branch. Where that branch
-// holds none it reads the branch of the region files, where the lease lived
-// before it had a branch of its own: a transition that an earlier version
-// began is resumed, and its holder is respected until its lease expires. That
-// answer carries no SHA. If the lease branch does not exist yet, the first
-// write creates it from main with the old file in it, loses the
-// compare-and-swap, and the next tick reads the file with its SHA.
-func (c *Controller) readLease(ctx context.Context, repo Repo, path string) ([]byte, string, error) {
-	data, sha, found, err := c.Store.Read(ctx, repo.Leases(), path)
-	if err != nil || found {
-		return data, sha, err
-	}
-	data, _, _, err = c.Store.Read(ctx, repo, path)
-	return data, "", err
 }
 
 func leaseAge(l transition.LeaseFile, now time.Time) time.Duration {

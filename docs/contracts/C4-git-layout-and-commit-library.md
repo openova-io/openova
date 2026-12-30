@@ -239,8 +239,9 @@ clusters/<sovereign-fqdn>/
 ├── sovereign/                            reserved for the Sovereign-lifecycle area; empty
 ├── evidence/                             record folder of the compliance area; no Kustomization applies it.
 │                                         Only writer: catalyst-api, scope fleet-evidence (CMP-071)
-├── continuum/transitions/<group>.yaml    on the branch continuum-leases only: the lease of a topology transition (ADR-0015).
+├── continuum/transitions/<group>.yaml    on the branch continuum-leases: the lease of a topology transition (ADR-0015).
 │                                         No Flux source follows that branch, so a renewal is no revision to apply.
+│                                         On main: the mark that handed the lease over, one commit per group.
 └── regions/<region-id>/                  exists today. Applied by that region's sovereign-region Kustomization.
     ├── orgs/<slug>.yaml                  per-Organization Flux objects, rendered by controllers
     ├── platform/<app>.yaml               platform delivery, rendered by controllers
@@ -277,7 +278,7 @@ intent/                                   new. Authored. Only writer: catalyst-a
 └── applications/<name>.yaml              one Application (apps.openova.io/v1), namespace <slug>   (CTL-160)
 regions/<region-id>/apps/<app>.yaml       exists today; rendered by the application-controller
 vcluster/                                 exists today; rendered by the organization-controller
-continuum/transitions/<group>.yaml        on the branch continuum-leases only (as in 2.1); written by the Continuum controller
+continuum/transitions/<group>.yaml        on the branch continuum-leases, its hand-over mark on main (as in 2.1); written by the Continuum controller
 ```
 
 `vcluster/apps/` and `vcluster/host-apps/` are written today by the legacy pipelines. They stay until CTL-207 and are then empty.

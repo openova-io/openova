@@ -2512,6 +2512,13 @@ Test harness lives at the D31 acceptance test (PR #2075).
 
 Required pattern: lease-based failover with cloud-witness. DMZ data plane over public IPs with WireGuard encryption (never RFC1918 tunnels depending on cloud-provider VPC peering).
 
+**Rolling Continuum back to a version before the lease branch.** The lease of a move is a file in Git, `continuum/transitions/<group>.yaml` (in the Sovereign region repository below `clusters/<fqdn>/`), on the branch `continuum-leases` (ADR-0015). On `main` the same path holds a mark, `holder: moved-to-continuum-leases`. An earlier version obeys the mark as a lease of another holder: after a rollback it starts no move of that group, also not when a region is lost, until the mark is removed. The sovereign-admin removes it, per group, with one commit on `main` in the writer's Gitea that deletes the file, when all of this holds:
+
+1. Every region runs the earlier version.
+2. No move runs: every region file of the group's Applications names the same primary, and that region's database is the running primary.
+
+In the middle of a move do not delete the mark: the earlier version does not see the record and the demotion token of that move. Install the newer version again, let the move finish, then roll back. A later upgrade hands the lease over again; the lease that the branch still holds from before is ignored.
+
 ### 6.3 cnpg-pair Blueprint (PR #2071)
 
 `bp-cnpg-pair` ships two independent CNPG clusters across two regions over Cilium ClusterMesh, with synchronous replication (`remote_apply`). Cross-region pairing via `ReplicaCluster` over ClusterMesh. CRD: `cnpgpair.dr.openova.io/v1` in `products/catalyst/chart/crds/cnpgpair.yaml`.

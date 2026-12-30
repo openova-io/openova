@@ -387,6 +387,20 @@ func TestStatelessMember_WaitsOnAppliedHelmRelease(t *testing.T) {
 	}
 }
 
+// Every file named one primary when the last move finished. Files that
+// disagree now are not explained by its record: its From is not the writer.
+func TestFilesDisagreeAfterAFinishedMove_Blocked(t *testing.T) {
+	m := db("a", "b")
+	w := newWorld(t, []string{"a", "b"}, []Member{m}, "a")
+	w.setDesired("b")
+	w.commit(Commit{Member: m.Key(), App: m.App, Region: "a", Fields: regionfile.TransitionFields{Primary: "b"}})
+	last := &Record{ID: "b-to-a-1", From: "b", To: "a", Outcome: OutcomeConverged}
+	res := Plan(Group{ID: "g", Members: []Member{m}}, last, w.view(), policy)
+	if res.Outcome != OutcomeBlocked || res.Commit != nil || res.Record != last || !strings.Contains(res.Message, "name it in every region file") {
+		t.Fatalf("want Blocked, nothing committed and what to do, got %+v", res)
+	}
+}
+
 func TestLeaseFile(t *testing.T) {
 	now := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
 	l := LeaseFile{Group: "g", Holder: "a", RenewedAt: ts(now), TTLSeconds: 60}
