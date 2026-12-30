@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T10:30:07Z` |
+| Last refreshed | `2026-12-30T10:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-30T10:39 | [#11806](https://github.com/openova-io/openova/pull/11806) | #7087 | fix(guards): the wait of an Organization's change for the ch |
 | 2026-12-30T09:41 | [#11801](https://github.com/openova-io/openova/pull/11801) | #7087 | docs(plan): rows for an agent's changing tools and for a pip |
 | 2026-12-30T10:17 | [#11799](https://github.com/openova-io/openova/pull/11799) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 | 2026-12-30T09:11 | [#11798](https://github.com/openova-io/openova/pull/11798) | #7087 | feat(cutover): a Sovereign fills its registry from the image |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-29T23:25 | [#11769](https://github.com/openova-io/openova/pull/11769) | #7087 | docs(plan): rows for the gate after a Sovereign has left its |
 | 2026-12-29T23:05 | [#11768](https://github.com/openova-io/openova/pull/11768) | #7087 | fix(cutover): eight faults that the cutover of a two-region  |
 | 2026-12-29T20:45 | [#11767](https://github.com/openova-io/openova/pull/11767) | #7087 | docs(plan): rows for five faults that the cutover of a two-r |
-| 2026-12-30T00:13 | [#11765](https://github.com/openova-io/openova/pull/11765) | #7087 | docs(plan): the tasks merged in the evening of 29 December c |
 
 ---
 
