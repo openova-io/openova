@@ -19,8 +19,10 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/oidcprovider"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgstream"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/productdoor"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sovself"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/usercredential"
 )
 
 // routeDeps holds every value of main() that a route registration reads,
@@ -52,6 +54,9 @@ type routeDeps struct {
 	// by the Organization gateway (internal/orgstream, CTL-710). buildRouter
 	// makes it.
 	orgStream *orgstream.Route
+	// door serves the two internal routes through which a product takes part
+	// in a release (internal/productdoor, SEC-635). buildRouter makes it.
+	door *productdoor.Door
 }
 
 // buildRouter builds the router of catalyst-api: the middleware of every
@@ -73,6 +78,8 @@ func buildRouter(d routeDeps) chi.Router {
 	streamBus := orgstream.NewBus() // one bus subscription per process (CTL-710)
 	streamBus.Start(log, strings.TrimSpace(os.Getenv("CATALYST_NATS_URL")))
 	d.orgStream = orgstream.New(log, jobauth.InCluster, orgIntakeIntent.deps, streamBus, os.Getenv)
+	d.door = productdoor.New(log, jobauth.InCluster, os.Getenv, h.AuditBus(),
+		usercredential.New(log, os.Getenv("CATALYST_OPENBAO_ADDR")).Put, h.HandleCreateInstance)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)

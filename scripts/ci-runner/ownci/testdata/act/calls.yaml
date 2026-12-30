@@ -1,0 +1,33 @@
+name: calls
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    steps:
+      - id: push
+        run: echo "image=an-image" >> "$GITHUB_OUTPUT"
+  copy:
+    needs: [build]
+    if: ${{ needs.build.outputs.image != '' }}
+    uses: ./.github/workflows/called.yaml
+    with:
+      images: ${{ needs.build.outputs.image }}
+    secrets:
+      token: ${{ secrets.TOKEN }}
+  copy-again:
+    name: the second call
+    needs: [build]
+    uses: ./.github/workflows/called.yaml
+    with:
+      images: ok
+  no-copy:
+    needs: [build]
+    if: ${{ github.event_name == 'pull_request' }}
+    uses: ./.github/workflows/called.yaml
+  after:
+    needs: [copy]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo after ran

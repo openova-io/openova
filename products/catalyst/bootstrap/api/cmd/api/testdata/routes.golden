@@ -236,6 +236,7 @@ POST /api/v1/internal/deployments/import-released lifecycle.(*RecordsMove).Impor
 POST /api/v1/internal/jobs/import handler.(*Handler).HandleJobsImport-fm 2
 POST /api/v1/internal/organizations orgintake.(*Route).HandleCreate-fm 1
 POST /api/v1/internal/organizations/{id}/applications orgintake.(*Route).HandleApplications-fm 1
+POST /api/v1/internal/organizations/{org}/products/{product}/items productdoor.(*Door).HandleItem-fm 1
 POST /api/v1/migration/migrations/{name}/accept migration.(*Route).Accept-fm 3
 POST /api/v1/migration/migrations/{name}/cancel migration.(*Route).Cancel-fm 3
 POST /api/v1/migration/migrations/{name}/cutover migration.(*Route).Cutover-fm 3
@@ -314,6 +315,7 @@ PUT /api/v1/catalog/{name}/iac handler.(*Handler).HandleCatalogBlueprintIaCEdit-
 PUT /api/v1/deployments/{depId}/admin/user-access/{name} handler.(*Handler).UpdateUserAccess-fm 6
 PUT /api/v1/deployments/{id}/cloudinit-log handler.(*Handler).PutCloudInitLog-fm 1
 PUT /api/v1/deployments/{id}/kubeconfig handler.(*Handler).PutKubeconfig-fm 1
+PUT /api/v1/internal/organizations/{org}/products/{product}/credentials/{name} productdoor.(*Door).HandleCredential-fm 1
 PUT /api/v1/migration/source-providers/{name}/credentials migration.(*Route).Credentials-fm 3
 PUT /api/v1/migration/{kind}/{name} migration.(*Route).Put-fm 3
 PUT /api/v1/org/applications/{name} Confine.(closure) 3
