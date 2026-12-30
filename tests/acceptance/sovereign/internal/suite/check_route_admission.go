@@ -59,7 +59,12 @@ import (
 //
 // The routes that must be refused (refusedRoutes) are sent with
 // --dry-run=server: admission judges them and nothing is stored, whatever it
-// answers. Each must be refused by the policy by name; any other error fails.
+// answers. Each must be refused by its policy by name; any other error fails.
+// A route with the label of the network agent is not sent to the policy engine,
+// so the API server's own rule webhook-exemption-label refuses the label. That
+// rule admits a cluster's administrator, and the check may run as one: these
+// routes are sent as Flux's kustomize-controller, which may write every route
+// and is not one of the label's writers.
 // The first region is asked from the namespace A; every other region from the
 // namespace default, which each has and no Organization owns.
 //
@@ -76,6 +81,9 @@ const (
 	// routePolicy is the admission policy that reads the owner of a host
 	// (platform/kyverno-policies, templates/baseline/28-route-host-ownership.yaml).
 	routePolicy = "route-host-ownership"
+	// routeLabelPolicy is the admission rule that binds the label of the
+	// network agent (platform/kyverno, templates/webhook-exemption-label.yaml).
+	routeLabelPolicy = "webhook-exemption-label"
 )
 
 // routeWaits are the longest waits of the check and the pause between two reads.
@@ -158,23 +166,33 @@ func admissionRoute(kind, name, ns string, o routeOrg, hosts ...any) map[string]
 		"metadata": map[string]any{"name": name, "namespace": ns}, "spec": spec}
 }
 
-// refusedRoute is a route that admission must refuse.
+// refusedRoute is a route that admission must refuse: by policy, with words in
+// the answer; as is the account that sends it, "" for the one of the run.
 type refusedRoute struct {
-	what  string
-	route map[string]any
+	what, as, policy, words string
+	route                   map[string]any
 }
 
 // refusedRoutes are the routes a namespace other than the platform's may not
 // create: name is a host label nobody uses, a and b are two Organizations.
 func refusedRoutes(name, ns string, a, b routeOrg) []refusedRoute {
 	_, parent, _ := strings.Cut(a.zone, ".")
+	refused := func(what string, route map[string]any) refusedRoute {
+		return refusedRoute{what: what, policy: routePolicy, words: " is refused: ", route: route}
+	}
+	labelled := func(what string, route map[string]any) refusedRoute {
+		route["metadata"].(map[string]any)["labels"] = map[string]any{"app.kubernetes.io/part-of": "cilium"}
+		return refusedRoute{what: what, as: accG13Flux, policy: routeLabelPolicy, words: accG13Flux + " is refused", route: route}
+	}
 	return []refusedRoute{
-		{"an HTTPRoute on the console host of A", admissionRoute("HTTPRoute", name, ns, a, "console."+a.zone)},
-		{"a GRPCRoute on the console host of A", admissionRoute("GRPCRoute", name, ns, a, "console."+a.zone)},
-		{"an HTTPRoute on a host of B", admissionRoute("HTTPRoute", name, ns, b, name+"."+b.zone)},
-		{"an HTTPRoute on a host of A and one of B", admissionRoute("HTTPRoute", name, ns, a, name+"."+a.zone, name+"."+b.zone)},
-		{"an HTTPRoute on every host of the parent domain of A", admissionRoute("HTTPRoute", name, ns, a, "*."+parent)},
-		{"an HTTPRoute without a host", admissionRoute("HTTPRoute", name, ns, a)},
+		refused("an HTTPRoute on the console host of A", admissionRoute("HTTPRoute", name, ns, a, "console."+a.zone)),
+		refused("a GRPCRoute on the console host of A", admissionRoute("GRPCRoute", name, ns, a, "console."+a.zone)),
+		refused("an HTTPRoute on a host of B", admissionRoute("HTTPRoute", name, ns, b, name+"."+b.zone)),
+		refused("an HTTPRoute on a host of A and one of B", admissionRoute("HTTPRoute", name, ns, a, name+"."+a.zone, name+"."+b.zone)),
+		refused("an HTTPRoute on every host of the parent domain of A", admissionRoute("HTTPRoute", name, ns, a, "*."+parent)),
+		refused("an HTTPRoute without a host", admissionRoute("HTTPRoute", name, ns, a)),
+		labelled("an HTTPRoute with the label of the network agent on the console host of A", admissionRoute("HTTPRoute", name, ns, a, "console."+a.zone)),
+		labelled("an HTTPRoute with the label of the network agent and no host", admissionRoute("HTTPRoute", name, ns, a)),
 	}
 }
 
@@ -318,14 +336,18 @@ func (r *routeRun) refuses(ctx context.Context, region kube.Region, ns string) f
 			if err != nil {
 				return err
 			}
-			_, err = r.c.kubectl(region, ctx, bytes.NewReader(body), "-n", ns, "create", "--dry-run=server", "-f", "-")
+			args := []string{"-n", ns, "create", "--dry-run=server", "-f", "-"}
+			if t.as != "" {
+				args = append([]string{"--as=" + t.as}, args...)
+			}
+			_, err = r.c.kubectl(region, ctx, bytes.NewReader(body), args...)
 			switch {
 			case err == nil:
 				ev[t.what] = "admitted"
 				bad = append(bad, t.what+" is admitted")
-			case !strings.Contains(err.Error(), routePolicy) || !strings.Contains(err.Error(), " is refused: "):
+			case !strings.Contains(err.Error(), t.policy) || !strings.Contains(err.Error(), t.words):
 				ev[t.what] = err.Error()
-				bad = append(bad, t.what+" fails for another reason than the policy "+routePolicy+": "+err.Error())
+				bad = append(bad, t.what+" fails for another reason than the policy "+t.policy+": "+err.Error())
 			default:
 				ev[t.what] = err.Error()
 			}

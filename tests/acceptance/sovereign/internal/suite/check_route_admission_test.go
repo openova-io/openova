@@ -108,8 +108,16 @@ func (f *routeFake) read() []byte {
 	return b
 }
 
-// admission is the answer of the policy route-host-ownership in region to a route of ns.
-func (f *routeFake) admission(region, ns string, route kube.Object) error {
+// admission is the answer of region to a route of ns sent by as: of the rule on
+// the network agent's label where the route carries it, because the policy
+// engine is not asked then, else of the policy route-host-ownership.
+func (f *routeFake) admission(region, as, ns string, route kube.Object) error {
+	if route.Str("metadata", "labels", "app.kubernetes.io/part-of") == "cilium" {
+		if as == "" || f.fault == "no-lock" { // the administrator of the cluster may write the label
+			return nil
+		}
+		return errors.New(`httproutes.gateway.networking.k8s.io "x" is forbidden: ValidatingAdmissionPolicy 'webhook-exemption-label' with binding 'webhook-exemption-label' denied request: app.kubernetes.io/part-of: cilium marks the objects of the network agent. ` + as + ` is refused`)
+	}
 	hosts, _ := route.Get("spec", "hostnames").([]any)
 	owned := len(hosts) > 0
 	for _, h := range hosts {
@@ -128,6 +136,10 @@ func (f *routeFake) admission(region, ns string, route kube.Object) error {
 }
 
 func (f *routeFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
+	as := ""
+	if user, ok := strings.CutPrefix(args[0], "--as="); ok {
+		as, args = user, args[1:]
+	}
 	call := strings.Join(args, " ")
 	if ns := map[string]string{"region-a": "acme", "region-b": "default"}[r.ID]; call == "-n "+ns+" create --dry-run=server -f -" {
 		var route kube.Object
@@ -138,7 +150,7 @@ func (f *routeFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, a
 			f.t.Errorf("a route of the namespace %s is sent to %s", route.Str("metadata", "namespace"), ns)
 		}
 		f.tried[r.ID+"/"+ns]++
-		return nil, f.admission(r.ID, ns, route)
+		return nil, f.admission(r.ID, as, ns, route)
 	}
 	f.asked[r.ID] = true
 	name := ""
@@ -164,7 +176,7 @@ func (f *routeFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, a
 		if f.fault == "refused" {
 			return nil, errors.New(`admission webhook "validate.gateway.networking.k8s.io" denied the request`)
 		}
-		if err := f.admission(r.ID, "acme", o); err != nil {
+		if err := f.admission(r.ID, as, "acme", o); err != nil {
 			return nil, err
 		}
 		f.route = route
@@ -206,6 +218,7 @@ func TestRouteAdmissionCheck(t *testing.T) {
 		{"the route is not created", "refused", `admission webhook "validate.gateway.networking.k8s.io" denied the request`, net191Admits, redirectOnly},
 		{"the route is left", "stuck", "the HTTPRoute acme/net-g11-", net191Admits, redirectOnly},
 		{"no policy", "no-policy", "an HTTPRoute on the console host of A is admitted; a GRPCRoute on the console host of A is admitted; an HTTPRoute on a host of B is admitted; an HTTPRoute on a host of A and one of B is admitted; an HTTPRoute on every host of the parent domain of A is admitted; an HTTPRoute without a host is admitted", net191Admits, redirectOnly},
+		{"no rule on the network agent's label", "no-lock", "an HTTPRoute with the label of the network agent on the console host of A is admitted; an HTTPRoute with the label of the network agent and no host is admitted", net191Admits, redirectOnly},
 		{"no policy in the second region", "no-policy-b", "an HTTPRoute on the console host of A is admitted", net191Admits, redirectOnly},
 		{"a policy for HTTPRoutes only", "http-only", "a GRPCRoute on the console host of A is admitted", net191Admits, redirectOnly},
 		{"refused by a webhook that does not answer", "webhook-down", "fails for another reason than the policy route-host-ownership", net191Admits, redirectOnly},
@@ -239,7 +252,7 @@ func TestRouteAdmissionCheck(t *testing.T) {
 			}
 			want, tried := []string{}, 0
 			if tc.fault != "one-org" && tc.fault != "half-pair" {
-				tried = 6
+				tried = 8
 				want = []string{"-n acme create -f -", "-n acme delete httproutes.gateway.networking.k8s.io "}
 			}
 			if f.tried["region-a/acme"] != tried || f.tried["region-b/default"] != tried {

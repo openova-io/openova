@@ -394,6 +394,9 @@ kyverno:
               - kube-system
       # Exclude the cilium CNI stack (agent + operator + envoy) so a cilium
       # DaemonSet roll never deadlocks against the Fail webhook return-path.
+      # The label is bound to the agent's installation (SEC-648): outside the
+      # namespaces left out above, templates/webhook-exemption-label.yaml refuses
+      # it on an object of anyone else. That file reads this block.
       objectSelector:
         matchExpressions:
           - key: app.kubernetes.io/part-of
@@ -427,6 +430,19 @@ kyvernoOverlay:
   # Default policy bundle — empty; per-Sovereign overlays SET to
   # `pod-security`, `best-practices`, etc. once the policy library lands.
   policyBundle: ""
+
+# Who may write the label that kyverno.config.webhooks.objectSelector leaves out
+# (templates/webhook-exemption-label.yaml), beside the cluster's administrators:
+# the network agent and its operator, and Flux's helm-controller for the objects
+# of the agent's own release (kit slot 01).
+webhookExemptionLabel:
+  accounts:
+    - system:serviceaccount:kube-system:cilium
+    - system:serviceaccount:kube-system:cilium-operator
+  installer: system:serviceaccount:flux-system:helm-controller
+  release:
+    name: cilium
+    namespace: kube-system
 
 # G54 (Refs #2605, 2026-05-30): self-referential webhook-gate Job + RBAC defaults.
 # Post-install hook polls kyverno-svc Endpoints + own TLS Secret presence BEFORE

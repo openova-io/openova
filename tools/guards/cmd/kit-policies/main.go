@@ -71,6 +71,12 @@
 // The standing sets (standing.go). A StatefulSet that does not replace its Pods
 // when its template changes carries itself what a mutating policy would add.
 //
+// The exempt label (labels.go). An object with the label that takes it out of the
+// engine's webhooks is written by the network agent's installation alone (the
+// admission rule webhook-exemption-label of bp-kyverno, SEC-648). No other
+// object of the render and no Pod template outside the agent's namespace
+// carries it: the API server would refuse it.
+//
 // Usage, from tools/guards:
 //
 //	go run ./cmd/kit-policies [-root <tree>] [-gaps <file>] [-vars <file>]...
@@ -80,8 +86,8 @@
 //
 // Exit codes: 0 nothing is refused outside the register, every row of the
 // register holds, every permission is granted, every chart takes its values in
-// the type Flux delivers, the agents stay within their ceiling and no policy
-// changes a standing set; 1 a finding (each is named);
+// the type Flux delivers, the agents stay within their ceiling, no policy
+// changes a standing set and only the network agent carries the exempt label; 1 a finding (each is named);
 // 2 nothing could be judged: a tool is missing or of another version, a release
 // cannot be rendered, the register cannot be read, or the render holds no
 // enforcing policy, no engine or a policy the guard cannot read.
@@ -196,6 +202,7 @@ func run(args []string, out, errw io.Writer) int {
 	asked, tooMuch := checkAgents(agents, agentCeiling)
 	sets := standing(releases)
 	others := append(append(append(perms.findings, tooMuch...), e.duplicates...), e.types...)
+	others = append(others, checkExemptLabels(releases)...)
 	findings := report(out, releases, verdict, register, append(others, checkStanding(sets, verdict.mutations)...))
 	say(out, "kit-policies: %d release render(s), %d object(s); %d enforcing and %d mutating policies, %d exception(s) honoured; %d refusal(s), %d of them in the register; %d matched kind(s) and %d lookup(s) checked; %d agent(s) of every machine ask for %dm CPU of at most %dm; %d StatefulSet(s) that do not roll by themselves; %d finding(s).\n",
 		len(releases), len(all), verdict.enforcing, verdict.mutating, verdict.exceptions, len(verdict.refusals), verdict.known, perms.matched, perms.lookups, len(agents), asked, agentCeiling, len(sets), findings)
