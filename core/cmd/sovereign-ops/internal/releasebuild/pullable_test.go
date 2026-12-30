@@ -410,7 +410,7 @@ func (p *pullable) code(t *testing.T) {
 				}
 				where, _ := filepath.Rel(realTree, file)
 				for _, im := range codeRef.FindAllStringSubmatch(line, -1) {
-					p.name(t, "harbor.openova.io/"+im[1], where)
+					p.named[im[1]] = where // the path behind the registry is the path in the release
 				}
 				for _, im := range anyRef.FindAllString(line, -1) {
 					p.name(t, im, where)
