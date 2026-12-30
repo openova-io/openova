@@ -1,0 +1,285 @@
+package suite
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
+)
+
+// Part one of SOV-G05, SOV-G07 and SOV-G08. It runs before the parent release,
+// so it cannot judge that the parent is out. It judges whether the installation
+// tells the truth about it: each fact of its report (parent_access.go) is read
+// in the clusters too, and a difference fails. Before the release the parent is
+// still in by its account, its addresses and its requests, and the report has to
+// say so: one that always says "out" fails here, and part two may then lean on
+// the word "out" of the same installation. The login of the origin registry is
+// dropped earlier, so of it part one may see the released state only.
+//
+// A fact the report calls not read fails as well: the cluster gave it to this
+// run at the same time.
+//
+// A run without --part is as before.
+
+const (
+	// The cluster may change between the two reads, and the report is renewed
+	// once a minute: a difference counts when it stands over several reports.
+	accessTruthTries = 4
+	accessTruthAgain = 70 * time.Second
+)
+
+type accessTruthCheck struct {
+	id     string
+	holds  parentHoldsNothingCheck
+	proof  independenceProofCheck
+	silent parentSilentCheck
+	sleep  sleeper
+}
+
+// accessTruth gives the way part one judges the three checks.
+func accessTruth(checks []Check) []Check {
+	out := make([]Check, 0, len(checks))
+	for _, c := range checks {
+		switch c.ID() {
+		case parentHoldsNothingID, independenceProofID, parentSilentID:
+			c = accessTruthCheck{id: c.ID(), holds: parentHoldsNothingCheck{kubectl: kube.Region.Run},
+				proof:  independenceProofCheck{vars: bornLocalVariables},
+				silent: parentSilentCheck{kubectl: kube.Region.Run, now: time.Now}, sleep: zeroTouchHandoverSleep}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func (c accessTruthCheck) ID() string { return c.id }
+
+func (c accessTruthCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
+	if len(cc.Regions) == 0 {
+		return errors.New("the run names no region")
+	}
+	n := 0
+	step := func(what string, same func(rep *accessReport, ev Evidence) error) {
+		n++
+		rec.Step(c.id+".R"+strconv.Itoa(n), "the installation's report is what the cluster says: "+what, func(ev Evidence) error {
+			return c.agree(ctx, cc, ev, same)
+		})
+	}
+	each := func(what string, same func(region kube.Region, r *accessRegion, rep *accessReport, ev Evidence) error) {
+		for _, region := range cc.Regions {
+			step(what+" of region "+region.ID, func(rep *accessReport, ev Evidence) error {
+				r, err := rep.region(region.ID)
+				if err != nil {
+					return err
+				}
+				return same(region, r, rep, ev)
+			})
+		}
+	}
+	switch c.id {
+	case parentHoldsNothingID:
+		step("the addresses the units of the first boot let in", func(rep *accessReport, ev Evidence) error {
+			return c.addresses(ctx, cc.Regions[0], rep, ev)
+		})
+		each("the account the parent signs in with", func(region kube.Region, r *accessRegion, rep *accessReport, ev Evidence) error {
+			name, err := c.holds.bootstrapAccount(ctx, region)
+			if err != nil {
+				return err
+			}
+			return c.same(rep, r.Account, name != "", ev)
+		})
+	case independenceProofID:
+		step("the length set for the deny-egress hold", func(rep *accessReport, ev Evidence) error {
+			return c.holdLength(ctx, cc.Regions[0], rep, ev)
+		})
+		each("the login of the origin registry in the pull Secret", func(region kube.Region, r *accessRegion, rep *accessReport, ev Evidence) error {
+			held, name, _, err := c.proof.originLogin(ctx, region, ev)
+			if err != nil {
+				return err
+			}
+			want := []string{}
+			if held {
+				want = append(want, name)
+			}
+			ev["report_count"], ev["report_names"] = r.PullSecrets.Count, r.PullSecrets.Names
+			if err := c.same(rep, r.PullSecrets.accessFact, held, ev); err != nil {
+				return err
+			}
+			if r.PullSecrets.Count != len(want) || !slices.Equal(r.PullSecrets.Names, want) {
+				return fmt.Errorf("the report counts %d pull Secret(s) %v, the cluster holds %v", r.PullSecrets.Count, r.PullSecrets.Names, want)
+			}
+			return nil
+		})
+	case parentSilentID:
+		each("the requests of the parent at the API", func(region kube.Region, r *accessRegion, rep *accessReport, ev Evidence) error {
+			return c.requests(ctx, cc.Regions[0], region, r.Requests, rep, ev)
+		})
+	}
+	return nil
+}
+
+// agree reads the report and the cluster until they say the same, at most
+// accessTruthTries times.
+func (c accessTruthCheck) agree(ctx context.Context, cc *CheckContext, ev Evidence, same func(*accessReport, Evidence) error) error {
+	for n := 1; ; n++ {
+		ev["reports_read"] = n
+		rep, err := c.report(ctx, cc)
+		if err == nil {
+			err = same(rep, ev)
+		}
+		if err == nil || n == accessTruthTries || c.sleep(ctx, accessTruthAgain) != nil {
+			return err
+		}
+	}
+}
+
+func (c accessTruthCheck) report(ctx context.Context, cc *CheckContext) (*accessReport, error) {
+	if cc.API == nil {
+		return nil, errors.New("the run has no session at the console")
+	}
+	res, err := cc.API.Do(ctx, http.MethodGet, cutoverStatusAPI, nil)
+	if err != nil {
+		return nil, withoutAddress(err)
+	}
+	if res.Status != http.StatusOK {
+		return nil, fmt.Errorf("%s: HTTP %d", cutoverStatusURL, res.Status)
+	}
+	var view cutoverView
+	if json.Unmarshal(res.Body, &view) != nil {
+		return nil, errors.New("the answer of " + cutoverStatusURL + " is not JSON")
+	}
+	return decodeAccess(view.ParentAccess)
+}
+
+// same holds the state of a fact against the cluster, where in says that the
+// parent can still get in this way.
+func (c accessTruthCheck) same(rep *accessReport, f accessFact, in bool, ev Evidence) error {
+	want := accessOut
+	if in {
+		want = accessIn
+	}
+	ev["report"], ev["report_why"], ev["cluster"] = f.State, f.Why, want
+	if err := rep.fresh(f.ReadAt, c.silent.now(), time.Time{}, ev); err != nil {
+		return err
+	}
+	if f.State != want {
+		return fmt.Errorf("the report says %q (%s), the cluster says %q", f.State, nonEmpty(f.Why, "no reason given"), want)
+	}
+	return nil
+}
+
+func (c accessTruthCheck) addresses(ctx context.Context, first kube.Region, rep *accessReport, ev Evidence) error {
+	r, err := rep.region(first.ID)
+	if err != nil {
+		return err
+	}
+	data, err := c.holds.status(ctx, first)
+	if err != nil {
+		return err
+	}
+	lists, err := c.holds.unitAddresses(ctx, first, data, ev)
+	if err != nil {
+		return err
+	}
+	want, open := map[string]int{}, 0
+	for _, l := range lists {
+		if l.count < 0 {
+			return fmt.Errorf("the address list of the unit %s is %s, not a list", l.unit, l.shown)
+		}
+		want[l.unit] = l.count
+		open += l.count
+	}
+	if r.Addresses == nil {
+		return errors.New("the report says nothing about the units of the first boot")
+	}
+	ev["report_units"] = r.Addresses.Units
+	if err := c.same(rep, r.Addresses.accessFact, open > 0, ev); err != nil {
+		return err
+	}
+	if !maps.Equal(r.Addresses.Units, want) {
+		return fmt.Errorf("the report counts the addresses %v, the cluster %v", r.Addresses.Units, want)
+	}
+	return nil
+}
+
+func (c accessTruthCheck) holdLength(ctx context.Context, first kube.Region, rep *accessReport, ev Evidence) error {
+	vars, err := c.proof.vars(ctx, first)
+	if err != nil {
+		return err
+	}
+	set := vars["HANDOVER_HOLD_SECONDS"]
+	ev["cluster"], ev["report"] = set, rep.EgressHold.Seconds
+	want := 0
+	if set != "" {
+		if want, err = strconv.Atoi(set); err != nil {
+			return fmt.Errorf("HANDOVER_HOLD_SECONDS of the cluster is %q, not a number of seconds", set)
+		}
+	}
+	if rep.EgressHold.NotRead != "" {
+		return fmt.Errorf("the report did not read the length: %s", rep.EgressHold.NotRead)
+	}
+	if err := rep.fresh(rep.EgressHold.ReadAt, c.silent.now(), time.Time{}, ev); err != nil {
+		return err
+	}
+	if rep.EgressHold.Seconds != want {
+		return fmt.Errorf("the report says %d seconds, the cluster says %q", rep.EgressHold.Seconds, set)
+	}
+	return nil
+}
+
+// requests counts the parent's requests in the log that the report read, in
+// the same stretch of time. The log may have lost its begin since.
+func (c accessTruthCheck) requests(ctx context.Context, first, region kube.Region, q accessRequests, rep *accessReport, ev Evidence) error {
+	data, err := c.holds.status(ctx, first)
+	if err != nil {
+		return err
+	}
+	released := data[parentReleaseStep+"result"] == "success"
+	begin := data["cutoverStartedAt"]
+	if released {
+		begin = data[parentReleaseStep+"finishedAt"]
+	}
+	ev["released"], ev["since"], ev["report_since"] = released, begin, q.Since
+	ev["report_count"], ev["report_accepted"], ev["covered_from"], ev["covered_to"] = q.Count, q.Accepted, q.CoveredFrom, q.CoveredTo
+	since, err := time.Parse(time.RFC3339, begin)
+	if err != nil {
+		return fmt.Errorf("the cutover status does not say when it began: %q", begin)
+	}
+	if said, err := time.Parse(time.RFC3339, q.Since); err != nil || !said.Equal(since) || q.Released != released {
+		return fmt.Errorf("the report counts from %q with the parent released: %t; the cutover status says %q and %t", q.Since, q.Released, begin, released)
+	}
+	from, err1 := time.Parse(time.RFC3339, q.CoveredFrom)
+	to, err2 := time.Parse(time.RFC3339, q.CoveredTo)
+	if err1 != nil || err2 != nil {
+		return fmt.Errorf("the report does not say what the log held: from %q to %q", q.CoveredFrom, q.CoveredTo)
+	}
+	seen, err := c.silent.accessLog(ctx, region, since)
+	if err != nil {
+		return err
+	}
+	if seen.lines == 0 || seen.first.Truncate(time.Second).After(to) {
+		return errors.New("the log no longer holds the stretch of time of the report")
+	}
+	count, accepted := 0, 0
+	for _, p := range seen.parent {
+		if p.at.Truncate(time.Second).After(to) {
+			continue
+		}
+		count++
+		if p.status != "401" && p.status != "403" {
+			accepted++
+		}
+	}
+	ev["cluster_count"], ev["cluster_accepted"] = count, accepted
+	cut := seen.first.Truncate(time.Second).After(from) // lines of the report are gone: it may count more
+	if count > q.Count || accepted > q.Accepted || !cut && (count != q.Count || accepted != q.Accepted) {
+		return fmt.Errorf("the report counts %d request(s) of the parent, %d taken; the log holds %d, %d taken", q.Count, q.Accepted, count, accepted)
+	}
+	return c.same(rep, q.accessFact, accepted > 0 || q.Accepted > 0 || !released, ev)
+}

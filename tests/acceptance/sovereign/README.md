@@ -144,9 +144,9 @@ not PASS fails the run.
 | D0.26 every region | The console's lists of clusters, HelmReleases and Nodes | Every region of part one is in the answer with its releases, and no further one. Each region shows one Node that is Ready and whose kubelet was heard after `step.parent-release.finishedAt` and at most 15 minutes ago; it is read again for ten minutes. The list keeps the last rows of a region the console lost, so rows without that proof are not taken | |
 | D0.27 the same release | The HelmReleases | Every release that part one recorded is there with the same chart version. One that is gone fails, but in the namespace of an Organization as part one recorded them | |
 | SOV-G02 | The status: `overall`, the six step records, `releaseHold.*`, `retryCalls` | Complete, no repeat by hand, the pause as requested, in time, part one ended before the parent release began | The time of the create call, when part one did not record it |
-| SOV-G05 | The parent's `GET /api/v1/deployments/{id}/custody`; the marks `release.*`, `sessionKey.id`, `custodyHolder`; the JWKS; a session of before; each old login at the API server of its region, and the peer login of each further region | The report is whole, later than the release and names no hold; every mark is `done` for every cloud; one session key, the new one; the old session is refused; each old login is refused. A peer login that part one did not see work fails: it counts as still good | The first-boot unit that lets the parent in. An old login when its API server does not answer, does not prove itself by the login's own authority, or answers something that is neither yes nor no |
-| SOV-G07 | The status: `attempts`, `proof.*` | One attempt, every probe passed inside the hold, the hold covered every region for its floor or longer | The hold length this installation is set to; the pull Secrets |
-| SOV-G08 | The parent's custody report | No standing loop | The access log of the API servers |
+| SOV-G05 | The parent's `GET /api/v1/deployments/{id}/custody`; the marks `release.*`, `sessionKey.id`, `custodyHolder`; the JWKS; a session of before; each old login at the API server of its region, and the peer login of each further region | The report is whole, later than the release and names no hold; every mark is `done` for every cloud; one session key, the new one; the old session is refused; each old login is refused. A peer login that part one did not see work fails: it counts as still good. In the installation's report: no first-boot unit lists an address of the parent, and no region holds the account it signed in with | A fact of the report as said below. An old login when its API server does not answer, does not prove itself by the login's own authority, or answers something that is neither yes nor no |
+| SOV-G07 | The status: `attempts`, `proof.*`; the installation's report | One attempt, every probe passed inside the hold, the hold covered every region for its floor and for the length this installation is set to; no pull Secret of a region holds a login of the origin registry | A fact of the report as said below |
+| SOV-G08 | The parent's custody report; the installation's report | No standing loop; in each region no request on a route that only the parent calls since `step.parent-release.finishedAt`, a refused one counts too | A fact of the report as said below; a log that covers less than ten minutes after the release |
 | FND-G04 | The HelmReleases and Pods of every region | Every release Ready, no crash loop | |
 | FND-G06 | Public HTTPS | Every front door answers with a trusted certificate, and every region serves the console at its own address | |
 | P2.1 to P2.5 | The console's API and the Application's address | An Application is installed, opened and removed | |
@@ -158,8 +158,19 @@ that is a FAIL, as a 2xx is. A time-out or another server is never read as a ref
 A read of the console that gets no answer, HTTP 429 or 5xx is made again, three times in all, ten seconds
 apart. Any other answer is judged at once.
 
-SOV-G05, SOV-G07 and SOV-G08 each hold a clause that part two cannot see, so each ends as SKIP even when
-everything else in it holds.
+**The installation's report about its parent's access** is the field `parentAccess` of the cutover status route
+(`docs/contracts/sovereign-parent-access.schema.json`). It gives SOV-G05, SOV-G07 and SOV-G08 what only a login to a
+cluster shows, and it is the installation's own word. So it is checked in part one and judged in part two:
+
+- **Part one** runs while a login exists and the parent is still in. In place of their own steps the three checks read
+  each fact in the clusters and in the report (`parent_access_truth.go`) and fail when the two differ in four reads, 70
+  seconds apart. A fact the report left out, did not read or read more than five minutes ago fails too.
+- **Part two** judges the end state from it (`parent_access.go`): `out` passes and `in` fails. NOT JUDGED is: a region or
+  a fact that is missing or `not-read`, a state that is not known, a fact read before `cutoverFinishedAt`, and one older
+  than five minutes. The installation renews its report once a minute, so at five minutes it no longer does. Part two
+  reads it again for up to 15 minutes until every fact can be judged.
+
+Give the three checks `part: both`. A run without `--part` judges them in the clusters alone, as before.
 
 ## When the Sovereign cannot be reached
 
@@ -692,6 +703,7 @@ internal/suite             discovery, journeys, record; match.go = pure decision
                            registry.go = the gate checks: contract, registry, selection, results
                            check_<name>.go = one gate check each
                            part_two*.go, owner_signin.go, old_login.go, record_join.go = part two of a run
+                           parent_access*.go = the installation's report about its parent's access
 internal/storefront        signed-out storefront calls; mailbox_signin.go = the read-only mailbox of the owner's code
 internal/wordpress         installer form, REST writes, anonymous reads, unique PNG
 ```

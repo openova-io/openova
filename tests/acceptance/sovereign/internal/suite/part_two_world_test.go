@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -77,6 +78,7 @@ type partTwoWorld struct {
 	peerStatus   int // the same for the second login of a further region
 	secrets      []string
 	cfg          Config
+	access       func(map[string]any) // changes the report about the parent's access
 }
 
 func at(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -224,6 +226,35 @@ func (w *partTwoWorld) editPartial(change func(map[string]any)) {
 	}
 	change(doc)
 	w.file(w.cfg.Partial, doc)
+}
+
+// accessReport is what the installation says about its parent's access: out by
+// every way, the requests once its log covers ten minutes after the release.
+func (w *partTwoWorld) accessReport() map[string]any {
+	read := at(w.clk)
+	since := w.raw["step.parent-release.finishedAt"]
+	requests := map[string]any{"state": "out", "readAt": read, "since": since, "released": true, "coveredFrom": since, "coveredTo": read, "count": 0, "accepted": 0}
+	if t, err := time.Parse(time.RFC3339, since); err != nil || w.clk.Sub(t) < parentSilentWindow {
+		requests["state"], requests["why"] = "not-read", "the log is too short"
+	}
+	regions := []any{}
+	for _, id := range []string{"ra", "rb"} {
+		r := map[string]any{"region": id, "account": map[string]any{"state": "out", "readAt": read},
+			"pullSecrets": map[string]any{"state": "out", "readAt": read, "count": 0, "names": []string{}}, "requests": maps.Clone(requests)}
+		if id == "ra" {
+			r["addresses"] = map[string]any{"state": "out", "readAt": read, "units": map[string]int{"provisioner-access": 0}}
+		}
+		regions = append(regions, r)
+	}
+	rep := map[string]any{"state": "out", "readAt": read, "ageSeconds": 0, "notRead": []string{}, "regions": regions,
+		"egressHold": map[string]any{"seconds": independenceHoldFloor, "readAt": read}}
+	if w.access != nil {
+		w.access(rep)
+	}
+	if len(rep) == 0 {
+		return nil
+	}
+	return rep
 }
 
 // nodeStatus is the status of a Node whose kubelet spoke last at heard.
@@ -388,7 +419,7 @@ func (w *partTwoWorld) serve(rw http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		worldAnswer(rw, http.StatusOK, map[string]any{"state": "sovereign", "cutoverComplete": true, "raw": w.raw})
+		worldAnswer(rw, http.StatusOK, map[string]any{"state": "sovereign", "cutoverComplete": true, "raw": w.raw, "parentAccess": w.accessReport()})
 	case path == "/api/v1/auth/signers.jwks":
 		keys := []any{map[string]any{"kid": w.kid}}
 		if w.lying {

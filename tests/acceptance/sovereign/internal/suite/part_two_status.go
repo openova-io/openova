@@ -244,9 +244,17 @@ func (p *partTwo) parentHoldsNothing(ctx context.Context, cc *CheckContext) erro
 			return p.peerLogin(ctx, region, ev)
 		})
 	}
-	p.judge(id, "no unit of the first boot still lets the parent's address in", func(Evidence) error {
-		return notJudged("the variables of the installation's units are read in the clusters only")
+	p.judgeAccess(id, "the installation's report about its parent's access speaks of every region", func(a *partTwoAccess, ev Evidence) error {
+		return a.everyRegion(p.one.Regions, ev)
 	})
+	p.judgeAccess(id, "no unit of the first boot still lets the parent's address in", func(a *partTwoAccess, ev Evidence) error {
+		return a.addresses(p.one.Regions[0], ev)
+	})
+	for _, region := range p.one.Regions {
+		p.judgeAccess(id, "region "+region+" no longer holds the account the parent signed in with", func(a *partTwoAccess, ev Evidence) error {
+			return a.account(region, ev)
+		})
+	}
 	return nil
 }
 
@@ -412,16 +420,23 @@ func (p *partTwo) independence(context.Context, *CheckContext) error {
 			return independenceValue(raw, run, key, ev)
 		})
 	}
-	p.judge(id, "the hold lasted what this installation is set to, when that is more", func(Evidence) error {
-		return notJudged("the length the installation is set to is read in the clusters only")
+	p.judgeAccess(id, "the hold lasted what this installation is set to, when that is more", func(a *partTwoAccess, ev Evidence) error {
+		length, err := a.holdLength(ev)
+		if err != nil {
+			return err
+		}
+		return judgeIndependenceHold(raw, run, length, len(p.one.Regions), ev)
 	})
-	p.judge(id, "the pull Secret of every region holds no login of the origin registry", func(Evidence) error {
-		return notJudged("no route gives an owner a Secret; it is read in the clusters only")
-	})
+	for _, region := range p.one.Regions {
+		p.judgeAccess(id, "no pull Secret of region "+region+" holds a login of the origin registry", func(a *partTwoAccess, ev Evidence) error {
+			return a.pullSecrets(region, ev)
+		})
+	}
 	return nil
 }
 
-// parentSilent is the half of SOV-G08 that the parent answers for.
+// parentSilent is SOV-G08: the parent speaks for its loops, the installation
+// for what reached its API.
 func (p *partTwo) parentSilent(_ context.Context, cc *CheckContext) error {
 	p.judge(parentSilentID, "the parent runs no standing loop for the Sovereign", func(ev Evidence) error {
 		if p.custodyWhy != nil {
@@ -431,8 +446,10 @@ func (p *partTwo) parentSilent(_ context.Context, cc *CheckContext) error {
 		_, err := parentSilentCustody(cc, ev)
 		return err
 	})
-	p.judge(parentSilentID, "no request of the parent reached the API of a region after the hand-over", func(Evidence) error {
-		return notJudged("the access log of the API is read in the clusters only")
-	})
+	for _, region := range p.one.Regions {
+		p.judgeAccess(parentSilentID, "no request of the parent reached the API of region "+region+" after the parent release", func(a *partTwoAccess, ev Evidence) error {
+			return a.requests(region, ev)
+		})
+	}
 	return nil
 }

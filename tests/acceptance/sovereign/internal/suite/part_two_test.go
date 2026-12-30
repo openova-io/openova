@@ -14,29 +14,20 @@ import (
 	"time"
 )
 
-// A clean end: every step of part two passes but the clauses that only a login
-// to a cluster can judge, and those say so and are no pass.
+// A clean end: every step and every check of part two passes.
 func TestPartTwoJudgesACleanEnd(t *testing.T) {
 	w := newPartTwoWorld(t)
 	run, out, err := w.run()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var open []string
 	for _, s := range run.Steps {
-		switch {
-		case s.Status == Pass:
-		case s.Status == Skip && strings.HasPrefix(s.Error, "NOT JUDGED: "):
-			open = append(open, s.Journey)
-		default:
+		if s.Status != Pass {
 			t.Errorf("%s %s is %s: %s", s.ID, s.Name, s.Status, s.Error)
 		}
 	}
-	if want := []string{parentHoldsNothingID, independenceProofID, independenceProofID, parentSilentID}; !slices.Equal(open, want) {
-		t.Errorf("not judged: %v, want %v", open, want)
-	}
 	want := map[string]string{"SOV-G01": Pass, zeroTouchHandoverID: Pass, "FND-G04": Pass, frontDoorsID: Pass,
-		parentHoldsNothingID: Skip, independenceProofID: Skip, parentSilentID: Skip}
+		parentHoldsNothingID: Pass, independenceProofID: Pass, parentSilentID: Pass}
 	for _, c := range run.Checks {
 		if c.Status != want[c.ID] {
 			t.Errorf("check %s is %s, want %s", c.ID, c.Status, want[c.ID])
@@ -82,10 +73,69 @@ func TestPartTwoFindsEachFault(t *testing.T) {
 	custody := func(key string, value any) func(*partTwoWorld) {
 		return func(w *partTwoWorld) { w.custody[key] = value }
 	}
+	// fact changes keys of one fact of the report, region i.
+	fact := func(i int, name string, kv ...any) func(*partTwoWorld) {
+		return func(w *partTwoWorld) {
+			w.access = func(rep map[string]any) {
+				f := rep["regions"].([]any)[i].(map[string]any)[name].(map[string]any)
+				for n := 0; n+1 < len(kv); n += 2 {
+					f[kv[n].(string)] = kv[n+1]
+				}
+			}
+		}
+	}
+	report := func(change func(w *partTwoWorld, rep map[string]any)) func(*partTwoWorld) {
+		return func(w *partTwoWorld) { w.access = func(rep map[string]any) { change(w, rep) } }
+	}
+	const (
+		units    = "no unit of the first boot"
+		accounts = "region rb no longer holds the account"
+		pulls    = "no pull Secret of region rb"
+		requests = "no request of the parent reached the API of region rb"
+		length   = "the hold lasted what this installation is set to"
+		speaks   = "speaks of every region"
+	)
 	cases := []struct {
 		name, step, status, why string
 		change                  func(*partTwoWorld)
 	}{
+		{"the parent's account is in", accounts, Fail, "not out", fact(1, "account", "state", "in", "why", "it is there")},
+		{"the parent's address is in", units, Fail, "not out", fact(0, "addresses", "state", "in")},
+		{"says out and counts an address", units, Fail, "counts 1 address", fact(0, "addresses", "units", map[string]int{"provisioner-access": 1})},
+		{"nothing said about the units", units, Skip, "says nothing", report(func(_ *partTwoWorld, rep map[string]any) {
+			delete(rep["regions"].([]any)[0].(map[string]any), "addresses")
+		})},
+		{"a login of the origin is in", pulls, Fail, "not out", fact(1, "pullSecrets", "state", "in", "count", 1)},
+		{"says out and counts a login", pulls, Fail, "counts 1 pull", fact(1, "pullSecrets", "count", 1)},
+		{"a request of the parent was taken", requests, Fail, "not out", fact(1, "requests", "state", "in", "count", 1, "accepted", 1)},
+		{"a request of the parent was refused", requests, Fail, "sent 1 request", fact(1, "requests", "count", 1)},
+		{"requests counted from another time", requests, Skip, "not from the end", fact(1, "requests", "since", "2026-01-01T00:00:00Z")},
+		{"requests counted before a release", requests, Skip, "not from the end", fact(1, "requests", "released", false)},
+		{"a log too short", requests, Skip, "less than", report(func(w *partTwoWorld, rep map[string]any) {
+			rep["regions"].([]any)[1].(map[string]any)["requests"].(map[string]any)["coveredFrom"] = at(w.clk.Add(-time.Minute))
+		})},
+		{"a region not read", accounts, Skip, "no answer of the region", fact(1, "account", "state", "not-read", "why", "no answer of the region")},
+		{"a state nobody knows", accounts, Skip, "gone", fact(1, "account", "state", "gone")},
+		{"no state at all", accounts, Skip, "no reason given", fact(1, "account", "state", "")},
+		{"a fact without a time", accounts, Skip, "when the fact was read", fact(1, "account", "readAt", "")},
+		{"an old fact", accounts, Skip, "longer than", report(func(w *partTwoWorld, rep map[string]any) {
+			rep["regions"].([]any)[1].(map[string]any)["account"].(map[string]any)["readAt"] = at(w.clk.Add(-accessMaxAge - time.Second))
+		})},
+		{"an old report", accounts, Skip, "longer than", report(func(_ *partTwoWorld, rep map[string]any) { rep["ageSeconds"] = 301 })},
+		{"a fact of the future", accounts, Skip, "in the future", report(func(w *partTwoWorld, rep map[string]any) {
+			rep["regions"].([]any)[1].(map[string]any)["account"].(map[string]any)["readAt"] = at(w.clk.Add(time.Hour))
+		})},
+		{"a fact of before the end", accounts, Skip, "before the cutover ended", func(w *partTwoWorld) { w.raw["cutoverFinishedAt"] = at(w.clk.Add(time.Hour)) }},
+		{"a region the report leaves out", accounts, Skip, "does not speak of region rb", report(func(_ *partTwoWorld, rep map[string]any) { rep["regions"] = rep["regions"].([]any)[:1] })},
+		{"the regions of part one", speaks, Skip, "[ra]", report(func(_ *partTwoWorld, rep map[string]any) { rep["regions"] = rep["regions"].([]any)[:1] })},
+		{"a region named as not read", speaks, Skip, "region rc", report(func(_ *partTwoWorld, rep map[string]any) { rep["notRead"] = []string{"region rc"} })},
+		{"a region twice", accounts, Skip, "twice", report(func(_ *partTwoWorld, rep map[string]any) {
+			r := rep["regions"].([]any)
+			rep["regions"] = append(r, r[1])
+		})},
+		{"no report at all", accounts, Skip, "gives no report", report(func(_ *partTwoWorld, rep map[string]any) { clear(rep) })},
+		{"a longer hold is set", length, Fail, "less than 900", report(func(_ *partTwoWorld, rep map[string]any) { rep["egressHold"].(map[string]any)["seconds"] = 900 })},
+		{"the length was not read", length, Skip, "could not read", report(func(_ *partTwoWorld, rep map[string]any) { rep["egressHold"].(map[string]any)["notRead"] = "no answer" })},
 		{"cutover not complete", "the hand-over ended complete", Fail, "cutoverComplete", set("cutoverComplete", "false")},
 		{"ended too late", "the hand-over ended complete", Fail, "after the deadline", func(w *partTwoWorld) { w.record["startedAt"] = at(w.clk.Add(-5 * time.Hour)) }},
 		{"pause longer than asked", "the pause before", Fail, "longer than", func(w *partTwoWorld) {

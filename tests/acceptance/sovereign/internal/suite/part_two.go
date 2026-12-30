@@ -26,8 +26,9 @@ import (
 // holds no login to a cluster and no file of the parent but the logins that
 // must be refused. Three witnesses speak, and none for another:
 //
-//   - the installation: the cutover status, its regions, its front doors, an
-//     Application installed, opened and removed;
+//   - the installation: the cutover status, its own report about its parent's
+//     access, its regions, its front doors, an Application installed, opened and
+//     removed;
 //   - the parent: its custody report, read at the parent's own console;
 //   - the regions' API servers: the parent's old logins must be refused.
 //
@@ -157,6 +158,7 @@ func clientVia(ip string) *http.Client {
 type cutoverView struct {
 	State           string            `json:"state"`
 	CutoverComplete bool              `json:"cutoverComplete"`
+	ParentAccess    json.RawMessage   `json:"parentAccess"` // parent_access.go
 	Raw             map[string]string `json:"raw"`
 }
 
@@ -172,6 +174,8 @@ type partTwo struct {
 	status      cutoverView
 	custody     *partTwoCustody
 	custodyWhy  error             // why there is no custody report
+	access      *partTwoAccess    // the installation's report about its parent's access
+	accessWhy   error             // why there is none
 	clusters    map[string]string // cluster id of the API's rows -> region id
 	releaseRows []clusterRow
 	steps       map[string]int // steps recorded per check
@@ -293,6 +297,7 @@ func executePartTwo(ctx context.Context, cfg Config, out io.Writer, deps partTwo
 	if ready {
 		p.application(ctx)
 		p.readCustody(ctx)
+		p.readAccess(ctx)
 	} else {
 		r.skip(partTwoJourney, "discovery (D0) failed")
 	}
