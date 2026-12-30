@@ -2,8 +2,8 @@
 """plan.py - the transition plan as data: which package is ready, and which packages may run together.
 
 It reads docs/ledger/plan.yaml and docs/ledger/gates.yaml from the checkout it is run in. Only the
-architect changes those two files. The state of a package is derived from the repository (the done
-markers and the wrong reports on origin/main, and the remote branches wp/<ID>) and is stored nowhere.
+architect changes those two files. The state of a package is derived from the repository (the merges, the
+done markers and the wrong reports on origin/main, and the remote branches wp/<ID>) and is stored nowhere.
 
     python3 scripts/plan.py validate                   one line per violation of the plan file and of its ticket files
     python3 scripts/plan.py state [ID]                 the state of one package, or of every package, and the proof of a merged one (Model.proof)
@@ -12,9 +12,11 @@ markers and the wrong reports on origin/main, and the remote branches wp/<ID>) a
     python3 scripts/plan.py batch --max N [--lane L]   at most N ready packages that may all run together
     python3 scripts/plan.py claim-check ID             "keep" or "yield", after the branch wp/<ID> was pushed
     python3 scripts/plan.py render                     writes docs/ledger/TRACKER.md, headed by "Console regression: N of 286"
+    python3 scripts/plan.py booked                     "<ID> <commit> <UTC time>" of each task its merge books; on stderr the named ones it does not
     python3 scripts/plan.py --self-test                the built-in cases; every rule is shown to be able to fail
 
 Each of these commands runs "git fetch origin --prune" first unless --no-fetch is given.
+A task without a ticket is booked by its merge: see merges and Model.bookings. No file is written for it.
 validate prints nothing when the plan is valid. It applies the rules of scripts/ticket-lint.py to the ticket of every
 package with ticket_rev 1 or more.
 Two packages that touch one entry of class thrashing or frozen of the stability register, docs/ledger/stability.yaml on
@@ -51,7 +53,10 @@ It needs Python 3 and PyYAML and nothing else.
 import argparse
 import bisect
 import datetime
+import functools
+import graphlib
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -75,6 +80,7 @@ GATES = "docs/ledger/gates.yaml"
 TICKETS = "docs/ledger/plan/tickets"
 DONE = "docs/ledger/plan/done"
 WRONG = "docs/ledger/plan/wrong"
+UNBOOKED = "docs/ledger/plan/unbooked.yaml"               # {task: [the merges that name it and did not finish it]}
 TRACKER = "docs/ledger/TRACKER.md"
 MAIN = "origin/main"
 GATE_TOOL = "scripts/acceptance-gate.py"
@@ -135,28 +141,14 @@ _GLOBS = {}
 
 def glob_re(entry):
     if entry not in _GLOBS:
-        g, out, i = norm(entry), "", 0
-        while i < len(g):
-            if g.startswith("**/", i):
-                out += "(?:.*/)?"
-                i += 3
-            elif g.startswith("**", i):
-                out += ".*"
-                i += 2
-            elif g[i] == "*":
-                out += "[^/]*"
-                i += 1
-            else:
-                out += re.escape(g[i])
-                i += 1
-        _GLOBS[entry] = re.compile("^" + out + "$")
+        wild = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}
+        _GLOBS[entry] = re.compile("^%s$" % "".join(wild.get(x) or re.escape(x) for x in re.split(r"(\*\*/|\*\*|\*)", norm(entry))))
     return _GLOBS[entry]
 
 
 def prefix(entry):
     """The part of an entry before its first wildcard."""
-    g = norm(entry)
-    return g.split("*", 1)[0]
+    return norm(entry).split("*", 1)[0]
 
 
 def matches(entries, path):
@@ -350,31 +342,10 @@ def closure(pk):
 
 def find_cycle(pk):
     """One cycle over depends_on and after together, as a list of ids; None when there is none."""
-    colour = {}
-
-    def visit(i, path):
-        colour[i] = 1
-        for d in pk[i]["depends_on"] + pk[i]["after"]:
-            if d not in pk:
-                continue
-            if colour.get(d) == 1:
-                return path[path.index(d):] + [d] if d in path else [i, d]
-            if d not in colour:
-                found = visit(d, path + [d])
-                if found:
-                    return found
-        colour[i] = 2
-        return None
-    limit = sys.getrecursionlimit()
-    sys.setrecursionlimit(max(limit, len(pk) + 1000))
     try:
-        for i in pk:
-            if i not in colour:
-                found = visit(i, [i])
-                if found:
-                    return found
-    finally:
-        sys.setrecursionlimit(limit)
+        graphlib.TopologicalSorter({i: [d for d in p["depends_on"] + p["after"] if d in pk] for i, p in pk.items()}).prepare()
+    except graphlib.CycleError as e:
+        return e.args[1][::-1]                                 # turned round: each id then depends on the next one
     return None
 
 
@@ -434,12 +405,10 @@ def validate(plan, gates, has_ticket, lint=None):
                 v.append("%s: resource %s is not in the resources list" % (i, r))
         if p["proven_by"] is not None and p["proven_by"] not in pk:
             v.append("%s: proven_by names %s, which is not a package" % (i, p["proven_by"]))
-        for c in p["flips"]:
-            if checks and (c not in checks or checks[c].get("delivered_by") != i):
-                v.append("%s: flips %s, which is not a check of %s with delivered_by %s" % (i, c, GATES, i))
-        for c in p["implements"]:
-            if checks and (c not in checks or checks[c].get("implemented_by") != i):
-                v.append("%s: implements %s, which is not a check of %s with implemented_by %s" % (i, c, GATES, i))
+        for k, by in (("flips", "delivered_by"), ("implements", "implemented_by")):
+            for c in p[k]:
+                if checks and (c not in checks or checks[c].get(by) != i):
+                    v.append("%s: %s %s, which is not a check of %s with %s %s" % (i, k, c, GATES, by, i))
         if p["type"] == "new" and not p["flips"] and not p["implements"]:
             # Product behaviour must be proven by a gate check: its own, one of its epic, or one that a later package flips.
             in_epic = p["epic"] is not None and any(pk[j]["flips"] for j in epics.get(p["epic"], {}).get("packages", []) if j in pk)
@@ -461,12 +430,9 @@ def validate(plan, gates, has_ticket, lint=None):
                     v.append("%s: %s uses '%s'; a command against a cluster, a cloud or the code host belongs to a gate check" % (i, name, bad.strip()))
         if p["ticket_rev"] >= 1:
             # A package with a ticket can be handed to an executor, so everything the fence reads must be there.
-            if not p["precondition"]:
-                v.append("%s: ticket_rev is %d but precondition is null" % (i, p["ticket_rev"]))
-            if not p["acceptance"]:
-                v.append("%s: ticket_rev is %d but acceptance is empty" % (i, p["ticket_rev"]))
-            if not p["touches"]:
-                v.append("%s: ticket_rev is %d but touches is empty" % (i, p["ticket_rev"]))
+            for k in ("precondition", "acceptance", "touches"):
+                if not p[k]:
+                    v.append("%s: ticket_rev is %d but %s is %s" % (i, p["ticket_rev"], k, "null" if p[k] is None else "empty"))
             if not has_ticket(i):
                 v.append("%s: ticket_rev is %d but %s/%s.md does not exist" % (i, p["ticket_rev"], TICKETS, i))
             else:
@@ -477,15 +443,48 @@ def validate(plan, gates, has_ticket, lint=None):
 
 
 # ---------------------------------------------------------------------------------------------- the repository
-class World:
-    """What the repository says, read once: the files on main, the branches wp/<ID>, the verdict on a check."""
+def is_marker(text, p):
+    """True when the text is the done marker of package p and carries the ticket_rev the plan has now."""
+    try:
+        m = yaml.load(text or "", Loader=LOADER)
+    except yaml.YAMLError:
+        return False
+    return isinstance(m, dict) and (m.get("schema"), m.get("id"), m.get("ticket_rev")) == (DONE_SCHEMA, p["id"], p["ticket_rev"])
 
-    def __init__(self, files, branches, read, verdict):
+
+def merges(root, ref):
+    """[(commit, UTC time, the ids its lines "Work-Package:" and "Repair-Task:" name)] of the merges on ref that stand, newest first.
+    A merge does not stand when a later one that stands reverts it: by "This reverts commit <commit>", or else by its title.
+    The line "Plan-Booking: none" says that the work goes on: the merge names its tasks and books none."""
+    if git(root, "rev-parse", "--is-shallow-repository").strip() != b"false":
+        die("this checkout is shallow. The merges on main book the tasks, so all of them must be here: git fetch --unshallow")
+    out, undone, titles = [], [], []
+    for row in git(root, "log", "--first-parent", "-z", "--format=%H%x1f%ct%x1f%B", ref).decode("utf-8", "replace").split("\0")[:-1]:
+        sha, at, body = row.split("\x1f", 2)
+        title = body.split("\n", 1)[0]
+        hit = [x for x in titles if x in (title, re.sub(r" \(#[0-9]+\)$", "", title))][:1]
+        if hit or any(sha.startswith(u) for u in undone):
+            titles = [x for x in titles if x not in hit]
+            continue
+        back, quoted = re.findall(r"(?m)^This reverts commit ([0-9a-f]{7,40})\b", body), re.match(r'(?i)revert:? "(.+)"( \(#[0-9]+\))?$', title)
+        undone += back
+        titles += [quoted.group(1)] if quoted and not back else []
+        if not re.search(r"(?m)^Plan-Booking:[ \t]*none[ \t\r]*$", body):
+            out.append((sha, "%sZ" % datetime.datetime.fromtimestamp(int(at), datetime.timezone.utc).isoformat()[:19],
+                        re.findall(r"(?m)^(?:Work-Package|Repair-Task):[ \t]*(?!PLAN\b)(\S+)[ \t\r]*$", body)))
+    return out
+
+
+class World:
+    """What the repository says, read once: the files on main, the branches wp/<ID>, the verdict on a check, the merges."""
+
+    def __init__(self, files, branches, read, verdict, log=list):
         self.files = sorted(files)          # every path on main
         self.fileset = set(self.files)
         self.branches = set(branches)       # the ids that have a remote branch wp/<ID>
         self.read = read                    # read(paths) -> {path: text} for the paths that exist on main
         self.verdict = verdict              # verdict(check id) -> True when the gate tool calls the check green
+        self.log = log                      # log() -> the merges on main, see merges
 
 
 def git(root, *args, **kw):
@@ -529,7 +528,7 @@ def real_world(root, ref=MAIN):
     files = [f for f in git(root, "ls-tree", "-r", "--name-only", "-z", ref).decode("utf-8", "replace").split("\0") if f]
     head = "refs/remotes/origin/wp/"
     refs = git(root, "for-each-ref", "--format=%(refname)", head).decode().split("\n")
-    return World(files, [r[len(head):] for r in refs if r], lambda paths: git_read(root, ref, paths), gate_verdict(root))
+    return World(files, [r[len(head):] for r in refs if r], lambda paths: git_read(root, ref, paths), gate_verdict(root), lambda: merges(root, ref))
 
 
 # ---------------------------------------------------------------------------------------------- the model
@@ -548,24 +547,43 @@ class Model:
         self.recorded = {f for f in listed if isinstance(f, str)} if isinstance(listed, list) else set()
         self.w = world
         self.deps = closure(self.pk)
-        self._markers = None
+        self._marked = self._booked = None
         self._green, self._state, self._expand, self._locks, self._entries, self._named = {}, {}, {}, {}, {}, {}
         self._register = None
 
-    def merged(self, i):
+    def marked(self, i):
         """True when the done marker of the package is on main and carries the ticket_rev the plan has now."""
-        if i not in self.pk or self.pk[i]["dropped"]:
-            return False
-        if self._markers is None:
-            paths = ["%s/%s.yaml" % (DONE, j) for j in self.order]
-            self._markers = {}
-            for path, text in self.w.read([p for p in paths if p in self.w.fileset]).items():
-                try:
-                    self._markers[path] = yaml.load(text, Loader=LOADER)
-                except yaml.YAMLError:
-                    self._markers[path] = None
-        m = self._markers.get("%s/%s.yaml" % (DONE, i))
-        return isinstance(m, dict) and m.get("schema") == DONE_SCHEMA and m.get("id") == i and m.get("ticket_rev") == self.pk[i]["ticket_rev"]
+        if self._marked is None:
+            texts = self.w.read([f for f in ("%s/%s.yaml" % (DONE, j) for j in self.order) if f in self.w.fileset])
+            self._marked = {j for j in self.order if is_marker(texts.get("%s/%s.yaml" % (DONE, j)), self.pk[j])}
+        return i in self._marked
+
+    def merged(self, i):
+        """True when the package has its done marker, or has no ticket and a merge on main books it."""
+        p = self.pk.get(i)
+        return bool(p) and not p["dropped"] and (self.marked(i) or not p["ticket_rev"] and i in self.bookings()[0])
+
+    def bookings(self):
+        """({task: (commit, UTC time)}, {task: why not}) of the tasks without a marker that a merge on main names. The oldest one that
+        stands books, unless UNBOOKED lists it for the task. A ticketed package brings its own marker; a standing one is never done."""
+        if self._booked is None:
+            try:
+                held = yaml.load(self.w.read([UNBOOKED]).get(UNBOOKED, ""), Loader=LOADER) or {}
+                held = {(i, sha) for i, shas in held.items() for sha in shas if re.match("[0-9a-f]{40}$", sha) or die("%s: %s is not a full commit id" % (UNBOOKED, sha))}
+            except (yaml.YAMLError, AttributeError, TypeError):
+                die("%s must give each task a list of full commit ids" % UNBOOKED)
+            booked, why = {}, {}
+            for sha, at, i in ((sha, at, i) for sha, at, ids in self.w.log() for i in ids
+                              if not self.marked(i) and not self.pk.get(i, {}).get("repeatable")):
+                p = self.pk.get(i, {"ticket_rev": 0, "dropped": False})
+                no = {"is not in the plan": i not in self.pk, "is dropped": p["dropped"],
+                      "has a ticket and no done marker of its ticket_rev": p["ticket_rev"], "is kept open by %s" % UNBOOKED: (i, sha) in held}
+                if any(no.values()):
+                    why[i] = "%s names %s, which %s" % (sha[:12], i, next(k for k in no if no[k]))
+                else:
+                    booked[i] = (sha, at)
+            self._booked = booked, {i: w for i, w in why.items() if i not in booked}
+        return self._booked
 
     def green(self, check):
         """A check that does not run on the cloud is green when it is required. Any other check is green when the gate tool says so."""
@@ -615,12 +633,8 @@ class Model:
                 out.add(g)
                 continue
             head, rx = prefix(g), glob_re(g)
-            for n in range(bisect.bisect_left(self.w.files, head), len(self.w.files)):
-                f = self.w.files[n]
-                if not f.startswith(head):
-                    break
-                if rx.match(f):
-                    out.add(f)
+            tail = itertools.islice(self.w.files, bisect.bisect_left(self.w.files, head), None)
+            out.update(f for f in itertools.takewhile(lambda f: f.startswith(head), tail) if rx.match(f))
         return out
 
     def locks(self, i):
@@ -731,9 +745,7 @@ class Model:
         for i in self.ready():
             if len(kept) >= n:
                 break
-            if lane and self.pk[i]["lane"] != lane:
-                continue
-            if self.room(i, held + kept) and not any(self.why_not(i, k) for k in kept):
+            if lane in (None, self.pk[i]["lane"]) and self.room(i, held + kept) and not any(self.why_not(i, k) for k in kept):
                 kept.append(i)
         return kept
 
@@ -778,7 +790,7 @@ def regression(map_text, verdict_text, code):
 FOUND = "docs/ledger/plan/found"
 DELETED = "docs/ledger/deleted-paths.txt"
 # What a pull request with the trailer "Work-Package: PLAN" may change. Only the architect opens one.
-PLAN_PATHS = [PLAN, TICKETS + "/**", GATES, "docs/ledger/stability.yaml", "docs/contracts/README.md", "docs/adr/**"]
+PLAN_PATHS = [PLAN, UNBOOKED, TICKETS + "/**", GATES, "docs/ledger/stability.yaml", "docs/contracts/README.md", "docs/adr/**"]
 # The files of the plan itself. A pull request that changes one of them is always judged: as its package, or else as a plan change.
 PLAN_OWN = [PLAN, GATES, "docs/ledger/stability.yaml", "docs/ledger/plan/**", "scripts/plan.py", GATE_TOOL]
 BOT, BOT_PACKAGE = "dependabot[bot]", "FND-910"            # a pull request of the dependency bot belongs to this package, once it has a ticket
@@ -837,13 +849,7 @@ def load_change(root, base, head):
     st = git(root, "diff", "--no-renames", "--name-status", "-z", mb, head).decode("utf-8", "replace").split("\0")
     files = [(st[n][0], st[n + 1], 1 if st[n][0] == "D" else lines.get(st[n + 1], 0)) for n in range(0, len(st) - 1, 2)]
     paths = [f for f in git(root, "ls-tree", "-r", "--name-only", "-z", head).decode("utf-8", "replace").split("\0") if f]
-    seen = {}
-
-    def new(p):
-        if p not in seen:
-            seen[p] = git_read(root, head, [p]).get(p)
-        return seen[p]
-    return Change(files, lambda p: git_read(root, mb, [p]).get(p), new, paths)
+    return Change(files, lambda p: git_read(root, mb, [p]).get(p), functools.lru_cache(maxsize=None)(lambda p: git_read(root, head, [p]).get(p)), paths)
 
 
 def pr_package(model, change, body, author=None, branch=None):
@@ -921,11 +927,7 @@ def check_pr(model, change, body, author=None, branch=None):
         if added:
             out.append("rule 5: %s is repeatable and writes no done marker" % i)
     else:
-        try:
-            m = yaml.load(change.new(marker) or "", Loader=LOADER) if added else None
-        except yaml.YAMLError:
-            m = None
-        if not (isinstance(m, dict) and m.get("schema") == DONE_SCHEMA and m.get("id") == i and m.get("ticket_rev") == p["ticket_rev"]):
+        if not (added and is_marker(change.new(marker), p)):
             out.append("rule 5: the pull request must add %s with schema %s, id %s and ticket_rev %d" % (marker, DONE_SCHEMA, i, p["ticket_rev"]))
     budget = p["budget"] or model.plan["budgets"][p["size"]]
     generated, note = change.generated()
@@ -986,13 +988,10 @@ def run_acceptance(p, root, say=print, out=None):
 
 def pages(text, key):
     """The answer of the code host to a paged request: one JSON object per page, one after another. Returns the rows under key."""
-    rows, decoder, n = [], json.JSONDecoder(), 0
-    while n < len(text):
-        if text[n].isspace():
-            n += 1
-            continue
-        page, n = decoder.raw_decode(text, n)
-        rows += page[key]
+    rows, text = [], text.strip()
+    while text:
+        page, n = json.JSONDecoder().raw_decode(text)
+        rows, text = rows + page[key], text[n:].lstrip()
     return rows
 
 
@@ -1200,6 +1199,13 @@ def cmd_claim_check(root, a):
     return 0
 
 
+def cmd_booked(root, a):
+    booked, why = open_model(root).bookings()
+    print("".join("%s %s %s\n" % ((i,) + booked[i]) for i in sorted(booked)), end="")
+    sys.stderr.write("".join("not booked: %s\n" % why[i] for i in sorted(why)))
+    return 0
+
+
 def cmd_render(root, a):
     m = open_model(root)
     r = subprocess.run([sys.executable, GATE_TOOL, "verdict"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -1212,7 +1218,7 @@ def cmd_render(root, a):
     text = "%s\n(python3 %s verdict: exit code %d)" % (out, GATE_TOOL, r.returncode)
     with open(os.path.join(root, TRACKER), "w", encoding="utf-8") as fh:
         fh.write(m.tracker(text, regression(map_text, out, r.returncode)))
-    print("wrote %s" % TRACKER)
+    print("\n".join(["wrote %s" % TRACKER] + ["not booked: " + w for i, w in sorted(m.bookings()[1].items())]))
     return 0
 
 
@@ -1259,14 +1265,6 @@ def cmd_check_pr(root, a):
         i, kind = pr_package(model, change, body, a.author, a.branch)[:2]
         print(NOT_JUDGED if kind == "none" else "check-pr: pass (%s, %d changed files)" % (i or "a plan change", len(change.files)))
     return 1 if lines else 0
-
-
-def cmd_precondition(root, a):
-    return run_precondition(target(root, a), root)
-
-
-def cmd_accept(root, a):
-    return run_acceptance(target(root, a), root)
 
 
 def cmd_checks(root, a):
@@ -1328,8 +1326,10 @@ def build_parser():
     sp.add_argument("--lane")
     add("claim-check", cmd_claim_check, "keep or yield, after the branch was pushed").add_argument("id")
     add("render", cmd_render, "write docs/ledger/TRACKER.md")
+    add("booked", cmd_booked, "the tasks that their merge books, and the named ones it does not")
     for name, fn, text in (("check-pr", cmd_check_pr, "the scope fence and the dependency gate of a pull request"),
-                           ("precondition", cmd_precondition, "run the precondition of a package"), ("accept", cmd_accept, "run the acceptance commands of a package")):
+                           ("precondition", lambda root, a: run_precondition(target(root, a), root), "run the precondition of a package"),
+                           ("accept", lambda root, a: run_acceptance(target(root, a), root), "run the acceptance commands of a package")):
         sp = add(name, fn, text, fetch=False)
         for flag in ("--base", "--head", "--body-file", "--branch", "--author") + (("--id",) if name != "check-pr" else ()):
             sp.add_argument(flag)
