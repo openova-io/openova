@@ -110,7 +110,7 @@ const tenantRouteDefaultBackendPort = int32(80)
 // with the browser step of the sign-in bridge (/oidc/auth) in it, in every
 // region. catalyst-api reads it (package orgconsole) before it sends a browser
 // to that step on the Organization's host. A True that no longer holds is
-// withdrawn by the pass that finds it (withdrawConsoleRoute), whatever status that
+// withdrawn by the pass that finds it (withdrawServing), whatever status that
 // pass writes later. A controller of an earlier release does not know the
 // condition and may keep one it finds, so catalyst-api reads the routes too.
 const (

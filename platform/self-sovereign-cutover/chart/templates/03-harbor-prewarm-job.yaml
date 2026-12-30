@@ -36,8 +36,9 @@ data:
     set -eu
     : "${HARBOR_USERNAME:=admin}"
     {{- /* An older sovereign-ops pin lacks the closure copy this step runs: it stops here, before anything is copied or deleted (tests/step03-closure-copy.sh). */}}
-    if ! /ops/sovereign-ops closure-copy --help 2>&1 | grep -q -- '-proxy-projects'; then
-      echo "[harbor-prewarm] FATAL: the image {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }} lacks the command sovereign-ops closure-copy --proxy-projects, so step 3 stops before it copies or deletes anything."
+    _cc_help=$(/ops/sovereign-ops closure-copy --help 2>&1 || true)
+    if [ "${_cc_help#*-whole-out}" = "${_cc_help}" ]; then
+      echo "[harbor-prewarm] FATAL: the image {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }} lacks the command sovereign-ops closure-copy --whole-out, so step 3 stops before it copies or deletes anything."
       exit 1
     fi
     {{- /* Unless a delivery names its release, step 3 copies the running one alone: any other, or none known, would leave the nodes and Flux on registries without it. */}}
@@ -740,20 +741,13 @@ data:
 
     {{- /*
      ── The copy: `sovereign-ops closure-copy` ──
-     The origin credential is the ghcr-pull dockerconfig (decoded above), the
-     destination's is the Harbor admin login; both are files under /tmp written
-     with umask 077 and never printed. The release public key is
+     Its files and arguments: closureCopyArgs (_helpers.tpl). The release public key is
      closureCopy.publicKeyB64, else the key the Sovereign was installed with
      (flux-system/release-signing-key). A delivery copies its version (CANDIDATE);
      otherwise the release this Sovereign runs (closureCopy.version, a candidate
      beside its candidateKit, on that kit's registry). Exit 75 is transient: retried.
     */}}
-    umask 077
-    printf '%s' "${dc_decoded}" > /tmp/auth.json
-    mkdir -p /tmp/login
-    printf '%s' "${HARBOR_USERNAME}" > /tmp/login/username
-    printf '%s' "${HARBOR_PASSWORD}" > /tmp/login/password
-    echo "[harbor-prewarm] origin credentials present for: $(jq -r '.auths // {} | keys | join(" ")' /tmp/auth.json 2>/dev/null || echo none)"
+    echo "[harbor-prewarm] origin credentials present for: $(printf '%s' "${dc_decoded}" | jq -r '.auths // {} | keys | join(" ")' 2>/dev/null || echo none)"
     if [ -z "${RELEASE_PUBLIC_KEY_B64:-}" ]; then
       RELEASE_PUBLIC_KEY_B64="$(kubectl -n flux-system get secret release-signing-key -o jsonpath='{.data.cosign\.pub}' 2>/dev/null || true)"
     fi
@@ -764,14 +758,33 @@ data:
     export RELEASE_PUBLIC_KEY_B64
     _cc_version="${CANDIDATE:-${RELEASE_VERSION}}"
     if [ -n "${CANDIDATE:-}" ]; then RELEASE_CANDIDATE=""; RELEASE_CANDIDATE_KIT=""; fi
-    set -- --from "${ORIGIN_REGISTRY_HOST}" --from-scheme "${ORIGIN_REGISTRY_SCHEME}" \
-      --to "${HARBOR_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
-      --release-path "${REGISTRY_PATH_RELEASE}" \
-      --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "${_cc_version}"
-    if [ -n "${RELEASE_CANDIDATE}" ]; then set -- "$@" --candidate "${RELEASE_CANDIDATE}" --candidate-kit "${RELEASE_CANDIDATE_KIT}"; fi
-    if [ -n "${REGISTRY_PROXY_PROJECTS_JSON}" ]; then set -- "$@" --proxy-projects "${REGISTRY_PROXY_PROJECTS_JSON}" --origin-endpoints "${ORIGIN_PROXY_ENDPOINTS_JSON}" --xpkg-path "${REGISTRY_PATH_XPKG}"; fi
-    if [ -n "${ORIGIN_REGISTRY_CA_B64}" ]; then printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d > /tmp/origin-ca.pem; set -- "$@" --from-ca /tmp/origin-ca.pem; fi
-    if [ -n "${LOCAL_REGISTRY_CA_B64}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /tmp/to-ca.pem; set -- "$@" --to-ca /tmp/to-ca.pem; fi
+    {{- include "bp-self-sovereign-cutover.closureCopyArgs" "${_cc_version}" | nindent 4 }}
+    {{- /*
+     What the Sovereign runs, read in every region first: the platforms of its nodes, and every digest a node,
+     a Pod or a Pod's description in another object names (that image stays whole; the kinds with a group of
+     their own only where the region has them). A region that cannot be read stops the step.
+    */}}
+    : >/tmp/cc-platforms >/tmp/cc-held
+    runs_here() {
+      _rh_region="$1"; shift
+      _rh_kinds="nodes pods replicationcontrollers podtemplates deployments.apps statefulsets.apps daemonsets.apps replicasets.apps jobs.batch cronjobs.batch"
+      _rh_all=$(kubectl "$@" get customresourcedefinitions -o name) || _rh_kinds=customresourcedefinitions
+      for _rh_kind in ${_rh_kinds} $(printf '%s\n' "${_rh_all}" | sed -n 's,.*/\(revisions\.serving\.knative\.dev\|servingruntimes\.serving\.kserve\.io\|clusterservingruntimes\.serving\.kserve\.io\|inferenceservices\.serving\.kserve\.io\)$,\1,p'); do
+        if [ "${_rh_kind}" = customresourcedefinitions ] || ! kubectl "$@" get "${_rh_kind}" -A -o json >/tmp/cc-runs.json \
+          || ! jq -r '.items[] | del(.metadata) | .. | strings | scan("sha256:[0-9a-f]{64}")' /tmp/cc-runs.json >>/tmp/cc-held \
+          || { [ "${_rh_kind}" = nodes ] && ! jq -er '.items[].status.nodeInfo | .operatingSystem + "/" + .architecture' /tmp/cc-runs.json >>/tmp/cc-platforms; }; then
+          echo "[harbor-prewarm] FATAL: ${_rh_region}: its ${_rh_kind} cannot be read, so the platforms its nodes need and the images it runs are not known and nothing is copied" >&2
+          exit 1
+        fi
+      done
+    }
+    runs_here "this region"
+    {{- if or .Values.secondaryRegions.prewarmSecondaryHarbor .Values.secondaryRegions.replicaRegion }}
+    for skc in /secondary-kubeconfigs/*.yaml; do if [ -e "${skc}" ]; then runs_here "secondary region $(basename "${skc}" .yaml)" --kubeconfig "${skc}"; fi; done
+    {{- end }}
+    _cc_platforms=$(sort -u /tmp/cc-platforms | paste -sd, -)
+    set -- "$@" --platforms "${_cc_platforms}" --whole /tmp/cc-held --whole-out /tmp/cc-whole
+    echo "[harbor-prewarm] the nodes of every region run ${_cc_platforms}: an image of another registry is copied for these platforms, and whole when a node, a Pod or a workload names it by digest or the release does"
     echo "[harbor-prewarm] closure-copy of release ${_cc_version} from ${ORIGIN_REGISTRY_HOST}/${REGISTRY_PATH_RELEASE}${RELEASE_CANDIDATE:+, candidate ${RELEASE_CANDIDATE} beside ${RELEASE_CANDIDATE_KIT},} into ${HARBOR_HOST}"
     /ops/sovereign-ops closure-copy "$@" || { _cc_rc=$?; echo "[harbor-prewarm] FATAL: closure-copy exited ${_cc_rc} (75 = transient)"; exit "${_cc_rc}"; }
     echo "[harbor-prewarm] closure-copy complete: ${HARBOR_HOST} holds and serves the release's closure"
@@ -783,9 +796,9 @@ data:
      kubeconfig (/secondary-kubeconfigs, optional: empty on a single region, a
      no-op): (1) a coredns-custom pin of registry.<fqdn> to THAT region's gateway;
      (2) its ghcr-pull dockerconfig in the harbor ns and its harbor-admin converged;
-     (3) a region-local ConfigMap (the shared script, the release key, the version,
-     the region's own addresses) and the rendered Job (default SA in the harbor ns,
-     no cutover release there), whose closure-copy copies and verifies the release.
+     (3) a region-local ConfigMap (what the copy needs to know: 2c and 3 below) and
+     the rendered Job (default SA in the harbor ns, no cutover release there), whose
+     closure-copy copies and verifies the release.
     */}}
     echo "[harbor-prewarm] #6764 secondary-region Harbor prewarm leg (prewarmSecondaryHarbor=true)"
     sec_any="false"
@@ -836,22 +849,17 @@ data:
         fi
       fi
 
-      {{- /*
-       (2c) SOV-660: the endpoints of the other registries and the address of a
-       candidate's kit depend on the region's cloud, so they come from the region's
-       own document, the one its slots, and so its network rules, are rendered from.
-      */}}
+      {{- /* (2c) SOV-660: the address of a candidate's kit, from the document this region's network rules are rendered from. */}}
       if ! kubectl --kubeconfig "${skc}" -n flux-system get configmap sovereign-variables -o json >/tmp/sec-variables.json; then
-        echo "[harbor-prewarm] FATAL: #6764 secondary region ${region}: its ConfigMap flux-system/sovereign-variables cannot be read, so the addresses this region pulls from are not known and its copy is not started" >&2
+        echo "[harbor-prewarm] FATAL: #6764 secondary region ${region}: its ConfigMap flux-system/sovereign-variables cannot be read, so the address this region reads a candidate's kit at is not known and its copy is not started" >&2
         exit 1
       fi
-      sec_endpoints=$(jq -r '.data.ORIGIN_PROXY_ENDPOINTS_JSON // ""' /tmp/sec-variables.json)
       sec_kit=$([ -z "${RELEASE_CANDIDATE}" ] || jq -r '.data.CATALOG_URL // ""' /tmp/sec-variables.json)
 
       {{- /*
        (3) the region-local ConfigMap, then the Job anew (delete a prior attempt
-       first: a Job pod template is immutable). Only __REGION__ and
-       __REGISTRY_PIN_IP__ are substituted.
+       first: a Job pod template is immutable), with step 03's platforms and the
+       images it kept whole: both regions hold one digest per image.
       */}}
       echo "[harbor-prewarm] #7938 secondary region ${region}: also mirrors the pins of ${UPSTREAM_BRANCH} — closure-copy of release ${_cc_version} into this region's registry"
       kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" create configmap cutover-secondary-harbor-prewarm \
@@ -860,7 +868,8 @@ data:
         --from-literal=release-version="${_cc_version}" \
         --from-literal=release-candidate="${RELEASE_CANDIDATE}" \
         --from-literal=release-candidate-kit="${sec_kit}" \
-        --from-literal=origin-proxy-endpoints="${sec_endpoints}" \
+        --from-literal=platforms="${_cc_platforms}" \
+        --from-file=whole-digests=/tmp/cc-whole \
         --dry-run=client -o yaml | kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" apply --server-side --force-conflicts --field-manager=self-sovereign-cutover -f -
       kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" delete job "${jobname}" --ignore-not-found=true >/dev/null 2>&1 || true
       sed "s/__REGION__/${region}/g; s/__REGISTRY_PIN_IP__/${_pin_ips:-}/g" /secondary-harbor-prewarm/secondary-harbor-prewarm-job.yaml >/tmp/sec-harbor-job.yaml
@@ -957,8 +966,6 @@ data:
            the two registries are reached and which version (closureCopy, values.yaml).
           */}}
           {{- include "bp-self-sovereign-cutover.closureCopyEnv" . | nindent 10 }}
-          {{- /* This region's own; a follower's come from its own document (2c). */}}
-          - {name: ORIGIN_PROXY_ENDPOINTS_JSON, value: {{ include "bp-self-sovereign-cutover.jsonText" .Values.closureCopy.originProxyEndpointsJSON | quote }}}
           - name: RELEASE_VERSION
             value: {{ .Values.closureCopy.version | quote }}
           - {name: RELEASE_CANDIDATE, value: {{ .Values.closureCopy.candidate | quote }}}

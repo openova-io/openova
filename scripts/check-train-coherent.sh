@@ -7,7 +7,8 @@
 # installs it exactly once. If the train of in-flight chart bumps is incoherent
 # when the prov fires, the cycle is spent: the Sovereign comes up carrying the
 # WRONG chart and — post-cutover — cannot receive the fix at all, because a
-# Sovereign past step-05 is severed from GitHub and step-01's re-mirror is
+# Sovereign past flux-gitrepository-patch (upstream-flip today) is severed from GitHub
+# and gitea-mirror's re-mirror is
 # suppressed (#6307). So the only place this is cheap to catch is BEFORE the
 # fire, on the repo side, which is all this script touches.
 #

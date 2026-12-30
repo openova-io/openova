@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -193,6 +194,26 @@ type App struct {
 func (c *Client) Apps(ctx context.Context) ([]App, error) {
 	var out []App
 	return out, c.do(ctx, http.MethodGet, "/catalog/apps?published=true", nil, &out)
+}
+
+// PoolDomains is GET /order-domains.json of the storefront itself, the domains
+// its address step offers: the pool of this installation, its default first. A
+// visitor reads it before he has an account, so it is read without a token. An
+// installation that offers none cannot take an order, so that is an error.
+func (c *Client) PoolDomains(ctx context.Context) ([]string, error) {
+	var out struct {
+		Domains []string `json:"domains"`
+	}
+	page := &Client{HTTP: c.HTTP, Base: strings.TrimSuffix(c.Base, "/api")}
+	err := page.do(ctx, http.MethodGet, "/order-domains.json", nil, &out)
+	c.Calls = append(c.Calls, page.Calls...)
+	if err != nil {
+		return nil, err
+	}
+	if len(out.Domains) == 0 {
+		return nil, errors.New("GET /order-domains.json answered no domain: the storefront can offer no address")
+	}
+	return out.Domains, nil
 }
 
 // MagicLink is POST /auth/magic-link: the sign-in service mails a code to email.

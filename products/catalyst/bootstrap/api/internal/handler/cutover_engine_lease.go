@@ -7,9 +7,9 @@
 // the outgoing and incoming catalyst-api Pods, and ResumeInterruptedCutover
 // runs on the incoming Pod's boot — so for the length of the termination
 // grace period there were TWO drivers of the same self-sovereign-cutover-status
-// ConfigMap and the same step Jobs. hw296 (2026-08-14, dep e689e3b34a75fdec):
-// the new Pod reset the status and re-ran steps 1-2 while the old Pod's
-// step-03 Job was still Running. Adoption (findExistingRunningJobForStep)
+// ConfigMap and the same step Jobs. Seen live on 2026-08-14:
+// the new Pod reset the status and re-ran the first two steps while the old Pod's
+// harbor-prewarm Job was still Running. Adoption (findExistingRunningJobForStep)
 // kept that run from corrupting, which is evidence the guard helps — not that
 // the race is absent. The cutover is the Pillar-5 sovereignty proof; two
 // drivers interleaving on it can produce a cutoverComplete claim whose step
