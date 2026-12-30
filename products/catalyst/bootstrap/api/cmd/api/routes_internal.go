@@ -201,5 +201,5 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// The cutover step parent-release renews the key that signs the sessions
 	// of this Sovereign (internal/sessionkey), authenticated like the routes
 	// above: a TokenReview of its ServiceAccount token.
-	r.Post("/api/v1/internal/session-key/renew", sessionkey.New(h.GetHandoverSigner(), jobauth.InCluster, h.GetAuthConfig, d.log).HandleRenew)
+	r.Post("/api/v1/internal/session-key/renew", sessionkey.New(h.GetHandoverSigner(), jobauth.InCluster, patchHandoverSecret, h.GetAuthConfig, d.log).HandleRenew)
 }

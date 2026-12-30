@@ -32,7 +32,6 @@ import (
 	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
@@ -66,10 +65,15 @@ const (
 // Secret.
 type Clients func() (kubernetes.Interface, error)
 
+// Write stores a strategic merge patch on the published Secret: the one writer
+// of that Secret in this process (cmd/api/main.go, patchHandoverSecret).
+type Write func(ctx context.Context, core kubernetes.Interface, ns, name string, patch []byte) error
+
 // Route serves the renewal.
 type Route struct {
 	signer   *handoverjwt.Signer
 	clients  Clients
+	write    Write
 	sessions func() *auth.Config
 	log      *slog.Logger
 	now      func() time.Time
@@ -77,11 +81,11 @@ type Route struct {
 
 // New returns the route. signer is the session signer of this process and
 // sessions the configuration of the session check of its routes.
-func New(signer *handoverjwt.Signer, clients Clients, sessions func() *auth.Config, log *slog.Logger) *Route {
+func New(signer *handoverjwt.Signer, clients Clients, write Write, sessions func() *auth.Config, log *slog.Logger) *Route {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Route{signer: signer, clients: clients, sessions: sessions, log: log, now: time.Now}
+	return &Route{signer: signer, clients: clients, write: write, sessions: sessions, log: log, now: time.Now}
 }
 
 // Renewal is the answer of the route.
@@ -162,7 +166,7 @@ func (rt *Route) renew(ctx context.Context, core kubernetes.Interface, cfg *auth
 		return Renewal{}, fmt.Errorf("the session check refuses a session of the present key, so its refusal afterwards would prove nothing: %w", err)
 	}
 	replaced, key, err := rt.signer.Renew(func(present, next []byte) error {
-		return publish(ctx, core, present, next)
+		return rt.publish(ctx, core, present, next)
 	})
 	if err != nil {
 		return Renewal{}, err
@@ -208,10 +212,9 @@ func caller() string {
 // of earlier renewals included. Where public.jwk holds the present key, the
 // new one takes its place. A Sovereign without the Secret has published no
 // key.
-func publish(ctx context.Context, core kubernetes.Interface, present, next []byte) error {
+func (rt *Route) publish(ctx context.Context, core kubernetes.Interface, present, next []byte) error {
 	ns, name, key := target()
-	secrets := core.CoreV1().Secrets(ns)
-	cur, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	cur, err := core.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -236,7 +239,7 @@ func publish(ctx context.Context, core kubernetes.Interface, present, next []byt
 	if err != nil {
 		return err
 	}
-	if _, err := secrets.Patch(ctx, name, types.StrategicMergePatchType, patch, metav1.PatchOptions{}); err != nil {
+	if err := rt.write(ctx, core, ns, name, patch); err != nil {
 		return fmt.Errorf("write the published keys %s/%s: %w", ns, name, err)
 	}
 	return nil

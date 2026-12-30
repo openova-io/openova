@@ -941,6 +941,14 @@ func decidePubkeyPublish(pubJWK, current []byte, isSovereign bool) pubkeyPublish
 	return pubkeyPublishWrite
 }
 
+// patchHandoverSecret is the one write of the published keys: at the start of
+// the process (publishHandoverPubkey) and when the session key is renewed
+// (internal/sessionkey).
+func patchHandoverSecret(ctx context.Context, cs kubernetes.Interface, ns, name string, patch []byte) error {
+	_, err := cs.CoreV1().Secrets(ns).Patch(ctx, name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
+	return err
+}
+
 // publishHandoverPubkey PATCHes the catalyst-handover-jwt-public Secret's
 // public.jwk with the runtime signer's ACTUAL public JWK so off-pod
 // consumers verify session bearers against the same key catalyst-api signs
@@ -1010,7 +1018,7 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 			"secret", ns+"/"+name, "err", mErr)
 	} else if changed || !bytes.Equal(base, currentJWKS) {
 		patch := fmt.Sprintf(`{"stringData":{%q:%q}}`, handoverSignersJWKSKey, string(merged))
-		if _, pErr := cs.CoreV1().Secrets(ns).Patch(ctx, name, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}); pErr != nil {
+		if pErr := patchHandoverSecret(ctx, cs, ns, name, []byte(patch)); pErr != nil {
 			log.Warn("handoverjwt: publish signer-set PATCH failed; off-pod verifiers may refuse bearers this Pod signs (#5175)",
 				"secret", ns+"/"+name+"#"+handoverSignersJWKSKey, "err", pErr)
 		} else {
@@ -1036,7 +1044,7 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 
 	// strategic-merge patch on the stringData field — server base64-encodes it.
 	patch := fmt.Sprintf(`{"stringData":{%q:%q}}`, key, string(pubJWK))
-	if _, pErr := cs.CoreV1().Secrets(ns).Patch(ctx, name, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}); pErr != nil {
+	if pErr := patchHandoverSecret(ctx, cs, ns, name, []byte(patch)); pErr != nil {
 		log.Warn("handoverjwt: publish pubkey PATCH failed; consumers may verify against a stale key (#4114)",
 			"secret", ns+"/"+name, "err", pErr)
 		return

@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
@@ -74,7 +75,7 @@ func newFixture(t *testing.T, user, injected string) *fixture {
 		return true, out, nil
 	})
 	f.cfg = &auth.Config{LocalKey: f.signer.VerificationKey, LocalIssuer: testIssuer}
-	f.route = New(f.signer, func() (kubernetes.Interface, error) { return f.cluster, nil }, func() *auth.Config { return f.cfg }, nil)
+	f.route = New(f.signer, func() (kubernetes.Interface, error) { return f.cluster, nil }, patchSecret, func() *auth.Config { return f.cfg }, nil)
 	return f
 }
 
@@ -268,4 +269,10 @@ func TestOnlyTheCutoverStepRenews(t *testing.T) {
 			}
 		})
 	}
+}
+
+// patchSecret writes as cmd/api/main.go does (patchHandoverSecret).
+func patchSecret(ctx context.Context, core kubernetes.Interface, ns, name string, patch []byte) error {
+	_, err := core.CoreV1().Secrets(ns).Patch(ctx, name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
+	return err
 }
