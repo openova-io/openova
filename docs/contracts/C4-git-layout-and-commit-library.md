@@ -61,6 +61,7 @@ type Mode string
 const (
 	ModeDirect      Mode = "direct"       // commit to the branch of Repo; "" means the same
 	ModePullRequest Mode = "pull-request" // commit to ChangeBranch(ChangeID), open a pull request into main
+	ModeOwnBranch   Mode = "own-branch"   // commit to the branch of Repo, not main; created from main when missing
 )
 
 // Change is one atomic commit.
@@ -73,7 +74,7 @@ type Change struct {
 	ChangeID string            // required; from NewChangeID
 	Via      Via               // required
 	Trailers map[string]string // extra trailers; keys match ^[A-Z][A-Za-z-]*$; default nil
-	Mode     Mode              // "" or ModeDirect: commit to Repo's branch; ModePullRequest: semantics 11
+	Mode     Mode              // "" or ModeDirect: commit to Repo's branch; ModePullRequest: semantics 11; ModeOwnBranch: semantics 12
 }
 
 type FileResult struct {
@@ -199,7 +200,8 @@ Semantics:
 8. **Identity.** `author` is `Change.Author` when set, otherwise the committer. `committer` is `{Name: <robot>, Email: <robot> + "@" + RobotDomain}`, where `<robot>` is `Scope.Robot`, or `SharedRobot` when the token source is `SharedTokenSource`.
 9. **No index files.** No caller writes a `kustomization.yaml` into an `intent/` directory. Flux generates one from the directory content.
 10. **Errors from Gitea.** HTTP 5xx, a time-out or a connection error returns `ErrUnavailable` (wrapped). HTTP 401 or 403 returns the Gitea error wrapped, not `ErrUnavailable`.
-11. **Pull-request mode** (CTL-700). `Mode` is `""`, `ModeDirect` or `ModePullRequest`; any other value returns `ErrInvalid`. `ModePullRequest` needs the base branch `main` (`Repo.Branch` `""` or `"main"`), or returns `ErrInvalid`. Items 4 to 8 and 10 hold unchanged. The library reads the files on `main`: when every file has the wanted state it returns the head of `main` with `Committed` false and makes no branch and no pull request; an `IfMatch` mismatch returns `*ConflictError` and creates nothing. Otherwise it creates the branch `ChangeBranch(ChangeID)`, that is `change/<ChangeID>`, from `main` (`POST /api/v1/repos/{owner}/{repo}/branches`; an existing branch is kept), commits the files there in one call as in item 1, and opens a pull request from that branch into `main` (`POST /api/v1/repos/{owner}/{repo}/pulls`) whose title is `Summary` and whose body is the commit message of item 7. `Result.Commit` is the commit on the branch and `Result.PullRequestURL` the pull request's address. `main` is never written, and the library does not wait for the merge or read the pull request's state again. A person merges the pull request in Gitea, and the merge reaches the cluster like any commit to `main`. The same `Change` again makes no second commit and returns the open pull request, so a call that failed after its commit can be repeated. In package `intent` of catalyst-api, `Submit` takes the mode as an optional last argument; in this mode it does not wait for the cache and returns `State` `awaiting-approval`, `PullRequestURL`, and `Status` 202.
+11. **Pull-request mode** (CTL-700). `Mode` is `""`, `ModeDirect`, `ModePullRequest` or `ModeOwnBranch` (item 12); any other value returns `ErrInvalid`. `ModePullRequest` needs the base branch `main` (`Repo.Branch` `""` or `"main"`), or returns `ErrInvalid`. Items 4 to 8 and 10 hold unchanged. The library reads the files on `main`: when every file has the wanted state it returns the head of `main` with `Committed` false and makes no branch and no pull request; an `IfMatch` mismatch returns `*ConflictError` and creates nothing. Otherwise it creates the branch `ChangeBranch(ChangeID)`, that is `change/<ChangeID>`, from `main` (`POST /api/v1/repos/{owner}/{repo}/branches`; an existing branch is kept), commits the files there in one call as in item 1, and opens a pull request from that branch into `main` (`POST /api/v1/repos/{owner}/{repo}/pulls`) whose title is `Summary` and whose body is the commit message of item 7. `Result.Commit` is the commit on the branch and `Result.PullRequestURL` the pull request's address. `main` is never written, and the library does not wait for the merge or read the pull request's state again. A person merges the pull request in Gitea, and the merge reaches the cluster like any commit to `main`. The same `Change` again makes no second commit and returns the open pull request, so a call that failed after its commit can be repeated. In package `intent` of catalyst-api, `Submit` takes the mode as an optional last argument; in this mode it does not wait for the cache and returns `State` `awaiting-approval`, `PullRequestURL`, and `Status` 202.
+12. **Own-branch mode.** `ModeOwnBranch` needs a `Repo.Branch` other than `""` and `"main"`, or returns `ErrInvalid`. Before the read of item 1 the library creates that branch from `main` when it does not exist; a branch another writer creates at the same time is kept. Everything else is as in `ModeDirect`. It is for state that is not intent and that no Flux source follows: the leases of the topology transitions.
 
 ```
 <Summary>
@@ -237,7 +239,9 @@ clusters/<sovereign-fqdn>/
 ├── sovereign/                            reserved for the Sovereign-lifecycle area; empty
 ├── evidence/                             record folder of the compliance area; no Kustomization applies it.
 │                                         Only writer: catalyst-api, scope fleet-evidence (CMP-071)
-├── continuum/transitions/<group>.yaml    exists today: the lease of a topology transition (ADR-0015)
+├── continuum/transitions/<group>.yaml    on the branch continuum-leases: the lease of a topology transition (ADR-0015).
+│                                         No Flux source follows that branch, so a renewal is no revision to apply.
+│                                         On main: the mark that handed the lease over, one commit per group.
 └── regions/<region-id>/                  exists today. Applied by that region's sovereign-region Kustomization.
     ├── orgs/<slug>.yaml                  per-Organization Flux objects, rendered by controllers
     ├── platform/<app>.yaml               platform delivery, rendered by controllers
@@ -274,7 +278,7 @@ intent/                                   new. Authored. Only writer: catalyst-a
 └── applications/<name>.yaml              one Application (apps.openova.io/v1), namespace <slug>   (CTL-160)
 regions/<region-id>/apps/<app>.yaml       exists today; rendered by the application-controller
 vcluster/                                 exists today; rendered by the organization-controller
-continuum/transitions/<group>.yaml        exists today; written by the Continuum controller
+continuum/transitions/<group>.yaml        on the branch continuum-leases, its hand-over mark on main (as in 2.1); written by the Continuum controller
 ```
 
 `vcluster/apps/` and `vcluster/host-apps/` are written today by the legacy pipelines. They stay until CTL-207 and are then empty.
