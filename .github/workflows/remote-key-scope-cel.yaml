@@ -54,6 +54,7 @@ on:
       - 'platform/guacamole/chart/**'
       - 'platform/kyverno-policies/chart/**'
       - 'platform/kube-access-lib/chart/**'
+      - 'products/agenity/chart/**'
       - 'platform/openbao/chart/**'
       - 'platform/cnpg/chart/**'
       - 'core/cmd/cert-manager-dynadot-webhook/accesssessionpods/**'
