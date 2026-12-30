@@ -4,11 +4,15 @@
 # becomes one unit Workspace of the module infra/providers/local/day2/nodepool,
 # named as the pool in the pool's namespace, external name
 # <namespace>-<name>. The overlay of the pack lists this file; the Flux
-# Kustomization provider-pack substitutes GITOPS_REPO_URL and GITOPS_REVISION.
+# Kustomization provider-compositions substitutes GITOPS_REPO_URL,
+# GITOPS_REVISION and SOVEREIGN_CONSUME.
 #
 # The pool's fields go in spec.forProvider.vars: labels and taints as JSON,
 # which OpenTofu reads as HCL for the module's map and list variables (the
-# definition's patterns keep `$`, `%`, `{` and `\` out of every value). The
+# definition's patterns keep `$`, `%`, `{` and `\` out of every value). The last
+# entry is no field of the pool: sovereign_consume is where the region pulls
+# from now, so a node born after the switch never asks the origin, whatever the
+# inputs of the bootstrap say. The
 # variable files are the module's, in its order: the facts and the bootstrap
 # module's inputs; the engine asks for no credential. The join token is
 # Secret k3s-join of the pool's namespace. A node takes labels, taints and the
@@ -64,6 +68,8 @@ spec:
                       value: "{}"
                     - key: node_taints
                       value: "[]"
+                    - key: sovereign_consume
+                      value: "${SOVEREIGN_CONSUME:=origin}"
                   varFiles:
                     - source: ConfigMapKey
                       format: JSON

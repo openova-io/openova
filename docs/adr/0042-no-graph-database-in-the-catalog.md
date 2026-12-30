@@ -2,6 +2,7 @@
 
 Status: Accepted
 Date: 2026-12-23
+Superseded in part by: ADR-0052: G7 to G13, the exception in G1 and the comparison with Neo4j in G6.
 
 Written for the architect's decision of 23 December 2026, after an independent second reading. It answers whether the catalog gets a graph database for a product whose data is a graph, and what that product may carry until its move is done.
 

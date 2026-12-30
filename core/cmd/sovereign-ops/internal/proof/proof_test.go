@@ -2,6 +2,7 @@ package proof
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -618,6 +619,43 @@ func TestDrop(t *testing.T) {
 		if strings.Contains(a, "auth") {
 			t.Errorf("a login reached an argument: %s", a)
 		}
+	}
+}
+
+// TestDropKeepsTheLocalLoginUnderThePublicName: the pull robot writes the login
+// of the Sovereign's own registry also under the first-party images' public name,
+// whose host may be the origin's. That entry stays; another login there goes.
+func TestDropKeepsTheLocalLoginUnderThePublicName(t *testing.T) {
+	const local, images = "harbor.t1.example.invalid", "ghcr.io/openova-io/openova"
+	for _, c := range []struct {
+		name, login string
+		kept        bool
+	}{{"the local login", local, true}, {"another login", "ghcr.io", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake()
+			f.vars["LOCAL_REGISTRY_HOST"] = local
+			same := pullSecret("ghcr.io", local, images)
+			var obj struct{ Data map[string]string }
+			_ = json.Unmarshal([]byte(same), &obj)
+			cfg, _ := base64.StdEncoding.DecodeString(obj.Data[".dockerconfigjson"])
+			own := base64.StdEncoding.EncodeToString([]byte("u:" + images))
+			cfg = bytes.ReplaceAll(cfg, []byte(own), []byte(base64.StdEncoding.EncodeToString([]byte("u:"+c.login))))
+			f.secrets[""] = strings.Replace(same, obj.Data[".dockerconfigjson"], base64.StdEncoding.EncodeToString(cfg), 1)
+			if _, err := Drop(context.Background(), f.kubectl, "flux-system", "sovereign-variables", "flux-system", []Region{{Name: "primary"}}); err != nil {
+				t.Fatal(err)
+			}
+			_ = json.Unmarshal([]byte(f.replaced[""]), &obj)
+			after, _ := base64.StdEncoding.DecodeString(obj.Data[".dockerconfigjson"])
+			var got struct {
+				Auths map[string]any `json:"auths"`
+			}
+			if err := json.Unmarshal(after, &got); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := got.Auths[images]; ok != c.kept || got.Auths["ghcr.io"] != nil || got.Auths[local] == nil {
+				t.Errorf("logins left: %v entries, first-party entry %v, want %v", len(got.Auths), ok, c.kept)
+			}
+		})
 	}
 }
 

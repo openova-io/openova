@@ -97,6 +97,12 @@ the same path in every region (policy `workload` of bp-openbao reads it for the
 pod's own namespace and service account). From a rotation until a pod's file
 shows it: 60 s for the copy and 3600 s for the CSI driver's poll, 3660 s at
 worst; a consumer fetches again when a login is refused (SEC-300).
+A consumer reads the files for each new connection, or Reloader replaces its
+Pods when the files change; `tools/guards/cmd/db-login-follows` holds a row for
+each. A static role deleted and written again has a new password, so the
+rotator deletes one only when another region is the primary: while the regions'
+views disagree (a second region just switched on has written none yet) the role
+stays, with its password.
 External Secrets reads the static role as a ServiceAccount of the database's
 namespace: for a consumer of another namespace the binder renders it, for a
 consumer of the database's own namespace it is the consumer's own. That one

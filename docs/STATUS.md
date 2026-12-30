@@ -1,6 +1,6 @@
 # Catalyst Implementation Status
 
-**Status:** Authoritative. Living document. **Updated:** 2026-08-26 (re-stamped to hw305 truth: Huawei kom4dc substrate, 11-step cutover chain, Pillar-4 = Agenity + `bp-openova-mcp`, UAT ledger 286 rows / ✅246·❌12·⚠️6·⏳22 after PR #6690; live cutover-keystone + per-Sovereign env inventory still to be re-derived from the deployments API). **Staleness rule:** if this stamp is more than 14 days old, treat this file as drifted — re-derive live state before trusting any row (see §11 Re-stamp cadence).
+**Status:** Authoritative. Living document. **Updated:** 2026-08-26 (re-stamped to hw305 truth: Huawei kom4dc substrate, self-sovereign cutover chain, Pillar-4 = Agenity + `bp-openova-mcp`, UAT ledger 286 rows / ✅246·❌12·⚠️6·⏳22 after PR #6690; live cutover-keystone + per-Sovereign env inventory still to be re-derived from the deployments API). **Staleness rule:** if this stamp is more than 14 days old, treat this file as drifted — re-derive live state before trusting any row (see §11 Re-stamp cadence).
 
 This document is the **bridge** between the target architecture (described in [`ARCHITECTURE.md`](ARCHITECTURE.md), [`SECURITY.md`](SECURITY.md), [`RUNBOOKS.md`](RUNBOOKS.md) §3 Blueprint authoring, etc.) and the current state of the code in this repository.
 
@@ -183,7 +183,7 @@ Each component below was described by a folder that held a README only, nine of 
 - OpenSearch: full-text search, log analytics and a store for security events. Not built.
 - OpenTofu as a Blueprint: not built. OpenTofu itself provisions a new Sovereign from outside the cluster, and Crossplane adopts what it created ([ADR-0011](adr/0011-opentofu-crossplane-adoption-seam.md)).
 - Stalwart as a general mail Blueprint: not built. The two Stalwart Blueprints that have a chart stay.
-- Strimzi: Apache Kafka on Kubernetes, for Applications. Not built.
+- Apache Kafka on Kubernetes, for Applications: not built and not offered. A product runs its events on its own NATS JetStream instance ([ADR-0041](adr/0041-product-events-on-an-own-jetstream-instance.md)); the chart values for that are the work of SVC-372, not merged yet.
 - Fabric: a data-integration and lakehouse product composed of the components above. Not built.
 - Relay: a communication product with mail, video, chat and WebRTC. Not built.
 
@@ -204,7 +204,7 @@ Keeping this honest is the only way to prevent the kind of doc/code drift that m
 
 ### Re-stamp cadence (added 2026-07-14)
 
-This file self-declares that it "wins" over every other doc — yet it once sat frozen at *Updated: 2026-05-20* for ~8 weeks while the platform moved to the Huawei kom4dc substrate, the 11-step cutover chain, and the Agenity Pillar-4 re-scope. A stale winner is worse than no winner. Standing rules:
+This file self-declares that it "wins" over every other doc — yet it once sat frozen at *Updated: 2026-05-20* for ~8 weeks while the platform moved to the Huawei kom4dc substrate, the self-sovereign cutover chain, and the Agenity Pillar-4 re-scope. A stale winner is worse than no winner. Standing rules:
 
 1. **Weekly re-stamp check**: [`docs/ledger/TRACKER.md`](ledger/TRACKER.md) must carry a weekly checklist row asserting `STATUS.md re-stamped ≤7 days` — the tracker refresh script greps this file's `**Updated:**` date and flips the row red past 7 days (wire this into the DoD-dashboard renderer when it moves into `scripts/`; until then the row is maintained by hand in the weekly sweep).
 2. **Same-commit date bump**: any PR that changes a status in this file updates the header `**Updated:**` date in the same commit.

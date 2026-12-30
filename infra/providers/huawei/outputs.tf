@@ -216,12 +216,13 @@ output "region_separation" {
 output "day2_facts" {
   description = "Facts of the unit modules: VPC, subnet, security group and k3s server address per region code, the key pair, the image and the prefix of resource names."
   value = {
-    network_ids_json        = jsonencode({ for r in var.regions : r.code => huaweicloud_vpc.region[r.code].id })
-    subnet_ids_json         = jsonencode({ for r in var.regions : r.code => huaweicloud_vpc_subnet.region[r.code].id })
-    security_group_ids_json = jsonencode({ for r in var.regions : r.code => huaweicloud_networking_secgroup.region[r.code].id })
-    keypair_name            = huaweicloud_kps_keypair.main.name
-    image_ref               = var.image_id
-    k3s_server_url          = jsonencode({ for r in var.regions : r.code => "https://${local.cp_primary_private_ip_by_region[r.code]}:6443" })
-    name_prefix             = local.name_prefix
+    network_ids_json              = jsonencode({ for r in var.regions : r.code => huaweicloud_vpc.region[r.code].id })
+    subnet_ids_json               = jsonencode({ for r in var.regions : r.code => huaweicloud_vpc_subnet.region[r.code].id })
+    security_group_ids_json       = jsonencode({ for r in var.regions : r.code => huaweicloud_networking_secgroup.region[r.code].id })
+    keypair_name                  = huaweicloud_kps_keypair.main.name
+    image_ref                     = var.image_id
+    control_plane_public_ips_json = jsonencode({ for r in var.regions : r.code => huaweicloud_vpc_eip.cp[r.code].address })
+    k3s_server_url                = jsonencode({ for r in var.regions : r.code => "https://${local.cp_primary_private_ip_by_region[r.code]}:6443" })
+    name_prefix                   = local.name_prefix
   }
 }

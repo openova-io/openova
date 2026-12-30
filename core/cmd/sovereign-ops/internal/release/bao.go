@@ -23,6 +23,9 @@ const kvMount = "secret"
 type store interface {
 	get(ctx context.Context, path string) (map[string]interface{}, error)
 	put(ctx context.Context, path string, data map[string]interface{}) error
+	// update writes what change makes of the value at path, and nothing when it
+	// makes nil. A value another writer changed meanwhile is read again.
+	update(ctx context.Context, path string, change func(map[string]interface{}) (map[string]interface{}, error)) error
 }
 
 type bao struct {
@@ -84,6 +87,43 @@ func (b *bao) put(ctx context.Context, path string, data map[string]interface{})
 	}
 	_, err = b.call(ctx, http.MethodPost, kvMount+"/data/"+path, body)
 	return err
+}
+
+func (b *bao) update(ctx context.Context, path string, change func(map[string]interface{}) (map[string]interface{}, error)) error {
+	for i := 0; ; i++ {
+		var held struct {
+			Data struct {
+				Data     map[string]interface{} `json:"data"`
+				Metadata struct {
+					Version int `json:"version"`
+				} `json:"metadata"`
+			} `json:"data"`
+		}
+		out, err := b.call(ctx, http.MethodGet, kvMount+"/data/"+path, nil)
+		if err != nil && !errors.Is(err, errNoValue) {
+			return err
+		}
+		if err == nil {
+			if err := json.Unmarshal(out, &held); err != nil || held.Data.Metadata.Version == 0 {
+				return fmt.Errorf("OpenBao answered GET %s/data/%s with no version of a KV value", kvMount, path)
+			}
+		}
+		next, err := change(held.Data.Data)
+		if err != nil || next == nil {
+			return err
+		}
+		body, err := json.Marshal(map[string]interface{}{"options": map[string]int{"cas": held.Data.Metadata.Version}, "data": next})
+		if err != nil {
+			return err
+		}
+		_, err = b.call(ctx, http.MethodPost, kvMount+"/data/"+path, body)
+		if err == nil || !strings.Contains(err.Error(), "check-and-set") {
+			return err
+		}
+		if i == 4 {
+			return ops.Transient(err)
+		}
+	}
 }
 
 // errNoValue is a 404 of OpenBao.

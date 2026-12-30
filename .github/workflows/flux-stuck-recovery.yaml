@@ -1,0 +1,159 @@
+name: Flux stuck-release recovery (live proof)
+
+# Proves against the real helm-controller that the recovery job of bp-flux
+# frees a HelmRelease that stands at Ready=Unknown although its Helm release
+# is deployed, and that it does so without a write on the release's spec
+# (SOV-651). The intent lock admits an update that leaves the spec as it is.
+#
+# The state is reproduced on the object: an installed release whose status
+# says Ready=Unknown since two hours and holds no history. The control step
+# shows first that the release does not free itself.
+#
+# This does NOT reproduce a controller that hangs inside one reconcile. No
+# annotation and no suspend frees that one: the leader-election settings of
+# the same chart make it rare, and a restart of the controller ends it.
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/flux-stuck-recovery.yaml'
+      - 'platform/flux/chart/**'
+      - 'scripts/helm-dep.sh'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    name: Stuck release is freed by a requested retry
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HR_NS: stuck-recovery
+      HR_NAME: probe
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.16.3
+
+      - name: Make the cluster
+        uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0, the commit of v1
+        # The same kind release and node image as preflight-bootstrap-kit.yaml.
+        with:
+          cluster_name: flux-stuck-recovery-${{ github.run_id }}
+          ignore_failed_clean: true
+          version: v0.33.0
+          node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+
+      - name: Set up the Flux CLI
+        uses: fluxcd/flux2/action@3fa784edd773d56630bb9f62645e08f70c2cff0a # v2.10.0
+        # The Flux release cloud-init installs, as in preflight-bootstrap-kit.yaml.
+        with:
+          version: 2.8.8
+
+      - name: Install Flux
+        run: flux install --network-policy=false
+
+      - name: Take recover.sh out of the rendered chart
+        run: |
+          bash scripts/helm-dep.sh build platform/flux/chart
+          mkdir -p "$RUNNER_TEMP/recovery"
+          helm template bp-flux platform/flux/chart \
+            --show-only templates/helm-release-stuck-recovery.yaml \
+            | kubectl create --dry-run=client -o json -f - \
+            | jq -r 'if .kind == "List" then .items[] else . end | select(.kind == "ConfigMap") | .data["recover.sh"]' \
+            > "$RUNNER_TEMP/recovery/recover.sh"
+          # The job mounts its threshold at /config; here it is a file beside
+          # the script. Nothing else of the script is changed.
+          grep -qF /config/stuck-threshold "$RUNNER_TEMP/recovery/recover.sh"
+          sed -i "s#/config/stuck-threshold#$RUNNER_TEMP/recovery/stuck-threshold#" \
+            "$RUNNER_TEMP/recovery/recover.sh"
+          echo 1m > "$RUNNER_TEMP/recovery/stuck-threshold"
+
+      - name: Install one small release
+        run: |
+          kubectl create namespace "$HR_NS"
+          kubectl apply -f - <<EOF
+          apiVersion: source.toolkit.fluxcd.io/v1
+          kind: HelmRepository
+          metadata:
+            name: podinfo
+            namespace: $HR_NS
+          spec:
+            interval: 1h
+            url: https://stefanprodan.github.io/podinfo
+          ---
+          apiVersion: helm.toolkit.fluxcd.io/v2
+          kind: HelmRelease
+          metadata:
+            name: $HR_NAME
+            namespace: $HR_NS
+          spec:
+            interval: 1h
+            chart:
+              spec:
+                chart: podinfo
+                version: 6.7.0
+                interval: 1h
+                sourceRef:
+                  kind: HelmRepository
+                  name: podinfo
+            values:
+              # No pod: the proof is about the release, not its workload.
+              replicaCount: 0
+          EOF
+          kubectl wait -n "$HR_NS" "hr/$HR_NAME" --for=condition=Ready --timeout=5m
+
+      - name: Note what is wanted
+        run: |
+          kubectl get hr -n "$HR_NS" "$HR_NAME" -o jsonpath='{.metadata.generation}' > "$RUNNER_TEMP/generation"
+          kubectl get hr -n "$HR_NS" "$HR_NAME" -o json | jq -S .spec > "$RUNNER_TEMP/spec.json"
+          echo "metadata.generation is $(cat "$RUNNER_TEMP/generation")"
+
+      - name: Make the release stuck
+        run: |
+          since=$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          kubectl patch hr -n "$HR_NS" "$HR_NAME" --subresource=status --type=merge -p '{"status":{"history":null,"conditions":[{"type":"Ready","status":"Unknown","reason":"Progressing","message":"left behind by a lost leader","lastTransitionTime":"'"$since"'"}]}}'
+
+      - name: Control, the release stays stuck without a request
+        run: |
+          sleep 60
+          ready=$(kubectl get hr -n "$HR_NS" "$HR_NAME" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
+          echo "Ready=$ready after 60 seconds without a request"
+          if [ "$ready" != Unknown ]; then
+            echo "::error::the release freed itself, so this run proves nothing about the recovery"
+            exit 1
+          fi
+
+      - name: Run recover.sh once
+        run: |
+          sh "$RUNNER_TEMP/recovery/recover.sh" | tee "$RUNNER_TEMP/recovery/out.txt"
+          grep -qF "RETRY REQUESTED $HR_NS/$HR_NAME " "$RUNNER_TEMP/recovery/out.txt"
+
+      - name: The release becomes Ready
+        run: |
+          kubectl wait -n "$HR_NS" "hr/$HR_NAME" --for=condition=Ready --timeout=3m
+          # The controller names the request it handled: it is ours.
+          asked=$(kubectl get hr -n "$HR_NS" "$HR_NAME" -o jsonpath='{.metadata.annotations.reconcile\.fluxcd\.io/requestedAt}')
+          handled=$(kubectl get hr -n "$HR_NS" "$HR_NAME" -o jsonpath='{.status.lastHandledReconcileAt}')
+          echo "asked=$asked handled=$handled"
+          [ -n "$asked" ] && [ "$asked" = "$handled" ]
+
+      - name: What is wanted did not change
+        run: |
+          generation=$(kubectl get hr -n "$HR_NS" "$HR_NAME" -o jsonpath='{.metadata.generation}')
+          echo "metadata.generation before=$(cat "$RUNNER_TEMP/generation") after=$generation"
+          [ "$generation" = "$(cat "$RUNNER_TEMP/generation")" ]
+          kubectl get hr -n "$HR_NS" "$HR_NAME" -o json | jq -S .spec | diff "$RUNNER_TEMP/spec.json" -
+
+      - name: Print the release, its events and the controller's log
+        if: failure()
+        run: |
+          kubectl get hr -n "$HR_NS" "$HR_NAME" -o yaml || true
+          kubectl get events -n "$HR_NS" --sort-by=.lastTimestamp || true
+          kubectl logs -n flux-system deployment/helm-controller --tail=200 || true

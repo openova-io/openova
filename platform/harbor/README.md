@@ -164,9 +164,11 @@ core:
 The chart renders `harbor-objectstorage-credentials` itself. A Secret supplied by
 hand under `existingSecret` holds the keys `REGISTRY_STORAGE_S3_ACCESSKEY`,
 `REGISTRY_STORAGE_S3_SECRETKEY` and `REGISTRY_STORAGE_S3_REGION` (the region of the
-bucket): Harbor's own database archives to the same object store with this
-Secret, and without the region key its archive fails (alert
-`DatabaseArchiveFailing`).
+bucket). Harbor's own database archives to the same object store with this
+Secret and mounts the region key, so **without that key the database does not
+start**, and the registry with it: the Pod of `harbor-pg` stays in
+`ContainerCreating` or `Init` with the event `FailedMount`. Add the key before an
+upgrade; when it comes later, the Pod starts by itself.
 
 ### Multi-region: a registry of its own in each region (ADR-0048)
 

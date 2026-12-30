@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	// DaemonSetName is the chart's step-04 DaemonSet.
+	// DaemonSetName is the DaemonSet of the chart's step registry-pivot.
 	DaemonSetName = "registry-pivot"
 
 	// FollowerStatusName is the status ConfigMap the copy of the DaemonSet in
@@ -49,7 +49,7 @@ const (
 	ackSuffix = ".registriesYaml"
 )
 
-// Pivoted returns the acks step 04 accepts: a re-run after upstream-flip finds
+// Pivoted returns the acks registry-pivot accepts: a re-run after upstream-flip finds
 // the nodes already at local-only. A fresh slice each call, so no caller can
 // change what another one accepts.
 func Pivoted() []string { return []string{AckV2, AckLocalOnly} }
@@ -233,7 +233,7 @@ func AwaitStatus(ctx context.Context, timeout time.Duration, regions RegionsFunc
 // Regions lists the regions whose nodes the registry pivot must prove: the
 // primary, and each follower named in the kubeconfig Secret the cutover's
 // steps mount (upstream-flip commits SOVEREIGN_CONSUME=local in every region
-// it names; step 03 put a registry-pivot DaemonSet in each follower that acks
+// it names; harbor-prewarm put a registry-pivot DaemonSet in each follower that acks
 // in FollowerStatusName). When the topology declares no region count, the
 // Secret names fewer followers than declared, or a kubeconfig gives no
 // client, that is reported as missing — never read as a single region.

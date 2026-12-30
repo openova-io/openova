@@ -48,7 +48,7 @@ func Register(r chi.Router, log *slog.Logger, factory func() *k8scache.Factory, 
 		if f == nil {
 			return nil, errors.New("the informer cache of the region clusters is not running")
 		}
-		return countImages(regions, f)
+		return countImages(regions, f.Scope(""))
 	}
 	cfg, err := gitConfig(getenv)
 	if err == nil {
@@ -102,9 +102,13 @@ func newRuns(log *slog.Logger, factory func() *k8scache.Factory, getenv func(str
 	rt := &Runs{Bus: bus, Log: log, FQDN: strings.TrimSpace(getenv("SOVEREIGN_FQDN")), Now: time.Now}
 	rt.Clusters = func() []string {
 		if f := factory(); f != nil {
-			return f.Clusters()
+			return f.OwnFirst()
 		}
 		return nil
+	}
+	rt.IsChild = func(id string) bool {
+		f := factory()
+		return f != nil && f.IsChild(id)
 	}
 	rt.List = func(cluster, kind string) ([]*unstructured.Unstructured, error) {
 		f := factory()

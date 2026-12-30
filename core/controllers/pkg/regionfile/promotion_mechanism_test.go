@@ -59,6 +59,30 @@ func TestDeclarePromotionMechanism(t *testing.T) {
 	}
 }
 
+// A failed upgrade of a region that has just become the Primary is tried again,
+// never rolled back to the values that make its database a replica.
+func TestRetryUpgradesWithoutRollback(t *testing.T) {
+	multi := hr(topo("active-hot-standby"))
+	_ = unstructured.SetNestedField(multi.Object, int64(3), "spec", "upgrade", "remediation", "retries")
+	single := hr(topo("singleton"))
+	plain := hr(map[string]interface{}{"replicas": int64(1)})
+	n, err := RetryUpgradesWithoutRollback([]*unstructured.Unstructured{multi, single, plain})
+	if err != nil || n != 1 {
+		t.Fatalf("changed=%d err=%v, want 1", n, err)
+	}
+	if s, _, _ := unstructured.NestedString(multi.Object, "spec", "upgrade", "strategy", "name"); s != "RetryOnFailure" {
+		t.Errorf("multi-region upgrade strategy = %q, want RetryOnFailure", s)
+	}
+	for name, o := range map[string]*unstructured.Unstructured{"singleton": single, "no contract": plain} {
+		if _, found, _ := unstructured.NestedMap(o.Object, "spec", "upgrade", "strategy"); found {
+			t.Errorf("%s: the upgrade strategy changed", name)
+		}
+	}
+	if n, _ := RetryUpgradesWithoutRollback([]*unstructured.Unstructured{multi}); n != 0 {
+		t.Errorf("not idempotent: %d", n)
+	}
+}
+
 func TestDisableDestructiveInstallRemediation(t *testing.T) {
 	multi := hr(topo("active-hot-standby"))
 	_ = unstructured.SetNestedField(multi.Object, int64(3), "spec", "install", "remediation", "retries")

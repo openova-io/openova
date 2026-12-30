@@ -20,7 +20,7 @@
 #       trigger condition is much rarer.
 #   (2) RECOVERY: a CronJob that detects HRs stuck in Ready=Unknown for
 #       >threshold where the underlying Helm release is Status=deployed,
-#       and force-toggles spec.suspend to recover.
+#       and asks helm-controller for a retry without touching its spec.
 #
 # Usage: bash tests/leader-election-and-recovery.sh [CHART_DIR]
 
@@ -34,8 +34,8 @@ echo "[leader-election-925] CHART_DIR=$CHART_DIR"
 
 # Ensure dependencies are built so helm template works.
 if [ ! -d "$CHART_DIR/charts" ] || [ -z "$(ls -A "$CHART_DIR/charts" 2>/dev/null)" ]; then
-  ( cd "$CHART_DIR" && helm dependency build >"$TMP/dep-build.log" 2>&1 ) || {
-    echo "FAIL: helm dependency build failed:" >&2
+  bash "$(cd "$(dirname "$0")/../../../.." && pwd)/scripts/helm-dep.sh" build "$CHART_DIR" >"$TMP/dep-build.log" 2>&1 || {
+    echo "FAIL: the build of the chart's dependencies failed:" >&2
     cat "$TMP/dep-build.log" >&2
     exit 1
   }
@@ -160,7 +160,7 @@ echo "  PASS: stuckThreshold operator override flows through"
 # The recovery script must include the second detection branch added in
 # bp-flux 1.2.3 (TBD-A66 / issue #1989): HRs where Ready=Unknown but
 # `.status.history[0].status=deployed` get a direct status-subresource
-# patch instead of suspend-toggle (which doesn't work on slow-secondary-
+# patch instead of a requested retry (which doesn't work on slow-secondary-
 # CP apiserver-flap stuck state).
 echo "[leader-election-925] Case 7: TBD-A66 deployed-but-unknown-Ready branch present in recovery script"
 # 7a — the ConfigMap script references the history[0].status check.
@@ -242,4 +242,29 @@ if ! grep -q 'mktemp /tmp/a66-patch-err' "$TMP/render.yaml"; then
 fi
 echo "  PASS: stderr is captured via mktemp under /tmp"
 
-echo "[leader-election-925] All issue #925 + TBD-A66 + TBD-A66-followup #1995 mitigation gates green."
+# ── Case 9 — SOV-651: the recovery asks for a retry, never writes a spec ──
+# The spec of a HelmRelease has one writer; the intent lock refuses any
+# other. The recovery sets helm-controller's own two annotations instead.
+echo "[leader-election-925] Case 9: SOV-651 recovery asks for a retry and writes no spec"
+script_doc=$(grep -l '^  name: bp-flux-stuck-hr-recovery-script$' "$TMP/docs"/*.yaml || true)
+if [ -z "$script_doc" ] || ! grep -q '^  recover.sh: |$' "$script_doc"; then
+  echo "FAIL: could not locate recover.sh in the rendered ConfigMap." >&2
+  exit 1
+fi
+# 9a — no patch of a spec, by any key of it.
+if grep -nE '"spec"[[:space:]]*:|/spec/' "$script_doc" >&2; then
+  echo "FAIL: recovery script writes the spec of a HelmRelease (the intent lock refuses it)." >&2
+  exit 1
+fi
+echo "  PASS: recovery script holds no patch of a spec"
+# 9b — both annotations, in one patch with one token.
+retry_patch=$(grep -F 'kubectl patch hr' "$script_doc" | grep -F '"metadata":{"annotations":{' || true)
+for annotation in requestedAt resetAt; do
+  if ! grep -qF "\"reconcile.fluxcd.io/${annotation}\":\"'\"\$RETRY_TOKEN\"'\"" <<<"$retry_patch"; then
+    echo "FAIL: recovery script does not set reconcile.fluxcd.io/${annotation} to the retry token." >&2
+    exit 1
+  fi
+done
+echo "  PASS: requestedAt and resetAt are set in one patch with one token"
+
+echo "[leader-election-925] All issue #925 + TBD-A66 + TBD-A66-followup #1995 + SOV-651 mitigation gates green."

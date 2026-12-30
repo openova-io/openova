@@ -250,7 +250,7 @@ func TestApplyOrgUpdate_APlanOfTheOfferIsStoredAsItsSlug(t *testing.T) {
 	for in, want := range map[string]string{"plan.M": "m", "s": "s"} {
 		row := &store.Tenant{Name: "Old", PlanID: oldCatalogID}
 		rec := httptest.NewRecorder()
-		if !h.applyOrgUpdate(context.Background(), rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr(in)}) {
+		if !updateRow(h, rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr(in)}) {
 			t.Fatalf("plan_id %q of the offer was refused: %d %s", in, rec.Code, rec.Body.String())
 		}
 		if row.PlanID != want || row.Name != "New" {
@@ -270,7 +270,7 @@ func TestApplyOrgUpdate_AnUnknownPlanIs422AndNothingIsWritten(t *testing.T) {
 		row := &store.Tenant{Name: "Old", PlanID: "s"}
 		before := *row
 		rec := httptest.NewRecorder()
-		if h.applyOrgUpdate(context.Background(), rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr(in)}) {
+		if updateRow(h, rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr(in)}) {
 			t.Fatalf("plan_id %q is not a plan of the offer and the update went on", in)
 		}
 		if rec.Code != http.StatusUnprocessableEntity {
@@ -300,7 +300,7 @@ func TestApplyOrgUpdate_AnUnreachableOfferIs502AndNothingIsWritten(t *testing.T)
 		row := &store.Tenant{Name: "Old", PlanID: oldCatalogID}
 		before := *row
 		rec := httptest.NewRecorder()
-		if h.applyOrgUpdate(context.Background(), rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr("s")}) {
+		if updateRow(h, rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr("s")}) {
 			t.Fatalf("%s: the update went on without the offer", name)
 		}
 		if rec.Code != http.StatusBadGateway {
@@ -310,4 +310,14 @@ func TestApplyOrgUpdate_AnUnreachableOfferIs502AndNothingIsWritten(t *testing.T)
 			t.Fatalf("%s: the record changed on a refusal: %+v", name, *row)
 		}
 	}
+}
+
+// updateRow is what UpdateOrg does with a body: the plan is checked, and only
+// then the fields are applied to the record.
+func updateRow(h *Handler, rec *httptest.ResponseRecorder, row *store.Tenant, body orgUpdate) bool {
+	planID, ok := h.checkOrgPlan(context.Background(), rec, body)
+	if ok {
+		body.applyTo(row, planID)
+	}
+	return ok
 }

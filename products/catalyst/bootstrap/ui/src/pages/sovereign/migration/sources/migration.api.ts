@@ -51,6 +51,15 @@ export interface MigrationObject {
 export const NOT_ALLOWED = 'You are not allowed to do this.'
 export const TRY_AGAIN = 'The change cannot be committed right now. Try again in a moment.'
 
+/** The refusal code of the migration routes on a Sovereign without bp-vm-migration; the lists below take it too. */
+export const NOT_INSTALLED = 'migration-not-installed'
+
+/**
+ * The k8s list answers in plain text for a kind the cluster does not serve. A
+ * cluster it does not know is another fault with a similar text.
+ */
+const KIND_NOT_SERVED = /^k8scache: kind "[^"]*" not registered\s*$/
+
 export class MigrationError extends Error {
   readonly status: number
   readonly code: string
@@ -134,6 +143,9 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!res.ok) {
+    if (res.status === 404 && KIND_NOT_SERVED.test(text)) {
+      throw new MigrationError(404, NOT_INSTALLED, 'Migration is not installed on this Sovereign.')
+    }
     const b = (body && typeof body === 'object' ? body : {}) as Refusal
     throw new MigrationError(res.status, typeof b.error === 'string' ? b.error : `http-${res.status}`, refusalSentence(res.status, b))
   }

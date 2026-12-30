@@ -440,9 +440,9 @@ images:
     # new chart emits only the new name, so handoverSigner never
     # initialises and /api/v1/auth/pin/issue returns 503 "handover
     # signer unavailable". ff778a36 reads both names with fallback.
-    tag: "28b6b46"
+    tag: "3fa92a2"
   catalystUi:
-    tag: "28b6b46"
+    tag: "3fa92a2"
   # 2026-08-11 (#5451): marketplaceApi / console / admin were ALL frozen at
   # "3c2f7e4" (2026-04-28) for three and a half months. Their build workflows
   # sed-ed the `image:` line of their chart template; 83ec889f0 (PR #580,
@@ -462,7 +462,7 @@ images:
   # scripts/check-image-pin-writer-targets.sh gates the writer→pin coupling and
   # scripts/check-controller-image-tag-freshness.sh now covers these pins too.
   console:
-    tag: "34caf63"
+    tag: "3fa92a2"
   # Admin pod has a separate tag from the orgTag bundle because the admin
   # image build is decoupled from the Organization microservices CI run — when
   # orgTag is bumped, admin may not have published for that SHA. Caught
@@ -512,7 +512,7 @@ images:
   # templates/org-services/marketplace.yaml, which now honours global.imageRegistry
   # for the #4885 cutover step-07 pivot (mirrors the 9 templated org-services
   # siblings + ui-deployment.yaml's #4563 split).
-  marketplaceTag: "fe646e9"
+  marketplaceTag: "3fa92a2"
 
 # ─── Runtime service coordinates (qa-loop iter-1, cluster
 # `catalyst-runtime-config-missing`) ────────────────────────────────────
@@ -675,7 +675,7 @@ controllers:
       # re-apply, NOT the sweep). 89993b2 is a direct DESCENDANT of b23af68 so it
       # CONTAINS the #4393 Guaranteed-QoS LimitRange fix AS WELL AS #4455 + #4462.
       # Durable fix to the deploy-bump whole-file clobber tracked in #4464.
-      tag: "fe646e9"
+      tag: "3fa92a2"
       pullPolicy: IfNotPresent
     replicas: 1
     leaderElection:
@@ -768,8 +768,8 @@ controllers:
     fluxGiteaSecretRef: "openova-org-tenants-git-auth"
     # MIRROR-EVERYTHING (#3760, Refs #3376 #3754 — hw158 funnel blocker)
     # ---------------------------------------------------------------------
-    # The Sovereign-local Harbor host the per-Org vCluster images pull
-    # through (proxy-cache). vcluster 0.33.x renders TWO ghcr.io images in
+    # The registry host the per-Org vCluster images pull through until the
+    # cutover (proxy-cache). vcluster 0.33.x renders TWO ghcr.io images in
     # the StatefulSet initContainers — the `loft-sh/kubernetes` k8s distro
     # AND the `loft-sh/vcluster-oss` syncer — both of which the
     # harbor-proxy-pull Kyverno ClusterPolicy (Enforce) DENIES because they
@@ -778,9 +778,10 @@ controllers:
     # platform's own bp-dmz/mgmt/rtz-vcluster charts (proven live: without
     # this the StatefulSet is blocked at `/spec/template/spec/initContainers/
     # 0/image/` and the customer's purchased app never runs). Default
-    # `harbor.openova.io` for bootstrap; cutover Step-04 (ADR-0002) flips a
-    # per-Sovereign overlay to `harbor.<sovereign-fqdn>` post-handover. Per
-    # Inviolable Principle #4 it stays operator-overridable.
+    # `harbor.openova.io`, the origin's. After the cutover the controllers and
+    # the API take the Sovereign's own host from flux-system/sovereign-variables
+    # whatever stands here; nothing changes this value. Per Inviolable
+    # Principle #4 it stays operator-overridable.
     vclusterImageRegistry: "harbor.openova.io"
     # The exact version of the bp-vcluster chart of every per-Org vCluster HelmRelease
     # (env CATALYST_VCLUSTER_CHART_VERSION). Never a range: a range lets each
@@ -842,7 +843,7 @@ controllers:
       # 0c717f6 (2026-07-02, #4685) — freshness sweep: 8c532a7 had drifted 311
       # commits behind latest GHCR (0c717f6), surfaced the moment #4685 un-masked
       # the blanket false-red. Image published + main-reachable (verified).
-      tag: "e9378ce"
+      tag: "3fa92a2"
       pullPolicy: IfNotPresent
     replicas: 1
     leaderElection:
@@ -897,7 +898,7 @@ controllers:
       # 6d7aacd (2026-06-24, #4236) — freshness sweep on the funnel pool-DNS PR:
       # 34ff594 had drifted 183 commits behind latest GHCR (no code change here,
       # just clearing the staleness gate so the chart ships the current binary).
-      tag: "fe646e9"
+      tag: "3fa92a2"
       pullPolicy: IfNotPresent
     replicas: 1
     leaderElection:
@@ -1045,7 +1046,7 @@ services:
       # SHA. Auto-bump didn't fire because the catalyst-catalog-image-
       # built repository_dispatch hop isn't wired into catalyst-build.yaml's
       # sweep step (same #2851 class of bug — followup tracked).
-      tag: "cf0f3cd"
+      tag: "3fa92a2"
       pullPolicy: IfNotPresent
     replicas: 1
     # Gitea endpoint — empty defaults to in-cluster Service URL.
@@ -1219,8 +1220,8 @@ agentTokens:
 provisioner:
   egressCIDRs: []
   defaultAdminCIDRs: []
-  nodeContentDigest: "sha256:d278335b21c436951956528d959c983721eb1b444c8f01ed978157c9cd93fb43"
-  nodeContentVersion: "v1.35.10-k3s1-6"
+  nodeContentDigest: "sha256:954e15e3f783f7f12e4a9149cf99247c99a4e641d8445a46d07ae037dbbd32d5"
+  nodeContentVersion: "v1.35.10-k3s1-7"
 
 # ─── catalyst-api runtime config ──────────────────────────────────────────
 # Knobs the api-deployment.yaml template threads as env vars. Empty values
@@ -1402,6 +1403,23 @@ catalystApi:
   # convergence Pod (priority 0) and below the system-cluster-critical /
   # system-node-critical band (2_000_000_000+) so kube-system add-ons still win.
   priorityClassValue: 100000000
+  # ── No autoscaler, a modest processor request (SVC-620) ─────────────────
+  # The API has one writer and no leader election, so one replica is all there
+  # is (templates/api-hpa.yaml). An autoscaler with a maximum of one never
+  # acts, and nothing reads the figure it publishes: it is off.
+  hpa:
+    enabled: false
+  # The request is what a worker must have free before the API starts, not what
+  # the API may use: the limit stays 2000m. The strategy is Recreate, so a
+  # request that no worker has free leaves the Sovereign without its API after
+  # a roll. The smallest worker offered has 2 vCPU, and the pods of every node
+  # run on it too: the request stays within a quarter of it
+  # (tests/api-single-writer-dr-contract.sh reads the size from
+  # infra/providers/*/profile.yaml). Slot 13 sets it from
+  # CATALYST_API_CPU_REQUEST.
+  resources:
+    requests:
+      cpu: 250m
   # OpenBao address for the bare-URL SSO shim (#3374). Rendered into
   # CATALYST_OPENBAO_ADDR on Sovereign installs only (gated on
   # global.sovereignFQDN in api-deployment.yaml). Empty = the address of
@@ -1799,7 +1817,7 @@ orgPostgres:
     # Step-04's containerd mirror redirects harbor.openova.io → local Harbor.
     # The tag is set separately via pgVersion.
     imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
-    pgVersion: "16"                 # tracks contabo data/postgresql.yaml + ADR-0003
+    pgVersion: "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a" # one version, never a floating tag; major 16 per ADR-0003
     database: org_auth              # primary DB owned by the `org` user; secondary DBs below
     owner: org                      # role name + secret username
     # Secondary DBs created via postInitApplicationSQL (1.4.4 — added
@@ -2153,6 +2171,8 @@ orgServices:
     # per-Org public route).
     tenantParentDomain: ""
     # seededPoolDomains (SOV-330): the pool domains the parent seeds (global.orgPoolDomains).
+    # The tenant, provisioning and domain services read one pool; the storefront
+    # offers exactly that pool and an order outside it is refused.
     seededPoolDomains: omani.homes,omani.rest,omani.trade,omani.works
 
 # ─── Catalog (qa-loop iter-16 Fix #65) ─────────────────────────────────

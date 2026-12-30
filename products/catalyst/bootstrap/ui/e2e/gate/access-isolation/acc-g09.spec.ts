@@ -19,9 +19,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { APIRequestContext, BrowserContext, Page } from '@playwright/test'
-import { test, expect, consoleURL, hostURL, openHost, pressInCanvas, typeIntoCanvas } from '../fixtures.ts'
-import { deleteOrg, mintSession, selfId, sessionContext, until, waitGone, whoami } from '../organizations/lib.ts'
-import { apply, kubectl, read } from '../access/helpers.ts'
+import { expect, consoleURL, hostURL, openHost, pressInCanvas, typeIntoCanvas } from '../fixtures.ts'
+import { mintSession, selfId, sessionContext, whoami } from '../organizations/lib.ts'
+import { apply, askOrganization, databaseReady, kubectl, organizationDone, read, test } from '../access/helpers.ts'
+import { LATE } from '../checks.ts'
+import { ownSlug } from '../own-organization.ts'
 
 const REGION = 'a' // the access controller runs in the primary region only (decision A21)
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../..')
@@ -29,7 +31,6 @@ const FIXTURE = join(REPO_ROOT, 'tests/acceptance/sovereign/fixtures/access/g09/
 const CHART = join(REPO_ROOT, 'platform/postgres/chart/Chart.yaml')
 const FLUX = '--as=system:serviceaccount:flux-system:kustomize-controller'
 const CLUSTER = 'acc-g09-pg'
-const LABEL = 'acc-check=acc-g09'
 // The network area's dial image (tests/acceptance/sovereign/internal/suite/sec_probe.go, secProbeImage, the tag
 // alpine:3.20), pinned to the digest of alpine:3.20 that core/controllers/access/Containerfile names.
 const DIAL_IMAGE = 'harbor.openova.io/proxy-dockerhub/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc'
@@ -131,15 +132,15 @@ async function dial(ns: string, pod: string, container: string, to: Array<[strin
   return { outcomes: keys.map((k) => outcome(v.get(`${k}_rc`), v.get(`${k}_out`))), log: log.trim() }
 }
 
-test('ACC-G09 Organization isolation: an identity of Organization A sees no target, grant or session of Organization B through the console API, a grant in A naming the target of B is Invalid with TargetNotFound, a reviewer of A cannot read a manifest under org/<B>/, and a session pod of A cannot reach the database of B: the dial from its ephemeral container times out', async ({ page, browser, signIn }) => {
+test('ACC-G09 Organization isolation: an identity of Organization A sees no target, grant or session of Organization B through the console API, a grant in A naming the target of B is Invalid with TargetNotFound, a reviewer of A cannot read a manifest under org/<B>/, and a session pod of A cannot reach the database of B: the dial from its ephemeral container times out', { tag: LATE }, async ({ page, browser, signIn, removeAtEnd }) => {
   test.setTimeout(80 * 60_000)
-  const stamp = Date.now().toString(36)
-  const run = `g09${stamp}`
+  const now = Date.now()
+  const run = `g09${now.toString(36)}`
   const version = /^version:\s*(\S+)\s*$/m.exec(readFileSync(CHART, 'utf8'))?.[1]
   expect(version, 'the version of bp-postgres in platform/postgres/chart/Chart.yaml').toMatch(/^\d+\.\d+\.\d+$/)
   const me = (await whoami(page)).email
   expect(me, 'the run user has an address').toMatch(/@/)
-  const org = (label: 'A' | 'B', reviewers: string): Org => ({ label, slug: `acc-g09-${label.toLowerCase()}-${stamp}`,
+  const org = (label: 'A' | 'B', reviewers: string): Org => ({ label, slug: ownSlug(label === 'A' ? 'g09-a' : 'g09-b', now),
     target: `g09-${label.toLowerCase()}-db`, reviewers, file: '', id: '', namespace: '', session: '', uid: '', prefix: '' })
   const a = org('A', '[sovereign-viewers]')
   const b = org('B', '[sovereign-admins]')
@@ -150,8 +151,6 @@ test('ACC-G09 Organization isolation: an identity of Organization A sees no targ
       targetRef: { name: target }, subject: { email: subject.toLowerCase() }, account: 'ro',
       reason: 'Gate check ACC-G09, Organization isolation', window: { notBefore: at(-1), notAfter: at(45) },
       approvals: [{ by: 'acc-g09-approver@example.org', at: at(-1) }] } })
-  const jsonpath = async (o: Org, kind: string, name: string, path: string) =>
-    (await kubectl(REGION, ['-n', o.namespace, 'get', kind, name, '-o', `jsonpath={${path}}`])).trim()
   // The address of the primary instance of an Organization, read with the pod asserted Ready at that moment: a timeout
   // towards an instance that does not listen proves nothing (ACC-G05 refuses such a dial for that reason).
   const primaryIP = async (o: Org) => {
@@ -200,29 +199,11 @@ test('ACC-G09 Organization isolation: an identity of Organization A sees no targ
   }
 
   let ctxA: BrowserContext | undefined
-  let passed = false
   try {
+    for (const o of orgs) removeAtEnd(o.slug)
     // The two Organizations, through the console API, as the network area's isolation journey creates them.
-    for (const o of orgs) {
-      const r = await page.request.post(consoleURL('/api/v1/organizations'), { headers: { 'Content-Type': 'application/json' },
-        data: { subdomain: o.slug, admin_email: `${o.slug}@acceptance.invalid`, kind: 'internal', plan_slug: 'm' }, timeout: 120_000 })
-      expect(r.status(), `POST /api/v1/organizations (${o.label}, ${o.slug}): ${(await r.text()).slice(0, 300)}`).toBe(202)
-      const v = (await r.json()) as { org_tenant_id?: string; tenant_namespace?: string }
-      o.id = v.org_tenant_id ?? ''
-      o.namespace = v.tenant_namespace ?? ''
-      expect([o.id, o.namespace], `the id and the tenant namespace of ${o.label}`).toEqual([expect.stringMatching(/./), expect.stringMatching(/./)])
-    }
-    for (const o of orgs) {
-      const state = await until(`the Organization ${o.slug} done or failed`, async () => {
-        const r = await page.request.get(consoleURL(`/api/v1/organizations/${encodeURIComponent(o.id)}`), { headers: { Accept: 'application/json' }, timeout: 120_000 })
-        if (r.status() !== 200) return null
-        const v = (await r.json()) as { state?: string; last_error?: string }
-        return v.state === 'done' || v.state === 'failed' ? v : null
-      }, 30 * 60_000, 10_000)
-      expect(state, `the Organization ${o.label} (${o.slug})`).toMatchObject({ state: 'done' })
-      expect((await kubectl(REGION, ['get', 'namespace', o.namespace, '-o', 'jsonpath={.metadata.labels.openova\\.io/organization}'])).trim(),
-        `the Organization of the namespace ${o.namespace}`).toBe(o.slug)
-    }
+    for (const o of orgs) Object.assign(o, await askOrganization(page, o.slug))
+    for (const o of orgs) await organizationDone(page, REGION, o.slug, o.id)
 
     // The database and its target in each Organization.
     for (const o of orgs) {
@@ -235,11 +216,7 @@ test('ACC-G09 Organization isolation: an identity of Organization A sees no targ
       await kubectl(REGION, [FLUX, 'apply', '--server-side', '--field-manager=acc-g09', '-l', 'acc-g09/part=database', '-f', o.file])
     }
     for (const o of orgs) {
-      await expect.poll(async () => [
-        await jsonpath(o, 'helmrelease', CLUSTER, '.status.conditions[?(@.type=="Ready")].status'),
-        await jsonpath(o, 'clusters.postgresql.cnpg.io', CLUSTER, '.status.readyInstances'),
-        (await kubectl(REGION, ['-n', o.namespace, 'get', 'jobs', '-l', `secrets.openova.io/db-cluster=${CLUSTER}`, '-o', 'jsonpath={.items[*].status.succeeded}'])).trim(),
-      ], { message: `${o.label}: the release Ready, its one instance ready and its OpenBao binder done`, timeout: 600_000 }).toEqual(['True', '1', '1'])
+      await expect.poll(() => databaseReady(REGION, o.namespace, CLUSTER), { message: `${o.label}: the release Ready, its one instance ready and its OpenBao binder done`, timeout: 600_000 }).toEqual(['True', '1', '1'])
       await kubectl(REGION, [FLUX, 'apply', '--server-side', '--field-manager=acc-g09', '-l', 'acc-g09/part=target', '-f', o.file])
       await expect.poll(async () => (await read(REGION, 'accesstarget', o.target, o.namespace))?.status?.conditions?.find((c) => c.type === 'Ready')?.status,
         { message: `the target of ${o.label} Ready`, timeout: 120_000 }).toBe('True')
@@ -344,32 +321,7 @@ test('ACC-G09 Organization isolation: an identity of Organization A sees no targ
     const moved = a.prefix.replace(`org/${a.slug}/`, `org/${b.slug}/`)
     const aUnderB = await manifest(a.uid, moved)
     expect([aUnderB.status, aUnderB.error], `the manifest of A asked under ${moved}`).toEqual([404, 'not-found'])
-    passed = true
   } finally {
-    const left: string[] = []
-    for (const o of orgs.filter((x) => x.namespace !== '')) {
-      try {
-        await kubectl(REGION, [FLUX, '-n', o.namespace, 'delete', 'accessgrants,accesstargets,ciliumnetworkpolicies,helmreleases',
-          '-l', LABEL, '--ignore-not-found', '--wait=false'])
-      } catch (e) {
-        left.push(String(e))
-      }
-    }
-    for (const o of orgs) {
-      try {
-        await deleteOrg(page, o.slug)
-      } catch (e) {
-        left.push(`delete the Organization ${o.slug}: ${String(e)}`)
-      }
-    }
-    for (const o of orgs) {
-      try {
-        await waitGone(o.slug, 15 * 60_000)
-      } catch (e) {
-        left.push(String(e))
-      }
-    }
     await ctxA?.close()
-    if (passed) expect(left, 'what the check could not delete').toEqual([])
   }
 })

@@ -62,7 +62,7 @@ func session() recording.Manifest {
 func built(t *testing.T, st *recordingtest.Store, sv recording.SignVerifier, m recording.Manifest) []byte {
 	t.Helper()
 	before := len(st.Versions(prefix + recording.ManifestKey))
-	b, sig, err := recording.Seal(ctx, st, sv, prefix, "", &m, retain)
+	b, sig, err := recording.Seal(ctx, st, sv, prefix, "", nil, &m, retain)
 	if !errors.Is(err, recording.ErrUnrecorded) || sig != "" || len(b) == 0 || len(st.Versions(prefix+recording.ManifestKey)) != before {
 		t.Fatalf("a seal whose digest is not recorded: %v, %q, %d bytes", err, sig, len(b))
 	}
@@ -74,7 +74,7 @@ func built(t *testing.T, st *recordingtest.Store, sv recording.SignVerifier, m r
 func seal(t *testing.T, st *recordingtest.Store, sv recording.SignVerifier) ([]byte, string) {
 	t.Helper()
 	m := session()
-	b, sig, err := recording.Seal(ctx, st, sv, prefix, recording.Digest(built(t, st, sv, session())), &m, retain)
+	b, sig, err := recording.Seal(ctx, st, sv, prefix, recording.Digest(built(t, st, sv, session())), nil, &m, retain)
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestSeal(t *testing.T) {
 	st, signer := recorded(t), recordingtest.NewSigner()
 	b, sig := seal(t, st, signer)
 	m := session()
-	again, sig2, err := recording.Seal(ctx, st, signer, prefix, recording.Digest(b), &m, retain)
+	again, sig2, err := recording.Seal(ctx, st, signer, prefix, recording.Digest(b), nil, &m, retain)
 	if err != nil || !bytes.Equal(again, b) || sig2 != sig {
 		t.Fatalf("sealed again: %v, %q", err, sig2)
 	}
@@ -120,14 +120,14 @@ func TestSealResumes(t *testing.T) {
 	digest := recording.Digest(built(t, st, signer, session()))
 	signer.Fail = errors.New("openbao is down")
 	m := session()
-	if _, _, err := recording.Seal(ctx, st, signer, prefix, digest, &m, retain); err == nil {
+	if _, _, err := recording.Seal(ctx, st, signer, prefix, digest, nil, &m, retain); err == nil {
 		t.Fatal("a seal without a signature succeeded")
 	}
 	first := st.Versions(prefix + recording.ManifestKey)
 	signer.Fail = nil
 	m = session()
 	m.Target.DisplayName = "Renamed"
-	b, _, err := recording.Seal(ctx, st, signer, prefix, digest, &m, retain.Add(time.Hour))
+	b, _, err := recording.Seal(ctx, st, signer, prefix, digest, nil, &m, retain.Add(time.Hour))
 	if err != nil || len(first) != 1 || string(b) != string(first[0].Body) || m.Target.DisplayName != "Shell" {
 		t.Fatalf("resumed seal: %v, %q, kept %+v", err, b, m.Target)
 	}
@@ -190,7 +190,7 @@ func TestSealTampered(t *testing.T) {
 			sigs = 1
 		}
 		m := session()
-		got, sig, err := recording.Seal(ctx, st, r, prefix, digest, &m, retain)
+		got, sig, err := recording.Seal(ctx, st, r, prefix, digest, nil, &m, retain)
 		var ie *recording.IntegrityError
 		if !errors.As(err, &ie) || !ie.Tampered || got != nil || sig != "" || len(st.Versions(prefix+recording.SignatureKey)) != sigs {
 			t.Errorf("%s: %v, %q, %d signatures", name, err, sig, len(st.Versions(prefix+recording.SignatureKey)))
@@ -202,7 +202,7 @@ func TestSealTampered(t *testing.T) {
 	st, m := recorded(t), session()
 	m.KeyVersion = 2
 	digest := recording.Digest(built(t, st, r, m))
-	if _, _, err := recording.Seal(ctx, st, r, prefix, digest, &m, retain); err == nil || len(st.Versions(prefix+recording.SignatureKey)) != 0 {
+	if _, _, err := recording.Seal(ctx, st, r, prefix, digest, nil, &m, retain); err == nil || len(st.Versions(prefix+recording.SignatureKey)) != 0 {
 		t.Errorf("signed with version 1 for a manifest of version 2: %v", err)
 	}
 }
@@ -223,7 +223,7 @@ func TestSealRefuses(t *testing.T) {
 		change(st)
 		m := session()
 		var ie *recording.IntegrityError
-		if _, _, err := recording.Seal(ctx, st, recordingtest.NewSigner(), prefix, "", &m, retain); !errors.As(err, &ie) {
+		if _, _, err := recording.Seal(ctx, st, recordingtest.NewSigner(), prefix, "", nil, &m, retain); !errors.As(err, &ie) {
 			t.Errorf("%s: sealed (%v)", name, err)
 		}
 		if len(st.Versions(prefix+recording.ManifestKey)) != 0 {

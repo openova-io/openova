@@ -23,8 +23,11 @@ Ready=Unknown for 10+ minutes → blocked bootstrap-kit Kustomization →
 blocked sovereign-tls Kustomization → cilium-gateway never deployed →
 every HTTPRoute returned TLS handshake failure.
 
-Recovery: suspend-toggle. Detects via `helm release secret label
-status=deployed` + Ready=Unknown for >threshold.
+Recovery: ask helm-controller for one retry, with its own annotations
+`reconcile.fluxcd.io/requestedAt` + `reconcile.fluxcd.io/resetAt` (one
+token). Detects via `helm release secret label status=deployed` +
+Ready=Unknown for >threshold. The job never writes the spec of a release:
+what is wanted has one writer, and the intent lock refuses any other.
 
 (B) TBD-A66 / ISSUE #1989 — slow secondary CP apiserver-flap recovery
     -----------------------------------------------------------------
@@ -33,7 +36,7 @@ canonical walk) apiserver flaps during the bootstrap cascade. helm-
 controller completes the install — the HR's OWN
 `.status.history[0].status` transitions to "deployed" — but the
 apiserver write that flips `.status.conditions[type=Ready]` from
-Unknown → True is lost. suspend-toggling (branch A) does NOT recover
+Unknown → True is lost. A retry (branch A) does NOT recover
 this state because helm-controller's "is the release in storage?"
 short-circuit returns yes on the next reconcile, so it never re-
 evaluates Ready.
@@ -107,10 +110,10 @@ rules:
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
     verbs: ["get", "list", "watch"]
-  # Patch spec.suspend on stuck HRs to force re-evaluation (issue #925
-  # branch). Cluster-wide because tenant HRs live in tenant namespaces.
-  # Also `patch` here covers metadata-only patches like our audit
-  # annotation `stuck-hr-recovery.openova.io/auto-corrected-at`.
+  # Patch metadata.annotations of stuck HRs to ask helm-controller for a
+  # retry (issue #925 branch). Cluster-wide because Organization HRs live
+  # in their own namespaces. The same verb covers our audit annotation
+  # `stuck-hr-recovery.openova.io/auto-corrected-at`.
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
     verbs: ["patch"]
@@ -176,7 +179,8 @@ data:
     #     helm-controller lost leadership mid-install. The Helm release
     #     SECRET shows Status=deployed (storage write committed by the
     #     previous leader) but the Ready condition was never flipped.
-    #     Fix: toggle spec.suspend=true → false to force re-evaluation.
+    #     Fix: ask helm-controller for one retry through its annotations
+    #     requestedAt + resetAt. The spec of the release stays as it is.
     #
     # (B) Slow-secondary-CP apiserver-flap recovery (TBD-A66, issue #1989)
     #     ─────────────────────────────────────────────────────────
@@ -184,8 +188,8 @@ data:
     #     apiserver flaps during the bootstrap cascade. helm-controller
     #     completes the install — the HR's OWN .status.history[0].Status
     #     transitions to "deployed" — but the apiserver write that flips
-    #     .status.conditions[Ready] from Unknown → True is lost. suspend-
-    #     toggling (branch A) does NOT recover this state because
+    #     .status.conditions[Ready] from Unknown → True is lost. A
+    #     retry (branch A) does NOT recover this state because
     #     helm-controller's "is the release in storage?" short-circuit
     #     returns yes on the next reconcile, so it never re-evaluates
     #     Ready. The only safe recovery is a direct status-subresource
@@ -205,7 +209,7 @@ data:
     #          HR itself confirms install succeeded.
     #      (A) Else fall back: read the Helm release secret in the HR's
     #          storageNamespace. If secret label status=deployed →
-    #          suspend-toggle (legacy issue #925 recovery).
+    #          ask helm-controller for a retry (issue #925 recovery).
     #      Else skip (HR really IS still installing; not stuck).
     #
     # Guardrail: if more than 10 HRs would be acted on in a single run,
@@ -310,7 +314,7 @@ data:
         continue
       fi
 
-      # ── Branch A (issue #925): fall back to helm-secret + suspend toggle ──
+      # ── Branch A (issue #925): fall back to helm-secret + a requested retry ──
       # Resolve storage ns + release name (defaults match upstream HR semantics).
       EFFECTIVE_STORAGE_NS="${STORAGE_NS:-$NS}"
       EFFECTIVE_RELEASE="${RELEASE_NAME:-$NAME}"
@@ -331,11 +335,12 @@ data:
         exit 1
       fi
 
-      echo "RECOVER $NS/$NAME (Ready=Unknown for ${AGE}s, helm secret $LATEST_SECRET status=deployed) — toggling spec.suspend (issue #925 branch)"
-      kubectl patch hr -n "$NS" "$NAME" --field-manager=catalyst-helm-release-stuck-recovery --type=merge -p '{"spec":{"suspend":true}}' >/dev/null
-      sleep 5
-      kubectl patch hr -n "$NS" "$NAME" --field-manager=catalyst-helm-release-stuck-recovery --type=merge -p '{"spec":{"suspend":false}}' >/dev/null
-      echo "RECOVERED $NS/$NAME (issue #925 branch)"
+      echo "RECOVER $NS/$NAME (Ready=Unknown for ${AGE}s, helm secret $LATEST_SECRET status=deployed) — asking helm-controller for a retry (issue #925 branch)"
+      # helm-controller honours resetAt only when it carries the same
+      # token as requestedAt, so both are set in one patch.
+      RETRY_TOKEN="$(date -u +%s)-$NAME"
+      kubectl patch hr -n "$NS" "$NAME" --field-manager=catalyst-helm-release-stuck-recovery --type=merge -p '{"metadata":{"annotations":{"reconcile.fluxcd.io/requestedAt":"'"$RETRY_TOKEN"'","reconcile.fluxcd.io/resetAt":"'"$RETRY_TOKEN"'"}}}' >/dev/null
+      echo "RETRY REQUESTED $NS/$NAME token=$RETRY_TOKEN (issue #925 branch)"
     done
 
     echo "scan complete: scanned=$SCANNED acted=$ACTED threshold=${THRESHOLD_SEC}s"

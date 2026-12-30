@@ -87,7 +87,16 @@ func expectLockedBalance(mock sqlmock.Sqlmock, custID string, micro int64) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM customers WHERE id = $1 FOR UPDATE")).
 		WithArgs(custID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(custID))
+	expectTenantPaid(mock, false)
 	expectBalance(mock, custID, micro)
+}
+
+// expectTenantPaid is the question under the locks: does the order's tenant
+// have a paid order already?
+func expectTenantPaid(mock sqlmock.Sqlmock, paid bool) {
+	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_xact_lock(")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS (SELECT 1 FROM orders WHERE tenant_id = $1 AND status = 'completed')")).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(paid))
 }
 
 // Plan M + optional backup → 4.490 + 1.500 = 5.990, from one document.

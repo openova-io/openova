@@ -223,17 +223,18 @@ spec:
             # with a realm is the precondition for the Enter-org walk.
             - name: CATALYST_PER_ORG_REALM_ENABLED
               value: {{ .Values.controllers.organization.perOrgRealmEnabled | default false | quote }}
-            # #3760 (Refs #3376 #3754) MIRROR-EVERYTHING: the Sovereign-local
-            # Harbor host the per-Org vCluster images (the loft-sh/kubernetes
+            # #3760 (Refs #3376 #3754) MIRROR-EVERYTHING: the registry
+            # host the per-Org vCluster images (the loft-sh/kubernetes
             # k8s-distro initContainer + the loft-sh/vcluster-oss syncer) pull
             # through. The harbor-proxy-pull Kyverno ClusterPolicy (Enforce)
             # DENIES any vcluster image still on ghcr.io, so the per-Org
             # vCluster StatefulSet never installs and the customer's app never
             # runs. gitops.Render re-tags both to `<registry>/proxy-ghcr/
             # loft-sh/...` (matches the */proxy-*/* glob), lockstep with
-            # bp-dmz/mgmt/rtz-vcluster. Default harbor.openova.io for bootstrap;
-            # cutover Step-04 (ADR-0002) flips a per-Sovereign overlay to
-            # harbor.<sovereign-fqdn> post-handover.
+            # bp-dmz/mgmt/rtz-vcluster. This is the origin's host and stays it:
+            # after the cutover the controller takes the Sovereign's own from
+            # flux-system/sovereign-variables (SOVEREIGN_CONSUME local,
+            # LOCAL_REGISTRY_HOST) and renders every Organization again.
             - name: CATALYST_VCLUSTER_IMAGE_REGISTRY
               value: {{ .Values.controllers.organization.vclusterImageRegistry | default "harbor.openova.io" | quote }}
             # The exact version of the bp-vcluster chart of every per-Org vCluster
