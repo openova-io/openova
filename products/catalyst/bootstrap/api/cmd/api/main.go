@@ -246,8 +246,8 @@ func main() {
 		// Wire the handover signer's public key as a fallback for self-signed
 		// session JWTs (KC 24.7+ removed legacy token-exchange).
 		if signer := h.GetHandoverSigner(); signer != nil {
-			if pub, err := signer.PublicRSAKey(); err == nil {
-				authCfg.LocalPublicKey, authCfg.LocalKeyID = pub, signer.KeyID()
+			if _, err := signer.PublicRSAKey(); err == nil {
+				authCfg.LocalKey = signer.VerificationKey // read per token: the key can be renewed
 				log.Info("auth: local public key wired into session validator")
 			}
 		}
