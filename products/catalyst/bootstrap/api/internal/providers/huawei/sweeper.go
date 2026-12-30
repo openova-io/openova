@@ -109,7 +109,7 @@ func (p *Provider) HasLiveInfrastructure(ctx context.Context, deploymentID, sove
 	return alive, nil
 }
 
-// reapDetachedVolumes is the last step of Wipe (#5028). `tofu destroy`
+// reapDetachedVolumes is a step of every purge pass of Wipe (#5028). `tofu destroy`
 // removes what the module declared, not the `pvc-*` volumes the storage
 // driver created at run time; once the nodes are gone nothing detaches and
 // deletes them, and they fill the project's volume quota. This reaps the
@@ -117,24 +117,34 @@ func (p *Provider) HasLiveInfrastructure(ctx context.Context, deploymentID, sove
 // operator asked to wipe), while every prefix of spec.ProtectedIDs stays
 // protected. The wiped deployment's own prefix is removed from that set. A
 // volume that is attached, or not named `pvc-*`, is never deleted
-// (isReclaimableOrphanEVS). A nil spec.ProtectedIDs reaps nothing. Best
-// effort: an error is reported, never returned.
-func (p *Provider) reapDetachedVolumes(ctx context.Context, spec providers.WipeSpec, hw hwCreds, region string, progress func(msg string)) int {
+// (isReclaimableOrphanEVS). A nil spec.ProtectedIDs reaps nothing. A volume it
+// could not delete, one that still detaches and a list that failed are the
+// DisksLeft of out, named in its Errors; diskLeft says that a later pass may
+// still find one of them ready.
+func (p *Provider) reapDetachedVolumes(ctx context.Context, spec providers.WipeSpec, hw hwCreds, region string, progress func(msg string), out *providers.WipeResult) (reaped int, diskLeft bool) {
+	out.DisksLeft = false
 	if spec.ProtectedIDs == nil {
-		return 0
+		return 0, false
 	}
 	protected := maps.Clone(spec.ProtectedIDs)
 	if len(spec.DeploymentID) >= 8 {
 		delete(protected, spec.DeploymentID[:8])
 	}
-	reaped, err := p.SweepOrphanEVS(ctx, hw, region, protected, true, func(msg string) {
+	reaped, left, err := sweepEVS(ctx, hw, region, protected, true, func(msg string) {
 		progress("post-destroy EVS backstop: " + msg)
 	})
 	if err != nil {
 		progress("post-destroy EVS backstop error (#5028): " + err.Error())
+		out.Errors = append(out.Errors, "the disks of the storage driver could not be looked for and deleted: "+err.Error())
+	}
+	for _, disk := range left {
+		out.Errors = append(out.Errors, "a disk of the storage driver is left: "+disk)
+	}
+	if err != nil || len(left) > 0 {
+		out.DisksLeft, out.VerifiedZeroOrphans = true, false
 	}
 	if reaped > 0 {
 		progress(fmt.Sprintf("post-destroy EVS backstop reaped %d detached CSI volume(s) tofu destroy left orphaned (#5028)", reaped))
 	}
-	return reaped
+	return reaped, len(left) > 0
 }

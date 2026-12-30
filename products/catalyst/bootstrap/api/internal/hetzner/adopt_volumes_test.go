@@ -53,3 +53,37 @@ func TestLabelAttachedVolumes_KeepsTheOtherLabels(t *testing.T) {
 		t.Errorf("labels %v after %d changes, want %v after 1", labels, changes, want)
 	}
 }
+
+// An answer that was cut, or one without the list, is not "no servers": the
+// label step fails, so the caller does not destroy.
+func TestLabelAttachedVolumes_AnUnreadableListIsAnError(t *testing.T) {
+	const servers, volumes = `{"servers":[{"id":7,"name":"cp1"}]}`, `{"volumes":[]}`
+	for name, tc := range map[string]struct{ servers, volumes string }{
+		"the server list is cut":        {`{"servers":[{"id":7,"na`, volumes},
+		"the answer holds no servers":   {`{}`, volumes},
+		"the server list never ends":    {`{"servers":[],"meta":{"pagination":{"next_page":2}}}`, volumes},
+		"the volume list is cut":        {servers, `{"volumes":[{"id":42`},
+		"the volume list is not a list": {servers, `{"volumes":"none"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := tc.servers
+				if r.URL.Path == "/v1/volumes" {
+					body = tc.volumes
+				}
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			to, err := url.Parse(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			previous := purgeHTTPClient
+			purgeHTTPClient = &http.Client{Transport: &rewriteTransport{from: "api.hetzner.cloud", to: to, base: http.DefaultTransport}}
+			defer func() { purgeHTTPClient = previous }()
+			if _, err := LabelAttachedVolumes(context.Background(), "token", "test-adopt-volumes.example.com", nil); err == nil {
+				t.Error("no error: the wipe would destroy the servers and lose their disks")
+			}
+		})
+	}
+}

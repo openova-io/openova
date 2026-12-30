@@ -101,12 +101,14 @@ export function credentialsReady(profile: Loaded<CloudProfile> | null, values: R
 /**
  * Reads the deployment until its status is wiped and returns its
  * lastWipeReport (the wipe answers 202 and runs on, #5193). Returns null
- * once live() is false; an unreadable answer is thrown.
+ * once live() is false; an unreadable answer is thrown, and so is the error of
+ * a wipe that ended failed: its record stays and the wipe can be asked again.
  */
 export async function awaitWipeReport(deploymentId: string, live: () => boolean): Promise<WipeReport | null> {
   for (;;) {
     const state = await readDeployment(deploymentId)
     if (state.status === 'wiped' && state.lastWipeReport) return state.lastWipeReport as WipeReport
+    if (state.status === 'failed') throw new Error(typeof state.error === 'string' && state.error !== '' ? state.error : 'the wipe failed')
     if (!live()) return null
     await new Promise((resolve) => setTimeout(resolve, WIPE_POLL_MS))
     if (!live()) return null

@@ -266,6 +266,10 @@ func groupAlive(ctx context.Context, id, fqdn string, c Call) (bool, error) {
 	return prober.HasLiveInfrastructure(ctx, id, fqdn, creds)
 }
 
+// ErrDisksLeft is in the error of a Destroy whose adapter left a disk or could
+// not look for one (providers.WipeResult.DisksLeft).
+var ErrDisksLeft = errors.New("a disk is left or could not be looked for")
+
 // Destroy destroys every provider group with its own provider's adapter
 // (CloudProvider.Wipe) and its own credentials, in the reverse order of the
 // apply. The first error, including a Wipe that reports per-resource errors,
@@ -286,6 +290,9 @@ func Destroy(ctx context.Context, id, fqdn string, calls []Call, protected map[s
 			ProtectedIDs:  protected,
 			Recorded:      calls[k].recorded(),
 		}, func(msg string) { log(name + ": " + msg) })
+		if res != nil && res.DisksLeft {
+			return errors.Join(fmt.Errorf("%s: %w: %s", name, ErrDisksLeft, strings.Join(res.Errors, "; ")), werr)
+		}
 		if werr != nil {
 			return werr
 		}

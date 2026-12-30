@@ -738,6 +738,8 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	if report.RecordRetained {
 		dep.Status = "failed"
 	}
+	// Only a wipe that ends well takes the mark of an earlier one away.
+	dep.disksLeft = report.DisksLeft || (dep.disksLeft && report.RecordRetained)
 	dep.FinishedAt = time.Now().UTC()
 	dep.mu.Unlock()
 

@@ -165,7 +165,7 @@ func TestWipeVolumeStep_NeverDeletesAnAttachedVolume(t *testing.T) {
 	hw := testHW
 	spec := providers.WipeSpec{DeploymentID: "wiped001cafe0000", SovereignFQDN: "x.omani.works",
 		ProtectedIDs: map[string]struct{}{"wiped001": {}, "live0001": {}}}
-	if n := New().reapDetachedVolumes(context.Background(), spec, hw, testRegion, func(string) {}); n != 1 {
+	if n, _ := New().reapDetachedVolumes(context.Background(), spec, hw, testRegion, func(string) {}, &providers.WipeResult{}); n != 1 {
 		t.Errorf("reaped %d, want 1", n)
 	}
 	if !slices.Equal(deleted, []string{"vol-own-detached"}) {
@@ -176,7 +176,7 @@ func TestWipeVolumeStep_NeverDeletesAnAttachedVolume(t *testing.T) {
 	}
 	deleted = nil
 	spec.ProtectedIDs = nil
-	if n := New().reapDetachedVolumes(context.Background(), spec, hw, testRegion, func(string) {}); n != 0 || len(deleted) != 0 {
+	if n, _ := New().reapDetachedVolumes(context.Background(), spec, hw, testRegion, func(string) {}, &providers.WipeResult{}); n != 0 || len(deleted) != 0 {
 		t.Fatalf("nil ProtectedIDs reaped %d, deleted %v; want nothing", n, deleted)
 	}
 }

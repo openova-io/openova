@@ -18,6 +18,7 @@ package hetzner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -540,19 +541,17 @@ func listAllSSHKeysWithPublicKey(ctx context.Context, token string) ([]hetznerSS
 			return nil, fmt.Errorf("hetzner list-all ssh_keys: unexpected status %d: %s", resp.StatusCode, body.errMsg())
 		}
 
-		raw, ok := body.raw["ssh_keys"]
-		if ok {
-			var entries []hetznerSSHKey
-			if err := json.Unmarshal(raw, &entries); err == nil {
-				out = append(out, entries...)
-			}
+		var entries []hetznerSSHKey
+		if err := body.into("ssh_keys", &entries); err != nil {
+			return nil, fmt.Errorf("hetzner list-all ssh_keys: %w", err)
 		}
+		out = append(out, entries...)
 		if !body.hasNextPage() {
 			break
 		}
 		page++
 		if page > 50 {
-			break // sanity bound
+			return nil, errListTooLong
 		}
 	}
 	return out, nil
@@ -802,14 +801,17 @@ func listAllResources(ctx context.Context, token, path, listKey string) ([]hetzn
 			return nil, fmt.Errorf("hetzner list-all %s: unexpected status %d: %s", path, resp.StatusCode, body.errMsg())
 		}
 
-		entries, _ := body.list(listKey)
+		entries, err := body.list(listKey)
+		if err != nil {
+			return nil, fmt.Errorf("hetzner list %s: %w", path, err)
+		}
 		out = append(out, entries...)
 		if !body.hasNextPage() {
 			break
 		}
 		page++
 		if page > 50 {
-			break // sanity bound
+			return nil, errListTooLong
 		}
 	}
 	return out, nil
@@ -870,14 +872,17 @@ func listResources(ctx context.Context, token, path, labelSelector, listKey stri
 			return nil, fmt.Errorf("hetzner list %s: unexpected status %d: %s", path, resp.StatusCode, body.errMsg())
 		}
 
-		entries, _ := body.list(listKey)
+		entries, err := body.list(listKey)
+		if err != nil {
+			return nil, fmt.Errorf("hetzner list %s: %w", path, err)
+		}
 		out = append(out, entries...)
 		if !body.hasNextPage() {
 			break
 		}
 		page++
 		if page > 50 {
-			break // sanity bound
+			return nil, errListTooLong
 		}
 	}
 	return out, nil
@@ -1015,24 +1020,35 @@ func (purgeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // logic stays readable in one place.
 type hetznerListBody struct {
 	raw map[string]json.RawMessage
+	err error // why the body could not be read whole
 }
+
+// errListTooLong: a list cut short is not a complete one, so it is no answer.
+var errListTooLong = errors.New("the list has more than 50 pages")
 
 func decodeBody(resp *http.Response) hetznerListBody {
 	body := hetznerListBody{raw: map[string]json.RawMessage{}}
-	_ = json.NewDecoder(resp.Body).Decode(&body.raw)
+	body.err = json.NewDecoder(resp.Body).Decode(&body.raw)
 	return body
 }
 
-func (b hetznerListBody) list(key string) ([]hetznerResource, error) {
+// into reads the list under key. An answer that was cut or holds no such list
+// is an error, never an empty list: a wipe would take it for "nothing there".
+func (b hetznerListBody) into(key string, entries any) error {
+	if b.err != nil {
+		return fmt.Errorf("the answer could not be read: %w", b.err)
+	}
 	raw, ok := b.raw[key]
 	if !ok {
-		return nil, nil
+		return fmt.Errorf("the answer holds no %s key", key)
 	}
+	return json.Unmarshal(raw, entries)
+}
+
+func (b hetznerListBody) list(key string) ([]hetznerResource, error) {
 	var entries []hetznerResource
-	if err := json.Unmarshal(raw, &entries); err != nil {
-		return nil, err
-	}
-	return entries, nil
+	err := b.into(key, &entries)
+	return entries, err
 }
 
 func (b hetznerListBody) hasNextPage() bool {

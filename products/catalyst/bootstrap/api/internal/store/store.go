@@ -106,6 +106,11 @@ type Record struct {
 	// repeated wipe ends such a record (docs/adr/0047).
 	WipeAskedAt *time.Time `json:"wipeAskedAt,omitempty"`
 
+	// DisksLeft: the last destroy left a disk, or could not look for one. The
+	// record is what still names it, so the janitor keeps the record until a
+	// wipe leaves none.
+	DisksLeft bool `json:"disksLeft,omitempty"`
+
 	// OwnerEmail — the operator who created this deployment (issue #689).
 	// Stamped at CreateDeployment time from the authenticated session
 	// (X-User-Email injected by auth.RequireSession middleware). Every

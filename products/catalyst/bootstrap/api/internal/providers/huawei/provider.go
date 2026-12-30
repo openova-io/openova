@@ -434,6 +434,11 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		out.ResidualOrphans = map[string][]string{}
 		out.VerifiedZeroOrphans = false
 		verifyZeroOrphans(ctx, client, hw, region, scope, progress, out)
+		clean := wipeRetryShouldBreak(out)
+		// #5028 — the detached volumes of the storage driver, in every pass: one
+		// that is left gets the later passes. A list that failed ends the wipe
+		// as one of the other kinds does: with its error, to be asked again.
+		_, diskLeft := p.reapDetachedVolumes(ctx, spec, hw, region, progress, out)
 		// #4046 (2026-06-21 live audit): break on the FULL zero-orphans
 		// verdict, not just the 3-kind quota sum (networks/nat_gateways/
 		// floating_ips). The old quota-only condition broke the retry the
@@ -451,7 +456,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		for _, names := range out.ResidualOrphans {
 			totalResidual += len(names)
 		}
-		if wipeRetryShouldBreak(out) {
+		if clean && !diskLeft {
 			break
 		}
 		if pass < maxPurgePasses {
@@ -527,9 +532,6 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	// Step 3b — the IAM users of the ObjectBucket module's buckets, after the
 	// buckets whose policies name them.
 	purgeIAMUsers(client, hw, region, scope, progress, out)
-
-	// Step 4 (#5028) — the detached volumes of the storage driver.
-	p.reapDetachedVolumes(ctx, spec, hw, region, progress)
 
 	return out, nil
 }
@@ -2341,6 +2343,21 @@ func deleteEVSVolume(ctx context.Context, client *http.Client, hw hwCreds, regio
 // Returns the count of volumes reaped (or would-reap, in log-only mode).
 // Idempotent + safe to run during active provisioning.
 func (p *Provider) SweepOrphanEVS(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (int, error) {
+	deleted, _, err := sweepEVS(ctx, hw, region, activeDepIDPrefixes, destructive, progress)
+	return deleted, err
+}
+
+// evsStillLeaving says whether a volume would be reclaimable but for its
+// state: attached to no server, or being detached, and not (yet) available. A
+// volume attached to a server is not: nothing tells whose it is.
+func evsStillLeaving(v hwEVSVolume, activeDepIDPrefixes map[string]struct{}) bool {
+	return v.Status != "available" && (len(v.Attachments) == 0 || v.Status == "detaching") &&
+		isReclaimableOrphanEVS(v.Name, "available", 0, v.Metadata, activeDepIDPrefixes)
+}
+
+// sweepEVS is SweepOrphanEVS that also returns the volumes it leaves behind,
+// each with its reason: one whose delete failed, one that evsStillLeaving names.
+func sweepEVS(ctx context.Context, hw hwCreds, region string, activeDepIDPrefixes map[string]struct{}, destructive bool, progress func(msg string)) (deleted int, left []string, err error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
@@ -2352,20 +2369,22 @@ func (p *Provider) SweepOrphanEVS(ctx context.Context, hw hwCreds, region string
 	listURL := fmt.Sprintf("%s/v2/%s/cloudvolumes/detail", endpointFor("evs", region, hw.Domain), projectID)
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, listURL, nil)
 	if err != nil {
-		return 0, fmt.Errorf("list volumes: %w", err)
+		return 0, nil, fmt.Errorf("list volumes: %w", err)
 	}
 	if status >= 400 {
-		return 0, fmt.Errorf("list volumes: status %d: %s", status, snippet(resp, 240))
+		return 0, nil, fmt.Errorf("list volumes: status %d: %s", status, snippet(resp, 240))
 	}
 	var decoded struct {
 		Volumes []hwEVSVolume `json:"volumes"`
 	}
 	if err := json.Unmarshal(resp, &decoded); err != nil {
-		return 0, fmt.Errorf("decode volumes: %w", err)
+		return 0, nil, fmt.Errorf("decode volumes: %w", err)
 	}
-	deleted := 0
 	for _, v := range decoded.Volumes {
 		if !isReclaimableOrphanEVS(v.Name, v.Status, len(v.Attachments), v.Metadata, activeDepIDPrefixes) {
+			if evsStillLeaving(v, activeDepIDPrefixes) {
+				left = append(left, v.Name+" (status "+v.Status+")")
+			}
 			if strings.HasPrefix(v.Name, "pvc-") {
 				progress(fmt.Sprintf("sweep orphan EVS %s (status=%s, attachments=%d): skipped (in-use or active deployment)", v.Name, v.Status, len(v.Attachments)))
 			}
@@ -2384,26 +2403,29 @@ func (p *Provider) SweepOrphanEVS(ctx context.Context, hw hwCreds, region string
 		// deadline still bounds the pass.
 		select {
 		case <-ctx.Done():
-			return deleted, ctx.Err()
+			return deleted, left, ctx.Err()
 		case <-time.After(evsDeleteSpacing):
 		}
 		dstatus, derr := deleteEVSVolume(ctx, client, hw, region, projectID, v.ID)
 		if derr != nil {
 			progress(fmt.Sprintf("sweep orphan EVS %s: DELETE failed: %v", v.Name, derr))
+			left = append(left, v.Name+" (delete: "+derr.Error()+")")
 			continue
 		}
 		if dstatus == http.StatusTooManyRequests {
 			progress(fmt.Sprintf("sweep orphan EVS %s: still 429 after %d backoff retries — leaving for the next pass", v.Name, evsDelete429MaxRetries))
+			left = append(left, v.Name+" (delete: status 429)")
 			continue
 		}
 		if dstatus >= 400 && dstatus != http.StatusNotFound {
 			progress(fmt.Sprintf("sweep orphan EVS %s: DELETE status %d", v.Name, dstatus))
+			left = append(left, fmt.Sprintf("%s (delete: status %d)", v.Name, dstatus))
 			continue
 		}
 		progress(fmt.Sprintf("sweep orphan EVS %s: deleted", v.Name))
 		deleted++
 	}
-	return deleted, nil
+	return deleted, left, nil
 }
 
 // deleteVPCPeeringsTouching removes every VPC peering whose requester or
