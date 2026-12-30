@@ -36,7 +36,8 @@ templates/secondary-harbor-prewarm-script-configmap.yaml) runs
 origin registry, closureCopy.originHost (ghcr.io; its blobs from
 pkg-containers.githubusercontent.com), a candidate's beside its kit
 (.Values.releaseKit), and the artifacts of other registries at those
-registries themselves (network-policies.closureEgress), and pushes it to
+registries themselves (network-policies.closureEgress, for the pods of that
+Job alone, by their label), and pushes it to
 registry.<sovereignFQDN>, which that step pins to the region's own Gateway,
 so by its DNS name and through the in-cluster gateway on 443; the database
 shared-pg-mesh-rw of namespace shared-data when SOVEREIGN_HARBOR_PG_HOST
@@ -75,8 +76,7 @@ ingress:
 egress:
   {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 2 }}
   {{- include "network-policies.urlEgress" .Values.originRegistry | nindent 2 }}
-  {{- include "network-policies.closureEgress" . | nindent 2 }}
-  - toFQDNs: [{matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}]
+  - toFQDNs: [{matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}, {matchName: "xpkg.upbound.io"}]
     toPorts: [{ports: [{port: "443", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
@@ -94,5 +94,9 @@ egress:
     toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+pods:
+  - matchLabels: {app.kubernetes.io/component: secondary-harbor-prewarm}
+    egress:
+      {{- include "network-policies.closureEgress" . | nindent 6 }}
 {{- end }}
 {{- include "network-policies.allow" . }}

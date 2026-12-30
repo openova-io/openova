@@ -227,10 +227,17 @@ the next, and an artifact no place hands out is named with the answer of each. T
 reads carry no login, unless the Sovereign's pull secret holds one for that very host;
 our own private images below the project of `ghcr.io` are read with it, or at a parent's
 registry when that is the origin. The digests of the signed bill decide what is
-accepted, whatever the source. A refused or throttled read is asked again up to six
-times, after pauses of 5 to 80 seconds with jitter or the time the registry names (five
-minutes at most), and no pause ends later than an hour after the copy began; what is in
-the Sovereign's registry already is not read again. An artifact without a source is
+accepted, whatever the source. A login the registry refuses is dropped, and what is
+public is read without one. A throttled read (429) gives that registry a rest: the time
+it names in `Retry-After`, else a pause that grows, with jitter; the other registries go
+on, and a pause holds up no other artifact. The copy asks again until an hour after it
+began, and names what a pause beyond that hour left open. A connection is given up after
+a bounded time; a host that is not reached rests for all workers together, is given up
+for the run after a few such rounds, and is named at the end. A failed request is told by
+host and path, never by its query. What is in the Sovereign's registry already is not
+read again: it is asked about manifests and layers there, and a source is never asked
+whether it holds a layer, for a pull-through registry fetches a layer whole to answer
+that. An artifact without a source is
 refused by name before a request, unless the Sovereign's registry holds it. The hosts
 are fixed text in the network rules (`network-policies.closureEgress`).
 
@@ -243,16 +250,25 @@ annotation `io.openova.release.index`: the check of step 11 and every later copy
 by it that the index is a cut of the one the signed bill names. Such an image is pulled
 by its tag, and each manifest by its own digest. The digest of the release's index does
 not name it, so an image stays whole when a chart, a provider pack or the kit of the
-release names it by digest, when it has no tag, and when a node or a Pod of any region
-holds it already (`--whole`): one reference then has one digest on every node. A
+release names it by digest, when it has no tag, and when a node, a Pod or a workload of
+any region names it already (`--whole`): one reference then has one digest on every node.
+Step 3 reads every kind that carries a pod spec: Deployments, StatefulSets, DaemonSets,
+ReplicaSets, ReplicationControllers, Jobs, CronJobs and PodTemplates, and, where the
+region serves the kind, the Revisions of Knative and the ServingRuntimes,
+ClusterServingRuntimes and InferenceServices of KServe. A
 follower's copy gets the platforms and the images step 3 kept whole, so the
-registries of both regions hold the same digests. A node pool of another architecture
-needs the copy again before its nodes pull.
+registries of both regions hold the same digests.
+
+A node of another platform that joins later needs the copy again. Every copy and every
+`--verify-only` names the platforms a cut lacks beside the release's image. With
+`--node-platforms` it ends red for a platform of the nodes that a cut lacks; the release
+mechanism reads the platforms of the nodes and hands them to its copy, which brings the
+missing manifests.
 
 A follower region reads a candidate's kit at its own address: `CATALOG_URL` depends on
 the region's cloud, so step 3 reads it from the follower's own
 `flux-system/sovereign-variables` and hands it to its Job. A follower whose document,
-nodes or Pods cannot be read stops the step by its name. The projects the copy pushes
+nodes, Pods or workloads cannot be read stops the step by its name. The projects the copy pushes
 into are those of the registry projects Job of `platform/harbor`; a missing one is
 named.
 

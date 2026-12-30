@@ -119,6 +119,9 @@ func (s *sources) of(a release.Artifact, from *registry, releasePath string) (pl
 			return here, false, nil // a Sovereign's registry hands on the platform's own artifacts
 		}
 		ps, err := s.at(name, repo)
+		if ours && !upstream { // the login may be refused by now
+			ps = append(ps, here...)
+		}
 		return ps, !ours, err
 	}
 	switch {
@@ -171,7 +174,7 @@ func (s *sources) registry(address string) (*registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.open[address] = r
+	r.open, s.open[address] = true, r
 	return r, nil
 }
 

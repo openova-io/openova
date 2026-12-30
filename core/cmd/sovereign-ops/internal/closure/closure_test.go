@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
@@ -110,7 +111,7 @@ func (x *fixture) opts(t *testing.T) Options {
 		t.Fatal(err)
 	}
 	return Options{Version: version, From: x.origin.client(""), To: x.dest.client(x.dest.login), ReleasePath: relPath, Key: key,
-		Workers: Workers, Attempts: Attempts, TempDir: t.TempDir(), Log: io.Discard}
+		Workers: Workers, TempDir: t.TempDir(), Log: io.Discard}
 }
 
 func tgz(t *testing.T, files map[string]string) []byte {
@@ -492,8 +493,10 @@ func TestResumesInterruptedCopy(t *testing.T) {
 // check: it is transient (exit code 75) only when every artifact failed for want of an answer; a
 // tampered, absent, untrusted or refused artifact makes it 1 and is named first; the same holds for
 // the bill's own copy and a tag read at the check. The fakes count the tries: a 503 at the copy is
-// tried Attempts times, the rest once. A failed copy writes no bill.
+// tried until the bound of the copy, the rest once. A failed copy writes no bill.
 func TestExitCodeOfFailedArtifacts(t *testing.T) {
+	const again = -1 // more than once
+	bound(t, 300*time.Millisecond)
 	downs := func(rs ...string) func(string, string) bool { // a repository, or repo:tag
 		return func(r, ref string) bool { return slices.Contains(rs, r) || slices.Contains(rs, r+":"+ref) }
 	}
@@ -509,7 +512,7 @@ func TestExitCodeOfFailedArtifacts(t *testing.T) {
 	}{
 		{"all transient: the origin answers 503 for two artifacts", false, func(x *fixture, _ *Options) { x.origin.failRead = downs(chartRep, imgRepo) },
 			ops.ExitTransient, "2" + copied + chartRep + "@{chart}: transient: GET {O}/" + chartRep + "@{chart}: the registry answered HTTP 503",
-			func(x *fixture) int { return x.origin.tries("GET /v2/" + chartRep + "/manifests/") }, Attempts},
+			func(x *fixture) int { return x.origin.tries("GET /v2/" + chartRep + "/manifests/") }, again},
 		{"one transient and one tampered", false, func(x *fixture, _ *Options) {
 			x.origin.failRead, x.origin.tamper[arm64] = downs(chartRep), []byte("tampered")
 		}, ops.ExitFailed, "2" + copied + imgRepo + "@{img}: GET {O}/" + imgRepo + "@" + arm64 + ": the registry served bytes of digest " + bad + ": refused, the content does not match its digest",
@@ -535,7 +538,7 @@ func TestExitCodeOfFailedArtifacts(t *testing.T) {
 			func(x *fixture) int { return x.dest.tries("GET /v2/" + chartRep + "/manifests/1.4.2") }, 1},
 		{"a 503 at the bill's own copy, every artifact copied", false, func(x *fixture, _ *Options) { x.dest.failRead = downs(bomRepo) },
 			ops.ExitTransient, bomRepo + "@{bom}: transient: HEAD {D}/" + bomRepo + "@{bom}: the registry answered HTTP 503",
-			func(x *fixture) int { return x.dest.tries("HEAD /v2/" + bomRepo + "/manifests/") }, Attempts},
+			func(x *fixture) int { return x.dest.tries("HEAD /v2/" + bomRepo + "/manifests/") }, again},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			x := newFixture(t)
@@ -551,7 +554,7 @@ func TestExitCodeOfFailedArtifacts(t *testing.T) {
 			ev, err := Run(context.Background(), o)
 			code, first := ops.Finish(io.Discard, "", "closure-copy", ev, err), strings.SplitN(fmt.Sprint(err), "; ", 2)[0]
 			want := strings.NewReplacer("{O}", x.origin.host(), "{D}", x.dest.host(), "{chart}", x.chart, "{img}", x.img, "{bom}", x.bomD).Replace(c.first)
-			if n, bill := c.tries(x), !c.atCheck && has(x.dest.state(), bomRepo); code != c.code || first != want || n != c.n || bill {
+			if n, bill := c.tries(x), !c.atCheck && has(x.dest.state(), bomRepo); code != c.code || first != want || (n != c.n && (c.n != again || n < 2)) || bill {
 				t.Fatalf("exit code %d, want %d; %d tries, want %d; the bill written: %t; first sentence\n%s\nwant\n%s", code, c.code, n, c.n, bill, first, want)
 			}
 		})

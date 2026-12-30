@@ -49,6 +49,7 @@ type fake struct {
 	kept      []byte                                                // when set, what a lying PUT stores (under its tag) in place of what it was given
 	refuse    func(repo, ref string) (code int, after, body string) // when code is set, a GET of the manifest or the blob ref answers it
 	tamper    map[string][]byte                                     // digest -> other bytes served for it
+	public    bool                                                  // the token service gives a token without a login too
 	realm     string                                                // when set, the realm of the Bearer challenge
 	uploadAt  string                                                // when set, the base of the upload address a POST answers
 	redirect  string                                                // when set, a blob read is redirected to this base, unless it carries back (the way back of a chain)
@@ -478,7 +479,7 @@ func newKey(t *testing.T) (*ecdsa.PrivateKey, string) {
 func (f *fake) authorized(w http.ResponseWriter, req *http.Request) bool {
 	a := req.Header.Get("Authorization")
 	if f.bearer && req.URL.Path == "/token" {
-		if a != "Basic "+f.login || req.URL.Query().Get("scope") == "" {
+		if (a != "Basic "+f.login && (!f.public || a != "")) || req.URL.Query().Get("scope") == "" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return false
 		}

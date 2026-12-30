@@ -197,10 +197,10 @@ func TestRegistryClosure(t *testing.T) {
 	if rel, err := r.Read(context.Background(), "edge"); err != nil || rel.Version != "0.0.2" {
 		t.Fatal(rel, err)
 	}
-	if err := r.Copy(context.Background(), "0.0.2"); err != nil {
+	if err := r.Copy(context.Background(), "0.0.2", []string{"linux/amd64", "linux/arm64"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.MoveChannel(context.Background(), "0.0.2", "edge"); err == nil || err.Error() != "tag failed" {
+	if err := r.MoveChannel(context.Background(), "0.0.2", "edge", []string{"linux/arm64"}); err == nil || err.Error() != "tag failed" {
 		t.Fatalf("the copy's error is lost: %v", err)
 	}
 	// Local reads the region's own tag: present, absent (the tag does not
@@ -223,7 +223,8 @@ func TestRegistryClosure(t *testing.T) {
 	if want := [][]string{{"--channel", "edge", "--from", "o", "--to", "l"}, local, local, local}; !reflect.DeepEqual(reads, want) {
 		t.Fatalf("reads %q", reads)
 	}
-	if want := [][]string{{"--version", "0.0.2", "--from", "o", "--to", "l"}, {"--version", "0.0.2", "--set-channel", "edge", "--from", "o", "--to", "l"}}; !reflect.DeepEqual(copies, want) {
+	if want := [][]string{{"--version", "0.0.2", "--from", "o", "--to", "l", "--node-platforms", "linux/amd64,linux/arm64"},
+		{"--version", "0.0.2", "--set-channel", "edge", "--from", "o", "--to", "l", "--node-platforms", "linux/arm64"}}; !reflect.DeepEqual(copies, want) {
 		t.Fatalf("copies %q", copies)
 	}
 	if want := "release-sync: closure-copy: copied 2 artifacts\nrelease-sync: closure-copy: verified 2 artifacts\n"; log.String() != want {
@@ -325,13 +326,13 @@ func TestRegistryClosureOffline(t *testing.T) {
 		t.Fatalf("tags: %v", err)
 	}
 
-	if err := r.Copy(ctx, "0.0.2"); err != nil {
+	if err := r.Copy(ctx, "0.0.2", []string{"linux/arm64"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.MoveChannel(ctx, "0.0.2", "stable"); err != nil {
+	if err := r.MoveChannel(ctx, "0.0.2", "stable", nil); err != nil {
 		t.Fatal(err)
 	}
-	if want := [][]string{verify("0.0.2"), {"--version", "0.0.2", "--set-channel", "stable", "--from", "l", "--to", "l"}}; !reflect.DeepEqual(copies, want) {
+	if want := [][]string{append(verify("0.0.2"), "--node-platforms", "linux/arm64"), {"--version", "0.0.2", "--set-channel", "stable", "--from", "l", "--to", "l"}}; !reflect.DeepEqual(copies, want) {
 		t.Fatalf("copies %q", copies)
 	}
 }
@@ -344,9 +345,9 @@ func TestNodes(t *testing.T) {
 		err        string
 		transient  bool
 	}{
-		{"two nodes", `{"items":[{"metadata":{"name":"a"},"status":{"nodeInfo":{"kubeletVersion":"v1.31.4+k3s1"}}},` +
+		{"two nodes", `{"items":[{"metadata":{"name":"a"},"status":{"nodeInfo":{"kubeletVersion":"v1.31.4+k3s1","operatingSystem":"linux","architecture":"arm64"}}},` +
 			`{"metadata":{"name":"b"},"status":{"nodeInfo":{"kubeletVersion":"v1.31.5+k3s1"}}}]}`, 200,
-			[]Node{{"a", "v1.31.4+k3s1"}, {"b", "v1.31.5+k3s1"}}, "", false},
+			[]Node{{"a", "v1.31.4+k3s1", "linux/arm64"}, {"b", "v1.31.5+k3s1", ""}}, "", false},
 		{"no node", `{"items":[]}`, 200, nil, "lists no node", false},
 		{"not found", `{"message":"the server could not find the requested resource"}`, 404, nil, "HTTP 404 the server could not find", false},
 		{"forbidden", `{"message":"nodes is forbidden"}`, 403, nil, "HTTP 403 nodes is forbidden", false},

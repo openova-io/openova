@@ -72,6 +72,8 @@ type registry struct {
 	fill   io.Writer
 	mu     sync.Mutex
 	tokens map[string]string // repository -> the last token its challenge gave
+	dials  *dials
+	open   bool // its content is public: a login it refuses is left out
 	// It answered restErr, HTTP 429, and is asked nothing before restTo (places.go).
 	restTo  time.Time
 	restErr error
@@ -100,9 +102,9 @@ func newRegistry(host, scheme, caFile, login string) (*registry, error) {
 	// Proxy nil: no proxy of the environment is used; the step dials the
 	// registry and the addresses it names (its token service, a redirect of a
 	// read, an upload address), directly.
-	tr := &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+	r := &registry{host: host, scheme: scheme, login: login, tokens: map[string]string{}, dials: newDials()}
+	tr := &http.Transport{Proxy: nil, DialContext: r.dials.connect, TLSHandshakeTimeout: dialBound, TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 		MaxIdleConnsPerHost: 16, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 2 * time.Minute}
-	r := &registry{host: host, scheme: scheme, login: login, tokens: map[string]string{}}
 	// A redirect: Go has copied the Authorization header when the new host name is the same, on any
 	// port, or a subdomain; it goes to this registry's own scheme and host:port only, and back on them
 	// after a hop elsewhere too.
@@ -132,7 +134,7 @@ var errLeavesTLS = errors.New("refused, an https registry is never followed to p
 // and the bytes of an https registry never travel without TLS.
 func (r *registry) keepTLS(u *url.URL) error {
 	if r.scheme == "https" && u.Scheme != "https" {
-		return fmt.Errorf("%s names %s: %w", r.host, u.Redacted(), errLeavesTLS)
+		return fmt.Errorf("%s names %s: %w", r.host, u.Scheme+"://"+u.Host+u.EscapedPath(), errLeavesTLS)
 	}
 	return nil
 }
@@ -216,7 +218,30 @@ func reason(b []byte) string {
 // The login and the token go only to this registry's own scheme and host:port:
 // an address on another host or port it names (an upload address, a redirect
 // of a read, see newRegistry) gets neither, and its 401 is not answered.
+// An error names the host and the path of an address and never its query, which
+// may be a signature that opens the file to whoever has it.
 func (r *registry) do(ctx context.Context, method, target, repo string, hdr http.Header, body func() (io.ReadCloser, int64, error)) (*http.Response, error) {
+	resp, err := r.send(ctx, method, target, repo, hdr, body)
+	if err != nil {
+		return nil, unsigned{err}
+	}
+	return resp, nil
+}
+
+// unsigned is an error whose text has no query of an address.
+type unsigned struct{ error }
+
+var (
+	quotedQueryRe = regexp.MustCompile(`("[^"?\s]*)\?(?:[^"\\]|\\.)*"`)
+	queryRe       = regexp.MustCompile(`\?[^\s"]*[^\s":]`)
+)
+
+func (e unsigned) Error() string {
+	return queryRe.ReplaceAllString(quotedQueryRe.ReplaceAllString(e.error.Error(), `$1"`), "")
+}
+func (e unsigned) Unwrap() error { return e.error }
+
+func (r *registry) send(ctx context.Context, method, target, repo string, hdr http.Header, body func() (io.ReadCloser, int64, error)) (*http.Response, error) {
 	u := target
 	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
 		u = r.scheme + "://" + r.host + target
@@ -300,12 +325,25 @@ func (r *registry) token(ctx context.Context, challenge string) (string, error) 
 			q.Set(k, p[k])
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p["realm"]+"?"+q.Encode(), nil)
+	tok, err := r.tokenAt(ctx, p["realm"]+"?"+q.Encode(), r.login)
+	var refused *statusError
+	if r.open && r.login != "" && errors.As(err, &refused) && (refused.code == http.StatusUnauthorized || refused.code == http.StatusForbidden) {
+		// A login that is not valid any more does not close what is public. The first answer stands when this is refused too.
+		if t, oerr := r.tokenAt(ctx, p["realm"]+"?"+q.Encode(), ""); oerr == nil {
+			return t, nil
+		}
+	}
+	return tok, err
+}
+
+// tokenAt asks the token service at address with login, or without one.
+func (r *registry) tokenAt(ctx context.Context, address, login string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return "", err
 	}
-	if r.login != "" {
-		req.Header.Set("Authorization", "Basic "+r.login)
+	if login != "" {
+		req.Header.Set("Authorization", "Basic "+login)
 	}
 	resp, err := r.client.Do(req) // #nosec G107 -- the realm the registry names
 	if err != nil {
@@ -472,7 +510,7 @@ func (r *registry) tagPage(ctx context.Context, repo, target string) ([]string, 
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", classify(http.MethodGet, what, resp.StatusCode)
+		return nil, "", r.refused(http.MethodGet, what, resp)
 	}
 	var b struct {
 		Tags []string `json:"tags"`
@@ -509,7 +547,7 @@ func (r *registry) has(ctx context.Context, kind, repo, d string) (bool, error) 
 	case http.StatusNotFound:
 		return false, nil
 	}
-	return false, classify(http.MethodHead, r.host+"/"+repo+"@"+d, resp.StatusCode)
+	return false, r.refused(http.MethodHead, r.host+"/"+repo+"@"+d, resp)
 }
 
 func (r *registry) putManifest(ctx context.Context, repo, ref, mediaType string, b []byte) error {
@@ -522,7 +560,7 @@ func (r *registry) putManifest(ctx context.Context, repo, ref, mediaType string,
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
-		return classify(http.MethodPut, what, resp.StatusCode)
+		return r.refused(http.MethodPut, what, resp)
 	}
 	return nil
 }
@@ -583,11 +621,11 @@ func (r *registry) pushBlob(ctx context.Context, repo, d, p string) error {
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusAccepted || loc == "" {
-		return classify(http.MethodPost, what+" (upload)", resp.StatusCode)
+		return r.refused(http.MethodPost, what+" (upload)", resp)
 	}
 	lu, err := url.Parse(loc)
 	if err != nil {
-		return fmt.Errorf("POST %s: the upload location %q: %w", what, loc, err)
+		return unsigned{fmt.Errorf("POST %s: the upload location %q: %w", what, loc, err)}
 	}
 	q := lu.Query()
 	q.Set("digest", d)
@@ -615,7 +653,7 @@ func (r *registry) pushBlob(ctx context.Context, repo, d, p string) error {
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
-		return classify(http.MethodPut, what, resp.StatusCode)
+		return r.refused(http.MethodPut, what, resp)
 	}
 	return nil
 }

@@ -11,12 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"sort"
 	"strings"
 
-	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
 
@@ -41,15 +41,15 @@ const indexAnnotation = "io.openova.release.index"
 // platformRe is one element of --platforms.
 var platformRe = regexp.MustCompile(`^[a-z0-9]+/[a-z0-9]+$`)
 
-// platformsOf reads --platforms: <os>/<architecture>, comma separated.
-func platformsOf(s string) (map[string]bool, error) {
+// platformsOf reads the value s of flag: <os>/<architecture>, comma separated.
+func platformsOf(flag, s string) (map[string]bool, error) {
 	if s == "" {
 		return nil, nil
 	}
 	out := map[string]bool{}
 	for _, p := range strings.Split(s, ",") {
 		if !platformRe.MatchString(p) {
-			return nil, fmt.Errorf("--platforms: %q is not <os>/<architecture>", p)
+			return nil, fmt.Errorf("%s: %q is not <os>/<architecture>", flag, p)
 		}
 		out[p] = true
 	}
@@ -212,7 +212,8 @@ func (o Options) held(ctx context.Context, it item) (string, error) {
 // enough: a cut of it with the manifests keep, of all, serves this Sovereign:
 // nothing it lacks is named by digest in the release and, with --platforms,
 // it has every wanted platform and need not be whole. A run without --platforms
-// (a later release, the check) takes the cut the cutover made.
+// (a later release, the check) takes the cut the cutover made, unless it lacks a
+// platform of --node-platforms.
 func (o Options) enough(it item, all []child, keep map[string]bool) (bool, error) {
 	if len(keep) == 0 || (len(o.Platforms) > 0 && o.Whole[it.Digest]) {
 		return false, nil
@@ -228,12 +229,49 @@ func (o Options) enough(it item, all []child, keep map[string]bool) (bool, error
 	if len(o.Platforms) > 0 && want == nil { // every manifest is wanted, a cut lacks one
 		return false, nil
 	}
+	if len(lacks(all, keep, o.Nodes)) > 0 {
+		return false, nil
+	}
 	for _, c := range all {
 		if !keep[c.Digest] && (named[c.Digest] || want[c.Digest]) {
 			return false, nil
 		}
 	}
 	return true, nil
+}
+
+// lacks are the platforms of those in needed that the manifests all of an index
+// have and the ones that keep names have not.
+func lacks(all []child, keep, needed map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range all {
+		if c.Platform != nil && !keep[c.Digest] && needed[c.Platform.OS+"/"+c.Platform.Architecture] {
+			out[c.Platform.OS+"/"+c.Platform.Architecture] = true
+		}
+	}
+	return out
+}
+
+// lacking is an image held for some platforms and not for others that nodes here have.
+type lacking struct{ what, platforms string }
+
+func (e *lacking) Error() string {
+	return e.what + " is held without " + e.platforms + ", which nodes here have"
+}
+
+// miss is why held gives nothing for it: a cut that lacks a platform of the nodes, or nothing is there.
+func (o Options) miss(ctx context.Context, it item) error {
+	if it.cuttable() {
+		if b, _, _, err := o.To.manifest(ctx, it.Path, it.Tags[0]); err == nil {
+			all, keep := cutOf(b, it.Digest)
+			short := lacks(all, keep, o.Nodes)
+			maps.Copy(short, lacks(all, keep, o.Platforms))
+			if len(short) > 0 {
+				return &lacking{it.String(), platformList(short)}
+			}
+		}
+	}
+	return &absent{it.String()}
 }
 
 // form is what is copied for the index b of it: b, or its cut. b is of the
@@ -250,8 +288,9 @@ func (o Options) form(it item, b []byte) ([]byte, error) {
 	return cut(b, keep)
 }
 
-// bring copies it to --to, whole or cut, and returns the digest it has there.
-func (o Options) bring(ctx context.Context, it item) (string, error) {
+// bring copies it to --to and returns the digest it has there: its own when whole
+// is set, else its own or that of a cut.
+func (o Options) bring(ctx context.Context, it item, whole bool) (string, error) {
 	b, mt, err := o.manifest(ctx, it.src, it.Digest)
 	if errors.Is(err, errNotFound) && !it.public && it.cuttable() {
 		// The source may be a Sovereign's registry that holds a cut: it is taken as it is, when it is enough.
@@ -269,8 +308,10 @@ func (o Options) bring(ctx context.Context, it item) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if b, err = o.form(it, b); err != nil {
-		return "", err
+	if !whole {
+		if b, err = o.form(it, b); err != nil {
+			return "", err
+		}
 	}
 	return digestOf(b), o.write(ctx, it.src, it.Path, digestOf(b), mt, b)
 }
@@ -295,10 +336,10 @@ func (o Options) namedDigests(ctx context.Context, items []item) (map[string]boo
 			if err == nil {
 				break
 			}
-			if n >= o.Attempts || !errors.Is(err, ops.ErrTransient) || !pause(ctx, n, nil, o.until) {
+			o.logf("closure-copy: the digests that %s names: attempt %d failed: %v", it, n, err)
+			if !again(err) || !o.pause(ctx, n, nil) {
 				return nil, fmt.Errorf("the digests that %s names: %w", it, err)
 			}
-			o.logf("closure-copy: the digests that %s names: attempt %d of %d failed: %v", it, n, o.Attempts, err)
 		}
 	}
 	return out, nil
@@ -378,6 +419,17 @@ func search(r io.Reader, left *int64, out map[string]bool) error {
 		out["sha256:"+string(h)] = true
 	}
 	return nil
+}
+
+// platformsIn names the platforms of the index b; a build attestation has none.
+func platformsIn(b []byte) string {
+	all := map[string]bool{}
+	for _, c := range childrenOf(b) {
+		if c.Platform != nil && c.Platform.OS != "unknown" {
+			all[c.Platform.OS+"/"+c.Platform.Architecture] = true
+		}
+	}
+	return platformList(all)
 }
 
 // platformList is the platforms in one text.

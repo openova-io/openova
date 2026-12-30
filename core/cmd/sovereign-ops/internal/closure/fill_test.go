@@ -19,6 +19,15 @@ var realFillBound = fillBound
 func init() {
 	fillPause, fillPauseMax, fillBound = 4*time.Millisecond, 20*time.Millisecond, 10*time.Second
 	retryPause, retryPauseMax, restDefault = 2*time.Millisecond, 8*time.Millisecond, 20*time.Millisecond
+	retryBound = 10 * time.Second
+}
+
+// bound is the time a copy of this test may go on: one that never succeeds takes it all.
+func bound(t *testing.T, d time.Duration) {
+	t.Helper()
+	was := retryBound
+	retryBound = d
+	t.Cleanup(func() { retryBound = was })
 }
 
 // filling makes f a mirror that fills itself: a GET of a blob answers 404 n

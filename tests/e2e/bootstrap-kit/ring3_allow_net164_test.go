@@ -236,6 +236,22 @@ var n164Edges = []n164Edge{
 	// outside hosts of each Job, read from the cutover's values).
 	{from: "catalyst", to: "gitea", port: 3000},
 	{from: "catalyst", to: "harbor", port: 8080},
+	// The follower's copy in namespace harbor reads a candidate beside its kit,
+	// and the artifacts of other
+	// registries, which it reads at those registries, never at the parent's.
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:parent.example.test", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:registry-1.docker.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:auth.docker.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:mirror.gcr.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:quay.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:registry.k8s.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:prod-registry-k8s-io-eu-west-1.s3.dualstack.eu-west-1.cloud.example.test", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:gcr.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:public.ecr.aws", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:xpkg.upbound.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:d3qrbvrml4iuq4.cloudfront.net", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:nvcr.io", port: 443},
+	{from: "harbor/app.kubernetes.io/component=secondary-harbor-prewarm", to: "dns:layers.nvcr.io", port: 443},
 	{from: "catalyst", to: "dns:registry." + n164FQDN, port: 443},
 	{from: "catalyst", to: "entity:ingress", port: 443},
 	{from: "catalyst", to: "entity:host", port: 443},

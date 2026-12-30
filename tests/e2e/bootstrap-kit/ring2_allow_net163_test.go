@@ -175,21 +175,8 @@ var n163Edges = []n162Edge{
 	{from: "catalyst", to: "harbor", port: 8080},
 	{from: "harbor", to: "dns:ghcr.io", port: 443},
 	{from: "harbor", to: "dns:pkg-containers.githubusercontent.com", port: 443},
-	// A candidate that copy reads beside its kit, and the artifacts of other
-	// registries, which it reads at those registries, never at the parent's.
-	{from: "harbor", to: "dns:parent.example.test", port: 443},
-	{from: "harbor", to: "dns:registry-1.docker.io", port: 443},
-	{from: "harbor", to: "dns:auth.docker.io", port: 443},
-	{from: "harbor", to: "dns:mirror.gcr.io", port: 443},
-	{from: "harbor", to: "dns:quay.io", port: 443},
-	{from: "harbor", to: "dns:registry.k8s.io", port: 443},
-	{from: "harbor", to: "dns:prod-registry-k8s-io-eu-west-1.s3.dualstack.eu-west-1.cloud.example.test", port: 443},
-	{from: "harbor", to: "dns:gcr.io", port: 443},
-	{from: "harbor", to: "dns:public.ecr.aws", port: 443},
-	{from: "harbor", to: "dns:xpkg.upbound.io", port: 443},
-	{from: "harbor", to: "dns:d3qrbvrml4iuq4.cloudfront.net", port: 443},
-	{from: "harbor", to: "dns:nvcr.io", port: 443},
-	{from: "harbor", to: "dns:layers.nvcr.io", port: 443},
+	// Its pods alone reach a candidate's kit and the registries of other
+	// artifacts: edges of ring 3, which judges a pods entry by its labels.
 	{from: "harbor", to: "dns:registry.t99.omani.works", port: 443},
 	{from: "harbor", to: "entity:ingress", port: 443},
 	// registry-pivot: containerd of the nodes and the seed peers of Dragonfly
@@ -236,6 +223,7 @@ var n163OrgRules = []struct{ ns, dir, ports string }{
 var n163Unconfigured = []n162Edge{
 	{from: "gitea", to: "dns:github.com", port: 443},
 	{from: "harbor", to: "dns:github.com", port: 443},
+	{from: "harbor", to: "dns:quay.io", port: 443},
 	{from: "dragonfly", to: "harbor", port: 8080},
 	{from: "oidc-gate", to: "guacamole", port: 8080},
 	{from: "entity:ingress", to: "guacamole", port: 8080},

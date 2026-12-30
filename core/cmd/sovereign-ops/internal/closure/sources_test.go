@@ -340,7 +340,7 @@ func TestSourceOfAnArtifact(t *testing.T) {
 		"parent, recorded source":     {"parent.example.org", "", art("image", "nvidia/x", "nvcr.io"), "https://nvcr.io/nvidia/x"},
 		"parent, another's image":     {"parent.example.org", "", art("image", "proxy-quay/team/x", ""), "https://quay.io/team/x"},
 		"parent, ours, no login":      {"parent.example.org", "", art("image", "proxy-ghcr/openova-io/x", ""), "https://parent.example.org/proxy-ghcr/openova-io/x"},
-		"parent, ours, with a login":  {"parent.example.org", "x", art("image", "proxy-ghcr/openova-io/x", ""), "https://ghcr.io/openova-io/x"},
+		"parent, ours, with a login":  {"parent.example.org", "x", art("image", "proxy-ghcr/openova-io/x", ""), "https://ghcr.io/openova-io/x https://parent.example.org/proxy-ghcr/openova-io/x"},
 		"no project is its neighbour": {"ghcr.io", "", art("image", "proxy-dockerhub2/x", "third.example.org"), "https://third.example.org/proxy-dockerhub2/x"},
 	} {
 		t.Run(name, func(t *testing.T) {

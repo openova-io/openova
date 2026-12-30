@@ -34,6 +34,7 @@ type region struct {
 	index         string
 	of            map[string][2]string // platform -> its manifest and its attestation
 	tool          release.Artifact
+	log           bytes.Buffer // what the runs logged
 }
 
 func newRegion(t *testing.T, more ...release.Artifact) *region {
@@ -72,7 +73,7 @@ func (r *region) run(t *testing.T, v string, to *fake, more ...string) ([]string
 	args[1], args[5] = v, to.host()
 	flags := []string{"--proxy-projects", jsonOf(t, map[string]string{r.origin.host(): "proxy-ghcr", "docker.io": "proxy-dockerhub"}),
 		"--public-origins", jsonOf(t, map[string][]string{"docker.io": {r.first.srv.URL, r.second.srv.URL}})}
-	return Main(context.Background(), slices.Concat(flags, more, args), io.Discard)
+	return Main(context.Background(), slices.Concat(flags, more, args), &r.log)
 }
 
 func (r *region) mustRun(t *testing.T, v string, to *fake, more ...string) []string {
@@ -85,10 +86,14 @@ func (r *region) mustRun(t *testing.T, v string, to *fake, more ...string) []str
 }
 
 // verify is the check of a whole release that writes nothing.
-func (r *region) verify(t *testing.T, v string, to *fake) error {
+func (r *region) verify(t *testing.T, v string, to *fake, more ...string) error {
 	t.Helper()
-	_, err := Main(context.Background(), []string{"--version", v, "--verify-only", "--to", to.host(), "--release-path", relPath, "--to-ca", to.ca}, io.Discard)
+	_, err := r.check(v, to, more...)
 	return err
+}
+
+func (r *region) check(v string, to *fake, more ...string) ([]string, error) {
+	return Main(context.Background(), append([]string{"--version", v, "--verify-only", "--to", to.host(), "--release-path", relPath, "--to-ca", to.ca}, more...), io.Discard)
 }
 
 // pulls holds that a node of the platform p gets the tool from the registry f
@@ -373,6 +378,7 @@ func TestAsksTheNextPlace(t *testing.T) {
 // An artifact no place hands out ends the copy, named with the answer of each
 // place, and nothing wrong is stored.
 func TestNamesTheAnswerOfEachPlace(t *testing.T) {
+	bound(t, 300*time.Millisecond)
 	r := newRegion(t)
 	d := r.amd64Layer()
 	r.first.locked(func() {
@@ -396,8 +402,8 @@ func TestNamesTheAnswerOfEachPlace(t *testing.T) {
 	if has(r.dest.state(), "blob "+toolPath+"@"+digest([]byte("something else"))) || has(r.dest.state(), "tag "+toolPath) || has(r.dest.state(), bomRepo) {
 		t.Errorf("the registry holds %q", r.dest.state())
 	}
-	if n := r.first.tries("GET /v2/" + toolAt + "/blobs/" + d); n > Attempts {
-		t.Errorf("the throttled layer was asked %d times", n)
+	if n := r.first.tries("GET /v2/" + toolAt + "/blobs/" + d); n < 2 {
+		t.Errorf("the throttled layer was asked %d times before the bound", n)
 	}
 }
 
@@ -425,7 +431,7 @@ func TestWaitsAsLongAsARegistrySays(t *testing.T) {
 	if len(asked) < 3 || asked[2].Sub(asked[0]) < 900*time.Millisecond {
 		t.Errorf("asked at %v", asked)
 	}
-	if pause(context.Background(), 1, nil, time.Now()) {
+	if (Options{until: time.Now()}).pause(context.Background(), 1, nil) {
 		t.Error("a pause began that ends after the bound")
 	}
 }

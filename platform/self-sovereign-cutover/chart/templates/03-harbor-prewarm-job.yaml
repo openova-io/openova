@@ -760,18 +760,23 @@ data:
     if [ -n "${CANDIDATE:-}" ]; then RELEASE_CANDIDATE=""; RELEASE_CANDIDATE_KIT=""; fi
     {{- include "bp-self-sovereign-cutover.closureCopyArgs" "${_cc_version}" | nindent 4 }}
     {{- /*
-     What the Sovereign runs, read in every region first: the platforms of its nodes, and every digest a
-     node or a Pod names (that image stays whole). A region that cannot be read stops the step.
+     What the Sovereign runs, read in every region first: the platforms of its nodes, and every digest a node,
+     a Pod or a Pod's description in another object names (that image stays whole; the kinds with a group of
+     their own only where the region has them). A region that cannot be read stops the step.
     */}}
     : >/tmp/cc-platforms >/tmp/cc-held
     runs_here() {
       _rh_region="$1"; shift
-      if ! kubectl "$@" get nodes -o json >/tmp/cc-nodes.json || ! kubectl "$@" get pods -A -o json >/tmp/cc-pods.json \
-        || ! jq -er '.items[].status.nodeInfo | .operatingSystem + "/" + .architecture' /tmp/cc-nodes.json >>/tmp/cc-platforms \
-        || ! jq -r '.items[] | .spec, .status | .. | strings | scan("sha256:[0-9a-f]{64}")' /tmp/cc-nodes.json /tmp/cc-pods.json >>/tmp/cc-held; then
-        echo "[harbor-prewarm] FATAL: ${_rh_region}: its nodes and Pods cannot be read, so the platforms its nodes need and the images they hold are not known and nothing is copied" >&2
-        exit 1
-      fi
+      _rh_kinds="nodes pods replicationcontrollers podtemplates deployments.apps statefulsets.apps daemonsets.apps replicasets.apps jobs.batch cronjobs.batch"
+      _rh_all=$(kubectl "$@" get customresourcedefinitions -o name) || _rh_kinds=customresourcedefinitions
+      for _rh_kind in ${_rh_kinds} $(printf '%s\n' "${_rh_all}" | sed -n 's,.*/\(revisions\.serving\.knative\.dev\|servingruntimes\.serving\.kserve\.io\|clusterservingruntimes\.serving\.kserve\.io\|inferenceservices\.serving\.kserve\.io\)$,\1,p'); do
+        if [ "${_rh_kind}" = customresourcedefinitions ] || ! kubectl "$@" get "${_rh_kind}" -A -o json >/tmp/cc-runs.json \
+          || ! jq -r '.items[] | del(.metadata) | .. | strings | scan("sha256:[0-9a-f]{64}")' /tmp/cc-runs.json >>/tmp/cc-held \
+          || { [ "${_rh_kind}" = nodes ] && ! jq -er '.items[].status.nodeInfo | .operatingSystem + "/" + .architecture' /tmp/cc-runs.json >>/tmp/cc-platforms; }; then
+          echo "[harbor-prewarm] FATAL: ${_rh_region}: its ${_rh_kind} cannot be read, so the platforms its nodes need and the images it runs are not known and nothing is copied" >&2
+          exit 1
+        fi
+      done
     }
     runs_here "this region"
     {{- if or .Values.secondaryRegions.prewarmSecondaryHarbor .Values.secondaryRegions.replicaRegion }}
@@ -779,7 +784,7 @@ data:
     {{- end }}
     _cc_platforms=$(sort -u /tmp/cc-platforms | paste -sd, -)
     set -- "$@" --platforms "${_cc_platforms}" --whole /tmp/cc-held --whole-out /tmp/cc-whole
-    echo "[harbor-prewarm] the nodes of every region run ${_cc_platforms}: an image of another registry is copied for these platforms, and whole when a node or a Pod holds it or the release names it by digest"
+    echo "[harbor-prewarm] the nodes of every region run ${_cc_platforms}: an image of another registry is copied for these platforms, and whole when a node, a Pod or a workload names it by digest or the release does"
     echo "[harbor-prewarm] closure-copy of release ${_cc_version} from ${ORIGIN_REGISTRY_HOST}/${REGISTRY_PATH_RELEASE}${RELEASE_CANDIDATE:+, candidate ${RELEASE_CANDIDATE} beside ${RELEASE_CANDIDATE_KIT},} into ${HARBOR_HOST}"
     /ops/sovereign-ops closure-copy "$@" || { _cc_rc=$?; echo "[harbor-prewarm] FATAL: closure-copy exited ${_cc_rc} (75 = transient)"; exit "${_cc_rc}"; }
     echo "[harbor-prewarm] closure-copy complete: ${HARBOR_HOST} holds and serves the release's closure"
