@@ -35,7 +35,7 @@ func TestCredentialRevokeRollsBringUpBeforeRevoke(t *testing.T) {
 		t.Fatalf("the order of the own key's probe, the writes and the cloud calls: %q", log)
 	}
 	for _, l := range log[3:] {
-		if l == "renew" { // the console API, no cloud call
+		if l == "renew" || strings.Contains(l, " roll ") { // the console API and the tool server, no cloud call
 			continue
 		}
 		if strings.Contains(l, "update") || !strings.HasSuffix(l, "(r1 own, r2 own)") {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,7 @@ func newAPI(t *testing.T, f *fixture) {
 	srv := httptest.NewServer(f.api)
 	t.Cleanup(srv.Close)
 	f.cfg.apiURL, f.d.saToken = srv.URL, "step-token"
+	f.own.rolls = map[string]*fakeRoll{mcpDeployment: {generation: 1}}
 }
 
 // fakeRoll is a Deployment that a change of its Pod template rolls.
@@ -130,8 +132,7 @@ func (f *fakeCluster) patch(_ context.Context, path string, body []byte) error {
 // neither the session nor the token of the proof.
 func TestAnOlderSessionIsRefusedAfterTheRelease(t *testing.T) {
 	f := newFixture(t, "minted")
-	mcp := &fakeRoll{generation: 1}
-	f.own.rolls = map[string]*fakeRoll{mcpDeployment: mcp}
+	mcp := f.own.rolls[mcpDeployment]
 	before := f.api.signIn()
 	ev, err := run(context.Background(), f.cfg, f.d)
 	if err != nil {
@@ -161,6 +162,21 @@ func TestAnOlderSessionIsRefusedAfterTheRelease(t *testing.T) {
 	}
 }
 
+// TestTheStepMayRestartTheWorkloadItNames: the Role of the step names the
+// Deployment the step restarts. Case 99 of the chart's contract test holds the
+// Role's name against the tool server's own render.
+func TestTheStepMayRestartTheWorkloadItNames(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../platform/self-sovereign-cutover/chart/templates/rbac.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := mcpDeployment[strings.LastIndex(mcpDeployment, "/")+1:]
+	want := `"resources" (list "deployments") "resourceNames" (list "` + name + `") "verbs" (list "get" "patch")`
+	if !strings.Contains(string(raw), want) {
+		t.Fatalf("no Role of the step grants get and patch on the Deployment %s it restarts", name)
+	}
+}
+
 // TestSessionKeyRenewFails: whatever keeps the renewal from being proven leaves
 // the sub-step not done and the parent not asked, and the next run ends well.
 func TestSessionKeyRenewFails(t *testing.T) {
@@ -182,6 +198,8 @@ func TestSessionKeyRenewFails(t *testing.T) {
 		"the older session is accepted": {func(f *fixture) { f.api.keepsOld = true }, func(f *fixture) { f.api.keepsOld = false }, "HTTP 200, want 401", true},
 		"the older session had expired": {func(f *fixture) { f.api.validFor = -time.Second }, func(f *fixture) { f.api.validFor = time.Minute }, "proves nothing", true},
 		"the older key is served":       {func(f *fixture) { f.api.servesOld = true }, func(f *fixture) { f.api.servesOld = false }, "signs sessions with", true},
+		"the tool server is not found": {func(f *fixture) { f.own.rolls = nil },
+			func(f *fixture) { f.own.rolls = map[string]*fakeRoll{mcpDeployment: {generation: 1}} }, "the tool server, which holds the published keys from its start on, is not found", false},
 		"an older reader stays": {func(f *fixture) { f.own.rolls = map[string]*fakeRoll{mcpDeployment: {generation: 1, stuck: true}} },
 			func(f *fixture) { f.own.rolls[mcpDeployment].stuck = false }, "still has a Pod from before the renewal", true},
 	} {
