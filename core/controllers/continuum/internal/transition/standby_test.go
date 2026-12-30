@@ -187,7 +187,7 @@ func TestStandbyWaiting(t *testing.T) {
 		want     string
 	}{
 		"the reading says nothing":          {unreadable, false, "does not say whether its standbys follow (read the primary's metrics: timeout)"},
-		"nothing, on a released writer":     {unreadable, true, "does not say whether its standbys follow"},
+		"nothing, and no peer is named":     {unreadable, true, ""},
 		"the peer does not follow":          {notStreaming, false, "db-b in the peer region does not follow"},
 		"the peer is behind":                {behind, false, "bytes behind"},
 		"no local one follows":              {alone, false, "in the writer's own region db-a-2 does not follow"},

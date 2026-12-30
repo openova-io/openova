@@ -102,12 +102,29 @@ Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
   members or region files disagree, a move hangs, an Application of another
   repository depends on the instance) does not stop the release. Only a Git
   server that cannot be read, or an unreadable file of the instance itself, does:
-  mend that first. When writes may be waiting and
-  nothing is released, the condition `StandbyWaiting` names the reason.
+  mend that first. Nor does the release come while the database of another
+  region runs as a primary too: the writer would then confirm alone beside a
+  second one, and a sovereign-admin first decides which of the two stays. When
+  writes may be waiting and nothing is released, the condition `StandbyWaiting`
+  names the reason.
   Continuum reads the writer's metrics port
   (`topology.networkPolicy.continuumNamespace`). A client that cancels a waiting
   commit gets an answer with a WARNING that the write may not be on the standby:
   such a write is not a confirmed one.
+- **Writes wait and the writer's metrics cannot be read.** `StandbyWaiting` then
+  says "the writer does not say whether its standbys follow", and nothing is
+  released: no reading is no proof. Ask the primary itself:
+  `kubectl -n <namespace> exec <primary pod> -c postgres -- psql -xc "select application_name, state, sync_state from pg_stat_replication"`.
+  When the peer is listed as `streaming`, no write waits for it; mend the way to
+  port 9187. When it is not and writes must go on, take the value out by hand:
+  one commit in the writer's Gitea that deletes the line `peerStandby: true`
+  below `database.topology` in the region file of the WRITER's region
+  (`apps/<application>.yaml` in that region's folder), and in no other file. It
+  stays out while the metrics cannot be read. From then on a loss of the region
+  can lose the newest writes (`RegionLossUnprotected`). Continuum asks for the
+  peer again once the metrics say for a minute that it has caught up.
+  Where the Git server is away too, no step of the product ends the wait: Git
+  has to come back first.
 - **A peer that does not follow any more.** First find out which side has more.
   - *The peer region holds writes the local region lacks* (the condition says so
     in these words): the primary and the instance that had confirmed were lost

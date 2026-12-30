@@ -420,6 +420,10 @@ type Record struct {
 	// so data-primary can commit it even if the old region vanishes after
 	// publishing it.
 	Tokens map[string]string `json:"tokens,omitempty"`
+	// HandOver: member key → the demotion token of the move this one replaced,
+	// for a member that move had demoted and not promoted yet. Its last writes
+	// go to From with that token (handOver).
+	HandOver map[string]string `json:"handOver,omitempty"`
 	// Demotions: member key → its demotion issued again (see Demotion).
 	Demotions map[string]Demotion `json:"demotions,omitempty"`
 	// RebootWaitSince — when the move began waiting for a region's reboot

@@ -26,6 +26,10 @@ type StandbyGap struct {
 	SeenAt      string `json:"seenAt,omitempty"`
 	BehindBytes int64  `json:"behindBytes,omitempty"`
 	AheadBytes  int64  `json:"aheadBytes,omitempty"`
+	// HandOver is the demotion token of a planned move away from Writer: with
+	// it every write of Writer goes to the region that is promoted with it. It
+	// is kept here because the next move replaces the record that holds it.
+	HandOver string `json:"handOver,omitempty"`
 	// PromotedAt is when region PromotedIn was seen as the new writer.
 	PromotedAt string `json:"promotedAt,omitempty"`
 	PromotedIn string `json:"promotedIn,omitempty"`
@@ -80,14 +84,21 @@ func NextGaps(gaps map[string]StandbyGap, promotions []StandbyGap, g Group, rec 
 		}
 		k := m.Key()
 		gap, open := next[k]
+		if open && rec != nil && rec.Outcome != OutcomeConverged && !rec.LossMode && rec.From == gap.Writer && rec.Tokens[k] != "" {
+			gap.HandOver = rec.Tokens[k]
+			next[k] = gap
+		}
 		w := writerOf(m, gap.Writer, v)
 		if w == "" {
 			continue
 		}
 		if open && w != gap.Writer {
-			// A planned move hands over every write before it promotes.
-			if rec == nil || rec.LossMode || rec.From != gap.Writer || rec.To != w {
-				gap.PromotedAt, gap.PromotedIn = ts(v.Now), w
+			// Handed over is what was promoted with the token of the old
+			// writer's demotion. The record does not say it: a move may be on
+			// it while a person names the new writer, and a move called back
+			// is on it no more.
+			if tok := v.Files[k][w].Fields.PromotionToken; tok == "" || tok != gap.HandOver {
+				gap.PromotedAt, gap.PromotedIn, gap.HandOver = ts(v.Now), w, ""
 				promotions = append(promotions, gap)
 			}
 			delete(next, k)

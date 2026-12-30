@@ -35,6 +35,11 @@ import (
 // (StandbyStream.Streams Unknown) counts for neither. Whatever makes the writer
 // wait and is not released is said on the record (writesWait).
 //
+// It is not taken back while the database of another region runs as a primary
+// too (otherPrimary): the writer would then confirm alone beside a second one.
+// A person decides which of the two stays. A region that does not answer says
+// nothing of the kind and does not hold the release up.
+//
 // Taking it back is part of every evaluation, also of a group that is Blocked
 // or whose move hangs (withStandbys): what holds a group up may belong to
 // somebody else and may last, and the writer would wait as long.
@@ -94,6 +99,8 @@ func (s *StandbyStream) writesWait() string {
 	switch {
 	case s == nil:
 		return ""
+	case s.Streams == Unknown && !s.Pinned:
+		return "" // the Cluster itself names no peer, so none is waited for
 	case s.Streams == Unknown:
 		return "the writer does not say whether its standbys follow (" + s.Detail + ")"
 	case !s.Pinned:
@@ -167,6 +174,17 @@ func (c StandbyClock) Next(rv RegionView, member string, now time.Time) StandbyC
 		c.NotStreamingSince = time.Time{}
 	case s != nil && s.Streams == False:
 		c.NotStreamingSince = hold(c.NotStreamingSince, true, now)
+	}
+	return c
+}
+
+// ClockOf is the clock of member m's writer in region r after the view v. While
+// another region runs a primary too, the time the peer has not followed does not
+// count: with that region gone the whole bound begins.
+func ClockOf(c StandbyClock, m Member, r string, v View) StandbyClock {
+	c = c.Next(v.Regions[r], m.Key(), v.Now)
+	if otherPrimary(m, r, v) != "" {
+		c.NotStreamingSince = time.Time{}
 	}
 	return c
 }
@@ -253,6 +271,17 @@ func (e evaluator) standbyGone(m Member, to string) (string, bool) {
 	return standbyGone(m, to, sr, e.v, e.p)
 }
 
+// otherPrimary is a region other than writer whose database of m runs as a
+// primary ("" = none says so).
+func otherPrimary(m Member, writer string, v View) string {
+	for _, r := range m.Regions {
+		if r != writer && v.Regions[r].Members[m.Key()].DB.RunningPrimary == True {
+			return r
+		}
+	}
+	return ""
+}
+
 // askStanding is the next commit that makes a writer in region writer wait for
 // a standby that follows it and has caught up, or nil. It is asked for only
 // while nothing moves.
@@ -279,7 +308,7 @@ func releaseStanding(g Group, v View, p Policy) *Commit {
 			if !m.Stateful || !f.Exists || f.Fields.Primary != r || !f.Fields.PeerStandby || sr == "" || notCovered(m, r, v) {
 				continue
 			}
-			if why, gone := standbyGone(m, r, sr, v, p); gone {
+			if why, gone := standbyGone(m, r, sr, v, p); gone && otherPrimary(m, r, v) == "" {
 				return fenceCommit(m, r, f, false, why)
 			}
 		}
@@ -367,6 +396,9 @@ func standbyWaiting(g Group, v View) string {
 				continue
 			}
 			if why := s.writesWait(); why != "" && lasted(c.WaitingSince, v.Now) {
+				if second := otherPrimary(m, r, v); second != "" {
+					why += fmt.Sprintf("; this wait is not ended, because the database in %s runs as a primary too: a sovereign-admin decides which one stays", second)
+				}
 				out = append(out, fmt.Sprintf("%s: writes in %s may be waiting: %s", m.App, r, why))
 			}
 			if s.notApplied() && lasted(c.NotAppliedSince, v.Now) {

@@ -100,7 +100,7 @@ func (w *world) view() View {
 	v.Standbys = w.clocks
 	for k, m := range w.members {
 		for _, r := range m.Regions {
-			w.clocks[k][r] = w.clocks[k][r].Next(v.Regions[r], k, w.now)
+			w.clocks[k][r] = ClockOf(w.clocks[k][r], m, r, v)
 		}
 	}
 	return v

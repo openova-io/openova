@@ -686,7 +686,7 @@ func (c *Controller) standbyClocks(g transition.Group, v transition.View) map[st
 		}
 		next := map[string]transition.StandbyClock{}
 		for _, r := range m.Regions {
-			next[r] = c.standbys[m.Key()][r].Next(v.Regions[r], m.Key(), v.Now)
+			next[r] = transition.ClockOf(c.standbys[m.Key()][r], m, r, v)
 		}
 		c.standbys[m.Key()], out[m.Key()] = next, next
 	}

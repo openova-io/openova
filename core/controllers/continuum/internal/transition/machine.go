@@ -2,6 +2,7 @@ package transition
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -110,7 +111,7 @@ func PlanBlocked(g Group, rec *Record, v View, p Policy, why string) Result {
 func withStandbys(res Result, g Group, v View, p Policy) Result {
 	if res.Commit == nil {
 		if res.Commit = releaseStanding(g, v, p); res.Commit != nil {
-			res.Message += "; " + res.Commit.Reason
+			res.Message += "; committed: " + res.Commit.Reason
 		}
 	}
 	res.StandbyReleased, res.StandbyWaiting = standbyReleased(g, v, p), standbyWaiting(g, v)
@@ -181,7 +182,7 @@ func plan(g Group, rec *Record, v View, p Policy) Result {
 		if l, d := lost(v, desired, p); l {
 			if !p.mayMoveOnLoss(desired) {
 				res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
-				res.Message = fmt.Sprintf("primary region %s unreachable for %s; autoPromoteOnRegionLoss=false and the writer is not promoted away from it — nothing committed (restore the region, promote the writer, or change Primary in placement)", desired, d.Round(time.Second))
+				res.Message = fmt.Sprintf("primary region %s unreachable for %s; autoPromoteOnRegionLoss=false and the writer is not promoted away from it — no move is committed (restore the region, promote the writer, or change Primary in placement)", desired, d.Round(time.Second))
 				return res
 			}
 			survivor := ""
@@ -236,7 +237,7 @@ func plan(g Group, rec *Record, v View, p Policy) Result {
 		// from == desired (re-targeted back to where the writer still is):
 		// traffic-off is a no-op and the remaining cells re-commit every
 		// file to it.
-		rec = &Record{ID: fmt.Sprintf("%s-to-%s-%d", from, desired, v.Now.Unix()), From: from, To: desired, StartedAt: ts(v.Now)}
+		rec = &Record{ID: fmt.Sprintf("%s-to-%s-%d", from, desired, v.Now.Unix()), From: from, To: desired, StartedAt: ts(v.Now), HandOver: handOver(g, rec, from, v)}
 	}
 	rec = rec.clone()
 	res.Record = rec
@@ -374,8 +375,34 @@ func paused(rec *Record, v View, p Policy) *Record {
 	return c
 }
 
+// handOver is what a move out of region from takes over from old, the planned
+// move it replaces. A group moves member by member: when old is called back,
+// some members already write in from, and others are demoted in old's region and
+// promoted nowhere. Promoting those in from without the token of that demotion
+// could lose the last writes of their old writer.
+func handOver(g Group, old *Record, from string, v View) map[string]string {
+	if old == nil || old.LossMode {
+		return nil
+	}
+	tokens := old.HandOver
+	if old.From != from {
+		tokens = old.Tokens
+	}
+	out := map[string]string{}
+	for _, m := range g.Members {
+		if tok := tokens[m.Key()]; m.Stateful && tok != "" && v.Files[m.Key()][from].Fields.Primary != from {
+			out[m.Key()] = tok
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func (r *Record) clone() *Record {
 	c := *r
+	c.HandOver = maps.Clone(r.HandOver)
 	c.Activity = append([]Activity(nil), r.Activity...)
 	if r.GateHeld != nil {
 		c.GateHeld = map[string]int64{}
@@ -494,6 +521,7 @@ func (e evaluator) eval(s step) evalResult {
 			}
 			d.Restoring = false
 			e.setDemotion(m, d)
+			delete(e.rec.HandOver, m.Key()) // handed over
 			r := e.commit(m, from, regionfile.TransitionFields{Primary: to}, fmt.Sprintf("stop traffic and demote in the old primary (issued again, attempt %d of %d)", d.Attempts, ReissueAttempts))
 			r.interruption = note
 			return r
@@ -532,6 +560,9 @@ func (e evaluator) eval(s step) evalResult {
 			if tok == "" {
 				return evalResult{msg: "waiting: no demotion token recorded for " + m.App}
 			}
+		}
+		if from == to {
+			tok = e.rec.HandOver[m.Key()]
 		}
 		// A writer promoted because its peer region is lost must not wait for
 		// a standby there: that is part of the promotion's own commit. The

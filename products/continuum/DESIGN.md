@@ -40,6 +40,11 @@ For a group (an Application and the governed Applications in its
 4. **traffic-on** — wait: HelmRelease Ready in the new primary, CNPG primary
    Ready, Application `Serving` not False.
 
+A move that is called back while it runs can leave a group with some members
+already promoted in the target and others demoted and promoted nowhere. The new
+move takes over the tokens of the latter (`handOver` in the record) and promotes
+them with these before it demotes them again, so their last writes go along.
+
 **The writer's synchronous standbys.** While a stateful member's region file
 carries `database.topology.peerStandby: true`, its writer confirms a commit only
 when the peer region has it on disk (ADR-0004) and, where a region runs several
@@ -98,6 +103,7 @@ no or unknown; unknown releases nothing and takes nothing back.
 |---|---|---|
 | Set after | 1 minute of readings that all follow with at most 16 MiB to flush, the region answering and its member applied as a standby | `peerStandby: true` |
 | Removed after | more than `regionLossSeconds` without following, or of a lost region; at once where the removal could no longer be committed | `peerStandby` gone, condition `RegionLossUnprotected` |
+| Not removed | while the database of another region runs as a primary too | the mark stays, condition `StandbyWaiting` names that region |
 | Planned move begun after | the same minute, and at most 16 MiB received but not applied | until then the move is `Blocked` and says why |
 | Named after | 1 minute in which writes may be waiting: the peer lags or cannot be read, or an instance of the writer's own region does not follow | condition `StandbyWaiting` with the reason; nothing is released by it |
 
