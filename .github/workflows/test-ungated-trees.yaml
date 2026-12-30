@@ -293,6 +293,26 @@ jobs:
       - name: test-host-place.sh
         run: sh scripts/ci-runner/test-host-place.sh
 
+  # The common line of all check machines (light-run.sh, pick-light.sh -probe, ownci turn): which
+  # machine takes the next waiting light workflow, and what happens when that machine, or the one
+  # with the line, is gone. The real scripts and an ownci built here, on three machines that are
+  # folders of this one. About five minutes, most of it waits.
+  runner-any-machine:
+    name: sh test — scripts/ci-runner (the common line of all machines)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: scripts/ci-runner/ownci/go.mod
+          cache: false
+      - name: build ownci
+        working-directory: scripts/ci-runner/ownci
+        run: go build -o "$RUNNER_TEMP/bin/ownci" .
+      - name: test-any-machine.sh
+        run: OWNCI_BIN="$RUNNER_TEMP/bin/ownci" sh scripts/ci-runner/test-any-machine.sh
+
   # The runner's tool as its deploy builds it. deploy-runner.sh takes scripts/ci-runner of the
   # commit alone (git archive into /opt/ownci/releases/<commit>.stage/src) and runs go vet, go test
   # and go build in src/ownci; the go-modules entry above tests the same module inside the whole

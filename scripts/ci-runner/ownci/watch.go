@@ -997,7 +997,9 @@ func runQueue(args []string) error {
 
 // queueAll records every named job as pending in one exchange with the ledger and posts them. An
 // entry is as old as its run (began, the selection lies in the run's folder), not as this call:
-// the error of a workflow that never started has the run's time (ownci unrun) and must end it.
+// the error of a workflow that never started has the run's time (ownci unrun) and must end it. The
+// machine named is the one that holds the round: a light workflow waits for any machine with room
+// (light-run.sh), and its running status names the one that took it.
 func queueAll(p *poster, all []selJob, logdir, runner string, began int64) {
 	now := time.Now().UTC()
 	var ws []*watcher
@@ -1009,7 +1011,7 @@ func queueAll(p *poster, all []selJob, logdir, runner string, began int64) {
 			continue
 		}
 		w := &watcher{p: p, logdir: logdir, workflow: j.File, runner: runner, began: began}
-		e := share{j.Name, j.File, w.began, "pending", fmt.Sprintf("queued on %s since %s UTC (%s)", runner, now.Format("15:04"), j.File)}
+		e := share{j.Name, j.File, w.began, "pending", fmt.Sprintf("queued since %s UTC, round on %s (%s)", now.Format("15:04"), runner, j.File)}
 		ws, texts = append(ws, w), append(texts, e.Desc)
 		e.Desc = withTry(e.Desc, w.began)
 		w.keepState(e.Context, e.State, e.Desc)
