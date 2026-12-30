@@ -867,6 +867,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		Slug:                      org.Spec.Slug,
 		DisplayName:               org.Spec.DisplayName,
 		Tier:                      org.Spec.Tier,
+		OrgKind:                   org.Spec.Kind,
 		PlanSlug:                  gitops.PlanForOrganizationIn(committed, org.Spec.Kind, org.Spec.PlanSlug),
 		OverageMode:               overageMode,
 		GrowCeilingCPU:            growCPU,

@@ -87,6 +87,12 @@ The ConfigMap is a request; the bridge decides:
 | on `appRegistration.platformNamespaces` (a closed list, `values.schema.json`) | the platform's realm |
 | any other | none |
 
+- Whether an Organization is internal is `spec.kind` of the Organization. In a
+  region whose API server does not serve `orgs.openova.io` (it runs no control
+  plane) it is the label `openova.io/organization-kind` of the namespace, which
+  the organization-controller renders and Flux applies in every region. The
+  admission policy `organization-namespace-label` of bp-openbao refuses the
+  label to every identity but Flux's kustomize-controller.
 - Keycloak's administration realm and its built-in clients are never a target.
 - Realm and client id are lower-case DNS labels.
 - A client that an Organization registers in the platform's realm is a plain
