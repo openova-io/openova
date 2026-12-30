@@ -43,7 +43,10 @@ import (
 // class of the pod's name. So the session pods have that shape
 // (fixtures/access/g14/pod-session.yaml), the check reads the two images from
 // the Deployment of the controller, and the class has the name that the session
-// pod has in both namespaces. The pod of step 3 runs the dial image of the
+// pod has in both namespaces. The session pods name the pull secret ghcr-pull,
+// and the check fails unless the Deployment hands the controller that name for
+// the pods it builds: a pod that pulls with a login the real session pods lack
+// would prove nothing about them. The pod of step 3 runs the dial image of the
 // network checks with sleep. For its run the check binds the controller, in
 // each of the two namespaces, to a Role that creates pods and nothing else
 // (fixtures/access/g14/rbac.yaml), and waits until kubectl auth can-i answers
@@ -55,6 +58,7 @@ const (
 	accG14NS         = "guacamole"
 	accG14Controller = "system:serviceaccount:guacamole:access-controller"
 	accG14Account    = "access-session" // the service account of a session pod (decision A8)
+	accG14PullSecret = "ghcr-pull"      // the pull secret of the fixture's session pod
 	accG14Within     = 60 * time.Second
 	accG14Grant      = 10 * time.Second // the longest wait for the API server to apply the Role
 )
@@ -197,7 +201,8 @@ func (c accG14Check) secrets(ctx context.Context, region kube.Region, ns string)
 }
 
 // images reads the images of a session pod from the Deployment of the access
-// controller into vars: the same values that the chart gives to the policy.
+// controller into vars: the same values that the chart gives to the policy. It
+// fails when the controller is not given the pull secret of the fixture's pod.
 func (c accG14Check) images(ctx context.Context, region kube.Region, vars map[string]string, ev Evidence) error {
 	var d struct {
 		Spec struct {
@@ -229,6 +234,19 @@ func (c accG14Check) images(ctx context.Context, region kube.Region, vars map[st
 			return fmt.Errorf("the container controller of the Deployment %s/access-controller has no %s: it can start no session pod", accG14NS, env)
 		}
 		ev[env] = vars[name]
+	}
+	pull := []string{}
+	for _, k := range d.Spec.Template.Spec.Containers {
+		for _, e := range k.Env {
+			if k.Name == "controller" && e.Name == "ACCESS_SESSION_PULL_SECRETS" {
+				pull = strings.Split(e.Value, ",")
+			}
+		}
+	}
+	ev["ACCESS_SESSION_PULL_SECRETS"] = pull
+	if !slices.Contains(pull, accG14PullSecret) {
+		return fmt.Errorf("the container controller of the Deployment %s/access-controller has ACCESS_SESSION_PULL_SECRETS %q, without %s: its session pods do not name the pull secret of this check's pod",
+			accG14NS, pull, accG14PullSecret)
 	}
 	return nil
 }

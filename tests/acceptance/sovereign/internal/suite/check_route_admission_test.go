@@ -33,12 +33,14 @@ type routeFake struct {
 
 // net191Admits is the allowedRoutes of the HTTPS listener (orglistener.AllowedRoutes).
 func net191Admits(label string) any {
-	return obj{"namespaces": obj{"from": "Selector", "selector": obj{"matchExpressions": []any{
+	return obj{"kinds": []any{obj{"kind": "HTTPRoute"}}, "namespaces": obj{"from": "Selector", "selector": obj{"matchExpressions": []any{
 		obj{"key": "kubernetes.io/metadata.name", "operator": "In", "values": []any{label, "catalyst-system"}}}}}}
 }
 
 // redirectOnly is the allowedRoutes of the plain listener (orglistener.RedirectOnlyRoutes).
-func redirectOnly(string) any { return obj{"namespaces": obj{"from": "Same"}} }
+func redirectOnly(string) any {
+	return obj{"kinds": []any{obj{"kind": "HTTPRoute"}}, "namespaces": obj{"from": "Same"}}
+}
 
 // allAdmits is the allowedRoutes before NET-191.
 func allAdmits(string) any { return obj{"namespaces": obj{"from": "All"}} }
