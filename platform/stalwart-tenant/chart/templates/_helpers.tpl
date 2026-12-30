@@ -161,7 +161,7 @@ valid (but non-functional) manifest tree.
 {{- define "bp-stalwart-tenant.webmailHost" -}}
 {{- $domain := include "bp-stalwart-tenant.tenantDomain" . -}}
 {{- if .Values.ingress.webmail.host -}}
-{{- .Values.ingress.webmail.host -}}
+{{- include "bp-stalwart-tenant.ownHost" (dict "host" .Values.ingress.webmail.host "value" "ingress.webmail.host") -}}
 {{- else if $domain -}}
 {{- printf "mail.%s" $domain -}}
 {{- end -}}
@@ -217,7 +217,7 @@ the tenant domain is unresolved (smoke-render-safe).
 {{- define "bp-stalwart-tenant.adminHost" -}}
 {{- $domain := include "bp-stalwart-tenant.tenantDomain" . -}}
 {{- if .Values.webmail.adminRoute.host -}}
-{{- .Values.webmail.adminRoute.host -}}
+{{- include "bp-stalwart-tenant.ownHost" (dict "host" .Values.webmail.adminRoute.host "value" "webmail.adminRoute.host") -}}
 {{- else if $domain -}}
 {{- printf "mailadmin.%s" $domain -}}
 {{- end -}}
@@ -285,4 +285,22 @@ their own knobs are inconsistent.
 */}}
 {{- define "bp-stalwart-tenant.assertRequired" -}}
 {{- /* Smoke-render-safe: no fail() at template root. */ -}}
+{{- end -}}
+
+{{- /*
+bp-stalwart-tenant.ownHost: the host of a route of this chart, checked: a host under
+`console.` belongs to the console, and a wildcard covers hosts that are not this
+Application's alone. The policy
+route-host-ownership refuses such a route at admission; the render says it first.
+Argument: dict host <host> value <the value that names it>.
+*/ -}}
+{{- define "bp-stalwart-tenant.ownHost" -}}
+{{- $h := toString .host | trim | lower -}}
+{{- if eq (first (splitList "." (trimPrefix "*." $h))) "console" -}}
+{{- fail (printf "%s names %q: a host that begins with \"console.\" belongs to the console and only the platform serves pages there. Choose another first name." .value .host) -}}
+{{- end -}}
+{{- if hasPrefix "*" $h -}}
+{{- fail (printf "%s names %q: a wildcard covers hosts that are not this Application's alone. Name the exact host." .value .host) -}}
+{{- end -}}
+{{- .host -}}
 {{- end -}}

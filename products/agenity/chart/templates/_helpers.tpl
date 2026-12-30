@@ -88,7 +88,7 @@ guard so both agree on the host.
 */ -}}
 {{- define "agenity.gateHostname" -}}
 {{- if .Values.httpRoute.hostnames -}}
-{{- index .Values.httpRoute.hostnames 0 -}}
+{{- include "agenity.ownHost" (dict "host" (index .Values.httpRoute.hostnames 0) "value" "httpRoute.hostnames") -}}
 {{- else if .Values.sovereignFqdn -}}
 {{- printf "agenity.%s" .Values.sovereignFqdn -}}
 {{- end -}}
@@ -384,4 +384,22 @@ credential are written here.
 {{- if $tenantHost -}}{{- $_ := set $env "OPENOVA_MCP_TENANT_HOST" $tenantHost -}}{{- end -}}
 {{- $launch := printf "f=%s/signers.jwks; if [ -s \"$f\" ]; then OPENOVA_MCP_RS256_PUBKEY_SET=$(cat \"$f\"); export OPENOVA_MCP_RS256_PUBKEY_SET; fi; exec %s" (include "agenity.toolsDir" .) .Values.openovaMCP.binaryPath -}}
 {{- dict "command" "/bin/sh" "args" (list "-c" $launch) "env" $env | toJson -}}
+{{- end -}}
+
+{{- /*
+agenity.ownHost: the host of a route of this chart, checked: a host under
+`console.` belongs to the console, and a wildcard covers hosts that are not this
+Application's alone. The policy
+route-host-ownership refuses such a route at admission; the render says it first.
+Argument: dict host <host> value <the value that names it>.
+*/ -}}
+{{- define "agenity.ownHost" -}}
+{{- $h := toString .host | trim | lower -}}
+{{- if eq (first (splitList "." (trimPrefix "*." $h))) "console" -}}
+{{- fail (printf "%s names %q: a host that begins with \"console.\" belongs to the console and only the platform serves pages there. Choose another first name." .value .host) -}}
+{{- end -}}
+{{- if hasPrefix "*" $h -}}
+{{- fail (printf "%s names %q: a wildcard covers hosts that are not this Application's alone. Name the exact host." .value .host) -}}
+{{- end -}}
+{{- .host -}}
 {{- end -}}

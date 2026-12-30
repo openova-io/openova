@@ -92,7 +92,7 @@ nothing, Inviolable #4).
 */ -}}
 {{- define "openova-mcp.hostname" -}}
 {{- if .Values.httpRoute.hostnames -}}
-{{- index .Values.httpRoute.hostnames 0 -}}
+{{- include "openova-mcp.ownHost" (dict "host" (index .Values.httpRoute.hostnames 0) "value" "httpRoute.hostnames") -}}
 {{- else if .Values.sovereignFqdn -}}
 {{- printf "mcp.%s" .Values.sovereignFqdn -}}
 {{- end -}}
@@ -108,4 +108,22 @@ openova-mcp.mcpUrl — the in-cluster MCP endpoint advertised to chepherd
 {{- else -}}
 {{- printf "http://%s.%s.svc.cluster.local:%v/mcp" (include "openova-mcp.fullname" .) .Release.Namespace .Values.service.port -}}
 {{- end -}}
+{{- end -}}
+
+{{- /*
+openova-mcp.ownHost: the host of a route of this chart, checked: a host under
+`console.` belongs to the console, and a wildcard covers hosts that are not this
+Application's alone. The policy
+route-host-ownership refuses such a route at admission; the render says it first.
+Argument: dict host <host> value <the value that names it>.
+*/ -}}
+{{- define "openova-mcp.ownHost" -}}
+{{- $h := toString .host | trim | lower -}}
+{{- if eq (first (splitList "." (trimPrefix "*." $h))) "console" -}}
+{{- fail (printf "%s names %q: a host that begins with \"console.\" belongs to the console and only the platform serves pages there. Choose another first name." .value .host) -}}
+{{- end -}}
+{{- if hasPrefix "*" $h -}}
+{{- fail (printf "%s names %q: a wildcard covers hosts that are not this Application's alone. Name the exact host." .value .host) -}}
+{{- end -}}
+{{- .host -}}
 {{- end -}}
