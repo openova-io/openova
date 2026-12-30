@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T22:15:04Z` |
+| Last refreshed | `2026-12-30T22:30:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-30T21:31 | [#11865](https://github.com/openova-io/openova/pull/11865) | #11768 | fix(node-content): a new content version for the first-boot  |
 | 2026-12-30T21:59 | [#11864](https://github.com/openova-io/openova/pull/11864) | #7087 | fix(ci-runner): a check that waits for a lock of its machine |
+| 2026-12-30T22:15 | [#11863](https://github.com/openova-io/openova/pull/11863) | #7087 | fix(ci-runner): the poller's own status calls do not wait fo |
 | 2026-12-30T21:42 | [#11862](https://github.com/openova-io/openova/pull/11862) | #7087 | docs(plan): workers that grow by themselves and a project's  |
 | 2026-12-30T21:12 | [#11861](https://github.com/openova-io/openova/pull/11861) | #7087 | docs(plan): the runner's lock repair is a task (FND-696) |
 | 2026-12-30T20:34 | [#11859](https://github.com/openova-io/openova/pull/11859) | #7087 | fix(gitea): the Git server moves to 1.27.3 and an account is |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-30T16:43 | [#11814](https://github.com/openova-io/openova/pull/11814) | #7087 | fix(guards): a count below its baseline passes, so two chang |
 | 2026-12-30T12:01 | [#11813](https://github.com/openova-io/openova/pull/11813) | #7087 | docs(protocol): how a task is delivered, from an issue to a  |
 | 2026-12-30T11:49 | [#11811](https://github.com/openova-io/openova/pull/11811) | #7087 | docs(plan): rows for the repair of the check and delivery pi |
-| 2026-12-30T13:14 | [#11810](https://github.com/openova-io/openova/pull/11810) | #7087 | fix(ci-runner): the mesh test and the registry drain are ins |
 
 ---
 
