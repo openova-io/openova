@@ -261,6 +261,7 @@ POST /api/v1/registrar/{registrar}/set-ns handler.(*Handler).SetNSRegistrar-fm 7
 POST /api/v1/registrar/{registrar}/validate handler.(*Handler).ValidateRegistrar-fm 1
 POST /api/v1/sovereign/cloud-key/check ownerkey.(*Route).Check-fm 3
 POST /api/v1/sovereign/cloud-key/shared ownerkey.(*Route).MarkShared-fm 3
+POST /api/v1/sovereign/cloud-key/unused ownerkey.(*Route).MarkUnused-fm 3
 POST /api/v1/sovereign/cutover/start handler.(*Handler).HandleCutoverStart-fm 3
 POST /api/v1/sovereign/infrastructure/base/window lifecycle.(*WindowRoute).Open-fm 3
 POST /api/v1/sovereign/infrastructure/regions lifecycle.(*RegionsRoute).Add-fm 3

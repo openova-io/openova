@@ -18,6 +18,8 @@ const notice = (reason: string, more: Record<string, unknown> = {}) => ({
   detail: 'what the cloud said',
   takesKey: false,
   mayDeleteOldKey: false,
+  canConfirmUnused: false,
+  keepOldKey: false,
   accessKeysURL: 'https://cloud.example.test/keys',
   steps: [],
   ...more,
@@ -113,6 +115,7 @@ test('CTL-628 Without a notice the owner is asked nothing', async ({ page }) => 
 const REPLACED = { replacedAt: '2026-12-28T07:00:00Z' }
 const FORM = { takesKey: true }
 const DELETE = { mayDeleteOldKey: true }
+const CONFIRM = { canConfirmUnused: true }
 const REASONS: [string, Record<string, unknown>, Record<string, unknown>, string][] = [
   ['shared-key', { shared: true }, FORM, 'may be used by something else'],
   ['no-api', {}, FORM, 'offers no way to create a key'],
@@ -120,10 +123,11 @@ const REASONS: [string, Record<string, unknown>, Record<string, unknown>, string
   ['right-missing', {}, FORM, 'no right to create keys'],
   ['limit-reached', {}, FORM, 'allows no further key'],
   ['unconfirmed-key', {}, FORM, 'did not receive its secret part'],
-  ['new-key-refused', {}, FORM, 'does not accept the new key'],
+  ['new-key-refused', {}, FORM, 'did not accept the new key'],
+  ['no-key-accepted', {}, FORM, 'accepts neither the key this Sovereign works with nor the new one'],
   ['reader-held', {}, {}, 'still holds the old key'],
   ['still-used', REPLACED, {}, 'with the old key whose ID ends in WXYZ'],
-  ['use-unreadable', REPLACED, DELETE, 'does not tell when the old one was last used'],
+  ['use-unreadable', REPLACED, CONFIRM, 'could not prove that the old key whose ID ends in WXYZ is unused'],
   ['end-refused', REPLACED, DELETE, 'did not let it end the old one'],
   ['first-key-still-valid', REPLACED, DELETE, 'still accepts the old one'],
 ]
@@ -136,12 +140,34 @@ for (const [reason, state, does, words] of REASONS) {
     await expect(asked).toContainText(words)
     await expect(asked.getByTestId('own-cloud-key-form')).toHaveCount(does === FORM ? 1 : 0)
     await expect(asked.getByTestId('cloud-key-delete-old')).toHaveCount(does === DELETE ? 1 : 0)
+    await expect(asked.getByTestId('cloud-key-confirm-unused')).toHaveCount(does === CONFIRM ? 1 : 0)
     now.view = view({ state: 'settled' })
     await asked.getByTestId('cloud-key-check').click()
     await expect(page.getByTestId('cloud-key-notice'), 'the settled notice leaves').toHaveCount(0)
     expect(now.sent).toEqual([{ call: 'POST /check', body: null }])
   })
 }
+
+test('CTL-628 The owner says that nothing else uses the old key, and the Sovereign ends it without him', async ({ page }) => {
+  const now = await serve(page, view({ state: 'replacing', ...REPLACED, canMarkShared: ['old'], notice: notice('use-unreadable', CONFIRM) }))
+  now.acts['POST /unused'] = { status: 200, body: { result: 'marked' } }
+  const asked = (await openSettings(page)).getByTestId('cloud-key-notice')
+  await expect(asked.getByTestId('cloud-key-link'), 'nobody is sent to the cloud').toHaveCount(0)
+  await expect(asked.getByTestId('cloud-key-steps')).toHaveCount(0)
+  await asked.getByRole('button', { name: 'Nothing else uses the old key' }).click()
+  await expect(asked.getByTestId('cloud-key-unused')).toContainText('deletes it after at least seven days')
+  expect(now.sent).toEqual([{ call: 'POST /unused', body: { key: 'old' } }])
+})
+
+test('CTL-628 Nobody is told to delete an old key that something else uses', async ({ page }) => {
+  const now = await serve(page, view({ ...REPLACED, notice: notice('first-key-still-valid', { keepOldKey: true }) }))
+  const asked = (await openSettings(page)).getByTestId('cloud-key-notice')
+  await expect(asked.getByTestId('cloud-key-keep-old')).toContainText('Do not delete it')
+  for (const id of ['cloud-key-delete-old', 'cloud-key-confirm-unused', 'cloud-key-steps', 'cloud-key-link']) {
+    await expect(asked.getByTestId(id), id).toHaveCount(0)
+  }
+  expect(now.sent).toEqual([])
+})
 
 test('CTL-628 While the old key is switched off the console shows its dates, a waiting key and the way back', async ({ page }) => {
   const now = await serve(page, view({

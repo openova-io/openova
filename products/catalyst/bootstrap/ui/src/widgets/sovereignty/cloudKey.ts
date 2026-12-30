@@ -27,6 +27,10 @@ export interface CloudKeyNoticeData {
   detail: string
   takesKey: boolean
   mayDeleteOldKey: boolean
+  /** The owner can say that nothing else uses the old key; the Sovereign then ends it. */
+  canConfirmUnused: boolean
+  /** Something else uses the old key, or whether it does cannot be read. */
+  keepOldKey: boolean
   /** The access key page of the cloud; '' when none is known. */
   accessKeysURL: string
   /** The same place through single sign-on; '' when none is set. */
@@ -91,6 +95,8 @@ export function parseCloudKeyView(raw: unknown): CloudKeyView | null {
           detail: text(n.detail),
           takesKey: n.takesKey === true,
           mayDeleteOldKey: n.mayDeleteOldKey === true,
+          canConfirmUnused: n.canConfirmUnused === true,
+          keepOldKey: n.keepOldKey === true,
           accessKeysURL: httpsAddress(n.accessKeysURL),
           signInURL: httpsAddress(n.signInURL),
           steps: texts(n.steps),
@@ -231,6 +237,8 @@ const REFUSALS: Record<string, string> = {
   'replacement-not-installed': 'This Sovereign has no job that checks the cloud key yet. Update the Sovereign, then try again.',
   'no-such-key': 'The Sovereign does not know this key any more. Nothing was changed.',
   'is-replaced-key': 'This key was replaced already. Nothing was changed.',
+  'is-shared-key': 'The old key is marked as used by something else. The Sovereign does not end it.',
+  'not-asked': 'The Sovereign does not ask about the old key any more. Nothing was changed.',
 }
 
 export interface ActResult {
@@ -266,3 +274,9 @@ export const markShared = (key: 'current' | 'old'): Promise<ActResult> =>
     if (key === 'current') return 'Noted: something else uses this key. The Sovereign does not end it.'
     return `Noted: something uses the old key. The Sovereign does not end it, and switches it on again if it is off${result === 'marked-not-started' ? ', at its next pass' : ''}.`
   })
+
+/** Tells the Sovereign that nothing else uses the old key, which the cloud does not tell. */
+export const confirmUnused = (): Promise<ActResult> =>
+  post('unused', { key: 'old' }, (result) =>
+    `Noted. The Sovereign switches the old key off${result === 'marked-not-started' ? ' at its next pass,' : ''} once its own checks are met, and deletes it after at least seven days. Until then you can bring it back here.`,
+  )

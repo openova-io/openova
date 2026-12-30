@@ -291,6 +291,13 @@ This section records where the first build of package B and of `roll-storage-nod
 6. "Check now" starts a Job named `cloud-key-replacement-manual-*` from the CronJob.
 7. The address of the access key page of `huawei` is not known. Its notice has a link only where `CLOUD_ACCESS_KEYS_URL` is set.
 8. No reason stands for a missing backup. Step 8 waits for it without a notice.
+9. The way back deletes the new key that the Sovereign made unless that key was marked as shared meanwhile; then it is left with the notice `shared-key`. The mark of a key is read directly before every call that deletes it, on every path.
+10. A first key that is found marked while it is switched off, or directly after the call that switched it off, is switched on again in the same run.
+11. While the last use of the first key cannot be read (point 2), the word of the owner stands in for it: `POST /api/v1/sovereign/cloud-key/unused` with `{"key":"old"}` adds the fingerprint to the list `unused` of `sovereign-shared`, with the audit type `cloud-key-marked-unused`. It is open only under the notice `use-unreadable` and only for a key that is not marked. A use that is reported still counts, every other check of steps 8 to 10 and the seven days stand, and a mark as shared wins over it at any time. The owner is not sent to the cloud for this reason.
+12. An entered key is judged and probed before a running replacement is touched for it. One that is refused is taken out of the store with the notice `new-key-refused`, and the replacement goes on.
+13. The way back probes the first key before it moves a reader and again directly before the new key goes. Where the cloud refuses the first key and accepts the new one, the replacement turns round and every reader is moved to the new key. Where it refuses both, nothing is removed and a new reason, `no-key-accepted`, asks for another key.
+14. The record of the replacement is written by check-and-set, so a run that outlived its Lease stops at its next write.
+15. "You can delete the old key" is judged when the page is read, by the mark of the old key itself. A mark that cannot be read counts as one.
 
 **The key of the etcd snapshots (package B2).**
 

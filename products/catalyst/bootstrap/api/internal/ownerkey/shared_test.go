@@ -250,3 +250,103 @@ func TestNoFormWithoutAJob(t *testing.T) {
 		t.Errorf("%+v", v.Enter)
 	}
 }
+
+func (r *rig) unused(claims *auth.Claims, body string) *httptest.ResponseRecorder {
+	return r.call(r.route.MarkUnused, http.MethodPost, claims, "application/json", body)
+}
+
+// askedRig is a Sovereign on its new key whose notice speaks of the old one.
+func askedRig(t *testing.T, reason string) *rig {
+	r := noticeRig(t, reason, "false")
+	r.status[replacedAtKey] = "2026-12-28T10:00:00Z"
+	return r
+}
+
+// TestNobodyIsToldToEndASharedKey: the notice was written before the owner
+// marked the old key; what it offers is judged by the mark of now.
+func TestNobodyIsToldToEndASharedKey(t *testing.T) {
+	for _, reason := range []string{"use-unreadable", "end-refused", "first-key-still-valid"} {
+		for name, tc := range map[string]struct {
+			change func(*rig)
+			keep   bool
+			can    []string
+		}{
+			"no mark":                {func(*rig) {}, false, []string{"current", "old"}},
+			"another key's mark":     {func(r *rig) { r.store.held = map[string]any{"fingerprints": []any{currentPrint}} }, false, []string{"current", "old"}},
+			"its mark":               {func(r *rig) { r.store.held = map[string]any{"fingerprints": []any{"a", oldPrint}} }, true, []string{"current"}},
+			"a list of another form": {func(r *rig) { r.store.held = map[string]any{"fingerprints": oldPrint} }, true, []string{"current", "old"}},
+			"no store":               {func(r *rig) { r.noStore = true }, true, []string{"current", "old"}},
+		} {
+			r := askedRig(t, reason)
+			tc.change(r)
+			_, v := r.read(t, owner)
+			n := v.Notice
+			if n.KeepOldKey != tc.keep || (n.MayDeleteOldKey || n.CanConfirmUnused) == tc.keep || !reflect.DeepEqual(v.CanMarkShared, tc.can) {
+				t.Errorf("%s, %s: %+v, can mark %v", reason, name, n, v.CanMarkShared)
+			}
+		}
+	}
+	r := askedRig(t, "first-key-still-valid")
+	r.status[fingerprintsKey] = ""
+	if _, v := r.read(t, owner); v.Notice.MayDeleteOldKey || !v.Notice.KeepOldKey {
+		t.Errorf("a key without a fingerprint: %+v", v.Notice)
+	}
+}
+
+// TestTheOwnerSaysThatNothingElseUsesTheOldKey: the word goes beside the marks
+// and one run is started; the Sovereign ends the key, no person does.
+func TestTheOwnerSaysThatNothingElseUsesTheOldKey(t *testing.T) {
+	r := askedRig(t, "use-unreadable")
+	r.store.held = map[string]any{"fingerprints": []any{"a"}, "replaced": []any{"b"}}
+	w := r.unused(owner, `{"key":"old"}`)
+	want := []stored{{"secret", "catalyst/cloud/aws/sovereign-shared", map[string]any{"fingerprints": []any{"a"}, "replaced": []any{"b"}, "unused": []string{oldPrint}}}}
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"result":"marked"}` || r.job.starts != 1 || !reflect.DeepEqual(r.store.writes, want) {
+		t.Errorf("%d %s, starts %d, %+v", w.Code, w.Body, r.job.starts, r.store.writes)
+	}
+	if len(r.events) != 1 || r.events[0].AuditType != "cloud-key-marked-unused" || r.events[0].Result != "ok" || strings.Contains(r.events[0].Detail+r.log.String(), oldPrint) {
+		t.Errorf("events %+v", r.events)
+	}
+	// The other mark still goes in afterwards, and it wins at every reader.
+	r.store.held = map[string]any{"unused": []any{oldPrint}}
+	if w := r.mark(owner, `{"key":"old"}`); w.Code != http.StatusOK || len(r.store.writes) != 2 {
+		t.Errorf("a mark after it: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestTheOwnersWordIsRefused(t *testing.T) {
+	admin := &auth.Claims{Email: "a@example.test", Tier: "admin"}
+	for name, tc := range map[string]struct {
+		claims *auth.Claims
+		body   string
+		change func(*rig)
+		status int
+		code   string
+	}{
+		"an administrator":   {admin, `{"key":"old"}`, func(*rig) {}, 403, "owner-only"},
+		"the key in use":     {owner, `{"key":"current"}`, func(*rig) {}, 400, "invalid-body"},
+		"a shared key":       {owner, `{"key":"old"}`, func(r *rig) { r.store.held = map[string]any{"fingerprints": []any{oldPrint}} }, 409, "is-shared-key"},
+		"an unreadable mark": {owner, `{"key":"old"}`, func(r *rig) { r.store.held = map[string]any{"fingerprints": "a"} }, 502, "store-failed"},
+		"a replaced key":     {owner, `{"key":"old"}`, func(r *rig) { r.store.held = map[string]any{"replaced": []any{oldPrint}} }, 422, "is-replaced-key"},
+		"another notice": {owner, `{"key":"old"}`, func(r *rig) {
+			r.status[noticeKey] = strings.ReplaceAll(r.status[noticeKey], "use-unreadable", "still-used")
+		}, 409, "not-asked"},
+		"no notice":                   {owner, `{"key":"old"}`, func(r *rig) { r.status[noticeKey] = "" }, 409, "not-asked"},
+		"readers on the old key":      {owner, `{"key":"old"}`, func(r *rig) { r.status[replacedAtKey] = "" }, 409, "not-asked"},
+		"a Sovereign on a shared key": {owner, `{"key":"old"}`, func(r *rig) { r.status[sharedKey] = "" }, 409, "not-asked"},
+	} {
+		r := askedRig(t, "use-unreadable")
+		tc.change(r)
+		w := r.unused(tc.claims, tc.body)
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), `"`+tc.code+`"`) || len(r.store.writes) != 0 || r.job.starts != 0 || len(r.events) != 1 {
+			t.Errorf("%s: %d %s, writes %d, starts %d, events %d", name, w.Code, w.Body, len(r.store.writes), r.job.starts, len(r.events))
+		}
+	}
+}
+
+// TestASharedKeyBesideTheOneInUse: the notice speaks of another key than the
+// one in use, so it asks for no new one.
+func TestASharedKeyBesideTheOneInUse(t *testing.T) {
+	if _, v := noticeRig(t, "shared-key", "false").read(t, owner); v.Notice == nil || v.Notice.TakesKey {
+		t.Errorf("%+v", v.Notice)
+	}
+}

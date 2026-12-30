@@ -22,7 +22,7 @@ import (
 // reasons is every reason of the notice, as ADR-0060 names them.
 var reasons = []string{
 	"shared-key", "no-api", "unsuitable-identity", "right-missing", "limit-reached", "unconfirmed-key",
-	"new-key-refused", "reader-held", "still-used", "use-unreadable", "end-refused", "first-key-still-valid",
+	"new-key-refused", "no-key-accepted", "reader-held", "still-used", "use-unreadable", "end-refused", "first-key-still-valid",
 }
 
 type fakeJob struct {
@@ -73,7 +73,7 @@ func (r *rig) check(claims *auth.Claims) *httptest.ResponseRecorder {
 }
 
 func TestTheNoticeOfEachReason(t *testing.T) {
-	ends := map[string]bool{"use-unreadable": true, "end-refused": true, "first-key-still-valid": true}
+	ends := map[string]bool{"end-refused": true, "first-key-still-valid": true}
 	noForm := map[string]bool{"use-unreadable": true, "reader-held": true, "still-used": true, "end-refused": true, "first-key-still-valid": true}
 	if len(acts) != len(reasons) {
 		t.Errorf("%d reasons are judged, the record names %d", len(acts), len(reasons))
@@ -81,7 +81,8 @@ func TestTheNoticeOfEachReason(t *testing.T) {
 	for _, reason := range reasons {
 		for _, shared := range []string{"false", "true", "", "False", "no"} {
 			r := noticeRig(t, reason, shared)
-			if _, v := r.read(t, owner); v.Notice == nil || v.Notice.MayDeleteOldKey || v.Notice.TakesKey == noForm[reason] {
+			form := !noForm[reason] && (reason != "shared-key" || shared != "false")
+			if _, v := r.read(t, owner); v.Notice == nil || v.Notice.MayDeleteOldKey || v.Notice.CanConfirmUnused || v.Notice.TakesKey != form {
 				t.Errorf("%s, before every reader left the old key: %+v", reason, v.Notice)
 			}
 			r.status[replacedAtKey] = "2026-12-28T10:00:00Z"
@@ -92,6 +93,9 @@ func TestTheNoticeOfEachReason(t *testing.T) {
 			// A key that is not known to serve this Sovereign alone is never deleted.
 			if want := ends[reason] && shared == "false"; v.Notice.MayDeleteOldKey != want {
 				t.Errorf("%s, shared %q: mayDeleteOldKey %v, want %v", reason, shared, v.Notice.MayDeleteOldKey, want)
+			}
+			if want := reason == "use-unreadable" && shared == "false"; v.Notice.CanConfirmUnused != want {
+				t.Errorf("%s, shared %q: canConfirmUnused %v, want %v", reason, shared, v.Notice.CanConfirmUnused, want)
 			}
 			if v.Notice.KeyIDEnd != "WXYZ" {
 				t.Errorf("%s: more or less than four characters of the key id: %q", reason, v.Notice.KeyIDEnd)

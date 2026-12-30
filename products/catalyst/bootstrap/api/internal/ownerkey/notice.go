@@ -42,6 +42,7 @@ const ReasonPivotFailed = "pivot-failed"
 type act struct {
 	takesKey bool // the form for a new key is part of the notice
 	endsKey  bool // every reader runs on the new key: only the end of the old one is missing
+	asksUse  bool // the owner can say that nothing else uses the old key; the Sovereign then ends it
 }
 
 // acts holds every reason the replacement writes. A reason that is not here is
@@ -54,9 +55,10 @@ var acts = map[string]act{
 	"limit-reached":         {takesKey: true},
 	"unconfirmed-key":       {takesKey: true},
 	"new-key-refused":       {takesKey: true},
+	"no-key-accepted":       {takesKey: true},
 	"reader-held":           {},
 	"still-used":            {},
-	"use-unreadable":        {endsKey: true},
+	"use-unreadable":        {asksUse: true},
 	"end-refused":           {endsKey: true},
 	"first-key-still-valid": {endsKey: true},
 }
@@ -107,15 +109,19 @@ type record struct {
 	Detail    string   `json:"detail"`
 }
 
-// Notice is what the console shows the owner. TakesKey and MayDeleteOldKey are
-// judged here, once, so that no surface decides for itself.
+// Notice is what the console shows the owner. What the owner can do is judged
+// here, once, so that no surface decides for itself.
 type Notice struct {
 	record
-	TakesKey        bool     `json:"takesKey"`
-	MayDeleteOldKey bool     `json:"mayDeleteOldKey"`
-	AccessKeysURL   string   `json:"accessKeysURL,omitempty"`
-	SignInURL       string   `json:"signInURL,omitempty"`
-	Steps           []string `json:"steps"`
+	TakesKey        bool `json:"takesKey"`
+	MayDeleteOldKey bool `json:"mayDeleteOldKey"`
+	// CanConfirmUnused: the owner can say that nothing else uses the old key.
+	CanConfirmUnused bool `json:"canConfirmUnused"`
+	// KeepOldKey: the old key is marked as shared, or its mark cannot be read.
+	KeepOldKey    bool     `json:"keepOldKey"`
+	AccessKeysURL string   `json:"accessKeysURL,omitempty"`
+	SignInURL     string   `json:"signInURL,omitempty"`
+	Steps         []string `json:"steps"`
 }
 
 // KeyView is the answer of GET /api/v1/sovereign/cloud-key.
@@ -201,11 +207,18 @@ func noticeOf(status map[string]string, v KeyView) *Notice {
 		n.Fields = []string{}
 	}
 	a := acts[n.Reason]
-	// A Sovereign that left a shared key keeps its notice; nothing is asked any more.
-	left := n.Reason == "shared-key" && v.ReplacedAt != ""
+	// A Sovereign that left a shared key keeps its notice; nothing is asked any
+	// more. Where the key in use is not shared, the notice speaks of another one.
+	left := n.Reason == "shared-key" && (v.ReplacedAt != "" || !v.Shared)
 	n.TakesKey = a.takesKey && !left && fieldNames(n.Fields)
 	n.MayDeleteOldKey = a.endsKey && !v.Shared && v.ReplacedAt != ""
+	n.CanConfirmUnused = a.asksUse && !v.Shared && v.ReplacedAt != "" && printsOf(status).Old != ""
 	return &n
+}
+
+// keepOld takes back every offer to end the old key.
+func (v *KeyView) keepOld() {
+	v.Notice.MayDeleteOldKey, v.Notice.CanConfirmUnused, v.Notice.KeepOldKey = false, false, true
 }
 
 func fieldNames(fields []string) bool {

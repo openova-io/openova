@@ -16,6 +16,7 @@ import { useOptionalNotifications } from '@/shared/ui/notifications'
 import { OwnCloudKeyForm } from './OwnCloudKeyForm'
 import {
   PUT_ASIDE_DAYS,
+  confirmUnused,
   markShared,
   noticeKey,
   putAside,
@@ -45,6 +46,8 @@ interface Words {
   ask: string
   /** The cutover does wait for this one; every other notice holds nothing up. */
   holds?: boolean
+  /** What the notice holds up, where that is not nothing. */
+  effect?: string
 }
 
 /** One text per reason. A reason of a later release gets the last one, with its detail. */
@@ -53,14 +56,15 @@ function wordsOf(view: CloudKeyView, n: CloudKeyNoticeData): Words {
   const newKey = `Create a new access key at ${cloud} and enter it here.`
   switch (n.reason) {
     case 'shared-key':
-      return view.replacedAt
-        ? { title: 'The first cloud key was left as it is', ask: `This Sovereign now works with a key of its own. The first key${ending(n)} may be used by something else, so the Sovereign did not end it and nobody needs to.` }
+      return view.replacedAt || !view.shared
+        ? { title: 'A cloud key was left as it is', ask: `The key${ending(n)} may be used by something else, so the Sovereign did not end it and nobody needs to. This Sovereign works with another key.` }
         : { title: 'Give this Sovereign a cloud key of its own', ask: `The key this Sovereign works with may be used by something else, so the Sovereign does not replace it by itself. ${newKey}` }
     case 'pivot-failed':
       return {
         title: 'The cutover stopped at the cloud key',
         ask: `If ${cloud} no longer accepts the key this Sovereign works with, create a new access key there and enter it here.`,
         holds: true,
+        effect: 'The cutover then goes on with the new key.',
       }
     case 'no-api':
       return { title: 'Give this Sovereign a new cloud key', ask: `${cloud} offers no way to create a key from here, so the Sovereign cannot replace its first key by itself. ${newKey}` }
@@ -73,13 +77,19 @@ function wordsOf(view: CloudKeyView, n: CloudKeyNoticeData): Words {
     case 'unconfirmed-key':
       return { title: 'Remove an unused cloud key', ask: `The Sovereign created a key at ${cloud} but did not receive its secret part, so that key${ending(n)} is used by nothing. Remove that one key there and check again, or create a new key and enter it here.` }
     case 'new-key-refused':
-      return { title: 'The new cloud key is refused', ask: `${cloud} does not accept the new key, so the Sovereign still works with the old one. ${newKey}` }
+      return { title: 'The new cloud key is refused', ask: `${cloud} or the Sovereign did not accept the new key, so it is not used. ${newKey}` }
+    case 'no-key-accepted':
+      return {
+        title: 'No cloud key works any more',
+        ask: `${cloud} accepts neither the key this Sovereign works with nor the new one. ${newKey}`,
+        effect: `Until then nothing on this Sovereign that needs ${cloud} works.`,
+      }
     case 'reader-held':
       return { title: 'The new cloud key is not in use everywhere yet', ask: 'A part of the platform still holds the old key. Both keys must stay as they are. The Sovereign tries again by itself; where a node holds the key, this ends at the next restart of that node.' }
     case 'still-used':
       return { title: 'The old cloud key is still used', ask: `Something still calls ${cloud} with the old key${ending(n)}. Find out what uses it before the key ends; until then the Sovereign leaves it alone.` }
     case 'use-unreadable':
-      return { title: 'The Sovereign does not end the old cloud key by itself', ask: `This Sovereign runs on its new key, but ${cloud} does not tell when the old one was last used. Make sure that nothing else uses the old key before you delete it there.` }
+      return { title: 'Does anything else use the old cloud key?', ask: `This Sovereign runs on its new key. It could not prove that the old key${ending(n)} is unused, because ${cloud} does not tell when it was last used. If nothing else uses it, say so here and the Sovereign ends it by itself.` }
     case 'end-refused':
       return { title: 'The old cloud key could not be ended', ask: `This Sovereign runs on its new key, but ${cloud} did not let it end the old one.` }
     case 'first-key-still-valid':
@@ -115,7 +125,7 @@ function StateText({ view }: { view: CloudKeyView }) {
   const off = Date.parse(view.firstKeyDisabledAt)
   switch (view.state) {
     case 'replacing':
-      return <p>The Sovereign is moving to a new cloud key. Nothing is asked of you.</p>
+      return <p>The Sovereign is moving to a new cloud key.{view.notice ? '' : ' Nothing is asked of you.'}</p>
     case 'disabled':
       return (
         <p data-testid="cloud-key-disabled">
@@ -215,9 +225,36 @@ function MarkShared({ view, onDone }: { view: CloudKeyView; onDone: () => void }
   )
 }
 
+/** The one act that ends an old key whose last use the cloud does not tell: nobody goes to the cloud for it. */
+function ConfirmUnused({ onDone }: { onDone: () => void }) {
+  const [sending, setSending] = useState(false)
+  const [result, setResult] = useState<ActResult | null>(null)
+
+  async function confirm() {
+    setSending(true)
+    setResult(null)
+    setResult(await confirmUnused())
+    setSending(false)
+    onDone()
+  }
+
+  return (
+    <div className="mt-3">
+      <p id="cloud-key-unused-text">
+        The Sovereign then switches the old key off and deletes it after at least seven days. Until it is deleted you can bring it back here.
+      </p>
+      <Button size="sm" className="mt-2" aria-describedby="cloud-key-unused-text" onClick={() => void confirm()} loading={sending} data-testid="cloud-key-confirm-unused">
+        Nothing else uses the old key: end it for me
+      </Button>
+      <ActText result={result} testId="cloud-key-unused" />
+    </div>
+  )
+}
+
 function CloudLink({ n }: { n: CloudKeyNoticeData }) {
   const url = n.signInURL || n.accessKeysURL
-  if (url === '') return null
+  // Nothing is to be done at the cloud there.
+  if (url === '' || n.keepOldKey || n.reason === 'use-unreadable') return null
   return (
     <p className="mt-3">
       <a href={url} target="_blank" rel="noopener noreferrer" className={LINK} data-testid="cloud-key-link">
@@ -236,7 +273,7 @@ function OldKey({ view, n }: { view: CloudKeyView; n: CloudKeyNoticeData }) {
       </p>
     )
   }
-  if (view.shared) {
+  if (view.shared || n.keepOldKey) {
     return (
       <p data-testid="cloud-key-keep-old" className="mt-3">
         Others may still use the old key. Do not delete it.
@@ -292,9 +329,10 @@ export function CloudKeyNotice() {
           <h3 id="cloud-key-title" className="text-base font-semibold text-[var(--color-text-strong)]">
             {words.title}
           </h3>
-          <p className="mt-1">{words.ask} {words.holds ? 'The cutover then goes on with the new key.' : 'Nothing waits for this: the Sovereign works on.'}</p>
+          <p className="mt-1">{words.ask} {words.effect ?? 'Nothing waits for this: the Sovereign works on.'}</p>
           {n.detail ? <p className="mt-2 text-[var(--color-text-dim)]" data-testid="cloud-key-detail">{n.detail}</p> : null}
           <OldKey view={view} n={n} />
+          {n.canConfirmUnused ? <ConfirmUnused onDone={refresh} /> : null}
           <CloudLink n={n} />
           {steps.length > 0 ? (
             <ol className="mt-3 list-decimal space-y-1 pl-5" data-testid="cloud-key-steps">
@@ -310,7 +348,7 @@ export function CloudKeyNotice() {
           ) : null}
           <div className="mt-3 flex flex-wrap items-center gap-2">
             {words.holds ? null : (
-              <Button size="sm" variant={n.takesKey ? 'secondary' : 'primary'} onClick={() => void check()} loading={checking} data-testid="cloud-key-check">
+              <Button size="sm" variant={n.takesKey || n.canConfirmUnused ? 'secondary' : 'primary'} onClick={() => void check()} loading={checking} data-testid="cloud-key-check">
                 Check now
               </Button>
             )}

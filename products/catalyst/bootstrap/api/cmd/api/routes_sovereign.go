@@ -137,6 +137,7 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	rg.Put("/api/v1/sovereign/cloud-key", cloudKey.Put)
 	rg.Post("/api/v1/sovereign/cloud-key/check", cloudKey.Check)
 	rg.Post("/api/v1/sovereign/cloud-key/shared", cloudKey.MarkShared)
+	rg.Post("/api/v1/sovereign/cloud-key/unused", cloudKey.MarkUnused)
 	rg.Put("/api/v1/sovereign/cutover/own-cloud-key", cloudKey.Put)
 	// Release delivery after cutover (#7922): a sovereign-admin asks for a later
 	// release candidate; one Job merges it into every region's main, prewarms

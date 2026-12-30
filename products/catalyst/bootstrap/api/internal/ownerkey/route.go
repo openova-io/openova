@@ -30,6 +30,7 @@ const (
 	auditEntered = "cloud-key-entered"
 	auditCheck   = "cloud-key-check-requested"
 	auditShared  = "cloud-key-marked-shared"
+	auditUnused  = "cloud-key-marked-unused"
 )
 
 // The records of the cloud key below catalyst/cloud/<provider>/ of the secret store.
@@ -37,6 +38,13 @@ const (
 	pathOwn    = "sovereign"
 	pathNext   = "sovereign-next"
 	pathShared = "sovereign-shared"
+)
+
+// The lists of fingerprints in the entry pathShared.
+const (
+	listShared   = "fingerprints" // something else uses the key
+	listReplaced = "replaced"     // the Sovereign ended it
+	listUnused   = "unused"       // the owner says that nothing else uses it
 )
 
 var providerName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
@@ -119,6 +127,9 @@ var (
 	refuseReplaced = refusal{http.StatusUnprocessableEntity, "is-replaced-key", "This key was replaced already, and a replaced key does not come back. Nothing was stored."}
 	refuseNoRecord = refusal{http.StatusServiceUnavailable, "cannot-compare", "The key could not be compared with the key the Sovereign uses now. Nothing was stored."}
 	refuseWhich    = refusal{http.StatusBadRequest, "invalid-body", "Name the key to mark: current or old."}
+	refuseOnlyOld  = refusal{http.StatusBadRequest, "invalid-body", "Only the old key can be named as one that nothing else uses."}
+	refuseNotAsked = refusal{http.StatusConflict, "not-asked", "The Sovereign does not ask about the old key now. Nothing was noted."}
+	refuseMarked   = refusal{http.StatusConflict, "is-shared-key", "The old key is marked as used by something else, and that mark stays. The Sovereign does not end it."}
 	refuseNoKey    = refusal{http.StatusConflict, "no-such-key", "The Sovereign knows no such key. Nothing was marked."}
 	refuseCloud    = refusal{http.StatusServiceUnavailable, "cloud-unavailable", "The cloud of this Sovereign could not be read. Nothing was stored."}
 	refuseStore    = refusal{http.StatusBadGateway, "store-failed", "The secret store did not take it. Try again."}
@@ -144,6 +155,7 @@ func (rt *Route) Read(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rt.offer(r.Context(), status, &view)
+	rt.guardOld(r.Context(), status, &view)
 	if view.Notice != nil {
 		view.Notice.show(rt.deps.Pages(r.Context(), view.Notice.Provider))
 	}
@@ -166,7 +178,15 @@ func (rt *Route) Check(w http.ResponseWriter, r *http.Request) {
 // that something else uses the key in use, or the one before it. There is no
 // way back for a key: only a new key gets a new answer.
 func (rt *Route) MarkShared(w http.ResponseWriter, r *http.Request) {
-	rt.act(w, r, auditShared, rt.mark)
+	rt.act(w, r, auditShared, func(r *http.Request) (done, *refusal) { return rt.mark(r, listShared) })
+}
+
+// MarkUnused handles POST /api/v1/sovereign/cloud-key/unused: the owner says
+// that nothing else uses the old key, whose last use the cloud does not tell.
+// The Sovereign then switches it off and deletes it later, after the same waits
+// and checks as ever; a mark that something else uses the key wins over it.
+func (rt *Route) MarkUnused(w http.ResponseWriter, r *http.Request) {
+	rt.act(w, r, auditUnused, func(r *http.Request) (done, *refusal) { return rt.mark(r, listUnused) })
 }
 
 // done is what came of one act: the cloud, the answer, and which key it was about.
@@ -287,14 +307,37 @@ func (rt *Route) offer(ctx context.Context, status map[string]string, view *KeyV
 	}
 }
 
+// guardOld reads the mark of the old key itself where the notice offers its end:
+// the owner may have marked it after the notice was written. A mark that cannot
+// be read counts as one.
+func (rt *Route) guardOld(ctx context.Context, status map[string]string, view *KeyView) {
+	if view.Notice == nil || !view.Notice.MayDeleteOldKey && !view.Notice.CanConfirmUnused {
+		return
+	}
+	store, print := rt.deps.Store(), printsOf(status).Old
+	if store == nil || print == "" {
+		view.keepOld()
+		return
+	}
+	marked, err := listed(ctx, store, view.Notice.Provider, listShared, print)
+	if err != nil {
+		rt.log.Warn("cloud key: the mark of the old key cannot be read", "provider", view.Notice.Provider, "kind", storeKind(ctx, err))
+	}
+	if marked {
+		view.CanMarkShared = slices.DeleteFunc(view.CanMarkShared, func(key string) bool { return key == keyOld })
+	}
+	if marked || err != nil {
+		view.keepOld()
+	}
+}
+
 func keyPath(provider, name string) string { return "catalyst/cloud/" + provider + "/" + name }
 
-// replaced tells whether the key was replaced before: such a key does not come
-// back, whatever the owner's answer to it is.
-func replaced(ctx context.Context, store Store, provider, print string) (bool, error) {
+// listed tells whether one list of the entry pathShared holds the fingerprint.
+func listed(ctx context.Context, store Store, provider, name, print string) (bool, error) {
 	found := false
 	err := store.UpdateKVv2(ctx, storeMount, keyPath(provider, pathShared), func(held map[string]any) (map[string]any, error) {
-		list, err := printList(held, "replaced")
+		list, err := printList(held, name)
 		found = slices.Contains(list, print)
 		return nil, err
 	})
@@ -363,7 +406,8 @@ func (rt *Route) store(r *http.Request) (done, *refusal) {
 		case known.Old:
 			return did, &refuseOld
 		}
-		before, err := replaced(ctx, store, a.provider, print)
+		// A replaced key does not come back, whatever the owner's answer to it is.
+		before, err := listed(ctx, store, a.provider, listReplaced, print)
 		if err != nil {
 			rt.log.Error("own cloud key refused: the list of the replaced keys is unreadable", "provider", a.provider, "kind", storeKind(ctx, err))
 			return did, &refuseNoRecord
@@ -431,11 +475,11 @@ func (rt *Route) check(r *http.Request) (done, *refusal) {
 	return did, nil
 }
 
-// mark adds the fingerprint of the named key to the list of the keys that
-// something else uses, and starts one run so that a key that is switched off
+// mark adds the fingerprint of the named key to one of the two lists of the
+// owner and starts one run, so that a key marked as shared that is switched off
 // already comes back at once. The mark stands without that run: every run
-// reads the list before it ends a key.
-func (rt *Route) mark(r *http.Request) (done, *refusal) {
+// reads the lists before it ends a key.
+func (rt *Route) mark(r *http.Request, name string) (done, *refusal) {
 	ctx := r.Context()
 	store := rt.deps.Store()
 	if store == nil {
@@ -448,10 +492,16 @@ func (rt *Route) mark(r *http.Request) (done, *refusal) {
 		return done{}, &refuseWhich
 	}
 	did := done{key: body.Key}
+	if name == listUnused && body.Key != keyOld {
+		return did, &refuseOnlyOld
+	}
 	status, err := rt.deps.Status(ctx)
 	if err != nil {
 		rt.log.Error("cloud key: the cutover status is unreadable", "err", err)
 		return did, &refuseStatus
+	}
+	if n := KeyViewOf(status).Notice; name == listUnused && (n == nil || !n.CanConfirmUnused) {
+		return did, &refuseNotAsked
 	}
 	print := printsOf(status).of(body.Key)
 	if print == "" {
@@ -464,9 +514,11 @@ func (rt *Route) mark(r *http.Request) (done, *refusal) {
 	}
 	did.provider = c.Provider
 	if err := store.UpdateKVv2(ctx, storeMount, keyPath(c.Provider, pathShared), func(held map[string]any) (map[string]any, error) {
-		return withPrint(held, print)
+		return withPrint(held, name, print)
 	}); errors.Is(err, errReplaced) {
 		return did, &refuseReplaced
+	} else if errors.Is(err, errMarked) {
+		return did, &refuseMarked
 	} else if err != nil {
 		rt.log.Error("cloud key: the mark was not stored", "provider", c.Provider, "kind", storeKind(ctx, err))
 		return did, &refuseStore
@@ -477,29 +529,39 @@ func (rt *Route) mark(r *http.Request) (done, *refusal) {
 		err = rt.deps.Replacement.Start(ctx)
 	}
 	if err != nil {
-		rt.log.Warn("cloud key marked as shared; no run was started", "provider", c.Provider, "err", err)
+		rt.log.Warn("cloud key marked; no run was started", "list", name, "provider", c.Provider, "err", err)
 		did.result = "marked-not-started"
 	}
 	return did, nil
 }
 
-var errReplaced = errors.New("the key was replaced already")
+var (
+	errReplaced = errors.New("the key was replaced already")
+	errMarked   = errors.New("the key is marked as shared")
+)
 
-// withPrint is the entry with the fingerprint added to the marked keys and
-// everything else in it kept; nil when it holds the fingerprint already.
-func withPrint(held map[string]any, print string) (map[string]any, error) {
-	if gone, err := printList(held, "replaced"); err != nil {
+// withPrint is the entry with the fingerprint added to one of its lists and
+// everything else in it kept; nil when the list holds the fingerprint already.
+func withPrint(held map[string]any, name, print string) (map[string]any, error) {
+	if gone, err := printList(held, listReplaced); err != nil {
 		return nil, err
 	} else if slices.Contains(gone, print) {
 		return nil, errReplaced
 	}
-	marked, err := printList(held, "fingerprints")
+	if name == listUnused {
+		if shared, err := printList(held, listShared); err != nil {
+			return nil, err
+		} else if slices.Contains(shared, print) {
+			return nil, errMarked
+		}
+	}
+	marked, err := printList(held, name)
 	if err != nil || slices.Contains(marked, print) {
 		return nil, err
 	}
 	next := map[string]any{}
 	maps.Copy(next, held)
-	next["fingerprints"] = append(marked, print)
+	next[name] = append(marked, print)
 	return next, nil
 }
 

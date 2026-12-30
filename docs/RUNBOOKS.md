@@ -1386,16 +1386,19 @@ Then run the hand-over again: the step goes on from where it stopped and sets `r
 
 - what is asked and why, for the `reason` in `cloudKey.notice` of the ConfigMap `catalyst/self-sovereign-cutover-status`, with what the cloud said (`detail`);
 - the link to the access key page of the cloud, the numbered steps and the form for the new key, where a new key settles it;
-- "You can delete the old key now", with the last four characters of its id, only after every reader runs on the new key (`cloudKey.replacedAt`) and never for a shared key. Delete nothing at the cloud before this line is there;
+- "You can delete the old key now", with the last four characters of its id, only after every reader runs on the new key (`cloudKey.replacedAt`) and never for a key that is marked as shared, at the moment the page is read. It comes only where the cloud did not let the Sovereign end the key. Delete nothing at the cloud before this line is there;
+- "Nothing else uses the old key: end it for me", for the reason `use-unreadable`: the cloud does not tell when the old key was last used, so the Sovereign asks. After the click it goes on by itself: it switches the key off once its other checks are met and deletes it after at least seven days. Nobody goes to the cloud for it;
 - "Check now", which starts one run of the CronJob `catalyst/cloud-key-replacement`. It also runs by itself every ten minutes.
 
 *The question.* The create form and the form for a new key ask "Is this key used by anything else?". Only "No" lets the Sovereign replace that key by itself and end it. With "Yes" or "I do not know" it never ends the key. If a key turns out to be used elsewhere, the owner says so under Settings; for that key this cannot be taken back.
 
 *The state `disabled`.* The old key is switched off and is deleted after at least seven days. The page shows both dates. If something stops working in that time, press "Something still uses the old key: switch it on again". A key that the owner enters meanwhile is stored and waits until the old key is deleted.
 
-*The routes*, for the owner of the Sovereign alone: `GET` and `PUT /api/v1/sovereign/cloud-key`, `POST /api/v1/sovereign/cloud-key/check`, and `POST /api/v1/sovereign/cloud-key/shared` with `{"key":"current"}` or `{"key":"old"}`. No answer holds a key value. `PUT` takes a key only when it is not in use, not being replaced and was never replaced. On a Sovereign without the CronJob it answers `replacement-not-installed` and stores nothing. The address `PUT /api/v1/sovereign/cutover/own-cloud-key` stays for one release; a key that comes there without an answer counts as shared.
+*The routes*, for the owner of the Sovereign alone: `GET` and `PUT /api/v1/sovereign/cloud-key`, `POST /api/v1/sovereign/cloud-key/check`, and `POST /api/v1/sovereign/cloud-key/shared` with `{"key":"current"}` or `{"key":"old"}`, and `POST /api/v1/sovereign/cloud-key/unused` with `{"key":"old"}`, which is open only while the notice asks. A mark as shared wins over it, before and after. No answer holds a key value. `PUT` takes a key only when it is not in use, not being replaced and was never replaced. On a Sovereign without the CronJob it answers `replacement-not-installed` and stores nothing. The address `PUT /api/v1/sovereign/cutover/own-cloud-key` stays for one release; a key that comes there without an answer counts as shared.
 
 *Copies older than the replacement.* `cloudKey.replacedAt` says when the Sovereign moved to its new key. An export of its variables made before that time holds a key that is being ended: make a new export (§2.17, `sovereign-ops decommission` needs it). An etcd snapshot or an OpenBao snapshot older than that time brings the ended key back: after such a restore, enter a new key under Settings.
+
+*No key works.* The reason `no-key-accepted` says that the cloud accepts neither the key in use nor the new one. Everything that needs the cloud stands until another key is entered; the Sovereign then moves every reader to it by itself.
 
 *A cutover that asked for a key before the upgrade* shows the same form on its card and goes on by itself once the key is stored.
 

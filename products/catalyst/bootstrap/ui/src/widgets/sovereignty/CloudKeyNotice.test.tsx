@@ -74,6 +74,7 @@ afterEach(() => {
 describe('each reason', () => {
   const ASKS = { takesKey: true }
   const ENDS = { mayDeleteOldKey: true }
+  const ENDED_FOR_ME = { canConfirmUnused: true }
   it.each([
     ['shared-key', { shared: true }, ASKS, /may be used by something else/, 'form'],
     ['no-api', {}, ASKS, /offers no way to create a key/, 'form'],
@@ -81,10 +82,10 @@ describe('each reason', () => {
     ['right-missing', {}, ASKS, /no right to create keys/, 'form'],
     ['limit-reached', {}, ASKS, /allows no further key/, 'form'],
     ['unconfirmed-key', {}, ASKS, /ends in WXYZ/, 'form'],
-    ['new-key-refused', {}, ASKS, /does not accept the new key/, 'form'],
+    ['new-key-refused', {}, ASKS, /did not accept the new key/, 'form'],
     ['reader-held', {}, {}, /next restart of that node/, ''],
     ['still-used', REPLACED, {}, /Something still calls aws/, ''],
-    ['use-unreadable', REPLACED, ENDS, /does not tell when the old one was last used/, 'delete'],
+    ['use-unreadable', REPLACED, ENDED_FOR_ME, /could not prove that the old key whose ID ends in WXYZ is unused/, 'confirm'],
     ['end-refused', REPLACED, ENDS, /did not let it end the old one/, 'delete'],
     ['first-key-still-valid', REPLACED, ENDS, /still accepts the old one/, 'delete'],
     ['a-later-reason', {}, {}, /could not finish the replacement/, ''],
@@ -98,7 +99,9 @@ describe('each reason', () => {
     expect(screen.getByTestId('cloud-key-detail').textContent).toBe('what the cloud said')
     expect(screen.queryByTestId('own-cloud-key-form') !== null).toBe(act === 'form')
     expect(screen.queryByTestId('cloud-key-delete-old') !== null).toBe(act === 'delete')
-    expect(screen.queryByTestId('cloud-key-steps') !== null).toBe(act !== '')
+    expect(screen.queryByTestId('cloud-key-confirm-unused') !== null).toBe(act === 'confirm')
+    expect(screen.queryByTestId('cloud-key-steps') !== null).toBe(act === 'form' || act === 'delete')
+    if (act === 'confirm') expect(screen.queryByTestId('cloud-key-link'), 'nobody is sent to the cloud').toBeNull()
     expect(screen.getByTestId('cloud-key-check')).toBeTruthy()
   })
 
@@ -109,6 +112,33 @@ describe('each reason', () => {
     expect(box.textContent).toMatch(/cutover then goes on/)
     expect(box.textContent).not.toMatch(/Nothing waits/)
     expect(screen.queryByTestId('cloud-key-check')).toBeNull()
+  })
+
+  it.each(['use-unreadable', 'end-refused', 'first-key-still-valid'])('%s offers no end of an old key that something else uses', async (reason) => {
+    serve(viewOf({ ...REPLACED, notice: notice(reason, { keepOldKey: true }) }))
+    draw(<CloudKeyNotice />)
+    expect((await screen.findByTestId('cloud-key-keep-old')).textContent).toMatch(/Do not delete it/)
+    for (const id of ['cloud-key-delete-old', 'cloud-key-confirm-unused', 'cloud-key-steps', 'cloud-key-link']) {
+      expect(screen.queryByTestId(id), id).toBeNull()
+    }
+  })
+
+  it('says that a key beside the one in use was left, and asks for nothing', async () => {
+    serve(viewOf({ shared: false, notice: notice('shared-key') }))
+    draw(<CloudKeyNotice />)
+    const box = await screen.findByTestId('cloud-key-notice')
+    expect(box.textContent).toMatch(/The key whose ID ends in WXYZ may be used by something else.*nobody needs to/)
+    expect(screen.queryByTestId('own-cloud-key-form')).toBeNull()
+  })
+
+  it('does not say that nothing waits when no key works', async () => {
+    serve(viewOf({ state: 'replacing', notice: notice('no-key-accepted', ASKS) }))
+    draw(<CloudKeyNotice />)
+    const box = await screen.findByTestId('cloud-key-notice')
+    expect(box.textContent).toMatch(/nothing on this Sovereign that needs aws works/)
+    expect(box.textContent).not.toMatch(/Nothing waits/)
+    expect(screen.getByTestId('cloud-key-status').textContent).not.toMatch(/Nothing is asked of you/)
+    expect(screen.getByTestId('own-cloud-key-form')).toBeTruthy()
   })
 
   it('never offers to delete a shared key', async () => {
@@ -209,6 +239,19 @@ describe('the acts', () => {
     fireEvent.click(await screen.findByTestId('cloud-key-check'))
     await waitFor(() => expect(screen.getByTestId(where).textContent).toMatch(words))
     expect(acts()[0]![0]).toMatch(/\/cloud-key\/check$/)
+  })
+
+  it.each([
+    [200, { result: 'marked' }, 'cloud-key-unused', /deletes it after at least seven days/],
+    [200, { result: 'marked-not-started' }, 'cloud-key-unused', /at its next pass/],
+    [409, { error: 'is-shared-key' }, 'cloud-key-unused-error', /used by something else/],
+  ])('ends the old key for the owner in one click (HTTP %i, %o)', async (status, body, where, words) => {
+    serve(viewOf({ ...REPLACED, notice: notice('use-unreadable', { canConfirmUnused: true }) }), { status, body })
+    draw(<CloudKeyNotice />)
+    fireEvent.click(await screen.findByTestId('cloud-key-confirm-unused'))
+    await waitFor(() => expect(screen.getByTestId(where).textContent).toMatch(words))
+    expect(acts()[0]![0]).toMatch(/\/cloud-key\/unused$/)
+    expect(JSON.parse(acts()[0]![1].body as string)).toEqual({ key: 'old' })
   })
 
   it('marks the key in use as shared only after a second click', async () => {
