@@ -27,10 +27,10 @@ import (
 const (
 	// peerTokenPath is where access-revoke keeps the installation's own login
 	// of a further region.
-	peerTokenPath = "catalyst/tofu/region-peer/"
+	peerTokenPath = "catalyst/tofu/region-peer/" // #nosec G101 -- a path in the store
 	// formerTokenPath is where it keeps the login the parent held, so that it
 	// can be tried once it is ended.
-	formerTokenPath = "catalyst/tofu/handover-peer/"
+	formerTokenPath = "catalyst/tofu/handover-peer/" // #nosec G101 -- a path in the store
 
 	kubeSystem   = "/api/v1/namespaces/kube-system"
 	regionPeer   = "region-peer"

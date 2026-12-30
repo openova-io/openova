@@ -14,8 +14,8 @@ import (
 const (
 	peerSecretID    = "catalyst/cutover-secondary-kubeconfigs"
 	formerSecretID  = "kube-system/handover-peer-token"
-	formerTokenFix  = "peer-token-old"
-	ownTokenFix     = "peer-token-new"
+	formerTokenFix  = "peer-token-old" //nolint:gosec // G101: a made-up token of the tests
+	ownTokenFix     = "peer-token-new" //nolint:gosec // G101: a made-up token of the tests
 	stillAccepted   = "region r2 still accepts the login the parent held"
 	accessRevokeKey = "release.access-revoke"
 )

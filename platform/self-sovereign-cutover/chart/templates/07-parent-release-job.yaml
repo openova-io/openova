@@ -10,28 +10,22 @@ sub-steps it records in the cutover's status ConfigMap (release.<name>: done):
                      no key and reads one of the Sovereign in every region's
                      bootstrap Secret. Mode minted puts the own key there, waits
                      for the drivers (bringup) and revokes the bootstrap key.
-  access-revoke      each further region gets a login of the installation's own
-                     (kube-system/region-peer, kept in this region's OpenBao);
-                     the console API moves every kubeconfig to it and each
-                     region is reached with it. Then the parent-bootstrap
-                     ServiceAccount, its token and its ClusterRoleBinding are
-                     deleted in every region, and handover-peer, whose login
-                     the parent held, in each further region, which must refuse
-                     that login.
+  access-revoke      each further region gets the installation's own login
+                     region-peer (kept in OpenBao) and is reached with it; then
+                     parent-bootstrap goes in every region and handover-peer in
+                     each further one, which must refuse the parent's login.
   session-key-renew  the console API makes a new key for its sessions: one signed
                      before is refused in every region.
   release-call       one call to the parent's finalise endpoint with the custody
                      bundle's release token, once every cloud's state is planned
                      in the own bucket; the custody report is stored in OpenBao
                      and a key the parent goes on knowing is marked as shared.
-  custody-proof      the bootstrap key is rejected (mode minted), the parent's
-                     ServiceAccount is absent in every region, each further
-                     region refuses its login, its report holds
-                     nothing and no Secret of any region carries a parent
-                     credential. Only then is custodyHolder: self written. The
-                     custody bundle is kept: the cutover's retry and its
-                     internal trigger read it until the chain is complete; its
-                     deletion is recorded as owed (custodyBundleDeletionOwed).
+  custody-proof      the bootstrap key is rejected (mode minted), no account of
+                     the parent is left in any region, its report holds nothing
+                     and no Secret carries a parent credential. Only then is
+                     custodyHolder: self written. The custody bundle is kept
+                     for the cutover's retry and its trigger until the chain is
+                     complete: custodyBundleDeletionOwed records the deletion.
 
 A failure before release-call leaves the hand-over where it was, and a repeat
 run continues from the first sub-step that does not hold. The step reads the

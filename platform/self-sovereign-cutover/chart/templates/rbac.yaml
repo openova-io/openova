@@ -188,8 +188,7 @@ imagePullSecrets:
     (dict "apiGroups" (list "") "resources" (list "serviceaccounts") "resourceNames" (list "parent-bootstrap") "verbs" (list "get" "delete"))
     (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list "parent-bootstrap-token") "verbs" (list "get" "delete")) (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "cloud-controller-status") "verbs" (list "get"))))
   (dict "ns" "catalyst-system" "suffix" "session-key" "rules" (list
-    (dict "apiGroups" (list "apps") "resources" (list "deployments") "resourceNames" (list "openova-mcp-bp-openova-mcp") "verbs" (list "get" "patch"))))
-  (dict "ns" $.Release.Namespace "suffix" "region-logins" "rules" (list
+    (dict "apiGroups" (list "apps") "resources" (list "deployments") "resourceNames" (list "openova-mcp-bp-openova-mcp") "verbs" (list "get" "patch")))) (dict "ns" $.Release.Namespace "suffix" "region-logins" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.secondaryRegions.kubeconfigSecretName) "verbs" (list "get")))) }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -215,12 +214,11 @@ subjects: [{kind: ServiceAccount, name: {{ $pivot }}, namespace: {{ $.Release.Na
 {{- /*
 Step 07 (parent-release, SOV-435) runs under the same ServiceAccount: it deletes
 the parent's access (ServiceAccount and token by name above, ClusterRoleBinding
-by name here), restarts the tool server (by name above), reads back the
-kubeconfigs of the further regions (by name above), lists Secrets, Deployments,
-DaemonSets and Pods and gets cloud-controller-status (custody proof, bring-up
-wait), and lists the nodes (which control-plane node still uploads its etcd
-snapshots with the key that is replaced; a rotation does the same). In a peer
-region it acts with that region's own credential, not with these rights.
+by name here), restarts the tool server (by name above), reads the further
+regions' kubeconfigs (by name above), lists Secrets, Deployments, DaemonSets
+and Pods, gets cloud-controller-status (custody proof, bring-up wait) and lists
+the nodes (which one still uploads its etcd snapshots with the replaced key; a
+rotation does the same). In a peer region it acts with that region's credential.
 */}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
