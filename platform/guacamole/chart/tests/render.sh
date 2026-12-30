@@ -277,7 +277,9 @@ REPOS=(guacd access-session-agent access-db-proxy access-tool-psql access-browse
 DIGESTS=("$GUACD" "$AGENT" "$DBPROXY" "$PSQL" "$BROWSER" "$DESKTOP")
 # ref <index> [registry]: the reference of that image the chart renders.
 ref() { echo "${2:-ghcr.io}/openova-io/openova/${REPOS[$1]}@${DIGESTS[$1]}"; }
-# envs [registry] <index>...: the controller's environment of those images, in that order.
+# envs [registry] <index>...: the controller's environment of those images, in
+# that order, and after them the pull secrets of the session pods (PULL).
+PULL=ghcr-pull
 envs() {
   local reg="$1" out="" sep="" i
   shift
@@ -285,6 +287,7 @@ envs() {
     out+="$sep{\"name\":\"ACCESS_IMAGE_${VARS[$i]}\",\"value\":\"$(ref "$i" "$reg")\"}"
     sep=","
   done
+  [ -z "$PULL" ] || out+="$sep{\"name\":\"ACCESS_SESSION_PULL_SECRETS\",\"value\":\"$PULL\"}"
   echo "[$out]"
 }
 render "$TMP/images.yaml"
@@ -294,6 +297,13 @@ same "the session images with global.imageRegistry" "$(env_of "$TMP/images-pivot
 render "$TMP/db-images-pivot.yaml" --set global.imageRegistry=registry.t1.omani.works \
   --set access.session.images.guacd.digest= --set access.session.images.agent.digest= --set access.session.images.browser.digest=
 same "the images of kind database alone, with global.imageRegistry" "$(env_of "$TMP/db-images-pivot.yaml")" "$(envs registry.t1.omani.works 2 3 5)"
+# The pull secrets of the session pods: other names, in their order, and none.
+render "$TMP/session-pull.yaml" --set-json 'access.session.imagePullSecrets=[{"name":"own-registry"},{"name":"second"}]'
+same "the session pull secrets of another name" "$(env_of "$TMP/session-pull.yaml")" "$(PULL=own-registry,second && envs "" 0 1 2 3 4 5)"
+same "the controller's own pull secret beside them" \
+  "$(yq -N -o=json -I=0 'select(.kind == "Deployment") | .spec.template.spec.imagePullSecrets' "$TMP/session-pull.yaml")" '[{"name":"ghcr-pull"}]'
+render "$TMP/session-no-pull.yaml" --set-json 'access.session.imagePullSecrets=[]'
+same "the environment with no session pull secret" "$(env_of "$TMP/session-no-pull.yaml")" "$(PULL='' && envs "" 0 1 2 3 4 5)"
 # A case for each image: with no digest of it the controller gets the other
 # five, and with its digest alone that one.
 for i in 0 1 2 3 4 5; do
