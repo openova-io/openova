@@ -4,10 +4,10 @@
 // The catalyst-api install + preview handlers call into catalyst-catalog
 // via this client (proxy mode, NOT direct from the UI):
 //
-//   UI ─POST /api/v1/sovereigns/{id}/applications─▶ catalyst-api ──┐
-//                                                                   │ GET /api/v1/catalog/{name}/versions/{version}
-//                                                                   ▼
-//                                                          catalyst-catalog
+//	UI ─POST /api/v1/sovereigns/{id}/applications─▶ catalyst-api ──┐
+//	                                                                │ GET /api/v1/catalog/{name}/versions/{version}
+//	                                                                ▼
+//	                                                       catalyst-catalog
 //
 // Why proxy: the UI presents one tier-prefixed origin, so the browser makes no
 // second cross-origin call. The caller's own token is passed on, and
@@ -151,11 +151,11 @@ func (b *CatalogBlueprint) PopulateVersionsAlias() error {
 
 // CatalogBlueprintCard mirrors `spec.card` block.
 type CatalogBlueprintCard struct {
-	Title       string   `json:"title"`
-	Summary     string   `json:"summary,omitempty"`
-	Description string   `json:"description,omitempty"`
-	Tagline     string   `json:"tagline,omitempty"`
-	Icon        string   `json:"icon,omitempty"`
+	Title       string `json:"title"`
+	Summary     string `json:"summary,omitempty"`
+	Description string `json:"description,omitempty"`
+	Tagline     string `json:"tagline,omitempty"`
+	Icon        string `json:"icon,omitempty"`
 	// IconLight / IconDark — #3602 (EPIC #3597) theme-specific icon
 	// overrides surfaced by the admin-editable catalog overlay. Empty on
 	// a pure-seed entry; populated when a sovereign-admin edits the entry
@@ -163,13 +163,13 @@ type CatalogBlueprintCard struct {
 	// the light theme and IconDark in the dark theme, falling back to the
 	// single `Icon` (then the build-time logo) when a theme icon is
 	// absent. Additive — never set unless an admin edit carries them.
-	IconLight   string   `json:"iconLight,omitempty"`
-	IconDark    string   `json:"iconDark,omitempty"`
-	Category    string   `json:"category,omitempty"`
-	Family      string   `json:"family,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	License     string   `json:"license,omitempty"`
-	Docs        string   `json:"docs,omitempty"`
+	IconLight string   `json:"iconLight,omitempty"`
+	IconDark  string   `json:"iconDark,omitempty"`
+	Category  string   `json:"category,omitempty"`
+	Family    string   `json:"family,omitempty"`
+	Tags      []string `json:"tags,omitempty"`
+	License   string   `json:"license,omitempty"`
+	Docs      string   `json:"docs,omitempty"`
 }
 
 // CatalogPlacement mirrors `spec.placementSchema` (subset).
