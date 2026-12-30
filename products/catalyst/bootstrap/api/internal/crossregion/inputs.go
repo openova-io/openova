@@ -55,6 +55,10 @@ type CopiedSecret struct {
 	// Secret Namespace/Name holds. The copy then carries that data only: no
 	// label and no annotation of the source (they describe the source).
 	From *CopiedSecret
+	// Key, when set beside From, is the one key of the source that the copy
+	// holds. While the source has no value for it nothing is copied, so a
+	// good copy is never replaced by an empty one.
+	Key string
 }
 
 // source is the primary's Secret that cs is copied from.
@@ -71,7 +75,10 @@ var giteaAdmin = CopiedSecret{Namespace: "gitea", Name: "gitea-admin-secret"}
 
 // giteaToken is the token of the primary's Git server that the primary's
 // platform chart mints
-// (products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml).
+// (products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml). No
+// copy may take this name in a follower: the chart keeps any token it finds
+// there and mints only when there is none, so a follower that becomes the
+// writer would keep a token its own Git server refuses.
 var giteaToken = CopiedSecret{Namespace: "catalyst-system", Name: "catalyst-gitea-token"}
 
 // CopiedSecrets lists them. Each entry says why the follower cannot make
@@ -115,15 +122,16 @@ var CopiedSecrets = []CopiedSecret{
 	// token. The platform chart that births it is suspended in a follower.
 	{Namespace: helmwatch.FluxNamespace, Name: "gitea-webhook-token"},
 	// The token Continuum reads and writes the WRITER region's Git server
-	// with (products/continuum/chart, continuum.git.tokenSecret). Continuum
+	// with (products/continuum/chart, continuum.git.writerTokenSecretName,
+	// mounted where the writer is another region). Continuum
 	// runs in every region; the token is a row of the writer's database, and
 	// the platform chart that mints it runs in no follower. Without the copy
 	// a follower's Continuum can read neither a region file nor a lease: it
 	// takes no part in a move of the Primary, and the writer region waits
-	// for it until the bound of the reboot gate. Data only (From): the
-	// source's annotations are Helm hooks and a mirror into more namespaces,
-	// which a follower has no use for.
-	{Namespace: giteaToken.Namespace, Name: giteaToken.Name, From: &giteaToken},
+	// for it until the bound of the reboot gate. A name of its own, so that
+	// the region's own token (giteaToken) is never written here, and the key
+	// `token` alone: the source also holds the Git server's admin password.
+	{Namespace: giteaToken.Namespace, Name: "continuum-writer-gitea-token", From: &giteaToken, Key: "token"},
 	// Defect 5. platform/harbor/chart/templates/admin-secret.yaml mints a
 	// random admin password per cluster. Harbor's `admin` row lives in the
 	// shared database with the PRIMARY's password, so the follower's own
@@ -271,11 +279,20 @@ func (s InputSync) Run(ctx context.Context) {
 			continue
 		}
 		if cs.From != nil {
+			data := src.Data
+			if cs.Key != "" {
+				if len(src.Data[cs.Key]) == 0 {
+					s.Log.Info("crossregion: follower input: the source Secret has no value for the copied key yet — skipping (best-effort, re-run converges)",
+						"id", s.DeploymentID, "namespace", from.Namespace, "secret", from.Name, "key", cs.Key)
+					continue
+				}
+				data = map[string][]byte{cs.Key: src.Data[cs.Key]}
+			}
 			src = &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Name: cs.Name, Namespace: cs.Namespace,
 					Labels: map[string]string{"catalyst.openova.io/copied-from": from.Namespace + "." + from.Name}},
 				Type: corev1.SecretTypeOpaque,
-				Data: src.Data,
+				Data: data,
 			}
 		}
 		changed := make([]string, 0, len(s.Followers))

@@ -605,11 +605,10 @@ func TestHealReleases_SecretArrivalCombinations(t *testing.T) {
 	}
 }
 
-// TestInputSync_AFollowersContinuumGetsTheWritersGitToken: Continuum runs in
-// every region and reads the writer's Git server with the Secret its chart
-// names. A follower has no other source of it. Without the token a follower
-// takes no part in a move of the Primary, which then waits twenty minutes.
-func TestInputSync_AFollowersContinuumGetsTheWritersGitToken(t *testing.T) {
+// continuumTokenSecrets reads from the Continuum chart the Secret the writer
+// region mounts (own), the one every other region mounts (copied) and the key.
+func continuumTokenSecrets(t *testing.T) (own, copied, key string) {
+	t.Helper()
 	raw, err := os.ReadFile("../../../../../continuum/chart/values.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -617,51 +616,119 @@ func TestInputSync_AFollowersContinuumGetsTheWritersGitToken(t *testing.T) {
 	var values struct {
 		Continuum struct {
 			Git struct {
-				TokenSecret struct{ Name, Key string }
+				TokenSecret           struct{ Name, Key string }
+				WriterTokenSecretName string
 			}
 		}
 	}
 	if err := yaml.Unmarshal(raw, &values); err != nil {
 		t.Fatal(err)
 	}
-	ref := values.Continuum.Git.TokenSecret
-	if ref.Name == "" || ref.Key == "" {
-		t.Fatalf("the Continuum chart names no token Secret: %+v", ref)
+	git := values.Continuum.Git
+	if git.TokenSecret.Name == "" || git.TokenSecret.Key == "" || git.WriterTokenSecretName == "" || git.WriterTokenSecretName == git.TokenSecret.Name {
+		t.Fatalf("the Continuum chart must name two different token Secrets and a key: %+v", git)
 	}
+	return git.TokenSecret.Name, git.WriterTokenSecretName, git.TokenSecret.Key
+}
 
+// TestInputSync_AFollowersContinuumGetsTheWritersGitToken: Continuum runs in
+// every region and reads the writer's Git server with the Secret its chart
+// names. A follower has no other source of it. Without the token a follower
+// takes no part in a move of the Primary, which then waits twenty minutes.
+func TestInputSync_AFollowersContinuumGetsTheWritersGitToken(t *testing.T) {
+	own, copied, key := continuumTokenSecrets(t)
+	const ns = "catalyst-system"
 	ctx := context.Background()
 	primary, follower := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
-	const ns = "catalyst-system"
-	_, _ = primary.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{})
-	_, _ = follower.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{})
-	src := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Namespace: ns, Annotations: map[string]string{
-		"helm.sh/hook": "pre-install",
-		"reflector.v1.k8s.emberstack.com/reflection-auto-enabled": "true",
-	}}, Data: map[string][]byte{ref.Key: {}}}
-	if _, err := primary.CoreV1().Secrets(ns).Create(ctx, src, metav1.CreateOptions{}); err != nil {
+	seedSecret(t, primary, ns, own, map[string]string{key: "", "url": "http://git", "admin-username": "a", "admin-password": "p"})
+	if _, err := follower.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	var copied []*corev1.Secret
 	sync := newSync(primary, follower, fakeRegion(t), &Deliveries{})
-	sync.Copy = func(ctx context.Context, s *corev1.Secret, dst kubernetes.Interface, namespace string) (bool, error) {
-		copied = append(copied, s)
-		return plainCopy(ctx, s, dst, namespace)
+	var annotated bool
+	sync.Copy = func(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface, namespace string) (bool, error) {
+		annotated = annotated || src.Name == copied && len(src.Annotations) != 0
+		return plainCopy(ctx, src, dst, namespace)
 	}
-
-	// The chart creates the Secret empty and mints the token later: the pass
-	// after the mint delivers it.
-	sync.Run(ctx)
-	src.Data[ref.Key] = []byte("the-writers-token")
-	if _, err := primary.CoreV1().Secrets(ns).Update(ctx, src, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	sync.Run(ctx)
-	if got, ok := secretValue(t, follower, ns, ref.Name, ref.Key); got != "the-writers-token" {
-		t.Errorf("the follower's %s/%s %s = %q (exists %v), want the writer's token", ns, ref.Name, ref.Key, got, ok)
-	}
-	for _, s := range copied {
-		if s.Name == ref.Name && len(s.Annotations) != 0 {
-			t.Errorf("the copy carries the source's annotations %v: they are hooks and a mirror of the primary's chart", s.Annotations)
+	setToken := func(value string) {
+		t.Helper()
+		src, err := primary.CoreV1().Secrets(ns).Get(ctx, own, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		src.Annotations = map[string]string{"helm.sh/hook": "pre-install", "reflector.v1.k8s.emberstack.com/reflection-auto-enabled": "true"}
+		src.Data[key] = []byte(value)
+		if _, err := primary.CoreV1().Secrets(ns).Update(ctx, src, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
 		}
 	}
+
+	// The chart creates the Secret empty and mints the token later: nothing
+	// is copied before the mint, the pass after it delivers the token, and a
+	// pass that finds the source empty again keeps the copy.
+	sync.Run(ctx)
+	if _, err := follower.CoreV1().Secrets(ns).Get(ctx, copied, metav1.GetOptions{}); err == nil {
+		t.Errorf("an empty token was copied to the follower")
+	}
+	for _, value := range []string{"the-writers-token", ""} {
+		setToken(value)
+		sync.Run(ctx)
+		got, err := follower.CoreV1().Secrets(ns).Get(ctx, copied, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("source token %q: %v", value, err)
+		}
+		// The token and nothing else: the source also holds the Git server's
+		// admin password, and its annotations are hooks and a mirror of the
+		// primary's chart.
+		if len(got.Data) != 1 || string(got.Data[key]) != "the-writers-token" {
+			t.Errorf("source token %q: the copy has %d keys, %s = %q, want the writer's token alone", value, len(got.Data), key, got.Data[key])
+		}
+		if annotated {
+			t.Errorf("the copy carries the source's annotations")
+		}
+	}
+	// The name the follower's own platform chart looks for stays free: with a
+	// token there it would never mint its own.
+	if _, err := follower.CoreV1().Secrets(ns).Get(ctx, own, metav1.GetOptions{}); err == nil {
+		t.Errorf("the follower holds %s/%s: its own platform chart would keep the writer's token after a promotion", ns, own)
+	}
+}
+
+// TestInputSync_AChangeOfTheWriterKeepsEachRegionsOwnGitToken: after a
+// follower became the writer and the writer a follower, each region still
+// holds the token its own Git server minted, and the new follower holds the
+// new writer's under the copy's name.
+func TestInputSync_AChangeOfTheWriterKeepsEachRegionsOwnGitToken(t *testing.T) {
+	own, copied, key := continuumTokenSecrets(t)
+	const ns = "catalyst-system"
+	ctx := context.Background()
+	a, b := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
+	seedSecret(t, a, ns, own, map[string]string{key: "token-of-a"})
+	if _, err := b.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	want := func(when string, region kubernetes.Interface, name, value string) {
+		t.Helper()
+		if got, ok := secretValue(t, region, ns, name, key); got != value || !ok {
+			t.Errorf("%s: %s = %q (exists %v), want %q", when, name, got, ok, value)
+		}
+	}
+
+	newSync(a, b, fakeRegion(t), &Deliveries{}).Run(ctx)
+	want("A writes", b, copied, "token-of-a")
+
+	// B is promoted: its platform chart runs now and finds no token of its
+	// own name, so it mints one. A pass that still takes A as the writer
+	// leaves that token alone.
+	if _, err := b.CoreV1().Secrets(ns).Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: own, Namespace: ns},
+		Data: map[string][]byte{key: []byte("token-of-b")}}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("B cannot mint its own token: %v", err)
+	}
+	newSync(a, b, fakeRegion(t), &Deliveries{}).Run(ctx)
+	want("B was promoted, a late pass", b, own, "token-of-b")
+
+	newSync(b, a, fakeRegion(t), &Deliveries{}).Run(ctx)
+	want("B writes", b, own, "token-of-b")
+	want("B writes", a, copied, "token-of-b")
+	want("B writes", a, own, "token-of-a")
 }

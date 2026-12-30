@@ -50,12 +50,16 @@ continuum:
     # Explicit override of the Gitea API base URL.
     apiURL: ""
     # Token with write access to every Org's catalyst-tenant repo, mounted as a
-    # file and read per request. It is a token of the WRITER's Git server; the
-    # Sovereign's API copies the Secret into each follower region
-    # (products/catalyst/bootstrap/api/internal/crossregion/inputs.go).
+    # file and read per request. It is a token of the WRITER's Git server. In
+    # the writer region the platform chart mints it there: tokenSecret.
     tokenSecret:
       name: catalyst-gitea-token
       key: token
+    # In every other region (writerRegionID names another one) the Secret below
+    # is mounted instead, with the same key: the copy of the writer's token
+    # that the Sovereign's API writes
+    # (products/catalyst/bootstrap/api/internal/crossregion/inputs.go).
+    writerTokenSecretName: continuum-writer-gitea-token
 
   observations:
     # Port of GET /v1/observations (read-only native status for the peers).

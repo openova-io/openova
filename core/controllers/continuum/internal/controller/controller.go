@@ -116,7 +116,8 @@ type Controller struct {
 	localReboot *transition.RebootStatus
 	holdWanted  bool
 	holdUnknown bool
-	// heldUp is, per group, what was last logged to hold it up.
+	// heldUp is, per group and per Continuum without one, what was last
+	// logged to hold it up.
 	heldUp map[string]string
 }
 
@@ -247,6 +248,7 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 	for i := range list.Items {
 		pm := parseMember(&list.Items[i], c.Regions)
 		if !pm.gitOK {
+			c.logHeldUp(memberKey(pm.m), "NotGitDelivered", pm.why)
 			c.writeStatus(ctx, pm, groupStatus{outcome: "NotGitDelivered", message: pm.why})
 			continue
 		}
@@ -254,9 +256,17 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		governed = append(governed, pm.m)
 	}
 	groups, gerrs := transition.Groups(governed)
+	ungrouped := map[string]bool{}
 	for _, ge := range gerrs {
 		for _, m := range ge.Members {
+			ungrouped[memberKey(m)] = true
+			c.logHeldUp(memberKey(m), transition.OutcomeBlocked, ge.Error())
 			c.writeStatus(ctx, byKey[m.Namespace+"/"+m.Name], groupStatus{outcome: transition.OutcomeBlocked, message: ge.Error()})
+		}
+	}
+	for _, m := range governed {
+		if !ungrouped[memberKey(m)] {
+			c.logHeldUp(memberKey(m), "Grouped", "")
 		}
 	}
 	var errs []string
@@ -604,17 +614,6 @@ func (c *Controller) statusAll(ctx context.Context, members []member, st groupSt
 		st.hold = transition.HoldOf(st.outcome, st.record, c.Region, c.RebootWait, c.now())
 	}
 	c.noteHold(st)
-	c.logHeldUp(st)
-	for _, pm := range members {
-		c.writeStatus(ctx, pm, st)
-	}
-	return nil
-}
-
-// logHeldUp logs what holds a group up (it is Blocked, or a move waits for
-// something outside it), once each time that changes, and once when nothing
-// holds it up any more.
-func (c *Controller) logHeldUp(st groupStatus) {
 	why := ""
 	switch {
 	case st.outcome == transition.OutcomeBlocked:
@@ -622,23 +621,37 @@ func (c *Controller) logHeldUp(st groupStatus) {
 	case st.interruption != nil:
 		why = st.interruption.Message
 	}
+	c.logHeldUp("group "+st.group, st.outcome, why)
+	for _, pm := range members {
+		c.writeStatus(ctx, pm, st)
+	}
+	return nil
+}
+
+// memberKey names one Continuum in the log lines of logHeldUp.
+func memberKey(m transition.Member) string { return "Continuum " + m.Namespace + "/" + m.Name }
+
+// logHeldUp logs what holds a group up (it is Blocked, or a move waits for
+// something outside it), or a Continuum that belongs to no group, once each
+// time that changes, and once when nothing (why empty) holds it up any more.
+func (c *Controller) logHeldUp(what, outcome, why string) {
 	c.mu.Lock()
-	was := c.heldUp[st.group]
+	was := c.heldUp[what]
 	if c.heldUp == nil {
 		c.heldUp = map[string]string{}
 	}
 	if why == "" {
-		delete(c.heldUp, st.group)
+		delete(c.heldUp, what)
 	} else {
-		c.heldUp[st.group] = why
+		c.heldUp[what] = why
 	}
 	c.mu.Unlock()
 	switch why {
 	case was:
 	case "":
-		c.log().Info("group no longer held up", "group", st.group, "outcome", st.outcome)
+		c.log().Info("no longer held up", "what", what, "outcome", outcome)
 	default:
-		c.log().Warn("group held up", "group", st.group, "outcome", st.outcome, "why", why)
+		c.log().Warn("held up", "what", what, "outcome", outcome, "why", why)
 	}
 }
 
