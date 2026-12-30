@@ -47,6 +47,7 @@ import {
 import { RequestAccessDialog } from '@/pages/sovereign/access/RequestAccessDialog'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
 import { useSession } from '@/shared/lib/useSession'
+import { checkSession } from '@/shared/lib/sessionEnded'
 
 export interface ExecPanelProps {
   deploymentId: string
@@ -159,6 +160,7 @@ export function ExecPanel(props: ExecPanelProps) {
       const closed = `the shell closed: ${ev.code}${ev.reason ? ` ${ev.reason}` : ''}`
       setError((prev) => prev ?? closed)
       setPhase('error')
+      if (ev.code !== 1000) void checkSession() // the close may be the end of the session
     }
     const release = (why: string) => {
       current = false

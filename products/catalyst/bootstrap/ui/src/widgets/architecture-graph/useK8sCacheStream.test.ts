@@ -45,6 +45,7 @@ class FakeEventSource implements FakeES {
     this.url = url
     activeES = this
   }
+  addEventListener = () => {}
   close = () => {
     this.closed = true
   }

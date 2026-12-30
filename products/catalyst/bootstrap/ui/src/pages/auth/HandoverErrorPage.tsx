@@ -44,7 +44,11 @@ export function HandoverErrorPage({ search: searchOverride }: HandoverErrorPageP
         ? 'This handover link has expired. Handover tokens are valid for a few minutes — please request a fresh one from the OpenOva mothership.'
         : reason === 'replayed'
           ? 'This handover link has already been used. Each token is single-use; request a fresh one from the OpenOva mothership.'
-          : 'We could not complete the handover. Please request a fresh handover link from the OpenOva mothership.'
+          : reason === 'released'
+            ? 'This Sovereign now belongs to itself, so a link from the installation that created it no longer signs you in. Choose Try again to sign in here.'
+            : reason === 'release-state-unknown'
+              ? 'We cannot check this link right now. Open it again in a minute, or choose Try again to sign in here.'
+              : 'We could not complete the handover. Please request a fresh handover link from the OpenOva mothership.'
   return (
     <div
       className="mx-auto flex min-h-screen max-w-xl flex-col items-center justify-center gap-6 px-6 text-center"

@@ -133,6 +133,7 @@ on:
       - 'core/services/shared/events/bridge_subscriber.go'
       - 'core/services/shared/events/nats.go'
       - 'docs/contracts/C3-event-subjects.yaml'
+      - 'products/catalyst/bootstrap/api/internal/parentaccess/read.go'
       - 'docs/contracts/c5-kit-keys-settable.txt'
       - 'docs/contracts/c5-kit-keys.txt'
       - 'docs/contracts/c5-upstream-variables.schema.json'

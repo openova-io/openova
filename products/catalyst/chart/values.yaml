@@ -1510,6 +1510,11 @@ catalystApi:
   # Default 1 tolerates a single laggard; a genuine multi-node outage exceeds it
   # and fails. Set 0 to restore the strict all-nodes invariant.
   cutoverAckTolerance: 1
+  # The hours, 0 to 24, this Sovereign stands complete before the cutover ends
+  # its parent's access (ADR-0061). The kit slot fills it from
+  # PARENT_RELEASE_AFTER_HOURS of the variables document, which only the create
+  # request writes (releaseAfterHours). 0: the parent lets go at once.
+  cutoverReleaseAfterHours: 0
 
 # ─── #4053 — Dedicated console Gateway (poison-proof blast-radius isolation) ──
 # Cilium Gateway API compiles every HTTPRoute + backend of a Gateway into ONE

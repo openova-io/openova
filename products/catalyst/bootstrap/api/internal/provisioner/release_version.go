@@ -201,8 +201,14 @@ func (s *ReleaseSource) Resolve(ctx context.Context, req *Request) error {
 	default:
 		return refuse(http.StatusBadRequest, "invalid-field", "releaseVersion %q is neither a release version (like 2.2.0) nor a candidate id of the release train (like 20261120T060000Z-4be7a11)", v)
 	}
-	if err := s.verify(ctx, repo+"/catalyst-kit", v); err != nil {
+	manifest, err := s.verify(ctx, repo+"/catalyst-kit", v)
+	if err != nil {
 		return err
+	}
+	if req.ReleaseAfterHours != 0 {
+		if err := s.knowsHold(ctx, repo+"/catalyst-kit", v, manifest); err != nil {
+			return err
+		}
 	}
 	req.ReleaseVersion = v
 	if catalog != "" {
@@ -220,45 +226,50 @@ func (s *ReleaseSource) Resolve(ctx context.Context, req *Request) error {
 // *ReleaseRefusal: the release route checks each region's kit with it.
 func VerifyKit(ctx context.Context, client *http.Client, scheme, host, repo, tag, user, password string, publicKey []byte) error {
 	s := &ReleaseSource{Scheme: scheme, Host: host, PublicKey: publicKey, Client: client, User: user, Password: password}
-	return s.verify(ctx, repo, tag)
+	_, err := s.verify(ctx, repo, tag)
+	return err
 }
 
 const sigAnnotation = "dev.cosignproject.cosign/signature"
+
+func digestOfBytes(b []byte) string {
+	sum := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
 
 var digestForm = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // verify reads the kit <repo>:<tag> and its cosign signature and refuses
 // unless a signature over a payload naming the kit's digest verifies with
-// the release key.
-func (s *ReleaseSource) verify(ctx context.Context, repo, tag string) error {
+// the release key. It returns the manifest it verified.
+func (s *ReleaseSource) verify(ctx context.Context, repo, tag string) ([]byte, error) {
 	where := s.Host + "/" + repo + ":" + tag
 	key, err := releaseKey(s.PublicKey)
 	if err != nil {
-		return refuse(http.StatusInternalServerError, "release-key-unreadable", "the release key of this parent cannot be read: %v", err)
+		return nil, refuse(http.StatusInternalServerError, "release-key-unreadable", "the release key of this parent cannot be read: %v", err)
 	}
 	c := &registryClient{s: s, repo: repo}
 	status, body, hdr, err := c.get(ctx, "manifests/"+tag, true)
 	switch {
 	case err != nil:
-		return refuse(http.StatusBadGateway, "release-not-verified", "the kit %s cannot be read: %v", where, err)
+		return nil, refuse(http.StatusBadGateway, "release-not-verified", "the kit %s cannot be read: %v", where, err)
 	case status == http.StatusNotFound:
-		return refuse(http.StatusBadRequest, "release-not-in-registry", "the release %s is not in the registry: %s does not exist", tag, where)
+		return nil, refuse(http.StatusBadRequest, "release-not-in-registry", "the release %s is not in the registry: %s does not exist", tag, where)
 	case status != http.StatusOK:
-		return refuse(http.StatusBadGateway, "release-not-verified", "the kit %s cannot be read: the registry answered %d", where, status)
+		return nil, refuse(http.StatusBadGateway, "release-not-verified", "the kit %s cannot be read: the registry answered %d", where, status)
 	}
-	sum := sha256.Sum256(body)
-	digest := "sha256:" + hex.EncodeToString(sum[:])
+	manifest, digest := body, digestOfBytes(body)
 	if d := hdr.Get("Docker-Content-Digest"); d != "" && d != digest {
-		return refuse(http.StatusBadGateway, "release-not-verified", "the kit %s: the registry names the digest %s for a manifest of digest %s", where, d, digest)
+		return nil, refuse(http.StatusBadGateway, "release-not-verified", "the kit %s: the registry names the digest %s for a manifest of digest %s", where, d, digest)
 	}
 	status, body, _, err = c.get(ctx, "manifests/sha256-"+strings.TrimPrefix(digest, "sha256:")+".sig", true)
 	switch {
 	case err != nil:
-		return refuse(http.StatusBadGateway, "release-not-verified", "the signature of the kit %s cannot be read: %v", where, err)
+		return nil, refuse(http.StatusBadGateway, "release-not-verified", "the signature of the kit %s cannot be read: %v", where, err)
 	case status == http.StatusNotFound:
-		return refuse(http.StatusBadRequest, "release-not-signed", "the kit %s (%s) carries no signature", where, digest)
+		return nil, refuse(http.StatusBadRequest, "release-not-signed", "the kit %s (%s) carries no signature", where, digest)
 	case status != http.StatusOK:
-		return refuse(http.StatusBadGateway, "release-not-verified", "the signature of the kit %s cannot be read: the registry answered %d", where, status)
+		return nil, refuse(http.StatusBadGateway, "release-not-verified", "the signature of the kit %s cannot be read: the registry answered %d", where, status)
 	}
 	var sig struct {
 		Layers []struct {
@@ -267,7 +278,7 @@ func (s *ReleaseSource) verify(ctx context.Context, repo, tag string) error {
 		} `json:"layers"`
 	}
 	if err := json.Unmarshal(body, &sig); err != nil || len(sig.Layers) == 0 {
-		return refuse(http.StatusBadRequest, "release-not-signed", "the kit %s (%s) carries no signature: its signature manifest holds none", where, digest)
+		return nil, refuse(http.StatusBadRequest, "release-not-signed", "the kit %s (%s) carries no signature: its signature manifest holds none", where, digest)
 	}
 	for _, l := range sig.Layers {
 		raw, err := base64.StdEncoding.DecodeString(l.Annotations[sigAnnotation])
@@ -287,10 +298,10 @@ func (s *ReleaseSource) verify(ctx context.Context, repo, tag string) error {
 			} `json:"critical"`
 		}
 		if json.Unmarshal(payload, &p) == nil && p.Critical.Image.Digest == digest && ecdsa.VerifyASN1(key, psum[:], raw) {
-			return nil
+			return manifest, nil
 		}
 	}
-	return refuse(http.StatusBadRequest, "release-signed-by-another-key", "the kit %s (%s) is not signed by the release key of this parent", where, digest)
+	return nil, refuse(http.StatusBadRequest, "release-signed-by-another-key", "the kit %s (%s) is not signed by the release key of this parent", where, digest)
 }
 
 // releaseKey parses the PEM of an ECDSA public key, the kind cosign makes.

@@ -55,7 +55,10 @@ namespace notification on 8080 (sign-in codes in mail mode parent); from
 catalyst-api alone, the incidents and judgements of namespace ops-records on
 8081 and the controller of machine migrations of namespace vm-migration-system
 on 8080, each of which admits it; the continuum
-controller of the peer region on 8082; the API server; the API server of the
+controller of the peer region on 8082; from the continuum controller alone, the
+metrics of the database instances of namespace shared-data on 9187 (does the
+peer region's member stream from the writer?), which admits it; the API server;
+the API server of the
 follower region on 6443, the private address of its control-plane node in the
 kubeconfigs catalyst-api keeps for the follower (the force reconcile of a
 stalled release and the gateway reconciler of the follower,
@@ -190,5 +193,9 @@ pods:
       - toFQDNs: [{matchName: {{ trimPrefix "https://" . | quote }}}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
 {{- end }}
+  - matchLabels: {app.kubernetes.io/name: continuum-controller}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data, cnpg.io/podRole: instance}}]
+        toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

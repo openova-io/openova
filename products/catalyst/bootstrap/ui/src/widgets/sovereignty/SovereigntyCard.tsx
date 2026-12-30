@@ -43,8 +43,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/shared/ui/dialog'
-import { CUTOVER_STEPS } from '@/shared/types/cutover'
+import { CUTOVER_STEPS, releaseHoldStands } from '@/shared/types/cutover'
 import { CutoverProgressCard } from './CutoverProgressCard'
+import { ParentAccessPanel } from './ParentAccessPanel'
+import { useParentAccess } from './useParentAccess'
 import {
   useCutoverEvents,
   type UseCutoverEventsResult,
@@ -83,6 +85,7 @@ export function SovereigntyCard({ override }: SovereigntyCardProps) {
   const [modalOpen, setModalOpen] = useState(false)
   const inFlight = isInFlight(res)
   const cutoverComplete = status.state === 'sovereign'
+  const parentAccess = useParentAccess(!override && (inFlight || cutoverComplete), cutoverComplete)
 
   async function handleConfirm() {
     try {
@@ -124,6 +127,8 @@ export function SovereigntyCard({ override }: SovereigntyCardProps) {
             <p className="mt-0.5 max-w-prose text-xs text-[var(--color-text-dim)]">
               {cutoverComplete
                 ? 'This Sovereign is operationally independent of the openova-io mothership. Container pulls, GitOps source, and Helm catalogs all resolve locally.'
+                : releaseHoldStands(status)
+                ? 'This Sovereign stands complete: container pulls, GitOps source and infrastructure are its own. Its parent still has access; the time at which it lets go is shown below.'
                 : 'This Sovereign is currently soft-tethered to the openova-io mothership for container pulls and GitOps source. Achieving true sovereignty repoints registries, mirrors the catalog into local Gitea, and runs an egress-block self-test.'}
             </p>
           </div>
@@ -223,6 +228,8 @@ export function SovereigntyCard({ override }: SovereigntyCardProps) {
             onKeyStored={() => void startCutover().catch(() => undefined)} />
         </div>
       ) : null}
+
+      <ParentAccessPanel access={parentAccess.access} onReadAgain={parentAccess.readAgain} />
 
       <ConfirmCutoverModal
         open={modalOpen}

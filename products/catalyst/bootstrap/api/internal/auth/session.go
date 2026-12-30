@@ -260,9 +260,39 @@ type Config struct {
 	// verified with LocalPublicKey, with no key-set fetch. Agent tokens
 	// name it; sessions name no key.
 	LocalKeyID string
+	// LocalSigner, when set, answers for LocalPublicKey and LocalKeyID at
+	// every token: the signer's key can be renewed while the process runs,
+	// and a copy taken at start would go on accepting the sessions of the
+	// replaced key.
+	LocalSigner KeyHolder
 	// LocalIssuer is the claim iss of the sessions and agent tokens this
 	// API signs. Empty = no token of LocalPublicKey is accepted.
 	LocalIssuer string
+}
+
+// KeyHolder is the signer of the API's own sessions (handoverjwt.Signer).
+type KeyHolder interface {
+	// VerificationKey is the public key in use and its identifier.
+	VerificationKey() (*rsa.PublicKey, string)
+	// InUse ends when that key is replaced.
+	InUse() context.Context
+}
+
+// keyInUse returns the context of the key in use, or nil when the key cannot
+// be replaced while the process runs.
+func (c *Config) keyInUse() context.Context {
+	if c.LocalSigner == nil {
+		return nil
+	}
+	return c.LocalSigner.InUse()
+}
+
+// localKey returns the API's own verification key in use and its identifier.
+func (c *Config) localKey() (*rsa.PublicKey, string) {
+	if c.LocalSigner != nil {
+		return c.LocalSigner.VerificationKey()
+	}
+	return c.LocalPublicKey, c.LocalKeyID
 }
 
 // tokenURL returns the Keycloak token endpoint for the configured realm.
@@ -355,9 +385,10 @@ func (c *Config) ValidateToken(ctx context.Context, rawToken string) (*Claims, e
 	// latency and to avoid an unnecessary JWKS fetch on the hot path.
 	var pubKey *rsa.PublicKey
 	own := false // the API's own key verifies the token, not the realm's
-	if c.LocalPublicKey != nil && (header.Kid == "" || header.Kid == c.LocalKeyID) {
+	localPublicKey, localKeyID := c.localKey()
+	if localPublicKey != nil && (header.Kid == "" || header.Kid == localKeyID) {
 		own = true
-		pubKey = c.LocalPublicKey
+		pubKey = localPublicKey
 	} else {
 		if c.JWKSCache == nil {
 			return nil, fmt.Errorf("auth: no key verifies a token of kid %q", header.Kid)
@@ -376,10 +407,10 @@ func (c *Config) ValidateToken(ctx context.Context, rawToken string) (*Claims, e
 			}
 		}
 		if matchedKey == nil {
-			// Last-resort fallback: try LocalPublicKey even if kid is set
-			// (some signers stamp a kid header).
-			if c.LocalPublicKey != nil {
-				pubKey, own = c.LocalPublicKey, true
+			// Last-resort fallback: try the API's own key even if kid is
+			// set (some signers stamp a kid header).
+			if localPublicKey != nil {
+				pubKey, own = localPublicKey, true
 			} else {
 				return nil, fmt.Errorf("auth: no JWKS key for kid %q", header.Kid)
 			}

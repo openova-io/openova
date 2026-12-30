@@ -17,6 +17,7 @@ import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
 import { API_BASE } from '@/shared/config/urls'
 import { sanitizeNextParam } from '@/app/auth-gate'
+import { sessionEndNotice } from '@/shared/lib/sessionEnded'
 
 type State = 'idle' | 'sending' | 'error'
 
@@ -86,6 +87,8 @@ export function LoginPage() {
           ? 'The sign-in flow has changed. Enter your email to receive a 6-digit code.'
           : '',
   )
+  // Why the page the visitor had open came here (shared/lib/sessionEnded).
+  const [endNotice] = useState(sessionEndNotice)
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -208,6 +211,16 @@ export function LoginPage() {
           >
             {errorMsg}
           </div>
+        )}
+
+        {endNotice && !errorMsg && (
+          <p
+            role="status"
+            data-testid="login-session-ended"
+            className="text-center text-sm text-[var(--color-text)]"
+          >
+            {endNotice}
+          </p>
         )}
 
         <form onSubmit={onSubmit} className="flex flex-col gap-4" noValidate>

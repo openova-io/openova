@@ -105,6 +105,18 @@ spec:
       ports:
         - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
           protocol: TCP
+    # Continuum of this region reads there whether the other region's member
+    # streams (pg_stat_replication): the synchronous standby is named only then.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.topology.networkPolicy.continuumNamespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: continuum-controller
+      ports:
+        - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
+          protocol: TCP
 {{- if gt (len (dig "networkPolicy" "crossRegionPeerClusters" (list) (.Values.topology | default dict))) 0 }}
 ---
 # CROSS-REGION DR (#4846): the REPLICA region's Pods (consumers + the replica
@@ -238,6 +250,18 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ .Values.topology.networkPolicy.metricsNamespace }}
+      ports:
+        - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
+          protocol: TCP
+    # Continuum of this region reads there whether the other region's member
+    # streams (pg_stat_replication): the synchronous standby is named only then.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.topology.networkPolicy.continuumNamespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: continuum-controller
       ports:
         - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
           protocol: TCP
