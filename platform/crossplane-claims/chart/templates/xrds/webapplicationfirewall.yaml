@@ -42,6 +42,7 @@
 # or no host is in mode block, PortsInUse while an older object of waf-coraza
 # holds the ports 443 and 80 of the same nodes: the front listener of the
 # newer one cannot bind, so what the proof would measure is the older one.
+# That is a report, not a refusal: admission accepts the second object.
 # NotProvenYet names the state before the first
 # proof.
 #
@@ -84,7 +85,11 @@ spec:
       schema:
         openAPIV3Schema:
           type: object
-          description: The web application firewall in front of one Gateway of the object's namespace.
+          description: >-
+            The web application firewall in front of one Gateway of the object's namespace. One object
+            of waf-coraza is served per Sovereign, because its listeners take the ports 443 and 80 of
+            the edge nodes. Admission does not refuse a second one: the hourly proof reports it, with
+            ready false and reason PortsInUse, up to an hour after it was made.
           properties:
             metadata:
               type: object
@@ -127,13 +132,20 @@ spec:
                   type: string
                   enum: [closed, open]
                   default: closed
-                  description: closed = a request the filter cannot judge is refused; open = it passes.
+                  description: >-
+                    What happens to a request when the running filter fails on it. closed = the request
+                    is refused; open = it passes. It does not cover a filter that does not start: when
+                    the filter file is missing or its rules do not load, the proxy refuses the whole
+                    listener, and nothing answers on the ports 443 and 80, with open as with closed.
                 requestBodyLimitKb:
                   type: integer
                   minimum: 1
                   maximum: 10240
                   default: 128
-                  description: The largest request body the filter reads, in KiB. A larger one is refused with 413 in both modes, also in detect; hostOverrides requestBody pass lifts it for one host.
+                  description: >-
+                    The limit of a request body the filter reads, in KiB. A body of this size or larger
+                    is refused with 413 in both modes, also in detect; hostOverrides requestBody pass
+                    lifts it for one host.
                 hostOverrides:
                   type: array
                   maxItems: 8
@@ -162,7 +174,11 @@ spec:
                           What the filter does with the request bodies of this host. inspect, also when
                           absent, reads them up to requestBodyLimitKb. pass lets a body of any size
                           through unread, for a container registry, git or an object store; every rule on
-                          the address and the headers stays, but an attack in a body is not seen.
+                          the address and the headers stays, but an attack in a body is not seen. A body
+                          that is read is held back until it ends, so a request that streams needs pass.
+                          gRPC (content type application/grpc) is never held back: in mode detect it passes
+                          on every host; in mode block it is refused, unless the host has pass or an
+                          exclusion of rule 920420 names the path of the gRPC service.
                     x-kubernetes-validations:
                       - rule: has(self.mode) || has(self.level) || has(self.requestBody)
                         message: a host override sets mode, level or requestBody.

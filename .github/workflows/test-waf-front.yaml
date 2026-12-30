@@ -2,10 +2,11 @@
 # released Coraza filter, in the Envoy version of the platform's cilium-envoy (NET-633).
 #
 # The test fetches the two released files at their sha256 (the filter's is the one bp-cilium
-# pins, front-files.sh), renders the chart that names the zones, fills the Composition's listener and
-# sends real requests through it on 127.0.0.1: the zones and their certificates, HTTP/1.1 and
-# HTTP/2, a body far over the limit to a host with requestBody pass in both modes, and an attack in
-# the address of that host. No container, no cluster and no node port is used.
+# pins, front-files.sh), builds the Crossplane function at the version the kit pins, renders the chart
+# that names the zones, lets the function make the Composition's listeners and sends real requests
+# through them on 127.0.0.1: the zones and their certificates, HTTP/1.1 and HTTP/2, a body far over the
+# limit to a host with requestBody pass in both modes, an attack in the address of that host, a gRPC
+# stream in both modes and a stream that falls silent. No container, no cluster and no node port is used.
 name: test-waf-front
 
 on:
@@ -13,6 +14,7 @@ on:
     paths:
       - 'tests/waf/front/**'
       - 'clusters/_template/providers/*/compositions/waf-coraza.yaml'
+      - 'clusters/_template/infrastructure/providers/base/function-patch-and-transform.yaml'
       - 'platform/sovereign-tls-vars/chart/**'
       - 'platform/kube-access-lib/chart/**'
       - 'platform/cilium/chart/values.yaml'
@@ -23,6 +25,7 @@ on:
     paths:
       - 'tests/waf/front/**'
       - 'clusters/_template/providers/*/compositions/waf-coraza.yaml'
+      - 'clusters/_template/infrastructure/providers/base/function-patch-and-transform.yaml'
       - 'platform/sovereign-tls-vars/chart/**'
       - 'platform/kube-access-lib/chart/**'
       - 'platform/cilium/chart/values.yaml'

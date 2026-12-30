@@ -4,12 +4,13 @@
 // limit, attacks, the hosts of every zone, HTTP/1.1 and HTTP/2 (ADR-0038).
 //
 // The listeners are made from the Composition file and from the rendered
-// ConfigMap sovereign-tls-vars, so what runs here is what an installation gets.
+// ConfigMap sovereign-tls-vars, by the Crossplane function the kit installs, so
+// what runs here is what an installation gets.
 // Three things are the test's own: the ports, the route table (an installation
 // takes it from the Gateway), and the server the certificates come from.
 //
-// front-files.sh, run by TestMain, fetches the two released files and renders the
-// other two. Without them the test fails, never skips: a skipped proof would
+// front-files.sh, run by TestMain, fetches the released files, builds the
+// function and renders the rest. Without them the test fails, never skips: a skipped proof would
 // read as a passing one.
 package front
 
@@ -51,6 +52,7 @@ const (
 	attack  = "/search?q=%3Cscript%3Ealert(1)%3C/script%3E"
 	// attackBody is the same attack as a form.
 	attackBody = "q=%3Cscript%3Ealert(1)%3C/script%3E"
+	service    = "/mesh.Signal/"
 )
 
 // files is the folder front-files.sh wrote.
@@ -77,20 +79,12 @@ func run(m *testing.M) int {
 	return m.Run()
 }
 
-func vars(t *testing.T) map[string]string {
-	t.Helper()
-	out := map[string]string{"SOVEREIGN_FQDN": fqdn, "SOVEREIGN_FQDN_DASHED": strings.ReplaceAll(fqdn, ".", "-")}
-	for k, v := range readJSON(t, input("vars.json")) {
-		out[k] = text(v)
-	}
-	return out
-}
-
 // firewall is the object of these tests: detect for every host, but the hosts
 // named block, and the hosts named upload pass their request bodies.
 func firewall() object {
 	n := func(i int) json.Number { return json.Number(fmt.Sprint(i)) }
 	return object{
+		"apiVersion": "compose.openova.io/v1alpha1", "kind": "WebApplicationFirewall",
 		"metadata": object{"name": "front", "namespace": "kube-system"},
 		"spec": object{
 			"gatewayRef": object{"name": "cilium-gateway"}, "mode": "detect", "level": n(1),
@@ -100,7 +94,10 @@ func firewall() object {
 				object{"host": "upload-block." + fqdn, "mode": "block", "requestBody": "pass"},
 				object{"host": "upload-detect." + fqdn, "requestBody": "pass"},
 				object{"host": "inspect-block." + fqdn, "mode": "block", "requestBody": "inspect"},
+				object{"host": "mesh." + fqdn, "mode": "block"},
 			},
+			// The path of a gRPC service on a host in mode block.
+			"exclusions": []any{object{"id": "mesh", "host": "mesh." + fqdn, "pathPrefix": service, "ruleIds": []any{n(920420)}}},
 		},
 	}
 }
@@ -186,15 +183,35 @@ func cluster(name, addr string) object {
 // the installation does not have yet. change edits the directive list first.
 func start(t *testing.T, waf object, missing map[string]bool, change func([]any)) *front {
 	t.Helper()
+	return startWith(t, waf, missing, func(l object) {
+		if change == nil {
+			return
+		}
+		at := "filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value"
+		value, _ := get(l, at)
+		coraza := decode(t, value.(string)).(object)
+		directives, _ := get(coraza, "directives_map.default")
+		change(directives.([]any))
+		b, _ := json.Marshal(coraza)
+		set(t, l, at, string(b))
+	})
+}
+
+// startWith is start with an edit of each listener as the function made it.
+func startWith(t *testing.T, waf object, missing map[string]bool, edit func(object)) *front {
+	t.Helper()
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, service) {
+			echo(w, r)
+			return
+		}
 		n, _ := io.Copy(io.Discard, r.Body)
 		w.Header().Set("X-Backend-Host", r.Host)
 		_, _ = fmt.Fprintf(w, "read %d", n)
 	}))
 	t.Cleanup(backend.Close)
-	v := vars(t)
 	sds := &secrets{certs: map[string][2]string{}}
-	for zone, secret := range map[string]string{fqdn: v["SOVEREIGN_FQDN_DASHED"], poolOne: "pool-one-test", poolTwo: "pool-two-test"} {
+	for zone, secret := range map[string]string{fqdn: "sov-example-test", poolOne: "pool-one-test", poolTwo: "pool-two-test"} {
 		if !missing[zone] {
 			sds.certs["cilium-secrets/kube-system-sovereign-wildcard-tls-"+secret] = certificate(t, zone)
 		}
@@ -203,10 +220,11 @@ func start(t *testing.T, waf object, missing map[string]bool, change func([]any)
 	t.Cleanup(sdsServer.Close)
 
 	f := &front{https: freePort(t), http: freePort(t), log: &logs{}}
-	listeners := compose(t, input("composition.json"), v, waf)
+	listeners := compose(t, waf)
 	var static []any
 	for name, port := range map[string]int{"front-https": f.https, "front-http": f.http} {
 		l := listeners[name]
+		edit(l)
 		set(t, l, "address.socketAddress.address", "127.0.0.1")
 		set(t, l, "address.socketAddress.portValue", port)
 		for _, raw := range list(l, "filterChains") {
@@ -217,14 +235,6 @@ func start(t *testing.T, waf object, missing map[string]bool, change func([]any)
 			hcm["routeConfig"] = object{"name": name, "virtualHosts": []any{object{"name": "all", "domains": []any{"*"},
 				"routes": []any{object{"match": object{"prefix": "/"}, "route": object{"cluster": "backend", "timeout": "60s"}}}}}}
 			set(t, hcm, "httpFilters[0].typedConfig.config.vmConfig.code.local.filename", input("filter.wasm"))
-			if change != nil {
-				wasm, _ := get(hcm, "httpFilters[0].typedConfig.config.configuration")
-				coraza := decode(t, wasm.(object)["value"].(string))
-				directives, _ := get(coraza, "directives_map.default")
-				change(directives.([]any))
-				b, _ := json.Marshal(coraza)
-				wasm.(object)["value"] = string(b)
-			}
 			certs, ok := get(chain, "transportSocket.typedConfig.commonTlsContext.tlsCertificateSdsSecretConfigs")
 			if !ok {
 				continue

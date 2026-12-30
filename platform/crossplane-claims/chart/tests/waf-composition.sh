@@ -13,9 +13,9 @@
 #      a StringValue (NET-633). Every directive slot a patch writes exists in
 #      that list and no two patches write one slot; every '#' placeholder is
 #      written by exactly one patch and no patch writes over a fixed
-#      directive; in every pack slots 1, 22 and 55 to 58 read, word for word,
-#      the engine on, the detect switch, the request-body switch and the Core
-#      Rule Set include, the last slot; each of the 32 rules on SERVER_NAME
+#      directive; in every pack slots 1, 22 and 55 to 59 read, word for word,
+#      the engine on, the detect switch, the request-body switch, the gRPC
+#      switch and the Core Rule Set include, the last slot; each of the 32 rules on SERVER_NAME
 #      carries t:none,t:lowercase and its patch lower-cases the host it writes.
 #   4. Both front listeners of waf-coraza carry the annotation
 #      cec.cilium.io/use-original-source-address "false" (WF2) and the
@@ -148,24 +148,27 @@ fi
 # The fixed directives, by their exact text, in every pack: the engine is on,
 # the detect switch reads detect, the request-body switch reads pass and lifts
 # only what an upload needs (bodies, methods, content types; .git/ for git's
-# own addresses alone), the Core Rule Set is included, after all of them.
+# own addresses alone), the gRPC switch lifts the reading of the body and no
+# rule (rule 920420 must go on refusing the content type in mode block), the
+# Core Rule Set is included, after all of them.
 fixed_want="$(printf '%s\n' \
   'SecRuleEngine On' \
   'SecRule TX:waf_mode "@streq detect" "id:10030,phase:1,pass,t:none,nolog,ctl:ruleEngine=DetectionOnly"' \
   'SecRule TX:request_body "@streq pass" "id:10031,phase:1,pass,t:none,nolog,ctl:requestBodyAccess=Off,ctl:ruleRemoveById=911100,ctl:ruleRemoveById=920420"' \
   'SecRule TX:request_body "@streq pass" "id:10032,phase:1,pass,t:none,nolog,chain"' \
   'SecRule REQUEST_FILENAME "@rx [.]git/(info/refs|git-upload-pack|git-receive-pack|info/lfs/[a-z0-9/-]+)$" "t:none,ctl:ruleRemoveById=930130"' \
+  'SecRule REQUEST_HEADERS:Content-Type "@rx ^application/grpc" "id:10033,phase:1,pass,t:none,t:lowercase,nolog,ctl:requestBodyAccess=Off"' \
   'Include @owasp_crs/*.conf')"
 for pack in $CORAZA_PACKS; do
-  fixed_got="$(yq '[.. | select(has("directives_map")) | .directives_map.default] | .[0] | [.[1], .[22], .[55], .[56], .[57], .[58]] | .[]' "$PACKS/$pack/compositions/waf-coraza.yaml")"
+  fixed_got="$(yq '[.. | select(has("directives_map")) | .directives_map.default] | .[0] | [.[1], .[22], .[55], .[56], .[57], .[58], .[59]] | .[]' "$PACKS/$pack/compositions/waf-coraza.yaml")"
   if [ "$fixed_got" != "$fixed_want" ]; then
-    echo "FAIL: $pack waf-coraza: slots 1, 22, 55, 56, 57 and 58 read:" >&2
+    echo "FAIL: $pack waf-coraza: slots 1, 22 and 55 to 59 read:" >&2
     printf '%s\n' "$fixed_got" >&2
     exit 1
   fi
 done
-if [ "$SLOTS" != 59 ]; then
-  echo "FAIL: the directive list has $SLOTS slots; the Core Rule Set, slot 58, must be the last" >&2
+if [ "$SLOTS" != 60 ]; then
+  echo "FAIL: the directive list has $SLOTS slots; the Core Rule Set, slot 59, must be the last" >&2
   exit 1
 fi
 # Envoy matches a host without regard to case. Every rule on SERVER_NAME
@@ -196,7 +199,7 @@ if [ "$fixed_host" != 0 ]; then
   echo "FAIL: $fixed_host fixed directives match SERVER_NAME without t:none,t:lowercase" >&2
   exit 1
 fi
-echo "  PASS ($(wc -l < "$TMP/slots.txt") patched slots of $SLOTS, each placeholder once, handed to both listeners as JSON text; 6 fixed directives in 4 packs; $host_count host rules lower-cased)"
+echo "  PASS ($(wc -l < "$TMP/slots.txt") patched slots of $SLOTS, each placeholder once, handed to both listeners as JSON text; 7 fixed directives in 4 packs; $host_count host rules lower-cased)"
 
 echo "[waf-composition] Case 4: both front listeners keep the source address off"
 n="$(yq '[.. | select(has("cec.cilium.io/use-original-source-address")) | .["cec.cilium.io/use-original-source-address"] | select(. == "false")] | length' "$CORAZA")"

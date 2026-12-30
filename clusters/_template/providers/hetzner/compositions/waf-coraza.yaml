@@ -59,7 +59,23 @@
 #          form, do not judge it
 #   56-57  and rule 930130, which refuses every address with .git/ in it, does
 #          not judge the addresses of git's own HTTP protocol
-#   58     the Core Rule Set
+#   58     a request of content type application/grpc: the filter does not read
+#          its body, for a body it reads it holds back until the end, and a
+#          gRPC stream has none: both sides would wait. This opens no way
+#          around the rules: in mode block rule 920420 refuses that content
+#          type (403, for a gRPC client status 7, permission denied) before a
+#          message reaches the backend, unless the host has requestBody pass or an
+#          exclusion of 920420 names the path of the gRPC service. In mode detect
+#          the stream passes
+#   59     the Core Rule Set
+#
+# The front keeps a connection as long as the Gateway behind it does:
+# streamIdleTimeout is the Gateway's own idle time of a stream
+# (cilium.envoy.streamIdleTimeoutDurationSeconds of bp-cilium) and
+# socketOptions are the TCP keepalive Cilium gives each listener of a Gateway,
+# which finds a client that vanished. tests/waf/front fails when the two idle
+# times differ. The total time of a request is a matter of the Gateway's
+# routes, which both use.
 #
 # Envoy matches a host without regard to case, so every rule on SERVER_NAME
 # lower-cases the request's host first (t:none,t:lowercase) and compares it
@@ -69,8 +85,10 @@
 # A slot whose field is absent keeps its comment line. The definition allows
 # at most 8 host overrides and 8 exclusions, the slots below. spec.failureMode
 # becomes the filter's failurePolicy (closed = FAIL_CLOSED, open =
-# FAIL_OPEN). The schema keeps every interpolated value free of quotes and
-# spaces, so no field can add a directive.
+# FAIL_OPEN). That holds for a filter that runs: when its file is missing or a
+# directive does not load, Envoy refuses the listener with either value. The
+# schema keeps every interpolated value free of quotes and spaces, so no field
+# can add a directive.
 #
 # status.implementation is the composed listener's label, status.effectiveMode
 # its annotation compose.openova.io/mode, status.composed true once the HTTPS
@@ -112,6 +130,8 @@ spec:
               transforms:
                 - type: match
                   match:
+                    # The function wants a pattern; no name is empty, so it is always the fallback.
+                    patterns: [{type: regexp, regexp: '^$', result: {}}]
                     fallbackValue:
                       default_directives: default
                       directives_map:
@@ -174,6 +194,7 @@ spec:
                           - 'SecRule TX:request_body "@streq pass" "id:10031,phase:1,pass,t:none,nolog,ctl:requestBodyAccess=Off,ctl:ruleRemoveById=911100,ctl:ruleRemoveById=920420"'
                           - 'SecRule TX:request_body "@streq pass" "id:10032,phase:1,pass,t:none,nolog,chain"'
                           - 'SecRule REQUEST_FILENAME "@rx [.]git/(info/refs|git-upload-pack|git-receive-pack|info/lfs/[a-z0-9/-]+)$" "t:none,ctl:ruleRemoveById=930130"'
+                          - 'SecRule REQUEST_HEADERS:Content-Type "@rx ^application/grpc" "id:10033,phase:1,pass,t:none,t:lowercase,nolog,ctl:requestBodyAccess=Off"'
                           - Include @owasp_crs/*.conf
             - {type: FromCompositeFieldPath, fromFieldPath: spec.requestBodyLimitKb, toFieldPath: 'coraza.directives_map.default[2]', transforms: [{type: math, math: {type: Multiply, multiply: 1024}}, {type: convert, convert: {toType: string}}, {type: string, string: {type: Format, fmt: 'SecRequestBodyLimit %s'}}]}
             - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: spec.level}, {fromFieldPath: spec.level}, {fromFieldPath: spec.mode}], strategy: string, string: {fmt: 'SecAction "id:10001,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=%v,setvar:tx.detection_paranoia_level=%v,setvar:tx.waf_mode=%s"'}}, toFieldPath: 'coraza.directives_map.default[5]'}
@@ -244,6 +265,11 @@ spec:
                   - '@type': type.googleapis.com/envoy.config.listener.v3.Listener
                     name: front-https
                     address: {socketAddress: {address: 0.0.0.0, portValue: 443}}
+                    socketOptions:
+                      - {description: TCP keepalive, level: 1, name: 9, intValue: 1, state: STATE_PREBIND}
+                      - {description: idle seconds, level: 6, name: 4, intValue: 10, state: STATE_PREBIND}
+                      - {description: probe interval seconds, level: 6, name: 5, intValue: 5, state: STATE_PREBIND}
+                      - {description: failed probes, level: 6, name: 6, intValue: 10, state: STATE_PREBIND}
                     listenerFilters:
                       - name: envoy.filters.listener.tls_inspector
                         typedConfig: {'@type': type.googleapis.com/envoy.extensions.filters.listener.tls_inspector.v3.TlsInspector}
@@ -264,6 +290,7 @@ spec:
                               '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                               statPrefix: front-https
                               useRemoteAddress: true
+                              streamIdleTimeout: 3600s
                               upgradeConfigs: [{upgradeType: websocket}]
                               httpFilters:
                                 - name: envoy.filters.http.wasm
@@ -307,6 +334,11 @@ spec:
                   - '@type': type.googleapis.com/envoy.config.listener.v3.Listener
                     name: front-http
                     address: {socketAddress: {address: 0.0.0.0, portValue: 80}}
+                    socketOptions:
+                      - {description: TCP keepalive, level: 1, name: 9, intValue: 1, state: STATE_PREBIND}
+                      - {description: idle seconds, level: 6, name: 4, intValue: 10, state: STATE_PREBIND}
+                      - {description: probe interval seconds, level: 6, name: 5, intValue: 5, state: STATE_PREBIND}
+                      - {description: failed probes, level: 6, name: 6, intValue: 10, state: STATE_PREBIND}
                     filterChains:
                       - filters:
                           - name: envoy.filters.network.http_connection_manager
@@ -314,6 +346,7 @@ spec:
                               '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                               statPrefix: front-http
                               useRemoteAddress: true
+                              streamIdleTimeout: 3600s
                               upgradeConfigs: [{upgradeType: websocket}]
                               httpFilters:
                                 - name: envoy.filters.http.wasm

@@ -1,9 +1,11 @@
 package front
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -11,10 +13,10 @@ import (
 )
 
 // This file makes the two front listeners of the Composition waf-coraza from a
-// WebApplicationFirewall object. It is a stand-in for Flux's substitution and
-// for function-patch-and-transform, and holds only the patch and transform
-// types the Composition uses; an unknown one fails the test, so a new type in
-// the Composition cannot pass unread.
+// WebApplicationFirewall object, by the function that does it in Crossplane:
+// function-patch-and-transform of the version the kit pins, built by
+// front-files.sh (testdata/function). A Composition the function refuses fails
+// every test here, as it would leave an installation without a front.
 
 type object = map[string]any
 
@@ -35,35 +37,6 @@ func decode(t *testing.T, s string) any {
 	var v any
 	if err := d.Decode(&v); err != nil {
 		t.Fatalf("%v in %.200s", err, s)
-	}
-	return v
-}
-
-// substitute replaces ${NAME} in every string of v. A string that is one
-// variable becomes the variable's value read as YAML flow, as Flux writes it
-// into the text before the text is parsed.
-func substitute(t *testing.T, v any, vars map[string]string) any {
-	t.Helper()
-	switch x := v.(type) {
-	case object:
-		for k := range x {
-			x[k] = substitute(t, x[k], vars)
-		}
-	case []any:
-		for i := range x {
-			x[i] = substitute(t, x[i], vars)
-		}
-	case string:
-		for name, value := range vars {
-			if x == "${"+name+"}" && strings.HasPrefix(value, "[") {
-				return decode(t, value)
-			}
-			x = strings.ReplaceAll(x, "${"+name+"}", value)
-		}
-		if strings.Contains(x, "${") {
-			t.Fatalf("no value for the variable in %q", x)
-		}
-		return x
 	}
 	return v
 }
@@ -137,131 +110,30 @@ func text(v any) string { return fmt.Sprintf("%v", v) }
 
 func list(o object, key string) []any { l, _ := o[key].([]any); return l }
 
-func transform(t *testing.T, v any, transforms []any) any {
-	t.Helper()
-	for _, raw := range transforms {
-		tr := raw.(object)
-		switch tr["type"] {
-		case "map":
-			v = tr["map"].(object)[text(v)]
-		case "math":
-			by, err := strconv.Atoi(text(tr["math"].(object)["multiply"]))
-			n, err2 := strconv.Atoi(text(v))
-			if err != nil || err2 != nil {
-				t.Fatalf("math of %v: %v %v", v, err, err2)
-			}
-			v = n * by
-		case "match":
-			m := tr["match"].(object)
-			if len(list(m, "patterns")) != 0 {
-				t.Fatal("a match transform with patterns is not known here")
-			}
-			v = m["fallbackValue"]
-		case "convert":
-			v = text(v)
-		case "string":
-			s := tr["string"].(object)
-			switch s["type"] {
-			case "Format":
-				v = fmt.Sprintf(s["fmt"].(string), v)
-			case "Convert":
-				switch s["convert"] {
-				case "ToLower":
-					v = strings.ToLower(text(v))
-				case "ToJson":
-					b, err := json.Marshal(v)
-					if err != nil {
-						t.Fatal(err)
-					}
-					v = string(b)
-				default:
-					t.Fatalf("string conversion %v is not known here", s["convert"])
-				}
-			case "Join":
-				var parts []string
-				for _, p := range v.([]any) {
-					parts = append(parts, text(p))
-				}
-				v = strings.Join(parts, s["join"].(object)["separator"].(string))
-			case "Replace":
-				r := s["replace"].(object)
-				v = strings.ReplaceAll(text(v), text(r["search"]), text(r["replace"]))
-			default:
-				t.Fatalf("string transform %v is not known here", s["type"])
-			}
-		default:
-			t.Fatalf("transform %v is not known here", tr["type"])
-		}
-	}
-	return v
-}
-
-// apply runs patches from the object, or from the function's environment, on to.
-func apply(t *testing.T, patches []any, waf, env, to object) {
-	t.Helper()
-	for _, raw := range patches {
-		p := raw.(object)
-		var v any
-		ok := true
-		switch p["type"] {
-		case "FromCompositeFieldPath":
-			v, ok = get(waf, p["fromFieldPath"].(string))
-		case "FromEnvironmentFieldPath":
-			v, ok = get(env, p["fromFieldPath"].(string))
-		case "CombineFromComposite":
-			c := p["combine"].(object)
-			var args []any
-			for _, x := range list(c, "variables") {
-				a, found := get(waf, x.(object)["fromFieldPath"].(string))
-				ok = ok && found
-				args = append(args, a)
-			}
-			if ok {
-				v = fmt.Sprintf(c["string"].(object)["fmt"].(string), args...)
-			}
-		case "ToCompositeFieldPath":
-			continue
-		default:
-			t.Fatalf("patch type %v is not known here", p["type"])
-		}
-		// An optional field that is absent leaves the base as it is.
-		if ok {
-			set(t, to, p["toFieldPath"].(string), transform(t, v, list(p, "transforms")))
-		} else if policy, _ := get(p, "policy.fromFieldPath"); policy == "Required" {
-			t.Fatalf("the required field of the patch to %v is absent", p["toFieldPath"])
-		}
-	}
-}
-
 // compose gives the listeners of the two CiliumEnvoyConfigs, front-https and
-// front-http, for one WebApplicationFirewall. The function runs the patches of
-// the environment first, then those of each resource.
-func compose(t *testing.T, composition string, vars map[string]string, waf object) map[string]object {
+// front-http, for one WebApplicationFirewall.
+func compose(t *testing.T, waf object) map[string]object {
 	t.Helper()
-	doc := substitute(t, readJSON(t, composition), vars).(object)
-	v, _ := get(doc, "spec.pipeline[0].input")
-	in := v.(object)
-	sets := map[string][]any{}
-	for _, raw := range list(in, "patchSets") {
-		sets[raw.(object)["name"].(string)] = list(raw.(object), "patches")
+	in, err := json.Marshal(waf)
+	if err != nil {
+		t.Fatal(err)
 	}
-	env := object{}
-	if e, ok := in["environment"].(object); ok {
-		apply(t, list(e, "patches"), waf, nil, env)
+	var out, said bytes.Buffer
+	cmd := exec.Command(input("compose"), input("composition.json"), input("vars.json")) //nolint:gosec // G204: the program front-files.sh built
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(in), &out, &said
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("the kit's function does not compose the front: %v: %s", err, said.String())
 	}
-	out := map[string]object{}
-	for _, raw := range list(in, "resources") {
-		r := raw.(object)
-		base := r["base"].(object)
-		for _, raw := range list(r, "patches") {
-			p := []any{raw}
-			if raw.(object)["type"] == "PatchSet" {
-				p = sets[raw.(object)["patchSetName"].(string)]
-			}
-			apply(t, p, waf, env, base)
+	listeners := map[string]object{}
+	for name, r := range decode(t, out.String()).(object) {
+		l, ok := get(r, "spec.resources[0]")
+		if !ok {
+			t.Fatalf("the composed resource %s holds no listener", name)
 		}
-		l, _ := get(base, "spec.resources[0]")
-		out[r["name"].(string)] = l.(object)
+		listeners[name] = l.(object)
 	}
-	return out
+	if len(listeners) != 2 {
+		t.Fatalf("the function composed %d resources, want front-https and front-http", len(listeners))
+	}
+	return listeners
 }
