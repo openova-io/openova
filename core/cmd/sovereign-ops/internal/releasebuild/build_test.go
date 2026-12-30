@@ -66,7 +66,7 @@ func testDeps(reg map[string]string, charts string) deps {
 			if d, ok := reg[r.String()]; ok {
 				return d, nil
 			}
-			return "", fmt.Errorf("%s: the registry answered 404 Not Found", r)
+			return "", fmt.Errorf("%s: %w", r, errNotHeld)
 		},
 		fetch: func(_ context.Context, r ref, dst string) (string, error) {
 			out := filepath.Join(dst, path.Base(r.Repo))
