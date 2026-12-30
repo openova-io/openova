@@ -36,7 +36,7 @@ var cld202Values = map[string]map[string]string{
 	"hetzner": {"POWERDNS_DNSDIST_HOSTPORT": "true", "STORAGE_DRIVER_RELEASE": "bp-hcloud-csi",
 		"PROVIDER_API_ENDPOINTS_YAML": `["https://api.hetzner.cloud","http://169.254.169.254"]`},
 	"huawei": cld202HostPortPack("bp-huawei-evs-csi", `["https://*.${OBJECT_STORAGE_REGION}.${CLOUD_API_DOMAIN:=${HUAWEI_CLOUD_DOMAIN}}","${CLOUD_AUTH_URL:=${HUAWEI_AUTH_URL}}"]`),
-	"local":  cld202HostPortPack("local-path", "[]"),
+	"local":  cld202LocalPack,
 	"aws":    cld202AWSPack,
 }
 
@@ -68,6 +68,14 @@ func cld202HostPortPack(storageDriver, apiEndpoints string) map[string]string {
 		"PROVIDER_API_ENDPOINTS_YAML":        apiEndpoints,
 	}
 }
+
+// cld202LocalPack adds the API's processor request, which must fit the pack's
+// one machine (SVC-620); no substitutes file ever wrote it.
+var cld202LocalPack = func() map[string]string {
+	m := cld202HostPortPack("local-path", "[]")
+	m["CATALYST_API_CPU_REQUEST"] = "100m"
+	return m
+}()
 
 // cld202Gone are the keys no substitutes file may carry: the eight moved to
 // the overlays and the three nothing reads.
