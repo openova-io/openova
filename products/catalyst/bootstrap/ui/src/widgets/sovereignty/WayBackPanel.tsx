@@ -76,7 +76,8 @@ export function WayBackPanel({ status, onForward, forwarding, forwardError }: Wa
         <>
           <p>
             Every region goes back to the registry and the Git source of its parent. The cutover then stays off until
-            you start it again.
+            you start it again. If this Sovereign has already taken over its own infrastructure, it keeps it: that step
+            is not undone.
           </p>
           <div className="mt-2 flex gap-2">
             <Button size="sm" data-testid="cutover-way-back-confirm" loading={sending} onClick={() => void send()}>

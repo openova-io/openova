@@ -31,6 +31,7 @@ describe('the way back of a cutover', () => {
     render(<CutoverProgressCard status={flipped()} />)
     fireEvent.click(screen.getByTestId('cutover-way-back-button'))
     expect(fetchMock).not.toHaveBeenCalled()
+    expect(screen.getByTestId('cutover-way-back').textContent).toContain('that step is not undone')
     fireEvent.click(screen.getByTestId('cutover-way-back-confirm'))
     await waitFor(() => expect(screen.queryByTestId('cutover-way-back-confirm')).toBeNull())
     expect(fetchMock).toHaveBeenCalledTimes(1)

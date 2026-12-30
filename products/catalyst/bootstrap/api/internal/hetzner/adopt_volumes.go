@@ -15,26 +15,34 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
+// driverVolumePrefix begins the name the storage driver gives a disk.
+const driverVolumePrefix = "pvc-"
+
 // LabelAttachedVolumes gives the Sovereign's label to every disk attached to
-// one of the Sovereign's own servers. A disk's other labels stay, a disk with
-// the label of another Sovereign is not changed but named, and a disk attached
-// to no server is not touched: nothing tells whose it is. One disk that failed
-// does not stop the others.
-func LabelAttachedVolumes(ctx context.Context, token, sovereignFQDN string, progress func(string)) error {
+// one of the Sovereign's own servers; a disk's other labels stay. The error
+// names every list or disk that failed: such a disk is lost once its server is
+// gone, so the caller must not destroy then. One that failed does not stop the
+// others.
+//
+// unowned has one line for each disk that no later wipe can settle either: one
+// with the label of another Sovereign, and one of a storage driver that is
+// attached to no server, which nothing tells whose it is. Neither is changed.
+func LabelAttachedVolumes(ctx context.Context, token, sovereignFQDN string, progress func(string)) (unowned []string, err error) {
 	if err := validateSovereignFQDNForPurge(sovereignFQDN); err != nil {
-		return err
+		return nil, err
 	}
 	if progress == nil {
 		progress = func(string) {}
 	}
 	servers, err := listResources(ctx, token, "/v1/servers", FilterByLabel(PurgeLabelKey, sovereignFQDN), "servers")
 	if err != nil {
-		return fmt.Errorf("list servers: %w", err)
+		return nil, fmt.Errorf("list servers: %w", err)
 	}
 	if len(servers) == 0 {
-		return nil
+		return nil, nil
 	}
 	own := make(map[int64]bool, len(servers))
 	for _, s := range servers {
@@ -42,11 +50,14 @@ func LabelAttachedVolumes(ctx context.Context, token, sovereignFQDN string, prog
 	}
 	volumes, err := listAllResources(ctx, token, "/v1/volumes", "volumes")
 	if err != nil {
-		return fmt.Errorf("list volumes: %w", err)
+		return nil, fmt.Errorf("list volumes: %w", err)
 	}
 	var failed []error
 	labelled := 0
 	for _, v := range volumes {
+		if v.Server == nil && v.Labels[PurgeLabelKey] == "" && strings.HasPrefix(v.Name, driverVolumePrefix) {
+			unowned = append(unowned, fmt.Sprintf("disk %s of a storage driver was attached to no server before the destroy: nothing tells whether it is this Sovereign's, so this wipe neither deletes nor verifies it", v.Name))
+		}
 		if v.Server == nil || !own[*v.Server] {
 			continue
 		}
@@ -55,7 +66,7 @@ func LabelAttachedVolumes(ctx context.Context, token, sovereignFQDN string, prog
 			continue
 		case "":
 		default:
-			failed = append(failed, fmt.Errorf("volume %s is attached to a server of this Sovereign and carries the label of another one: not changed", v.Name))
+			unowned = append(unowned, fmt.Sprintf("volume %s is attached to a server of this Sovereign and carries the label of another one: not changed", v.Name))
 			continue
 		}
 		if err := labelVolume(ctx, token, v, sovereignFQDN); err != nil {
@@ -67,7 +78,7 @@ func LabelAttachedVolumes(ctx context.Context, token, sovereignFQDN string, prog
 	if labelled > 0 {
 		progress(fmt.Sprintf("%d disks of the storage driver labelled for the wipe", labelled))
 	}
-	return errors.Join(failed...)
+	return unowned, errors.Join(failed...)
 }
 
 // labelVolume writes the disk's labels with the Sovereign's one added: the API
@@ -95,7 +106,8 @@ func labelVolume(ctx context.Context, token string, v hetznerResource, sovereign
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
+	// 404: the storage driver deleted the disk since the list, as the drain asked.
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
 		return fmt.Errorf("status %d", resp.StatusCode)
 	}
 	return nil

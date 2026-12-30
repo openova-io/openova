@@ -63,24 +63,26 @@ func (v ec2Volume) of(deploymentID string) bool {
 
 // sweepVolumes deletes the disks the storage driver of the deployment left in
 // the cloud regions of the record and writes into out what it deleted, what is
-// left, and every region it could not read. It runs only after a destroy that
-// ended well.
-func (p *Provider) sweepVolumes(ctx context.Context, spec providers.WipeSpec, out *providers.WipeResult, progress func(string)) {
+// left, and every region it could not read. It reports whether it read every
+// region and left no disk. It runs only after a destroy that ended well.
+func (p *Provider) sweepVolumes(ctx context.Context, spec providers.WipeSpec, out *providers.WipeResult, progress func(string)) bool {
 	var regions []string
 	for _, r := range spec.Recorded.Regions {
 		regions = appendNew(regions, strings.TrimSpace(r.CloudRegion))
 	}
 	if len(regions) == 0 {
 		out.Errors = append(out.Errors, "sweep of the storage driver's disks not run: the record of the deployment names no cloud region")
-		return
+		return false
 	}
 	c, err := credentialsOf(spec.Creds)
 	if err != nil {
 		out.Errors = append(out.Errors, "sweep of the storage driver's disks not run: "+err.Error())
-		return
+		return false
 	}
+	clean := true
 	for _, region := range regions {
 		deleted, left, err := p.sweepRegion(ctx, c, region, spec.DeploymentID)
+		clean = clean && len(left) == 0 && err == nil
 		if len(deleted) > 0 {
 			out.ProviderPurge[volumeKind] = append(out.ProviderPurge[volumeKind], deleted...)
 			progress(fmt.Sprintf("%s: %d disks of the storage driver deleted", region, len(deleted)))
@@ -98,6 +100,7 @@ func (p *Provider) sweepVolumes(ctx context.Context, spec providers.WipeSpec, ou
 			out.Errors = append(out.Errors, fmt.Sprintf("%s: the disks of the storage driver are not known: %v", region, err))
 		}
 	}
+	return clean
 }
 
 // sweepRegion reads the deployment's disks of one region, deletes the free

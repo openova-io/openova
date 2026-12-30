@@ -12,6 +12,7 @@ import (
 
 	hcloudpurge "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/hetzner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 type cloudVolume struct {
@@ -21,14 +22,16 @@ type cloudVolume struct {
 	Labels map[string]string `json:"labels"`
 }
 
-// volumeCloud is a stand-in for the Cloud API. Its servers go with the first
-// read after a disk was labelled, as the destroy of a wipe takes them: from
-// then on every disk is free.
+// volumeCloud is a stand-in for the Cloud API. The destroy of a wipe takes its
+// servers: from then on every disk is free.
 type volumeCloud struct {
 	servers  map[int64]string // id to the Sovereign its label names
 	volumes  []*cloudVolume
 	labelled int
-	refuse   bool // refuse every change of a disk
+	refuse   bool   // refuse every change of a disk
+	gone     bool   // a disk is gone when its label is written
+	broken   string // the kind whose lists are refused
+	destroys int
 	deletes  []string
 }
 
@@ -43,13 +46,13 @@ func (c *volumeCloud) RoundTrip(r *http.Request) (*http.Response, error) {
 	kind, id, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/"), "/")
 	key, want, _ := strings.Cut(r.URL.Query().Get("label_selector"), "=")
 	switch {
+	case r.Method == http.MethodGet && kind == c.broken:
+		return answer(http.StatusForbidden, nil)
 	case r.Method == http.MethodGet && kind == "servers":
 		list := []map[string]any{}
-		if c.labelled == 0 {
-			for n, sovereign := range c.servers {
-				if want == "" || sovereign == want {
-					list = append(list, map[string]any{"id": n, "name": "s" + strconv.FormatInt(n, 10)})
-				}
+		for n, sovereign := range c.servers {
+			if want == "" || sovereign == want {
+				list = append(list, map[string]any{"id": n, "name": "s" + strconv.FormatInt(n, 10)})
 			}
 		}
 		return answer(http.StatusOK, map[string]any{kind: list})
@@ -59,17 +62,17 @@ func (c *volumeCloud) RoundTrip(r *http.Request) (*http.Response, error) {
 			if key != "" && v.Labels[key] != want {
 				continue
 			}
-			seen := *v
-			if key != "" {
-				seen.Server = nil // the sweep reads by label, after the destroy
-			}
-			list = append(list, seen)
+			list = append(list, *v)
 		}
 		return answer(http.StatusOK, map[string]any{kind: list})
 	case r.Method == http.MethodGet:
 		return answer(http.StatusOK, map[string]any{kind: []any{}})
 	case kind == "volumes":
 		i := slices.IndexFunc(c.volumes, func(v *cloudVolume) bool { return strconv.FormatInt(v.ID, 10) == id })
+		if c.gone && i >= 0 {
+			c.volumes = slices.Delete(c.volumes, i, i+1)
+			return answer(http.StatusNotFound, nil)
+		}
 		if i < 0 || c.refuse {
 			return answer(http.StatusForbidden, nil)
 		}
@@ -97,7 +100,23 @@ func wipeVolumes(t *testing.T, c *volumeCloud) *providers.WipeResult {
 	hcloudpurge.Transport = c
 	t.Cleanup(func() { hcloudpurge.Transport = previous })
 	t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
-	res, err := New().Wipe(context.Background(), providers.WipeSpec{
+	p := New()
+	p.destroy = func(context.Context, provisioner.Request, chan<- provisioner.Event) error {
+		c.destroys++
+		for id, sovereign := range c.servers {
+			if sovereign != "t01.omani.works" {
+				continue
+			}
+			delete(c.servers, id)
+			for _, v := range c.volumes {
+				if v.Server != nil && *v.Server == id {
+					v.Server = nil
+				}
+			}
+		}
+		return nil
+	}
+	res, err := p.Wipe(context.Background(), providers.WipeSpec{
 		DeploymentID:  "0a1b2c3d4e5f6071",
 		SovereignFQDN: "t01.omani.works",
 		Creds:         providers.ProviderCreds{Raw: map[string]string{"hcloud_token": "fixture-not-a-secret"}},
@@ -133,20 +152,77 @@ func TestWipe_DeletesTheDisksOfTheStorageDriver(t *testing.T) {
 	if got := c.volumes[len(c.volumes)-1].Labels[hcloudpurge.PurgeLabelKey]; got != "t02.omani.works" {
 		t.Errorf("the label of another Sovereign was overwritten with %q", got)
 	}
-	if errs := strings.Join(res.Errors, "\n"); !strings.Contains(errs, "pvc-claimed") {
+	errs := strings.Join(res.Errors, "\n")
+	if !strings.Contains(errs, "pvc-claimed") {
 		t.Errorf("no error names the disk with another Sovereign's label: %s", errs)
+	}
+	if !strings.Contains(errs, "pvc-free of a storage driver was attached to no server") || strings.Contains(errs, "pvc-other") {
+		t.Errorf("the disk that nothing tells whose it is must be named, and only that one: %s", errs)
+	}
+	if c.destroys != 1 || !res.TofuDestroyed || res.DisksLeft {
+		t.Errorf("%d destroys, TofuDestroyed %v, DisksLeft %v: a disk that no later wipe can settle must not hold this one up", c.destroys, res.TofuDestroyed, res.DisksLeft)
 	}
 }
 
-// A disk that cannot be labelled is named in the result of the wipe.
-func TestWipe_NamesADiskItCannotLabel(t *testing.T) {
+// A disk that cannot be labelled, or a list that cannot be read, stops the wipe
+// before the destroy, which would take away the only sign of whose disk it is.
+// The same wipe asked again finds the disk and deletes it.
+func TestWipe_StopsBeforeTheDestroyWhenADiskCannotBeLabelled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		refuse       bool
+		broken, want string
+	}{
+		"the label is refused":       {refuse: true, want: "label volume pvc-own: status 403"},
+		"the servers cannot be read": {broken: "servers", want: "list servers"},
+		"the disks cannot be read":   {broken: "volumes", want: "list volumes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			own := int64(1)
+			c := &volumeCloud{
+				servers: map[int64]string{own: "t01.omani.works"},
+				volumes: []*cloudVolume{{ID: 11, Name: "pvc-own", Server: &own}},
+				refuse:  tc.refuse,
+				broken:  tc.broken,
+			}
+			res := wipeVolumes(t, c)
+			if errs := strings.Join(res.Errors, "\n"); !strings.Contains(errs, tc.want) || !strings.Contains(errs, "tofu destroy not run") {
+				t.Errorf("errors %s, want %q and that the destroy did not run", errs, tc.want)
+			}
+			if c.destroys != 0 || res.TofuDestroyed || res.VerifiedZeroOrphans || len(c.servers) != 1 || len(c.deletes) != 0 {
+				t.Errorf("%d destroys, result %+v, servers %v, deletes %v: want nothing touched", c.destroys, res, c.servers, c.deletes)
+			}
+
+			c.refuse, c.broken = false, ""
+			if res = wipeVolumes(t, c); c.destroys != 1 || !res.VerifiedZeroOrphans || res.DisksLeft || len(c.volumes) != 0 {
+				t.Errorf("the second wipe: %d destroys, result %+v, disks %v", c.destroys, res, c.volumes)
+			}
+		})
+	}
+}
+
+// A disk the storage driver deleted between the list and the label is no
+// failure: the drain before the wipe asks it to.
+func TestWipe_ADiskGoneBeforeItsLabelIsNoFailure(t *testing.T) {
 	own := int64(1)
 	c := &volumeCloud{
 		servers: map[int64]string{own: "t01.omani.works"},
 		volumes: []*cloudVolume{{ID: 11, Name: "pvc-own", Server: &own}},
-		refuse:  true,
+		gone:    true,
 	}
-	if errs := strings.Join(wipeVolumes(t, c).Errors, "\n"); !strings.Contains(errs, "label volume pvc-own: status 403") {
-		t.Errorf("no error names the disk: %s", errs)
+	if res := wipeVolumes(t, c); c.destroys != 1 || !res.VerifiedZeroOrphans {
+		t.Errorf("%d destroys, result %+v", c.destroys, res)
+	}
+}
+
+// A labelled disk whose deletion is refused, or a list of the disks that
+// cannot be read after the destroy, is a disk left.
+func TestWipe_SaysThatADiskMayBeLeft(t *testing.T) {
+	labels := map[string]string{hcloudpurge.PurgeLabelKey: "t01.omani.works"}
+	left := &volumeCloud{volumes: []*cloudVolume{{ID: 11, Name: "pvc-own", Labels: labels}}, refuse: true}
+	if res := wipeVolumes(t, left); !res.DisksLeft || !slices.Equal(res.ResidualOrphans["volumes"], []string{"pvc-own"}) {
+		t.Errorf("a disk whose deletion is refused: %+v", res)
+	}
+	if res := wipeVolumes(t, &volumeCloud{broken: "volumes"}); !res.TofuDestroyed || !res.DisksLeft {
+		t.Errorf("disks that cannot be read: %+v", res)
 	}
 }

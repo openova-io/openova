@@ -668,7 +668,11 @@ registryRetention:
   releasesNamedByKeepTags: false
   # sha256-* are the tags of signatures and attestations.
   keepTags: ["stable", "latest", "sha256-*"]
-  # Repositories, without the project, that no rule touches.
+  # Repositories, without the project, that no rule touches. Before
+  # registryRetention is switched on, protect the node-artifacts packages unless a
+  # release's bill names them, because a node fetches its k3s install file from
+  # there: add "node-artifacts/**" here where they lie inside a governed
+  # project, and leave a project of that name out of `projects`.
   excludeRepositories: ["release/**", "release-candidates/**", "provider-packs/**"]
   pulledWithinDays: 90
   pushedWithinDays: 30

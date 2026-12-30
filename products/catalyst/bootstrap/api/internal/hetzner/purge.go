@@ -266,7 +266,8 @@ func Purge(ctx context.Context, token, sovereignFQDN string, progress func(msg s
 	// Volumes named by the CSI driver (PVC-uid form `pvc-xxx`) carry the
 	// label because the wipe gives it to every volume attached to a server
 	// of the Sovereign before its destroy (LabelAttachedVolumes). One that
-	// was attached to no server at that time is caught by neither pass.
+	// was attached to no server at that time is caught by neither pass; the
+	// label step names it for the report of the wipe.
 	volumes, err := listResources(ctx, token, "/v1/volumes", labelSelector, "volumes")
 	if err != nil {
 		report.Errors = append(report.Errors, "list volumes: "+err.Error())
@@ -1084,6 +1085,9 @@ type VerifyReport struct {
 	PrimaryIPs    []string
 	FloatingIPs   []string
 	Errors        []string
+
+	// VolumesUnknown is true when the list of the volumes could not be read.
+	VolumesUnknown bool
 }
 
 // Total returns the count of surviving catalyst-* resources across kinds.
@@ -1181,6 +1185,7 @@ func VerifyZeroOrphans(ctx context.Context, token, sovereignFQDN string, progres
 		survivors, err := listResources(ctx, token, k.path, labelSelector, k.listKey)
 		if err != nil {
 			report.Errors = append(report.Errors, "verify list "+k.listKey+": "+err.Error())
+			report.VolumesUnknown = report.VolumesUnknown || k.listKey == "volumes"
 			continue
 		}
 		for _, r := range survivors {

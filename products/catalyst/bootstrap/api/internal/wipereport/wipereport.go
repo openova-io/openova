@@ -49,16 +49,24 @@ type Report struct {
 	OrgRecordSets *orgrecords.Report `json:"orgRecordSets,omitempty"`
 	// Groups: each provider group's wipe, only for more than one group (folded above by AddGroups).
 	Groups []providergroup.Report `json:"groups,omitempty"`
-	// RecordRetained: a group's tofu destroy failed or was refused, so objects may still stand. The
-	// deployment's record stays (status "failed") and the wipe can be asked again; NextStep says so.
+	// DisksLeft: a disk of the deployment still stands after the destroy, or could not be looked for.
+	DisksLeft bool `json:"disksLeft,omitempty"`
+	// RecordRetained: a group's tofu destroy failed or was refused, or DisksLeft, so objects may still
+	// stand. The deployment's record stays (status "failed") and the wipe can be asked again; NextStep
+	// says so.
 	RecordRetained bool   `json:"recordRetained,omitempty"`
 	NextStep       string `json:"nextStep,omitempty"`
 }
 
-// RetainRecord notes in the report that the record stays because the destroy did not end well.
+// RetainRecord notes in the report that the record stays, because the destroy did not end well or,
+// after one that did, because of DisksLeft.
 func (r *Report) RetainRecord(id string) {
 	r.RecordRetained = true
-	r.NextStep = "the tofu destroy did not complete and cloud objects may still stand: the deployment record is kept, ask for the wipe again with POST /api/v1/deployments/" + id + "/wipe"
+	why := "the tofu destroy did not complete and cloud objects may still stand"
+	if r.TofuDestroyed {
+		why = "the tofu destroy completed, but a disk is left or could not be looked for, and a disk costs money until it is deleted"
+	}
+	r.NextStep = why + ": the deployment record is kept, ask for the wipe again with POST /api/v1/deployments/" + id + "/wipe"
 }
 
 // PurgeTotal sums every per-resource-kind slice in a
@@ -74,7 +82,7 @@ func PurgeTotal(p map[string][]string) int {
 // AddGroups folds the provider groups' reports into the wipe report (providergroup.Fold).
 func (r *Report) AddGroups(groups []providergroup.Report) {
 	f := providergroup.Fold(groups)
-	r.TofuDestroyed, r.VerifiedZeroOrphans = f.TofuDestroyed, f.VerifiedZeroOrphans
+	r.TofuDestroyed, r.VerifiedZeroOrphans, r.DisksLeft = f.TofuDestroyed, f.VerifiedZeroOrphans, f.DisksLeft
 	r.ProviderPurge, r.ResidualOrphans, r.S3Buckets = f.ProviderPurge, f.ResidualOrphans, f.S3Buckets
 	r.Errors = append(r.Errors, f.Errors...)
 }

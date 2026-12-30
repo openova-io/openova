@@ -216,8 +216,9 @@ func credentialsOf(creds providers.ProviderCreds) (credentials, error) {
 // deletes the disks its storage driver made, which the state does not hold
 // (volumes.go). A verification that nothing of any other kind is left is not
 // written yet for this pack, so the result says so in Errors and
-// VerifiedZeroOrphans stays false: the wipe handler keeps the workdir and a
-// retried wipe destroys and sweeps again. An empty FQDN or deployment id is refused
+// VerifiedZeroOrphans stays false: the wipe handler keeps the workdir. A disk
+// left, or a sweep that did not read every region, sets DisksLeft: the handler
+// then keeps the record too, and a retried wipe sweeps again. An empty FQDN or deployment id is refused
 // before anything runs.
 func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress func(msg string)) (*providers.WipeResult, error) {
 	if progress == nil {
@@ -255,7 +256,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		out.Errors = append(out.Errors, "tofu destroy: "+derr.Error(), "sweep of the storage driver's disks not run: the destroy did not end well")
 	} else {
 		out.TofuDestroyed = true
-		p.sweepVolumes(ctx, spec, out, progress)
+		out.DisksLeft = !p.sweepVolumes(ctx, spec, out, progress)
 	}
 	out.Errors = append(out.Errors, "verification not run: the aws adapter sweeps the storage driver's disks and reads no other kind, so the workdir is kept for a retried wipe")
 	out.WipedAt = time.Now().UTC()

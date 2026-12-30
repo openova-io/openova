@@ -45,8 +45,8 @@ func TestLabelAttachedVolumes_KeepsTheOtherLabels(t *testing.T) {
 	defer func() { purgeHTTPClient = previous }()
 
 	for range 2 {
-		if err := LabelAttachedVolumes(context.Background(), "token", fqdn, nil); err != nil {
-			t.Fatal(err)
+		if unowned, err := LabelAttachedVolumes(context.Background(), "token", fqdn, nil); err != nil || len(unowned) != 0 {
+			t.Fatal(unowned, err)
 		}
 	}
 	if want := map[string]string{"managed-by": "csi-driver", PurgeLabelKey: fqdn}; !maps.Equal(labels, want) || changes != 1 {

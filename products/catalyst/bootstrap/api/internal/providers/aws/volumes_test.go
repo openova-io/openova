@@ -146,8 +146,8 @@ func TestWipe_DeletesTheDisksOfTheStorageDriver(t *testing.T) {
 	if want := []string{"eu-west-1/vol-free", "eu-west-1/vol-late", "eu-central-1/vol-second"}; !slices.Equal(f.deletes, want) {
 		t.Errorf("delete calls %v, want %v", f.deletes, want)
 	}
-	if len(res.ResidualOrphans) != 0 {
-		t.Errorf("left %v, want none", res.ResidualOrphans)
+	if len(res.ResidualOrphans) != 0 || res.DisksLeft {
+		t.Errorf("left %v (DisksLeft %v), want none", res.ResidualOrphans, res.DisksLeft)
 	}
 	for i, got := range f.filters {
 		if want := []string{"tag:" + volumeDeploymentTag + "=" + sweptDeployment, "tag:" + volumeDriverTag + "=true"}[i%2]; got != want {
@@ -188,6 +188,17 @@ func TestWipe_NamesTheDisksItLeaves(t *testing.T) {
 	}
 }
 
+// One disk left, or one region that could not be read, is enough to say so.
+func TestWipe_SaysThatADiskMayBeLeft(t *testing.T) {
+	used := &diskCloud{disks: []*fakeDisk{{region: "eu-west-1", id: "vol-used", state: "in-use", deployment: sweptDeployment}}}
+	if res := wipeWith(t, used, nil, "eu-west-1", "eu-central-1"); !res.TofuDestroyed || !res.DisksLeft {
+		t.Errorf("a disk in use: %+v", res)
+	}
+	if res := wipeWith(t, &diskCloud{broken: "eu-west-1"}, nil, "eu-west-1", "eu-central-1"); !res.TofuDestroyed || !res.DisksLeft {
+		t.Errorf("a region that cannot be read: %+v", res)
+	}
+}
+
 // Without a destroy that ended well, or without a region, nothing is asked of
 // the cloud and the result says that the sweep did not run.
 func TestWipe_SweepsNothingItMayNot(t *testing.T) {
@@ -199,7 +210,7 @@ func TestWipe_SweepsNothingItMayNot(t *testing.T) {
 		t.Errorf("after a failed destroy: %d calls, errors %v", f.calls, res.Errors)
 	}
 	f = &diskCloud{disks: disk()}
-	if res := wipeWith(t, f, nil); f.calls != 0 || !namesError(res, "sweep", "names no cloud region") {
+	if res := wipeWith(t, f, nil); f.calls != 0 || !res.DisksLeft || !namesError(res, "sweep", "names no cloud region") {
 		t.Errorf("without a region: %d calls, errors %v", f.calls, res.Errors)
 	}
 }

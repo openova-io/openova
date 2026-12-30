@@ -567,7 +567,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	groups := providergroup.WipeAll(tofuCtx, in, calls, emit)
 	report.AddGroups(groups)
 	// Objects may still stand: the record, its kubeconfigs and its pool name stay until a later wipe destroys them.
-	if !report.TofuDestroyed {
+	if !report.TofuDestroyed || report.DisksLeft {
 		report.RetainRecord(id)
 	}
 
@@ -709,8 +709,8 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// restart and DELETE /release-subdomain can drive the manual recovery.
 	// Deleting it here is what historically stranded the orphan `active`
 	// row with no actor left to release it.
-	// A record whose destroy did not end well stays for the same reason: it is
-	// the only thing through which the API can destroy the objects.
+	// A record whose destroy did not end well, or left a disk, stays for the same
+	// reason: only through it can the API destroy the objects.
 	if report.RecordRetained {
 		emit("wipe", "error", report.NextStep)
 	} else if h.store != nil && !pdmReleaseFailed {

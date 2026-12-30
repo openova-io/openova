@@ -306,6 +306,12 @@ type WipeResult struct {
 	// boolean as the canonical "wipe was complete" signal.
 	VerifiedZeroOrphans bool
 
+	// DisksLeft is true when the adapter knows of a disk of the deployment
+	// that still stands after its destroy, or could not look for one. Errors
+	// says which. The deployment's record then stays, so that a repeated wipe
+	// can finish. An adapter without a verification sets it all the same.
+	DisksLeft bool
+
 	// WipedAt — wall-clock timestamp the Wipe call returned.
 	WipedAt time.Time
 }

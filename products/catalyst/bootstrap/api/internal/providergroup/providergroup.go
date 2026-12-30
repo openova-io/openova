@@ -306,6 +306,7 @@ type Report struct {
 	Wiped               bool                `json:"wiped"`
 	TofuDestroyed       bool                `json:"tofuDestroyed"`
 	VerifiedZeroOrphans bool                `json:"verifiedZeroOrphans"`
+	DisksLeft           bool                `json:"disksLeft,omitempty"` // providers.WipeResult.DisksLeft
 	WorkdirRetained     bool                `json:"workdirRetained"`
 	ProviderPurge       map[string][]string `json:"providerPurge,omitempty"`
 	ResidualOrphans     map[string][]string `json:"residualOrphans,omitempty"`
@@ -417,7 +418,9 @@ func Wipe(ctx context.Context, in WipeInput, c Call, home bool, emit Emit) (Repo
 		g.TofuDestroyed = res.TofuDestroyed
 		g.ProviderPurge = res.ProviderPurge
 		g.S3Buckets = res.S3Buckets
-		g.VerifiedZeroOrphans = res.VerifiedZeroOrphans
+		g.DisksLeft = res.DisksLeft
+		// A repeated wipe needs the working directory, which a verified wipe removes.
+		g.VerifiedZeroOrphans = res.VerifiedZeroOrphans && !res.DisksLeft
 		g.ResidualOrphans = res.ResidualOrphans
 		g.Errors = append(g.Errors, res.Errors...)
 	}
@@ -438,8 +441,9 @@ func NotWiped(c, failed Call) Report {
 
 // Fold folds the groups' reports into one: one group's report as it is; for
 // several, the tofu destroy and the zero-orphan verification hold only when
-// they hold for every group, the purged and residual resources are merged per
-// kind, and the buckets and errors follow the order of the wipe.
+// they hold for every group, one group's disk left is the wipe's, the purged and
+// residual resources are merged per kind, and the buckets and errors follow the
+// order of the wipe.
 func Fold(groups []Report) Report {
 	if len(groups) == 1 {
 		return groups[0]
@@ -449,6 +453,7 @@ func Fold(groups []Report) Report {
 		g := groups[k]
 		f.TofuDestroyed = f.TofuDestroyed && g.TofuDestroyed
 		f.VerifiedZeroOrphans = f.VerifiedZeroOrphans && g.VerifiedZeroOrphans
+		f.DisksLeft = f.DisksLeft || g.DisksLeft
 		for kind, ids := range g.ProviderPurge {
 			f.ProviderPurge[kind] = append(f.ProviderPurge[kind], ids...)
 		}

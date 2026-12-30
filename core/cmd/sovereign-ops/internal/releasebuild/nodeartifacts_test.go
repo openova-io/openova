@@ -128,7 +128,7 @@ var workerFiles = []string{
 func workerFetch(t *testing.T, file string) string {
 	t.Helper()
 	text := string(readFile(filepath.Join(repoRoot, file)))
-	m := regexp.MustCompile(`(?ms)^( +)r=[^\n]*/k3s-install t=.*?^ +\}\n`).FindStringSubmatch(text)
+	m := regexp.MustCompile(`(?ms)^( +)r=[^\n]*/k3s-install t=.*?^ +\};rm k3s\.auth\n`).FindStringSubmatch(text)
 	if m == nil {
 		t.Fatalf("%s has no fetch of the k3s script", file)
 	}
@@ -203,6 +203,9 @@ func TestAWorkersFetchRuns(t *testing.T) {
 				got, err := os.ReadFile(filepath.Join(cmd.Dir, "k3s.sh"))
 				if string(got) != tc.want || (tc.want == "") != os.IsNotExist(err) {
 					t.Errorf("the script is %q (%v), want %q\n%s", got, err, tc.want, out)
+				}
+				if _, err := os.Stat(filepath.Join(cmd.Dir, "k3s.auth")); !os.IsNotExist(err) {
+					t.Errorf("the pull token stays on the node (%v)", err)
 				}
 				if tc.report == "" && strings.Contains(string(out), "oci_fetch:") || !strings.Contains(string(out), tc.report) {
 					t.Errorf("the log is %q, want the report %q", out, tc.report)
