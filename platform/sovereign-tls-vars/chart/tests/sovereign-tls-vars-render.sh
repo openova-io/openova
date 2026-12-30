@@ -110,6 +110,15 @@ for want in \
     exit 1
   }
 done
+# Every listener of the console Gateway names HTTPRoute as its one kind, and
+# keeps the selector of the namespaces.
+LISTENERS=$({ grep -o '\\"hostname\\":' <<<"$CONSOLE_LINE" || true; } | wc -l)
+KINDS=$({ grep -o '\\"allowedRoutes\\":{\\"kinds\\":\[{\\"kind\\":\\"HTTPRoute\\"}\],\\"namespaces\\":{\\"from\\":\\"Selector\\"' <<<"$CONSOLE_LINE" || true; } | wc -l)
+if [ "$LISTENERS" -ne 6 ] || [ "$KINDS" -ne 6 ]; then
+  echo "FAIL: $KINDS of $LISTENERS console listeners name HTTPRoute as their one kind; want 6 of 6." >&2
+  echo "$CONSOLE_LINE" >&2
+  exit 1
+fi
 # Collision guard: the console listener set must carry NO `*.<fqdn>` hostname.
 if grep -q '\\"hostname\\":\\"\*\.t99\.omani\.works\\"' <<<"$CONSOLE_LINE"; then
   echo "FAIL: CONSOLE_LISTENERS_YAML still carries a wildcard '*.t99.omani.works' hostname — the #5341 gateway collision is back." >&2
@@ -214,6 +223,22 @@ got=$(shared_ports "$TMP/sharedport.yaml")
   echo "$got" >&2
   exit 1
 }
+# NET-623: a plain-HTTP listener admits only the Gateway's own namespace, an
+# https one the route namespaces, and the redirect is told the plain port.
+# Each line below is one listener: its rule of admission, then its protocol.
+shared_admission() {
+  grep -E '^  PARENT_DOMAINS_LISTENERS_YAML: ' "$1" | sed 's/{\\"allowedRoutes/\n&/g' \
+    | sed -nE 's/^.*\\"from\\":\\"([A-Za-z]+)\\".*\\"protocol\\":\\"([A-Z]+)\\".*$/\1 \2/p' | sort | uniq -c | sed 's/^ *//'
+  grep -E '^  SHARED_GATEWAY_HTTP_PORT: ' "$1" || echo "  no SHARED_GATEWAY_HTTP_PORT"
+}
+for want in "shareddefault 80" "sharedport 8081"; do
+  got=$(shared_admission "$TMP/${want% *}.yaml")
+  [ "$got" = "$(printf '3 Same HTTP\n3 Selector HTTPS\n  SHARED_GATEWAY_HTTP_PORT: "%s"' "${want#* }")" ] || {
+    echo "FAIL: ${want% *}: want 3 plain listeners for the Gateway's own namespace, 3 https ones for the route namespaces and the plain port ${want#* }, got:" >&2
+    echo "$got" >&2
+    exit 1
+  }
+done
 console_ports=$(grep -E '^  CONSOLE_LISTENERS_YAML: ' "$TMP/sharedport.yaml" | grep -oE '\\"port\\":[0-9]+' | sort -u | paste -sd ' ')
 [ "$console_ports" = '\"port\":443 \"port\":80' ] || {
   echo "FAIL: sharedGateway moved the console listeners too; they keep consoleGateway 443 / 80, got: $console_ports" >&2
@@ -253,7 +278,8 @@ echo "  PASS"
 # What stands in front of the shared Gateway answers for what its HTTPS
 # listeners answer for: every zone, *.<zone> and <zone>, once, with the
 # certificates those listeners name, the Sovereign's own first. The redirect
-# of the console host takes the port of the HTTP listeners.
+# of the plain-HTTP port (every host, NET-623) takes the port of the HTTP
+# listeners.
 echo "[render] Case 6: the front's host names, certificates and HTTP port are those of the shared listeners"
 front_vars() {
   yq 'select(.kind == "ConfigMap" and .metadata.name == "sovereign-tls-vars") | .data | (.SHARED_GATEWAY_HTTP_PORT, .SHARED_FRONT_SERVER_NAMES, .SHARED_FRONT_CERTIFICATES)' "$1"

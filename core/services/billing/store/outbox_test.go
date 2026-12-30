@@ -171,6 +171,7 @@ func TestCreditOnlyCheckout_VoucherCovers_WritesWalletCreditedAfterTheOrder(t *t
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM customers WHERE id = $1 FOR UPDATE`)).
 		WithArgs("cust").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust"))
+	expectTenantPaid(mock, false)
 	expectRedeemInTx(mock, "cust", "TENOFF", 10)
 	expectBalance(mock, "cust", 15000000)
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO orders`)).
@@ -277,6 +278,7 @@ func voucherCheckout() *Order {
 func expectLockCustomer(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM customers WHERE id = $1 FOR UPDATE`)).
 		WithArgs("cust").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust"))
+	expectTenantPaid(mock, false)
 }
 
 func expectOrderInsert(mock sqlmock.Sqlmock) *sqlmock.ExpectedQuery {

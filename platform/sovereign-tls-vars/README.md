@@ -8,14 +8,17 @@ A single-ConfigMap Catalyst Blueprint. It is the Flux
 `postBuild.substituteFrom` source the `sovereign-tls` Kustomization
 (`clusters/_template/sovereign-tls/`) reads to materialise the shared
 Cilium Gateway's and console Gateway's listener arrays
-(`PARENT_DOMAINS_LISTENERS_YAML` / `CONSOLE_LISTENERS_YAML`).
+(`PARENT_DOMAINS_LISTENERS_YAML` / `CONSOLE_LISTENERS_YAML`), and
+`SHARED_GATEWAY_HTTP_PORT`, the port of the shared Gateway's plain-HTTP
+listeners. Those listeners admit only routes of the Gateway's own
+namespace: the redirect to https for every host.
 
-Three more keys are read from the shared Gateway's listeners for what stands
-in front of it (NET-633): `SHARED_GATEWAY_HTTP_PORT`, the port the route
+What stands in front of the shared Gateway reads its listeners too
+(NET-633): `SHARED_GATEWAY_HTTP_PORT` is the port the route
 `console-http-redirect` attaches to, and `SHARED_FRONT_SERVER_NAMES` and
-`SHARED_FRONT_CERTIFICATES`, the host names and certificates the Composition
-`waf-coraza` serves (Kustomization `provider-compositions`). Without a
-`WebApplicationFirewall` object nothing reads the last two.
+`SHARED_FRONT_CERTIFICATES` are the host names and certificates the
+Composition `waf-coraza` serves (Kustomization `provider-compositions`).
+Without a `WebApplicationFirewall` object nothing reads these two.
 
 ## Its role in Catalyst
 

@@ -261,7 +261,7 @@ awk -F'\t' -v held=" $(tr '\n' ' ' < "$run/held.txt")" 'index(held, " " $2 " ") 
       log "host workflow $wf waits for a machine"
       code=0
       sh "$here/host-run.sh" "$run" "$wf" $((34600 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 < /dev/null || code=$?
-      [ "$code" = 0 ] || log "host workflow $wf failed"
+      case "$code" in 0) ;; 143) log "host workflow $wf was stopped" ;; *) log "host workflow $wf failed" ;; esac
       ownci unrun -run "$run" -workflow "$wf" -code "$code" -sha "$head_sha" -repo "$REPO" 2>&1 < /dev/null \
         || log "host workflow $wf ended without a result for every job"
       log "host workflow $wf ended"
@@ -295,15 +295,19 @@ done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
   [ "$code" = 0 ] || r=failed
   # Every job it was selected for has a final state now, or it is not ok (ownci/unrun.go).
   ownci unrun -run "$run" -workflow "$wf" -code "$code" -sha "$sha" -repo "$repo" 2>&1 || r=failed
+  [ "$code" != 143 ] || r=stopped
   printf "%s end   %s %s\n" "$(date -u +%H:%M:%S)" "$wf" "$r"
 ' sh "$run" "$here" "$REPO" "$head_sha" || true
 
 # 5. ci-gate, from the light workflows alone (the install-after-merge rule: the install is judged on main after
 # merges, it is no gate for a merge): success when every other status of the head but the
-# install checks is success; its description names the install's state. Posted when the light
+# install checks is success; its description names the install's state. The mark of a workflow
+# without the ledger is left out only when the install is all that was selected of it. Posted when the light
 # workflows have ended, and again when the install has.
 excl="$(awk 'NR == FNR { if ($1 !~ /^#/ && $3 == "install") inst[$1 " " $2] = 1; next }
-  ($2 " " $3) in inst {print $5}' "$here/host-jobs.txt" FS='\t' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
+  ($2 " " $3) in inst {print $5; only[$2] = 1; next}
+  $1 == "run" {judged[$2] = 1}
+  END {for (w in only) if (!(w in judged)) print "ownci ledger (" w ")"}' "$here/host-jobs.txt" FS='\t' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
 # A context two workflows share (a job of the same name in each) is written once more from the
 # run's results first: a part that ran on another machine was not known to the other's watcher.
 [ ! -e "$run/stopped" ] || exit 143

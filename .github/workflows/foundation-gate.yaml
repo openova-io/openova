@@ -214,6 +214,7 @@ on:
     paths:
       - 'tests/acceptance/sovereign/**'
       - 'scripts/acceptance-sovereign.sh'
+      - 'scripts/acceptance-race.sh'
       - 'scripts/acceptance-gate.py'
       - 'scripts/acceptance_record.py'
       - 'scripts/gate-run-outcome.py'
@@ -245,6 +246,10 @@ on:
       # TestSecDifferRealChart renders bp-keycloak with the secrets library.
       - 'platform/keycloak/chart/**'
       - 'platform/secrets-lib/chart/**'
+      # TestSecFunctionTestsAreTheCharts renders the function tests of the secret store and of the secrets driver.
+      - 'platform/openbao/chart/**'
+      - 'platform/secrets-store-csi/chart/**'
+      - 'platform/kube-access-lib/chart/**'
       # The ops-records and agent service-management charts (AIP-G10, AIP-G15).
       - 'products/ops-records/chart/**'
       - 'products/agents-service-management/chart/**'
@@ -323,7 +328,12 @@ jobs:
         with:
           cache: false
           go-version: '1.23'
-      - name: Install OpenTofu (the start-up data test of INF-G03 runs it)
+      # The gate of a release reads no outside site for OpenTofu; a pull request's job sees no store.
+      - name: OpenTofu from the check machine's store (the start-up data test of INF-G03 runs it)
+        if: github.event_name != 'pull_request'
+        run: sh scripts/ci-runner/stored-tofu.sh
+      - name: Install OpenTofu on a pull request (the same test)
+        if: github.event_name == 'pull_request'
         uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
         with:
           tofu_version: 1.11.6
@@ -343,6 +353,40 @@ jobs:
         run: bash scripts/check-zero-change-plan.sh --self-test
       - name: parent Job self-test
         run: bash scripts/gate-parent-job.sh --self-test
+
+  # The packages of the suite again, with Go's race detector: a verdict must not depend on which of
+  # two threads was faster. The suite is too long for one step under the detector, so it runs in
+  # parts. A live run does not wait for them: the pull request already has.
+  race:
+    name: suite with the race detector, part ${{ matrix.part }} of 4 (no cluster)
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4] # all of them; their number stands in the job's name and in the last step too
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          cache: false
+          go-version: '1.23'
+      # As in the job unit: only a pull request's job reads the publisher's site.
+      - name: OpenTofu from the check machine's store (the start-up data test of INF-G03 runs it)
+        if: github.event_name != 'pull_request'
+        run: sh scripts/ci-runner/stored-tofu.sh
+      - name: Install OpenTofu on a pull request (the same test)
+        if: github.event_name == 'pull_request'
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
+        with:
+          tofu_version: 1.11.6
+          tofu_wrapper: false
+      - name: a planted race turns its part red
+        if: matrix.part == 1
+        run: bash scripts/acceptance-race.sh --self-test
+      - name: go test -race
+        run: bash scripts/acceptance-race.sh ${{ matrix.part }} 4
 
   harness:
     name: row map and browser harness self-test (no cluster)

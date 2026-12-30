@@ -10,13 +10,12 @@ import (
 	"github.com/openova-io/openova/core/services/provisioning/store"
 )
 
-// fakeDedupStore models the partial-unique-index dedup semantics of the real
+// fakeDedupStore models the one-launch-at-a-time semantics of the real
 // Mongo-backed store WITHOUT a live Mongo, so the #3744 double-fire →
 // single-provision contract is deterministically testable. The first
 // CreateProvisionIfAbsent for a tenant in an in-flight state wins; every
 // subsequent one for the same tenant collides with store.ErrProvisionExists,
-// exactly as the real partial unique index on (tenant_id, in-flight status)
-// behaves. GetInFlightProvisionByTenant surfaces the winner to the loser.
+// exactly as the real store answers. GetInFlightProvisionByTenant surfaces the winner to the loser.
 type fakeDedupStore struct {
 	mu sync.Mutex
 	// inflight maps tenantID -> the provision that won the create race.
@@ -229,7 +228,7 @@ func TestDedupProvisionCreate_LookupErrorPropagates(t *testing.T) {
 // escape: a prior provisioning Pod crashed/rolled, abandoning an in-flight row
 // older than staleProvisionTimeout. The collision MUST reap that dead row and
 // re-insert so the legitimate re-provision forks a fresh workflow — otherwise
-// the partial-unique index wedges the tenant out of the #3376 funnel forever.
+// its in-flight row wedges the tenant out of the #3376 funnel forever.
 func TestDedupProvisionCreate_StaleRowReapedThenForks(t *testing.T) {
 	st := newFakeDedupStore()
 	ctx := context.Background()

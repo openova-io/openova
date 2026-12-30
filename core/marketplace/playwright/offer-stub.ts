@@ -79,3 +79,10 @@ export function recordCatalogReads(page: Page): string[] {
   })
   return seen
 }
+
+/** The domains the stand-in installation serves (/order-domains.json). */
+export async function stubPoolDomains(page: Page, domains: string[] = ['omani.homes']): Promise<void> {
+  await page.route('**/order-domains.json', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ domains }) }),
+  )
+}

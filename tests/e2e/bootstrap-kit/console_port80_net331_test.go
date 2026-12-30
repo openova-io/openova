@@ -39,7 +39,11 @@ import (
 const n331FQDN = "t99.omani.works"
 
 // n331Pack is a pack whose Gateways bind host ports, with its console ports.
-type n331Pack struct{ file, httpPort, httpsPort string }
+// sharedHTTP and sharedHTTPS move the shared Gateway's ports; 0 leaves 80 / 443.
+type n331Pack struct {
+	file, httpPort, httpsPort string
+	sharedHTTP, sharedHTTPS   int
+}
 
 // The inner ports of the shared Gateway behind the firewall waf-coraza, whose
 // front takes 443 and 80 (README of platform/sovereign-tls-vars).
@@ -83,7 +87,7 @@ func n331Packs(t *testing.T, root string) []n331Pack {
 		if kv["CONSOLE_GATEWAY_HTTP_PORT"] == "" || kv["CONSOLE_GATEWAY_HTTPS_PORT"] == "" {
 			t.Fatalf("%s binds the Gateways on host ports but does not set both console ports: %v", rel, kv)
 		}
-		packs = append(packs, n331Pack{rel, kv["CONSOLE_GATEWAY_HTTP_PORT"], kv["CONSOLE_GATEWAY_HTTPS_PORT"]})
+		packs = append(packs, n331Pack{file: rel, httpPort: kv["CONSOLE_GATEWAY_HTTP_PORT"], httpsPort: kv["CONSOLE_GATEWAY_HTTPS_PORT"]})
 	}
 	if len(packs) == 0 {
 		t.Fatal("no provider pack sets CILIUM_GATEWAY_HOSTNETWORK_ENABLED \"true\": nothing to measure")
@@ -91,10 +95,9 @@ func n331Packs(t *testing.T, root string) []n331Pack {
 	return packs
 }
 
-// n331Vars renders the ConfigMap sovereign-tls-vars for the zones and the pack,
-// with shared as the values sharedGateway when it is set, and returns the Flux
-// variables the sovereign-tls Kustomization reads.
-func n331Vars(t *testing.T, root string, zones []map[string]string, p n331Pack, shared map[string]any) map[string]string {
+// n331Vars renders the ConfigMap sovereign-tls-vars for the zones and the pack
+// and returns the Flux variables the sovereign-tls Kustomization reads.
+func n331Vars(t *testing.T, root string, zones []map[string]string, p n331Pack) map[string]string {
 	t.Helper()
 	helmBin := os.Getenv("HELM_BIN")
 	if helmBin == "" {
@@ -126,8 +129,8 @@ func n331Vars(t *testing.T, root string, zones []map[string]string, p n331Pack, 
 		"parentZones":    zones,
 		"consoleGateway": map[string]any{"httpPort": httpPort, "httpsPort": httpsPort},
 	}
-	if shared != nil {
-		values["sharedGateway"] = shared
+	if p.sharedHTTP != 0 {
+		values["sharedGateway"] = map[string]any{"httpPort": p.sharedHTTP, "httpsPort": p.sharedHTTPS}
 	}
 	over, _ := yaml.Marshal(values)
 	for name, b := range map[string][]byte{"Chart.yaml": outChart, "values.yaml": read["values.yaml"], "over.yaml": over,
@@ -145,13 +148,15 @@ func n331Vars(t *testing.T, root string, zones []map[string]string, p n331Pack, 
 		t.Fatal("the chart rendered no ConfigMap flux-system/sovereign-tls-vars")
 	}
 	vars := map[string]string{"SOVEREIGN_FQDN": n331FQDN, "SOVEREIGN_FQDN_DASHED": strings.ReplaceAll(n331FQDN, ".", "-")}
-	for _, k := range []string{"PARENT_DOMAINS_LISTENERS_YAML", "CONSOLE_LISTENERS_YAML", "SHARED_GATEWAY_HTTP_PORT"} {
+	for _, k := range []string{"PARENT_DOMAINS_LISTENERS_YAML", "CONSOLE_LISTENERS_YAML"} {
 		v, _ := dig(cm, "data", k).(string)
 		if v == "" {
 			t.Fatalf("the ConfigMap has no %s", k)
 		}
 		vars[k] = v
 	}
+	// NET-623: a ConfigMap of an older chart has no such key; the route then takes its default.
+	vars["SHARED_GATEWAY_HTTP_PORT"], _ = dig(cm, "data", "SHARED_GATEWAY_HTTP_PORT").(string)
 	return vars
 }
 
@@ -454,11 +459,13 @@ func TestSovereignTLS_ConsoleHostAnswersOnNodePort80(t *testing.T) {
 			t.Run(p.file+": "+lay.name, func(t *testing.T) {
 				// Behind the firewall the front hands port 80 to the shared
 				// Gateway's inner HTTP port: the same answer must stand there.
-				inner := n331Tree(t, root, n331Vars(t, root, lay.zones, p, map[string]any{"httpPort": n331InnerHTTP, "httpsPort": n331InnerHTTPS}))
+				behind := p
+				behind.sharedHTTP, behind.sharedHTTPS = n331InnerHTTP, n331InnerHTTPS
+				inner := n331Tree(t, root, n331Vars(t, root, lay.zones, behind))
 				if got := n331Answer(t, inner, host, n331InnerHTTP, "HTTP"); got != want {
 					t.Errorf("behind the firewall GET http://%s/ on the shared Gateway's inner port %d answers %s, want %s", host, n331InnerHTTP, got, want)
 				}
-				docs := n331Tree(t, root, n331Vars(t, root, lay.zones, p, nil))
+				docs := n331Tree(t, root, n331Vars(t, root, lay.zones, p))
 				if got := n331Answer(t, docs, host, 80, "HTTP"); got != want {
 					t.Errorf("GET http://%s/ on node port 80 answers %s, want %s", host, got, want)
 				}

@@ -307,6 +307,23 @@ func TestReconcile_PerAppContinuumCR_Produced(t *testing.T) {
 	if cr.GetLabels()["catalyst.openova.io/app"] != "sso-bridge" {
 		t.Errorf("app label = %q", cr.GetLabels()["catalyst.openova.io/app"])
 	}
+	// Every region's release is tried again on the state it reached: a rollback
+	// would undo a move of the Primary.
+	releases := 0
+	for _, region := range r.Cfg.Regions.IDs() {
+		for _, o := range regionFileObjs(t, fg, "acme", region, "sso-bridge") {
+			if o.GetKind() != "HelmRelease" {
+				continue
+			}
+			releases++
+			if s, _, _ := unstructured.NestedString(o.Object, "spec", "upgrade", "strategy", "name"); s != "RetryOnFailure" {
+				t.Errorf("%s: upgrade strategy = %q, want RetryOnFailure", region, s)
+			}
+		}
+	}
+	if releases != 2 {
+		t.Errorf("%d HelmReleases in the region files, want 2", releases)
+	}
 }
 
 // TestReconcile_PerAppContinuumCR_Idempotent — re-reconcile must not
