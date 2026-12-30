@@ -35,7 +35,7 @@ global:
 catalystBlueprint:
   upstream:
     chart: powerdns
-    # The copy in charts/powerdns (its Chart.yaml names each change) is of:
+    # The copy in vendor/charts/powerdns (its Chart.yaml names each change) is of:
     version: "0.10.0"
     repo: "https://schich.tel/helm-charts"
     # Catalyst rationale for this upstream:
@@ -43,7 +43,7 @@ catalystBlueprint:
     # - Tracks docker.io/powerdns/pdns-auth-50 (canonical PowerDNS image)
     # - appVersion 5.0.3 — current stable Authoritative line
     # - Templates support the gpgsql backend driver out of the box
-    # - GPL-3.0 on the chart itself (charts/powerdns/LICENSE)
+    # - GPL-3.0 on the chart itself (vendor/charts/powerdns/LICENSE)
 
 # ─── The REST API key and the webserver password (SEC-235) ───────────────
 # Two values of the secret store, through platform/secrets-lib

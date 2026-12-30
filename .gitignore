@@ -29,12 +29,6 @@ products/*/chart/Chart.lock
 !platform/keycloak/chart/charts/
 platform/keycloak/chart/charts/*
 !platform/keycloak/chart/charts/keycloak-25.2.0.tgz
-# bp-powerdns vendors pschichtel/powerdns 0.10.0 with the changes that
-# charts/powerdns/Chart.yaml lists: no upstream version can set the priority
-# class of the pod. The archives of `helm dependency build` stay ignored.
-!platform/powerdns/chart/charts/
-platform/powerdns/chart/charts/*
-!platform/powerdns/chart/charts/powerdns/
 
 # Node + dev artifacts (untracked already, listed here for clarity).
 **/node_modules/
