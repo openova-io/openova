@@ -244,6 +244,38 @@ func TestCheckRoomRefusesANewContextOfAFullInstanceBeforeAnyCommit(t *testing.T)
 	}
 }
 
+// TestCheckAddRefusesAContextNoWriterWouldServe: site holds the binding of the alias database; blog, a second
+// Application of acme under the same alias at a later epoch, would be recorded and left out of the document, so it
+// would wait for its binding without end. The add answers 409 with the reason and nothing is committed. Another
+// alias is added, and a record that is refused already does not stop the add of another Application.
+func TestCheckAddRefusesAContextNoWriterWouldServe(t *testing.T) {
+	p := pgPlacement(t)
+	w := newSharedTest(t)
+	idx, err := embeddedIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seedPG(t, w, p, "acme", []*unstructured.Unstructured{pgApp("acme", "site", "database", 1)}); err != nil {
+		t.Fatal(err)
+	}
+	count := &racing{Writer: w, first: func(context.Context) {}}
+	d := intent.Deps{Git: count, FQDN: sharedFQDN}
+	r := checkAdd(t, d, idx, "acme", pgApp("acme", "blog", "database", 2))
+	if r == nil || r.Status != 409 || r.Code != SharedContextRefused || !strings.Contains(r.Message, "of site, whose record is older") {
+		t.Fatalf("a second consumer of the alias database: %+v; want 409 %s naming site", r, SharedContextRefused)
+	}
+	if count.commits != 0 {
+		t.Fatalf("CheckAdd committed %d times", count.commits)
+	}
+	if r := checkAdd(t, d, idx, "acme", pgApp("acme", "blog", "reports", 2)); r != nil {
+		t.Fatalf("another alias: %v", r)
+	}
+	putRecord(t, w, "acme", pgApp("acme", "old", "database", 3))
+	if r := checkAdd(t, d, idx, "acme", pgApp("acme", "blog", "reports", 4)); r != nil {
+		t.Fatalf("the refused record of old stops the add of blog: %v", r)
+	}
+}
+
 // TestCheckAddTheReviewersProbeCountsTheOrganizationsWaitingContexts — the reviewer's probe: bravo places 32,
 // acme commits 33 and a32 waits (left out), bravo drops to 31 so the document holds 63, and acme adds late at e40.
 // The dry run projects acme's repository as it is plus late: a32, the older record, takes the 64th place and late
@@ -267,7 +299,7 @@ func TestCheckAddTheReviewersProbeCountsTheOrganizationsWaitingContexts(t *testi
 		t.Fatal(err)
 	}
 	late := pgApp("acme", "late", "late", 40)
-	if _, left, err := DryProject(ctx, w, sharedFQDN, "acme", []capability.Placement{p}, append(acme, late)); err != nil ||
+	if _, left, _, err := DryProject(ctx, w, sharedFQDN, "acme", []capability.Placement{p}, append(acme, late)); err != nil ||
 		len(left) != 1 || left[0].Application != "late" {
 		t.Fatalf("the dry run leaves out %+v (%v); want late, a32 being older", left, err)
 	}
@@ -349,7 +381,7 @@ func TestDryProjectIsTheProjectionOfTheCommittedDocuments(t *testing.T) {
 			}
 			last := run[len(run)-1]
 			count := &racing{Writer: w, first: func(context.Context) {}}
-			docs, _, err := DryProject(ctx, count, sharedFQDN, last.org, []capability.Placement{p}, appsOf(last))
+			docs, _, _, err := DryProject(ctx, count, sharedFQDN, last.org, []capability.Placement{p}, appsOf(last))
 			if err != nil || count.commits != 0 {
 				t.Fatalf("%s, %s: the dry run: %v, %d commits", impl, names[i], err, count.commits)
 			}

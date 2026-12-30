@@ -12,8 +12,10 @@ package controller
 // therefore removes those two label lines before it compares, and checks
 // separately that every HelmRelease carries them with the right values.
 //
-// One later change is in the golden itself: every release has its release
-// fence, a CiliumNetworkPolicy, beside its HelmRelease (release_fence.go).
+// Two later changes are in the golden itself: every release has its release
+// fence, a CiliumNetworkPolicy, beside its HelmRelease (release_fence.go), and
+// the release of an Application without a fan-out has the deadline and the
+// function test the fan-out's has.
 
 import (
 	"context"

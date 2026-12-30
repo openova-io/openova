@@ -572,24 +572,25 @@ func (b *built) place(org string, bs []SharedBinding) error {
 
 // DryProject is Project run dry: with readDocs and place, the functions Project writes with, it answers by module
 // the document each region would hold after the projection of apps (Organization org's repository as it would be)
-// and the Contexts it would leave out. It writes nothing. A document the chart refuses answers errNotRendered.
-func DryProject(ctx context.Context, w gitwrite.Writer, fqdn, org string, placements []capability.Placement, apps []*unstructured.Unstructured) (map[string]map[string]interface{}, []Refused, error) {
+// the Contexts it would leave out for want of room (left) and those Trusted refuses (refused). It writes nothing.
+// A document the chart refuses answers errNotRendered.
+func DryProject(ctx context.Context, w gitwrite.Writer, fqdn, org string, placements []capability.Placement, apps []*unstructured.Unstructured) (docs map[string]map[string]interface{}, left, refused []Refused, err error) {
 	if len(placements) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	b, err := readDocs(ctx, w, fqdn, placements)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	bs, _ := Trusted(org, SharedBindings(apps))
+	bs, refused := Trusted(org, SharedBindings(apps))
 	if err := b.place(org, bs); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	docs := map[string]map[string]interface{}{}
+	docs = map[string]map[string]interface{}{}
 	for _, d := range b.docs {
 		docs[d.p.Module] = d.doc.sections
 	}
-	return docs, b.left, nil
+	return docs, b.left, refused, nil
 }
 
 // projectOnce is one attempt of Project: the documents and their blobs first (readDocs), then the Organization as

@@ -105,6 +105,10 @@ func orgGone(org string) *Refusal {
 // SharedInstanceFull is the code of a Context its shared instance has no room for (the chart's maxContexts).
 const SharedInstanceFull = "shared-instance-full"
 
+// SharedContextRefused is the code of an add whose own Context the projection would leave out (Trusted), such as a
+// second Application of the Organization under an alias that another one's binding holds.
+const SharedContextRefused = "shared-context-refused"
+
 // ApplicationNotWritten is the code of an add whose first commit (the record and the mark) the Organization's
 // repository did not take: 503 with the repository's reason; nothing is written.
 const ApplicationNotWritten = "application-not-written"
@@ -113,9 +117,10 @@ const ApplicationNotWritten = "application-not-written"
 // dry (DryProject, the function WriteSectionsOf writes with). It builds the document each region would hold after
 // the add, apps (the Organization's Applications, read after mark) plus consumer as a commit on mark writes it
 // (Mark.AsCommitted), and answers what the write would answer: 409 shared-instance-full when a Context would be
-// left out, 422 context-refused-by-chart when the chart refuses the document, 503 when the documents cannot be
-// read. A refusal writes nothing. Add commits on exactly mark, so an add of this Organization after the read
-// fails the commit's condition and the add starts again from the read; the one case the dry run cannot hold is a
+// left out, 409 shared-context-refused when the projection does not take the consumer's own Context (Trusted; no
+// writer would ever make its binding, and the consumer would wait for it without end), 422 context-refused-by-chart
+// when the chart refuses the document, 503 when the documents cannot be read. A refusal writes nothing. Add
+// commits on exactly mark, so an add of this Organization after the read fails the commit's condition and the add starts again from the read; the one case the dry run cannot hold is a
 // commit by ANOTHER Organization to the shared document between the dry run and the second commit: the record is
 // committed, Project leaves the Context out and the route answers 409 shared-instance-full ("the Organization's
 // file is committed"). idx nil is the index the binary embeds.
@@ -133,8 +138,13 @@ func CheckAdd(ctx context.Context, d intent.Deps, idx capability.Index, org stri
 	}
 	// The record as the commit writes it: its pending binding path takes the epoch the commit gives it (Trusted
 	// drops a pending path, so the record about to be written would be missing from the document).
-	committed := mark.AsCommitted(consumer)
-	_, left, err := DryProject(ctx, d.Git, d.FQDN, org, placements, append([]*unstructured.Unstructured{committed}, apps...))
+	after := []*unstructured.Unstructured{mark.AsCommitted(consumer)}
+	for _, a := range apps {
+		if a.GetName() != consumer.GetName() { // the record the commit replaces
+			after = append(after, a)
+		}
+	}
+	_, left, refused, err := DryProject(ctx, d.Git, d.FQDN, org, placements, after)
 	switch {
 	case errors.Is(err, errNotRendered):
 		return &Refusal{Status: http.StatusUnprocessableEntity, Code: "context-refused-by-chart",
@@ -144,6 +154,12 @@ func CheckAdd(ctx context.Context, d intent.Deps, idx capability.Index, org stri
 	case len(left) > 0:
 		return &Refusal{Status: http.StatusConflict, Code: SharedInstanceFull,
 			Message: fmt.Sprintf("the shared release has no room for this add, so this Context is not added and nothing is written: %v", &FullError{Left: left})}
+	}
+	for _, f := range refused {
+		if f.Application == consumer.GetName() {
+			return &Refusal{Status: http.StatusConflict, Code: SharedContextRefused,
+				Message: fmt.Sprintf("the binding %s of %s on the shared %s would never be made, so nothing is written: %s", f.Alias, f.Application, f.Implementation, f.Reason)}
+		}
 	}
 	return nil
 }
