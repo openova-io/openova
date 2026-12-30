@@ -111,6 +111,9 @@ type Controller struct {
 
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
+	// standing is, per group, the reason last logged why it stands still
+	// without a lease on the lease branch.
+	standing map[string]string
 	// The tick in progress: this region's reboot agent as read when the tick
 	// began, and what the groups need of it.
 	localReboot *transition.RebootStatus
@@ -455,17 +458,15 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 
 	// Lease + record.
 	leasePath := layout.LeasePath(g.ID)
-	ldata, lsha, _, err := c.Store.Read(ctx, repo, leasePath)
+	held, err := c.readLease(ctx, repo, leasePath)
 	if err != nil {
 		return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked,
 			message: fmt.Sprintf("read lease %s: %v", leasePath, err)})
 	}
-	lease, err := transition.ParseLease(ldata)
-	if err != nil {
-		return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked, message: err.Error()})
-	}
+	lease := held.LeaseFile
 
 	res := transition.Plan(g, lease.Transition, view, policy)
+	res = c.withoutLease(g.ID, held, view, res)
 	st := groupStatus{group: g.ID, outcome: res.Outcome, message: res.Message, committed: res.Committed, desired: res.Desired, lease: lease, record: lease.Transition,
 		known: true, interruption: res.Interruption}
 
@@ -491,7 +492,11 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return c.statusAll(ctx, members, st)
 	}
 
-	next := transition.LeaseFile{Group: g.ID, Holder: c.Region, RenewedAt: now.Format(time.RFC3339), TTLSeconds: int(ttl / time.Second), Transition: res.Record}
+	if held.repo == repo && lease.Expired(now) && !lease.Transition.InFlight() {
+		return c.handOver(ctx, members, st, held, leasePath)
+	}
+
+	next := transition.LeaseFile{Group: g.ID, Holder: c.Region, RenewedAt: now.Format(time.RFC3339), TTLSeconds: int(ttl / time.Second), Transition: res.Record, HandedOver: held.HandedOver}
 	if !transitioning && res.Commit == nil {
 		next.Holder, next.RenewedAt = "", "" // release: the transition is over (or nothing is moving)
 	}
@@ -500,7 +505,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return err
 	}
 	msg := fmt.Sprintf("continuum(%s): %s — %s", c.Region, g.ID, res.Message)
-	if err := c.Store.Write(ctx, repo, leasePath, body, lsha, msg); err != nil {
+	if err := c.Store.Write(ctx, held.repo, leasePath, body, held.sha, msg); err != nil {
 		if err == ErrConflict {
 			c.log().Info("lease compare-and-swap lost; another region acted", "group", g.ID)
 			return c.statusAll(ctx, members, st)
