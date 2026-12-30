@@ -83,10 +83,15 @@ var classes = map[string]bool{
 // scripts/lib/image-origin.sh reads the same line.
 var parentLine = regexp.MustCompile(`(?m)^const ParentRegistry = "([^"]+)"$`)
 
-// call is a line that talks to a registry about an image.
+// call is a line that talks to a registry about an image. The address of an ask
+// is /v2/<name>/(manifests|blobs)/<reference>. Where a line holds only its end,
+// that end is a string of its own ("/manifests/" + ref), or it stands between a
+// variable and a reference ($u/manifests/$tag). A folder named manifests in a
+// path (tools/guards/manifests/a.json, $ROOT/manifests/a.yaml) is no ask.
 var call = regexp.MustCompile(strings.Join([]string{
 	`/v2/[^ ]*(manifests|blobs)`,
-	`/(manifests|blobs)/`,
+	"[\"'`]/(manifests|blobs)/",
+	`([$%][A-Za-z0-9_]+|[})])/(manifests|blobs)/(["'$%{<]|sha256:|latest\b|v?[0-9])`,
 	`\bskopeo\b[^|;]*[ "](copy|inspect|list-tags|sync)\b`,
 	`\b(crane|oras) +[a-z]+ +["'$a-z]`,
 	`\b(docker|podman|nerdctl) +(buildx +imagetools|manifest)\b`,

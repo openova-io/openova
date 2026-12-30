@@ -103,6 +103,26 @@ func TestEveryRuleCanFail(t *testing.T) {
 	}
 }
 
+// A folder named manifests needs no line in the register; an ask of the parent
+// registry or of one of its proxy projects is still refused, listed or not.
+func TestAFolderNamedManifestsIsNoAsk(t *testing.T) {
+	f := goodTree()
+	f["scripts/wired.sh"] = "for m in tools/guards/manifests/*.json; do cat \"$m\"; done\n"
+	f[".github/workflows/self.yaml"] = "paths:\n  - 'tools/guards/manifests/**'\n"
+	if out, n := judged(t, f, goodRegister); n != 0 {
+		t.Fatalf("%d finding(s):\n%s", n, out)
+	}
+	for _, name := range []string{"openova-io/a", "proxy-ghcr/a"} {
+		f["scripts/wired.sh"] = "curl -sI https://parent.example.test/v2/" + name + "/manifests/1.0\n"
+		if out, _ := judged(t, f, goodRegister); !strings.Contains(out, "FAIL unlisted scripts/wired.sh:1") {
+			t.Errorf("%s, not listed: not refused:\n%s", name, out)
+		}
+		if out, _ := judged(t, f, goodRegister+"origin\t1\tscripts/wired.sh\treads\n"); !strings.Contains(out, "FAIL parent scripts/wired.sh:1") {
+			t.Errorf("%s, listed: not refused:\n%s", name, out)
+		}
+	}
+}
+
 func TestTheFormsOfACall(t *testing.T) {
 	for _, l := range []string{
 		`skopeo --command-timeout 5m copy docker://a docker://b`,
@@ -112,6 +132,8 @@ func TestTheFormsOfACall(t *testing.T) {
 		`ctr -n k8s.io images pull a`, `helm pull oci://ghcr.io/a`, `run(ctx, "helm", "pull", "oci://"+a)`,
 		`cosign verify a`, `exec.CommandContext(ctx, "skopeo", args...)`,
 		`fmt.Sprintf("%s/v2/%s/manifests/%s", b, r, t)`, `u + "/blobs/" + d`,
+		`curl -sI https://parent.example.test/v2/openova-io/a/manifests/1.0`, `curl -s "$u/manifests/$2"`, `"${h}/${r}/blobs/${d}"`,
+		`curl -s $u/manifests/latest`, `fmt.Sprintf("%s/manifests/%s", u, t)`,
 	} {
 		if len(hits("a.go", []byte(l))) != 1 {
 			t.Errorf("not seen as a call: %s", l)
@@ -119,6 +141,8 @@ func TestTheFormsOfACall(t *testing.T) {
 	}
 	for _, l := range []string{
 		`docker push a`, `helm pull a/b --repo https://charts.example.test`, `clusters/a/manifests.yaml`, `the skopeo version`, `oras.land/oras-go`,
+		`- 'tools/guards/manifests/**'`, `for f in tools/guards/manifests/*.json; do`, `cat "$ROOT/tools/guards/manifests/$name.json"`,
+		`kubectl apply -f "$ROOT/manifests/flux.yaml"`, `ls /var/lib/rancher/k3s/server/manifests/`, `cat "$d/out/oci/blobs/sha256/$h"`,
 	} {
 		if len(hits("a.go", []byte(l))) != 0 {
 			t.Errorf("seen as a call: %s", l)

@@ -45,12 +45,11 @@ own	12	core/cmd/sovereign-ops/internal/bundle/store.go	serves the bundle of an i
 own	2	platform/harbor/chart/templates/proxy-cache-integrity.yaml	a registry reads what its own pull-through projects already hold
 own	1	products/vm-migration/internal/controller/provider/library.go	HEAD of a disk image in the library its installation names
 own	2	scripts/drive-cutover.sh	copies one missing image from ghcr.io into the registry of an installation
-own	3	scripts/local-pack.sh	pushes charts to the registry of the local pack and reads files on disk
+own	1	scripts/local-pack.sh	pushes charts to the registry of the local pack
 own	4	tools/guards/cmd/tofu-providers/serve.go	serves provider packages to a test; asks nobody
 node	6	infra/providers/_shared/cloudinit-control-plane.tftpl	the first machine reads the node files of its release
 node	12	scripts/check-registry-drain.sh	a throwaway cluster pulls its test images from docker.io or a public mirror of it
 node	1	scripts/ci-runner/install.sh	the check machine pulls the image it runs jobs in
-text	1	products/catalyst/bootstrap/api/internal/handler/phase1_watch.go	names a command in an error message
 text	1	products/catalyst/bootstrap/ui/e2e/gate/operations/delivery.spec.ts	the name of a test
 text	1	products/catalyst/chart/templates/openova-catalog-helmrepository.yaml	names a command in a description
 text	12	scripts/check-builds-sign.py	reads workflow files; its cases name commands
