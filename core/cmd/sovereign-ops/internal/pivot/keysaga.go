@@ -74,7 +74,7 @@ func ckWired() ckSeams {
 // Who ends the first key once every reader has left it.
 const (
 	ckBySovereign = "sovereign"
-	ckByOwner     = "owner"  // the Sovereign cannot, or it is another user's key
+	ckByOwner     = "owner"  // the Sovereign cannot or did not make it, or it is another user's key
 	ckByNobody    = "nobody" // something else uses it
 )
 
@@ -534,7 +534,11 @@ func (c *ckRun) fresh(ctx context.Context, cur key) error {
 	if err := c.only(i, id); err != nil {
 		return err
 	}
-	return c.start(ctx, &ckSaga{Step: 3, FirstKeyID: id, FirstFingerprint: c.print(cur.creds), Origin: ckReplaced, EndBy: ckBySovereign})
+	by := ckByOwner
+	if cur.origin == ckReplaced {
+		by = ckBySovereign
+	}
+	return c.start(ctx, &ckSaga{Step: 3, FirstKeyID: id, FirstFingerprint: c.print(cur.creds), Origin: ckReplaced, EndBy: by})
 }
 
 // only holds a user to the one key first.
@@ -578,7 +582,9 @@ func (c *ckRun) prints(current, old string) string {
 	return string(raw)
 }
 
-// endBy is who ends the key k once its readers have left it.
+// endBy is who ends the key k once its readers have left it. In mode supplied
+// the Sovereign ends only a key it made itself: the key it was created with and
+// one the owner entered stay valid until the owner deletes them.
 func (c *ckRun) endBy(ctx context.Context, k key) (string, error) {
 	m, _, err := c.judge(ctx, k)
 	switch {
@@ -586,7 +592,7 @@ func (c *ckRun) endBy(ctx context.Context, k key) (string, error) {
 		return "", err
 	case m != ckAlone:
 		return ckByNobody, nil
-	case c.pack.API != ckAPICaller || c.keyID(k.creds) == "":
+	case c.pack.API != ckAPICaller || c.keyID(k.creds) == "" || k.origin != ckReplaced:
 		return ckByOwner, nil
 	}
 	return ckBySovereign, nil

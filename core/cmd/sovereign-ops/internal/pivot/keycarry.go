@@ -665,6 +665,9 @@ func (c *ckRun) markFirst(ctx context.Context) (ckMark, string, error) {
 	if err != nil {
 		return ckUnread, "", err
 	}
+	if first.origin != ckReplaced {
+		return ckUnread, "", errors.New("the first key was not made by this Sovereign; it is not touched")
+	}
 	m, why := c.mark(ctx, first.creds)
 	return m, why, nil
 }
