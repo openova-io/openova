@@ -211,7 +211,7 @@ func run(args []string) error {
 				return fmt.Errorf("set up the SSH access publisher: %w", err)
 			}
 			if err := mgr.Add(&inventory.AccessChannel{Reader: mgr.GetAPIReader()}); err != nil {
-				return fmt.Errorf("set up the SSH access channel: %w", err)
+				return fmt.Errorf("set up the channels of the Plans: %w", err)
 			}
 		case "operations":
 			if err := setupOperations(mgr, s, f.rematch, f.rematchText); err != nil {

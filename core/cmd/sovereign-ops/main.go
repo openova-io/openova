@@ -20,6 +20,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudopening"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/egressways"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/etcdsnapshotkey"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/firstboot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
@@ -61,6 +62,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"decommission":       restore.DecommissionMain,
 	"decommission-check": restore.CheckMain,
 	"egress-ways":        egressways.Main,
+	"etcd-snapshot-key":  etcdsnapshotkey.Main,
 	"file-place":         fileplace.Main,
 	"firstboot":          firstboot.Main,
 	"image-hosts":        imagehosts.Main,

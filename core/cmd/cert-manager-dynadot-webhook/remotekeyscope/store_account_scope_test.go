@@ -286,12 +286,21 @@ func accountTable() []accountRequest {
 	table = append(table, debug)
 
 	upgrade := kubeController + "system-upgrade"
-	for _, account := range []string{"system-upgrade", "node-ssh-trust", "api-admission-gate"} {
+	for _, account := range []string{"system-upgrade", "node-ssh-trust", "api-admission-gate", "etcd-snapshot-key"} {
 		add(true, "node upgrade Job as "+account, upgrade, accounts, workload("Job", "kube-system", account, "a:1"), nil)
 	}
 	add(false, "node upgrade controller, another account", upgrade, accounts, workload("Job", "kube-system", "victim", "a:1"), nil)
 	add(false, "node upgrade controller, a Pod", upgrade, accounts, workload("Pod", "kube-system", "node-ssh-trust", "a:1"), nil)
 	add(false, "node upgrade controller, another namespace", upgrade, accounts, workload("Job", "openbao", "node-ssh-trust", "a:1"), nil)
+
+	// The Job that rewrites the key pair of the etcd snapshots asks for a token of its own
+	// account, for the store. Nobody else gets one of it, or a Pod under it.
+	add(true, "token request of its own, the snapshot key's account", kubeController+"etcd-snapshot-key", accounts, tokenRequest("kube-system", "etcd-snapshot-key", ""), nil)
+	add(false, "token request for another account, the snapshot key's account", kubeController+"etcd-snapshot-key", accounts, tokenRequest("kube-system", "victim", ""), nil)
+	for _, user := range []string{ordinary, upgrade, kubeController + "node-ssh-trust"} {
+		add(false, "token request for the snapshot key's account, "+user, user, accounts, tokenRequest("kube-system", "etcd-snapshot-key", ""), nil)
+		add(false, "a Pod of the snapshot key's account, "+user, user, accounts, workload("Pod", "kube-system", "etcd-snapshot-key", "a:1"), nil)
+	}
 
 	// The hand-over renews its own token in each peer region before it closes the parent's access.
 	peer := kubeController + "handover-peer"
