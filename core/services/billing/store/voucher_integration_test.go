@@ -464,7 +464,7 @@ func TestCreditOnlyCheckout_ExactDebitLeavesFraction(t *testing.T) {
 
 	order := &Order{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "m",
 		AmountOMR: 11, AmountBaisa: 10500, Status: "completed", PriceSource: "offer:0"}
-	if _, err := s.CreditOnlyCheckout(ctx, order); err != nil {
+	if _, err := s.CreditOnlyCheckout(ctx, order, nil); err != nil {
 		t.Fatalf("CreditOnlyCheckout: %v", err)
 	}
 
@@ -567,7 +567,7 @@ func TestCreditOnlyCheckout_ShortWithVoucher_RollsBackRedemption(t *testing.T) {
 		return &Order{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "xl",
 			AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0", PromoCode: "TENOFF"}
 	}
-	_, err := s.CreditOnlyCheckout(ctx, xl())
+	_, err := s.CreditOnlyCheckout(ctx, xl(), nil)
 	var short *InsufficientCreditError
 	if !errors.As(err, &short) || short.MissingMicro != 2990000 {
 		t.Fatalf("want *InsufficientCreditError missing 2990000 (2.990), got %v", err)
@@ -584,7 +584,7 @@ func TestCreditOnlyCheckout_ShortWithVoucher_RollsBackRedemption(t *testing.T) {
 	}
 
 	grantCredit(t, db, cust.ID, 3)
-	after, err := s.CreditOnlyCheckout(ctx, xl())
+	after, err := s.CreditOnlyCheckout(ctx, xl(), nil)
 	if err != nil {
 		t.Fatalf("checkout after top-up, same voucher: %v", err)
 	}
@@ -609,7 +609,7 @@ func TestCreditOnlyCheckout_EnoughWithVoucher_OneOrderOneDebit(t *testing.T) {
 
 	order := &Order{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "xl",
 		AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0", PromoCode: "TENOFF"}
-	after, err := s.CreditOnlyCheckout(ctx, order)
+	after, err := s.CreditOnlyCheckout(ctx, order, nil)
 	if err != nil {
 		t.Fatalf("CreditOnlyCheckout: %v", err)
 	}
@@ -649,7 +649,7 @@ func TestCreditOnlyCheckout_TwoCheckoutsOneBalance_SecondShortUnderTheLock(t *te
 		go func(i int) {
 			defer wg.Done()
 			_, errs[i] = s.CreditOnlyCheckout(ctx, &Order{CustomerID: cust.ID, TenantID: fmt.Sprintf("tenant-kappa-%d", i),
-				PlanID: "xl", AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0"})
+				PlanID: "xl", AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0"}, nil)
 		}(i)
 	}
 	wg.Wait()

@@ -83,7 +83,7 @@ func TestIntegrationWalletCredited_TheNewestFiftyOrdersNewestFirst(t *testing.T)
 
 	order := &Order{CustomerID: cust.ID, TenantID: "tenant-lambda-new", PlanID: "m",
 		AmountBaisa: 5000, Status: "completed", PriceSource: "offer:0", PromoCode: "TENOFF"}
-	after, err := s.CreditOnlyCheckout(ctx, order)
+	after, err := s.CreditOnlyCheckout(ctx, order, nil)
 	if err != nil || after != 5000000 {
 		t.Fatalf("checkout: balance-after %d, %v; want 5000000", after, err)
 	}
@@ -139,7 +139,7 @@ func TestIntegrationCreditOnlyCheckout_CreditAndEventCommitTogether(t *testing.T
 
 	// No event without its credit: the refused checkout rolls the voucher back.
 	var short *InsufficientCreditError
-	if _, err := s.CreditOnlyCheckout(ctx, xl()); !errors.As(err, &short) {
+	if _, err := s.CreditOnlyCheckout(ctx, xl(), nil); !errors.As(err, &short) {
 		t.Fatalf("want *InsufficientCreditError, got %v", err)
 	}
 	nothingWritten("short", 1000000)
@@ -150,7 +150,7 @@ func TestIntegrationCreditOnlyCheckout_CreditAndEventCommitTogether(t *testing.T
 		`ALTER TABLE event_outbox ADD CONSTRAINT refuse_wallet_credited CHECK (subject <> 'catalyst.wallet.credited.v1')`); err != nil {
 		t.Fatalf("add constraint: %v", err)
 	}
-	if _, err := s.CreditOnlyCheckout(ctx, xl()); err == nil {
+	if _, err := s.CreditOnlyCheckout(ctx, xl(), nil); err == nil {
 		t.Fatal("want an error when the event row is refused")
 	}
 	nothingWritten("event refused", 5000000)
@@ -158,7 +158,7 @@ func TestIntegrationCreditOnlyCheckout_CreditAndEventCommitTogether(t *testing.T
 	if _, err := db.ExecContext(ctx, `ALTER TABLE event_outbox DROP CONSTRAINT refuse_wallet_credited`); err != nil {
 		t.Fatalf("drop constraint: %v", err)
 	}
-	after, err := s.CreditOnlyCheckout(ctx, xl())
+	after, err := s.CreditOnlyCheckout(ctx, xl(), nil)
 	if err != nil || after != 1010000 {
 		t.Fatalf("checkout with the event accepted: balance-after %d, %v; want 1010000", after, err)
 	}

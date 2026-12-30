@@ -98,7 +98,7 @@ func TestOrderWrites_RefuseAnEmptyPriceSource(t *testing.T) {
 		for name, write := range map[string]func(*Store, *Order) error{
 			"create order": func(s *Store, o *Order) error { return s.CreateOrder(context.Background(), o) },
 			"credit-only checkout": func(s *Store, o *Order) error {
-				_, err := s.CreditOnlyCheckout(context.Background(), o)
+				_, err := s.CreditOnlyCheckout(context.Background(), o, nil)
 				return err
 			},
 		} {
@@ -240,7 +240,7 @@ func TestCreditOnlyCheckout_ShortUnderLockWritesNothing(t *testing.T) {
 	mock.ExpectRollback()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "xl", AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0"}
-	_, err = New(db).CreditOnlyCheckout(context.Background(), order)
+	_, err = New(db).CreditOnlyCheckout(context.Background(), order, nil)
 	var short *InsufficientCreditError
 	if !errors.As(err, &short) || short.MissingMicro != 13980000 || !errors.Is(err, ErrInsufficientFunds) {
 		t.Fatalf("want *InsufficientCreditError missing 13980000, got %v", err)
@@ -283,7 +283,7 @@ func TestCreditOnlyCheckout_CommitsOrderAndDebit(t *testing.T) {
 	mock.ExpectCommit()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", AmountOMR: 9, Status: "completed", PriceSource: "offer:0"}
-	after, err := s.CreditOnlyCheckout(context.Background(), order)
+	after, err := s.CreditOnlyCheckout(context.Background(), order, nil)
 	if err != nil {
 		t.Fatalf("CreditOnlyCheckout: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestCreditOnlyCheckout_RollsBackOnLedgerFailure(t *testing.T) {
 	mock.ExpectRollback()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", AmountOMR: 12, Status: "completed", PriceSource: "offer:0"}
-	_, err = s.CreditOnlyCheckout(context.Background(), order)
+	_, err = s.CreditOnlyCheckout(context.Background(), order, nil)
 	if err == nil || err.Error() != "store: credit-only spend credit: simulated constraint violation" {
 		t.Fatalf("want the ledger failure, got %v", err)
 	}
@@ -345,7 +345,7 @@ func TestCreditOnlyCheckout_ZeroTotalSkipsLedger(t *testing.T) {
 	mock.ExpectCommit()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "plan", AmountOMR: 0, Status: "completed", PriceSource: "offer:0"}
-	if _, err := s.CreditOnlyCheckout(context.Background(), order); err != nil {
+	if _, err := s.CreditOnlyCheckout(context.Background(), order, nil); err != nil {
 		t.Fatalf("CreditOnlyCheckout: %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -373,7 +373,7 @@ func TestCreditOnlyCheckout_DebitsExactTotal(t *testing.T) {
 	mock.ExpectCommit()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "m", AmountOMR: 11, AmountBaisa: 10500, Status: "completed", PriceSource: "offer:0"}
-	if _, err := s.CreditOnlyCheckout(context.Background(), order); err != nil {
+	if _, err := s.CreditOnlyCheckout(context.Background(), order, nil); err != nil {
 		t.Fatalf("CreditOnlyCheckout: %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -421,7 +421,7 @@ func TestCreditOnlyCheckout_VoucherShort_RedeemsInTxAndRollsBack(t *testing.T) {
 	mock.ExpectRollback()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "xl", AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0", PromoCode: "TENOFF"}
-	after, err := New(db).CreditOnlyCheckout(context.Background(), order)
+	after, err := New(db).CreditOnlyCheckout(context.Background(), order, nil)
 	var short *InsufficientCreditError
 	if !errors.As(err, &short) || short.MissingMicro != 2990000 || after != 0 {
 		t.Fatalf("want *InsufficientCreditError missing 2990000 and balance-after 0, got %v, %d", err, after)
@@ -459,7 +459,7 @@ func TestCreditOnlyCheckout_VoucherCovers_ReturnsBalanceAfter(t *testing.T) {
 	mock.ExpectCommit()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "xl", AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0", PromoCode: "TENOFF"}
-	after, err := New(db).CreditOnlyCheckout(context.Background(), order)
+	after, err := New(db).CreditOnlyCheckout(context.Background(), order, nil)
 	if err != nil || after != 1010000 {
 		t.Fatalf("want balance-after 1010000 micro-OMR, got %d, %v", after, err)
 	}
@@ -489,7 +489,7 @@ func TestCreditOnlyCheckout_InvalidVoucher_PromoCodeErrorRollsBack(t *testing.T)
 	mock.ExpectRollback()
 
 	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "xl", AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0", PromoCode: "USED"}
-	_, err = New(db).CreditOnlyCheckout(context.Background(), order)
+	_, err = New(db).CreditOnlyCheckout(context.Background(), order, nil)
 	var pe *PromoCodeError
 	if !errors.As(err, &pe) || pe.Reason != "promo code has reached its redemption limit" {
 		t.Fatalf("want *PromoCodeError redemption limit, got %v", err)
@@ -538,7 +538,7 @@ func TestCreditOnlyCheckout_LockOrBalanceReadFails_RollsBack(t *testing.T) {
 			mock.ExpectRollback()
 
 			order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "xl", AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0"}
-			_, err = New(db).CreditOnlyCheckout(context.Background(), order)
+			_, err = New(db).CreditOnlyCheckout(context.Background(), order, nil)
 			var short *InsufficientCreditError
 			if err == nil || err.Error() != tc.want || errors.As(err, &short) {
 				t.Fatalf("want %q, got %v", tc.want, err)

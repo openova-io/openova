@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { unansweredCheckout } from '../lib/checkoutAttempt';
 import CheckoutStep from './CheckoutStep.svelte';
 
 // The sentence a shortfall reads as, written out here so the copy the customer
@@ -52,8 +53,12 @@ const ok = (body: unknown): Answer => ({ status: 200, body });
 let balance: Answer;
 let preview: Answer;
 let checkout: Answer;
+let start: Answer;
+let connectionLost: boolean; // the checkout request leaves, its answer never arrives
+let tokenExpired: boolean; // the checkout answers 401 to the session's first token
 let calls: string[];
 let bodies: Record<string, any>; // the last JSON body sent to each path
+let checkoutKeys: (string | null)[]; // the Idempotency-Key of each checkout request
 
 function quoteFor(init?: RequestInit) {
   const req = JSON.parse(String(init?.body ?? '{}'));
@@ -85,6 +90,8 @@ function answerFor(path: string, init?: RequestInit): Answer {
   }
   if (path === '/api/tenant/orgs') return ok([]);
   if (path === '/api/billing/checkout') return checkout;
+  if (path === '/api/auth/refresh') return ok({ token: 'tok-2', refresh_token: 'ref-2' });
+  if (path === '/api/provisioning/start') return start;
   return { status: 404, body: { error: 'not found' } };
 }
 
@@ -98,7 +105,7 @@ async function settle() {
 const text = () => document.body.textContent ?? '';
 const purchaseButton = () =>
   Array.from(document.querySelectorAll('button')).find((b) =>
-    /Purchase ·|Launch my Organization/.test(b.textContent ?? ''),
+    /Purchase ·|Launch my Organization|Ask for my order/.test(b.textContent ?? ''),
   ) as HTMLButtonElement | undefined;
 const COVERED = '✓ Credit covers this order — no card charge needed.'; // read by the gate, FND-G23 row 85
 const voucherField = () => document.querySelector('input[placeholder="e.g. OPENOVA-DEV-2026"]') as HTMLInputElement;
@@ -134,13 +141,24 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   calls = [];
   bodies = {};
+  checkoutKeys = [];
   balance = ok({ credit_baisa: 0, entries: [] });
   preview = { status: 404, body: { error: 'voucher not valid' } };
   checkout = { status: 500, body: { error: 'unexpected checkout' } };
+  start = { status: 404, body: { error: 'not found' } };
+  connectionLost = false;
+  tokenExpired = false;
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = new URL(input, 'https://x').pathname;
     calls.push(path);
     if (init?.body) bodies[path] = JSON.parse(String(init.body));
+    if (path === '/api/billing/checkout') {
+      checkoutKeys.push(new Headers(init?.headers).get('Idempotency-Key'));
+      if (connectionLost) throw new TypeError('Failed to fetch');
+      if (tokenExpired && new Headers(init?.headers).get('Authorization') === 'Bearer tok-1') {
+        return new Response('{"error":"unauthorized"}', { status: 401 });
+      }
+    }
     const a = answerFor(path, init);
     return new Response(JSON.stringify(a.body), { status: a.status, headers: { 'Content-Type': 'application/json' } });
   });
@@ -348,5 +366,79 @@ describe('checkout — billing refuses a shortfall (402)', () => {
     expect(error).not.toContain('402');
     expect(error).not.toContain('{');
     expectNoCardOffer();
+  });
+});
+
+describe('checkout — the order is placed and paid', () => {
+  it.each([
+    ['answers', ok({ id: 'prov-1' })],
+    ['fails', { status: 502, body: { error: 'dial tcp internal:8083' } }],
+  ])('the direct start %s: no error, one order, the cart is cleared', async (_name, answer) => {
+    balance = ok({ credit_baisa: 5_000, entries: [] });
+    checkout = ok({ paid_by_credit: true, order_id: 'order-1' });
+    start = answer;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await render();
+    purchaseButton()!.click();
+    await settle();
+    expect(calls).toContain('/api/provisioning/start');
+    expect(document.querySelector('[data-testid="checkout-error"]')?.textContent?.trim() ?? '').toBe('');
+    expect(text()).not.toContain('dial tcp');
+    expect(calls.filter((c) => c === '/api/billing/checkout')).toHaveLength(1);
+    expect(localStorage.getItem('org-cart') ?? '').not.toContain('demo-co');
+    vi.restoreAllMocks();
+  });
+});
+
+describe('checkout — one purchase is paid once (Idempotency-Key)', () => {
+  const paid = ok({ paid_by_credit: true, order_id: 'order-1' });
+  const press = async () => {
+    purchaseButton()!.click();
+    await settle();
+  };
+
+  beforeEach(() => {
+    balance = ok({ credit_baisa: 9_000, entries: [] });
+    start = ok({ id: 'prov-1' });
+  });
+
+  it('a double click sends one checkout, with a key', async () => {
+    checkout = paid;
+    await render();
+    const button = purchaseButton()!;
+    button.click();
+    button.click();
+    await settle();
+    expect(checkoutKeys).toHaveLength(1);
+    expect(checkoutKeys[0]).toMatch(/^[0-9a-f]{32}$/);
+    expect(calls.filter((c) => c === '/api/provisioning/start')).toHaveLength(1);
+  });
+
+  it('pressed again after a lost connection, also on a reloaded page: the same key', async () => {
+    connectionLost = true;
+    await render();
+    await press();
+    await press();
+    unmount(component!);
+    document.body.innerHTML = '';
+    connectionLost = false;
+    checkout = paid;
+    await render();
+    await press();
+    expect(checkoutKeys).toHaveLength(3);
+    expect(checkoutKeys[0]).toBeTruthy();
+    expect(new Set(checkoutKeys).size).toBe(1);
+    // The purchase was answered: the next one is a new attempt.
+    expect(unansweredCheckout('user-1')).toBeNull();
+  });
+
+  it('the repeat after a refreshed session token carries the same key', async () => {
+    tokenExpired = true;
+    checkout = paid;
+    await render();
+    await press();
+    expect(checkoutKeys).toHaveLength(2);
+    expect(checkoutKeys[0]).toBeTruthy();
+    expect(checkoutKeys[1]).toBe(checkoutKeys[0]);
   });
 });

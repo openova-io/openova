@@ -12,6 +12,7 @@ import {
   type Voucher,
   type VoucherProblem,
 } from './checkoutPaymentGate';
+import { forgetVoucherCodes } from './checkoutAttempt';
 
 const API_BASE = '/api';
 
@@ -76,6 +77,7 @@ export function setActiveOrgConsoleHost(host: string): void {
 async function request<T>(path: string, opts?: RequestInit): Promise<T> {
   const token = localStorage.getItem('org-token');
   const headers: Record<string, string> = {
+    ...(opts?.headers as Record<string, string> | undefined),
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
@@ -86,7 +88,7 @@ async function request<T>(path: string, opts?: RequestInit): Promise<T> {
     const newToken = localStorage.getItem('org-token');
     if (newToken && newToken !== token) {
       const retryHeaders: Record<string, string> = {
-        'Content-Type': 'application/json',
+        ...headers,
         Authorization: `Bearer ${newToken}`,
       };
       const retry = await fetch(`${API_BASE}${path}`, { ...opts, headers: retryHeaders });
@@ -247,6 +249,7 @@ function isAuthRejection(status: number): boolean {
 function clearAuthTokens(): void {
   localStorage.removeItem('org-token');
   localStorage.removeItem('org-refresh-token');
+  forgetVoucherCodes(); // the session is over, as at sign-out
   notifyAuthChanged();
 }
 
@@ -264,7 +267,10 @@ export function refreshSession(): Promise<void> {
 
 async function tryRefresh(): Promise<void> {
   const rt = localStorage.getItem('org-refresh-token');
-  if (!rt) return;
+  if (!rt) {
+    forgetVoucherCodes(); // refused and nothing to renew it with: over as well
+    return;
+  }
   try {
     const res = await fetch(`${API_BASE}/auth/refresh`, {
       method: 'POST',
@@ -381,6 +387,10 @@ export async function logout(): Promise<void> {
   localStorage.removeItem('org-cart');
   localStorage.removeItem('org-checkout-tenant');
   localStorage.removeItem('org-checkout-tenant-slug');
+  // An order without an answer stays (lib/checkoutAttempt.ts, kept per customer):
+  // forgotten here, the same customer would pay it again after signing in. A
+  // voucher code does not stay.
+  forgetVoucherCodes();
   for (let i = localStorage.length - 1; i >= 0; i--) {
     const k = localStorage.key(i);
     if (k && k.startsWith('org-tenant:')) localStorage.removeItem(k);
@@ -421,10 +431,13 @@ export const getPoolDomains = async (): Promise<{ domains: string[] }> => {
 };
 
 // Billing
-export const createCheckout = async (data: CheckoutRequest): Promise<CheckoutResponse> => {
+// `idempotencyKey` names the checkout attempt (lib/checkoutAttempt.ts): billing
+// pays a request once per key and gives a repeat the first one's answer.
+export const createCheckout = async (data: CheckoutRequest, idempotencyKey?: string): Promise<CheckoutResponse> => {
   if (!packageSkuOf(data)) throw new Error(NO_PACKAGE_MESSAGE);
   return request<CheckoutResponse>('/billing/checkout', {
     method: 'POST',
+    ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
     body: JSON.stringify(data),
   });
 };
@@ -734,6 +747,8 @@ export interface CheckoutRequest {
   overage_mode?: 'capped' | 'grow';
   grow_ceiling?: GrowCeilingBody;
   spend_limit_month?: string;
+  // Asks what became of the Idempotency-Key and never pays.
+  asks_only?: boolean;
 }
 
 /** A grow ceiling on the wire: each ≥ the package's allowance, ≤ its grow ceiling. */

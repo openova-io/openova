@@ -188,6 +188,9 @@ type checkoutRequest struct {
 	OverageMode     string              `json:"overage_mode"`
 	GrowCeiling     *events.GrowCeiling `json:"grow_ceiling"`
 	SpendLimitMonth string              `json:"spend_limit_month"`
+	// AsksOnly makes the request a question about its Idempotency-Key: it
+	// never pays, and it closes a key that has not paid (checkout_key.go).
+	AsksOnly bool `json:"asks_only,omitempty"`
 }
 
 // pricing builds the pricing request from the body.
@@ -207,7 +210,23 @@ type checkoutResponse struct {
 	*QuoteResponse
 }
 
+// checkoutCustomer finds the caller's customer row, or makes it.
+func (h *Handler) checkoutCustomer(ctx context.Context, userID, tenantID string) (*store.Customer, error) {
+	cust, err := h.Store.GetCustomerByUserID(ctx, userID)
+	if err != nil || cust != nil {
+		return cust, err
+	}
+	claims, _ := middleware.ClaimsFromContext(ctx)
+	email, _ := claims["email"].(string)
+	cust = &store.Customer{UserID: userID, TenantID: tenantID, Email: email}
+	return cust, h.Store.CreateCustomer(ctx, cust)
+}
+
 // Checkout creates an order the wallet's credit covers in full, or refuses.
+//
+// The order is for an Organization the caller is owner or admin of; for any
+// other the answer is 403 and nothing is written (caller.go). A question about a
+// key (asks_only) needs no Organization, see answerQuestion.
 //
 // A promo code is redeemed as credit inside the checkout transaction, before
 // the balance is read under the customer lock — it only adds credit. There is
@@ -215,6 +234,9 @@ type checkoutResponse struct {
 // {"error":"insufficient-credit","missing_micro":n}, n the exact shortfall in
 // micro-OMR, and the transaction rolls back: no order, no debit, and the
 // voucher is not redeemed.
+//
+// A repeated request is paid once and gets the first one's answer
+// (checkout_key.go).
 func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	var req checkoutRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -223,6 +245,16 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.PlanID == "" || req.TenantID == "" {
 		respond.Error(w, http.StatusBadRequest, "plan_id and tenant_id are required")
+		return
+	}
+
+	sentKey, err := sentCheckoutKey(r)
+	if err != nil {
+		respond.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.AsksOnly && sentKey == "" {
+		respond.Error(w, http.StatusBadRequest, "asks_only needs an Idempotency-Key")
 		return
 	}
 
@@ -249,6 +281,20 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.AsksOnly {
+		h.answerQuestion(w, r, req, userID, sentKey)
+		return
+	}
+
+	// The order starts the Organization it names, so the caller must be its
+	// owner or admin. A refusal comes before every write (caller.go).
+	if refusal := h.refuseUnlessOwner(r, req.TenantID); refusal != nil {
+		slog.Warn("checkout: refused", "status", refusal.status, "reason", refusal.msg,
+			"userID", userID, "tenant_id", req.TenantID)
+		respond.Error(w, refusal.status, refusal.msg)
+		return
+	}
+
 	// Price from the committed offer FIRST, before the customer row and
 	// the promo counter (#93): an order the offer refuses writes nothing.
 	//
@@ -267,6 +313,24 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
+
+	// A repeat of a paid checkout is answered before the offer is read again.
+	key, err := req.checkoutKey(sentKey, topology)
+	if err != nil {
+		slog.Error("checkout: build key", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "failed to read the order")
+		return
+	}
+	if sentKey != "" {
+		if err := h.Store.FindCheckout(ctx, userID, req.TenantID, key); err != nil {
+			if !answerRepeatedCheckout(w, err) {
+				slog.Error("checkout: find key", "error", err)
+				respond.Error(w, http.StatusInternalServerError, "failed to look up the order")
+			}
+			return
+		}
+	}
+
 	priced, err := h.priceOrder(ctx, req.pricing(topology))
 	if err != nil {
 		status, body := pricingErrorResponse(err)
@@ -288,23 +352,11 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cust, err := h.Store.GetCustomerByUserID(ctx, userID)
+	cust, err := h.checkoutCustomer(ctx, userID, req.TenantID)
 	if err != nil {
-		slog.Error("checkout: get customer", "error", err)
+		slog.Error("checkout: customer", "error", err)
 		respond.Error(w, http.StatusInternalServerError, "failed to look up customer")
 		return
-	}
-
-	claims, _ := middleware.ClaimsFromContext(ctx)
-	email, _ := claims["email"].(string)
-
-	if cust == nil {
-		cust = &store.Customer{UserID: userID, TenantID: req.TenantID, Email: email}
-		if err := h.Store.CreateCustomer(ctx, cust); err != nil {
-			slog.Error("checkout: create customer", "error", err)
-			respond.Error(w, http.StatusInternalServerError, "failed to create customer")
-			return
-		}
 	}
 
 	appsJSON, _ := json.Marshal(req.Apps)
@@ -333,8 +385,23 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		OverageMode: priced.OverageMode, GrowCeiling: priced.growCeilingJSON(), SpendLimitMonth: priced.SpendLimitMonth,
 		PrepaidBaisa: priced.PrepaidBaisa,
 	}
-	balanceAfter, err := h.Store.CreditOnlyCheckout(ctx, order)
+	// credit_balance is the whole-OMR view of what is left after the debit,
+	// read under the customer lock, rounded down.
+	var answer []byte
+	key.Answer = func(orderID string, balanceAfterMicro int64) ([]byte, error) {
+		var err error
+		answer, err = json.Marshal(checkoutResponse{
+			OrderID: orderID, PaidByCredit: true,
+			CreditBalance: int(store.FloorDiv(balanceAfterMicro, store.MicroPerOMR)),
+			QuoteResponse: quote,
+		})
+		return answer, err
+	}
+	balanceAfter, err := h.Store.CreditOnlyCheckout(ctx, order, key)
 	if err != nil {
+		if answerRepeatedCheckout(w, err) {
+			return
+		}
 		var invalid *store.PromoCodeError
 		if errors.As(err, &invalid) {
 			slog.Info("checkout: promo not redeemed",
@@ -369,13 +436,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		"total_baisa", priced.TotalBaisa, "credit_after_micro_omr", balanceAfter,
 		"promo_code", req.PromoCode)
 
-	// credit_balance is the whole-OMR view of what is left after the debit,
-	// read under the customer lock, rounded down.
-	respond.OK(w, checkoutResponse{
-		OrderID: order.ID, PaidByCredit: true,
-		CreditBalance: int(store.FloorDiv(balanceAfter, store.MicroPerOMR)),
-		QuoteResponse: quote,
-	})
+	writeCheckoutAnswer(w, answer)
 }
 
 // ---------------------------------------------------------------------------
