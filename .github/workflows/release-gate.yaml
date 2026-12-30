@@ -17,8 +17,9 @@ name: release-gate
 #   The two parts (docs/RUNBOOKS.md section 0.9): part=one inside the pause before the release seals a partial record in the store,
 #          part=two judges the end after it and writes the one record. The store refuses a whole run of an installation that
 #          is judged in two parts, a second part one, and a part two that comes without part one or too early.
-#   end    when the store was this dispatch's: the parent kubeconfig is shredded and the flight store ended (ownci flight
-#          end, every fact overwritten first), also when the gate fails. Only a sealed part one keeps both, for part two.
+#   end    when the store was this dispatch's: the parent kubeconfig and the gate's mailbox file are shredded and the flight store
+#          ended (ownci flight end, every fact overwritten first), also when the gate fails. Only a sealed part one keeps
+#          them, for part two.
 # The secrets are the files scripts/ci-runner/push-secrets.txt names for this workflow by name; a missing file refuses
 # the run before any job starts (ownci secrets). The session is not one of them: the gate mints its own. The use of
 # ACCEPTANCE_PARENT_KUBECONFIG (FND-079) is kept to the workflows of the list of scripts/check-gate-parent-access.py.
@@ -194,13 +195,15 @@ jobs:
           PART: ${{ inputs.part }}
         run: |
           rc=0
-          # A part one that is sealed keeps both for part two (the store refused a part one when one was sealed before
+          # A part one that is sealed keeps them for part two (the store refused a part one when one was sealed before
           # this run, so a sealed record here is this run's). Every other end, part two's too, leaves nothing.
           if [ "$PART" = one ] && ownci flight get -store "$OWNCI_FLIGHT_STORE" -run "$FLIGHT_RUN" -name partial_record -to "$RUNNER_TEMP/partial_record" 2> /dev/null; then
             rm -f "$RUNNER_TEMP/partial_record"
-            echo "Part one is sealed: the flight store and the parent kubeconfig stay for part two, which shreds them."
+            echo "Part one is sealed: the flight store, the parent kubeconfig and the mailbox file stay for part two, which shreds them."
             exit 0
           fi
-          [ ! -e "$KEYS/parent-kubeconfig" ] || shred -fu -- "$KEYS/parent-kubeconfig" || { echo "::error::$KEYS/parent-kubeconfig is not shredded"; rc=1; }
+          for f in parent-kubeconfig owner-mailbox; do # owner-mailbox: who reads it can sign in as the installation's owner
+            [ ! -e "$KEYS/$f" ] || shred -fu -- "$KEYS/$f" || { echo "::error::$KEYS/$f is not shredded"; rc=1; }
+          done
           ownci flight end -store "$OWNCI_FLIGHT_STORE" || { echo "::error::The flight store $OWNCI_FLIGHT_STORE is not ended"; rc=1; }
           exit "$rc"
