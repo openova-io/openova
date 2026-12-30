@@ -23,6 +23,8 @@ function whenOf(iso: string): string {
 
 export function ReleaseHoldPanel({ status }: { status: CutoverStatus }) {
   const hold = releaseHoldStands(status) ? status.releaseHold : undefined
+  // The page reads the status anew every minute during a hold, so this is asked again.
+  const due = hold !== undefined && Date.parse(hold.until) <= Date.now()
   return (
     /* The region stays in the page, so that a screen reader hears a new hold. */
     <div role="status" data-testid="cutover-release-hold-status">
@@ -32,11 +34,19 @@ export function ReleaseHoldPanel({ status }: { status: CutoverStatus }) {
           className="mb-3 rounded-md border border-[oklch(60%_0.18_140)] bg-[var(--color-bg)] p-3 text-xs text-[var(--color-text)]"
         >
           <h4 className="text-sm font-semibold text-[var(--color-text-strong)]">This Sovereign stands complete</h4>
-          <p className="mt-1">
-            Its parent lets go on <time dateTime={hold.until}>{whenOf(hold.until)}</time>. Until then the parent keeps
-            its access, as the request that created this Sovereign asked. The cutover then goes on by itself; you do
-            not need to do anything.
-          </p>
+          {due ? (
+            <p className="mt-1">
+              Its parent was to let go on <time dateTime={hold.until}>{whenOf(hold.until)}</time>. The release is due and
+              has not begun: the parent still has its access. The engine starts it by itself within a few minutes. If this
+              text stays longer, the engine does not run.
+            </p>
+          ) : (
+            <p className="mt-1">
+              Its parent lets go on <time dateTime={hold.until}>{whenOf(hold.until)}</time>. Until then the parent keeps
+              its access, as the request that created this Sovereign asked. The cutover then goes on by itself; you do
+              not need to do anything.
+            </p>
+          )}
         </div>
       ) : null}
     </div>

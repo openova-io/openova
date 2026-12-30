@@ -248,7 +248,7 @@ export function CutoverProgressCard({
               : status.state === 'sovereign'
                 ? `All ${total} steps completed.`
                 : holding
-                ? `Step ${doneCount} of ${total} complete. Nothing runs until the parent lets go.`
+                ? `Step ${doneCount} of ${total} complete. No step runs now.`
                 : `Step ${doneCount} of ${total} complete — the operator is not required to keep this tab open.`}
           </p>
         </div>

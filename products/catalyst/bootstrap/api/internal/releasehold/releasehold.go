@@ -93,6 +93,12 @@ func Before(ctx context.Context, ops cutoverreconcile.Ops, log *slog.Logger, ste
 		log.Warn("cutover: the status is unreadable before the parent lets go; the run ends here and is tried again", "err", err)
 		return true, nil
 	}
+	// The record and the pivot's end cannot vanish by themselves: a status
+	// without both was removed or emptied during the run, and an absent status
+	// reads as an empty one. That is not the answer "no hold".
+	if !cutoverreconcile.HoldRecorded(status) && (cutoverreconcile.HoldRecorded(prior) || status["step."+cutoverreconcile.PivotStep+".result"] != "success") {
+		return false, fmt.Errorf("hours before the parent lets go were asked for, and the status of the cutover holds neither their record nor the end of %s: it was removed or emptied during the run", cutoverreconcile.PivotStep)
+	}
 	hold, err := cutoverreconcile.HoldOf(status, hours, Now())
 	if err != nil {
 		return false, err
@@ -125,12 +131,13 @@ func Before(ctx context.Context, ops cutoverreconcile.Ops, log *slog.Logger, ste
 }
 
 // Pass goes on after a hold on a Sovereign whose reconciler is off or dormant:
-// the person who started the cutover there is not needed a second time. It
-// starts the engine only for a hold that is over, or that is due and not
-// recorded yet, and never repeats a failed step.
+// the person who started the cutover there is not needed a second time. It acts
+// only on a cutover whose hold is over, is due and not recorded yet, or cannot
+// be read; from then until the cutover is complete it is the reconciler's own
+// pass, with its bounded repetition of a failed step.
 func Pass(ctx context.Context, ops cutoverreconcile.Ops, log *slog.Logger) {
 	status, err := ops.Read(ctx)
-	if err != nil || status["failedStep"] != "" || status["cutoverStartedAt"] == "" {
+	if err != nil || status["cutoverStartedAt"] == "" || status["cutoverComplete"] == "true" {
 		return
 	}
 	hours, err := cutoverreconcile.ParseHoldHours(os.Getenv(EnvHours))
@@ -138,10 +145,14 @@ func Pass(ctx context.Context, ops cutoverreconcile.Ops, log *slog.Logger) {
 		hours = 0 // the engine has failed its step with this reason; a recorded hold is judged without it
 	}
 	hold, err := cutoverreconcile.HoldOf(status, hours, Now())
-	if err != nil || hold.State == cutoverreconcile.NoHold || (hold.State == cutoverreconcile.HoldStanding && hold.Record == nil) {
+	standing := hold.State == cutoverreconcile.HoldStanding && hold.Record == nil
+	none := hold.State == cutoverreconcile.NoHold && !cutoverreconcile.HoldRecorded(status)
+	if err == nil && (standing || none) {
 		return
 	}
-	if _, err := ops.Fire(ctx); err != nil {
-		log.Error("[CUTOVER-RECONCILE] the engine did not start after the hold; will retry next tick", "err", err)
-	}
+	// The seals tell the reconciler when to begin; here a person began, and the
+	// status, read above, says that the cutover is not complete.
+	ops.HandoverSealed = func(context.Context) (bool, error) { return true, nil }
+	ops.CutoverSealed = func(context.Context) (bool, error) { return false, nil }
+	cutoverreconcile.Pass(ctx, ops, Now(), cutoverreconcile.DefaultPolicy, log)
 }

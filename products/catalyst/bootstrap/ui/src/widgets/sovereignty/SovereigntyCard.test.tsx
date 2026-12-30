@@ -275,6 +275,16 @@ describe('SovereigntyCard: the hold before the parent lets go', () => {
     expect(screen.queryByTestId('cutover-auto-retry')).toBeNull()
   })
 
+  it('says that the release is due once the hour has passed and nothing has begun', () => {
+    render(<SovereigntyCard override={makeResult({ status: parseCutoverStatus(body({
+      releaseHold: { startedAt: '2021-03-03T19:06:00Z', until: '2021-03-04T05:06:00Z', requestedHours: 10 },
+    })) })} />)
+    const hold = screen.getByTestId('cutover-release-hold')
+    expect(hold.textContent).toMatch(/release is due and has not begun/)
+    expect(hold.textContent).not.toMatch(/lets go on/)
+    expect(hold.querySelector('time')!.getAttribute('datetime')).toBe('2021-03-04T05:06:00Z')
+  })
+
   it('reads the hold from the flat map of the event stream too', () => {
     const status = parseCutoverStatusConfigMap({
       cutoverComplete: 'false',

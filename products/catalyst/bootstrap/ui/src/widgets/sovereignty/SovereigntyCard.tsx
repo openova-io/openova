@@ -125,7 +125,7 @@ export function SovereigntyCard({ override }: SovereigntyCardProps) {
               {cutoverComplete
                 ? 'This Sovereign is operationally independent of the openova-io mothership. Container pulls, GitOps source, and Helm catalogs all resolve locally.'
                 : releaseHoldStands(status)
-                ? 'This Sovereign stands complete: container pulls, GitOps source and infrastructure are its own. Its parent still has access and lets go at the time shown below.'
+                ? 'This Sovereign stands complete: container pulls, GitOps source and infrastructure are its own. Its parent still has access; the time at which it lets go is shown below.'
                 : 'This Sovereign is currently soft-tethered to the openova-io mothership for container pulls and GitOps source. Achieving true sovereignty repoints registries, mirrors the catalog into local Gitea, and runs an egress-block self-test.'}
             </p>
           </div>
