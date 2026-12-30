@@ -10904,7 +10904,7 @@ packages:
     lines: 600
   repeatable: false
   ticket_rev: 1
-  dropped: false
+  dropped: true
   delivers: "A UDP port in the input `extra_public_udp_ports` reaches the pod in the edge namespace on both clouds, with the caller's own address and without a node port. It can start when a product's card declares a public UDP port, which its precondition asks for; no product does so today, and the first one that was planned with it no longer asks for one."
 - id: SOV-010
   title: Record the cutover result of the baseline provision and correct the lifecycle documents
@@ -27437,7 +27437,7 @@ packages:
     lines: 600
   repeatable: false
   ticket_rev: 1
-  dropped: false
+  dropped: true
   delivers: "A pod opens a UDP port of its node only in the edge namespace and only when the sovereign-admin listed that port. It can start when a product's card declares a public UDP port, which its precondition asks for; no product does so today, and the first one that was planned with it no longer asks for one."
 - id: SVC-010
   title: Decision record and glossary edits
@@ -56130,7 +56130,7 @@ packages:
     lines: 150
   repeatable: false
   ticket_rev: 1
-  dropped: false
+  dropped: true
   delivers: "One section of the runbook takes a product team from its image to an installed catalog item, with inputs, rules and checks."
 - id: FND-601
   title: "Every repair merged to main is a task of the plan with points"
@@ -60977,7 +60977,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "What one person may not see of another can be tested. The tests of the products on their installation have one ordinary user, so every rule between two users (a private page, a shared item, a role) is untested there. A second ordinary user with an address of its own in the test mailbox now exists, the sign-in script of the tests takes the user as an argument and keeps one session file for each, and neither user has more rights than a customer. Proof: both users are signed in at the same time in two browsers, and a page that belongs to the first answers the second with a refusal."
 - id: AIP-620
   title: "The agent workspace is measured with open models on a cloud's model service"
@@ -61202,7 +61202,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A check that was run again and is green stays green. Before, the repository's own runner made a result only from the run that posts it: when a whole round ended, it wrote its own older error over the result of a newer run of one check, and a pull request that was ready stood red. Each try now writes its result and the time it began into one ledger, every poster takes the newest try of each check, and a try that has only been queued never hides a newer red result. The change travels with FND-615, which gives the host checks any machine's free place and lets a pull request pay the wait behind light checks once. Proof: a test in which an older error ends after a newer green result leaves the check green, a newer red result stays red, and both are red with the order rule switched off."
 - id: SEC-615
   title: "The image check sends the parent registry's login to the parent registry only"
@@ -62077,7 +62077,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "What was removed from the code is gone from the running parent too. Before, the flow engine's server had left the code, and its database on the parent, asleep since 1 August, still held a volume of 6.7 GiB. Its content was archived and the archive compared file by file on 27 December. The reading found that the parent's desired state does not lie in this repository, so no pull request here can remove it: the session that runs the platform does this step at the parent. In this repository one trace is left: the shared databases of the kit (slot 16d) still declare the database `openova_flow`, which no chart uses, and it is taken out there. CTL-345 to CTL-348 did the same step for an installation. Proof: the archive is checked once more before the removal; after it the parent has neither the release, nor the database, nor its volume, and every remaining object there is ready; a render of the kit names no database of the flow engine."
 - id: SOV-624
   title: "A first boot takes its three install files from our mirror"
@@ -63052,7 +63052,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A change that the platform's own policies would refuse on a Sovereign with the model capabilities is stopped before it is merged. Follow-up of PRD-608. Before, the guard `kit-policies` (CMP-067) rendered the kit without the model keys, so nothing judged these slots; one run by hand with the keys on found no violation. Now the guard renders the kit with the keys on as well. Proof: a violation put into one of the model slots turns the guard red, and the guard is green over the tree."
 - id: FND-633
   title: "The release gate signs in to the identity provider and its browser checks run"
@@ -64643,7 +64643,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A developer who reads the platform's documents learns that a product may install an instance of NATS JetStream of its own. Before, docs/ARCHITECTURE.md in two places and docs/STATUS.md in one described the Blueprint as part of the control plane alone. Now they say what SVC-372 made: one instance of the platform, and an instance of its own for a product that asks for it, reached only from its own namespace and with its credential. Proof: the three places agree with the Blueprint's card, and the document checks pass."
 - id: SVC-651
   title: "A late event brings back neither an application nor an Organization"
@@ -65693,7 +65693,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "Whoever reads the decisions finds what the notification service does. Decision record 0058 replaces point N11 of record 0044, which keeps every notice in the code of the service, by what SVC-612 built: a product registers its notice types with their text and the schema of their values. It says what a product may put into a text, who answers for it and what the service still refuses. The code names the new record. Proof: the record is in the index, and no comment cites N11 as the reason any more."
 - id: SVC-658
   title: "The notices of a deleted Organization go with it"
@@ -67512,7 +67512,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A finished pull request is judged sooner. The test that joins two clusters runs on a check machine itself and holds its place for 3,460 seconds; with many pull requests open, finished ones stood for half an hour without a round. It also starts for changes far from the mesh, because the program that brings its two regions up reads much of the tree. The first step measures how long each of its five cases takes and how often a pull request started it that changed nothing of the mesh. Now a pull request that changes the mesh runs the whole test in a shorter time, a pull request that only changes what the two regions are built from runs a short part or is judged by the other tests of the same local installation, and the whole test runs on main after each such merge, so nothing is left untested. Proof: the runner's own times of a day before and after stand in the change; a seeded fault in the mesh is still found on its pull request, and one in what the regions are built from is found on the pull request or on main."
 - id: FND-643
   title: "The check of a chart's annotations is green for every chart and starts when a chart changes"
@@ -67912,7 +67912,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A person who reads what OpenOva offers for AI finds what is there today and what is planned, and the same in every document. Before, the status page, the architecture and the page of Cortex said different things, and the page of the Huawei module and its comments named more machines and more public addresses than the module makes. Now each says what the tree holds, with a planned part named as planned. Proof: the change lists for each corrected line the file that shows it, and the guard of the documents' state is green."
 - id: SOV-670
   title: "The contract of the variables document lists every key a cloud pack writes"
@@ -68359,7 +68359,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A release is judged on an installation that became independent by itself, so an owner who installs it is not asked to act in the middle of the cutover. Before, no check of the gate looked at whether a step waits for the owner, so a cutover that stands and waits looked like one that is still running. Now a check of the gate reads the cutover's status at every step of a test installation. It fails as soon as a step waits for the owner and names the step and the reason; it never acts in the owner's place. Where a cloud allows a second key, the test installation is created with a key of the gate's own, and the check proves what SOV-675 delivers: at the end the cloud refuses the first key and the installation runs on its new one. After the wipe no key of the run is left at the cloud, also when the run broke off. An installation whose create request marks its key as shared is found to keep it: the same key, still valid, in use. No key stands in a log or in the evidence. Proof: tests against a recorded status find the check red for a wait at each step that can have one, with the step and the reason named, and green for a cutover that ends with no wait; tests against a stand-in of a cloud find it red when the first key still works at the end, and red when a shared key was ended. The first is red before. On a test installation the check follows the cutover to its end. The last part needs an installation, and its proof of the replaced key needs SOV-675. A second reader reads the change before it merges."
 - id: INF-633
   title: "The platform's own images are built for linux/arm64 as well as linux/amd64"
@@ -68471,7 +68471,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: []
-  after: [SOV-675, FND-644]
+  after: [SOV-675, FND-657]
   touches:
   - core/cmd/sovereign-ops/internal/rotation/**
   - docs/RUNBOOKS.md
@@ -68864,7 +68864,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A check round is red only when something is wrong. Before, seen in a round of an unrelated change, a test of the sign-in chart ended with exit 141 after every case before it had passed: it sends the chart's render through a pipe to a program that stops reading at its first match, and by chance of timing the renderer was still writing. The guard pipe-cannot-break refuses this shape for grep, head, awk and sed, and does not know a program in another language that leaves its loop early. Now that test takes the whole render first and searches it then. Every chart test is searched for the same shape and repaired where it is found, and the guard names a new one, for a program written in the line as well. Proof: a test of the guard gives it such a reader and finds it refused with file and line, and one that reads to the end accepted; the first is red before, and so is the guard over the chart tests of today. The repaired test passes many times in a row with a renderer that writes slowly."
 - id: SOV-691
   title: "The release closes and asks every cloud of a Sovereign"
@@ -69212,7 +69212,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A pull request is not stopped by a test that is sometimes red. The test `gives the progress the focus` of `CreateOrganizationPage.progress.test.tsx` failed about once in several rounds: the focus was on the page and not yet on the progress. The first step is to find out whether only the test looks too early, or whether a person with a slow machine meets the same. In the first case the test waits for the focus itself, in the second the page sets it with the change that shows the progress. Proof: the test passes 200 times in a row on a machine under full load, where it fails before, and it is still red when the page does not set the focus."
 - id: FND-648
   title: "The copy of a release writes its log without a data race"
@@ -69238,7 +69238,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "The round of the operations tool is red only for a fault. The race detector reports now and then a race in `TestCountsTheFailuresByKind` of the package that copies a release. The first step is to read whether the program writes one log from several copies at once, or only the test does. When it is the program, its lines go through one writer, so that no line is torn on an installation; when it is the test, the test gets a safe buffer. Proof: the package passes 200 times in a row under the race detector, and the same command shows the race before."
 - id: FND-649
   title: "Every render of the charts takes the Kubernetes version of the release"
@@ -69380,7 +69380,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "Anyone who may cut a release can do it from the runbook alone. Its steps stand in one list in their order: the builds that are owed, the pins, the node content, the machine image of each cloud, the trial cut, the filling of the parent's registry, the cut itself and what follows it. Each step has its command, what it must print, about how long it takes, what may not be merged meanwhile, and what to do when it fails. A step without a way back is marked. Proof: a check reads the list and fails when it names a workflow, a script or an option that does not exist, or when a workflow that builds a part of a release is in no step; it is red before. The next cut is made from this list, and what was missing in it is added in the same change."
 - id: INF-635
   title: "A whole Sovereign installs on one server that exists already"
@@ -69707,7 +69707,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: "A release whose commit raises the version of a product's image builds without a second run and without a hand. Seen at a release: the platform's own build stands first in the runner's order, and its copy step refuses when an image that the commit names is not published yet; the build that publishes this image stands later in the same list. The runner's second run of the workflow passed, because it copied only what was new and did not ask again the question that had failed. Now a build that publishes an image runs before the build that asks for it, and a second run asks every question of the first. Proof: a test of the order with a commit that raises such a version, and a test in which the copy step's second run fails as the first did while the image is missing."
 - id: INF-644
   title: "The engine installs a Sovereign on a given server from the request to the hand-over"
