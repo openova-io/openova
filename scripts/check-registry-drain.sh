@@ -7,7 +7,7 @@
 # else. When a drain moves the registry's only Pod to a node without its image, that Pod can come
 # only from the registry it replaces, unless the nodes share what they hold (k3s's embedded
 # registry mirror, --embedded-registry, SOV-136) and the pivot keeps that mirror first (SOV-137).
-# A forced roll (cutover step 08) removes every copy at once unless the registry rolls one copy at
+# A forced roll (the cutover's egress-block-test) removes every copy at once unless the registry rolls one copy at
 # a time (SOV-155). This script stages both events on one Docker host, with no cloud:
 #
 #   * three k3s nodes of the kit's version (the default of k3s_version) as containers on a Docker
@@ -20,7 +20,7 @@
 #     registry_mirror_yaml_<provider>, SOV-132) through tests/registry-drain/registries: one proxy
 #     name (docker.io, rewritten to proxy-dockerhub), the registry's own name and "*", each with
 #     the registry registry.test first;
-#   * after k3s has written certs.d on a node, the functions of cutover step 04
+#   * after k3s has written certs.d on a node, the functions of the cutover's registry-pivot
 #     (04-registry-pivot-daemonset.yaml, sliced as its Go test slices them) write the node's files,
 #     as the pivot's sweep does after every node start;
 #   * a stand-in registry (docker.io/library/registry:2.8.3 with a self-signed certificate) behind
@@ -47,7 +47,7 @@
 #   roll          the kit's flags and the kit's harbor-registry copies, strategy and spread, read
 #                 through platform/harbor/chart/tests/roll-strategy.sh --effective harbor-registry.
 #                 The copies run on the two agents and share one folder (the stand-in for the
-#                 shared object store). Step 08's call (roll_and_check_workload, sliced out of the
+#                 shared object store). egress-block-test's call (roll_and_check_workload, sliced out of the
 #                 rendered 08-egress-block-test-job.yaml: the annotation patch, then kubectl
 #                 rollout status within egressTest.freshPullProof.timeoutSeconds) must report the
 #                 rollout complete while the server, which runs no copy, pulls the probe image through
@@ -85,7 +85,7 @@
 # its bound is multiplied by REGISTRY_DRAIN_SLOW, so a loaded runner gets room without a quiet
 # machine waiting longer. A check that something does NOT happen (control stuck, roll-control's
 # gap, the silent peer's hang and TLS answer) and the limits that are the kit's own property
-# (SILENT_MAX, the roll budget of step 08, and the roll's promise: no gap without an answer above
+# (SILENT_MAX, the roll budget of egress-block-test, and the roll's promise: no gap without an answer above
 # GAP_MAX s, a pull answered within PULL_LIMIT s) are never multiplied. A busy runner that stalls
 # the probe's own client is told apart instead (see probe_once): a stalled pull is not counted as
 # a gap of the registry, and a roll the client stalled through fails as not measured.
@@ -240,13 +240,13 @@ pivot_fns() {
   for f in $PIVOT_FNS; do slice_fn "$1" "$f" || return 1; done
 }
 
-# render_step08: cutover step 08's Job as the chart renders it (its Helm comments removed).
+# render_step08: the cutover's egress-block-test Job as the chart renders it (its Helm comments removed).
 render_step08() {
   bounded 120 "helm template of step 08" helm template rd "$CUTOVER_CHART" \
     --show-only templates/08-egress-block-test-job.yaml
 }
 
-# step08_roll <rendered file>: step 08's roll_and_check_workload, verbatim, from its header
+# step08_roll <rendered file>: egress-block-test's roll_and_check_workload, verbatim, from its header
 # "<indent>roll_and_check_workload() {" to the first line "<indent>}" after it.
 step08_roll() {
   awk -v h="roll_and_check_workload() {" '
@@ -813,7 +813,7 @@ case_roll() {
   probe_loop &
   PROBE_PID=$!
   wait_for 40 "three answered pulls of the probe before the roll" answered
-  # Step 08's own call, run as step 08 runs it, with its budget; its kubectl is the server's.
+  # egress-block-test's own call, run as that step runs it, with its budget; its kubectl is the server's.
   # shellcheck disable=SC2016 # "$@" belongs to the written kubectl function
   { printf 'FRESH_PULL_TIMEOUT=%s\nkubectl() { docker exec rd-server kubectl "$@"; }\n' "$ROLL_TIMEOUT"
     cat "$WORK/step08-roll.sh"
