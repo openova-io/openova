@@ -17,7 +17,7 @@
 #       containers may write logs (50Mi each at the kubelet's default rotation
 #       of 5 files of 10Mi) and sets no limit on it; the database requests its
 #       scratch volume on top;
-#   F5. the upstream chart in vendor/ is the one the render uses and is not in
+#   F5. the upstream chart in charts/ is the one the render uses and is not in
 #       the package twice.
 #
 # Usage: tests/full-node-render.sh [chart_dir]
@@ -100,8 +100,8 @@ done
 disk "the database" 256 "$(q "$pg | .resources.requests[\"ephemeral-storage\"]" "$TMP/r.yaml")" "$(q "$pg | .resources.limits[\"ephemeral-storage\"]" "$TMP/r.yaml")"
 
 echo "[bp-powerdns] F5: the vendored upstream chart"
-version="$(yq '.version' vendor/powerdns/Chart.yaml 2>/dev/null || true)"
-want "F5 the dependency is the copy in vendor/" "$(yq '.dependencies[] | select(.name == "powerdns") | .repository + " " + .version' Chart.yaml)" "file://vendor/powerdns $version"
+version="$(yq '.version' charts/powerdns/Chart.yaml 2>/dev/null || true)"
+want "F5 the dependency is the copy in charts/" "$(yq '.dependencies[] | select(.name == "powerdns") | .repository + " " + .version' Chart.yaml)" "file://charts/powerdns $version"
 helm package . --destination "$TMP" >/dev/null
 tar -tzf "$TMP"/bp-powerdns-*.tgz > "$TMP/files"
 want "F5 the package holds its deployment template once" "$(grep -E '/powerdns/templates/deployment.yaml$' "$TMP/files" | tr '\n' ' ')" "bp-powerdns/charts/powerdns/templates/deployment.yaml "

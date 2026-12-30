@@ -122,8 +122,8 @@ maintainers:
 # the OCI artifact: a copy of pschichtel/powerdns 0.10.0 (verified publisher
 # on Artifact Hub, tracks docker.io/powerdns/pdns-auth-50 at appVersion 5.0.3;
 # see values.yaml `catalystBlueprint.upstream` for the rationale) in
-# vendor/powerdns, because no version of it can set the pod's priority class.
-# vendor/powerdns/Chart.yaml names the source, its checksum and each change;
+# charts/powerdns, because no version of it can set the pod's priority class.
+# charts/powerdns/Chart.yaml names the source, its checksum and each change;
 # take a new upstream version by replacing the copy and making them again.
 #
 # The second dependency is a LIBRARY (SEC-235): platform/secrets-lib, the one
@@ -133,7 +133,7 @@ maintainers:
 dependencies:
   - name: powerdns
     version: "0.10.0+openova.1"
-    repository: "file://vendor/powerdns"
+    repository: "file://charts/powerdns"
   - name: secrets-lib
     version: "0.1.0"
     repository: "file://../../secrets-lib/chart"
