@@ -70683,3 +70683,173 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A member who is signed in to the Organization's console opens the agent workspace with one click. Before, seen at an install of two regions: the menu entry ended at a second sign-in page, because the sign-in asked only the Sovereign's console for the session, where a member has none; and every page of the member's console sent a read that only a sovereign-admin may send and got a refusal. When done the Organization's console is asked first, only a host that is the console of an Organization is followed, a person who is not a member of that Organization still does not get in, and the member's console does not send that read. Proof: on an installation a member opens the workspace with one click, and a person of another Organization is refused."
+- id: NET-633
+  title: "The web application firewall carries every host and every upload of the shared gateway, before any installation switches it on"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - clusters/_template/providers/*/compositions/waf-coraza.yaml
+  - clusters/_template/root/base-primary/provider-compositions.yaml
+  - clusters/_template/sovereign-tls/console-http-redirect.yaml
+  - core/controllers/pkg/serving/**
+  - docs/contracts/**
+  - platform/crossplane-claims/**
+  - platform/sovereign-tls-vars/**
+  - products/catalyst/bootstrap/api/internal/intent/**
+  - tests/acceptance/sovereign/internal/suite/waf_proof*.go
+  - tests/waf/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An installation that chooses the web application firewall keeps every host and every upload it had. Before, seen at an install of two regions: no installation has a firewall in front of its gateway, and the front listener is written for the hosts of the installation's own name, so the zones in which Organizations get their hosts, uploads of any size to one host, and HTTP/2 are not part of it yet. When done the front answers for each zone of the shared gateway with that zone's certificate, speaks HTTP/2 as the gateway does, and a host of the firewall object can be set so that its request bodies pass without inspection while its addresses and headers are still judged; the redirect of the console's host follows the shared gateway's HTTP port; an application behind a gateway on inner ports is still probed; and of two firewalls that claim the same ports of the same nodes at most one is reported ready, the other with its reason. An installation without a firewall object serves exactly as before. Proof: the released filter in a real proxy lets a body far over the limit through in both modes for a host set so and still refuses an attack in the address of that host; a comparison of the renders shows no change of what an installation without a firewall serves; the tests of the front, the probe and the proof pass."
+- id: NET-634
+  title: "The console's own gateway, which carries the storefront and the sign-up, has a firewall front as the shared gateway has"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: [NET-633]
+  touches:
+  - clusters/_template/bootstrap-kit/12a-bp-sovereign-tls-vars.yaml
+  - clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml
+  - clusters/_template/providers/*/compositions/waf-coraza.yaml
+  - clusters/_template/sovereign-tls/**
+  - core/controllers/organization/internal/controller/tenant_console_tls*.go
+  - core/controllers/organization/internal/controller/tenant_http_redirect*.go
+  - platform/crossplane-claims/**
+  - platform/sovereign-tls-vars/**
+  - products/catalyst/bootstrap/api/internal/handler/gatewayfirewall/**
+  - tests/acceptance/sovereign/internal/suite/waf_proof*.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A customer's first page, the storefront and the sign-up, can stand behind the same firewall as the other public hosts. Before, seen at an install of two regions: the console, its API, the storefront and the consoles of the Organizations are served by a gateway of their own on their own ports, and the firewall object has a front for the shared gateway only, so gate check NET-G15 cannot measure the console's host. When done a firewall object may name the console's gateway too: its front takes that gateway's public ports, the listeners move to inner ports, the consoles of Organizations follow them, a page that holds a connection open for a long time keeps it, and two firewalls for two gateways are both ready because they claim different ports. An installation without a firewall object serves exactly as before. No check of the gate is narrowed. Proof: the render without the object is unchanged; in a real proxy with the released filter a server-sent event stream and a WebSocket stay open through the front in both modes; on an installation with the object NET-G15 measures the console's host."
+- id: FND-660
+  title: "A check that needs more age than the pause before the release is judged in the gate's second part, at that age"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: GATE
+  depends_on: []
+  after: [FND-657]
+  touches:
+  - .github/workflows/release-gate.yaml
+  - docs/RUNBOOKS.md
+  - docs/ledger/gates.yaml
+  - scripts/gate-parent-job.sh
+  - tests/acceptance/sovereign/internal/suite/check_efficiency*.go
+  - tests/acceptance/sovereign/internal/suite/check_inf_g11*.go
+  - tests/acceptance/sovereign/internal/suite/registry*.go
+  - tests/acceptance/sovereign/internal/suite/runner.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The one record of an installation that is judged in two parts can be green on a fresh installation. Before, read in the code and seen as reds of the kind too young in the suite's first whole run on an install of two regions: one step of the efficiency check counts only workloads with data older than 25 hours, and the machine-operations check needs one finished nightly scan; both are required, both are read with the cluster's own logins, and the pause before the release lasts at most 24 hours, so the first part can never find them old enough and its red stays in the joined record. When done a check declares the age it needs, the second part starts not before the installation has that age, and both checks read what the installation's owner can read in the console; a check that is too young is waited for, never skipped and never passed. Proof: the gate's self-test with a declared age starts the second part only after it; the two checks' tests are green against a console that shows the data and red against one that does not."
+- id: SOV-727
+  title: "The installation shows its owner that the parent is out: the unit that let the parent in, the parent's pull Secrets and the parent's last request"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-719]
+  touches:
+  - docs/RUNBOOKS.md
+  - docs/contracts/**
+  - docs/ledger/gates.yaml
+  - products/catalyst/bootstrap/api/internal/cutoverphase/**
+  - products/catalyst/bootstrap/api/internal/cutoverreconcile/**
+  - products/catalyst/bootstrap/api/internal/cutoverrecord/**
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/**
+  - tests/acceptance/sovereign/README.md
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After the release from its parent an installation's owner sees in the sovereignty view that the parent is out: the first-boot unit that let the parent in is gone on every node, no pull Secret of the parent is left, and the parent's account has sent no request since the release; each fact with its age and region, and not read in plain words where a region does not answer. Before, read in the code while the gate's second part was built: three required checks of the end of the cutover each hold such a clause, only a login of the cluster shows it, and after the release nobody outside holds one, so the checks could only end not judged and the record red. When done the installation reports the three facts in the status its console already reads, the gate's first part holds that report against the cluster while a login exists and fails when they differ, and the second part judges the released state as the owner, beside its own probes from outside. Proof: the checks' tests with a report that says out while the cluster shows in (first part red), with a region not read (not passed), and with a true released report (passed); the view's test for each state."
+- id: SOV-728
+  title: "The release ends the login of each further region that the parent held, after the installation's own regions reach each other without it"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-719]
+  touches:
+  - core/cmd/sovereign-ops/internal/pivot/**
+  - core/cmd/sovereign-ops/internal/release/**
+  - docs/RUNBOOKS.md
+  - platform/self-sovereign-cutover/chart/templates/07-parent-release-job.yaml
+  - platform/self-sovereign-cutover/chart/templates/rbac.yaml
+  - platform/self-sovereign-cutover/chart/tests/**
+  - products/catalyst/bootstrap/api/internal/crossregion/**
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After the release from its parent no login that the parent once held opens any region of the installation. Before, read in the code while the gate's second part was read, and recorded as an open point when the release step was built: for each further region the parent held a second login besides the first; the release gives that region a new one for the installation's own use but keeps the old one, because the installation's own region-to-region logins still carry it. When done the release rewrites the installation's own region-to-region logins from the new one, proves that each region is still reached with it, and only then ends the old one; the custody proof tries the old one and fails the step while it is still accepted. Proof: the release tests with a region that still accepts the old login after the step (the step fails), with a region that is not reached with the new one (the old one is kept, the step fails and nothing is cut off), and a repeat run; the gate's second part tries that login in every further region and it is refused."
