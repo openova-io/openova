@@ -217,7 +217,7 @@ keycloak:
   # ExternalSecret render gate for the OIDC client secret. When true
   # (default), the chart emits an ExternalSecret that pulls the OIDC
   # client secret from OpenBao at the canonical path
-  # `sovereign/<sovereign-fqdn>/stalwart/<tenant>/oidc` (property
+  # `openova/apps/<namespace>/stalwart/oidc` (property
   # OIDC_CLIENT_SECRET). Operator overlay supplies the per-tenant
   # `remoteRef.key`. EMPTY at chart level — the ExternalSecret renders
   # only when `enabled=true` AND `remoteRef.key` is non-empty; otherwise
@@ -226,8 +226,8 @@ keycloak:
     enabled: true
     refreshInterval: "1h"
     secretStoreRef:
-      kind: "ClusterSecretStore"
-      name: "vault-region1"
+      kind: "SecretStore"
+      name: "openbao"
     remoteRef:
       key: ""
       property: "OIDC_CLIENT_SECRET"

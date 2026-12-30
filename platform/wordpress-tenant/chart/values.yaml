@@ -303,10 +303,11 @@ database:
       appCredentials: ""
       externalSecret:
         storeRef:
-          kind: ClusterSecretStore
-          # The platform's OpenBao store (bp-external-secrets-stores), present
-          # on every Sovereign.
-          name: vault-region1
+          kind: SecretStore
+          # The Organization namespace's own OpenBao store, which reaches the
+          # keys of this namespace alone; the platform renders it into every
+          # Organization namespace. vault-region1 does not serve these (SEC-632).
+          name: openbao
         remoteKeyPrefix: ""
         refreshInterval: 1h
       seed:

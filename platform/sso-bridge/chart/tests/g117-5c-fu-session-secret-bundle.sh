@@ -123,9 +123,11 @@ run_upsert() {  # $1 = run name, $2 = run whose client.json it starts from ("" =
     "$@" timeout 60 bash "${TMP}/upsert.sh" >"${d}/log" 2>&1
 }
 # The three values of the bundle written in run $1, as "session cookie crypto" ("" when none was written).
+# The bundle is written twice: at its path and, the same values, under the namespace's own prefix.
 bundle_vals() {
-  [ "$(wc -l <"${TMP}/$1/openbao")" = 1 ] && grep -q '^sso/acme/librechat {' "${TMP}/$1/openbao" || return 0
-  sed 's/^[^ ]* //' "${TMP}/$1/openbao" | jq -r '[.session_secret, .cookie_secret, .crypto_secret] | map(. // "") | join(" ")'
+  [ "$(sed 's/ .*//' "${TMP}/$1/openbao" | tr '\n' ' ')" = 'sso/acme/librechat openova/apps/acme/sso/acme/librechat ' ] \
+    && [ "$(sed 's/^[^ ]* //' "${TMP}/$1/openbao" | sort -u | wc -l)" = 1 ] || return 0
+  sed -n '1s/^[^ ]* //p' "${TMP}/$1/openbao" | jq -r '[.session_secret, .cookie_secret, .crypto_secret] | map(. // "") | join(" ")'
 }
 # The three attributes Keycloak holds for the client after run $1.
 kc_vals() {

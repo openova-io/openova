@@ -16,10 +16,15 @@ values.clusterSecretStore.name (secretStoreRef, secretStoreRefs, or the
 storeRef of a data or dataFrom sourceRef) is admitted only from a namespace
 listed in values.legacyKeyMap or values.ownPrefixNamespaces. A
 ClusterSecretStore reference by label selector or without a name could reach
-that store too, so it is refused there as well. The store's spec.conditions
-(clustersecretstore-vault-region1.yaml) serve the same namespaces, through the
-helper externalSecretsStores.storeNamespaces below. The peer stores
-vault-<peer> are not fenced.
+that store too, so it is refused there as well, with one exception: the
+selector that is exactly the label catalyst.openova.io/store-scope=peer-region.
+The peer stores (clustersecretstore-peers.yaml) carry that label and
+values.clusterSecretStore.name does not. A chart that does not know the regions
+names them that way (bp-keycloak in an Organization's namespace). The store's
+spec.conditions (clustersecretstore-vault-region1.yaml) serve the same
+namespaces, through the helper externalSecretsStores.storeNamespaces below. The
+peer stores vault-<peer> serve every namespace and have no such condition; the
+first validation keeps each namespace under its own prefix there.
 
 The policy has no parameter. Helm writes values.legacyKeyMap into the
 variable legacyMap as a CEL map literal, keys in sorted order. An earlier
@@ -28,10 +33,16 @@ binding never found that ConfigMap, although it existed, and the rule
 refused every request ("no params found for policy binding"). The map now
 changes with a chart upgrade, like the rule itself.
 
-Namespaces with the label openova.io/organization are not judged. They are
-created at run time, and their keys carry the Organization's name, which no
-static list can hold. The store serves them by a namespace selector on that
-label.
+Every namespace is judged, a namespace of an Organization too (SEC-632). An
+Organization namespace is created at run time and stands in no list, so it has
+its own prefix and no other, and it uses its own SecretStore openbao. The
+OpenBao policy of that store (eso-ns) covers the caller's own prefix alone, so
+there this rule refuses the same references earlier, with a message. The peer
+stores sign in with one identity for all namespaces, so there this rule sets
+the limit per namespace.
+
+An update that leaves the spec as it is passes unjudged. So an object from
+before the rule can still be labelled, and its finalizer can be removed.
 
 failurePolicy Fail: when the rule cannot be evaluated, the request is
 refused, never let through.
@@ -121,6 +132,9 @@ spec:
         apiVersions: ["*"]
         operations: ["CREATE", "UPDATE"]
         resources: ["externalsecrets", "pushsecrets"]
+  matchConditions:
+    - name: spec-is-new-or-changed
+      expression: "request.operation != 'UPDATE' || !has(object.spec) || !has(oldObject.spec) || object.spec != oldObject.spec"
   variables:
     - name: ns
       expression: "object.metadata.namespace"
@@ -149,7 +163,7 @@ spec:
   validations:
     - expression: "variables.keys.all(k, k == '' || k.startsWith(variables.ownA) || k.startsWith(variables.ownB) || variables.legacy.exists(p, p != '' && k.startsWith(p)))"
       message: "remote key must start with {{ $apps }}/<namespace>/, with <namespace>/, or with a prefix listed for this namespace in values.legacyKeyMap"
-    - expression: "variables.ns in variables.storeNamespaces || variables.refs.all(r, !has(r.kind) || r.kind != 'ClusterSecretStore' || (!has(r.labelSelector) && has(r.name) && r.name != '{{ $store }}'))"
+    - expression: "variables.ns in variables.storeNamespaces || variables.refs.all(r, !has(r.kind) || r.kind != 'ClusterSecretStore' || (!has(r.labelSelector) && has(r.name) && r.name != '{{ $store }}') || (!has(r.name) && has(r.labelSelector) && !has(r.labelSelector.matchExpressions) && has(r.labelSelector.matchLabels) && r.labelSelector.matchLabels == {'catalyst.openova.io/store-scope': 'peer-region'}))"
       message: "only a namespace listed in values.legacyKeyMap or values.ownPrefixNamespaces may use the ClusterSecretStore {{ $store }}"
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -161,8 +175,3 @@ metadata:
 spec:
   policyName: {{ $name | quote }}
   validationActions: ["Deny"]
-  matchResources:
-    namespaceSelector:
-      matchExpressions:
-        - key: openova.io/organization
-          operator: DoesNotExist

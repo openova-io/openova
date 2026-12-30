@@ -289,8 +289,9 @@ oidcGate:
   # keycloak Service for redeem/jwks/userinfo, keeping the browser-facing
   # login/redirect URLs public. Empty → restore public-discovery behaviour.
   keycloakInternalURL: "http://keycloak.keycloak.svc.cluster.local"
-  # ClusterSecretStore the gate's client-secret ExternalSecret resolves through.
-  externalSecretStoreName: vault-region1
+  # SecretStore of the release's namespace that the gate's client-secret
+  # ExternalSecret resolves through.
+  externalSecretStoreName: openbao
   refreshInterval: 1h
   # ── Egress targets for the gate's CiliumNetworkPolicy (#5617) ────────────
   # The per-Org namespace is default-deny, and the gate used to ship an

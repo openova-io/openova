@@ -39,6 +39,7 @@ import (
 	"k8s.io/apiserver/pkg/admission"
 	plugincel "k8s.io/apiserver/pkg/admission/plugin/cel"
 	"k8s.io/apiserver/pkg/admission/plugin/policy/validating"
+	"k8s.io/apiserver/pkg/admission/plugin/webhook/matchconditions"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/cel/environment"
@@ -176,10 +177,22 @@ func compile(pol *admissionregistrationv1.ValidatingAdmissionPolicy, strictCost 
 			messages[i] = &validating.MessageExpressionCondition{MessageExpression: v.MessageExpression}
 		}
 	}
+	var matcher matchconditions.Matcher
+	if len(pol.Spec.MatchConditions) > 0 {
+		conditions := make([]plugincel.ExpressionAccessor, len(pol.Spec.MatchConditions))
+		for i := range pol.Spec.MatchConditions {
+			cond := (*matchconditions.MatchCondition)(&pol.Spec.MatchConditions[i])
+			if res := c.CompileCELExpression(cond, optionalVars, environment.StoredExpressions); res.Error != nil {
+				errs = append(errs, "match condition "+cond.Name+": "+res.Error.Error())
+			}
+			conditions[i] = cond
+		}
+		matcher = matchconditions.NewMatcher(c.Compile(conditions, optionalVars, environment.StoredExpressions), pol.Spec.FailurePolicy, "policy", "validate", pol.Name)
+	}
 	return compiled{
 		validator: validating.NewValidator(
 			c.Compile(validations, optionalVars, environment.StoredExpressions),
-			nil,
+			matcher,
 			c.Compile(nil, optionalVars, environment.StoredExpressions),
 			c.Compile(messages, messageVars, environment.StoredExpressions),
 			pol.Spec.FailurePolicy,

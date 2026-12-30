@@ -78,7 +78,8 @@ With no entry nothing renders. Else, in the namespace:
              another namespace, one region only: every minute External
              Secrets reads the role as that service account and writes
              username and password at its copy's key, the first pair into
-             vault-region1, each other into its peer's store
+             this region's own store (openova.dbOwnStore), each other into
+             its peer's store
              (openova.dbCopyObjects). One pair per store: a store a push
              cannot reach yet (a peer before the mesh) never holds back the
              copy of this region's own consumers.
@@ -341,9 +342,9 @@ automountServiceAccountToken: false
 {{- $e := index $roles $n | fromJson }}
 {{- if hasKey $e "namespace" }}
 {{- $copy := include "openova.dbCopyName" (dict "cluster" $cluster "n" $n) }}
-{{- include "openova.dbCopyObjects" (dict "name" $copy "ns" $ns "n" $n "e" $e "addr" $addr "trust" (printf "%s-openbao-db-ca" $cluster) "labels" $copyLabels "stores" (list "vault-region1")) }}
+{{- include "openova.dbCopyObjects" (dict "name" $copy "ns" $ns "n" $n "e" $e "addr" $addr "trust" (printf "%s-openbao-db-ca" $cluster) "labels" $copyLabels "stores" (list (include "openova.dbOwnStore" $ctx | fromJson))) }}
 {{- range $peer := $peers }}
-{{- include "openova.dbCopyObjects" (dict "name" (printf "%s-%s" $copy $peer) "ns" $ns "n" $n "e" $e "addr" $addr "trust" (printf "%s-openbao-db-ca" $cluster) "labels" $copyLabels "stores" (list (printf "vault-%s" $peer))) }}
+{{- include "openova.dbCopyObjects" (dict "name" (printf "%s-%s" $copy $peer) "ns" $ns "n" $n "e" $e "addr" $addr "trust" (printf "%s-openbao-db-ca" $cluster) "labels" $copyLabels "stores" (list (dict "kind" "ClusterSecretStore" "name" (printf "vault-%s" $peer)))) }}
 {{- end }}
 {{- end }}
 {{- end }}

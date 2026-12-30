@@ -229,5 +229,5 @@ oidc:
   enabled: false                        # default OFF until per-Org realm exists
   realm: ""                             # operator-supplied or = .Values.org.slug
   clientId: "langfuse"
-  externalSecretStoreName: "vault-region1"
+  externalSecretStoreName: "openbao"    # SecretStore of the release's namespace
   refreshInterval: "1h"
