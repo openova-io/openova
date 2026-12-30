@@ -48,6 +48,14 @@ func TestCommerceUpdate(t *testing.T) {
 			},
 		},
 		{
+			name: "the paid order's cart replaces the lists, also by none, and holds the new add-ons",
+			in:   Commerce{PlanID: "m", Apps: []string{}, CartAddOns: []string{"waf"}, Addons: []string{"addon.backup"}},
+			want: bson.D{
+				{Key: "$set", Value: bson.D{{Key: "updated_at", Value: now}, {Key: "plan_id", Value: "m"},
+					{Key: "apps", Value: []string{}}, {Key: "addons", Value: []string{"waf", "addon.backup"}}}},
+			},
+		},
+		{
 			name: "capped clears the grow fields",
 			in:   Commerce{OverageMode: "capped", ClearGrow: true},
 			want: bson.D{

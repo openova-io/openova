@@ -386,6 +386,8 @@ func (s *Store) Migrate(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS event_outbox_due_idx
 		   ON event_outbox (created_at) WHERE published_at IS NULL`,
+		checkoutKeysTable,
+		deletedOrganizationsTable,
 	}
 
 	for _, q := range queries {
@@ -400,12 +402,14 @@ func (s *Store) Migrate(ctx context.Context) error {
 // Customers
 // ---------------------------------------------------------------------------
 
-// CreateCustomer inserts a new customer record. The card-processor customer
-// id column is not written: there is no card payment.
+// CreateCustomer inserts a new customer record, or gives back the one that a
+// request arriving at the same moment has just inserted for this user. The
+// card-processor customer id column is not written: there is no card payment.
 func (s *Store) CreateCustomer(ctx context.Context, c *Customer) error {
 	err := s.db.QueryRowContext(ctx,
 		`INSERT INTO customers (user_id, tenant_id, email)
 		 VALUES ($1, $2, $3)
+		 ON CONFLICT (user_id) DO UPDATE SET user_id = customers.user_id
 		 RETURNING id, created_at`,
 		c.UserID, c.TenantID, c.Email,
 	).Scan(&c.ID, &c.CreatedAt)
@@ -1238,8 +1242,13 @@ func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amo
 // of what was bought, and no subscription row is written. balanceAfterMicro is
 // the balance after the debit, read under the lock.
 //
-// Lock order is customer row, then promo_codes row; no other path takes them
-// the other way round.
+// key makes the checkout happen once (checkout_key.go): it is looked up right
+// after the customer lock, before the voucher, and written with the order. A
+// repeat returns *RepeatedCheckoutError or ErrCheckoutKeyReused with nothing
+// written. nil: every call is an order of its own.
+//
+// Lock order is customer row, then the Organization (same_purchase.go), then
+// promo_codes row; no other path takes them the other way round.
 //
 // `order` is populated with the returned ID + timestamp, so the caller can
 // emit the order.placed event with the real ID after Commit.
@@ -1248,7 +1257,7 @@ func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amo
 // authoritative, AmountOMR derived. The ledger debit is exact, as in
 // SpendCredit: amount_omr 0 and amount_micro_omr -(AmountBaisa * 1000), so an
 // order of 10.500 takes 10.500 from the balance, not the whole-unit 11.
-func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order) (balanceAfterMicro int64, err error) {
+func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, key *CheckoutKey) (balanceAfterMicro int64, err error) {
 	if order == nil {
 		return 0, fmt.Errorf("store: credit-only checkout: order is required")
 	}
@@ -1282,6 +1291,17 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order) (balanceAf
 		`SELECT id FROM customers WHERE id = $1 FOR UPDATE`, order.CustomerID,
 	).Scan(&lockedID); err != nil {
 		return 0, fmt.Errorf("store: credit-only lock customer: %w", err)
+	}
+	if key != nil {
+		if err := findCheckoutTx(ctx, tx, order.CustomerID, order.TenantID, key); err != nil {
+			return 0, err
+		}
+		if err := lockOrganizationOrders(ctx, tx, order.TenantID); err != nil {
+			return 0, fmt.Errorf("store: credit-only checkout: %w", err)
+		}
+		if err := refuseSamePurchase(ctx, tx, order, key.BesidesOrder); err != nil {
+			return 0, err
+		}
 	}
 	credit := 0
 	if order.PromoCode != "" {
@@ -1337,6 +1357,13 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order) (balanceAf
 	//    balance it reports is the balance after the debit.
 	if err := insertWalletCreditedTx(ctx, tx, order.CustomerID, credit, balance-total); err != nil {
 		return 0, err
+	}
+
+	// 4. The key and the answer, in the same transaction.
+	if key != nil {
+		if err := keepCheckoutTx(ctx, tx, order, balance-total, key); err != nil {
+			return 0, err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

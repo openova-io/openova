@@ -152,3 +152,14 @@ func TestDispatchOrderPlaced_LaunchPOSTCarriesTheOrdersPurchase(t *testing.T) {
 	}
 	t.Fatalf("no order.placed published; got %v", prod.types())
 }
+
+// The launch carries what the order paid for, whole: the customer may have
+// filled the Organization anew while the order settled.
+func TestSettlementLaunchBody_CarriesTheCart(t *testing.T) {
+	got, err := json.Marshal(settlementLaunchBody(&store.Order{
+		ID: "ord-1", PlanID: "xl", Apps: json.RawMessage(`["app-1"]`), Addons: json.RawMessage(`null`),
+	}).Cart)
+	if want := `{"plan_id":"xl","apps":["app-1"],"addons":null}`; err != nil || string(got) != want {
+		t.Errorf("cart %s (%v), want %s", got, err, want)
+	}
+}
