@@ -52,8 +52,10 @@ A ROUTE OF THE PLATFORM'S NAMESPACES names at least one host. Under the zone of
 an Organization consoleRouteNamespace names console.<zone> alone,
 gatewayNamespace writes the redirect to https, and every other namespace of the
 platform names nothing. One route may name no host: an HTTPRoute of
-gatewayNamespace that only redirects to https, on a port of the Gateway where
-every listener is plain HTTP.
+gatewayNamespace that only redirects to https and names the port of each parent,
+where no listener is other than plain HTTP. The Gateway or the listener may come
+later: Flux judges a Kustomization whole before it applies it, so a refusal here
+would hold back the Gateway that stands in the same one.
 
 THE FORM OF A HOST is the one of the Gateway API: lower case, no trailing dot,
 not empty. The policy holds it itself, so that two spellings of one name never
@@ -208,16 +210,17 @@ spec:
         h in variables.organizationHosts) :
         variables.hosts.filter(h, h.startsWith('console.') || h.startsWith('*.') ||
         (!(h in variables.ownHosts) && h in variables.carriedHosts && !(h in variables.comingHosts)))
-    # A redirect to https and nothing else, on ports that are plain HTTP alone.
+    # A redirect to https and nothing else, on named ports where no listener is
+    # other than plain HTTP. The Gateway may stand later than its redirect.
     - name: redirectsToHttpsOnly
       expression: >-
         object.kind == 'HTTPRoute' && variables.ns == '{{ .gatewayNamespace }}' &&
         size(object.spec.?rules.orValue([])) > 0 &&
         object.spec.rules.all(r, size(r.?backendRefs.orValue([])) == 0 && size(r.?filters.orValue([])) > 0 &&
         r.filters.all(f, f.type == 'RequestRedirect' && f.?requestRedirect.?scheme.orValue('') == 'https')) &&
-        object.spec.parentRefs.all(p, variables.gateways.exists(g, g.metadata.name == p.name &&
-        g.spec.?listeners.orValue([]).exists(l, l.port == p.?port.orValue(0)) &&
-        g.spec.?listeners.orValue([]).all(l, l.port != p.?port.orValue(0) || l.protocol == 'HTTP')))
+        object.spec.parentRefs.all(p, p.?port.orValue(0) > 0 &&
+        !variables.gateways.exists(g, g.metadata.name == p.name &&
+        g.spec.?listeners.orValue([]).exists(l, l.port == p.port && l.protocol != 'HTTP')))
     # The hosts that are not written as the Gateway API asks.
     - name: malformedHosts
       expression: >-

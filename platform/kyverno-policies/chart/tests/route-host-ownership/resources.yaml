@@ -702,6 +702,32 @@ spec:
         - type: RequestRedirect
           requestRedirect: {scheme: https, statusCode: 301}
 ---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: redirect-before-its-gateway
+  namespace: kube-system
+spec:
+  parentRefs:
+    - {name: gateway-of-tomorrow, namespace: kube-system, port: 80}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: redirect-before-its-listener
+  namespace: kube-system
+spec:
+  parentRefs:
+    - {name: cilium-gateway, namespace: kube-system, port: 8088}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}
+---
 # The same without one of its conditions.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

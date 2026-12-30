@@ -114,16 +114,17 @@ spec:
         h in variables.organizationHosts) :
         variables.hosts.filter(h, h.startsWith('console.') || h.startsWith('*.') ||
         (!(h in variables.ownHosts) && h in variables.carriedHosts && !(h in variables.comingHosts)))
-    # A redirect to https and nothing else, on ports that are plain HTTP alone.
+    # A redirect to https and nothing else, on named ports where no listener is
+    # other than plain HTTP. The Gateway may stand later than its redirect.
     - name: redirectsToHttpsOnly
       expression: >-
         object.kind == 'HTTPRoute' && variables.ns == 'kube-system' &&
         size(object.spec.?rules.orValue([])) > 0 &&
         object.spec.rules.all(r, size(r.?backendRefs.orValue([])) == 0 && size(r.?filters.orValue([])) > 0 &&
         r.filters.all(f, f.type == 'RequestRedirect' && f.?requestRedirect.?scheme.orValue('') == 'https')) &&
-        object.spec.parentRefs.all(p, variables.gateways.exists(g, g.metadata.name == p.name &&
-        g.spec.?listeners.orValue([]).exists(l, l.port == p.?port.orValue(0)) &&
-        g.spec.?listeners.orValue([]).all(l, l.port != p.?port.orValue(0) || l.protocol == 'HTTP')))
+        object.spec.parentRefs.all(p, p.?port.orValue(0) > 0 &&
+        !variables.gateways.exists(g, g.metadata.name == p.name &&
+        g.spec.?listeners.orValue([]).exists(l, l.port == p.port && l.protocol != 'HTTP')))
     # The hosts that are not written as the Gateway API asks.
     - name: malformedHosts
       expression: >-

@@ -121,6 +121,8 @@ results:
       - catalyst-system/acme-console
       - kube-system/acme-redirect
       - kube-system/redirect-without-a-host
+      - kube-system/redirect-before-its-gateway
+      - kube-system/redirect-before-its-listener
       - keycloak/sign-in
     result: pass
   - policy: route-host-ownership
