@@ -44,8 +44,8 @@ type removalSim struct {
 
 // The errors of the commit library for a robot gone: its token is not in the store, or the Git server refuses it.
 var (
-	tokenMissing = fmt.Errorf("gitwrite: token of the robot: %w", intent.ErrNoRobotToken)
-	tokenRefused = fmt.Errorf("gitwrite: list: %w", &gitea.HTTPError{Method: http.MethodGet, URL: "/repos/acme/catalyst-tenant", Status: http.StatusUnauthorized})
+	errTokenMissing = fmt.Errorf("gitwrite: token of the robot: %w", intent.ErrNoRobotToken)
+	errTokenRefused = fmt.Errorf("gitwrite: list: %w", &gitea.HTTPError{Method: http.MethodGet, URL: "/repos/acme/catalyst-tenant", Status: http.StatusUnauthorized})
 )
 
 func (s *removalSim) robotGone(org string, err error) {
@@ -428,7 +428,7 @@ func TestRemoveOrganization_ARobotGoneWhileTheRecordStandsIsAStepNotDone(t *test
 		name string
 		err  error
 		own  bool
-	}{{"token missing", tokenMissing, true}, {"token refused", tokenRefused, true}, {"token missing, no own access", tokenMissing, false}} {
+	}{{"token missing", errTokenMissing, true}, {"token refused", errTokenRefused, true}, {"token missing, no own access", errTokenMissing, false}} {
 		t.Run(c.name, func(t *testing.T) {
 			s := plainSim(t)
 			putRecord(t, s.Writer, "acme", plainApp("blog"))
@@ -468,7 +468,7 @@ func TestStanding_TheRepositoryOutlivesItsRobot(t *testing.T) {
 			s.own = c.own
 			s.onRecord = func() {
 				putRecord(t, s.Writer, "acme", plainApp("late"))
-				s.robotGone("acme", tokenMissing)
+				s.robotGone("acme", errTokenMissing)
 			}
 			out, err := s.remove("t-1")
 			if want := []string{"the Application file " + intent.ApplicationPath("late")}; c.own && (err != nil || !out.RecordGone || !reflect.DeepEqual(out.Standing, want)) {
@@ -503,7 +503,7 @@ func TestStanding_TheRepositoryOutlivesItsRobot(t *testing.T) {
 	}
 	s := plainSim(t)
 	s.own = true
-	s.robotGone("newco", tokenMissing)
+	s.robotGone("newco", errTokenMissing)
 	if r := NameFree(ctx, s.deps(), nil, "newco"); r != nil {
 		t.Fatalf("a name never used, with no robot: %+v; want it free", r)
 	}
