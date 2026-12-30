@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "bp-agenity: the settings for a release that shares its namespace",
+  "title": "bp-agenity: the settings for a release that shares its namespace, and for agents in Pods of their own",
   "description": "Only these settings are described. Every other value passes as it did without this file.",
   "type": "object",
   "properties": {
@@ -80,6 +80,49 @@
         "failureThreshold": {
           "type": "integer",
           "minimum": 1
+        }
+      }
+    },
+    "agentPods": {
+      "type": "object",
+      "description": "A misspelt limit must not leave the larger default in place.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^([a-z]([-a-z0-9]*[a-z0-9])?)?$"
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "tag": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "most": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpus": {},
+            "memoryMiB": {},
+            "disk": {},
+            "pods": {}
+          }
+        },
+        "resources": {
+          "type": "object"
         }
       }
     }

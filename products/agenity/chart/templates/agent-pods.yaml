@@ -7,7 +7,10 @@ that is good for nothing else (statefulset.yaml, volume pods-token), and the
 program alone has the right to Pods, in this namespace. That right is exactly
 the five verbs below: the platform's admission rule knows the program by its
 account and holds each Pod it creates to one form. That rule, and the rule for
-what an agent's Pod may call, are the platform's and not of this chart.
+what an agent's Pod may call, are the platform's and not of this chart. An
+install on a cluster without them stops: the right to create Pods alone reaches
+every Secret, volume and account of the namespace. A render without a cluster
+(helm template, helm lint) cannot ask and goes on.
 
 An agent's Pod carries the label app.kubernetes.io/component: agent-pod. This
 program and the workspace never do.
@@ -17,6 +20,15 @@ program and the workspace never do.
 {{- fail "agentPods.enabled needs networkPolicy.enabled and a cluster with Cilium: without the rules below every Pod of the namespace reaches the program that creates Pods" }}
 {{- end }}
 {{- $name := include "agenity.podsName" . }}
+{{- if lookup "v1" "Namespace" "" .Release.Namespace }}
+{{- $rules := "admissionregistration.k8s.io/v1" }}
+{{- with include "agenity.agentPodsUnheld" (dict "account" $name
+      "policy" (lookup $rules "ValidatingAdmissionPolicy" "" "agent-pods")
+      "binding" (lookup $rules "ValidatingAdmissionPolicyBinding" "" "agent-pods")
+      "fence" (lookup "cilium.io/v2" "CiliumNetworkPolicy" $.Release.Namespace "agent-pod-fence")) }}
+{{- fail (printf "agentPods.enabled: %s" .) }}
+{{- end }}
+{{- end }}
 {{- $most := .Values.agentPods.most }}
 {{- $tag := toString (.Values.agentPods.image.tag | default "") }}
 {{- if or (not $tag) (eq $tag "latest") }}

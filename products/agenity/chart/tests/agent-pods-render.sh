@@ -15,6 +15,9 @@
 #      so does a cluster or a value that leaves the network rules out.
 #   8. The workspace may call the Organization's Git server, and with the switch
 #      off it may not.
+#   9. On a cluster the install stops while the platform's admission rule is
+#      missing, does not refuse or means another account, and while its network
+#      rule is missing.
 #
 # The network rules between the three are in agent-pods-network.sh.
 #
@@ -128,6 +131,8 @@ refused "agentPods.most.cpus is 3" --set agentPods.most.cpus=3
 refused "agentPods.most.memoryMiB is 0" --set agentPods.most.memoryMiB=0
 refused "agentPods.most.pods is 0" --set agentPods.most.pods=0
 refused "agentPods.most.disk" --set agentPods.most.disk=
+refused "pod" --set agentPods.most.pod=1
+refused "agentPods" --set-string "agentPods.name=Agenity Pods"
 refused "agentPods.enabled needs networkPolicy.enabled" --set networkPolicy.enabled=false
 if said="$("$helm" template agenity "$chart_dir" --namespace acme --set oidcGate.allowedGroups[0]=acme --set sovereignFqdn=acme.example.com \
   --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1 2>&1)"; then fail "it renders on a cluster without Cilium"; fi
@@ -146,5 +151,54 @@ out="$(on --set openovaMCP.enabled=false)" || fail "the chart does not render wi
 is "the gateway without the tool server" "$(pick "$out" CiliumNetworkPolicy "$name-external-egress" '[.spec.egress[] | select(has("toEntities")) | .toEntities[]]')" '["ingress","host","remote-node"]'
 out="$(render --set openovaMCP.enabled=false)" || fail "the chart does not render without the tool server"
 is "the gateway without either" "$(pick "$out" CiliumNetworkPolicy "$name-external-egress" '[.spec.egress[] | select(has("toEntities"))]')" '[]'
+
+echo "[agent-pods] Case 9: the platform's rules, on a cluster"
+# helm reads a cluster only in an install, so the question is put to the helper
+# itself, in a copy of the chart: one answer for each state of a cluster.
+copy="$(mktemp -d)"
+trap 'rm -rf "$copy"' EXIT
+cp -r "$chart_dir" "$copy/chart"
+cat > "$copy/chart/templates/zz-asked.yaml" <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: asked
+data:
+  {{- range $state, $has := .Values.asked }}
+  {{ $state }}: {{ include "agenity.agentPodsUnheld" $has | quote }}
+  {{- end }}
+EOF
+jq -n '
+  {spec: {failurePolicy: "Fail", matchConditions: [{expression: "request.userInfo.username.endsWith('"'"':agenity-pods'"'"')"}]}} as $policy
+  | {spec: {policyName: "agent-pods", validationActions: ["Deny"]}} as $binding
+  | {account: "agenity-pods", policy: $policy, binding: $binding, fence: {spec: {}}} as $all
+  | {asked: {
+      all: $all,
+      nothing: ($all + {policy: {}, binding: {}, fence: {}}),
+      nopolicy: ($all + {policy: {}}),
+      ignores: ($all + {policy: ($policy * {spec: {failurePolicy: "Ignore"}})}),
+      nobinding: ($all + {binding: {}}),
+      foreign: ($all + {binding: ($binding * {spec: {policyName: "another"}})}),
+      warns: ($all + {binding: ($binding * {spec: {validationActions: ["Warn", "Audit"]}})}),
+      another: ($all + {account: "acme-agenity-pods"}),
+      begins: ($all + {account: "agenity"}),
+      nofence: ($all + {fence: {}})}}' > "$copy/asked.json"
+asked="$("$helm" template agenity "$copy/chart" --namespace acme --set "oidcGate.allowedGroups[0]=acme" -f "$copy/asked.json" --show-only templates/zz-asked.yaml)" ||
+  fail "the copy of the chart does not render"
+said() { yq ".data.$1" <<<"$asked"; }
+is "all there" "$(said all)" ""
+for state in nothing nopolicy ignores nobinding foreign warns; do
+  is "$state" "$(said "$state")" "the platform's admission rule agent-pods is not on this cluster, or does not refuse"
+done
+for state in another begins; do
+  grep -q "does not name the account" <<<"$(said "$state")" || fail "$state: '$(said "$state")'"
+done
+is "nofence" "$(said nofence)" "the platform's network rule agent-pod-fence is not in this namespace"
+# The account that is asked about is the one that gets the right.
+out="$(on --set agentPods.name=agenity-pods)" || fail "the chart does not render with a name"
+is "the objects of the program" "$(comm -13 <(objects "$without") <(objects "$out") | tr '\n' ' ')" \
+  "CiliumNetworkPolicy/agenity-pods CiliumNetworkPolicy/agenity-pods-and-the-workspace Deployment/agenity-pods Role/agenity-pods RoleBinding/agenity-pods Service/agenity-pods ServiceAccount/agenity-pods "
+is "its account" "$(pick "$out" Deployment agenity-pods '.spec.template.spec.serviceAccountName')" '"agenity-pods"'
+is "the address the workspace has" "$(pick "$out" StatefulSet "$name" '.spec.template.spec.containers[0].env[] | select(.name == "AGENITY_PODS_URL") | .value')" '"http://agenity-pods.acme.svc:9091"'
 
 echo "[agent-pods] PASS"

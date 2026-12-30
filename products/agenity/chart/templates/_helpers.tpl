@@ -205,10 +205,30 @@ to catalyst-api, both on a Sovereign host and on an Organization host.
 
 {{- /*
 agenity.podsName — the program that creates the Pods of agents, and each object
-of it. A Service's name has at most 63 characters.
+of it, its account too: agentPods.name when set, else <release>-pods. A
+Service's name has at most 63 characters.
 */ -}}
 {{- define "agenity.podsName" -}}
-{{- printf "%s-pods" (include "agenity.fullname" . | trunc 58 | trimSuffix "-") -}}
+{{- .Values.agentPods.name | default (printf "%s-pods" (include "agenity.fullname" . | trunc 58 | trimSuffix "-")) -}}
+{{- end -}}
+
+{{- /*
+agenity.agentPodsUnheld — why the platform does not hold the Pods of agents on
+this cluster, empty when it does. Given account (the name of the account that
+creates them) and what the cluster has: policy and binding (the admission rule
+agent-pods) and fence (the network rule agent-pod-fence of the namespace). A
+policy that means another account would let this one create any Pod.
+*/ -}}
+{{- define "agenity.agentPodsUnheld" -}}
+{{- $policy := dig "spec" (dict) (.policy | default dict) -}}
+{{- $binding := dig "spec" (dict) (.binding | default dict) -}}
+{{- if or (ne (dig "failurePolicy" "" $policy) "Fail") (ne (dig "policyName" "" $binding) "agent-pods") (not (has "Deny" (dig "validationActions" (list) $binding))) -}}
+the platform's admission rule agent-pods is not on this cluster, or does not refuse
+{{- else if not (contains (printf ":%s'" .account) (toString $policy)) -}}
+{{- printf "the platform's admission rule agent-pods does not name the account %s, so it would not hold it: set agentPods.name to the account it names" .account -}}
+{{- else if not .fence -}}
+the platform's network rule agent-pod-fence is not in this namespace
+{{- end -}}
 {{- end -}}
 
 {{- /*

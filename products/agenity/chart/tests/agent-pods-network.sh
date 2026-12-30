@@ -13,6 +13,9 @@
 #   5. With the switch off an agent's Pod reaches nothing.
 #   6. The denials hold by themselves: also where a rule of somebody else admits
 #      every Pod of every namespace and of every cluster of the mesh.
+#   7. In a namespace that is shared with others (networkPolicy.egress.denyCluster)
+#      the workspace still reaches the program that creates the Pods, and no other
+#      Pod. The phones' port stays the gateway's, and closed to an agent's Pod.
 #
 # The rendered policies are read as Cilium's documentation says: a denial wins,
 # an admission is needed, NotIn also means a Pod without the key, a selector
@@ -204,5 +207,34 @@ expect refused "another Pod of another cluster to the program" in "$program" "$(
 # it would close the workspace's ways out where they are left open on purpose.
 got="$(yq -N -o json -I 0 'select(.kind == "CiliumNetworkPolicy" and .metadata.name == "agenity-bp-agenity-pods-and-the-workspace") | .spec.enableDefaultDeny' <<<"$out")"
 [ "$got" = '{"ingress":false,"egress":false}' ] || fail "the added policy of the workspace changes a default: $got"
+
+echo "[agent-pods-network] Case 7: in a namespace that is shared with others"
+# What an Organization opens for calls out of every Pod of its namespace.
+rest_of_the_organization='
+{"endpointSelector":{},"egress":[{"toEndpoints":[{"matchExpressions":[{"key":"k8s:io.kubernetes.pod.namespace","operator":"Exists"},{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}]}]},{"toEntities":["kube-apiserver"]}]}'
+load --set agentPods.enabled=true --set agentPods.image.tag=v0.18.1 --set networkPolicy.egress.denyCluster=true --set phones.enabled=true
+rules+="$rest_of_the_organization"
+second="$(jq -c '. + {"app.kubernetes.io/instance": "second"}' <<<"$program")"
+elsewhere="$(jq -c '. + {"io.kubernetes.pod.namespace": "other"}' <<<"$program")"
+in_vcluster="$(jq -c '. + {"vcluster.loft.sh/managed-by": "acme"}' <<<"$program")"
+dns="$(caller io.kubernetes.pod.namespace=kube-system k8s-app=kube-dns)"
+expect reached "the workspace calls the program" out "$workspace" "$program" 9091
+expect reached "the workspace asks the DNS" out "$workspace" "$dns" 53 UDP
+for one in "$other" "$gate" "$agent" "$second" "$elsewhere" "$in_vcluster"; do
+  for port in 80 5432 9091; do
+    expect refused "the workspace calls a Pod that is not the program: $one" out "$workspace" "$one" "$port"
+  done
+done
+expect refused "the workspace calls the Kubernetes API" out "$workspace" kube-apiserver 443
+expect reached "the gateway to the phones' port" in "$workspace" ingress 8083
+expect refused "the gateway to the page" in "$workspace" ingress 8080
+expect refused "the gateway to the agents' tools" in "$workspace" ingress 9090
+expect refused "an agent's Pod to the phones' port" in "$workspace" "$agent" 8083
+expect reached "an agent's Pod to the agents' tools" in "$workspace" "$agent" 9090
+# Without agents in Pods of their own the program is a Pod like every other one.
+load --set networkPolicy.egress.denyCluster=true
+rules+="$rest_of_the_organization"
+program="$(caller app.kubernetes.io/name=bp-agenity-pods app.kubernetes.io/instance=agenity)"
+expect refused "the workspace calls what is named like the program" out "$workspace" "$program" 9091
 
 echo "[agent-pods-network] PASS"

@@ -104,7 +104,8 @@ The rest is set by the platform or by an operator, in `chart/values.yaml`:
 | `toolIdentity.ttlSeconds` | `3600` | The bearer's life, 60 to 3600 s; renewed every third of it. |
 | `toolIdentity.actingPerson` | `""` | The person the agent acts for; empty = the Organization's owner. |
 | `toolIdentity.readOnly` | `false` | `true`: the agents' tools read what the Organization has and change nothing (tier viewer, no acting person). |
-| `agentPods.enabled` | `false` | Agents can have a Pod of their own. Needs a workspace image of Agenity 0.18.1 or later, and `agentPods.image.tag` with that release (`v0.18.1`). |
+| `agentPods.enabled` | `false` | Agents can have a Pod of their own. Needs a workspace image of Agenity 0.18.1 or later, and `agentPods.image.tag` with that release (`v0.18.1`). An install stops while the platform's admission rule `agent-pods` or its network rule `agent-pod-fence` is missing. |
+| `agentPods.name` | `""` | The program that creates these Pods, and its account; empty = `<release>-pods`. It has to be the account that the platform's admission rule names. |
 | `persistence.state.size` | `5Gi` | Runtime state and the workspace home (CSI default class — **local-path forbidden**, #3971). |
 
 ## Image

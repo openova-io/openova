@@ -492,8 +492,9 @@ networkPolicy:
 # It needs a workspace image of Agenity 0.18.1 or later. Keep it off until the
 # cluster has the platform's admission rule for these Pods and its rule for what
 # they may call: this chart brings neither, and without the first the right to
-# create Pods reaches every Secret and account of the namespace. Until then the
-# order form (blueprint.yaml) refuses every value below from an Organization.
+# create Pods reaches every Secret and account of the namespace. An install where
+# one of them is missing stops and says which. Until then the order form
+# (blueprint.yaml) refuses every value below from an Organization.
 #
 # The workspace fetches Git for these agents, so it may also call the
 # Organization's own Git server, gitea.<the platform's domain>, when the chart
@@ -503,6 +504,10 @@ networkPolicy:
 # this chart.
 agentPods:
   enabled: false
+  # The name of the program that creates them, and of its account. Empty →
+  # <release>-pods. The platform's admission rule knows the program by its
+  # account, so this has to be the name that rule has.
+  name: ""
   # The image of an agent. The tag is the release of Agenity in the workspace's
   # image, for example v0.18.1. It has no default, because the number of this
   # chart's image is not that of Agenity. "latest" is refused.

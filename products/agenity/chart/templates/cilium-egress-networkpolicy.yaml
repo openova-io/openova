@@ -32,6 +32,8 @@ platform/network-policies/chart/templates/allow/grafana.yaml.
 
 networkPolicy.egress.denyCluster, off by default, closes what the Organization
 opens inside the cluster: every Pod but the cluster DNS, and the Kubernetes API.
+With agentPods.enabled the program that creates the Pods of agents stays open,
+and no other Pod: the workspace hands its orders to it (agent-pods.yaml).
 Without the tool server, which needs the console, also the machines and the
 platform's gateway. A deny wins over every allow rule, so no other policy opens
 them again. For a namespace that the workspace shares with products of others.
@@ -73,6 +75,33 @@ spec:
               operator: NotIn
               values:
                 - kube-system
+                {{- if .Values.agentPods.enabled }}
+                - {{ .Release.Namespace | quote }}
+        # This namespace: every Pod but the program that creates the Pods of
+        # agents. The labels of a Pod of the vCluster prove nothing.
+        {{- range $label, $value := include "agenity.podsSelectorLabels" . | fromYaml }}
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: In
+              values:
+                - {{ $.Release.Namespace | quote }}
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: {{ $label }}
+              operator: NotIn
+              values:
+                - {{ $value | quote }}
+        {{- end }}
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: In
+              values:
+                - {{ .Release.Namespace | quote }}
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: vcluster.loft.sh/managed-by
+              operator: Exists
+        {{- end }}
         - matchExpressions:
             - key: k8s:io.kubernetes.pod.namespace
               operator: In
