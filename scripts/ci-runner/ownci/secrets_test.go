@@ -505,7 +505,7 @@ func TestTheRunnerStagesAndSignsOnlyAGivenCandidate(t *testing.T) {
 func TestAMissingPullLoginStopsTheFillAndNotTheReleaseTrain(t *testing.T) {
 	const train, fill, pull = "release-train.yaml", "release-fill.yaml", "BASTION_HARBOR_PULL_TOKEN"
 	lines := readSecretsList(t, "push-secrets.txt")
-	plan, _, err := planSecrets(lines, fill, false, func(string) bool { return true })
+	plan, _, err := planSecrets(lines, fill, nil, func(string) bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
