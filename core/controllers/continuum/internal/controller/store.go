@@ -27,6 +27,13 @@ func (r Repo) Layout() regionfile.Layout {
 	return regionfile.Layout{Root: r.Path, Folder: r.Folder}
 }
 
+// Leases is the same repository on the branch that holds the leases
+// (regionfile.LeaseBranch).
+func (r Repo) Leases() Repo {
+	r.Branch = regionfile.LeaseBranch
+	return r
+}
+
 // ErrConflict — a compare-and-swap write lost: the file moved since it was
 // read. Not a failure; the next tick re-reads.
 var ErrConflict = errors.New("continuum: git compare-and-swap lost")
@@ -79,7 +86,8 @@ func (g GiteaStore) Read(ctx context.Context, repo Repo, path string) ([]byte, s
 }
 
 // Write implements Store: one commit of the one file, with compare-and-swap
-// on sha ("" means the file must not exist). The commit summary is the
+// on sha ("" means the file must not exist). The lease branch is created by
+// the first write to it. The commit summary is the
 // message cut to 72 characters; a message that was cut is kept in the
 // trailer Detail, on one line.
 func (g GiteaStore) Write(ctx context.Context, repo Repo, path string, data []byte, sha, message string) error {
@@ -94,6 +102,9 @@ func (g GiteaStore) Write(ctx context.Context, repo Repo, path string, data []by
 		Summary:  gitwrite.Summary(message),
 		ChangeID: gitwrite.NewChangeID(),
 		Via:      gitwrite.ViaController,
+	}
+	if repo.Branch == regionfile.LeaseBranch {
+		ch.Mode = gitwrite.ModeOwnBranch
 	}
 	if ch.Summary != message {
 		ch.Trailers = map[string]string{"Detail": strings.Join(strings.Fields(message), " ")}

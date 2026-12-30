@@ -123,7 +123,7 @@ export async function until<T>(what: string, fn: () => Promise<T | null>, timeou
 }
 
 /** GET of a console API path through the signed-in context; anything but 200 fails the test. */
-export async function apiJSON<T>(page: Page, path: string): Promise<T> {
+export async function apiJSON<T>(page: Pick<Page, 'request'>, path: string): Promise<T> {
   const r = await page.request.get(consoleURL(path), { headers: { Accept: 'application/json' }, timeout: 120_000 })
   expect(r.status(), `GET ${path}`).toBe(200)
   return (await r.json()) as T
@@ -269,7 +269,7 @@ export interface OrgItem {
   plan_slug?: string
 }
 
-export async function orgItems(page: Page): Promise<OrgItem[]> {
+export async function orgItems(page: Pick<Page, 'request'>): Promise<OrgItem[]> {
   const body = await apiJSON<{ items?: OrgItem[] }>(page, '/api/v1/organizations')
   expect(Array.isArray(body.items), 'GET /api/v1/organizations answers a list items').toBe(true)
   return body.items as OrgItem[]
@@ -311,7 +311,7 @@ export async function poolDomain(page: Page): Promise<string> {
 }
 
 /** Deletes an Organization through the console API (DELETE /api/v1/organizations/{id}) for every live row of its slug. */
-export async function deleteOrg(page: Page, slug: string): Promise<number> {
+export async function deleteOrg(page: Pick<Page, 'request'>, slug: string): Promise<number> {
   const live = (await orgItems(page)).filter((o) => o.subdomain === slug && o.state !== 'deleted')
   for (const o of live) {
     const r = await page.request.delete(consoleURL(`/api/v1/organizations/${encodeURIComponent(o.org_tenant_id)}`), { timeout: 120_000 })

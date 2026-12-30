@@ -38,3 +38,29 @@ func TestConsoleClientAndRealmIssuers(t *testing.T) {
 		})
 	}
 }
+
+// The address is the one Keycloak itself derives: its public host, the realm
+// and the alias of the identity provider in the realm import.
+func TestBrokerRedirectURI(t *testing.T) {
+	for name, c := range map[string]struct{ fqdn, addr, public, realm, alias, want string }{
+		"Sovereign": {fqdn: "sovereign.example", addr: "http://keycloak.internal", alias: "catalyst-pin",
+			want: "https://auth.sovereign.example/realms/sovereign/broker/catalyst-pin/endpoint"},
+		"Sovereign with a named realm": {fqdn: "sovereign.example", realm: "r", alias: "catalyst-pin",
+			want: "https://auth.sovereign.example/realms/r/broker/catalyst-pin/endpoint"},
+		"a public address": {fqdn: "sovereign.example", public: "https://id.example.com/", alias: "a",
+			want: "https://id.example.com/realms/sovereign/broker/a/endpoint"},
+		"parent":      {addr: "http://keycloak.internal/", alias: "a", want: "http://keycloak.internal/realms/openova/broker/a/endpoint"},
+		"no alias":    {fqdn: "sovereign.example"},
+		"no Keycloak": {alias: "catalyst-pin"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("SOVEREIGN_FQDN", c.fqdn)
+			t.Setenv("CATALYST_KC_ADDR", c.addr)
+			t.Setenv("CATALYST_KC_PUBLIC_ADDR", c.public)
+			t.Setenv("CATALYST_KC_REALM", c.realm)
+			if got := BrokerRedirectURI(c.alias); got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
