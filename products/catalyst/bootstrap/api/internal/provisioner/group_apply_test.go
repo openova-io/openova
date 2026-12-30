@@ -872,7 +872,8 @@ func TestProvisionGroups_CredentialsStayWithTheirProvider(t *testing.T) {
 }
 
 // TestDestroyGroups_LastGroupFirst: Destroy of a deployment of two providers
-// destroys each group in its own folder, the last group first.
+// destroys each group in its own folder, the last group first, and leaves both
+// folders standing, so that a second Destroy runs through them again.
 func TestDestroyGroups_LastGroupFirst(t *testing.T) {
 	f := newTwoGroupFixture(t)
 	if _, err := f.provision(f.runner(nil, nil)); err != nil {
@@ -898,6 +899,17 @@ func TestDestroyGroups_LastGroupFirst(t *testing.T) {
 		checkSovereignRegions(t, label+", destroy", decodeDoc(t, lastCommand(cmds, dir, "destroy").doc)["regions_total_json"], `[
 			{"provider":"huawei","cloudRegion":"hw-zone-tag-a-rtz-prod","controlPlaneSize":"s7n.large.4","workerSize":"m7n.xlarge.8","workerCount":3},
 			{"provider":"hetzner","cloudRegion":"hz-fsn-rtz-prod","controlPlaneSize":"cx42","workerSize":"cx32","workerCount":2}]`)
+		if _, err := os.Stat(filepath.Join(dir, tfvarsFile)); err != nil {
+			t.Errorf("%s: its folder must stand after the destroy: %v", label, err)
+		}
+	}
+	again := f.runner(nil, nil)
+	f.p.tofu = again
+	if err := f.p.Destroy(ctx, f.req, make(chan Event, 4096)); err != nil {
+		t.Fatalf("second Destroy: %v", err)
+	}
+	if seq := f.sequence(again.recorded()); !slices.Equal(seq, []string{"B", "A"}) {
+		t.Errorf("destroyed again in order %v, want [B A]", seq)
 	}
 }
 

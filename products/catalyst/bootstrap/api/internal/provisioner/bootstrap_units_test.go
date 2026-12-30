@@ -328,8 +328,9 @@ func firstOf(v, fallback string) string {
 
 // The engine runs the units through Provision and Destroy: Provision applies
 // them right after the bootstrap module and before its outputs are read,
-// Destroy destroys them before the bootstrap module; a failed unit stops both
-// and Destroy keeps the deployment's folder.
+// Destroy destroys them before the bootstrap module; a failed unit stops both.
+// Destroy leaves the deployment's folder standing, failed or not: the wipe
+// handler removes it once the whole wipe is judged.
 func TestBootstrapUnits_ProvisionAndDestroy(t *testing.T) {
 	const wiring = `
 variable "provisioner_cidrs" { type = list(string) }
@@ -387,8 +388,8 @@ variable "region_fact" { type = string }
 			if got := verbs(tofuLog(t, log)); fmt.Sprint(got) != fmt.Sprint(tc.wantDestroy) {
 				t.Errorf("Destroy ran %v, want %v", got, tc.wantDestroy)
 			}
-			if _, serr := os.Stat(deployDir); (serr == nil) != (tc.destroyErr != "") {
-				t.Errorf("Destroy error %v, the deployment's folder kept %t", err, serr == nil)
+			if _, serr := os.Stat(deployDir); serr != nil {
+				t.Errorf("Destroy error %v, the deployment's folder does not stand: %v", err, serr)
 			}
 		})
 	}

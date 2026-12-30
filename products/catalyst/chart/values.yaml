@@ -1263,8 +1263,26 @@ catalystApi:
   # global.sovereignMode is mothership, which mounts the class
   # catalyst-api-cloud-credentials (SOV-810). The mothership's literal
   # manifest (api-deployment-kustomize.yaml) names the same class.
+  #
+  # clouds (SOV-631) lets this chart render that class: for each cloud the
+  # installation serves, by provider name, the epoch and the keys of its access,
+  #
+  #   clouds:
+  #     <provider>: {epoch: 1, keys: [<key>, <key>]}
+  #
+  # read from the store path
+  #   mounted/data/<release namespace>/sa/catalyst-api-cutover-driver/cloud-credential.<provider>/e<epoch>
+  # with one field for each key (the keys of the cloud's profile). Write the
+  # values into the store first: the Pod does not start while a path is missing.
+  # The driver follows a changed value by itself; a raised epoch rolls to the
+  # new path. {} renders no class: secretProviderClass then names one that
+  # someone else applied. registryPullConfigEpoch above 0 adds
+  # registry-pull-config.json from .../registry-pull-config/e<epoch> (field
+  # registry-pull-config.json), for an installation with a provider mirror.
   cloudCredentials:
     secretProviderClass: ""
+    clouds: {}
+    registryPullConfigEpoch: 0
   # ── Values catalyst-api reads from the store (SEC-224) ───────────────
   # Rendered by platform/secrets-lib (templates/catalyst-api-pin-broker.yaml)
   # in catalyst-system.
