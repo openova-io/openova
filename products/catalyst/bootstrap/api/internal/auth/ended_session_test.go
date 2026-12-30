@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -65,12 +64,8 @@ func TestEndSessionsReadsEveryCookie(t *testing.T) {
 	if err := c.EndSessions(r); err != nil || memory.Len() != 0 {
 		t.Errorf("EndSessions of invalid tokens = %v, %d entries", err, memory.Len())
 	}
-	memory.SetDown(true)
-	if err := c.EndPerson(r.Context(), "ada@example.com"); !errors.Is(err, ErrSessionCheckUnavailable) {
-		t.Errorf("EndPerson, store down = %v", err)
-	}
 	var none *Config
-	if none.EndSessions(r) != nil || none.EndPerson(r.Context(), "ada") != nil {
+	if none.EndSessions(r) != nil {
 		t.Error("an installation without sessions refuses a sign-out")
 	}
 }

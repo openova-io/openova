@@ -110,16 +110,6 @@ func (c *Config) endRealmSessions(ctx context.Context, rawToken string) {
 	}
 }
 
-// EndPerson ends all sessions of a person, named by email address or by the
-// sign-in server's subject, on every replica: a right that was taken away must
-// not live on in a session that was given before.
-func (c *Config) EndPerson(ctx context.Context, person string) error {
-	if c == nil {
-		return nil
-	}
-	return c.Ended.EndPerson(ctx, person)
-}
-
 // sessionTokens returns each different session token of the request: the one
 // ReadSessionToken chooses, and that of every session cookie (a browser can
 // send two cookies of the name, one of the host and one of the parent domain).

@@ -339,11 +339,14 @@ func (h *Handler) HandleListOrgUsers(w http.ResponseWriter, r *http.Request) {
 
 // HandleDeleteOrgUser — DELETE /api/v1/org/users/{uuid}.
 //
-// Ends every session of the person (503 and nothing changed when it cannot),
-// marks the record `state=deleted` (the row stays as an audit trail) and
-// emits the "deleted" event when an emitter is wired. Nothing deletes or
-// disables the Keycloak user, and no reconciler retries anything. Returns
-// 204 on success, 404 if the uuid is unknown.
+// Marks the record `state=deleted` (the row stays as an audit trail) and
+// emits the "deleted" event when an emitter is wired. From then on
+// OrgScopeGuard, which reads the records on every request, refuses the person
+// in this Organization, on every replica. Nothing outside this Organization
+// changes: the person's sessions and Keycloak user stay, because the same
+// person may belong to other Organizations. Returns 204 on success, also for a
+// user who is removed already (nothing is written or emitted then), 404 if the
+// uuid is unknown.
 func (h *Handler) HandleDeleteOrgUser(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := h.ResolveOrganization(w, r)
 	if !ok || !admitUserManager(h, w, r, tenant) {
@@ -365,17 +368,24 @@ func (h *Handler) HandleDeleteOrgUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if rec.State == store.UPSDeleted {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
 	// The Keycloak user delete is not done on the synchronous path: we
 	// record the deletion intent and emit the event so subscribers
 	// (billing, audit) can de-provision.
-	if err := h.authConfig.EndPerson(r.Context(), rec.Email); err != nil {
-		h.log.Error("org user delete: the person's sessions were not ended", "err", err)
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session-check-unavailable"})
-		return
-	}
 	rec.State = store.UPSDeleted
 	rec.UpdatedAt = time.Now().UTC()
-	_ = h.orgDeps.UserProvisionStore.Put(rec)
+	if err := h.orgDeps.UserProvisionStore.Put(rec); err != nil {
+		h.log.Error("org-users: the removal was not written", "uuid", uuidStr, "tenant", tenant.TenantID, "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{
+			"error":  "persist-failed",
+			"detail": "the user was not removed; try again",
+		})
+		return
+	}
 
 	if h.orgDeps.Events != nil {
 		_ = h.orgDeps.Events.EmitOrgUserDeleted(r.Context(), rec)
