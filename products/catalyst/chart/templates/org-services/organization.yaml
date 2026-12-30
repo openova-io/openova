@@ -120,6 +120,9 @@ spec:
             # a local Sovereign given none takes its own zone (global.sovereignFQDN), which its PowerDNS serves.
             - name: TENANT_PARENT_DOMAIN
               value: {{ .Values.orgServices.provisioning.tenantParentDomain | default (.Values.global.orgPoolDomains | default "" | splitList "," | first) | default (eq (.Values.global.orgDNS | default "central") "local" | ternary (.Values.global.sovereignFQDN | default "") "") | quote }}
+            # SEC-648: the Sovereign's own name, which no new Organization's zone is or holds.
+            - name: SOVEREIGN_FQDN
+              value: {{ .Values.global.sovereignFQDN | default "" | quote }}
             # SOV-330: the pool domains this Sovereign serves (global.orgPoolDomains), the only funnel picks honoured.
             - name: TENANT_POOL_DOMAINS
               value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary "" .Values.orgServices.provisioning.seededPoolDomains) | quote }}

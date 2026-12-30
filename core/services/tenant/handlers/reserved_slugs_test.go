@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgslug"
 )
 
 // createOrgAs posts body to CreateOrg as the signed-in user u-1. The Handler
@@ -32,24 +33,24 @@ func assertReserved(t *testing.T, slug string, rec *httptest.ResponseRecorder) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("slug %q: body is not JSON: %v: %s", slug, err, rec.Body.String())
 	}
-	if got["error"] != "slug is reserved" {
-		t.Fatalf("slug %q: error %q, want %q", slug, got["error"], "slug is reserved")
+	if !strings.HasPrefix(got["error"], "slug is reserved: ") {
+		t.Fatalf("slug %q: error %q, want %q", slug, got["error"], "slug is reserved: ")
 	}
 }
 
 // TestCreateOrg_SlugMgmtIsRefused: the slug mgmt is answered with HTTP 422
-// and the message "slug is reserved".
+// and a message that begins "slug is reserved: ".
 func TestCreateOrg_SlugMgmtIsRefused(t *testing.T) {
 	assertReserved(t, "mgmt", createOrgAs(t, `{"slug":"mgmt","name":"Mgmt"}`))
 }
 
-// TestCreateOrg_RefusesEveryReservedSlug: every word of reservedSlugs is
+// TestCreateOrg_RefusesEveryReservedSlug: every word of orgslug is
 // answered with HTTP 422, before the store is asked.
 func TestCreateOrg_RefusesEveryReservedSlug(t *testing.T) {
-	if len(reservedSlugs) < 60 {
-		t.Fatalf("reservedSlugs holds %d words, want at least 60", len(reservedSlugs))
+	if n := len(orgslug.Words()); n < 80 {
+		t.Fatalf("orgslug holds %d words, want at least 80", n)
 	}
-	for slug := range reservedSlugs {
+	for _, slug := range orgslug.Words() {
 		b, err := json.Marshal(map[string]string{"slug": slug, "name": "Reserved"})
 		if err != nil {
 			t.Fatal(err)
@@ -61,7 +62,7 @@ func TestCreateOrg_RefusesEveryReservedSlug(t *testing.T) {
 // TestValidTenantSlug_RefusesReserved: validTenantSlug is false for every
 // reserved word and stays true for an ordinary slug.
 func TestValidTenantSlug_RefusesReserved(t *testing.T) {
-	for slug := range reservedSlugs {
+	for _, slug := range orgslug.Words() {
 		if validTenantSlug(slug) {
 			t.Errorf("validTenantSlug(%q) = true for a reserved slug", slug)
 		}
@@ -69,6 +70,37 @@ func TestValidTenantSlug_RefusesReserved(t *testing.T) {
 	for _, slug := range []string{"acme-co", "bank-engineering", "mgmt-team"} {
 		if !validTenantSlug(slug) {
 			t.Errorf("validTenantSlug(%q) = false, want true", slug)
+		}
+	}
+}
+
+// TestCreateOrg_RefusesTheNameOfTheSovereign: a slug whose zone is the
+// Sovereign's own name is answered with HTTP 422 before the store is asked,
+// on the apps pool and on a pool domain the person picked.
+func TestCreateOrg_RefusesTheNameOfTheSovereign(t *testing.T) {
+	for _, h := range []*Handler{
+		{AppsParentDomain: "orgs.example", SovereignFQDN: "north.orgs.example"},
+		{AppsParentDomain: "apps.example", PoolDomains: []string{"orgs.example"}, SovereignFQDN: "north.orgs.example"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/tenant/orgs", strings.NewReader(`{"slug":"north","name":"North","parent_domain":".orgs.example"}`))
+		req = req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": "u-1"}))
+		rec := httptest.NewRecorder()
+		h.CreateOrg(rec, req)
+		assertReserved(t, "north", rec)
+	}
+}
+
+// TestCheckSlug_SaysAReservedSlugIsNotAvailable: the sign-up form learns it
+// before it is sent; the store is not asked.
+func TestCheckSlug_SaysAReservedSlugIsNotAvailable(t *testing.T) {
+	h := &Handler{AppsParentDomain: "orgs.example", SovereignFQDN: "north.orgs.example"}
+	for _, slug := range []string{"registry", "keycloak", "north"} {
+		req := httptest.NewRequest(http.MethodGet, "/tenant/check-slug/"+slug, nil)
+		req.SetPathValue("slug", slug)
+		rec := httptest.NewRecorder()
+		h.CheckSlug(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"available":false`) {
+			t.Errorf("slug %q: %d %s; want 200 available false", slug, rec.Code, rec.Body.String())
 		}
 	}
 }

@@ -301,6 +301,8 @@ func TestCreateOrganization_ValidationErrors(t *testing.T) {
 		{"bad-email", `{"subdomain":"acme","admin_email":"no-at"}`, 400},
 		{"byo-missing-domain", `{"subdomain":"acme","admin_email":"a@b.test","domain_mode":"byo"}`, 400},
 		{"bad-mode", `{"subdomain":"acme","admin_email":"a@b.test","domain_mode":"oops"}`, 400},
+		{"name-of-the-sovereign", `{"subdomain":"otech","admin_email":"a@b.test"}`, 422},
+		{"name-of-the-platform", `{"subdomain":"registry","admin_email":"a@b.test"}`, 422},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

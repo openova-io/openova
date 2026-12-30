@@ -92,7 +92,7 @@ spec:
                     # the Sovereign's realm: the slug also names the Organization's
                     # group there, and a sign-in reads such a name as that role.
                     # reservedSlugs in
-                    # core/services/tenant/handlers/handlers.go holds the same words
+                    # core/services/shared/orgslug/orgslug.go holds the same words
                     # without the provider words. scripts/check-reserved-slugs.py
                     # keeps the three files in step.
                     enum: [

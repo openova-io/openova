@@ -15,6 +15,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgslug"
 	"github.com/openova-io/openova/core/services/shared/respond"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -27,39 +28,6 @@ import (
 // anything but [a-z0-9-] opens a path-traversal vector. Issue #105 (extended).
 var tenantSlugRE = regexp.MustCompile(`^[a-z][a-z0-9-]{2,30}$`)
 
-// reservedSlugs are the slugs no Organization may take: platform names,
-// provider codes, retired zone codes, environment types, and every namespace
-// of the bootstrap kit, and the groups and roles of the Sovereign's realm (the
-// slug also names the Organization's group there). An Organization's slug names its namespace on the
-// host cluster, so a slug equal to a platform namespace would take that
-// namespace over. The words are those of the not.enum list of spec.slug in
-// products/catalyst/chart/crds/organization.yaml without the words that name
-// a cloud provider: the Organization kind refuses those on its own, and
-// shared code names no provider. scripts/check-reserved-slugs.py keeps both
-// lists in step with clusters/_template/bootstrap-kit/placement.yaml.
-var reservedSlugs = func() map[string]bool {
-	m := map[string]bool{}
-	for _, s := range strings.Fields(`
-		system flux crossplane catalyst gitea
-		oci aws gcp azure contabo
-		rtz dmz mgt mgmt prod stg uat dev poc
-		monitoring ingress default edge platform org-services
-		alloy ate-system axon catalyst-infra catalyst-system cert-manager chargeback cluster-autoscaler
-		cnpg cnpg-system coraza crossplane-system dragonfly external-dns
-		external-secrets-system falco flux-system grafana guacamole harbor
-		keycloak kube-system kyverno loki machine-ops mimir model-gateway model-serving nats-system newapi notification
-		oidc-gate openbao opentelemetry ops-records powerdns powerdns-admin reflector
-		reloader seaweedfs shared-data sigstore-system sso-bridge
-		tempo trivy-system valkey velero vllm vpa
-		admin catalyst-admin catalyst-developer catalyst-operator catalyst-owner catalyst-viewer
-		developer openova-users operator org-admin owner sovereign-admin sovereign-admins sovereign-ops
-		sovereign-viewers viewer
-	`) {
-		m[s] = true
-	}
-	return m
-}()
-
 // planSlug is the form an Organization's plan field is stored in: the slug
 // of a plan package of the committed offer, trimmed and lower-cased. A
 // caller that sends the package sku ("plan.m") is stored as its slug ("m").
@@ -70,9 +38,9 @@ func planSlug(planID string) string {
 }
 
 // validTenantSlug returns true iff s is a safe tenant slug that is not
-// reserved.
+// reserved for the platform.
 func validTenantSlug(s string) bool {
-	return tenantSlugRE.MatchString(s) && !reservedSlugs[s]
+	return tenantSlugRE.MatchString(s) && !orgslug.Reserved(s)
 }
 
 // Handler holds dependencies for tenant HTTP handlers.
@@ -120,6 +88,11 @@ type Handler struct {
 	// only when it is in this set, so a customer can provision a 2nd Org on a
 	// DIFFERENT served TLD instead of being collapsed onto AppsParentDomain.
 	PoolDomains []string
+
+	// SovereignFQDN is the Sovereign's own name (env SOVEREIGN_FQDN). No new
+	// Organization takes a slug whose zone is or holds it (orgslug.Refusal);
+	// empty refuses the words of the platform alone.
+	SovereignFQDN string
 
 	// DayTwoLocks serializes day-2 install/uninstall on a given tenant so
 	// concurrent callers see consistent tenant.Apps reads. Issue #110.
@@ -324,9 +297,9 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "slug and name are required")
 		return
 	}
-	// A reserved slug names a platform namespace (reservedSlugs).
-	if reservedSlugs[body.Slug] {
-		respond.Error(w, http.StatusUnprocessableEntity, "slug is reserved")
+	// A slug that names something of the platform is refused (orgslug).
+	if msg := orgslug.Refusal(body.Slug, resolveOrgParentDomain(h.AppsParentDomain, h.PoolDomains, body.ParentDomain), h.SovereignFQDN); msg != "" {
+		respond.Error(w, http.StatusUnprocessableEntity, "slug is reserved: "+msg)
 		return
 	}
 	// Slug becomes a DNS subdomain AND a filesystem path component in
@@ -1203,11 +1176,16 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 // Slug check (public)
 // ---------------------------------------------------------------------------
 
-// CheckSlug returns whether a slug is available.
+// CheckSlug returns whether a slug is available: not taken, and not refused by
+// orgslug on the Sovereign's apps pool.
 func (h *Handler) CheckSlug(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	if slug == "" {
 		respond.Error(w, http.StatusBadRequest, "slug is required")
+		return
+	}
+	if orgslug.Refusal(slug, h.AppsParentDomain, h.SovereignFQDN) != "" {
+		respond.OK(w, map[string]bool{"available": false})
 		return
 	}
 	available, err := h.Store.CheckSlugAvailable(r.Context(), slug)

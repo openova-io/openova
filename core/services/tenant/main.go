@@ -102,7 +102,9 @@ func main() {
 		// apps pool only, SOV-330) so CreateOrg can HONOR the funnel's
 		// chosen pool TLD instead of dropping it to AppsParentDomain.
 		PoolDomains: handlers.PoolDomainsFromEnv(),
-		DayTwoLocks: handlers.NewTenantLocks(),
+		// SEC-648: the Sovereign's own name is no Organization's zone.
+		SovereignFQDN: getEnv("SOVEREIGN_FQDN", ""),
+		DayTwoLocks:   handlers.NewTenantLocks(),
 	}
 	slog.Info("catalog client configured", "url", catalogURL)
 	slog.Info("provisioning URL configured", "url", provisioningURL)
