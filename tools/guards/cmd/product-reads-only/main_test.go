@@ -282,8 +282,8 @@ const (
 	agenityAt   = "products/agenity/chart/"
 	spawnerRule = "  - apiGroups: [\"\"]\n    resources: [pods]\n    verbs: [create, get, list, watch, delete]\n"
 	workspace   = "apiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: workspace\nspec:\n  template:\n    spec:\n      serviceAccountName: agenity\n      containers: [{name: main}]\n"
-	spawner     = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: spawner\nspec:\n  template:\n    spec:\n      serviceAccountName: spawner\n      containers: [{name: main}]\n"
-	spawnerBind = "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: spawner\nroleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: spawner}\nsubjects:\n  - kind: ServiceAccount\n    name: spawner\n"
+	spawner     = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: spawner\nspec:\n  template:\n    spec:\n      serviceAccountName: spawner-pods\n      containers: [{name: main}]\n"
+	spawnerBind = "apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: spawner\nroleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: spawner}\nsubjects:\n  - kind: ServiceAccount\n    name: spawner-pods\n"
 )
 
 // The chart of the agent workspace holds the one Role of the record, whole, and
@@ -322,14 +322,15 @@ func TestTheSpawnersRole(t *testing.T) {
 		{"a binding for the whole cluster", swap("kind: RoleBinding", "kind: ClusterRoleBinding"), 1, []string{"FAIL cluster-kind" + with + "ClusterRoleBinding spawner: ", "1 findings"}},
 		{"a binding to a ClusterRole", swap("kind: Role, name: spawner", "kind: ClusterRole, name: edit"), 1, []string{"FAIL cluster-ref" + with + "RoleBinding spawner: "}},
 		{"a binding to a Role the chart does not hold", swap("kind: Role, name: spawner", "kind: Role, name: elsewhere"), 1, []string{"FAIL separate-holder" + with + `RoleBinding spawner: the Role "elsewhere" is not in the chart`, "1 findings"}},
-		{"the account of the workspace", swap("    name: spawner\n", "    name: agenity\n"), 1, []string{"FAIL separate-holder" + with + `RoleBinding spawner: the account "agenity" never holds the Role`, "1 findings"}},
-		{"the account of the sign-in gate", swap("    name: spawner\n", "    name: {{ .Release.Name }}-gate\n"), 1, []string{`the account "g-p6-gate" never holds the Role`, "1 findings"}},
+		{"the account of the workspace", swap("    name: spawner-pods\n", "    name: agenity\n"), 1, []string{"FAIL separate-holder" + with + `RoleBinding spawner: the account "agenity" never holds the Role`, "1 findings"}},
+		{"the account of the sign-in gate", swap("    name: spawner-pods\n", "    name: {{ .Release.Name }}-gate\n"), 1, []string{`the account "g-p6-gate" never holds the Role`, "1 findings"}},
 		{"a second subject", twoSubjects(spawnerBind) + doc + theRole + doc + spawner, 1, []string{"FAIL separate-holder" + with + "RoleBinding spawner: 2 subjects", "2 findings"}},
-		{"every account of the namespace", swap("  - kind: ServiceAccount\n    name: spawner\n", "  - kind: Group\n    name: system:serviceaccounts\n"), 1, []string{`the subject Group "system:serviceaccounts" is no service account`, "1 findings"}},
-		{"an account of another namespace", swap("    name: spawner\n", "    name: spawner\n    namespace: elsewhere\n"), 1, []string{"is no service account of the release's namespace", "1 findings"}},
-		{"a second workload under the account", exact + doc + strings.Replace(spawner, "name: spawner", "name: screen", 1), 1, []string{`the account "spawner" runs ["Deployment spawner" "Deployment screen"], not one separate workload`, "1 findings"}},
+		{"every account of the namespace", swap("  - kind: ServiceAccount\n    name: spawner-pods\n", "  - kind: Group\n    name: system:serviceaccounts\n"), 1, []string{`the subject Group "system:serviceaccounts" is no service account`, "1 findings"}},
+		{"an account of another namespace", swap("    name: spawner-pods\n", "    name: spawner-pods\n    namespace: elsewhere\n"), 1, []string{"is no service account of the release's namespace", "1 findings"}},
+		{"an account the admission policy would not know", strings.ReplaceAll(exact, "spawner-pods", "spawner"), 1, []string{"FAIL separate-holder" + with + `RoleBinding spawner: the account "spawner" does not end in "-pods"`, "1 findings"}},
+		{"a second workload under the account", exact + doc + strings.Replace(spawner, "name: spawner\n", "name: screen\n", 1), 1, []string{`the account "spawner-pods" runs ["Deployment spawner" "Deployment screen"], not one separate workload`, "1 findings"}},
 		{"a StatefulSet under the account", swap("kind: Deployment", "kind: StatefulSet"), 1, []string{`runs ["StatefulSet spawner"], not one separate workload`, "1 findings"}},
-		{"no workload under the account", swap(doc+spawner, ""), 1, []string{`the account "spawner" runs [], not one separate workload`, "1 findings"}},
+		{"no workload under the account", swap(doc+spawner, ""), 1, []string{`the account "spawner-pods" runs [], not one separate workload`, "1 findings"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -383,6 +384,26 @@ func TestTheRepositoryCharts(t *testing.T) {
 	}
 	if want := "of 4 product charts"; !strings.Contains(out.String(), want) {
 		t.Errorf("output lacks %q:\n%s", want, out.String())
+	}
+}
+
+// The chart of the agent workspace is judged with its spawner switched on: the
+// one Role of the record and its binding are in a render, and pass.
+func TestTheSpawnerOfTheRepositoryIsRendered(t *testing.T) {
+	needTools(t)
+	dir := filepath.Join("..", "..", "..", "..", "products", "agenity", "chart")
+	docs, err := render(dir, filepath.Join("ci", "agent-pods-values.yaml"), map[string]bool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact, grants := exactRoles["products/agenity/chart"], 0
+	found := judgeHolder(docs, exact)
+	for _, o := range docs {
+		f, n := judge(o, nil, exact)
+		found, grants = append(found, f...), grants+n
+	}
+	if grants != 2 || len(found) != 0 {
+		t.Errorf("%d grant objects, want the Role and its RoleBinding; findings %v", grants, found)
 	}
 }
 

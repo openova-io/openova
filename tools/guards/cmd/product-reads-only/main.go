@@ -7,8 +7,9 @@
 // value or a named template can only hide a grant from a reader of the text.
 // Each product chart it holds (charts below) is rendered by
 // `helm template` once with the chart's default values and once with each test
-// value set of its ci folder (ci/*.yaml), as release g-p6 in namespace default;
-// yq reads every document of the output. Every Role, ClusterRole, RoleBinding
+// value set of its ci folder (ci/*.yaml), as release g-p6 in namespace default,
+// on a cluster with Cilium as a Sovereign is one (some charts refuse to render
+// a grant without its rules); yq reads every document of the output. Every Role, ClusterRole, RoleBinding
 // and ClusterRoleBinding, also an item of a List, is judged, and these fail,
 // hard zero:
 //
@@ -50,7 +51,8 @@
 // may start the pods of its agents through a separate spawner (ADR-0051,
 // condition 2). A Role of products/agenity/chart holds that one rule and
 // nothing beside it, a read included. The workload that talks to a person never
-// holds it: the binding names one service account, which runs one workload of
+// holds it: the binding names one service account with the ending -pods, by
+// which the admission policy agent-pods knows it, which runs one workload of
 // the chart, no StatefulSet, and is none of the accounts of the workspace, of
 // its sign-in gate or of the namespace's default.
 //
@@ -93,18 +95,20 @@ var admitted = map[string]map[string][]string{
 }
 
 // exactRole is the one Role a chart may hold: its only rule, as its rendered
-// JSON with sorted keys and sorted verbs, and the service accounts that never
-// hold it.
+// JSON with sorted keys and sorted verbs, the service accounts that never hold
+// it, and the ending of the name of the one that does.
 type exactRole struct {
-	rule  string
-	never []string
+	rule   string
+	never  []string
+	ending string
 }
 
 // exactRoles are the charts held to one whole Role, by chart folder.
 var exactRoles = map[string]*exactRole{
 	"products/agenity/chart": {
-		rule:  `{"apiGroups":[""],"resources":["pods"],"verbs":["create","delete","get","list","watch"]}`,
-		never: []string{"agenity", release + "-gate", "default"},
+		rule:   `{"apiGroups":[""],"resources":["pods"],"verbs":["create","delete","get","list","watch"]}`,
+		never:  []string{"agenity", release + "-gate", "default"},
+		ending: "-pods",
 	},
 }
 
@@ -251,7 +255,7 @@ func valueSets(dir string) ([]string, error) {
 // that is not an object fails the render. It marks in seen each grant kind a
 // template rendered.
 func render(dir, set string, seen map[string]bool) ([]obj, error) {
-	args := []string{"template", release, ".", "--namespace", namespace}
+	args := []string{"template", release, ".", "--namespace", namespace, "--api-versions", "cilium.io/v2"}
 	if set != "" {
 		args = append(args, "-f", set)
 	}
@@ -450,6 +454,8 @@ func judgeHolder(docs []obj, e *exactRole) []finding {
 				add("the subject %s %q is no service account of the release's namespace", text(subject, "kind"), account)
 			case slices.Contains(e.never, account):
 				add("the account %q never holds the Role", account)
+			case !strings.HasSuffix(account, e.ending):
+				add("the account %q does not end in %q: the admission policy would not know it", account, e.ending)
 			case len(by) != 1 || strings.HasPrefix(by[0], "StatefulSet "):
 				add("the account %q runs %q, not one separate workload", account, by)
 			}
