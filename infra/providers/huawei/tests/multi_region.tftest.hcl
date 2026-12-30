@@ -336,6 +336,10 @@ run "tier_b_two_regions_poc" {
     error_message = "NET-184: network_registry.regions[] must list the region codes of edge_addresses in order, each with the edgeAddress edge_addresses gives that code (the mock gives every EIP one address)."
   }
   assert {
+    condition     = jsonencode([for r in jsondecode(output.network_registry).regions : r.consoleAddress]) == jsonencode([for e in huaweicloud_vpc_eip.elb_console : e.address])
+    error_message = "network_registry must publish the address of each region's own console balancer (which region's is held by the source lines of run tier_b_two_regions_balancer_wiring)."
+  }
+  assert {
     condition     = output.load_balancer_ip == huaweicloud_vpc_eip.elb_primary[0].publicip[0].ip_address
     error_message = "NET-184: load_balancer_ip must be a gateway EIP's address (the mock gives every EIP one address; that it is index 0's is held by the source lines of run tier_b_two_regions_balancer_wiring)."
   }
@@ -3098,6 +3102,10 @@ run "tier_b_two_regions_console_isolation_off" {
     condition     = length(huaweicloud_elb_loadbalancer.primary) == 2 && length(huaweicloud_vpc_eip.elb_primary) == 2 && length(huaweicloud_elb_pool.https) == 2 && length(huaweicloud_elb_pool.http) == 2 && output.console_load_balancer_ip == ""
     error_message = "NET-184: without console isolation each of the two regions must keep its gateway balancer, address and two pools, and console_load_balancer_ip must be empty."
   }
+  assert {
+    condition     = alltrue([for r in jsondecode(output.network_registry).regions : r.consoleAddress == r.edgeAddress])
+    error_message = "Without console isolation the gateway serves the applications, so consoleAddress is the region's gateway address."
+  }
 }
 
 # NET-184 — which balancer a pool, listener and monitor hangs off. A plan's ids are
@@ -3205,6 +3213,10 @@ run "tier_b_two_regions_balancer_wiring" {
         "  edge_addresses = { for i, c in local.region_keys : c => huaweicloud_vpc_eip.elb_primary[i].address }" = 1
         "      load_balancer_ipv4 = huaweicloud_vpc_eip.elb_primary[0].publicip.0.ip_address"                    = 1
         "          edgeAddress     = local.edge_addresses[c]"                                                    = 1
+        "          consoleAddress  = local.console_addresses[c]"                                                 = 1
+      } : length([for l in split("\n", file("${path.module}/main.tf")) : l if l == want]) == n],
+      [for want, n in {
+        "  console_addresses = local.console_isolation_on ? { for i, c in local.region_keys : c => huaweicloud_vpc_eip.elb_console[i].address } : local.edge_addresses" = 1
       } : length([for l in split("\n", file("${path.module}/main.tf")) : l if l == want]) == n],
       [for want, n in {
         "  value       = huaweicloud_vpc_eip.elb_primary[0].publicip.0.ip_address" = 1

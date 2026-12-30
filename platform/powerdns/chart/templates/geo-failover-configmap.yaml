@@ -27,6 +27,7 @@ empty: a single-region Sovereign renders nothing.
   {{- end }}
   {{- $entries = append $entries (dict
       "hostname" (trimSuffix "." (toString $rec.hostname))
+      "door" (toString (default "edge" $rec.door))
       "regions" $rec.regions
       "ttl" (int (default $ttl $rec.ttl))
       "probePort" (int (default $port $rec.probePort))
@@ -43,7 +44,7 @@ data:
   entries.json: |
     {{ $entries | toJson }}
   # One LUA record per item, the regions in the item's order:
-  #   <hostname>.  <ttl>  IN  LUA  A  "ifportup(<probePort>, {{`{{'<edge of region 1>'}, {'<edge of region 2>'}}`}})"
+  #   <hostname>.  <ttl>  IN  LUA  A  "ifportup(<probePort>, {{`{{'<door of region 1>'}, {'<door of region 2>'}}`}})"
   records.txt: |
     {{- range $entry := $entries }}
     {{ $entry.hostname }}.  {{ $entry.ttl }}  IN  LUA  A  "ifportup({{ $entry.probePort }}, {{ "{" }}{{ range $j, $r := $entry.regions }}{{ if $j }}, {{ end }}{'{{ $r }}'}{{ end }}{{ "}" }})"

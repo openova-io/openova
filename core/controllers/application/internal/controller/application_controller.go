@@ -1299,6 +1299,34 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	if serr := render.SetListenerStage(deliveries, r.Cfg.OpenBaoListenerStage); serr != nil {
 		return r.markDegraded(ctx, app, ReasonRenderError, serr.Error())
 	}
+	// ADR-0027 R9: a name with a DNS item has one writer, bp-powerdns. The
+	// releases say so before they are committed, else external-dns adds a
+	// record of one region beside the item's.
+	dnsRegions := planRegionIDs
+	if fanoutOwnsInstall {
+		// The regions the fan-out delivers to, in the placement's order.
+		placed := make([]string, 0, len(plan.Regions))
+		for _, rp := range plan.Regions {
+			if id, rerr := r.Cfg.Regions.Canonical(rp.Name); rerr == nil {
+				placed = append(placed, id)
+			}
+		}
+		ids, rerr := fanoutRegionIDs(r.Cfg.Regions, perClusterFanout, placed)
+		if rerr != nil {
+			return r.markFailed(ctx, app, ReasonInvalid, fmt.Sprintf("DNS items: %v", rerr))
+		}
+		dnsRegions = ids
+	}
+	dnsDomain := orgPublicDomain(org, r.Cfg.SovereignFQDN)
+	held, herr := r.dnsItemsHoldNames(ctx, appDNSItems(appEndpoints, dnsDomain, "", dnsRegions), dnsRegions)
+	if herr != nil {
+		return r.markDegraded(ctx, app, ReasonGiteaError, fmt.Sprintf("DNS items: %v", herr))
+	}
+	if held {
+		if werr := render.SetRouteDNSWriter(deliveries); werr != nil {
+			return r.markDegraded(ctx, app, ReasonRenderError, werr.Error())
+		}
+	}
 	files, ferr := topo.RegionFiles(deliveries)
 	if ferr != nil {
 		return r.markDegraded(ctx, app, ReasonRenderError, ferr.Error())
@@ -1331,17 +1359,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	}
 
 	// 9b'. ADR-0027 R9 — the DNS items of the Application: one per name
-	//      when it is placed in two or more regions, the Primary the region
+	//      below the public domain of its Organization when it is placed in two or more regions, the Primary the region
 	//      files name first, in the one file of the fleet repository that
 	//      bp-powerdns reads. A placement of one region removes them.
 	dnsPrimary := ""
-	if len(planRegionIDs) > 0 {
-		dnsPrimary = planRegionIDs[0]
+	if len(dnsRegions) > 0 {
+		dnsPrimary = dnsRegions[0]
 	}
 	if governed {
-		dnsPrimary = r.filesPrimary(ctx, orgSlug, tenantRepo, tenantBranch, regionfile.OrgLayout, app.GetName(), planRegionIDs)
+		dnsPrimary = r.filesPrimary(ctx, orgSlug, tenantRepo, tenantBranch, regionfile.OrgLayout, app.GetName(), dnsRegions)
 	}
-	if err := r.syncDNSItems(ctx, app.GetNamespace()+"/"+app.GetName(), appDNSItems(appEndpoints, dnsPrimary, planRegionIDs), true); err != nil {
+	dnsNote, err := r.syncAppDNSItems(ctx, app.GetNamespace()+"/"+app.GetName(), appDNSItems(appEndpoints, dnsDomain, dnsPrimary, dnsRegions), dnsRegions)
+	if err != nil {
 		if errors.Is(err, errRegionFileMoved) {
 			return err // requeue (backoff) and read the file again
 		}
@@ -1542,6 +1571,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		}
 	}
 	regionStatuses = withRegionServing(regionStatuses, serving)
+	if dnsNote != "" {
+		finalMessage = strings.TrimPrefix(finalMessage+"; "+dnsNote, "; ")
+	}
 	su := statusUpdate{
 		Phase:         finalPhase,
 		PrimaryRegion: plan.PrimaryRegion,

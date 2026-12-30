@@ -87,7 +87,7 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 	}
 	ok = r.step("D0", "D0.2", identity, func(ev Evidence) error {
 		var keys []string
-		known := map[string][]string{}
+		known, published, unpublished := map[string][]string{}, map[string][]string{}, []string{}
 		for _, reg := range r.regions() {
 			key, ips, err := regionIdentity(ctx, reg)
 			if err != nil {
@@ -97,6 +97,9 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 				return fmt.Errorf("both kubeconfigs report region %s — they point at the same cluster", key)
 			}
 			keys, known[key] = append(keys, key), ips
+			if published[key], err = regionAddresses(ctx, reg); err != nil {
+				unpublished = append(unpublished, err.Error())
+			}
 		}
 		if r.cfg.RegionA != "" && r.cfg.RegionA != keys[0] {
 			return fmt.Errorf("--region-a %s but kubeconfig-a is region %s", r.cfg.RegionA, keys[0])
@@ -169,8 +172,10 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 			return err
 		}
 		if len(m) == 0 {
-			m = known
-			ev["region_ips_source"] = TEMPORARY + ": CILIUM_LB_IPAM_CIDRS of the bootstrap variables per region (override: ACCEPT_REGION_IPS)"
+			m, ev["region_ips_source"] = chooseRegionIPs(published, known)
+			if len(unpublished) > 0 {
+				ev["region_ips_not_published"] = unpublished
+			}
 		} else {
 			ev["region_ips_source"] = "ACCEPT_REGION_IPS"
 		}

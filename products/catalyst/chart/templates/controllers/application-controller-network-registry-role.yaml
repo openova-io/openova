@@ -1,0 +1,39 @@
+{{- /*
+Namespace-scoped Role + RoleBinding letting application-controller READ the
+network registry, flux-system/sovereign-network-registry (CTL-824).
+
+The controller writes the DNS item of an Application placed in more than one
+region only when every one of its regions publishes the address of its console
+door there (controller/dns_items.go). One read by name, no watch.
+*/ -}}
+{{- if .Values.controllers.application.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "controllers.fullname" "application" }}-network-registry
+  namespace: flux-system
+  labels:
+    {{- include "controllers.labels" (dict "name" "application" "root" .) | nindent 4 }}
+rules:
+  # The network registry, by name. Read only: provisioning publishes it.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["sovereign-network-registry"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "controllers.fullname" "application" }}-network-registry
+  namespace: flux-system
+  labels:
+    {{- include "controllers.labels" (dict "name" "application" "root" .) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "controllers.fullname" "application" }}-network-registry
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "controllers.fullname" "application" }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
