@@ -21,7 +21,9 @@ written by that account in ate-system may be:
 The lists are the shape the Substrate v1.0.0 writes
 (cmd/atecontroller/internal/controllers/workerpool_apply.go); a version that
 adds a volume adds it here. Not held: the account can still delete Deployments
-of ate-system, and scale one.
+of ate-system, and scale one; and a Deployment with the label that exempts the
+network agent from the engine's webhook (config.webhooks.objectSelector of
+platform/kyverno) is not judged.
 
 Only the requests of that account are judged, so nothing else in ate-system
 changes. The verdict needs the requester, which a background scan does not

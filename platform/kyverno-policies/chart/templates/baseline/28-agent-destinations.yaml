@@ -38,7 +38,10 @@ Prompts and descriptions of agents are text and are not judged.
 
 What it cannot see: a Service with no selector in the own namespace whose
 hand-written endpoints map another port to another controller's Pod. No role
-the platform gives an Organization writes endpoints.
+the platform gives an Organization writes endpoints. Nor an object with the
+label that exempts the network agent from the engine's webhook
+(config.webhooks.objectSelector of platform/kyverno): the engine is not asked
+about it, whoever wrote it.
 
 The action is a FIXED Deny, not the bootstrap-window helper: nothing of the
 kit writes such an address, so nothing of an installation is refused. An object
