@@ -7,17 +7,31 @@ name: release-gate
 # line with its facts when its job ready ends; the gate runs alone too, against an installation that already runs.
 #   store  the flight store (ownci flight, /dev/shm/ownci-train/flight) is bound to the run that began it, and the gate
 #          reads it as the run flight_run names: a store another run began refuses the dispatch, and so does a store
-#          that names another deployment, candidate or label, or that keeps the flight of a wipe that installed nothing
+#          that holds any other fact than this dispatch names (deployment, candidate, label, capabilities, hours, ...; a
+#          fact it does not hold is one the dispatch must not name), or that keeps the flight of a wipe that installed nothing
 #          (its resume needs it). A store without those facts is a gate alone: a person began it (ownci flight begin
 #          -run <run>), put the region kubeconfigs in it (base64, ownci flight put -run <run> -name kubeconfig-a and
 #          kubeconfig-b) and the parent kubeconfig at /dev/shm/ownci-train/parent-kubeconfig, and dispatches with
-#          flight_run=<run>.
+#          flight_run=<run> and no part. Only a dispatch with part=one or part=two also needs the gate's mailbox file,
+#          /dev/shm/ownci-train/owner-mailbox (docs/RUNBOOKS.md section 2.32); a whole run starts without it.
+#          Once the store is accepted this job shreds the parent kubeconfig: the runner gave the run its
+#          value before the first job, and nothing reads the file again, whatever becomes of the run.
 #   gate   foundation-gate.yaml, execution parent; its live job is bounded to live_minutes so that the whole run ends
 #          inside the runner's limit of this workflow (timeout=12h, scripts/ci-runner/push-run.txt) and the job end runs.
-#   end    when the store was this dispatch's: the parent kubeconfig is shredded and the flight store ended (ownci flight
-#          end, every fact overwritten first), also when the gate fails.
+#   The two parts (docs/RUNBOOKS.md section 0.9): part=one inside the pause before the release seals a partial record in the store,
+#          part=two judges the end after it and writes the one record. The store refuses a whole run of an installation that
+#          is judged in two parts, a second part one, a part one without a store, either part as a discovery run, and a
+#          part two that comes without part one or too early.
+#   end    when the store was this dispatch's: the gate's mailbox file is shredded and the flight store
+#          ended (ownci flight end, every fact overwritten first), also when the gate fails. Only a sealed part one keeps
+#          them, for part two, and so does a part one that ended before its suite began (part_one_began) or a part two
+#          that ended before it opened the sealed record (part_two_began). What no dispatch ever ends, the runner ends:
+#          a login or the mailbox file older than 72 hours is shredded by the machine's own timer (ownci flight expire).
+#   A run that is KILLED never reaches the job end. After a killed part one that had begun, another part one is refused:
+#          it changed the installation, and one installation is judged once. After a killed part two another one is
+#          accepted: part two only reads and judges, and the one record is committed once (a second is refused there).
 # The secrets are the files scripts/ci-runner/push-secrets.txt names for this workflow by name; a missing file refuses
-# the run before any job starts (ownci secrets). The session is not one of them: the gate mints its own. The use of
+# the run before any job starts (ownci secrets); part two is not given the parent kubeconfig and starts without it. The session is not one of them: the gate mints its own. The use of
 # ACCEPTANCE_PARENT_KUBECONFIG (FND-079) is kept to the workflows of the list of scripts/check-gate-parent-access.py.
 
 on:
@@ -61,6 +75,14 @@ on:
         description: "Run the child walk of gate check SOV-G15, which creates a second Sovereign. Its worst case (750 minutes) does not fit into this workflow's live_minutes: a run cut off by them writes no record."
         type: boolean
         default: false
+      part:
+        description: "The part of the judgment, as the flight printed it: one (inside the pause before the release) or two (after it). Empty: a whole run."
+        type: choice
+        options: ['', one, two]
+        default: ''
+      hold_hours:
+        description: "The hours of the pause the flight asked for (releaseAfterHours of its request), as it printed them. Needed with part; empty for an installation without a pause."
+        default: ''
 
 permissions:
   contents: read
@@ -88,19 +110,35 @@ jobs:
           ID: ${{ inputs.deployment_id }}
           CANDIDATE_ID: ${{ inputs.candidate_id }}
           LABEL: ${{ inputs.env }}
+          PART: ${{ inputs.part }}
+          HOLD_HOURS: ${{ inputs.hold_hours }}
+          CAPABILITIES: ${{ inputs.capabilities }}
+          PREVIOUS_ID: ${{ inputs.previous_deployment_id }}
+          PREVIOUS_ORPHANS: ${{ inputs.previous_wipe_orphans }}
+          PREFLIGHT: ${{ inputs.preflight }}
+          NODES: ${{ inputs.nodes_requested }}
+          PROVIDERS: ${{ inputs.providers_requested }}
+          DISCOVERY: ${{ inputs.discovery }}
         run: |
           set -uo pipefail
           t=$(mktemp -d); trap 'rm -rf -- "$t"' EXIT
           rc=0; alone=false
-          for pair in "deployment_id=$ID" "candidate_id=$CANDIDATE_ID" "env=$LABEL"; do
+          # The deployment first: a store without it is a gate alone, which has no flight to be compared with.
+          for pair in "deployment_id=$ID" "candidate_id=$CANDIDATE_ID" "env=$LABEL" "hold_hours=$HOLD_HOURS" "capabilities=$CAPABILITIES" \
+            "previous_deployment_id=$PREVIOUS_ID" "previous_wipe_orphans=$PREVIOUS_ORPHANS" "preflight=$PREFLIGHT" \
+            "nodes_requested=$NODES" "providers_requested=$PROVIDERS"; do
             name=${pair%%=*}; want=${pair#*=}
-            ownci flight get -store "$OWNCI_FLIGHT_STORE" -run "$FLIGHT_RUN" -name "$name" -to "$t/$name" 2> "$t/err"; r=$?
+            r=0 # the runner's shell stops at a command that fails: every answer of ownci is kept, never left to it
+            ownci flight get -store "$OWNCI_FLIGHT_STORE" -run "$FLIGHT_RUN" -name "$name" -to "$t/$name" 2> "$t/err" || r=$?
             case "$r" in
               0) have=$(cat "$t/$name")
                  if [ "$have" != "$want" ]; then
                    echo "::error::The flight store holds $name $have and this dispatch names ${want:-none}: it is the store of another flight, refused. Dispatch the gate that flight printed, or end its store (ownci flight end) once it is not needed."; rc=1
                  fi ;;
-              3) [ "$name" != deployment_id ] || alone=true ;;
+              3) [ "$name" != deployment_id ] || alone=true
+                 if [ "$alone" = false ] && [ -n "$want" ]; then
+                   echo "::error::This dispatch names $name $want and the flight handed over none: refused. Dispatch the gate that flight printed."; rc=1
+                 fi ;;
               2) cat "$t/err"; echo "::error::The flight store $OWNCI_FLIGHT_STORE is not the store of run $FLIGHT_RUN (another run began it, or it is bad): refused. Dispatch the gate that flight printed, or end its store (ownci flight end) once it is not needed."; exit 1 ;;
               *) cat "$t/err"; echo "::error::The flight store $OWNCI_FLIGHT_STORE cannot be read (exit $r): refused."; exit 1 ;;
             esac
@@ -108,8 +146,44 @@ jobs:
           if [ "$alone" = true ] && compgen -G "$OWNCI_FLIGHT_STORE/flight-*.body.json" > /dev/null; then
             echo "::error::The flight store keeps the flight of a wipe that installed nothing (its resume needs it) and no installation: refused. Resume that flight (docs/RUNBOOKS.md section 0.8), or end its store (ownci flight end) once it is not needed."; rc=1
           fi
+          # The parts of the judgment. fact reads one fact into v: empty when the store does not hold it.
+          fact() {
+            v="" r=0; ownci flight get -store "$OWNCI_FLIGHT_STORE" -run "$FLIGHT_RUN" -name "$1" -to "$t/$1" 2> "$t/err" || r=$?
+            case "$r" in 0) v=$(cat "$t/$1") ;; 3) ;; *) cat "$t/err"; echo "::error::The flight store does not give $1 (exit $r): refused."; exit 1 ;; esac
+          }
+          fact part; two_parts=$v
+          fact partial_sha256; sealed=$v
+          fact hold_until; until=$v
+          fact part_one_began; began=$v
+          case "$PART" in
+            '') [ -z "$two_parts" ] || { echo "::error::This installation pauses before its release and is judged in two parts: dispatch part=one inside the pause, then part=two. A whole run is refused."; rc=1; } ;;
+            one)
+              [ -d "$OWNCI_FLIGHT_STORE" ] || { echo "::error::part=one and there is no flight store: part one seals its record there, so nothing it judges could be kept. A part one that began and did not seal has ended it, and that installation is not judged; a gate alone begins one first (ownci flight begin). Nothing is judged."; rc=1; }
+              [ "$DISCOVERY" != true ] || { echo "::error::discovery=true with part=one: a discovery run does not wait for the pause and never seals, so this installation could not be judged after it. Dispatch part one without it."; rc=1; }
+              [ "$alone" = true ] || [ "$two_parts" = one ] || { echo "::error::This flight asked for no pause before the release: there is no part one. Dispatch the gate that flight printed."; rc=1; }
+              if [ -n "$sealed" ]; then
+                echo "::error::Part one of this installation is sealed already: one installation gives one record. Dispatch part=two."; rc=1
+              elif [ -n "$began" ]; then
+                echo "::error::Part one of this installation began at $began and its run was cut before it sealed: one installation is judged once, so this one is not judged. Shred $KEYS/parent-kubeconfig and $KEYS/owner-mailbox, end the store (ownci flight end) and fly again."; rc=1
+              fi ;;
+            two)
+              [ "$DISCOVERY" != true ] || { echo "::error::discovery=true with part=two: a discovery run is never committed, and part two writes the one record that is. Dispatch part two without it."; rc=1; }
+              if [ -z "$sealed" ] || ! end=$(date -u -d "$until" +%s 2> /dev/null); then
+                echo "::error::The store holds no sealed part one: there is no part two without it."; rc=1
+              elif left=$(( (end - $(date +%s)) / 60 )); [ "$left" -gt 240 ]; then
+                echo "::error::The pause ends at $until, in $left minutes, and part two waits 7 hours at most for the whole end of the cutover: dispatch it from 240 minutes before that time on. Nothing is changed."; rc=1
+              fi ;;
+            *) echo "::error::The part is one, two or empty, not $PART."; rc=1 ;;
+          esac
           [ "$rc" != 0 ] || if [ "$alone" = true ]; then echo "A gate alone: the store holds no flight's facts."; else echo "The gate of the flight of deployment $ID."; fi
           exit "$rc"
+      # The parent kubeconfig can wipe an installation. The runner read it into the run before this job began, so the file has
+      # done its work: gone here, it is gone after a success, a failure, a cancelled and a killed run, and through the pause.
+      # A refused store never gets here: the file is then another flight's.
+      - name: Shred the parent kubeconfig
+        run: |
+          f="$KEYS/parent-kubeconfig"
+          [ ! -e "$f" ] || shred -fu -- "$f" || { echo "::error::$f is not shredded: the gate does not start"; exit 1; }
 
   gate:
     name: gate run
@@ -134,20 +208,24 @@ jobs:
       execution: parent
       discovery: ${{ inputs.discovery }}
       child_walk: ${{ inputs.child_walk }}
+      part: ${{ inputs.part }}
+      hold_hours: ${{ inputs.hold_hours }}
+      flight_run: ${{ inputs.flight_run }}
       # store 10 + unit 20 + candidate 60 + addresses 60 + outside 10 + live 540 + end 10 = 710 minutes, inside the
-      # runner's 12 hours: past them the runner kills the run and the job end would not shred the parent kubeconfig.
+      # runner's 12 hours: past them the runner kills the run and the job end would not end the flight store.
       live_minutes: 540
     # By name, never inherited: the runner gives this workflow only the secrets push-secrets.txt names for it.
     secrets:
       ACCEPTANCE_KUBECONFIG_A: ${{ secrets.ACCEPTANCE_KUBECONFIG_A }}
       ACCEPTANCE_KUBECONFIG_B: ${{ secrets.ACCEPTANCE_KUBECONFIG_B }}
       ACCEPTANCE_PARENT_KUBECONFIG: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
+      ACCEPTANCE_OWNER_MAILBOX: ${{ secrets.ACCEPTANCE_OWNER_MAILBOX }}
       RELEASE_WRITER_KEY: ${{ secrets.RELEASE_WRITER_KEY }}
       BASTION_HARBOR_ROBOT_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
       OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}
 
   end:
-    name: shred the parent kubeconfig and end the flight store (also when the gate fails)
+    name: shred the mailbox file and end the flight store (also when the gate fails)
     needs: [store, gate]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && needs.store.result == 'success' }}
     runs-on: ubuntu-latest
@@ -156,9 +234,35 @@ jobs:
       contents: read
     steps:
       # A store refused by the job store is another flight's: this job does not run and leaves it to that flight's gate.
-      - name: Shred the parent kubeconfig and end the flight store
+      - name: Shred the mailbox file and end the flight store
+        env:
+          FLIGHT_RUN: ${{ inputs.flight_run }}
+          PART: ${{ inputs.part }}
         run: |
           rc=0
-          [ ! -e "$KEYS/parent-kubeconfig" ] || shred -fu -- "$KEYS/parent-kubeconfig" || { echo "::error::$KEYS/parent-kubeconfig is not shredded"; rc=1; }
+          held() { ownci flight get -store "$OWNCI_FLIGHT_STORE" -run "$FLIGHT_RUN" -name "$1" -to "$RUNNER_TEMP/$1" 2> /dev/null && rm -f "$RUNNER_TEMP/$1"; }
+          # A net: the job store shreds the parent kubeconfig, and the jobs of the gate and part two their copies.
+          for f in "$KEYS/parent-kubeconfig" "$KEYS/run/gate" "$KEYS/part-two"; do
+            [ ! -e "$f" ] || find "$f" -type f -exec shred -fu -- {} + || { echo "::error::$f is not shredded"; rc=1; }
+          done
+          # A part one that is sealed keeps them for part two (the store refused a part one when one was sealed before
+          # this run, so a sealed record here is this run's). Every other end, part two's too, leaves nothing.
+          if [ "$PART" = one ] && held partial_record; then
+            echo "Part one is sealed: the flight store and the mailbox file stay for part two, which shreds them."
+            exit "$rc"
+          fi
+          # The same for a part one that ended before its suite began (a checkout failed, and the runner plays the run again):
+          # nothing is judged yet, and without the store nothing could be.
+          if [ "$PART" = one ] && ! held part_one_began; then
+            echo "Part one ended before it began to judge: the flight store and the mailbox file stay. Lay the parent kubeconfig down again and dispatch part one again (the runner's own second play of this run needs neither)."
+            exit "$rc"
+          fi
+          # A part two whose first jobs failed or were cancelled has judged nothing: it can be dispatched again.
+          if [ "$PART" = two ] && held partial_record && ! held part_two_began; then
+            echo "Part two ended before it opened the sealed record of part one: the flight store and the mailbox file stay. Dispatch part two again."
+            exit "$rc"
+          fi
+          f=owner-mailbox # who reads it can sign in as the installation's owner
+          [ ! -e "$KEYS/$f" ] || shred -fu -- "$KEYS/$f" || { echo "::error::$KEYS/$f is not shredded"; rc=1; }
           ownci flight end -store "$OWNCI_FLIGHT_STORE" || { echo "::error::The flight store $OWNCI_FLIGHT_STORE is not ended"; rc=1; }
           exit "$rc"

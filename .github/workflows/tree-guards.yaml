@@ -12,7 +12,7 @@
 # tools/guards (set up from its go.mod, before the steps of its guards), bash and git, and
 # the Helm of the release for cronjob-jobs, edge-hosts, kit-policies, release-image-list, kit-spc-depends and chart-strict-yaml, which render the kit (the yq and jq of the
 # runner; kit-policies also the kubectl of the runner, for its kustomize, and the Kyverno CLI of the
-# engine, which it installs), the kubectl and yq of the runner for the tests of release-cut (the local pack) and of chart-strict-yaml (kustomize), the Helm of blueprint-release.yaml for release-own-tree and product-reads-only (which renders the product charts, with the yq of the runner), and nothing else. A guard that needs another tool (Node), the Go of another module (but
+# engine, which it installs), the kubectl and yq of the runner for the tests of release-cut (the local pack) and of chart-strict-yaml (kustomize), the Helm of blueprint-release.yaml for release-own-tree, product-reads-only (which renders the product charts, with the yq of the runner) and product-rights (which renders the Catalyst chart, with the same yq), and nothing else. A guard that needs another tool (Node), the Go of another module (but
 # release-image-list, a test of the release builder that needs the render of the kit) or a secret, or that reads the pull request itself, runs elsewhere: go-lint.yaml,
 # console-lint.yaml, check-lock-stages.yaml, redact-guard.yml, pull-request-guards.yaml.
 #
@@ -583,6 +583,11 @@ jobs:
       - name: 'release-image-list | No switch of the kit adds an image the release lacks'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd core/cmd/sovereign-ops && KIT_CHART_DEPS=required go test -count=1 -run TestNoSwitchOfTheKitAddsAnImageTheReleaseLacks ./internal/releasebuild
+      # The same list against every image that a chart of the kit or the catalog, a choice of a
+      # Blueprint's configSchema, a values file or a manifest in Go code can make a node pull.
+      - name: 'release-image-list | The release lists every image an installation can pull'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd core/cmd/sovereign-ops && KIT_CHART_DEPS=required go test -count=1 -run TestTheReleaseListsEveryImageAnInstallationCanPull ./internal/releasebuild
       # kit-spc-depends renders every kit (the shared kit and each pack's own) at the values of
       # each pack that applies it, in both region roles, under the same Helm and on the same
       # dependency builds; it refuses a release that renders a SecretProviderClass without an edge
@@ -614,8 +619,8 @@ jobs:
       # release-own-tree runs the dependency build of the release, whose two paths are Helm's,
       # so it sets up the Helm of blueprint-release.yaml (the guard stops on another version;
       # in `go test ./...` above, its two tests that need it skip, here they must run).
-      # Of the steps after it, only product-reads-only also runs helm (it renders the product
-      # charts with this Helm, and its tests that need helm run there, never skip).
+      # Of the steps after it, only product-reads-only and product-rights also run helm (they
+      # render charts with this Helm, and their tests that need helm run there, never skip).
       - name: 'release-own-tree | Set up the Helm of the release'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
@@ -645,6 +650,12 @@ jobs:
       - name: 'pinned-sources | Every file a pin test reads runs the workflow of that test when it changes'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/pinned-sources
+      - name: 'registry-asks | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/registry-asks
+      - name: 'registry-asks | Every place that talks to a registry about an image is listed, and a check asks through the one helper'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/registry-asks
       - name: 'acceptance-tools | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/acceptance-tools
@@ -825,12 +836,28 @@ jobs:
       - name: 'chart-strict-yaml | No published chart renders a manifest in which a mapping key stands twice, at its defaults, its own value files and the values of the kit'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/chart-strict-yaml
+      - name: 'product-rights | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && PRODUCT_RIGHTS_TOOLS=required go test -count=1 ./cmd/product-rights
+      - name: 'product-rights | The rights of the door of the products that the chart puts in force are those of the one rights file, two for each product and no third'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/product-rights
       - name: 'api-format | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/api-format
       - name: 'api-format | Every Go file of the control-plane API that the change touches is in the form of gofmt'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/api-format --base HEAD^1
+      - name: 'ratchet-slack | Tests of the command (two changes that lower the same count join without a conflict, for every ratchet)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/ratchet-slack
+      - name: 'ratchet-slack | On main, no baseline entry stands above its count for more than a day'
+        if: ${{ !cancelled() && github.event_name == 'push' }}
+        run: |
+          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+            git fetch --quiet --shallow-since='3 days ago' origin "$GITHUB_SHA"
+          fi
+          cd tools/guards && go run ./cmd/ratchet-slack --max-age 24h
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |

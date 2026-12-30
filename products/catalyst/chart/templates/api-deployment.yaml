@@ -1071,6 +1071,10 @@ spec:
             # value agentTokens.callers.
             - name: CATALYST_AGENT_TOKEN_CALLERS
               value: {{ .Values.agentTokens.callers | quote }}
+            # CATALYST_PRODUCT_RIGHTS — the two rights of each product at the
+            # products' door (SEC-635), as JSON. The value productDoor.
+            - name: CATALYST_PRODUCT_RIGHTS
+              value: {{ .Values.productDoor | toJson | quote }}
             # CATALYST_OPENBAO_ADDR (#3374) — in-cluster OpenBao address for
             # the bare-URL SSO shim (HandleOpenBaoSSOInit). The shim calls
             # ONLY the unauthenticated /v1/auth/oidc/oidc/auth_url login-flow

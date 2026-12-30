@@ -12,7 +12,9 @@
 // the file, each literal with the number of lines that hold it, a class and a
 // reason. The document and test tier (Markdown and text files, the docs/
 // folder, tests and fixtures) may hold at most the number of lines that
-// baseline.yaml writes for each file, and that number only falls. A file below
+// baseline.yaml writes for each file, and that number only falls. A count above
+// what the tree holds passes in both files with one "slack" line that says by
+// how much; cmd/ratchet-slack keeps that room short. A file below
 // a chart's templates folder is code whatever its folders are named: Helm
 // renders templates/tests/ into every installation.
 //
@@ -36,9 +38,7 @@
 //	unregistered  a code file holds a literal and has no entry, its entry does
 //	              not list the literal, or more lines hold the literal than the
 //	              entry counts (the line named is the first of the excess)
-//	stale         an entry lists a literal the file no longer holds, counts more
-//	              lines than hold it, or names a file that is gone, holds none
-//	              or is not code
+//	stale         an entry names a file that is a document or a test
 //	register      an entry repeats a file, lacks its literals or its reason,
 //	              counts a literal on fewer than one line, or names an unknown
 //	              class
@@ -61,10 +61,9 @@
 //	decision      (with -base) the body names a decision record that the base
 //	              does not hold, or one that is not accepted
 //	baseline      a document or test holds more lines with a literal than its
-//	              baseline, or fewer without the baseline lowered, or holds one
-//	              without a baseline line; a baseline line names a file that
-//	              holds none; (with -base) a baseline line is above the base's
-//	              or is new to it
+//	              baseline, or holds one without a baseline line; a baseline
+//	              line names a code file; (with -base) a baseline line is above
+//	              the base's or is new to it
 //
 // Usage:
 //
@@ -208,8 +207,9 @@ func run(args []string, out, errw io.Writer) int {
 		return 2
 	}
 	var findings []string
-	findings = append(findings, judgeRegister(tree, t, reg)...)
-	findings = append(findings, judgeBaseline(t, bl)...)
+	regFails, slack := judgeRegister(tree, t, reg)
+	blFails, blSlack := judgeBaseline(t, bl)
+	findings = append(append(findings, regFails...), blFails...)
 	if *base != "" {
 		c := change{root: *root, base: *base, head: *head, bodyFile: *bodyFile, out: out}
 		more, err := c.judge(t, reg, bl)
@@ -218,6 +218,11 @@ func run(args []string, out, errw io.Writer) int {
 			return 2
 		}
 		findings = append(findings, more...)
+	}
+	slack = append(slack, blSlack...)
+	sort.Strings(slack)
+	for _, s := range slack {
+		say(out, "installation-literals: %s\n", s)
 	}
 	sort.Strings(findings)
 	for _, f := range findings {
@@ -708,8 +713,12 @@ func sortedKeys[V any](m map[string]V) []string {
 	return ks
 }
 
-func judgeRegister(tree fs.FS, t scanned, reg []entry) []string {
-	var fails []string
+// room is the line of an entry that allows more than the tree holds.
+func room(file, entry string, have, allowed int) string {
+	return fmt.Sprintf("slack %s: %s: at %d, baseline %d, room %d", file, entry, have, allowed, allowed-have)
+}
+
+func judgeRegister(tree fs.FS, t scanned, reg []entry) (fails, slack []string) {
 	byFile := map[string]entry{}
 	for _, e := range reg {
 		if _, ok := byFile[e.File]; ok {
@@ -735,23 +744,15 @@ func judgeRegister(tree fs.FS, t scanned, reg []entry) []string {
 		case h == nil && !isCode(e.File):
 			fails = append(fails, fmt.Sprintf("stale %s: the file is a document or a test; its count belongs in the baseline", e.File))
 			continue
-		case h == nil && exists(tree, e.File):
-			fails = append(fails, fmt.Sprintf("stale %s: the file holds no literal; remove the entry", e.File))
-			continue
 		case h == nil:
-			fails = append(fails, fmt.Sprintf("stale %s: the file is gone; remove the entry", e.File))
-			continue
+			h = &held{code: true}
 		case !h.code:
 			fails = append(fails, fmt.Sprintf("stale %s: the file is a document or a test; its count belongs in the baseline", e.File))
 			continue
 		}
 		for _, s := range sortedKeys(e.Literals) {
-			n, got := e.Literals[s], h.count[s]
-			switch {
-			case got == 0:
-				fails = append(fails, fmt.Sprintf("stale %s: the entry lists %q, which the file no longer holds", e.File, s))
-			case got < n:
-				fails = append(fails, fmt.Sprintf("stale %s: %q stands on %d lines, below the register's %d: lower the count to %d", e.File, s, got, n, got))
+			if n, got := e.Literals[s], h.count[s]; got < n {
+				slack = append(slack, room(registerPath, fmt.Sprintf("%s %q", e.File, s), got, n))
 			}
 		}
 		fails = append(fails, judgeClass(tree, e, h, byFile)...)
@@ -775,7 +776,7 @@ func judgeRegister(tree fs.FS, t scanned, reg []entry) []string {
 			}
 		}
 	}
-	return fails
+	return fails, slack
 }
 
 func judgeClass(tree fs.FS, e entry, h *held, byFile map[string]entry) []string {
@@ -810,8 +811,7 @@ func judgeClass(tree fs.FS, e entry, h *held, byFile map[string]entry) []string 
 	return fails
 }
 
-func judgeBaseline(t scanned, bl baseline) []string {
-	var fails []string
+func judgeBaseline(t scanned, bl baseline) (fails, slack []string) {
 	for _, p := range bl.dup {
 		fails = append(fails, fmt.Sprintf("baseline %s: a second baseline line for the file", p))
 	}
@@ -826,15 +826,18 @@ func judgeBaseline(t scanned, bl baseline) []string {
 		case h.lines > n:
 			fails = append(fails, fmt.Sprintf("baseline %s:%d: %d lines hold a literal, above the baseline of %d", p, h.first, h.lines, n))
 		case h.lines < n:
-			fails = append(fails, fmt.Sprintf("baseline %s: %d lines hold a literal, below the baseline of %d: lower the baseline to %d", p, h.lines, n, h.lines))
+			slack = append(slack, room(baselinePath, p, h.lines, n))
 		}
 	}
-	for p := range bl.count {
-		if h := t.files[p]; h == nil || h.code {
-			fails = append(fails, fmt.Sprintf("baseline %s: a baseline line for a file that is not a document or test holding a literal; remove the line", p))
+	for p, n := range bl.count {
+		switch h := t.files[p]; {
+		case h == nil && !isCode(p):
+			slack = append(slack, room(baselinePath, p, 0, n))
+		case h == nil || h.code:
+			fails = append(fails, fmt.Sprintf("baseline %s: a baseline line for a file of the code; remove the line", p))
 		}
 	}
-	return fails
+	return fails, slack
 }
 
 // change is the change from base to head that the rules touched, grown,
@@ -1254,7 +1257,7 @@ const registerHeader = `# The register of the installation-literal check (tools/
 
 const baselineHeader = `# The baseline of the installation-literal check (tools/guards/cmd/installation-literals):
 # for each document and test, the number of its lines that hold a literal of one installation.
-# The number only falls: lower it when a change removes a literal; no file is added.
+# The number is a ceiling that only falls (cmd/ratchet-slack lowers it); no file is added.
 # Paths are written as in register.yaml (the first letter or digit of every word escaped).
 `
 

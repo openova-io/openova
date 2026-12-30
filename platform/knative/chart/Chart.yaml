@@ -40,3 +40,25 @@ annotations:
   # default render is the operator and its CRDs. It must succeed: the chart
   # checks and Blueprint Release render every chart at its defaults.
   catalyst.openova.io/smoke-render-mode: "default-off"
+  # The images the operator starts for the KnativeServing of values.yaml, from the
+  # manifests inside its own image: no render of this chart shows them, so the
+  # release's list takes them from here. They are those of the upstream release of
+  # Knative serving with that version; a new version needs its own here
+  # (core/cmd/sovereign-ops, TestTheKnativeImagesAreDeclared).
+  artifacthub.io/images: |
+    - name: activator
+      image: gcr.io/knative-releases/knative.dev/serving/cmd/activator:v1.21.1@sha256:cf8d126fc08e596b742025f6e53c97abf921f7bd6394d29c200e79c1c323dc6e
+    - name: autoscaler
+      image: gcr.io/knative-releases/knative.dev/serving/cmd/autoscaler:v1.21.1@sha256:35045ef7c35c6151f0565094cc5ec240a886ba2e5a844366b22a074342af3edf
+    - name: autoscaler-hpa
+      image: gcr.io/knative-releases/knative.dev/serving/cmd/autoscaler-hpa:v1.21.1@sha256:8493e55beff91d149d584ac193b25ad9439bf1098f6cee0d394e43f2a9a323ef
+    - name: controller
+      image: gcr.io/knative-releases/knative.dev/serving/cmd/controller:v1.21.1@sha256:622546def05a9b181123d35ede4e4a6e60d7751ae558ea2c5306978b30c24d5c
+    - name: queue
+      image: gcr.io/knative-releases/knative.dev/serving/cmd/queue:v1.21.1@sha256:40957d3ced3b185b7a78bbd771be69b0a13137dcbee5ff7f82ae738b56037d9c
+    - name: webhook
+      image: gcr.io/knative-releases/knative.dev/serving/cmd/webhook:v1.21.1@sha256:8754cefd1f1db905495de5ba707b37459cc212b830d40962162654986d264d74
+    - name: cleanup
+      image: gcr.io/knative-releases/knative.dev/serving/pkg/cleanup/cmd/cleanup:v1.21.1@sha256:c7029681e28723a8ccae4c7a0054db87e8dc71f37868465d0a3c07ad39c2c948
+    - name: migrate
+      image: gcr.io/knative-releases/knative.dev/pkg/apiextensions/storageversion/cmd/migrate@sha256:6106427387f7f50f672218d0d68668cd20a571684cccb40da6f3cf6ae048ea1c

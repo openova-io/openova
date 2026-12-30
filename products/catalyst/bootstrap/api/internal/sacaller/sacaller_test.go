@@ -75,3 +75,48 @@ func TestValidateRefuses(t *testing.T) {
 		t.Fatalf("no cluster client: %v", err)
 	}
 }
+
+// TestValidateForAcceptsOnlyItsAudience: the review is asked for the audience,
+// only an answer that names it is accepted, and an error tells a refused token
+// from a review that did not happen.
+func TestValidateForAcceptsOnlyItsAudience(t *testing.T) {
+	const want = "system:serviceaccount:ops:ops-records"
+	ok := authnv1.TokenReviewStatus{Authenticated: true, User: authnv1.UserInfo{Username: want}}
+	with := func(audiences ...string) authnv1.TokenReviewStatus {
+		s := ok
+		s.Audiences = audiences
+		return s
+	}
+	for name, c := range map[string]struct {
+		status      authnv1.TokenReviewStatus
+		err         error
+		audience    string
+		user        string
+		notReviewed bool
+	}{
+		"its audience":      {status: with("other", "door:shop"), audience: "door:shop", user: want},
+		"another audience":  {status: with("door:blog"), audience: "door:shop"},
+		"no audience named": {status: ok, audience: "door:shop"},
+		"no audience asked": {status: with(""), audience: ""},
+		"not authenticated": {status: authnv1.TokenReviewStatus{Audiences: []string{"door:shop"}}, audience: "door:shop"},
+		"the review fails":  {err: errors.New("down"), audience: "door:shop", notReviewed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var seen string
+			core := review(c.status, c.err, &seen)
+			user, err := ValidateFor(context.Background(), core, "projected-token", c.audience)
+			if user != c.user || (err == nil) != (c.user != "") || errors.Is(err, ErrNotReviewed) != c.notReviewed {
+				t.Fatalf("ValidateFor = %q, %v", user, err)
+			}
+			for _, a := range core.Actions() {
+				got := a.(clienttesting.CreateAction).GetObject().(*authnv1.TokenReview).Spec.Audiences
+				if len(got) != 1 || got[0] != c.audience {
+					t.Fatalf("the review was asked for %v", got)
+				}
+			}
+		})
+	}
+	if _, err := ValidateFor(context.Background(), nil, "projected-token", "door:shop"); !errors.Is(err, ErrNotReviewed) {
+		t.Fatalf("no cluster client: %v", err)
+	}
+}
