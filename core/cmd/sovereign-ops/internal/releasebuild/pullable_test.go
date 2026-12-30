@@ -50,7 +50,9 @@ var noImage = map[string]string{
 //     its slots, with its defaults, and with each choice the configSchema of its
 //     Blueprint gives a person (a switch both ways, each value of a list);
 //   - each image its values file names, started by a rendering or not;
-//   - each image that a manifest written by Go code names.
+//   - each image that a manifest written by Go code names;
+//   - each image that k3s itself starts, at the version each provider pack
+//     installs.
 //
 // It refuses one that the builder does not list, save those of leftOut and
 // noImage. An image that only the program inside another image knows (an
@@ -98,6 +100,7 @@ func TestTheReleaseListsEveryImageAnInstallationCanPull(t *testing.T) {
 		}
 	})
 	p.code(t)
+	p.k3s(t)
 
 	hit := map[string]bool{}
 	var missing []string

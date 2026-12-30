@@ -32,7 +32,8 @@
 // ownImages);
 // every image of its Chart.yaml annotation
 // artifacthub.io/images, of the kit's plain manifests and of its image
-// overrides; every Crossplane package of the kit;
+// overrides; every image k3s itself starts, at the version each provider pack
+// installs (k3simages.go); every Crossplane package of the kit;
 // every line of each pack's tofu-providers.txt; and the provider packs. Each
 // reference is resolved to a digest at the registry it names: one that cannot
 // be fails the build, and all such are named. An OpenTofu provider package is
