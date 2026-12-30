@@ -15,7 +15,7 @@
 # Secrets; nothing sensitive is a literal here. The pod holds no bearer of
 # its own: every caller sends its own in the Authorization header.
 
-# Sovereign primary FQDN (e.g. hw255.omani.works). The bootstrap-kit slot
+# Sovereign primary FQDN (e.g. sovereign.example.com). The bootstrap-kit slot
 # stamps ${SOVEREIGN_FQDN}. Used to derive the HTTPRoute hostname
 # (mcp.<fqdn>), the issuer agent tokens must carry
 # (OPENOVA_MCP_AGENT_ISSUER = https://console.<fqdn>; not rendered while
@@ -95,7 +95,7 @@ auth:
   # binary parses natively alongside PKIX/PKCS1 PEM). The old default
   # (`catalyst-handover-jwt` / `handover-jwt-public.pem`) referenced a PEM
   # Secret that is NEVER created on a Sovereign, so verify=rs256 silently
-  # started DEGRADED on every fresh prov (hw264 live) and tools/call 401'd
+  # started DEGRADED on every fresh prov and tools/call 401'd
   # for everyone — killing the Agenity→MCP north star. The ref stays
   # optional:true so an install where the Secret is absent (e.g. an Org
   # namespace) still schedules — the binary then falls back to its inherited

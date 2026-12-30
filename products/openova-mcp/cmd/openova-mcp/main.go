@@ -17,7 +17,7 @@
 // Env contract:
 //
 //	OPENOVA_MCP_CATALYST_API_URL  base URL of the catalyst-api / gateway
-//	                              (e.g. https://console.openova.io). Required
+//	                              (e.g. https://console.example.com). Required
 //	                              for the data tools; whoami works without it.
 //	OPENOVA_MCP_CONTEXT           "organization" | "sovereign" — pins the
 //	                              instance context per the topology table.
@@ -567,7 +567,7 @@ func resolverFor(setStr string) (*identity.Resolver, error) {
 // actually seeds is the JWK mirror `catalyst-handover-jwt-public` (key
 // `public.jwk`) — the PEM Secret `catalyst-handover-jwt` the chart used to
 // reference is never created, so verify=rs256 silently started DEGRADED on
-// every fresh prov (hw264 live) and tools/call 401'd for everyone, killing the
+// every fresh prov and tools/call 401'd for everyone, killing the
 // Agenity→MCP create_application north star. Accepting the JWK format the
 // platform already publishes closes that loop with zero seeder changes; PEM
 // stays supported for the per-Org seed / any future PEM source.
