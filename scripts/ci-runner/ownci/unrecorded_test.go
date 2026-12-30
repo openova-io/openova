@@ -456,10 +456,8 @@ func TestTheMarkOfAnInstallCheckIsNotJudged(t *testing.T) {
 	put(t, filepath.Join(dir, "host-jobs.txt"), "# text install\nin.yaml up install\nhost.yaml up\nhalf.yaml up install tests/half/**\n", 0o600)
 	put(t, filepath.Join(dir, "sel.tsv"), "run\tin.yaml\tup\thost\tinstall it\nrun\thost.yaml\tup\thost\tmesh\nskip\tin.yaml\tother\tlight\tother\n"+
 		"run\thalf.yaml\tup\thost\tinstall half\nrun\thalf.yaml\thermetic\tlight\thermetic\n", 0o600)
-	for _, own := range []string{"", "in.yaml\n"} {
-		if own != "" {
-			put(t, filepath.Join(dir, "install-own.txt"), own, 0o600)
-		}
+	for _, own := range []string{"# end\n", "in.yaml\n# end\n"} {
+		put(t, filepath.Join(dir, "install-own.txt"), own, 0o600)
 		for _, f := range []string{"run-pr.sh", "poll.sh"} {
 			m := line.FindStringSubmatch(slurp(t, filepath.Join("..", f)))
 			if m == nil {
@@ -472,10 +470,10 @@ func TestTheMarkOfAnInstallCheckIsNotJudged(t *testing.T) {
 				t.Fatalf("%s: %v %s", f, err, out)
 			}
 			got := contextSet(string(out))
-			if own == "" && (len(got) != 3 || !got["install it"] || !got["install half"] || !got[markContext("in.yaml")]) {
+			if own == "# end\n" && (len(got) != 3 || !got["install it"] || !got["install half"] || !got[markContext("in.yaml")]) {
 				t.Errorf("%s: not judged: %q", f, out)
 			}
-			if own != "" && (len(got) != 1 || !got["install half"]) {
+			if own != "# end\n" && (len(got) != 1 || !got["install half"]) {
 				t.Errorf("%s, with the own inputs of in.yaml changed: not judged: %q", f, out)
 			}
 		}

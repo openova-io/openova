@@ -10,11 +10,13 @@
 # <workflow file> <job id> [install [<own input>...]]
 conformance-local.yaml conformance-local install
 # The mesh test (45 to 50 minutes on a machine) takes only the Cilium and Gateway API charts from
-# the tree; a change to the kit's other paths gets it on main.
-test-mesh-hermetic.yaml mesh-hermetic install platform/cilium/** platform/gateway-api/** tests/hermetic/mesh/**
-# The registry drain (about 21 minutes): its script and folder are its own; a change to the kit
+# the tree, and is the only check that runs local-pack.sh up for a pull request; a change to the
+# kit's other paths gets it on main.
+test-mesh-hermetic.yaml mesh-hermetic install platform/cilium/** platform/gateway-api/** tests/hermetic/mesh/** scripts/local-pack.sh
+# The registry drain (about 21 minutes): its script and folder are its own, and so are the
+# cutover's registry pivot and Harbor's roll script, which it executes; a change to the other kit
 # files it reads gets it on main.
-registry-drain.yaml registry-drain install scripts/check-registry-drain.sh tests/registry-drain/**
+registry-drain.yaml registry-drain install scripts/check-registry-drain.sh tests/registry-drain/** platform/self-sovereign-cutover/chart/templates/04-registry-pivot-daemonset.yaml platform/harbor/chart/tests/roll-strategy.sh
 # The hermetic tests start containers with bind mounts of the job's own folders (-v "$WORK/srv:/ept");
 # the machine's Docker resolves those on the machine, so from a job container they are empty
 # (9505: "/ept is empty, every fetch is refused"): they run on the machine.

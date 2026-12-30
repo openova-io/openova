@@ -70,7 +70,7 @@ minutes on a machine) and `registry-drain` (about 21). Every chart change select
 and a machine runs one host workflow at a time, so the host lane carried about five mesh runs in 50
 minutes for the whole repository. An install check gates no single pull request and is judged on
 main after merges (`run-main.sh -install` runs each on main's head and exits 1 when one did not
-pass). On a pull request its jobs are written as success "skipped: the install is judged on main
+pass or selected no job). On a pull request its jobs are written as success "skipped: the install is judged on main
 after merges" and do not run (`run-pr.sh`; `stop-installs.sh` ends one that runs), with two
 exceptions:
 
@@ -514,6 +514,19 @@ tool's tests run there (`<release>.stage/src/ownci`): a test of `ownci` reads on
 `runner-tool-as-deployed` of `test-ungated-trees.yaml` runs it on every pull request that changes
 `scripts/ci-runner/`, so such a test fails there and not at the deploy (pull request 11196's two
 tests read `../../../.github/workflows` and refused the release of its merge).
+
+### Deploying this change
+
+For the release that makes `test-mesh-hermetic` and `registry-drain` install checks:
+
+1. **No run may be in flight.** Stop `ownci-poll.timer` and let every `ownci-run-*` and
+   `ownci-install-*` unit end on every machine; then deploy and start the timer again. An old
+   `run-pr.sh` in flight reads the new `host-jobs.txt` at its end and would leave a red mesh test or
+   drain out of `ci-gate`.
+2. **Main must be proven.** `run-main.sh -install` must have ended 0, with all three jobs
+   (`conformance-local`, `mesh-hermetic`, `registry-drain`) in its results, on the main that is
+   current at the deploy, and from then on on the exact commit of each release cut. A pass on an older
+   main proves nothing for the newer commits; a red stops the cut.
 
 ## What it does not cover
 

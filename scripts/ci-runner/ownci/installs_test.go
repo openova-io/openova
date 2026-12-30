@@ -35,13 +35,15 @@ func TestAnInstallCheckRunsOnAPullRequestThatChangesItsOwnInputs(t *testing.T) {
 		{"platform/cilium/chart/values.yaml", "test-mesh-hermetic.yaml"},
 		{"platform/gateway-api/chart/Chart.yaml", "test-mesh-hermetic.yaml"},
 		{".github/workflows/test-mesh-hermetic.yaml", "test-mesh-hermetic.yaml"},
+		{"scripts/local-pack.sh", "test-mesh-hermetic.yaml"},
 		{"scripts/check-registry-drain.sh", "registry-drain.yaml"},
+		{"platform/self-sovereign-cutover/chart/templates/04-registry-pivot-daemonset.yaml", "registry-drain.yaml"},
+		{"platform/harbor/chart/tests/roll-strategy.sh", "registry-drain.yaml"},
 		{"tests/registry-drain/fixtures/a.yaml", "registry-drain.yaml"},
 		{".github/workflows/registry-drain.yaml", "registry-drain.yaml"},
 		{".github/workflows/conformance-local.yaml", "conformance-local.yaml"},
 		// What the mesh test and the drain select on but do not test as their own: judged on main.
 		{"platform/kyverno-policies/chart/templates/a.yaml", ""},
-		{"scripts/local-pack.sh", ""},
 		{"platform/harbor/chart/values.yaml", ""},
 		{"infra/providers/_shared/k3s-images/v1.35.10+k3s1.txt", ""},
 		{"tests/hermetic/meshes.sh", ""},
@@ -96,6 +98,9 @@ func TestRunPrSkipsOnlyTheInstallsWhoseOwnInputsStayed(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("listed %v: exit %d: %s", listed, code, out)
 		}
+		if own := slurp(t, filepath.Join(dir, "install-own.txt")); own != "own.yaml\n# end\n" {
+			t.Errorf("listed %v: install-own.txt is %q, want the list and its end", listed, own)
+		}
 		got := slurp(t, filepath.Join(dir, "selection.tsv"))
 		calls := ""
 		if b, err := os.ReadFile(filepath.Join(dir, "calls")); err == nil { //nolint:gosec // G304: the test's own file
@@ -112,6 +117,83 @@ func TestRunPrSkipsOnlyTheInstallsWhoseOwnInputsStayed(t *testing.T) {
 		}
 		if !strings.Contains(calls, "-context install it -state success") || strings.Contains(calls, "-context mesh") || strings.Count(calls, "\n") != 1 {
 			t.Errorf("not listed: the statuses written are %q", calls)
+		}
+	}
+}
+
+// poll.sh settles an old wait with no install check left out when the run's install-own.txt is
+// missing (a run of an older release), empty or cut short (a run that died while it wrote it).
+func TestPollLeavesNoInstallCheckOutWithoutAWholeOwnList(t *testing.T) {
+	text := slurp(t, filepath.Join("..", "poll.sh"))
+	_, rest, _ := strings.Cut(text, "  [ -n \"$sel\" ] || continue\n")
+	block, _, ok := strings.Cut(rest, "  ownci settle ")
+	if !ok {
+		t.Fatal("poll.sh: no lines between the newest selection and ownci settle")
+	}
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "host-jobs.txt"), "in.yaml up install\n", 0o600)
+	put(t, filepath.Join(dir, "selection-all.tsv"), "run\tin.yaml\tup\thost\tinstall it\n", 0o600)
+	for _, c := range []struct {
+		name, own string
+		out       bool
+	}{{"missing", "", false}, {"empty", "", false}, {"cut short", "other.yaml\n", false}, {"whole", "# end\n", true}} {
+		if c.name != "missing" {
+			put(t, filepath.Join(dir, "install-own.txt"), c.own, 0o600)
+		}
+		got, code := runScript("set -eu; here=\"$D\"; sel=\"$D/selection-all.tsv\"\n"+block+"echo \"$excl\"", dir, "D="+dir)
+		if code != 0 || strings.Contains(got, "install it") != c.out {
+			t.Errorf("%s: exit %d, left out %q, want the install check left out: %v", c.name, code, got, c.out)
+		}
+	}
+}
+
+// run-main.sh, from its selection on: a workflow it was given that selected no job ends it
+// non-zero and is named, and the others still run; so does a job that did not pass.
+func TestRunMainRefusesAWorkflowThatSelectedNoJob(t *testing.T) {
+	_, block, ok := strings.Cut(slurp(t, filepath.Join("..", "run-main.sh")), "-all > \"$run/selection-all.tsv\"\n")
+	if !ok {
+		t.Fatal("run-main.sh: no selection")
+	}
+	for _, c := range []struct {
+		name, given, check string
+		code               int
+	}{{"both selected", "a.yaml b.yaml", "0", 0}, {"one renamed", "gone.yaml a.yaml b.yaml", "0", 1}, {"a red job", "a.yaml b.yaml", "1", 1}} {
+		dir := t.TempDir()
+		put(t, filepath.Join(dir, "bin", "ownci"), "#!/bin/sh\ncase \"$*\" in *-check) exit \"$CHECK\" ;; esac\n", 0o700)
+		put(t, filepath.Join(dir, "run-workflow.sh"), "echo \"$2\" >> \"$1/ran\"\n", 0o600)
+		put(t, filepath.Join(dir, "selection-all.tsv"), "run\ta.yaml\tj\thost\ta\nrun\tb.yaml\tj\thost\tb\nskip\tgone.yaml\tj\thost\tg\n", 0o600)
+		out, code := runScript("set -eu; here=\"$D\"; run=\"$D\"; sha=abc; set -- "+c.given+"\n"+block,
+			filepath.Join(dir, "bin"), "D="+dir, "CHECK="+c.check)
+		if code != c.code {
+			t.Errorf("%s: exit %d, want %d: %s", c.name, code, c.code, out)
+		}
+		if strings.Contains(c.given, "gone.yaml") != strings.Contains(out, "gone.yaml did not run") {
+			t.Errorf("%s: it says %q", c.name, out)
+		}
+		if ran := slurp(t, filepath.Join(dir, "ran")); ran != "a.yaml\nb.yaml\n" {
+			t.Errorf("%s: ran %q, want a.yaml and b.yaml", c.name, ran)
+		}
+	}
+}
+
+// Only conformance-local, which fetches github.sha from GitHub, is given GitHub's merge commit when
+// the runner made its own merge; the other install checks test the run's checkout.
+func TestOnlyConformanceLocalKeepsGitHubsMergeCommit(t *testing.T) {
+	block := part(t, slurp(t, filepath.Join("..", "run-workflow.sh")), "EVENT_FILE=", "fi")
+	hostJobs, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for wf, want := range map[string]bool{"conformance-local.yaml": true, "test-mesh-hermetic.yaml": false, "registry-drain.yaml": false} {
+		dir := t.TempDir()
+		for _, tool := range []string{"git", "jq"} {
+			put(t, filepath.Join(dir, "bin", tool), "#!/bin/sh\n", 0o700)
+		}
+		put(t, filepath.Join(dir, "src", "f"), "x", 0o600)
+		out, code := runScript("set -eu; run=\"$D\"; stem=s; SRC=\"\"; GH_MERGE_SHA=abc; GH_BASE_SHA=def\n"+block+"\necho \"src=$SRC\"",
+			filepath.Join(dir, "bin"), "D="+dir, "here="+hostJobs, "wf="+wf)
+		if code != 0 || strings.Contains(out, "src="+dir) != want {
+			t.Errorf("%s: exit %d, GitHub's merge commit wanted %v: %s", wf, code, want, out)
 		}
 	}
 }

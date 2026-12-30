@@ -3,7 +3,8 @@
 # status: to tell a red job of a pull request from one that is red on main already.
 # run-main.sh -install - runs every install check of host-jobs.txt (ownci installs) so: the
 # install-after-merge rule judges them on main after merges. The exit is 1 when a job of a
-# workflow it ran did not pass.
+# workflow it ran did not pass, or when a workflow it was given selected no job (renamed, misspelled,
+# without a pull_request trigger): the others still run.
 #
 # The checkout is origin/main itself (no merge; HEAD^1 is main's parent). The event is a
 # pull_request whose head and base are main's head commit, built from OWNCI_EVENT_PR's pull
@@ -59,11 +60,22 @@ for wf in "$@"; do
 done
 echo "run-main: main at $sha; $(wc -l < "$run/selection.tsv") jobs of $# workflows; run folder $run"
 n=0
+none=""
 for wf in "$@"; do
   n=$((n + 1))
+  if ! awk -F'\t' -v wf="$wf" '$2 == wf {f = 1} END {exit !f}' "$run/selection.tsv"; then
+    none="$none $wf"
+    continue
+  fi
   mode="$(awk -F'\t' -v wf="$wf" '$2 == wf {print $4; exit}' "$run/selection.tsv")"
   OWNCI_DRY=true sh "$here/run-workflow.sh" "$run" "$wf" "${mode:-light}" $((34900 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 || true
   echo "run-main: $wf ended"
 done
 ownci results -file "$run/results.tsv" 2> /dev/null || true
-ownci results -file "$run/results.tsv" -select "$run/selection.tsv" -check > /dev/null 2>&1 || exit 1
+bad=0
+ownci results -file "$run/results.tsv" -select "$run/selection.tsv" -check > /dev/null 2>&1 || bad=1
+for wf in $none; do
+  echo "run-main: $wf did not run: no job of it was selected"
+  bad=1
+done
+exit "$bad"

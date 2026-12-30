@@ -115,9 +115,9 @@ base_sha="$(git -C "$src" rev-parse HEAD)"
 # its first parent is not main's head, the pull request is read once (a read can make GitHub
 # compute it again) and the ref is looked at for up to 60 s; if it is still of another main, the
 # runner merges the head into main's head itself (the tree GitHub would build), and only the
-# workflows that fetch github.sha from GitHub (the install family, host-jobs.txt "install":
-# conformance-local's decide step, "git fetch origin $BASE_SHA $MERGE_SHA", found no merge made
-# here, "not our ref", 9503) keep GitHub's commit (GH_MERGE_SHA, run-workflow.sh).
+# workflow that fetches github.sha from GitHub (conformance-local: its decide step, "git fetch
+# origin $BASE_SHA $MERGE_SHA", found no merge made here, "not our ref", 9503) keeps GitHub's
+# commit (GH_MERGE_SHA, run-workflow.sh).
 main_sha="$base_sha"
 read_gh_merge() {
   gh_merge=""
@@ -194,6 +194,7 @@ log "base $base_sha; $(wc -l < "$run/changed.txt") changed paths; $(cut -f2 "$ru
 # then ci-gate judges it), or when /var/lib/ci/queue/install-prs lists the pull request (one
 # number per line); elsewhere its jobs are written as skipped and not run.
 ownci installs -host-jobs "$here/host-jobs.txt" -changed "$run/changed.txt" > "$run/install-own.txt"
+echo "# end" >> "$run/install-own.txt" # the list is whole: poll.sh trusts no other
 if ! grep -q -x -F "$pr" /var/lib/ci/queue/install-prs 2> /dev/null; then
   for w in $(awk '$1 !~ /^#/ && $3 == "install" {print $1}' "$here/host-jobs.txt"); do
     if grep -q -x -F "$w" "$run/install-own.txt"; then
