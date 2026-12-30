@@ -711,6 +711,14 @@ controllers:
     # validates it on a live env and flips this in the per-Sovereign values
     # overlay. Stays runtime-overridable per Inviolable Principle #4.
     perOrgRealmEnabled: false
+    # SVC-638: a product's client at the Git server, registered from the
+    # ConfigMap its release declares. false = the reconciler does not run, the
+    # controller may not list ConfigMaps and has no way to a peer region's
+    # secret store. A consent gives the product the person's whole right at the
+    # Git server; docs/SECURITY.md section 5.5 names what has to exist before
+    # this is switched on. bp-openbao has the matching value gitClients.enabled.
+    gitClients:
+      enabled: false
     # PR #3700 §4.3 (deferred half of #3687) — per-Org vCluster Flux loop.
     # On Organization-CR creation the org-controller now find-or-creates a
     # host-cluster Flux GitRepository + Kustomization that reconcile the

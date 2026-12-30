@@ -425,13 +425,16 @@ func main() {
 
 	// SVC-638 — a product's client at the Git server of every region, from the
 	// declaration its Blueprint ships; its id and secret go into the store of
-	// the same region.
-	gitClients := controller.NewGitClientReconciler(r, giteaClient,
-		iacbootstrap.NewGitClientStore(iacTokens, strings.TrimSpace(os.Getenv(regions.EnvRegionID)), nil),
-		log.WithName("gitclient"))
-	if err := gitClients.SetupWithManager(mgr); err != nil {
-		log.Error(err, "setup gitclient")
-		os.Exit(1)
+	// the same region. Off by default: a consent gives the product the person's
+	// whole right at the Git server (docs/SECURITY.md section 5.5).
+	if envBoolDefaultFalse("CATALYST_GIT_CLIENTS_ENABLED") {
+		gitClients := controller.NewGitClientReconciler(r, giteaClient,
+			iacbootstrap.NewGitClientStore(iacTokens, strings.TrimSpace(os.Getenv(regions.EnvRegionID)), nil),
+			log.WithName("gitclient"))
+		if err := gitClients.SetupWithManager(mgr); err != nil {
+			log.Error(err, "setup gitclient")
+			os.Exit(1)
+		}
 	}
 
 	// CTL-130 — the one Gitea system webhook that pushes every commit to the

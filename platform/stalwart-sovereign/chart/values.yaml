@@ -227,6 +227,10 @@ notifyDomain:
 # or a key changes. The setup Job asks it how far it is and is green only when the
 # newest records are published. The private keys never leave the server's data
 # volume.
+# A value an administrator set by hand for the domain's own SPF or DMARC record is
+# overwritten: the API compares every ten minutes. The old value is kept nowhere but
+# in the logs of the API and of the setup Job. To keep a value of your own, put it
+# into dns.spf and dns.dmarc below, or set dns.publish.enabled to false.
 dns:
   dkim:
     # Selectors of the RSA and the Ed25519 key. They name a key when it is made;

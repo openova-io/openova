@@ -1584,6 +1584,8 @@ A chart that builds the name with its fullname helper states `fullname: { name: 
 
 ### 3.4b A product that works with code: its client at the Git server
 
+This ships switched off, and a declaration then does nothing. It runs only with `controllers.organization.gitClients.enabled` of `bp-catalyst-platform` and `gitClients.enabled` of `bp-openbao` both `true`. Do not switch it on before each workspace has a machine user with write on one repository: [`SECURITY.md`](SECURITY.md) §5.5 says why, and how a consent is revoked.
+
 A product that lets each person connect to the Organization's Git server declares one ConfigMap in its release, in the Organization's namespace, next to the one that declares its sign-in client. The declaration is the same in every region the product runs in:
 
 ```yaml

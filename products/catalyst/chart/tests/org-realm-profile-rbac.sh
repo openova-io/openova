@@ -15,7 +15,8 @@
 #      configmaps or on "*" in the core API group: the cluster-wide configmaps
 #      rule was removed on purpose, the Role is the grant. The one exception is
 #      the rule $GIT_CLIENTS of the controller's own ClusterRole, to the letter:
-#      it finds the Git clients products declare (SVC-638). A bound ClusterRole
+#      it finds the Git clients products declare (SVC-638), and only with
+#      controllers.organization.gitClients.enabled. A bound ClusterRole
 #      the chart does not render (a built-in such as `view`) cannot be judged
 #      and fails.
 #   4. Vacuity: the case-1 assertion fails on a render whose resourceNames lost
@@ -40,7 +41,10 @@ ROLE="templates/controllers/organization-controller-realm-profile-role.yaml"
 KC_PROFILE="$REPO_ROOT/platform/keycloak/chart/templates/fapi-realm-profile.yaml"
 
 helm template prd511 . --namespace catalyst-system --show-only "$ROLE" > "$TMP/role.yaml"
-helm template prd511 . --namespace catalyst-system > "$TMP/all.yaml"
+# With the Git clients on, the one exception of case 3 is in the render; the
+# default (off) is judged as well and holds none.
+helm template prd511 . --namespace catalyst-system > "$TMP/default.yaml"
+helm template prd511 . --namespace catalyst-system --set controllers.organization.gitClients.enabled=true > "$TMP/all.yaml"
 yq 'select(.kind == "Role")' "$TMP/role.yaml" > "$TMP/r.yaml"
 yq 'select(.kind == "RoleBinding")' "$TMP/role.yaml" > "$TMP/rb.yaml"
 
@@ -130,6 +134,12 @@ fi
 
 echo "[org-realm-profile-rbac] Case 3: no ClusterRole bound to the controller grants configmaps or \"*\", the list and watch of declared Git clients aside"
 cluster_grants "$TMP/all.yaml"
+cluster_grants "$TMP/default.yaml"
+got="$(yq -N -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == "catalyst-organization-controller") | [.rules[] | select((.resources // []) | any_c(. == "configmaps"))]' "$TMP/default.yaml")"
+if [ "$got" != "[]" ]; then
+  echo "FAIL: with the Git clients off the controller's ClusterRole grants configmaps: $got"
+  fail=1
+fi
 
 if [ "$fail" -ne 0 ]; then
   echo "org-realm-profile-rbac: FAILED"

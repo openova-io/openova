@@ -14,12 +14,14 @@ Least-privilege grants per CC3 audit (#1095):
   configmaps:get/list/watch/create/update/patch/delete         TIGHTEN — controller-runtime LE fallback ONLY needs these in
                                                                        its own namespace, not cluster-wide. Moved to a
                                                                        Role (see organization-controller-role.yaml).
-                                                                       SVC-638: list/watch only came back, last rule below.
+                                                                       SVC-638: list/watch only, last rule below, and only
+                                                                       with gitClients.enabled (default false).
 
 Net delta vs the agent's original ClusterRole shape:
   - REMOVED cluster-wide configmaps {get,list,watch,create,update,patch,delete}
     (moved to namespace-scoped Role for leader election; SVC-638 grants
-    {list,watch} again, for the Git clients products declare)
+    {list,watch} again, for the Git clients products declare, only with
+    controllers.organization.gitClients.enabled)
 */ -}}
 {{- if .Values.controllers.organization.enabled }}
 apiVersion: rbac.authorization.k8s.io/v1
@@ -219,6 +221,7 @@ rules:
   - apiGroups: ["notification.toolkit.fluxcd.io"]
     resources: ["receivers"]
     verbs: ["get", "list", "watch"]
+{{- if .Values.controllers.organization.gitClients.enabled }}
   # SVC-638: a product declares its client at the Git server in a ConfigMap
   # labelled git.openova.io/app-registration in its Organization's namespace.
   # These namespaces come at run time, so no Role can name them. The controller
@@ -227,4 +230,5 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["list", "watch"]
+{{- end }}
 {{- end }}

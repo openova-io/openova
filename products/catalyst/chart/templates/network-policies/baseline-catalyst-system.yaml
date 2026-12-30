@@ -218,17 +218,6 @@ spec:
 {{- range $allowedIngressNs }}
                 - {{ . | quote }}
 {{- end }}
-    # The setup Job of the mail server asks catalyst-api whether the DNS records
-    # of the mail domain are published (SVC-623): its pods alone, never the
-    # namespace, on the Service port alone.
-    - fromEndpoints:
-        - matchLabels:
-            k8s:io.kubernetes.pod.namespace: platform
-            k8s:catalyst.openova.io/job: stalwart-sovereign-setup
-      toPorts:
-        - ports:
-            - port: "8080"
-              protocol: TCP
   egress:
     # 1. kube-apiserver — every controller informer (organization,
     #    application, environment, useraccess, blueprint, tenant)
@@ -486,6 +475,23 @@ specs:
           - ports:
               - port: "8080"
                 protocol: TCP
+  # The setup Job of the mail server asks catalyst-api whether the DNS records of
+  # the mail domain are published (SVC-623): its pods alone, never the namespace,
+  # and to the API's pods alone. Test: tests/baseline-cnp-allowlist.sh case 26.
+  - description: "platform/stalwart-sovereign-setup -> catalyst-api:8080, how far the mail domain's DNS records are."
+    endpointSelector:
+      matchLabels:
+        app.kubernetes.io/name: catalyst-api
+    ingress:
+      - fromEndpoints:
+          - matchLabels:
+              k8s:io.kubernetes.pod.namespace: platform
+              k8s:catalyst.openova.io/job: stalwart-sovereign-setup
+        toPorts:
+          - ports:
+              - port: "8080"
+                protocol: TCP
+{{- if .Values.controllers.organization.gitClients.enabled }}
   # SVC-638: the organization-controller runs in one region and keeps the id and
   # the secret of each product's Git client in the OpenBao of the region whose
   # Git server issued them. The cluster key admits the peer region's Pods. Test:
@@ -508,4 +514,5 @@ specs:
                 protocol: TCP
               - port: "8202"
                 protocol: TCP
+{{- end }}
 {{- end }}
