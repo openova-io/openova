@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ADDRESS_STRINGS as AS, checkAddress, loadPool, normalizeSlug, orderRefusal, otherAddress, poolProblem, settleDomain } from './address';
+import { ADDRESS_STRINGS as AS, checkAddress, isAlreadyPaid, loadPool, normalizeSlug, orderRefusal, otherAddress, poolProblem, settleDomain } from './address';
 import { RequestError } from './api';
 
 let answers: Record<string, { status: number; body: unknown }>;
@@ -129,6 +129,15 @@ describe('orderRefusal', () => {
   it('tells the customer that the order is already paid', () => {
     const paid = 'This order is already paid. Nothing was charged now.';
     expect(orderRefusal(refused(409, paid), 'acme.one.example')).toBe(paid);
+    expect(isAlreadyPaid(refused(409, paid))).toBe(true);
+  });
+  it('takes no other refusal for a paid order', () => {
+    const gone = 'This Organization does not exist any more. Nothing was charged.';
+    expect(orderRefusal(refused(409, gone), 'acme.one.example')).toBe(gone);
+    expect(isAlreadyPaid(refused(409, gone))).toBe(false);
+    expect(isAlreadyPaid(refused(503, 'This order is already paid.'))).toBe(false);
+    expect(isAlreadyPaid(new RequestError('409: raw', 409, 'not json'))).toBe(false);
+    expect(isAlreadyPaid(new Error('This order is already paid.'))).toBe(false);
   });
   it('tells him that another change is still running', () => {
     const wait = 'another change of this organization is still running, try again';

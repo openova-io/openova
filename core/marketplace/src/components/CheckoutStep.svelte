@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, createCheckout, getQuote, startProvisioning, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type User, type QuoteResponse } from '../lib/api';
   import { readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
-  import { ADDRESS_STRINGS as AS, checkAddress, loadPool, normalizeSlug, orderRefusal, otherAddress, poolProblem, type AddressCheck, type Pool } from '../lib/address';
+  import { ADDRESS_STRINGS as AS, checkAddress, isAlreadyPaid, loadPool, normalizeSlug, orderRefusal, otherAddress, poolProblem, type AddressCheck, type Pool } from '../lib/address';
   import { formatOMR } from '../lib/currency';
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
@@ -82,6 +82,9 @@
   let checkoutLoading = $state(false);
   let provisionError = $state('');
   let tenantId = $state('');
+  // The Organization whose order turned out to be paid already.
+  type Prepared = { id: string; slug: string; parent_domain?: string; console_host?: string };
+  let paidOrganization = $state<Prepared | null>(null);
   let orgName = $state(cart.orgName || '');
   // Subdomain is validated in AddonsStep and persisted to cart there. Trust
   // cart.subdomain as the source of truth when present; the inline editor only
@@ -384,9 +387,25 @@
     return { id: t.id, slug: t.slug || slug, parent_domain: t.parent_domain, console_host: t.console_host };
   }
 
+  // The order is paid: the customer watches the progress in the console.
+  function openOrganization(tenant: Prepared) {
+    setActiveOrg(tenant.id);
+    // TBD-V10 #2001: persist the slug so `deriveConsoleURL` can compose
+    // `console.<slug>.<sov-fqdn>` instead of bouncing to the operator
+    // console at `console.<sov-fqdn>`.
+    setActiveOrgSlug(tenant.slug);
+    // #4176 — persist the SERVER-AUTHORITATIVE console host (console.<slug>.<chosen
+    // pool domain>) so the redirect goes to the Org's selected domain, NOT
+    // console.<slug>.<marketplace-host-domain> (= the Sovereign domain → unreachable).
+    if (tenant.console_host) setActiveOrgConsoleHost(tenant.console_host);
+    clearCart();
+    redirectToConsole(tenant.slug);
+  }
+
   async function handleCheckout() {
     if (!user) return;
     provisionError = '';
+    paidOrganization = null;
     const slug = derivedSlug();
     const domain = tld;
     const address = `${slug}.${domain}`;
@@ -417,6 +436,7 @@
       return;
     }
     checkoutLoading = true;
+    let tenant: Prepared | null = null;
     try {
       // Step 1: Create the tenant (workspace). Re-use a previously created
       // tenant for this cart — but only after verifying it still exists on the
@@ -424,7 +444,6 @@
       // phantom tenant_id to billing and produces an orphan provision.
       const cartKey = tenantCacheKey(user.id, order.planId, slug, domain);
       const cachedTenantId = localStorage.getItem(cartKey);
-      let tenant: { id: string; slug: string; parent_domain?: string; console_host?: string } | null = null;
       if (cachedTenantId) {
         try {
           const orgs = await getMyOrgs();
@@ -500,19 +519,10 @@
       });
 
       // Step 3: Redirect to console — user watches progress there on the Jobs page.
-      setActiveOrg(tenant.id);
-      // TBD-V10 #2001: persist the slug so `deriveConsoleURL` can compose
-      // `console.<slug>.<sov-fqdn>` instead of bouncing to the operator
-      // console at `console.<sov-fqdn>`.
-      setActiveOrgSlug(tenant.slug);
-      // #4176 — persist the SERVER-AUTHORITATIVE console host (console.<slug>.<chosen
-      // pool domain>) so the redirect goes to the Org's selected domain, NOT
-      // console.<slug>.<marketplace-host-domain> (= the Sovereign domain → unreachable).
-      if (tenant.console_host) setActiveOrgConsoleHost(tenant.console_host);
-      clearCart();
-      redirectToConsole(tenant.slug);
+      openOrganization(tenant);
     } catch (e: any) {
       provisionError = orderRefusal(e, address);
+      if (isAlreadyPaid(e)) paidOrganization = tenant;
       if (e instanceof InsufficientCreditError) {
         // What is missing after the voucher that was sent, if one was. The
         // credit on the page was out of date: read it again.
@@ -828,6 +838,17 @@
 
         {#if provisionError}
           <p class="mb-4 text-center text-sm text-[var(--color-danger)]" data-testid="checkout-error">{provisionError}</p>
+        {/if}
+        {#if paidOrganization}
+          {@const paid = paidOrganization}
+          <div class="mb-4 text-center text-sm text-[var(--color-text)]" role="status" data-testid="checkout-paid-next">
+            <p>{AS.paidNext}</p>
+            <button
+              type="button"
+              onclick={() => openOrganization(paid)}
+              class="mt-2 rounded-lg border border-[var(--color-accent)] px-4 py-2 font-semibold text-[var(--color-accent)]"
+            >{AS.openPaid}</button>
+          </div>
         {/if}
 
         <button

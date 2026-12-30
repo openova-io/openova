@@ -26,6 +26,8 @@ export const ADDRESS_STRINGS = {
   changed: 'Your address changed since this page was opened. Check it, then press Purchase again.',
   notAsOrdered: (ordered: string, made: string) =>
     `You ordered ${ordered}, but the address prepared was ${made}. Nothing was charged. Please choose your address again.`,
+  paidNext: 'You do not need to pay again. Open your Organization to see how far it is.',
+  openPaid: 'Open my Organization',
 } as const;
 
 /** The domains of the installation, as a page can show them. */
@@ -108,18 +110,32 @@ export function otherAddress(
   return made.slug === slug && madeTLD === tld ? null : `${made.slug}.${madeTLD}`;
 }
 
+/** What a service gave as its reason (`{"error": "<reason>"}`), or null. */
+function reasonOf(e: RequestError): unknown {
+  try {
+    return (JSON.parse(e.body) as { error?: unknown } | null)?.error;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * The sentence a service refused the order with (`{"error": "<sentence>"}`),
- * or the error's own message. A one-word error code is not a sentence.
+ * Billing refused a second payment: the first one went through and its answer
+ * was lost, or another tab paid (orderAlreadyPaid in the billing service).
+ */
+export function isAlreadyPaid(e: unknown): boolean {
+  if (!(e instanceof RequestError) || e.status !== 409) return false;
+  const reason = reasonOf(e);
+  return typeof reason === 'string' && reason.startsWith('This order is already paid.');
+}
+
+/**
+ * The sentence a service refused the order with, or the error's own message.
+ * A one-word error code is not a sentence.
  */
 export function orderRefusal(e: unknown, address: string): string {
   if (e instanceof RequestError) {
-    let reason: unknown;
-    try {
-      reason = (JSON.parse(e.body) as { error?: unknown } | null)?.error;
-    } catch {
-      reason = null;
-    }
+    const reason = reasonOf(e);
     if (reason === 'slug is already taken') return ADDRESS_STRINGS.taken(address);
     if ([409, 422, 503].includes(e.status) && typeof reason === 'string' && reason.includes(' ')) return reason;
   }

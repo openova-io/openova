@@ -29,6 +29,7 @@ let pool: Answer;
 let slug: Answer;
 let mine: Answer;
 let made: Answer;
+let paid: Answer;
 let calls: string[]; // "<METHOD> <path>"
 let sent: Record<string, any>;
 
@@ -36,6 +37,7 @@ function answerFor(method: string, path: string, body: any): Answer {
   if (path === POOL) return pool;
   if (path.startsWith('/api/tenant/check-slug/')) return slug;
   if (path === ORGS) return method === 'POST' ? made : mine;
+  if (path === PAY) return paid;
   if (path === '/api/auth/me') return ok({ user: { id: 'user-1', email: 'demo@example.com', name: 'Demo User' } });
   if (path === '/api/billing/offer') return ok(OFFER);
   if (path === '/api/billing/balance') return ok({ credit_baisa: 5_000, entries: [] });
@@ -89,6 +91,7 @@ beforeEach(() => {
   slug = ok({ available: true });
   mine = ok([]);
   made = { status: 201, body: { id: 'tenant-1', slug: 'acme', parent_domain: 'one.example', status: 'pending_payment' } };
+  paid = { status: 404, body: { error: 'not found' } };
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = new URL(input, 'https://x').pathname;
     const method = (init?.method ?? 'GET').toUpperCase();
@@ -277,6 +280,27 @@ describe('checkout step — nothing is paid for an address that cannot be made a
     expect(sent[ORGS].slug).toBe('acme');
     expect(text()).toContain('acme.one.example is already taken. Please choose another name.');
     expect(count(`POST ${PAY}`)).toBe(0);
+  });
+
+  it('an order that is already paid: says so, and leads to the Organization', async () => {
+    paid = { status: 409, body: { error: 'This order is already paid. Nothing was charged now.' } };
+    await render(CheckoutStep);
+    purchase()!.click();
+    await settle();
+    expect(byId('checkout-error')).toBe('This order is already paid. Nothing was charged now.');
+    expect(byId('checkout-paid-next')).toContain('You do not need to pay again. Open your Organization to see how far it is.');
+    button(/Open my Organization/)!.click();
+    expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+    expect(localStorage.getItem('org-cart')).toBeNull();
+  });
+
+  it('an Organization that is gone: says so, and leads nowhere', async () => {
+    paid = { status: 409, body: { error: 'This Organization does not exist any more. Nothing was charged.' } };
+    await render(CheckoutStep);
+    purchase()!.click();
+    await settle();
+    expect(byId('checkout-error')).toBe('This Organization does not exist any more. Nothing was charged.');
+    expect(byId('checkout-paid-next')).toBeNull();
   });
 
   it('an address prepared other than ordered is not paid', async () => {
