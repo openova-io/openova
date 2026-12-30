@@ -174,12 +174,8 @@ def _fields(v, where, obj, names, optional=()):
     if not isinstance(obj, dict):
         v.append("%s: must be an object with the fields %s" % (where, ", ".join(names)))
         return False
-    for k in obj:
-        if k not in names and k not in optional:
-            v.append("%s: unknown field %s" % (where, k))
-    for k in names:
-        if k not in obj:
-            v.append("%s: field %s is missing" % (where, k))
+    v += ["%s: unknown field %s" % (where, k) for k in obj if k not in names and k not in optional]
+    v += ["%s: field %s is missing" % (where, k) for k in names if k not in obj]
     return set(obj) - set(optional) == set(names)
 
 
@@ -215,21 +211,15 @@ def shape(plan):
         return v
     if plan["schema"] != SCHEMA:
         v.append("plan: schema must be %s" % SCHEMA)
-    for k in ("lanes", "resources", "bootstrap"):
-        if not _texts(plan[k]) or len(set(plan[k])) != len(plan[k]):
-            v.append("plan: %s must be a list of different names" % k)
+    v += ["plan: %s must be a list of different names" % k for k in ("lanes", "resources", "bootstrap") if not _texts(plan[k]) or len(set(plan[k])) != len(plan[k])]
     if _fields(v, "limits", plan["limits"], LIMIT_FIELDS):
-        for k in LIMIT_FIELDS:
-            if not _int(plan["limits"][k]) or plan["limits"][k] < 1:
-                v.append("limits: %s must be a whole number above 0" % k)
+        v += ["limits: %s must be a whole number above 0" % k for k in LIMIT_FIELDS if not _int(plan["limits"][k]) or plan["limits"][k] < 1]
     if _fields(v, "budgets", plan["budgets"], SIZES):
         for s in SIZES:
             _budget(v, "budgets %s" % s, plan["budgets"][s])
     if not _int(plan["adr_next"]):
         v.append("plan: adr_next must be a whole number")
-    for k in ("locks", "epics", "packages"):
-        if not isinstance(plan[k], list):
-            v.append("plan: %s must be a list" % k)
+    v += ["plan: %s must be a list" % k for k in ("locks", "epics", "packages") if not isinstance(plan[k], list)]
     if "record_files" in plan:
         v += _record_files(plan["record_files"])
     if v:
@@ -245,9 +235,7 @@ def shape(plan):
         if not isinstance(lock["paths"], list) or not lock["paths"]:
             v.append("%s: paths must be a list that is not empty" % where)
             continue
-        for g in lock["paths"]:
-            if glob_problem(g):
-                v.append("lock %s: path %r %s" % (lock["name"], g, glob_problem(g)))
+        v += ["lock %s: path %r %s" % (lock["name"], g, glob_problem(g)) for g in lock["paths"] if glob_problem(g)]
     seen = set()
     for n, e in enumerate(plan["epics"]):
         where = "epics entry %d" % (n + 1)
@@ -279,21 +267,13 @@ def shape(plan):
         for k, allowed in (("type", TYPES), ("wave", WAVES), ("size", SIZES), ("lane", lanes), ("rollback", ROLLBACKS)):
             if p[k] not in allowed:
                 v.append("%s: %s is %r, not one of %s" % (where, k, p[k], ", ".join(allowed)))
-        for k in ("title", "delivers"):
-            if not _text(p[k]):
-                v.append("%s: %s is empty" % (where, k))
-        for k in ("depends_on", "after", "resources", "flips", "implements"):
-            if not _texts(p[k]):
-                v.append("%s: %s must be a list of names" % (where, k))
-        for k in ("epic", "proven_by"):
-            if p[k] is not None and not _text(p[k]):
-                v.append("%s: %s must be an id or null" % (where, k))
+        v += ["%s: %s is empty" % (where, k) for k in ("title", "delivers") if not _text(p[k])]
+        v += ["%s: %s must be a list of names" % (where, k) for k in ("depends_on", "after", "resources", "flips", "implements") if not _texts(p[k])]
+        v += ["%s: %s must be an id or null" % (where, k) for k in ("epic", "proven_by") if p[k] is not None and not _text(p[k])]
         if not isinstance(p["touches"], list):
             v.append("%s: touches must be a list" % where)
         else:
-            for g in p["touches"]:
-                if glob_problem(g):
-                    v.append("%s: touches entry %r %s" % (where, g, glob_problem(g)))
+            v += ["%s: touches entry %r %s" % (where, g, glob_problem(g)) for g in p["touches"] if glob_problem(g)]
         pre = p["precondition"]
         if pre is not None and _fields(v, "%s precondition" % where, pre, ["run", "expect"]):
             if not _text(pre["run"]) or not isinstance(pre["expect"], str):
@@ -312,9 +292,7 @@ def shape(plan):
             v.append("%s: due must be a date (YYYY-MM-DD) or null" % where)
         if p["budget"] is not None:
             _budget(v, "%s budget" % where, p["budget"])
-        for k in ("repeatable", "dropped"):
-            if not isinstance(p[k], bool):
-                v.append("%s: %s must be true or false" % (where, k))
+        v += ["%s: %s must be true or false" % (where, k) for k in ("repeatable", "dropped") if not isinstance(p[k], bool)]
         if not _int(p["ticket_rev"]) or p["ticket_rev"] < 0:
             v.append("%s: ticket_rev must be a whole number, 0 or more" % where)
     return v
@@ -452,27 +430,51 @@ def is_marker(text, p):
     return isinstance(m, dict) and (m.get("schema"), m.get("id"), m.get("ticket_rev")) == (DONE_SCHEMA, p["id"], p["ticket_rev"])
 
 
+TASK_LINE = re.compile(r"(?m)^(?:Work-Package|Repair-Task):[ \t]*(?!PLAN\b)(\S+)[ \t\r]*$")
+LIKE_TASK_LINE = re.compile(r"(?im)^[ \t*+-]*(?:work-package|repair-task):(?![ \t]*PLAN\b).*$")
+KEPT_LINE = re.compile(r"(?im)^[ \t*+-]*plan-booking:(.*)$")
+
+
 def merges(root, ref):
-    """[(commit, UTC time, the ids its lines "Work-Package:" and "Repair-Task:" name)] of the merges on ref that stand, newest first.
-    A merge does not stand when a later one that stands reverts it: by "This reverts commit <commit>", or else by its title.
-    The line "Plan-Booking: none" says that the work goes on: the merge names its tasks and books none."""
+    """[(commit, UTC time, {task: None, or why this merge does not book it})] of the merges on ref that stand, newest first.
+    A merge names a task in a line "Work-Package:" or "Repair-Task:". A line that is only like one stands in the dict as a text.
+    A merge does not stand when a later one that stands reverts it: by "This reverts commit <commit>", or else by its title. The
+    later one does not book what the reverted one names. "Plan-Booking: none <ID> ..." keeps these tasks of the merge open; the
+    ids may be left out when the merge names one task. A line that does not say which task it means keeps all of them open."""
     if git(root, "rev-parse", "--is-shallow-repository").strip() != b"false":
         die("this checkout is shallow. The merges on main book the tasks, so all of them must be here: git fetch --unshallow")
-    out, undone, titles = [], [], []
+    out, undone, titles = [], [], []                           # undone and titles: (what is reverted, the dict of the merge that does it)
     for row in git(root, "log", "--first-parent", "-z", "--format=%H%x1f%ct%x1f%B", ref).decode("utf-8", "replace").split("\0")[:-1]:
         sha, at, body = row.split("\x1f", 2)
-        title = body.split("\n", 1)[0]
-        hit = [x for x in titles if x in (title, re.sub(r" \(#[0-9]+\)$", "", title))][:1]
-        if hit or any(sha.startswith(u) for u in undone):
-            titles = [x for x in titles if x not in hit]
+        title, ids = body.split("\n", 1)[0], dict.fromkeys(TASK_LINE.findall(body))
+        hit = [x for x in titles if x[0] in (title, re.sub(r" \(#[0-9]+\)$", "", title))][:1]
+        by = hit + [x for x in undone if sha.startswith(x[0])]
+        if by:
+            for _, named in by:
+                named.update((i, "is a task of the commit it reverts") for i in ids if i in named)
+            titles = [x for x in titles if x[0] != hit[0][0]] if hit else titles
             continue
         back, quoted = re.findall(r"(?m)^This reverts commit ([0-9a-f]{7,40})\b", body), re.match(r'(?i)revert:? "(.+)"( \(#[0-9]+\))?$', title)
-        undone += back
-        titles += [quoted.group(1)] if quoted and not back else []
-        if not re.search(r"(?m)^Plan-Booking:[ \t]*none[ \t\r]*$", body):
-            out.append((sha, "%sZ" % datetime.datetime.fromtimestamp(int(at), datetime.timezone.utc).isoformat()[:19],
-                        re.findall(r"(?m)^(?:Work-Package|Repair-Task):[ \t]*(?!PLAN\b)(\S+)[ \t\r]*$", body)))
+        undone += [(u, ids) for u in back]
+        titles += [(quoted.group(1), ids)] if quoted and not back else []
+        for words in [x.replace(",", " ").split() for x in KEPT_LINE.findall(body)]:
+            kept = words[1:] or (list(ids) if len(ids) == 1 else [])
+            clear = words[:1] == ["none"] and kept and set(kept) <= set(ids)
+            ids.update(dict.fromkeys(kept, "is kept open by its line Plan-Booking") if clear else
+                       dict.fromkeys(ids, "is kept open: its line 'Plan-Booking:%s' does not say which of its tasks" % "".join(" " + w for w in words)))
+        ids.update((x.strip(), "is no task line: it must be 'Repair-Task: <ID>' alone on its line") for x in LIKE_TASK_LINE.findall(body) if not TASK_LINE.match(x))
+        out.append((sha, "%sZ" % datetime.datetime.fromtimestamp(int(at), datetime.timezone.utc).isoformat()[:19], ids))
     return out
+
+
+def unfinished(text, pk=None):
+    """({(task, commit)}, one line per fault) of the text of UNBOOKED. With pk each task must be a package of it."""
+    try:
+        held = {(i, sha) for i, shas in (yaml.load(text or "", Loader=LOADER) or {}).items() for sha in shas + []}
+        return held, ["%s: %s: %s is not a full commit id" % (UNBOOKED, i, sha) for i, sha in sorted(held) if not re.fullmatch("[0-9a-f]{40}", sha)] + [
+            "%s: %s is not a package of %s" % (UNBOOKED, i, PLAN) for i in sorted({i for i, _ in held}) if pk is not None and i not in pk]
+    except (yaml.YAMLError, AttributeError, TypeError):
+        return set(), ["%s must give each task a list of full commit ids" % UNBOOKED]
 
 
 class World:
@@ -567,19 +569,17 @@ class Model:
         """({task: (commit, UTC time)}, {task: why not}) of the tasks without a marker that a merge on main names. The oldest one that
         stands books, unless UNBOOKED lists it for the task. A ticketed package brings its own marker; a standing one is never done."""
         if self._booked is None:
-            try:
-                held = yaml.load(self.w.read([UNBOOKED]).get(UNBOOKED, ""), Loader=LOADER) or {}
-                held = {(i, sha) for i, shas in held.items() for sha in shas if re.match("[0-9a-f]{40}$", sha) or die("%s: %s is not a full commit id" % (UNBOOKED, sha))}
-            except (yaml.YAMLError, AttributeError, TypeError):
-                die("%s must give each task a list of full commit ids" % UNBOOKED)
+            held, faults = unfinished(self.w.read([UNBOOKED]).get(UNBOOKED))
+            if faults:
+                die(faults[0])
             booked, why = {}, {}
-            for sha, at, i in ((sha, at, i) for sha, at, ids in self.w.log() for i in ids
-                              if not self.marked(i) and not self.pk.get(i, {}).get("repeatable")):
+            for sha, at, i, no_line in ((sha, at, i, ids[i]) for sha, at, ids in self.w.log() for i in ids
+                                       if not self.marked(i) and not self.pk.get(i, {}).get("repeatable")):
                 p = self.pk.get(i, {"ticket_rev": 0, "dropped": False})
-                no = {"is not in the plan": i not in self.pk, "is dropped": p["dropped"],
+                no = {no_line: no_line, "is not in the plan": i not in self.pk, "is dropped": p["dropped"],
                       "has a ticket and no done marker of its ticket_rev": p["ticket_rev"], "is kept open by %s" % UNBOOKED: (i, sha) in held}
                 if any(no.values()):
-                    why[i] = "%s names %s, which %s" % (sha[:12], i, next(k for k in no if no[k]))
+                    why[i if i in self.pk else i + sha] = "%s names %s, which %s" % (sha[:12], i, next(k for k in no if no[k]))
                 else:
                     booked[i] = (sha, at)
             self._booked = booked, {i: w for i, w in why.items() if i not in booked}
@@ -1089,13 +1089,20 @@ def find_root():
     return r.stdout.decode().strip() if r.returncode == 0 else os.getcwd()
 
 
-def read_yaml(path):
-    """(data, None), or (None, why the file could not be read)."""
+def read_text(path):
+    """The text of a file; None when it cannot be opened."""
     try:
         with open(path, encoding="utf-8") as fh:
-            return yaml.load(fh, Loader=LOADER), None
+            return fh.read()
     except OSError:
-        return None, "the file does not exist"
+        return None
+
+
+def read_yaml(path):
+    """(data, None), or (None, why the file could not be read)."""
+    text = read_text(path)
+    try:
+        return (None, "the file does not exist") if text is None else (yaml.load(text, Loader=LOADER), None)
     except yaml.YAMLError as e:
         return None, "the file is not valid YAML (%s)" % str(e).split("\n")[0]
 
@@ -1144,8 +1151,8 @@ def cmd_validate(root, a):
         return 1
     gates, problem = read_yaml(os.path.join(root, GATES))
     v = validate(plan, problem or gates, lambda i: os.path.exists(os.path.join(root, TICKETS, i + ".md")), ticket_linter(root, plan))
-    for line in v:
-        print(line)
+    v += [] if shape(plan) else unfinished(read_text(os.path.join(root, UNBOOKED)), {p["id"] for p in plan["packages"]})[1]
+    print("".join(line + "\n" for line in v), end="")
     return 1 if v else 0                                       # a valid plan prints nothing: the exit code is the answer
 
 
@@ -1171,9 +1178,7 @@ def lane_of(model, a):
 def cmd_ready(root, a):
     m = open_model(root)
     lane = lane_of(m, a)
-    for i in m.ready():
-        if not lane or m.pk[i]["lane"] == lane:
-            print(i)
+    print("".join(i + "\n" for i in m.ready() if lane in (None, m.pk[i]["lane"])), end="")
     return 0
 
 
@@ -1187,8 +1192,7 @@ def cmd_parallel(root, a):
 
 def cmd_batch(root, a):
     m = open_model(root)
-    for i in m.batch(a.max, lane_of(m, a)):
-        print(i)
+    print("".join(i + "\n" for i in m.batch(a.max, lane_of(m, a))), end="")
     return 0
 
 
@@ -1210,14 +1214,9 @@ def cmd_render(root, a):
     m = open_model(root)
     r = subprocess.run([sys.executable, GATE_TOOL, "verdict"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     out = r.stdout.decode("utf-8", "replace").strip("\n")
-    try:
-        with open(os.path.join(root, ROW_MAP), encoding="utf-8") as fh:
-            map_text = fh.read()
-    except OSError:
-        map_text = None
     text = "%s\n(python3 %s verdict: exit code %d)" % (out, GATE_TOOL, r.returncode)
     with open(os.path.join(root, TRACKER), "w", encoding="utf-8") as fh:
-        fh.write(m.tracker(text, regression(map_text, out, r.returncode)))
+        fh.write(m.tracker(text, regression(read_text(os.path.join(root, ROW_MAP)), out, r.returncode)))
     print("\n".join(["wrote %s" % TRACKER] + ["not booked: " + w for i, w in sorted(m.bookings()[1].items())]))
     return 0
 

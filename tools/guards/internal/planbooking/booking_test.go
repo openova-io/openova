@@ -253,6 +253,76 @@ func TestARevertUnbooks(t *testing.T) {
 	})
 }
 
+// A revert that names the task it opens again does not book it, whichever way it says what it reverts; it may book another one.
+func TestARevertUnbooksTheTaskItNames(t *testing.T) {
+	for name, how := range map[string]string{"by its commit": "Revert \"fix: one (#1)\" (#2)\n\nThis reverts commit %s.\n", "by its title": "Revert \"fix: one (#1)\" (#2)\n"} {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo(t)
+			first := r.merge("fix: one (#1)\n\nRepair-Task: FND-001\n")
+			back := strings.Replace(how, "%s", first, 1) + "\nRepair-Task: FND-001\nRepair-Task: FND-002\n"
+			second := r.merge(back)
+			if log := r.books("FND-002 " + second); !strings.Contains(log, second[:12]+" names FND-001, which is a task of the commit it reverts") {
+				t.Errorf("the task that the revert opens again is not named:\n%s", log)
+			}
+			r.state("FND-001", "planned")
+			// The revert of the revert names it too: the first merge stands again and books it.
+			r.merge("Revert the revert\n\nThis reverts commit " + second + ".\n\nRepair-Task: FND-001\n")
+			if log := r.books("FND-001 " + first); log != "" {
+				t.Errorf("a booked task still has a line:\n%s", log)
+			}
+		})
+	}
+}
+
+// One "Plan-Booking: none" in a merge of several tasks keeps open what it says. When it does not say it, nothing is booked and each task is named.
+func TestAMergeOfSeveralTasksKeepsOpenWhatItSays(t *testing.T) {
+	const three = "fix: three (#1)\n\n* fix: a\n\nRepair-Task: FND-001\n%s\n\n* fix: b\n\nRepair-Task: FND-002\n\n* fix: c\n\nRepair-Task: FND-003\n"
+	for line, kept := range map[string][]string{
+		"Plan-Booking: none FND-001":          {"FND-001"},
+		"Plan-Booking: none FND-001, FND-003": {"FND-001", "FND-003"},
+		"Plan-Booking: none":                  {"FND-001", "FND-002", "FND-003"},
+		"Plan-Booking: none FND-009":          {"FND-001", "FND-002", "FND-003"},
+		"plan-booking: later":                 {"FND-001", "FND-002", "FND-003"},
+	} {
+		t.Run(line, func(t *testing.T) {
+			r := newRepo(t)
+			sha := r.merge(strings.Replace(three, "%s", line, 1))
+			var want []string
+			for _, id := range []string{"FND-001", "FND-002", "FND-003"} {
+				if !strings.Contains(strings.Join(kept, " "), id) {
+					want = append(want, id+" "+sha)
+				}
+			}
+			log := r.books(want...)
+			for _, id := range kept {
+				if !strings.Contains(log, sha[:12]+" names "+id+", which is kept open") {
+					t.Errorf("%s is kept open without a word:\n%s", id, log)
+				}
+			}
+			if len(kept) == 3 && strings.Count(log, "does not say which of its tasks") != 3 {
+				t.Errorf("the unclear line is not named for each task:\n%s", log)
+			}
+		})
+	}
+}
+
+// A line that only looks like a task line books nothing, and each one is named with its commit.
+func TestAFaultyTaskLineIsNamed(t *testing.T) {
+	r := newRepo(t)
+	faulty := []string{"repair-task: FND-001", "  Repair-Task: FND-001", "* Repair-Task: FND-002", "Repair-Task: FND-001, FND-002", "Work-Package: FND-003 (part one)", "Repair-Task:"}
+	sha := r.merge("fix: forms (#1)\n\n" + strings.Join(faulty, "\n\n") + "\n\nWork-Package: PLAN\n\nThe line Repair-Task: FND-001 in a sentence.\n")
+	other := r.merge("fix: the same fault (#2)\n\nrepair-task: FND-001\n")
+	log := r.books()
+	for _, line := range faulty {
+		if want := "not booked: " + sha[:12] + " names " + strings.TrimSpace(line) + ", which is no task line"; !strings.Contains(log, want) {
+			t.Errorf("%q is not in:\n%s", want, log)
+		}
+	}
+	if !strings.Contains(log, other[:12]+" names repair-task: FND-001") || strings.Count(log, "\n") != len(faulty)+1 {
+		t.Errorf("want one line for each faulty line of each commit:\n%s", log)
+	}
+}
+
 func TestAMergeThatDidNotFinishItsTask(t *testing.T) {
 	r := newRepo(t)
 	r.merge("fix: part one\n\nRepair-Task: FND-001\nPlan-Booking: none\n")
@@ -281,6 +351,28 @@ func TestAnUnreadableListOfUnfinishedMergesStops(t *testing.T) {
 		r.merge("docs: the plan")
 		if _, log, code := r.plan("booked", "--no-fetch"); code != 3 || !strings.Contains(log, unbooked) {
 			t.Errorf("%q: exit %d, want 3 and the name of the file:\n%s", text, code, log)
+		}
+	}
+}
+
+// validate refuses, in the pull request that brings it, a list that would stop every later reading of the plan.
+func TestValidateReadsTheListOfUnfinishedMerges(t *testing.T) {
+	linter, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "scripts", "ticket-lint.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := strings.Repeat("a1", 20)
+	for text, bad := range map[string]bool{
+		"": false, "# none\n": false, "FND-001: [" + full + "]\n": false,
+		"FND-001: [abc1234]\n": true, "FND-001: " + full + "\n": true, "FND-001: 12\n": true, "- FND-001\n": true, "FND-001: [\n": true,
+		"FND-999: [" + full + "]\n": true,
+	} {
+		r := newRepo(t)
+		r.write("scripts/ticket-lint.py", string(linter))
+		r.write(unbooked, text)
+		out, log, code := r.plan("validate", "--no-fetch")
+		if named := strings.Contains(out, unbooked); named != bad || bad && code != 1 {
+			t.Errorf("%q: exit %d, the file is named: %v, want %v\n%s%s", text, code, named, bad, out, log)
 		}
 	}
 }
