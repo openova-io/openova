@@ -23,8 +23,8 @@ func seedCompletedOrders(t *testing.T, db *sql.DB, c *Customer, base time.Time, 
 	for i := 0; i < n; i++ {
 		var id string
 		if err := db.QueryRowContext(context.Background(),
-			`INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, status, created_at)
-			 VALUES ($1, $2, 's', 0, 'completed', $3) RETURNING id`,
+			`INSERT INTO orders (customer_id, tenant_id, plan_id, amount_omr, status, created_at, same_purchase_judged)
+			 VALUES ($1, $2, 's', 0, 'completed', $3, true) RETURNING id`,
 			c.ID, c.TenantID, base.Add(time.Duration(i)*time.Minute),
 		).Scan(&id); err != nil {
 			t.Fatalf("seed order %d: %v", i, err)

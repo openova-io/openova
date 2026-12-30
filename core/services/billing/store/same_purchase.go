@@ -45,6 +45,76 @@ const deletedOrganizationsTable = `CREATE TABLE IF NOT EXISTS deleted_organizati
 			deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		)`
 
+// During a rolling update an instance of the release before the checkout key
+// serves beside this one, on the same database. It takes the same customer row
+// lock but never looks at the customer's earlier orders, so a repeat that
+// reaches it would be paid again. Its code is out already; what both versions
+// share is the database, so the rule for it stands there: an order whose row
+// does not say that refuseSamePurchase judged it is compared by the trigger.
+//
+// The older version's transaction then rolls back whole: no order, no debit, its
+// voucher is not redeemed. It answers 500, and the client asks again until this
+// version names the order that was paid.
+const samePurchaseJudgedColumn = `ALTER TABLE orders ADD COLUMN IF NOT EXISTS same_purchase_judged BOOLEAN NOT NULL DEFAULT false`
+
+// refuseUnjudgedRepeat refuses what refuseSamePurchase refuses, but for
+// the same purchase for another Organization only within an hour: the older
+// version has no way to be told that the customer wants one more, and the
+// trigger stays in the database after a return to that release. An Organization
+// that was reported deleted does not count; the database cannot ask whether it
+// was restored. The statements run in one transaction; its lock lets instances
+// that start at once replace the function one after another.
+const refuseUnjudgedRepeat = `SELECT pg_advisory_xact_lock(hashtext('orders_refuse_unjudged_repeat'));
+CREATE OR REPLACE FUNCTION orders_refuse_unjudged_repeat() RETURNS trigger AS $$
+DECLARE
+	placed UUID;
+BEGIN
+	SELECT o.id INTO placed FROM orders o
+	 WHERE o.customer_id = NEW.customer_id AND o.status = 'completed'
+	   AND (o.tenant_id = NEW.tenant_id OR (
+	            o.created_at > now() - interval '1 hour'
+	        AND NOT EXISTS (SELECT 1 FROM deleted_organizations d WHERE d.tenant_id = o.tenant_id)
+	        AND o.plan_id = NEW.plan_id
+	        AND COALESCE(o.package_sku, '') = COALESCE(NEW.package_sku, '')
+	        AND o.topology = NEW.topology
+	        AND o.overage_mode = NEW.overage_mode
+	        AND COALESCE(o.spend_limit_month, '') = COALESCE(NEW.spend_limit_month, '')
+	        AND NULLIF(o.grow_ceiling, 'null') IS NOT DISTINCT FROM NULLIF(NEW.grow_ceiling, 'null')
+	        AND COALESCE(NULLIF(o.apps, 'null'), '[]') @> COALESCE(NULLIF(NEW.apps, 'null'), '[]')
+	        AND COALESCE(NULLIF(o.apps, 'null'), '[]') <@ COALESCE(NULLIF(NEW.apps, 'null'), '[]')
+	        AND COALESCE(NULLIF(o.addons, 'null'), '[]') @> COALESCE(NULLIF(NEW.addons, 'null'), '[]')
+	        AND COALESCE(NULLIF(o.addons, 'null'), '[]') <@ COALESCE(NULLIF(NEW.addons, 'null'), '[]')))
+	 ORDER BY o.created_at DESC LIMIT 1;
+	IF FOUND THEN
+		RAISE EXCEPTION 'the customer already ordered this purchase: order %', placed
+			USING ERRCODE = 'integrity_constraint_violation';
+	END IF;
+	RETURN NEW;
+END
+$$ LANGUAGE plpgsql;
+CREATE OR REPLACE TRIGGER orders_refuse_unjudged_repeat
+	BEFORE INSERT ON orders FOR EACH ROW
+	WHEN (NEW.status = 'completed' AND NOT NEW.same_purchase_judged)
+	EXECUTE FUNCTION orders_refuse_unjudged_repeat()`
+
+// findUnjudgedOrderTx returns an AlreadyOrderedError when an older version of
+// billing placed the customer's order for this Organization. It kept no key, so
+// nobody can say that a key it was sent has paid nothing.
+func findUnjudgedOrderTx(ctx context.Context, tx *sql.Tx, customerID, tenantID string) error {
+	placed := PlacedOrder{TenantID: tenantID}
+	err := tx.QueryRowContext(ctx,
+		`SELECT id FROM orders
+		  WHERE customer_id = $1 AND tenant_id = $2 AND status = 'completed' AND NOT same_purchase_judged
+		  ORDER BY created_at DESC, id LIMIT 1`, customerID, tenantID).Scan(&placed.OrderID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("store: find an order without a key: %w", err)
+	}
+	return &AlreadyOrderedError{PlacedOrder: placed}
+}
+
 // MarkOrganizationDeleted records that an Organization was deleted. Repeating it
 // changes nothing.
 func (s *Store) MarkOrganizationDeleted(ctx context.Context, tenantID string) error {
