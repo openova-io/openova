@@ -35,6 +35,7 @@ global:
 catalystBlueprint:
   upstream:
     chart: powerdns
+    # The copy in vendor/powerdns (its Chart.yaml names each change) is of:
     version: "0.10.0"
     repo: "https://schich.tel/helm-charts"
     # Catalyst rationale for this upstream:
@@ -42,7 +43,7 @@ catalystBlueprint:
     # - Tracks docker.io/powerdns/pdns-auth-50 (canonical PowerDNS image)
     # - appVersion 5.0.3 — current stable Authoritative line
     # - Templates support the gpgsql backend driver out of the box
-    # - Apache-2.0 / MIT-style permissive licence on the chart itself
+    # - GPL-3.0 on the chart itself (vendor/powerdns/LICENSE)
 
 # ─── The REST API key and the webserver password (SEC-235) ───────────────
 # Two values of the secret store, through platform/secrets-lib
@@ -192,6 +193,27 @@ powerdns:
   # database; PowerDNS Authoritative is stateless beyond the database.
   replicaCount: 3
 
+  # ─── The last to leave a full node, the first to return ─────────────
+  # Every name of the zones served here fails while no pod of this
+  # Deployment runs, and most workloads need a name to start. The kubelet
+  # never evicts a pod of this class for room, and starts one on a node
+  # under disk pressure; it refuses there a pod of any lower class, also
+  # one that tolerates the taint. The scheduler places it before ordinary
+  # pods. The database (postgres.cluster) and the Deployment form of
+  # dnsdist carry the same class: without either no name is answered. The
+  # class is Kubernetes' own, so it exists before this chart installs, and
+  # the API server admits it in every namespace. Not system-node-critical:
+  # that is for a pod bound to its node (dnsdist's DaemonSet form).
+  priorityClassName: system-cluster-critical
+
+  # The scheduler keeps a pod off a node with this taint. Tolerated because
+  # the pod adds next to nothing to the disk: the server writes a few
+  # rendered config files and its log, the start container only its log.
+  tolerations:
+    - key: node.kubernetes.io/disk-pressure
+      operator: Exists
+      effect: NoSchedule
+
   # ─── Wait for the database before pdns_server starts ────────────────
   # pdns_server exits when its gpgsql backend refuses the connection, and
   # every exit is a restart that stays on the Pod. On a fresh install the
@@ -200,40 +222,48 @@ powerdns:
   # in each Pod of region a, 2 in region b, all `pdns-pg-rw ... Connection
   # refused`). This init container holds the Pod until the database's
   # read-write Service (`<postgres.cluster.name>-rw`, the host the CNPG
-  # operator writes into `pdns-pg-app`) accepts connections, polling with
-  # pg_isready (reads no Secret, sends no credentials) and logging each
+  # operator writes into `pdns-pg-app`) accepts connections, and logs each
   # attempt, for at most WAIT_BUDGET_SECONDS; past the budget it fails
-  # loudly. The image is the one the `pdns-pg` Cluster itself runs
-  # (postgres.cluster.imageName + pgVersion defaults below), so it is
-  # pullable wherever the database is. The upstream chart renders this list
-  # verbatim (no templating): an overlay that renames postgres.cluster.name
-  # sets PGHOST here with it.
+  # loudly.
+  #
+  # It names no image, so the subchart gives it the server's own: a node
+  # that holds the server's image starts the whole pod without a registry,
+  # and under disk pressure the kubelet deletes every image that no running
+  # container uses, an image of the start container alone among them. That
+  # image has no pg_isready, so bash asks as pg_isready does: it sends the
+  # startup packet of protocol 3.0 (no Secret, no credentials) and reads
+  # the answer. A request for a password (R) or any refusal (E) but
+  # SQLSTATE 57P03, "the database system is starting up", means that the
+  # database accepts connections.
+  #
+  # The list is not templated: an overlay that renames
+  # postgres.cluster.name sets PGHOST here with it.
   initContainers:
     - name: wait-for-database
-      image: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a
-      imagePullPolicy: IfNotPresent
       env:
         - name: PGHOST
           value: pdns-pg-rw
         - name: PGPORT
           value: "5432"
-        # Load-bearing: the Pod's uid 953 has no passwd entry in the CNPG
-        # image, and with no user name libpq gives up before connecting
-        # (pg_isready exit 3, "no attempt"). The name only fills the
-        # startup packet; a refused login still counts as up.
-        - name: PGUSER
-          value: postgres
         - name: WAIT_BUDGET_SECONDS
           value: "900"
       command:
-        - /bin/sh
+        - /bin/bash
         - -c
         - |
           set -u
+          probe='
+            exec 3<>"/dev/tcp/$PGHOST/$PGPORT" || exit 1
+            printf "\0\0\0\051\0\003\0\0user\0postgres\0database\0postgres\0\0" >&3
+            read -r -N 1 -u 3 answer || exit 1
+            [ "$answer" != R ] || exit 0
+            [ "$answer" = E ] || exit 1
+            while read -r -d "" -u 3 field; do [ "$field" != C57P03 ] || exit 1; done
+            exit 0'
           start=$(date +%s)
           elapsed=0
           while [ "$elapsed" -lt "$WAIT_BUDGET_SECONDS" ]; do
-            if pg_isready -q -t 5; then
+            if timeout 5 bash -c "$probe" 2>/dev/null; then
               echo "database ${PGHOST}:${PGPORT} accepts connections after ${elapsed}s"; exit 0
             fi
             echo "waiting for database ${PGHOST}:${PGPORT} to accept connections (${elapsed}s of ${WAIT_BUDGET_SECONDS}s)"
@@ -329,6 +359,12 @@ powerdns:
     requests:
       cpu: 100m
       memory: 128Mi
+      # Under disk pressure the kubelet puts out first the pods that use
+      # more of the node's disk than they request. This pod uses its logs:
+      # at most 5 files of 10Mi (the kubelet's default rotation) for each
+      # of its two containers, and a few KiB of rendered config. No limit:
+      # a pod over one is evicted also when the node has room.
+      ephemeral-storage: 128Mi
     limits:
       cpu: 500m
       memory: 512Mi
@@ -531,8 +567,21 @@ postgres:
     database: pdns
     owner: pdns
     resources:
-      requests: { cpu: 50m, memory: 128Mi }
+      # ephemeral-storage: what the instance puts on the node's own disk, its
+      # logs (50Mi for a container at the kubelet's default rotation) and the
+      # operator's scratch volume with its manager binary. The data and the
+      # write-ahead log lie on the instance's own volume.
+      requests: { cpu: 50m, memory: 128Mi, ephemeral-storage: 512Mi }
       limits:   { cpu: 500m, memory: 512Mi }
+    # The name server cannot answer without its database: the same class and
+    # the same toleration (powerdns.priorityClassName above). The database
+    # writes to its own volume of storageSize, not to the node's disk, so it
+    # does not feed the pressure it tolerates.
+    priorityClassName: system-cluster-critical
+    tolerations:
+      - key: node.kubernetes.io/disk-pressure
+        operator: Exists
+        effect: NoSchedule
   # ─── Schema bootstrap ───────────────────────────────────────────────
   # PowerDNS gpgsql driver expects a specific schema; we apply it via a
   # CNPG `bootstrap.initdb.postInitApplicationSQL` block referenced by
@@ -590,7 +639,9 @@ dnsdist:
     qpsPerSource: 100               # queries/sec per source IP
     blockSeconds: 60                # how long a violator stays blocked
   resources:
-    requests: { cpu: 50m, memory: 64Mi }
+    # ephemeral-storage: the log of its one container, as for powerdns above;
+    # the root file system is read-only.
+    requests: { cpu: 50m, memory: 64Mi, ephemeral-storage: 64Mi }
     limits:   { cpu: 250m, memory: 256Mi }
   # Timings of the two probes of the dnsdist container. Both are a TCP
   # connect to its own DNS listener (port 53, the dns-tcp port) on the pod's

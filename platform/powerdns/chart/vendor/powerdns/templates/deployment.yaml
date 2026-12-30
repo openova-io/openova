@@ -1,0 +1,131 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ template "powerdns.fullname" . }}
+  labels:
+    {{- include "powerdns.labels" . | nindent 4 }}
+{{- if and (eq .Values.powerdns.db.driver "gsqlite3") (ne (int .Values.replicaCount) 1) }}
+{{- fail "powerdns: when powerdns.db.driver=gsqlite3, replicaCount must be 1 (sqlite cannot be safely shared across replicas). Use other database alternatives for high availability." }}
+{{- end }}
+spec:
+  replicas: {{ int .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "powerdns.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "powerdns.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") $ | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") $ | sha256sum }}
+      {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- /* Changed from upstream (../Chart.yaml): priorityClassName. */}}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- /* Changed from upstream (../Chart.yaml): an init container that names no
+           image runs the image of the server below, with its pull policy. */}}
+      {{- with .Values.initContainers }}
+      {{- $server := dict "image" (print $.Values.image.repository ":" ($.Values.image.tag | default $.Chart.AppVersion)) "imagePullPolicy" $.Values.image.pullPolicy }}
+      initContainers:
+        {{- range . }}
+        - {{ (hasKey . "image" | ternary . (merge (deepCopy .) $server)) | toYaml | nindent 10 | trim }}
+        {{- end }}
+      {{- end }}
+      containers:
+        - name: {{ .Chart.Name }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: {{ print .Values.image.repository ":" (.Values.image.tag | default .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: dns-udp
+              containerPort: 5353
+              protocol: UDP
+            - name: dns-tcp
+              containerPort: 5353
+              protocol: TCP
+            - name: webserver
+              containerPort: {{ .Values.powerdns.webserver.bindPort }}
+              protocol: TCP
+          {{- if .Values.powerdns.webserver.password }}
+          livenessProbe:
+            tcpSocket:
+              port: webserver
+          readinessProbe:
+            tcpSocket:
+              port: webserver
+          {{- else }}
+          livenessProbe:
+            httpGet:
+              path: /
+              port: webserver
+          readinessProbe:
+            httpGet:
+              path: /
+              port: webserver
+          {{- end }}
+          env:
+          - name: TEMPLATE_FILES
+            value: '0-api.conf,1-webserver.conf,2-database.conf,3-dnsupdate.conf,4-additional.conf'
+          {{- include "powerdns.secretRef" (dict "Root" $ "Name" "PDNS_API_KEY" "Ref" .Values.powerdns.api.key) | nindent 10 }}
+          {{- include "powerdns.secretRef" (dict "Root" $ "Name" "PDNS_WEBSERVER_PASSWORD" "Ref" .Values.powerdns.webserver.password) | nindent 10 }}
+          {{- if ne .Values.powerdns.db.driver "gsqlite3" }}
+          {{- include "powerdns.secretRef" (dict "Root" $ "Name" "PDNS_DB_HOST" "Ref" .Values.powerdns.db.host "Required" true) | nindent 10 }}
+          {{- include "powerdns.secretRef" (dict "Root" $ "Name" "PDNS_DB_PORT" "Ref" .Values.powerdns.db.port "Required" true) | nindent 10 }}
+          {{- include "powerdns.secretRef" (dict "Root" $ "Name" "PDNS_DB_NAME" "Ref" .Values.powerdns.db.name "Required" true) | nindent 10 }}
+          {{- include "powerdns.secretRef" (dict "Root" $ "Name" "PDNS_DB_USERNAME" "Ref" .Values.powerdns.db.username) | nindent 10 }}
+          {{- include "powerdns.secretRef" (dict "Root" $ "Name" "PDNS_DB_PASSWORD" "Ref" .Values.powerdns.db.password) | nindent 10 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+          - name: config
+            subPath: pdns.conf
+            mountPath: /etc/powerdns/pdns.conf
+            readOnly: true
+          - name: config
+            mountPath: /etc/powerdns/templates.d
+            readOnly: true
+          {{- if eq .Values.powerdns.db.driver "gsqlite3" }}
+          - name: sqlite
+            mountPath: {{ .Values.powerdns.db.sqlite.mountPath | quote }}
+          {{- end }}
+      volumes:
+      - name: config
+        configMap:
+          name: {{ template "powerdns.fullname" . }}
+      {{- if eq .Values.powerdns.db.driver "gsqlite3" }}
+      - name: sqlite
+        {{- if .Values.powerdns.db.sqlite.persistence.enabled }}
+        persistentVolumeClaim:
+          claimName: {{ default (print (include "powerdns.fullname" .) "-sqlite") .Values.powerdns.db.sqlite.persistence.existingClaim | quote }}
+        {{- else }}
+        emptyDir: {}
+        {{- end }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

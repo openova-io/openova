@@ -1,0 +1,16 @@
+# A copy of pschichtel/powerdns 0.10.0 (https://github.com/pschichtel/helm-charts,
+# GPL-3.0, see LICENSE; the archive https://schich.tel/helm-charts serves has
+# sha256 7d64fcb0b0ac1df754a88d5d0fecf22e4e6f82f45f4135ba0f230724a0064ba4).
+# Changed on 30 December 2026, for bp-powerdns:
+#   - Chart.yaml: this comment and the suffix of the version;
+#   - values.yaml: the value priorityClassName;
+#   - templates/deployment.yaml: the pod carries priorityClassName, and an init
+#     container that names no image runs the image of the server.
+# LICENSE is the source repository's. No other file differs.
+apiVersion: v2
+appVersion: 5.0.3
+description: A Helm chart to deploy PowerDNS to Kubernetes
+home: https://www.powerdns.com/
+name: powerdns
+type: application
+version: 0.10.0+openova.1
