@@ -43,17 +43,19 @@ import (
 )
 
 const (
-	chartDir  = "../../../../platform/kyverno-policies/chart"
-	helmDep   = "../../../../scripts/helm-dep.sh"
-	tmpl      = "templates/agent-pod-admission.yaml"
-	component = "app.kubernetes.io/component"
-	orgNS     = "acme"
-	spawner   = "system:serviceaccount:acme:agenity-pods"
-	admin     = "someone@example.org"
-	kubelet   = "system:node:node-1"
-	collector = "system:serviceaccount:kube-system:generic-garbage-collector"
-	image     = "ghcr.io/agenity-org/agenity-agent:0.18.0"
-	digest    = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	chartDir = "../../../../platform/kyverno-policies/chart"
+	helmDep  = "../../../../scripts/helm-dep.sh"
+	// The chart whose spawner is the account the policy knows.
+	agenityChart = "../../../../products/agenity/chart"
+	tmpl         = "templates/agent-pod-admission.yaml"
+	component    = "app.kubernetes.io/component"
+	orgNS        = "acme"
+	spawner      = "system:serviceaccount:acme:agenity-bp-agenity-pods"
+	admin        = "someone@example.org"
+	kubelet      = "system:node:node-1"
+	collector    = "system:serviceaccount:kube-system:generic-garbage-collector"
+	image        = "ghcr.io/agenity-org/agenity-agent:0.18.0"
+	digest       = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 	creator  = "only the account that starts agent Pods creates a Pod with the label app.kubernetes.io/component: agent-pod"
 	lock     = "the label app.kubernetes.io/component: agent-pod is never added, changed or removed on an existing Pod"
@@ -258,7 +260,7 @@ func agentPod() *corev1.Pod {
 				"agenity.org/pods-of": "agenity", "agenity.org/order": "1", "agenity.org/runs": "agent",
 				"catalyst.openova.io/application": "agenity-agent", "policy.cilium.io/enforced": "true",
 			},
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "ServiceAccount", Name: "agenity-pods", UID: "u"}},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "ServiceAccount", Name: "agenity-bp-agenity-pods", UID: "u"}},
 		},
 		Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever, ServiceAccountName: "default",
@@ -382,6 +384,9 @@ func rows() []row {
 
 		// Who.
 		{name: "somebody else creates an agent Pod", req: request{op: admission.Create, user: admin, obj: agentPod()}, want: creator},
+		{name: "an account whose name only holds the starter's", req: request{op: admission.Create, user: spawner + "-2", obj: agentPod()}, want: creator},
+		{name: "an account whose name ends like the starter's without a hyphen", req: request{op: admission.Create, user: "system:serviceaccount:acme:xbp-agenity-pods", obj: agentPod()}, want: creator},
+		{name: "a user who is no service account", req: request{op: admission.Create, user: "bp-agenity-pods", obj: agentPod()}, want: creator},
 		{name: "a controller creates an agent Pod", req: request{op: admission.Create, user: "system:serviceaccount:kube-system:replicaset-controller", obj: agentPod()}, want: creator},
 		{name: "the label is added", req: update(admin, "", databasePod(), setLabel(component, "agent-pod")), want: lock},
 		{name: "the label is changed", req: update(admin, "", agentPod(), setLabel(component, "database")), want: lock},
@@ -408,7 +413,7 @@ func rows() []row {
 		{name: "another run kind", req: create(setLabel("agenity.org/runs", "program")), want: labels},
 
 		// Token.
-		{name: "a service account", req: create(func(p *corev1.Pod) { p.Spec.ServiceAccountName = "agenity-pods" }), want: token},
+		{name: "a service account", req: create(func(p *corev1.Pod) { p.Spec.ServiceAccountName = "agenity-bp-agenity-pods" }), want: token},
 		{name: "a mounted token", req: create(func(p *corev1.Pod) { p.Spec.AutomountServiceAccountToken = &yes }), want: token},
 		{name: "a token by default", req: create(func(p *corev1.Pod) { p.Spec.AutomountServiceAccountToken = nil }), want: token},
 
@@ -533,6 +538,48 @@ func rows() []row {
 	return out
 }
 
+// The account that starts agent Pods is the one the chart of the agent workspace
+// gives its spawner, whatever its release is called: the policy judges it as the
+// starter, so its agent Pod is admitted and every other deletion is refused.
+func TestTheSpawnersAccountIsTheStarter(t *testing.T) {
+	pol, _ := render(t)
+	v := compile(t, pol)
+	for _, release := range []string{"agenity", "bp-agenity", "team-one"} {
+		t.Run(release, func(t *testing.T) {
+			// #nosec G204 -- the arguments are constants of this test.
+			out, err := exec.Command("helm", "template", release, agenityChart, "--namespace", orgNS,
+				"--api-versions", "cilium.io/v2", "-f", filepath.Join(agenityChart, "ci", "agent-pods-values.yaml"),
+				"--show-only", "templates/agent-pods.yaml").Output()
+			if err != nil {
+				t.Fatalf("helm template: %v", err)
+			}
+			account := ""
+			dec := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(out), 4096)
+			for {
+				var doc unstructured.Unstructured
+				if err := dec.Decode(&doc.Object); errors.Is(err, io.EOF) {
+					break
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if doc.GetKind() == "ServiceAccount" {
+					account = doc.GetName()
+				}
+			}
+			if account == "" {
+				t.Fatal("the chart renders no service account for its spawner")
+			}
+			usr := "system:serviceaccount:" + orgNS + ":" + account
+			if _, refused := decide(t, v, request{op: admission.Create, user: usr, obj: agentPod()}, "org"); len(refused) != 0 {
+				t.Errorf("the agent Pod of %s is refused: %v", usr, refused)
+			}
+			if _, refused := decide(t, v, request{op: admission.Delete, user: usr, old: databasePod()}, "org"); !reflect.DeepEqual(refused, []string{deletes}) {
+				t.Errorf("the deletion of a database Pod by %s: refused by %v, want %q", usr, refused, deletes)
+			}
+		})
+	}
+}
+
 func TestRequests(t *testing.T) {
 	pol, bind := render(t)
 	if pol.Spec.FailurePolicy == nil || *pol.Spec.FailurePolicy != admissionregistrationv1.Fail {
@@ -572,7 +619,8 @@ func TestOtherPodsAreNeverJudged(t *testing.T) {
 		"an agent Pod but for the label":  with(agentPod(), setLabel(component, "agent-pods")),
 		"an empty Pod":                    {},
 	}
-	users := []string{admin, kubelet, collector, "", "agenity-pods", "system:serviceaccount:acme:default", "system:serviceaccount:acme:x-agenity-pods", "x:agenity-pods"}
+	users := []string{admin, kubelet, collector, "", "bp-agenity-pods", "system:serviceaccount:acme:default", "system:serviceaccount:acme:agenity-pods",
+		"system:serviceaccount:acme:xbp-agenity-pods", "system:serviceaccount:acme:bp-agenity-pods-2", "x:bp-agenity-pods"}
 	for name, pod := range pods {
 		for _, usr := range users {
 			reqs := []request{

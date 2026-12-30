@@ -40,7 +40,9 @@ API server itself, one row for each property a rule forbids.
 {{- $images = append $images (printf "%s/proxy-ghcr/%s" $own (trimPrefix "ghcr.io/" .)) -}}
 {{- end -}}
 {{- end -}}
-{{- $spawner := printf "(request.userInfo.?username.orValue('').startsWith('system:serviceaccount:') && request.userInfo.?username.orValue('').endsWith(':%s'))" $a.spawnerServiceAccount -}}
+{{- /* The chart of the agent workspace names the account after its release: the
+name is the value, or ends in "-" and the value. */ -}}
+{{- $spawner := printf "request.userInfo.?username.orValue('').matches('^system:serviceaccount:[^:]+:([a-z0-9.-]+-)?%s$')" $a.spawnerServiceAccount -}}
 {{- $component := "metadata.?labels[?'app.kubernetes.io/component'].orValue('')" -}}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -98,7 +100,7 @@ spec:
     # The one place that says where an agent Pod may stand.
     - expression: >-
         !variables.spawner ||
-        (request.userInfo.username == 'system:serviceaccount:' + request.namespace + ':{{ $a.spawnerServiceAccount }}' &&
+        (request.userInfo.username.startsWith('system:serviceaccount:' + request.namespace + ':') &&
         namespaceObject.metadata.?labels[?'{{ $a.namespaceLabel.key }}'].orValue('') in {{ $a.namespaceLabel.values | toJson | replace "\"" "'" }})
       message: "agent Pods are started and deleted only in the Organization's namespace that holds the starting account"
       reason: Forbidden

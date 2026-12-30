@@ -37,6 +37,7 @@ on:
       - 'platform/guacamole/chart/**'
       - 'platform/kyverno-policies/chart/**'
       - 'platform/openbao/chart/**'
+      - 'products/agenity/chart/**'
       - 'scripts/helm-dep.sh'
       - 'scripts/secret-guard-baselines/secret-object-register.yaml'
       - 'tests/acceptance/sovereign/fixtures/access/g14/**'
