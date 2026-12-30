@@ -124,6 +124,8 @@ func checkPart(cfg Config, getenv func(string) string) error {
 		return errors.New("part two is given a session (CATALYST_SESSION): it signs in itself, with a mailed code")
 	case cfg.Partial == "":
 		return errors.New("--partial is required with --part two: the sealed record of part one")
+	case cfg.PartialSHA256 == "":
+		return errors.New("--partial-sha256 is required with --part two: the seal of that record")
 	case cfg.Manifest == "":
 		return errors.New("--manifest is required with --part two")
 	}

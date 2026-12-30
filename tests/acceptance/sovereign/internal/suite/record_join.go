@@ -1,12 +1,13 @@
 package suite
 
 import (
-	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,14 +18,17 @@ import (
 )
 
 // The partial record. Part one writes <dir>/<env>-<run id>.partial.json: the
-// record of its run, what part two needs of it, and a seal. Part two joins its
-// own results to it and writes the one record. A partial record is never a
-// record: it carries the field part, which scripts/acceptance-gate.py refuses.
+// record of its run and what part two needs of it. Part two joins its own
+// results to it and writes the one record. A partial record is never a record:
+// it carries the field part, which scripts/acceptance-gate.py refuses.
 //
-// The seal is the SHA-256 of the file's content without the seal. It has no
-// key: it finds a file that was cut or changed on its way, not a person who
-// can write the file and seal it again. The run that carries the file from one
-// part to the other is what keeps such a person out.
+// The file is not final when this suite has written it: the workflow adds the
+// rows of the checks that run outside the suite (acceptance-gate.py merge-check).
+// So the file carries no seal. The one seal is the SHA-256 of the finished
+// file's bytes, made as the last step of part one, kept beside the file and
+// given to part two (--partial-sha256). It has no key: it finds a file that was
+// cut or changed on its way, not a person who can write both. The store that
+// carries them from one part to the other keeps such a person out.
 
 // ErrJoin wraps every refusal to join two parts. No record is written then.
 var ErrJoin = errors.New("the two parts do not join")
@@ -36,26 +40,64 @@ const partTwoJourney = "P2"
 
 const partialSuffix = ".partial.json"
 
-// partialRecord is the file. Regions, RegionIPs and Logins are what part two
-// must find again: the regions, their public addresses, and the SHA-256 of
-// each login file that part one read its region with, by region id.
+// partialRecord is the file. Its own fields are what part two must find again.
 type partialRecord struct {
 	*Run
-	Part       string              `json:"part"`
-	Regions    []string            `json:"regions"`
-	RegionIPs  map[string][]string `json:"region_ips"`
-	Logins     map[string]string   `json:"logins"`
-	UnmetNeeds []string            `json:"unmet_needs"`
-	Seal       string              `json:"seal,omitempty"`
+	Part string `json:"part"`
+	// Regions are the regions, the first one first, and RegionIPs their public
+	// addresses by region id.
+	Regions   []string            `json:"regions"`
+	RegionIPs map[string][]string `json:"region_ips"`
+	// Logins is the SHA-256 of the login file that part one read each region
+	// with. A login's value is never here.
+	Logins     map[string]string `json:"logins"`
+	UnmetNeeds []string          `json:"unmet_needs"`
+	partialFacts
 }
 
-// writePartial seals the finished run of part one and returns the file's path.
-func writePartial(dir string, run *Run, regions []kube.Region, regionIPs map[string][]string) (string, error) {
+// partialFacts is what part one reads for part two alone, by region id.
+type partialFacts struct {
+	// OrganizationNamespaces are the namespaces of Organizations.
+	OrganizationNamespaces map[string][]string `json:"organization_namespaces"`
+	// PeerLogins is the SHA-256 of the login each further region gave out for the
+	// first one, recorded only when the region took it.
+	PeerLogins map[string]string `json:"peer_logins"`
+}
+
+// peerLoginSuffix ends the name of such a login's file: <region id>.peer.kubeconfig.
+const peerLoginSuffix = ".peer" + oldLoginSuffix
+
+// partialFacts reads them. What cannot be read is left out and said: part two
+// then excuses nothing in that region.
+func (r *runner) partialFacts(ctx context.Context, out io.Writer) partialFacts {
+	f := partialFacts{OrganizationNamespaces: map[string][]string{}, PeerLogins: map[string]string{}}
+	for _, region := range r.regions() {
+		list, err := region.GetList(ctx, "namespaces", "", "-l", kube.OrganizationLabel)
+		if err != nil {
+			_, _ = fmt.Fprintf(out, "region %s: the namespaces of its Organizations could not be read, so part two excuses no missing release there\n", region.ID)
+		} else {
+			names := []string{}
+			for _, ns := range list {
+				names = append(names, ns.Name())
+			}
+			f.OrganizationNamespaces[region.ID] = names
+		}
+		if digest, why := workingLogin(ctx, r.cfg.OldLogins, region.ID+peerLoginSuffix, zeroTouchHandoverSleep); digest != "" {
+			f.PeerLogins[region.ID] = digest
+		} else if why != "" {
+			_, _ = fmt.Fprintf(out, "region %s: %s is not recorded: %s\n", region.ID, region.ID+peerLoginSuffix, why)
+		}
+	}
+	return f
+}
+
+// writePartial writes the finished run of part one and returns the file's path.
+func writePartial(dir string, run *Run, regions []kube.Region, regionIPs map[string][]string, facts partialFacts) (string, error) {
 	if run.Result == NotMeasured {
 		return "", fmt.Errorf("run %s is %s: it writes no partial record", run.RunID, NotMeasured)
 	}
 	p := partialRecord{Run: run, Part: runPartOne, Regions: []string{}, RegionIPs: regionIPs,
-		Logins: map[string]string{}, UnmetNeeds: []string{}}
+		Logins: map[string]string{}, UnmetNeeds: []string{}, partialFacts: facts}
 	for _, c := range run.Checks {
 		if c.unmet {
 			p.UnmetNeeds = append(p.UnmetNeeds, c.ID)
@@ -72,14 +114,8 @@ func writePartial(dir string, run *Run, regions []kube.Region, regionIPs map[str
 		}
 		p.Logins[r.ID] = sum
 	}
-	raw, err := json.Marshal(p)
+	raw, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
-		return "", err
-	}
-	if p.Seal, _, err = sealOf(raw); err != nil {
-		return "", err
-	}
-	if raw, err = json.MarshalIndent(p, "", "  "); err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -98,33 +134,15 @@ func fileDigest(path string) (string, error) {
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
-// sealOf returns the seal of a partial record and the seal the text carries.
-func sealOf(raw []byte) (seal, carried string, err error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var doc map[string]any
-	if err := dec.Decode(&doc); err != nil {
-		return "", "", err
-	}
-	carried, _ = doc["seal"].(string)
-	delete(doc, "seal")
-	canon, err := json.Marshal(doc)
-	if err != nil {
-		return "", "", err
-	}
-	sum := sha256.Sum256(canon)
-	return "sha256:" + hex.EncodeToString(sum[:]), carried, nil
-}
-
-// loadPartial reads a sealed part one and refuses anything else.
-func loadPartial(path string) (*partialRecord, error) {
+// loadPartial reads part one's record and refuses it unless its bytes are the
+// ones of the seal, the SHA-256 in 64 hexadecimal digits.
+func loadPartial(path, seal string) (*partialRecord, error) {
 	raw, err := os.ReadFile(path) // #nosec G304 -- the path is a flag of the run
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrJoin, err)
 	}
-	seal, carried, err := sealOf(raw)
-	if err != nil {
-		return nil, fmt.Errorf("%w: the partial record is not JSON: %v", ErrJoin, err)
+	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != seal {
+		return nil, fmt.Errorf("%w: the partial record is refused: its content is not what was sealed", ErrJoin)
 	}
 	var p partialRecord
 	if err := json.Unmarshal(raw, &p); err != nil || p.Run == nil {
@@ -134,10 +152,6 @@ func loadPartial(path string) (*partialRecord, error) {
 	switch {
 	case p.Part != runPartOne:
 		why = fmt.Sprintf("its part is %q, not one", p.Part)
-	case carried == "":
-		why = "it is not sealed"
-	case carried != seal:
-		why = "its content is not what was sealed"
 	case p.Schema != SchemaVersion:
 		why = fmt.Sprintf("its schema is %q, not %q", p.Schema, SchemaVersion)
 	case p.Mode != "run" || p.RunIn != string(RunInCloud):
@@ -176,6 +190,9 @@ func joinable(one *partialRecord, two *Run) error {
 		diff("candidate commit", one.Candidate.Commit, two.Candidate.Commit),
 		diff("suite commit", one.SuiteGitSHA, two.SuiteGitSHA),
 		diff("producer", one.Producer.Kind+" "+one.Producer.Workflow, two.Producer.Kind+" "+two.Producer.Workflow),
+		// A check that needs what the run does not declare is excused: both parts
+		// must have excused the same.
+		diff("capabilities", sortedList(one.Capabilities), sortedList(two.Capabilities)),
 	)
 	if two.DeploymentID != "" {
 		err = errors.Join(err, diff("deployment", one.DeploymentID, two.DeploymentID))
@@ -186,13 +203,42 @@ func joinable(one *partialRecord, two *Run) error {
 	return err
 }
 
+func sortedList(l []string) string {
+	l = slices.Clone(l)
+	slices.Sort(l)
+	return strings.Join(slices.Compact(l), ",")
+}
+
+// judgedInPartOne refuses a check of both parts, by the manifest, that part one
+// never judged: part two's word alone would then stand for both.
+func judgedInPartOne(one *partialRecord, ids []string, parts map[string]string) error {
+	var missing []string
+	for _, id := range ids {
+		if parts[id] == runPartBoth && !slices.ContainsFunc(one.Checks, func(c CheckResult) bool { return c.ID == id }) {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%w: the manifest judges %s in both parts, and part one holds no result", ErrJoin, strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 // joinParts returns the one record: part one's run with the steps and checks
 // of part two added. A check of both parts passes only when it passed in both.
-func joinParts(one *partialRecord, two *Run) (*Run, error) {
+// parts is the manifest's part of each check.
+func joinParts(one *partialRecord, two *Run, parts map[string]string) (*Run, error) {
 	if two.DeploymentID == "" {
 		return nil, fmt.Errorf("%w: part two did not learn its deployment", ErrJoin)
 	}
 	if err := joinable(one, two); err != nil {
+		return nil, err
+	}
+	ids := []string{}
+	for _, c := range two.Checks {
+		ids = append(ids, c.ID)
+	}
+	if err := judgedInPartOne(one, ids, parts); err != nil {
 		return nil, err
 	}
 	run := *one.Run
@@ -215,13 +261,18 @@ func joinParts(one *partialRecord, two *Run) (*Run, error) {
 	return &run, nil
 }
 
-// worseCheck is the result of a check that ran in both parts: a failure wins
-// over a skip, a skip over a pass. It counts as not applying only when it did
+// worseCheck is the result of a check that ran in both parts: a status nobody
+// knows wins over a failure, that over a skip, a skip over a pass. It counts as not applying only when it did
 // not apply in both parts.
 func worseCheck(a, b CheckResult) CheckResult {
-	rank := map[string]int{Pass: 0, Skip: 1, Fail: 2}
+	rank := func(status string) int {
+		if i := slices.Index([]string{Pass, Skip, Fail}, status); i >= 0 {
+			return i
+		}
+		return 3
+	}
 	out := a
-	if rank[b.Status] > rank[a.Status] || b.Status == a.Status && a.unmet && !b.unmet {
+	if rank(b.Status) > rank(a.Status) || b.Status == a.Status && a.unmet && !b.unmet {
 		out = b
 	}
 	out.unmet = a.unmet && b.unmet

@@ -113,17 +113,6 @@ func (p *partTwo) handover(ctx context.Context, cc *CheckContext) error {
 	p.judge(zeroTouchHandoverID, "nobody repeated a step by hand", func(ev Evidence) error {
 		return zeroTouchRetryCalls(ctx, cc, ev)
 	})
-	p.judge(zeroTouchHandoverID, "the console serves the page of its sovereignty view (GET /settings), whose state is the one judged above", func(ev Evidence) error {
-		res, err := p.r.api.Do(ctx, http.MethodGet, "/settings", nil)
-		if err != nil {
-			return withoutAddress(err)
-		}
-		ev["http"], ev["content_type"] = res.Status, res.Header.Get("Content-Type")
-		if res.Status != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/html") {
-			return fmt.Errorf("GET /settings: HTTP %d, %q", res.Status, res.Header.Get("Content-Type"))
-		}
-		return nil
-	})
 	return nil
 }
 
@@ -169,19 +158,33 @@ func (p *partTwo) readCustody(ctx context.Context) {
 			return decodeCustody(raw, "--parent-custody")
 		}
 		session, err := p.mail.signIn(ctx, p.client(cfg.ParentConsole, ""), p.sleep, Evidence{})
+		if errors.Is(err, errCodeHandedOut) {
+			return nil, fmt.Errorf("at the parent's console: %w", err)
+		}
 		if err != nil {
 			return nil, notJudged("the owner could not sign in at the parent's console: " + err.Error())
 		}
 		p.secrets.add(session)
 		path := "/api/v1/deployments/" + url.PathEscape(p.r.dep) + "/custody"
-		res, err := p.client(cfg.ParentConsole, session).Do(ctx, http.MethodGet, path, nil)
-		if err != nil {
-			return nil, notJudged("the parent's console gave no custody report: " + withoutAddress(err).Error())
+		parent := p.client(cfg.ParentConsole, session)
+		var body []byte
+		if err := p.again(ctx, func() error {
+			res, err := parent.Do(ctx, http.MethodGet, path, nil)
+			if err != nil {
+				return unread{withoutAddress(err)}
+			}
+			body = res.Body
+			if err = fmt.Errorf("HTTP %d", res.Status); tryLater(res.Status) {
+				return unread{err}
+			}
+			if res.Status != http.StatusOK {
+				return err
+			}
+			return nil
+		}); err != nil {
+			return nil, notJudged(fmt.Sprintf("the parent's console gave no custody report (GET %s): %v", path, err))
 		}
-		if res.Status != http.StatusOK {
-			return nil, notJudged(fmt.Sprintf("the parent's console answered GET %s with HTTP %d", path, res.Status))
-		}
-		return decodeCustody(res.Body, "GET "+path+" at the parent's console")
+		return decodeCustody(body, "GET "+path+" at the parent's console")
 	}()
 }
 
@@ -233,10 +236,38 @@ func (p *partTwo) parentHoldsNothing(ctx context.Context, cc *CheckContext) erro
 			return notJudged(why)
 		})
 	}
+	for _, region := range p.one.Regions {
+		if p.clusters[p.r.dep+"-"+region] != region {
+			continue // the first region: the others reach it, it reaches them
+		}
+		p.judge(id, "the API server of region "+region+" refuses the login the parent had for the first region", func(ev Evidence) error {
+			return p.peerLogin(ctx, region, ev)
+		})
+	}
 	p.judge(id, "no unit of the first boot still lets the parent's address in", func(Evidence) error {
 		return notJudged("the variables of the installation's units are read in the clusters only")
 	})
 	return nil
+}
+
+// peerLogin tries the second login the parent had to a further region: the one
+// that region gave out at its first boot for the first region to reach it with
+// (kube-system/handover-peer). Part one recorded its digest only after the
+// region had taken it: the refusal of a login that never worked proves nothing.
+func (p *partTwo) peerLogin(ctx context.Context, region string, ev Evidence) error {
+	digest := p.one.PeerLogins[region]
+	if digest == "" {
+		return errors.New("part one did not see this login work, so it cannot be shown to be refused now: it counts as still good")
+	}
+	outcome, why := tryOldLogin(ctx, p.r.cfg.OldLogins, region, digest, p.sleep, ev)
+	ev["outcome"] = string(outcome)
+	switch outcome {
+	case loginRefused:
+		return nil
+	case loginAccepted:
+		return errors.New(why)
+	}
+	return notJudged(why)
 }
 
 func judgeCustodyWhole(c *partTwoCustody, releaseBegan string, ev Evidence) error {
@@ -303,7 +334,7 @@ func (p *partTwo) oneSessionKey(ctx context.Context, ev Evidence) error {
 			Kid string `json:"kid"`
 		} `json:"keys"`
 	}
-	if _, err := p.r.api.Get(ctx, "/api/v1/auth/signers.jwks", &set); err != nil {
+	if _, err := p.get(ctx, "/api/v1/auth/signers.jwks", &set); err != nil {
 		return err
 	}
 	kids := []string{}

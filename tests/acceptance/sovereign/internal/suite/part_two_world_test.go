@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,14 +38,16 @@ const (
 )
 
 type partTwoWorld struct {
-	t    *testing.T
-	mu   sync.Mutex
-	clk  time.Time
-	mail []string          // the mails to the owner, oldest first
-	open map[string]bool   // host + code
-	who  map[string]string // session -> host it is good at
-	kid  string
-	n    int
+	t      *testing.T
+	mu     sync.Mutex
+	clk    time.Time
+	mail   []string          // the codes mailed to the owner, oldest first
+	form   string            // how the console words its mail, "" for its own form
+	open   map[string]bool   // host + code
+	sender map[string]string // code -> host of the console that mailed it; absent: another installation
+	who    map[string]string // session -> host it is good at
+	kid    string
+	n      int
 
 	raw          map[string]string
 	readsToEnd   int // reads of the status before the chain ends
@@ -52,6 +55,11 @@ type partTwoWorld struct {
 	lying        bool // the old session stays good
 	shutOut      bool // the status route ends every session
 	noMail       bool
+	echo         string        // the console that answers with the code
+	foreign      bool          // another installation mails a code beside each of ours
+	refuse, busy int           // the next codes refused, the next calls for a code answered 503
+	heardIn      time.Duration // after this long the Nodes speak
+	silent       bool
 	person       map[string]any
 	regions      []string
 	rows         map[string][]map[string]any
@@ -66,6 +74,7 @@ type partTwoWorld struct {
 	deletes      int
 	apiStatus    int // the answer of the regions' API servers
 	apiBody      string
+	peerStatus   int // the same for the second login of a further region
 	secrets      []string
 	cfg          Config
 }
@@ -79,8 +88,8 @@ func newPartTwoWorld(t *testing.T) *partTwoWorld {
 	run := "7"
 	raw := map[string]string{
 		"phase": "Independent", "cutoverComplete": "true", "cutoverFinishedAt": at(now.Add(-5 * time.Minute)),
-		"step.parent-release.startedAt": at(now.Add(-30 * time.Minute)),
-		"custodyHolder":                 "self", sessionKeyInUse: worldNewKey, sessionKeyReplaced: worldOldKey,
+		"step.parent-release.startedAt": at(now.Add(-30 * time.Minute)), "step.parent-release.finishedAt": at(now.Add(-6 * time.Minute)),
+		"custodyHolder": "self", sessionKeyInUse: worldNewKey, sessionKeyReplaced: worldOldKey,
 		cloudGroupsKey: `[{"group":"one","provider":"p1"}]`, releasedCloudsKey: "one=p1",
 		independenceRunRecord: run, independenceResultRecord: run + ":success", independenceRecord + "freshPull": run + ":pass",
 	}
@@ -99,7 +108,7 @@ func newPartTwoWorld(t *testing.T) *partTwoWorld {
 		raw[independenceRecord+"region."+r+".holdSeconds"] = run + ":" + strconv.Itoa(independenceHoldFloor)
 		raw[independenceRecord+"region."+r+".policyReadBack"] = run + ":true"
 	}
-	w := &partTwoWorld{t: t, clk: now, open: map[string]bool{}, who: map[string]string{}, kid: worldOldKey, raw: raw, readsToEnd: 2,
+	w := &partTwoWorld{t: t, clk: now, open: map[string]bool{}, sender: map[string]string{}, who: map[string]string{}, kid: worldOldKey, raw: raw, readsToEnd: 2,
 		person:  map[string]any{"email": worldOwner, "tier": "owner", "deploymentId": worldDep, "sovereignFQDN": worldFQDN, "mode": "sovereign"},
 		regions: []string{"ra", "rb"}, clusters: []string{"home", worldDep + "-rb"}, rows: map[string][]map[string]any{},
 		custody: map[string]any{"deploymentId": worldDep, "state": "released", "cloudAccount": "account-of-the-owner", "nothingHeld": true,
@@ -108,7 +117,7 @@ func newPartTwoWorld(t *testing.T) *partTwoWorld {
 			"found": []string{}, "notKnown": []string{}, "failed": []string{}},
 		custodyCode: http.StatusOK,
 		record:      map[string]any{"id": worldDep, "startedAt": at(now.Add(-3 * time.Hour)), "retryCalls": []any{}},
-		regionDown:  map[string]bool{}, createStatus: http.StatusCreated, apiStatus: http.StatusUnauthorized,
+		regionDown:  map[string]bool{}, createStatus: http.StatusCreated, apiStatus: http.StatusUnauthorized, peerStatus: http.StatusUnauthorized,
 		apiBody: `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Unauthorized","code":401}`,
 		secrets: []string{worldPassword},
 	}
@@ -117,7 +126,7 @@ func newPartTwoWorld(t *testing.T) *partTwoWorld {
 		w.rows["helmrelease"] = append(w.rows["helmrelease"], map[string]any{"cluster": c, "metadata": meta("flux-system", "one"),
 			"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}},
 				"history": []any{map[string]any{"status": "deployed", "chartVersion": "1.2.3"}}}})
-		w.rows["node"] = append(w.rows["node"], map[string]any{"cluster": c, "metadata": meta("", "n1")})
+		w.rows["node"] = append(w.rows["node"], map[string]any{"cluster": c, "metadata": meta("", "n1"), "status": nodeStatus("True", now.Add(-time.Minute))})
 		w.rows["namespace"] = append(w.rows["namespace"], map[string]any{"cluster": c, "metadata": meta("", "catalyst")})
 		w.rows["pod"] = append(w.rows["pod"], map[string]any{"cluster": c, "metadata": meta("catalyst", "p1"),
 			"status": map[string]any{"phase": "Running", "containerStatuses": []any{map[string]any{"name": "c", "restartCount": 0, "state": map[string]any{"running": map[string]any{}}}}}})
@@ -132,7 +141,11 @@ func newPartTwoWorld(t *testing.T) *partTwoWorld {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer old-login-of-") {
 			w.t.Error("the old login was not shown to the region")
 		}
-		rw.WriteHeader(w.apiStatus)
+		if strings.HasSuffix(r.Header.Get("Authorization"), "-peer") {
+			rw.WriteHeader(w.peerStatus)
+		} else {
+			rw.WriteHeader(w.apiStatus)
+		}
 		_, _ = rw.Write([]byte(w.apiBody))
 	}))
 	t.Cleanup(api.Close)
@@ -140,16 +153,23 @@ func newPartTwoWorld(t *testing.T) *partTwoWorld {
 	if err := os.MkdirAll(logins, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	var regions []kube.Region
-	for _, id := range w.regions {
-		w.secrets = append(w.secrets, "old-login-of-"+id)
-		file := filepath.Join(logins, id+".kubeconfig")
+	login := func(name, token string) string {
+		w.secrets = append(w.secrets, token)
+		file := filepath.Join(logins, name)
 		text := "apiVersion: v1\nkind: Config\nclusters:\n- name: x\n  cluster:\n    certificate-authority-data: " + ca +
-			"\n    server: " + api.URL + "\nusers:\n- name: x\n  user:\n    token: old-login-of-" + id + "\n"
+			"\n    server: " + api.URL + "\nusers:\n- name: x\n  user:\n    token: " + token + "\n"
 		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		regions = append(regions, kube.Region{ID: id, Kubeconfig: file})
+		return file
+	}
+	var regions []kube.Region
+	for _, id := range w.regions {
+		regions = append(regions, kube.Region{ID: id, Kubeconfig: login(id+".kubeconfig", "old-login-of-"+id)})
+	}
+	peer, err := fileDigest(login("rb.peer.kubeconfig", "old-login-of-rb-peer"))
+	if err != nil {
+		t.Fatal(err)
 	}
 	w.cfg = Config{Env: "stand-in", Console: "https://console." + worldFQDN, Part: runPartTwo, RunIn: string(RunInCloud), ParentConsole: worldParent,
 		CandidateID: "candidate-1", OldLogins: logins, Record: true, RecordDir: records, Blueprint: "bp-wordpress", Environment: "env",
@@ -171,12 +191,44 @@ func newPartTwoWorld(t *testing.T) *partTwoWorld {
 		Artifacts: &Artifacts{Charts: []ChartArtifact{{Region: "ra", Namespace: "flux-system", Release: "one", Version: "1.2.3"},
 			{Region: "rb", Namespace: "flux-system", Release: "one", Version: "1.2.3"}}}}
 	one.Finalize(nil)
-	path, err := writePartial(filepath.Join(dir, "partial"), one, regions, map[string][]string{"ra": {"198.51.100.1"}, "rb": {"198.51.100.2"}})
+	path, err := writePartial(filepath.Join(dir, "partial"), one, regions, map[string][]string{"ra": {"198.51.100.1"}, "rb": {"198.51.100.2"}},
+		partialFacts{OrganizationNamespaces: map[string][]string{"ra": {"own"}, "rb": {"own"}}, PeerLogins: map[string]string{"rb": peer}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	w.cfg.Partial = path
+	w.seal()
 	return w
+}
+
+// seal is the last step of part one: the digest of the record as it is now.
+func (w *partTwoWorld) seal() {
+	w.t.Helper()
+	sum, err := fileDigest(w.cfg.Partial)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.cfg.PartialSHA256 = strings.TrimPrefix(sum, "sha256:")
+}
+
+// editPartial changes the partial record; its seal stays as it was.
+func (w *partTwoWorld) editPartial(change func(map[string]any)) {
+	w.t.Helper()
+	raw, err := os.ReadFile(w.cfg.Partial)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		w.t.Fatal(err)
+	}
+	change(doc)
+	w.file(w.cfg.Partial, doc)
+}
+
+// nodeStatus is the status of a Node whose kubelet spoke last at heard.
+func nodeStatus(ready string, heard time.Time) map[string]any {
+	return map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": ready, "lastHeartbeatTime": at(heard)}}}
 }
 
 func (w *partTwoWorld) file(path string, v any) {
@@ -225,6 +277,13 @@ func (w *partTwoWorld) deps() partTwoDeps {
 		sleep: func(ctx context.Context, d time.Duration) error {
 			w.mu.Lock()
 			w.clk = w.clk.Add(d)
+			if w.heardIn > 0 {
+				if w.heardIn -= d; w.heardIn <= 0 {
+					for _, n := range w.rows["node"] {
+						n["status"] = nodeStatus("True", w.clk)
+					}
+				}
+			}
 			w.mu.Unlock()
 			return ctx.Err()
 		},
@@ -261,22 +320,35 @@ func (w *partTwoWorld) serve(rw http.ResponseWriter, r *http.Request) {
 	case "/", "/healthz":
 		rw.WriteHeader(http.StatusOK)
 		return
-	case "/settings":
-		rw.Header().Set("Content-Type", "text/html; charset=utf-8")
-		rw.WriteHeader(http.StatusOK)
-		return
 	case "/api/v1/auth/pin/issue":
+		if w.busy > 0 {
+			w.busy--
+			worldAnswer(rw, http.StatusServiceUnavailable, map[string]any{})
+			return
+		}
 		w.n++
 		code := strconv.Itoa(730000 + w.n)
 		w.open[host+code] = true
+		w.sender[code] = host
 		w.secrets = append(w.secrets, code)
 		if !w.noMail && in["email"] == worldOwner {
 			w.mail = append(w.mail, code)
+			if w.foreign {
+				w.mail = append(w.mail, "999999")
+			}
 		}
-		worldAnswer(rw, http.StatusOK, map[string]any{"ok": true, "requestId": "r" + code})
+		answer := map[string]any{"ok": true, "requestId": "r" + code}
+		if w.echo == host {
+			answer["pin"] = code
+		}
+		worldAnswer(rw, http.StatusOK, answer)
 		return
 	case "/api/v1/auth/pin/verify":
 		key := fmt.Sprint(host, in["pin"])
+		if w.refuse > 0 {
+			w.refuse--
+			delete(w.open, key)
+		}
 		if !w.open[key] || in["requestId"] != fmt.Sprint("r", in["pin"]) {
 			worldAnswer(rw, http.StatusUnauthorized, map[string]any{"error": "wrong code"})
 			return
@@ -402,7 +474,7 @@ func (w *partTwoWorld) imap(conn net.Conn) {
 		case strings.HasPrefix(cmd, "UID FETCH "):
 			var uid int
 			_, _ = fmt.Sscanf(cmd, "UID FETCH %d", &uid)
-			text := "Your OpenOva sign-in code is:\r\n\r\n  " + w.mail[uid-1] + "\r\n"
+			text := w.mailText(w.mail[uid-1])
 			out = fmt.Sprintf("* 1 FETCH (UID %d BODY[TEXT] {%d}\r\n%s)\r\n", uid, len(text), text)
 		case !strings.HasPrefix(cmd, "LOGIN ") && cmd != `EXAMINE "Codes"` && cmd != "LOGOUT":
 			w.t.Errorf("the mailbox got a command that is not read-only: %s", strings.Fields(cmd)[0])
@@ -415,6 +487,22 @@ func (w *partTwoWorld) imap(conn net.Conn) {
 			return
 		}
 	}
+}
+
+// mailText is the mail with a code, worded as its console words it.
+func (w *partTwoWorld) mailText(code string) string {
+	host := w.sender[code]
+	if host == "" {
+		host = "console.another.test"
+	}
+	if w.form == "notice" {
+		return "Someone asked to sign in to " + strings.TrimPrefix(host, "console.") + " with this mail address.\r\n\r\nYour sign-in code: " + code + "\r\n"
+	}
+	page := "https://" + host + "/login"
+	if host == "console.parent.test" {
+		page = worldParent + "/login"
+	}
+	return "Your OpenOva sign-in code is:\r\n\r\n  " + code + "\r\n\r\nEnter it at " + page + "\r\n"
 }
 
 // run runs part two in the world and returns the record, what it printed and
@@ -435,9 +523,12 @@ func (w *partTwoWorld) run() (*Run, string, error) {
 		}
 		text += string(raw)
 	}
+	// The six digits of a made-up code may also be those of a fraction of a second.
+	text = regexp.MustCompile(`\.[0-9]+Z`).ReplaceAllString(text, "Z")
 	for _, s := range w.secrets {
 		if s != "" && strings.Contains(text, s) {
-			w.t.Errorf("a secret of the run is in its output or its files: %s...", s[:4])
+			i := strings.Index(text, s) // the world's secrets are made up: show where
+			w.t.Errorf("a secret of the run is in its output or its files: %q", text[max(0, i-60):min(len(text), i+60)])
 		}
 	}
 	if left, _ := filepath.Glob(filepath.Join(w.cfg.OldLogins, "*")); len(left) > 0 {

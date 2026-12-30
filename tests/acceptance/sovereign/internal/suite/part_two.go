@@ -43,6 +43,44 @@ type notJudged string
 
 func (n notJudged) Error() string { return string(n) }
 
+// unread is a read that gave no answer, or an answer that says "later". It is
+// tried again, a bounded number of times: a read that failed says nothing about
+// the installation. An answer that is wrong is never tried again.
+type unread struct{ error }
+
+const (
+	partTwoReads     = 3
+	partTwoReadAgain = 10 * time.Second
+)
+
+// tryLater says whether an HTTP status is the server's "later".
+func tryLater(status int) bool {
+	return status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
+}
+
+// again calls f until its answer can be judged, at most partTwoReads times.
+func (p *partTwo) again(ctx context.Context, f func() error) error {
+	for n := 1; ; n++ {
+		err := f()
+		var u unread
+		if !errors.As(err, &u) || n == partTwoReads || p.sleep(ctx, partTwoReadAgain) != nil {
+			return err
+		}
+	}
+}
+
+// get reads path of the console's API into v, again after an unread answer.
+func (p *partTwo) get(ctx context.Context, path string, v any) (*api.Response, error) {
+	var res *api.Response
+	err := p.again(ctx, func() (err error) {
+		if res, err = p.r.api.Get(ctx, path, v); err != nil && (res == nil || tryLater(res.Status)) {
+			return unread{err}
+		}
+		return err
+	})
+	return res, err
+}
+
 // errChain is the end of a part two whose chain did not complete.
 var errChain = errors.New("the hand-over chain did not complete")
 
@@ -182,7 +220,7 @@ func executePartTwo(ctx context.Context, cfg Config, out io.Writer, deps partTwo
 			err = errors.Join(err, rerr)
 		}
 	}()
-	one, err := loadPartial(cfg.Partial)
+	one, err := loadPartial(cfg.Partial, cfg.PartialSHA256)
 	if err != nil {
 		return nil, err
 	}
@@ -192,6 +230,17 @@ func executePartTwo(ctx context.Context, cfg Config, out io.Writer, deps partTwo
 	}
 	checks, err := selectForPart(manifest, cfg)
 	if err != nil {
+		return nil, err
+	}
+	parts, err := manifestParts(cfg.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	ids := []string{}
+	for _, c := range checks {
+		ids = append(ids, c.ID())
+	}
+	if err := judgedInPartOne(one, ids, parts); err != nil {
 		return nil, err
 	}
 	if err := parentIsAnother(cfg); err != nil {
@@ -224,7 +273,8 @@ func executePartTwo(ctx context.Context, cfg Config, out io.Writer, deps partTwo
 	_, _ = fmt.Fprintf(secrets, "ACCEPTANCE part two  env=%s  run=%s  console=%s\n", cfg.Env, one.RunID, cfg.Console)
 
 	if !p.signInFirst(ctx) {
-		return nil, errors.New("part two could not sign in as the owner: nothing was judged and no record is written")
+		return nil, fmt.Errorf("part two could not sign in as the owner: nothing was judged and no record is written: %s",
+			r.run.Steps[len(r.run.Steps)-1].Error)
 	}
 	if err := joinable(one, r.run); err != nil {
 		return nil, err
@@ -257,7 +307,7 @@ func executePartTwo(ctx context.Context, cfg Config, out io.Writer, deps partTwo
 	r.runChecks(ctx, manifest, p.adapted(checks), cc, ready)
 
 	r.run.FinishedAt = p.now().UTC()
-	joined, err := joinParts(one, r.run)
+	joined, err := joinParts(one, r.run, parts)
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +376,7 @@ func (p *partTwo) signInFirst(ctx context.Context) bool {
 		return false
 	}
 	if !r.step("D0", "D0.22", "the mailed code signs the owner in (POST /api/v1/auth/pin/verify)", func(ev Evidence) error {
-		session, err := p.mail.verify(ctx, anonymous, open, p.sleep, ev)
+		session, err := p.mail.session(ctx, anonymous, open, p.sleep, ev)
 		p.hold(session)
 		p.before = session
 		return err
@@ -334,8 +384,11 @@ func (p *partTwo) signInFirst(ctx context.Context) bool {
 		return false
 	}
 	return r.step("D0", "D0.23", "the session is that of the owner, on this installation (GET /api/v1/whoami)", func(ev Evidence) error {
-		who, err := judgeOwner(ctx, r.api, p.mail.address, r.cfg.Console, nonEmpty(r.cfg.DeploymentID, p.one.DeploymentID), ev)
-		if err != nil {
+		var who whoami
+		if err := p.again(ctx, func() (err error) {
+			who, err = judgeOwner(ctx, r.api, p.mail.address, r.cfg.Console, nonEmpty(r.cfg.DeploymentID, p.one.DeploymentID), ev)
+			return err
+		}); err != nil {
 			return err
 		}
 		r.dep, r.fqdn, r.run.DeploymentID = who.DeploymentID, who.SovereignFQDN, who.DeploymentID
@@ -363,7 +416,7 @@ func (p *partTwo) awaitChain(ctx context.Context) string {
 			limit = 2 * time.Hour
 		}
 		deadline := p.now().Add(limit)
-		var reads, signIns int
+		var reads, signIns, codes int
 		var last string
 		var failedSince time.Time
 		defer func() {
@@ -385,11 +438,21 @@ func (p *partTwo) awaitChain(ctx context.Context) string {
 				if signIns >= partTwoSignIns {
 					return fmt.Errorf("the console ended %d sessions of the owner, each just after its sign-in", signIns)
 				}
-				if session, err := p.mail.signIn(ctx, p.client(p.r.cfg.Console, ""), p.sleep, Evidence{}); err == nil {
+				if codes >= partTwoSignIns*signInCodes {
+					return fmt.Errorf("the owner could not sign in again with %d codes; the console no longer takes the session of before", codes)
+				}
+				seen := Evidence{}
+				session, err := p.mail.signIn(ctx, p.client(p.r.cfg.Console, ""), p.sleep, seen)
+				asked, _ := seen["codes"].(int)
+				codes += asked
+				switch {
+				case errors.Is(err, errCodeHandedOut):
+					return err
+				case err != nil:
+					last = err.Error()
+				default:
 					p.hold(session)
 					signIns++
-				} else {
-					last = err.Error()
 				}
 			case code != http.StatusOK:
 				last = "HTTP " + strconv.Itoa(code)
@@ -466,18 +529,30 @@ func (p *partTwo) signInAgain(ctx context.Context) bool {
 			return err
 		}
 		p.hold(session)
-		if _, err := judgeOwner(ctx, p.r.api, p.mail.address, p.r.cfg.Console, p.r.dep, ev); err != nil {
+		if err := p.again(ctx, func() error {
+			_, err := judgeOwner(ctx, p.r.api, p.mail.address, p.r.cfg.Console, p.r.dep, ev)
+			return err
+		}); err != nil {
 			return err
 		}
-		view, code, err := p.readStatus(ctx)
-		if err != nil {
+		if err := p.again(ctx, func() error {
+			view, code, err := p.readStatus(ctx)
+			if err != nil {
+				return unread{err}
+			}
+			if code != http.StatusOK {
+				err = fmt.Errorf("%s: HTTP %d", cutoverStatusURL, code)
+				if tryLater(code) {
+					return unread{err}
+				}
+				return err
+			}
+			p.status = view
+			return nil
+		}); err != nil {
 			return err
 		}
-		if code != http.StatusOK {
-			return fmt.Errorf("%s: HTTP %d", cutoverStatusURL, code)
-		}
-		p.status = view
-		if word, _ := chainWord(view.Raw); word != chainComplete {
+		if word, _ := chainWord(p.status.Raw); word != chainComplete {
 			return fmt.Errorf("the status read again says %s", word)
 		}
 		return nil

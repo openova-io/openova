@@ -1497,7 +1497,11 @@ Part two of a judgment signs in as the owner with a mailed code (`tests/acceptan
 | exit `3`, `chain` = `not-ended` | The wait was too short, or the chain stands | Compare `releaseHold.until` with the clock before part two is started, or give a longer `ACCEPT_CHAIN_WAIT`: part two runs once |
 | `NOT JUDGED` at an old login | The API server did not answer the check machine, or did not prove itself. Port 6443 is open only to the listed addresses (`admin_cidrs`, `provisioner_cidrs` of the cloud) | Start part two from an address on that list. Never read it as refused |
 | FAIL at an old login | The parent's login still works in that region | A finding of the parent release: `release.*` in the cutover status |
-| the owner's sign-in fails | The code did not arrive, or came from another console | Check the owner address of the installation against the mailbox, then `folder` |
+| the owner's sign-in fails | No mail that names this console arrived; the step says how many name another | Check the owner address of the installation against the mailbox, then `folder`. Mails of other installations in the same mailbox do no harm |
+| the console answered with the code itself | Anybody who knows the owner's address could sign in as the owner | A finding of the installation, at once: its API runs with `CATALYST_PIN_ECHO` on, which no installation with users may have |
+| a region's Node `was last heard at ...` | The console still shows that region's last rows and no longer hears it | Look at the region itself, then at the console's connection to it |
+| releases that part one recorded `are gone` | They were there before the parent let go | Find what removed them. A release in an Organization's namespace is not counted |
+| FAIL at the login the parent had for the first region | That second login still works in the further region, or part one was not given it | A finding of the parent release; or lay `<region id>.peer.kubeconfig` into the folder of the old logins for both parts |
 
 ### 2.33 People sign in again after the parent's release (session-key-renew)
 

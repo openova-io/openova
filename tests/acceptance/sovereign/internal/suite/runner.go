@@ -66,6 +66,11 @@ type writtenPost struct {
 
 // Execute runs discover or the requested journeys and returns the record.
 func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
+	if cfg.Part == runPartTwo {
+		// Also a part two that is refused below leaves no login behind. The one
+		// that runs says itself when a file could not be deleted.
+		defer func() { _ = removeOldLogins(cfg.OldLogins) }()
+	}
 	if cfg.Env == "" {
 		return nil, errors.New("--env is required (the environment named in the UAT header, e.g. hw307)")
 	}
@@ -246,11 +251,11 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		case r.run.Result == NotMeasured:
 			_, _ = fmt.Fprintln(out, "not recorded: a NOT-MEASURED run writes no record (reach.go)")
 		case cfg.Part == runPartOne:
-			p, err := writePartial(cfg.RecordDir, r.run, r.regions(), r.regionIPs)
+			p, err := writePartial(cfg.RecordDir, r.run, r.regions(), r.regionIPs, r.partialFacts(ctx, out))
 			if err != nil {
 				return r.run, fmt.Errorf("partial record: %w", err)
 			}
-			_, _ = fmt.Fprintf(out, "part one sealed %s\n", p)
+			_, _ = fmt.Fprintf(out, "part one wrote %s\n", p)
 		default:
 			p, err := r.run.Write(cfg.RecordDir)
 			if err != nil {
