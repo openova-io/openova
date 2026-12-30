@@ -289,9 +289,10 @@ on, .Values.releaseKit. The registries are those of REGISTRY_PROXY_PROJECTS_JSON
 (contract C5) and nvcr.io (the image nvidia/tritonserver, which the release
 lists with this source); mirror.gcr.io is the second place of Docker Hub's
 images (core/cmd/sovereign-ops/internal/closure/sources.go). ghcr.io is a rule
-of each file already. registry.k8s.io hands its blobs out from one bucket per
-region of a cloud, each named here by its whole name, else from Artifact
-Registry (*.pkg.dev). Called with the root context. The kit's registry has no
+of each file already. registry.k8s.io hands its blobs out from Artifact Registry
+(*.pkg.dev), but to a reader on a cloud it keeps buckets on from the bucket of
+that reader's region, a name under the cloud's own domain
+(.Values.cloudAPIDomain; empty: no rule). Called with the root context. The kit's registry has no
 buckets in front of its name: only the name itself is admitted.
 */}}
 {{- define "network-policies.closureEgress" -}}
@@ -299,13 +300,10 @@ buckets in front of its name: only the name itself is admitted.
   "registry-1.docker.io" "auth.docker.io" "production.cloudflare.docker.com" "production.cloudfront.docker.com" "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com"
   "mirror.gcr.io" "gcr.io" "storage.googleapis.com"
   "quay.io"
-  "registry.k8s.io" "767373bbdcb8270361b96548387bf2a9ad0d48758c35-eu-west-2.s3.dualstack.eu-west-2.amazonaws.com"
+  "registry.k8s.io"
   "public.ecr.aws" "d5l0dvt14r5h8.cloudfront.net"
   "xpkg.upbound.io" "d3qrbvrml4iuq4.cloudfront.net"
   "nvcr.io" "layers.nvcr.io" -}}
-{{- range list "af-south-1" "ap-east-1" "ap-northeast-1" "ap-northeast-2" "ap-northeast-3" "ap-south-1" "ap-south-2" "ap-southeast-1" "ap-southeast-2" "ap-southeast-3" "ap-southeast-4" "ap-southeast-5" "ap-southeast-6" "ap-southeast-7" "ca-central-1" "ca-west-1" "eu-central-1" "eu-central-2" "eu-north-1" "eu-south-1" "eu-south-2" "eu-west-1" "eu-west-3" "il-central-1" "me-central-1" "mx-central-1" "sa-east-1" "us-east-1" "us-east-2" "us-west-1" "us-west-2" -}}
-{{- $hosts = append $hosts (printf "prod-registry-k8s-io-%s.s3.dualstack.%s.amazonaws.com" . .) -}}
-{{- end -}}
 {{- with include "network-policies.urlEgress" .Values.releaseKit -}}
 {{ regexReplaceAll ", {matchPattern: [^}]*}" . "" }}
 {{ end -}}
@@ -315,6 +313,10 @@ buckets in front of its name: only the name itself is admitted.
     {{- end }}
     - matchPattern: "*.quay.io"
     - matchPattern: "*.pkg.dev"
+    {{- with .Values.cloudAPIDomain }}
+    - matchPattern: {{ printf "prod-registry-k8s-io-*.s3.dualstack.*.%s" . | quote }}
+    - matchName: {{ printf "767373bbdcb8270361b96548387bf2a9ad0d48758c35-eu-west-2.s3.dualstack.eu-west-2.%s" . | quote }}
+    {{- end }}
   toPorts: [{ports: [{port: "443", protocol: TCP}]}]
 {{- end -}}
 {{/*

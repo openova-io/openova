@@ -442,7 +442,7 @@ for u in nodes.primary pods.primary nodes.follower pods.follower; do
 done
 : >"${W}/work/platforms"
 env -i PATH="${W}/bin:${PATH}" W="${W}" ARGS="${W}/args.none" timeout 60 sh "${W}/copy.sh" >"${W}/copy.out" 2>&1; rc=$?
-[ "${rc}" = 1 ] && grep -q 'FATAL: .* does not say which platforms' "${W}/copy.out" && [ ! -e "${W}/args.none" ] \
+[ "${rc}" = 1 ] && grep -q 'FATAL: .* no platforms of the nodes' "${W}/copy.out" && [ ! -e "${W}/args.none" ] \
   && pass "the follower's script stops when it is not told the platforms" || fail "the follower's script without platforms: exit ${rc}, $(paste -sd'|' - <"${W}/copy.out")"
 
 echo

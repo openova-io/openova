@@ -234,6 +234,25 @@ affinity:
 {{- end -}}
 
 {{/*
+closureCopyArgs: the two logins of a copy as files under /tmp (umask 077, never
+printed) and the arguments of `sovereign-ops closure-copy` that step 03 and the
+follower's copy share. The context is the shell word of the version.
+*/}}
+{{- define "bp-self-sovereign-cutover.closureCopyArgs" -}}
+set -- --from "${ORIGIN_REGISTRY_HOST}" --from-scheme "${ORIGIN_REGISTRY_SCHEME}" --to "${HARBOR_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
+  --release-path "${REGISTRY_PATH_RELEASE}" --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "{{ . }}"
+if [ -n "${RELEASE_CANDIDATE}" ]; then set -- "$@" --candidate "${RELEASE_CANDIDATE}" --candidate-kit "${RELEASE_CANDIDATE_KIT}"; fi
+if [ -n "${REGISTRY_PROXY_PROJECTS_JSON}" ]; then set -- "$@" --proxy-projects "${REGISTRY_PROXY_PROJECTS_JSON}" --xpkg-path "${REGISTRY_PATH_XPKG}"; fi
+if [ -n "${ORIGIN_REGISTRY_CA_B64}" ]; then printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d > /tmp/origin-ca.pem; set -- "$@" --from-ca /tmp/origin-ca.pem; fi
+if [ -n "${LOCAL_REGISTRY_CA_B64}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /tmp/to-ca.pem; set -- "$@" --to-ca /tmp/to-ca.pem; fi
+umask 077
+mkdir -p /tmp/login
+printf '%s' "${dc_decoded}" > /tmp/auth.json
+printf '%s' "${HARBOR_USERNAME}" > /tmp/login/username
+printf '%s' "${HARBOR_PASSWORD}" > /tmp/login/password
+{{- end -}}
+
+{{/*
 closureCopyEnv: where sovereign-ops closure-copy reads and writes, one env entry per
 key of closureCopy (values.yaml), the same for step 03 and the follower's copy.
 Not here: candidateKit, which depends on the region's cloud.

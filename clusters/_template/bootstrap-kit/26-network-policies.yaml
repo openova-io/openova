@@ -128,6 +128,8 @@ spec:
   # Harbor pulls through from (slot 19, registryProjects.origin).
   # releaseKit: the kit of a Sovereign that was made from a candidate, beside
   # which the cutover's copy reads the release (slot 06a, closureCopy.candidateKit).
+  # cloudAPIDomain: the domain of the region's cloud, under which registry.k8s.io
+  # keeps the blobs it hands to a reader on that cloud.
   # dragonflyUpstreamRegistry: the registry the seed peers of slot 06 fetch
   # from when SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY sets it; the allow file of
   # dragonfly names the default of slot 06 itself.
@@ -188,6 +190,7 @@ spec:
     parentNotifyURL: "${ORIGIN_PARENT_NOTIFY_URL:=}"
     originRegistry: "${ORIGIN_REGISTRY_SCHEME:=https}://${ORIGIN_REGISTRY_HOST:=}"
     releaseKit: "${CATALOG_URL:=}"
+    cloudAPIDomain: "${CLOUD_API_DOMAIN:=}"
     dragonflyUpstreamRegistry: ${SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY:=}
     providerAPICIDRs: ${PROVIDER_API_CIDRS_YAML:=[]}
     parentDomains: ${PARENT_DOMAINS_YAML:=[]}

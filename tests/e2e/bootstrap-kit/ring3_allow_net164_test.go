@@ -1118,14 +1118,15 @@ var n164Also = map[string][]string{
 	"nvcr.io":              {"layers.nvcr.io"},
 }
 
-// n164K8sBuckets are the hosts registry.k8s.io redirects a blob to.
+// n164K8sBuckets are the hosts registry.k8s.io redirects a blob to; the buckets
+// lie under the domain of the reader's cloud (CLOUD_API_DOMAIN).
 func n164K8sBuckets() []string {
-	out := []string{"us-west1-docker.pkg.dev", "767373bbdcb8270361b96548387bf2a9ad0d48758c35-eu-west-2.s3.dualstack.eu-west-2.amazonaws.com"}
+	out := []string{"us-west1-docker.pkg.dev", "767373bbdcb8270361b96548387bf2a9ad0d48758c35-eu-west-2.s3.dualstack.eu-west-2.cloud.example.test"}
 	for _, r := range strings.Fields(`af-south-1 ap-east-1 ap-northeast-1 ap-northeast-2 ap-northeast-3 ap-south-1 ap-south-2
 		ap-southeast-1 ap-southeast-2 ap-southeast-3 ap-southeast-4 ap-southeast-5 ap-southeast-6 ap-southeast-7 ca-central-1 ca-west-1
 		eu-central-1 eu-central-2 eu-north-1 eu-south-1 eu-south-2 eu-west-1 eu-west-3 il-central-1 me-central-1 mx-central-1
 		sa-east-1 us-east-1 us-east-2 us-west-1 us-west-2`) {
-		out = append(out, "prod-registry-k8s-io-"+r+".s3.dualstack."+r+".amazonaws.com")
+		out = append(out, "prod-registry-k8s-io-"+r+".s3.dualstack."+r+".cloud.example.test")
 	}
 	return out
 }
@@ -1294,7 +1295,10 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 			t.Errorf("%s sets %v to %v; the copy and the rules that let it out must both read CATALOG_URL", slot[0], slot[1:], got)
 		}
 	}
-	allow, enforced, failed := n164Render(t, root, helmBin, map[string]any{"releaseKit": n164Kit})
+	if got := n164HelmValue(t, root, "26-network-policies.yaml", "cloudAPIDomain"); got != "${CLOUD_API_DOMAIN:=}" {
+		t.Errorf("slot 26 sets cloudAPIDomain to %v: the buckets of registry.k8s.io lie under CLOUD_API_DOMAIN", got)
+	}
+	allow, enforced, failed := n164Render(t, root, helmBin, map[string]any{"releaseKit": n164Kit, "cloudAPIDomain": "cloud.example.test"})
 	if failed != "" {
 		t.Fatalf("helm template bp-network-policies with the ring enforced: %s", failed)
 	}
@@ -1449,7 +1453,7 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	// them closed too.
 	grantedElsewhere := []string{"github.com", "ghcr.io", "pkg-containers.githubusercontent.com",
 		"xpkg.upbound.io", "d3qrbvrml4iuq4.cloudfront.net", "nvcr.io", "layers.nvcr.io", "gcr.io", "storage.googleapis.com",
-		"quay.io", "cdn.quay.io", "registry.k8s.io", "us-west1-docker.pkg.dev", "prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.amazonaws.com",
+		"quay.io", "cdn.quay.io", "registry.k8s.io", "us-west1-docker.pkg.dev", "prod-registry-k8s-io-us-east-1.s3.dualstack.us-east-1.cloud.example.test",
 		"public.ecr.aws", "d5l0dvt14r5h8.cloudfront.net"}
 	grantedElsewhere = append(grantedElsewhere, n164Also["docker.io"]...)
 	for _, h := range append(append([]string{}, holdHosts...), grantedElsewhere...) {

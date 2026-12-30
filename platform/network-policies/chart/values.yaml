@@ -87,6 +87,12 @@ originRegistry: ""
 # no rule beside the fixed hosts of network-policies.closureEgress.
 releaseKit: ""
 
+# The domain the API of the region's cloud lies under (the kit key
+# CLOUD_API_DOMAIN). registry.k8s.io sends a reader on a cloud it keeps buckets on to
+# the bucket of that reader's region, a name under this domain, which
+# network-policies.closureEgress then admits. Empty: no rule.
+cloudAPIDomain: ""
+
 # The registry the Dragonfly seed peers fetch from (registryMirror of slot 06)
 # when SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY sets one, a URL. The allow file of
 # dragonfly names its host on the URL's port, beside the default of slot 06

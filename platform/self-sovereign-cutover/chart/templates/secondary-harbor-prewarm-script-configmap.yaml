@@ -15,13 +15,10 @@ runs the same `sovereign-ops closure-copy` step 03 runs in region A: it copies
 the signed release's closure (every artifact its release.yaml lists) from the
 origin into THIS region's local Harbor and verifies that the registry serves
 it, before step 04 pivots this region's nodes at it. The release public key, the
-version step 03 copied (the Job stops without one) and a candidate's id arrive as
-keys of the region-local ConfigMap `cutover-secondary-harbor-prewarm`. So does the
-address that depends on the region's cloud, a candidate's CATALOG_URL, read from THIS
-region's own flux-system/sovereign-variables (SOV-660), and so do the platforms of
-the nodes of every region and the digests step 03 kept whole: with both this
-region's registry ends with the same digest for every image as the primary's. The
-artifacts of other registries are read at those registries. The API-scoped
+version step 03 copied (the Job stops without one), a candidate's id and its kit's
+address in THIS region (SOV-660), the platforms of all regions' nodes and the digests
+step 03 kept whole arrive as keys of the region-local ConfigMap
+`cutover-secondary-harbor-prewarm`. The API-scoped
 prep a secondary's `default` SA cannot do — install the region-local CoreDNS
 pin, copy the ghcr cred, create that ConfigMap — is done by the region-A step-03
 leg through that region's admin kubeconfig (cutover-secondary-kubeconfigs).
@@ -68,12 +65,8 @@ data:
       exit 1
     fi
     export RELEASE_PUBLIC_KEY_B64
-    if [ -z "${RELEASE_VERSION}" ]; then
-      echo "[secondary-harbor-prewarm] FATAL: no release version in the ConfigMap cutover-secondary-harbor-prewarm, so this region's copy stops before it copies or deletes anything." >&2
-      exit 1
-    fi
-    if [ -z "${PLATFORMS}" ] || [ ! -e /work/whole-digests ]; then
-      echo "[secondary-harbor-prewarm] FATAL: the ConfigMap cutover-secondary-harbor-prewarm does not say which platforms the nodes have and which images step 3 kept whole, so this region's copy stops before it copies or deletes anything." >&2
+    if [ -z "${RELEASE_VERSION}" ] || [ -z "${PLATFORMS}" ]; then
+      echo "[secondary-harbor-prewarm] FATAL: no release version ('${RELEASE_VERSION}') or no platforms of the nodes ('${PLATFORMS}') in the ConfigMap cutover-secondary-harbor-prewarm, so this region's copy stops before it copies or deletes anything." >&2
       exit 1
     fi
 
@@ -102,28 +95,12 @@ data:
       exit 1
     fi
 
-    {{- /*
-     The copy: the origin credential is the region-A-copied ghcr dockerconfig (the
-     same parse as step 03), the destination's is this region's Harbor admin login;
-     both are files under /tmp written with umask 077 and never printed.
-    */}}
-    umask 077
+    {{- /* The copy: the origin credential is the region-A-copied ghcr dockerconfig (the same parse as step 03). */}}
     case "${GHCR_DOCKERCONFIG}" in
       "{"*) dc_decoded="${GHCR_DOCKERCONFIG}" ;;
       *) dc_decoded=$(printf '%s' "${GHCR_DOCKERCONFIG}" | base64 -d 2>/dev/null || printf '%s' "${GHCR_DOCKERCONFIG}") ;;
     esac
-    printf '%s' "${dc_decoded}" > /tmp/auth.json
-    mkdir -p /tmp/login
-    printf '%s' "${HARBOR_USERNAME}" > /tmp/login/username
-    printf '%s' "${HARBOR_PASSWORD}" > /tmp/login/password
-    set -- --from "${ORIGIN_REGISTRY_HOST}" --from-scheme "${ORIGIN_REGISTRY_SCHEME}" \
-      --to "${HARBOR_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
-      --release-path "${REGISTRY_PATH_RELEASE}" \
-      --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "${RELEASE_VERSION}"
-    if [ -n "${RELEASE_CANDIDATE}" ]; then set -- "$@" --candidate "${RELEASE_CANDIDATE}" --candidate-kit "${RELEASE_CANDIDATE_KIT}"; fi
-    if [ -n "${REGISTRY_PROXY_PROJECTS_JSON}" ]; then set -- "$@" --proxy-projects "${REGISTRY_PROXY_PROJECTS_JSON}" --xpkg-path "${REGISTRY_PATH_XPKG}"; fi
-    if [ -n "${ORIGIN_REGISTRY_CA_B64}" ]; then printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d > /tmp/origin-ca.pem; set -- "$@" --from-ca /tmp/origin-ca.pem; fi
-    if [ -n "${LOCAL_REGISTRY_CA_B64}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /tmp/to-ca.pem; set -- "$@" --to-ca /tmp/to-ca.pem; fi
+    {{- include "bp-self-sovereign-cutover.closureCopyArgs" "${RELEASE_VERSION}" | nindent 4 }}
     set -- "$@" --platforms "${PLATFORMS}" --whole /work/whole-digests
     echo "[secondary-harbor-prewarm] closure-copy of release ${RELEASE_VERSION} from ${ORIGIN_REGISTRY_HOST}/${REGISTRY_PATH_RELEASE}${RELEASE_CANDIDATE:+, candidate ${RELEASE_CANDIDATE} beside ${RELEASE_CANDIDATE_KIT},} into ${HARBOR_HOST}"
     /ops/sovereign-ops closure-copy "$@" || { _cc_rc=$?; echo "[secondary-harbor-prewarm] FATAL: closure-copy exited ${_cc_rc} (75 = transient)" >&2; exit "${_cc_rc}"; }

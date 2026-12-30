@@ -183,6 +183,7 @@ var n163Edges = []n162Edge{
 	{from: "harbor", to: "dns:mirror.gcr.io", port: 443},
 	{from: "harbor", to: "dns:quay.io", port: 443},
 	{from: "harbor", to: "dns:registry.k8s.io", port: 443},
+	{from: "harbor", to: "dns:prod-registry-k8s-io-eu-west-1.s3.dualstack.eu-west-1.cloud.example.test", port: 443},
 	{from: "harbor", to: "dns:gcr.io", port: 443},
 	{from: "harbor", to: "dns:public.ecr.aws", port: 443},
 	{from: "harbor", to: "dns:xpkg.upbound.io", port: 443},
@@ -310,7 +311,7 @@ var n163OpenTargets = map[string]string{
 
 // n163Kit is the chart value of CATALOG_URL on a Sovereign that was made from a
 // candidate its parent's registry serves.
-const n163Kit = "releaseKit: https://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit\n"
+const n163Kit = "releaseKit: https://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit\ncloudAPIDomain: cloud.example.test\n"
 
 // n163Cutover holds the endpoints of the self-sovereign cutover that move a
 // flow of ring 2: the chart's values with the overrides of slot 06a.
