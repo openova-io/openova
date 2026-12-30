@@ -179,6 +179,11 @@ func TestReader2NoPeerLoginFile(t *testing.T) {
 // No step fails, some required checks are not judged: the record is FAIL.
 func TestReader2NotJudgedFailsTheRecord(t *testing.T) {
 	w := newPartTwoWorld(t)
+	// The installation could not read one fact of its own report.
+	w.access = func(rep map[string]any) {
+		f := rep["regions"].([]any)[1].(map[string]any)["pullSecrets"].(map[string]any)
+		f["state"], f["why"] = "not-read", "no answer of the region"
+	}
 	run, _, err := w.run()
 	if err != nil {
 		t.Fatal(err)
