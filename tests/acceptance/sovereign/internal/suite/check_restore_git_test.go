@@ -48,7 +48,7 @@ func restoreGitRepo(t *testing.T) (bundle []byte, head, first string) {
 
 const restoreCronJob = `{"items": [{"metadata": {"name": "bp-gitea-git-bundle", "namespace": "gitea"},
   "spec": {"schedule": "*/15 * * * *", "jobTemplate": {"spec": {"template": {"spec": {
-    "containers": [{"name": "bundle", "image": "harbor.openova.io/proxy-dockerhub/gitea/gitea:1.22.3-rootless",
+    "containers": [{"name": "bundle", "image": "harbor.openova.io/proxy-dockerhub/gitea/gitea:1.27.3-rootless",
       "env": [{"name": "GITEA_URL", "value": "http://gitea-http.gitea.svc.cluster.local:3000"}, {"name": "BUCKET", "value": "bkt"},
         {"name": "ENDPOINT", "value": "https://obs.example.test"}, {"name": "KEEP", "value": "10"}]}],
     "volumes": [{"name": "gitea-admin", "secret": {"secretName": "gitea-admin-secret"}},
@@ -117,7 +117,7 @@ func (f *gitDrillFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader
 // runPod checks the drill Pod and runs its script with the copied Secret.
 func (f *gitDrillFake) runPod(p kube.Object, body []byte) {
 	containers := p.Objects("spec", "containers")
-	if p.Str("kind") != "Pod" || len(containers) != 1 || containers[0].Str("image") != "harbor.openova.io/proxy-dockerhub/gitea/gitea:1.22.3-rootless" ||
+	if p.Str("kind") != "Pod" || len(containers) != 1 || containers[0].Str("image") != "harbor.openova.io/proxy-dockerhub/gitea/gitea:1.27.3-rootless" ||
 		containers[0].Int("securityContext", "runAsUser") != 1000 {
 		f.t.Fatalf("the drill Pod does not run one container with the CronJob's image as user 1000: %s", body)
 	}
