@@ -12,17 +12,22 @@
 #       key api-key from the first path and webserver-password from the
 #       second, and sets no type (Opaque, the type of the Secret it takes
 #       over).
-#   S4  every key of Secret powerdns-api-credentials that a reader of this
-#       chart takes (the upstream pod, the zone-bootstrap Job) is a key S3
-#       writes, and there is a reader of each.
+#   S4  the pods that take Secret powerdns-api-credentials are the upstream
+#       pod (both keys) and the zone-bootstrap Job (api-key), no other, and
+#       every key they take is a key S3 writes.
 #   S5  the Secret keeps the reflector annotations of the release before:
 #       copies in external-dns and catalyst, a pull allowed into
 #       powerdns-admin (their readers move to the store in SEC-225).
 #   S6  S4 can fail: with the template's key api-key renamed, it names the
 #       reader of api-key.
+#   S7  S4 can fail: with one more workload that reads the Secret, in each way
+#       a pod can take one, it names that workload.
 #
 # Usage: tests/secrets-render.sh [chart_dir]. CI runs it under the yq of the
-# release (v4.44.3); only plain selections are used.
+# release (v4.44.3); only plain selections are used. jq reads the workloads:
+# versions of yq differ in what a string joined to an empty selection prints
+# (nothing, or the string alone), which made a workload without the Secret a
+# reader of the key "".
 set -euo pipefail
 
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
@@ -65,28 +70,43 @@ tdata="$(q "$es | .spec.target.template.data | to_entries | .[] | .key + \"=\" +
 [ "$tdata" = 'api-key={{ .password }} webserver-password={{ index . "webserver-password" }} ' ] \
   && pass "S3 key api-key from the first value, webserver-password from the second" || fail "S3 template data: $tdata"
 
-# readers_ok <render>: every key of Secret powerdns-api-credentials that a
-# container of the render reads is a key the ExternalSecret's template writes;
-# prints each reader as <kind>/<name>:<key>, and one MISSING line per key that
-# is not written.
+# readers <render>: one line <kind>/<name>:<key> for each key of Secret
+# powerdns-api-credentials that a pod of the render takes, from the fields that
+# name a Secret: env, envFrom, a secret volume, a projected volume, in
+# containers and init containers. The key is * where the pod takes every key.
+readers() {
+  yq e -N -o=json -I=0 'select(.kind == "Pod" or .kind == "Deployment" or .kind == "StatefulSet" or .kind == "DaemonSet" or .kind == "ReplicaSet" or .kind == "Job" or .kind == "CronJob")' "$1" \
+    | jq -r --arg s powerdns-api-credentials '
+      (.kind + "/" + .metadata.name) as $w
+      | (if .kind == "Pod" then .spec elif .kind == "CronJob" then .spec.jobTemplate.spec.template.spec else .spec.template.spec end)
+      | ( ((.containers // []) + (.initContainers // []))[]
+          | ((.env // [])[] | .valueFrom.secretKeyRef // empty | select(.name == $s) | .key),
+            ((.envFrom // [])[] | .secretRef // empty | select(.name == $s) | "*") ),
+        ( (.volumes // [])[]
+          | (.secret // empty | select(.secretName == $s)),
+            ((.projected.sources // [])[] | .secret // empty | select(.name == $s))
+          | if .items then .items[].key else "*" end )
+      | $w + ":" + .' | sort -u
+}
+
+# readers_ok <render>: prints each reader, and one MISSING line per key that a
+# reader takes and the ExternalSecret's template does not write.
 readers_ok() {
-  # yq e: one document at a time (ea would pair the names of all documents).
-  yq e -N 'select(.kind == "Deployment" or .kind == "Job" or .kind == "DaemonSet" or .kind == "StatefulSet") | .kind + "/" + .metadata.name + ":" + (.spec.template.spec.containers[].env[] | select(.valueFrom.secretKeyRef.name == "powerdns-api-credentials") | .valueFrom.secretKeyRef.key)' "$1" | sort -u > "$TMP/readers"
+  readers "$1" > "$TMP/readers"
   q "$es | .spec.target.template.data | keys | .[]" "$1" > "$TMP/written"
   while IFS= read -r r; do
     echo "$r"
-    grep -qxF -- "${r##*:}" "$TMP/written" || echo "MISSING ${r##*:} read by ${r%%:*}"
+    [ "${r##*:}" = "*" ] || grep -qxF -- "${r##*:}" "$TMP/written" || echo "MISSING ${r##*:} read by ${r%%:*}"
   done < "$TMP/readers"
 }
 
 echo "[bp-powerdns] S4: what the readers take is written"
-readers_ok "$TMP/r.yaml" > "$TMP/s4"
-keys="$(grep -v '^MISSING' "$TMP/s4" | sed 's/.*://' | sort -u | tr '\n' ' ')"
-if ! grep -q '^MISSING' "$TMP/s4" && [ "$keys" = "api-key webserver-password " ] && grep -q '^Job/powerdns-zone-bootstrap:api-key$' "$TMP/s4"; then
-  pass "S4 readers $(tr '\n' ' ' < "$TMP/s4")take only written keys"
-else
-  fail "S4 readers and keys: $(tr '\n' ' ' < "$TMP/s4")"
-fi
+want_readers="Deployment/powerdns:api-key
+Deployment/powerdns:webserver-password
+Job/powerdns-zone-bootstrap:api-key"
+got="$(readers_ok "$TMP/r.yaml")"
+[ "$got" = "$want_readers" ] && pass "S4 readers $(printf '%s' "$got" | tr '\n' ' '), and no other, take only written keys" \
+  || fail "S4 readers and keys: $(printf '%s' "$got" | tr '\n' ' ')"
 
 echo "[bp-powerdns] S5: the reflector annotations stay"
 ann="$(q "$es | .spec.target.template.metadata.annotations | to_entries | .[] | .key + \"=\" + .value" "$TMP/r.yaml" | tr '\n' ' ')"
@@ -106,6 +126,23 @@ helm template powerdns . --namespace powerdns -f "$TMP/zones.yaml" -f "$TMP/rena
 readers_ok "$TMP/renamed.r.yaml" > "$TMP/s6"
 grep -qx 'MISSING api-key read by Job/powerdns-zone-bootstrap' "$TMP/s6" && grep -qx 'MISSING api-key read by Deployment/powerdns' "$TMP/s6" \
   && pass "S6 a template without key api-key names its readers" || fail "S6 not caught: $(tr '\n' ' ' < "$TMP/s6")"
+
+echo "[bp-powerdns] S7: S4 can fail on one more reader"
+one_more() { # <the way> <the line S4 must name> <the pod's spec, flow YAML> [kind]
+  local spec="{template: {spec: $3}}"
+  [ "${4:-Deployment}" = CronJob ] && spec="{jobTemplate: {spec: $spec}}"
+  { cat "$TMP/r.yaml"; printf -- '---\nkind: %s\nmetadata: {name: one-more}\nspec: %s\n' "${4:-Deployment}" "$spec"; } > "$TMP/more.yaml"
+  got="$(readers_ok "$TMP/more.yaml")"
+  [ "$got" != "$want_readers" ] && grep -qxF -- "$2" <<<"$got" \
+    && pass "S7 $1: $2" || fail "S7 $1 not caught: $(printf '%s' "$got" | tr '\n' ' ')"
+}
+ref='{name: K, valueFrom: {secretKeyRef: {name: powerdns-api-credentials, key: api-key}}}'
+one_more "env" "Deployment/one-more:api-key" "{containers: [{name: a}, {name: b, env: [{name: X, value: x}, $ref]}]}"
+one_more "env of an init container" "Deployment/one-more:api-key" "{initContainers: [{name: i, env: [$ref]}], containers: [{name: a}]}"
+one_more "env of a CronJob" "CronJob/one-more:api-key" "{containers: [{name: a, env: [$ref]}]}" CronJob
+one_more "envFrom" "Deployment/one-more:*" "{containers: [{name: a, envFrom: [{secretRef: {name: powerdns-api-credentials}}]}]}"
+one_more "secret volume" "Deployment/one-more:*" "{containers: [{name: a}], volumes: [{name: v, secret: {secretName: powerdns-api-credentials}}]}"
+one_more "projected volume" "Deployment/one-more:api-key" "{containers: [{name: a}], volumes: [{name: v, projected: {sources: [{secret: {name: powerdns-api-credentials, items: [{key: api-key, path: k}]}}]}}]}"
 
 [ "$FAIL" = 0 ] || { echo "FAIL: bp-powerdns secrets render"; exit 1; }
 echo "PASS: bp-powerdns secrets render"
