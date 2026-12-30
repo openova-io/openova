@@ -8,15 +8,9 @@
 // Three things are the test's own: the ports, the route table (an installation
 // takes it from the Gateway), and the server the certificates come from.
 //
-// front-test.sh fetches the two released files and sets the inputs:
-//
-//	WAF_FRONT_ENVOY        the Envoy program
-//	WAF_FRONT_WASM         the filter file
-//	WAF_FRONT_COMPOSITION  the Composition as JSON
-//	WAF_FRONT_VARS         the data of the ConfigMap sovereign-tls-vars as JSON
-//
-// Without them the test fails, never skips: a skipped proof would read as a
-// passing one.
+// front-files.sh, run by TestMain, fetches the two released files and renders the
+// other two. Without them the test fails, never skips: a skipped proof would
+// read as a passing one.
 package front
 
 import (
@@ -59,19 +53,34 @@ const (
 	attackBody = "q=%3Cscript%3Ealert(1)%3C/script%3E"
 )
 
-func input(t *testing.T, name string) string {
-	t.Helper()
-	v := os.Getenv(name)
-	if v == "" {
-		t.Fatalf("%s is not set: run tests/waf/front/front-test.sh, which fetches the released files", name)
+// files is the folder front-files.sh wrote.
+var files string
+
+func input(name string) string { return filepath.Join(files, name) }
+
+func TestMain(m *testing.M) { os.Exit(run(m)) }
+
+func run(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "waf-front-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
-	return v
+	defer func() { _ = os.RemoveAll(dir) }()
+	files = dir
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "bash", "front-files.sh", dir).CombinedOutput(); err != nil { //nolint:gosec // G204: the script beside this file
+		fmt.Fprintf(os.Stderr, "front-files.sh: %v\n%s", err, out)
+		return 1
+	}
+	return m.Run()
 }
 
 func vars(t *testing.T) map[string]string {
 	t.Helper()
 	out := map[string]string{"SOVEREIGN_FQDN": fqdn, "SOVEREIGN_FQDN_DASHED": strings.ReplaceAll(fqdn, ".", "-")}
-	for k, v := range readJSON(t, input(t, "WAF_FRONT_VARS")) {
+	for k, v := range readJSON(t, input("vars.json")) {
 		out[k] = text(v)
 	}
 	return out
@@ -194,7 +203,7 @@ func start(t *testing.T, waf object, missing map[string]bool, change func([]any)
 	t.Cleanup(sdsServer.Close)
 
 	f := &front{https: freePort(t), http: freePort(t), log: &logs{}}
-	listeners := compose(t, input(t, "WAF_FRONT_COMPOSITION"), v, waf)
+	listeners := compose(t, input("composition.json"), v, waf)
 	var static []any
 	for name, port := range map[string]int{"front-https": f.https, "front-http": f.http} {
 		l := listeners[name]
@@ -207,7 +216,7 @@ func start(t *testing.T, waf object, missing map[string]bool, change func([]any)
 			delete(hcm, "rds")
 			hcm["routeConfig"] = object{"name": name, "virtualHosts": []any{object{"name": "all", "domains": []any{"*"},
 				"routes": []any{object{"match": object{"prefix": "/"}, "route": object{"cluster": "backend", "timeout": "60s"}}}}}}
-			set(t, hcm, "httpFilters[0].typedConfig.config.vmConfig.code.local.filename", input(t, "WAF_FRONT_WASM"))
+			set(t, hcm, "httpFilters[0].typedConfig.config.vmConfig.code.local.filename", input("filter.wasm"))
 			if change != nil {
 				wasm, _ := get(hcm, "httpFilters[0].typedConfig.config.configuration")
 				coraza := decode(t, wasm.(object)["value"].(string))
@@ -242,7 +251,7 @@ func start(t *testing.T, waf object, missing map[string]bool, change func([]any)
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, input(t, "WAF_FRONT_ENVOY"), "-c", file, "--use-dynamic-base-id", "--concurrency", "2", "--log-level", "warning") //nolint:gosec // G204: the program front-test.sh fetched and checked
+	cmd := exec.CommandContext(ctx, input("envoy"), "-c", file, "--use-dynamic-base-id", "--concurrency", "2", "--log-level", "warning") //nolint:gosec // G204: the program front-files.sh fetched and checked
 	cmd.Stdout, cmd.Stderr = f.log, f.log
 	if err := cmd.Start(); err != nil {
 		cancel()

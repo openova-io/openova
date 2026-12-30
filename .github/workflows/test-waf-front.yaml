@@ -1,8 +1,8 @@
 # test-waf-front.yaml - the front listener of the Composition waf-coraza (ADR-0038), with the
 # released Coraza filter, in the Envoy version of the platform's cilium-envoy (NET-633).
 #
-# tests/waf/front/front-test.sh fetches the two released files at their sha256 (the filter's is the
-# one bp-cilium pins), renders the chart that names the zones, fills the Composition's listener and
+# The test fetches the two released files at their sha256 (the filter's is the one bp-cilium
+# pins, front-files.sh), renders the chart that names the zones, fills the Composition's listener and
 # sends real requests through it on 127.0.0.1: the zones and their certificates, HTTP/1.1 and
 # HTTP/2, a body far over the limit to a host with requestBody pass in both modes, and an attack in
 # the address of that host. No container, no cluster and no node port is used.
@@ -64,5 +64,5 @@ jobs:
           yq --version
 
       - name: The front serves each zone, both protocols and large uploads, and refuses the attacks
-        # front-test.sh runs `go test` in tests/waf/front with the files it fetched and rendered.
-        run: bash tests/waf/front/front-test.sh -v
+        # TestMain fetches and renders what the test needs (front-files.sh).
+        run: cd tests/waf/front && go test -count=1 -timeout 20m -v ./...

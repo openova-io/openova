@@ -1,23 +1,26 @@
 #!/usr/bin/env bash
-# front-test.sh - the front listener of the Composition waf-coraza, with the
-# released Coraza filter, in the Envoy version of the platform's cilium-envoy
-# (ADR-0038). front_test.go says what it sends and what it expects.
+# front-files.sh - the files front_test.go needs, written into one folder:
+#   envoy             the Envoy version of the platform's cilium-envoy
+#   filter.wasm       the released Coraza filter
+#   composition.json  the Composition waf-coraza
+#   vars.json         the data of the ConfigMap sovereign-tls-vars, three zones
 #
-# The two released files are fetched once and checked against their sha256. The
+# The two released files are fetched and checked against their sha256. The
 # filter's sha256 is the one bp-cilium pins (cilium corazaFilter), read from its
-# values, so this test runs the file an installation runs. No container and no
-# cluster is used; every listener is on 127.0.0.1.
+# values, so the test runs the file an installation runs.
 #
-# Usage: bash tests/waf/front/front-test.sh [go test flags]
+# Usage: bash front-files.sh <folder>   (TestMain runs it)
 #   WAF_FRONT_CACHE  a folder that keeps the two files between runs (optional)
-# Needs curl, go, helm, unzip and yq v4 on PATH.
+# Needs curl, helm, unzip and yq v4 on PATH.
 set -euo pipefail
+
+OUT="${1:?usage: front-files.sh <folder>}"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-CACHE="${WAF_FRONT_CACHE:-$WORK/cache}"
+CACHE="${WAF_FRONT_CACHE:-$OUT}"
 mkdir -p "$CACHE"
 
 ENVOY_VERSION=1.39.5
@@ -47,10 +50,9 @@ helm template vars "$REPO/platform/sovereign-tls-vars/chart" --skip-tests \
   --set 'parentZones[1].name=pool-one.test,parentZones[1].role=org-pool' \
   --set 'parentZones[2].name=pool-two.test,parentZones[2].role=org-pool' \
   > "$WORK/vars.yaml"
-yq -o=json 'select(.metadata.name == "sovereign-tls-vars") | .data' "$WORK/vars.yaml" > "$WORK/vars.json"
-yq -o=json '.' "$REPO/clusters/_template/providers/local/compositions/waf-coraza.yaml" > "$WORK/composition.json"
+yq -o=json 'select(.metadata.name == "sovereign-tls-vars") | .data' "$WORK/vars.yaml" > "$OUT/vars.json"
+yq -o=json '.' "$REPO/clusters/_template/providers/local/compositions/waf-coraza.yaml" > "$OUT/composition.json"
 
-export WAF_FRONT_ENVOY="$CACHE/envoy" WAF_FRONT_WASM="$CACHE/filter.wasm"
-export WAF_FRONT_COMPOSITION="$WORK/composition.json" WAF_FRONT_VARS="$WORK/vars.json"
-cd "$HERE"
-go test -count=1 -timeout 20m "$@" ./...
+if [ "$CACHE" != "$OUT" ]; then
+  cp "$CACHE/envoy" "$CACHE/filter.wasm" "$OUT/"
+fi

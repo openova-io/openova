@@ -21,7 +21,7 @@ type object = map[string]any
 // readJSON reads a JSON file and keeps a number as it is written.
 func readJSON(t *testing.T, path string) object {
 	t.Helper()
-	b, err := os.ReadFile(path) // #nosec G304 -- a file front-test.sh wrote
+	b, err := os.ReadFile(path) // #nosec G304 -- a file front-files.sh wrote
 	if err != nil {
 		t.Fatal(err)
 	}
