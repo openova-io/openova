@@ -52,9 +52,14 @@ type S3 struct {
 // The bounds of a call to the store. A call holds the reconciler of a session
 // or a reader, so a store that cannot be reached or does not answer must end
 // it: storeDial is the wait for a connection, storeQuiet the wait for the next
-// byte in either direction, storeTries how often a request is sent. A long
-// list or body that keeps moving is never cut. A store that is silent ends a
-// request after storeTries times storeQuiet, about 30 seconds.
+// byte in either direction, storeTries how often a request is sent. A store
+// that is silent ends a request after storeTries times storeQuiet, about 30
+// seconds. A list or an object that is read is not cut while bytes arrive. An
+// upload can be: the kernel takes the bytes before the store has them, and
+// from the last write on the store has storeQuiet to read the rest and to
+// answer. So a chunk of 1 MiB, the agent's largest, needs about 70 KB/s
+// (measured: 100 KB/s passes, 50 KB/s is cut). That costs nothing today: the
+// agent waits 10 seconds for the answer to a chunk, which needs a faster store.
 const (
 	storeDial  = 5 * time.Second
 	storeQuiet = 15 * time.Second

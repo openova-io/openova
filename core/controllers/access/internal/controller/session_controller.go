@@ -102,8 +102,9 @@ type SessionReconciler struct {
 
 // sessionWorkers is how many sessions are reconciled side by side. A session
 // whose store, OpenBao or event stream does not answer holds its worker until
-// the call ends, and the others go on. The queue never gives one session to
-// two workers.
+// the call ends, and the other workers go on; when more sessions than workers
+// wait, the rest queue behind them. The queue never gives one session to two
+// workers.
 const sessionWorkers = 4
 
 // sealTries is what the passes of one seal remember of each other. It is lost

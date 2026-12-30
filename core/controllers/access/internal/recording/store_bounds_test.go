@@ -2,6 +2,7 @@ package recording
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -76,9 +77,11 @@ func TestS3_BoundedWaits(t *testing.T) {
 	ctx, until := context.Background(), time.Now().Add(time.Hour)
 	mute, moving := at("http://"+silent.Addr().String()), at(lists.URL)
 	for name, call := range map[string]func(ctx context.Context) error{
-		"a list":            func(ctx context.Context) error { _, err := mute.List(ctx, "p/"); return err },
-		"a small put":       func(ctx context.Context) error { return mute.Put(ctx, "k", []byte("x"), nil, until) },
-		"a put never read":  func(ctx context.Context) error { return mute.Put(ctx, "k", make([]byte, 32<<20), nil, until) },
+		"a list":      func(ctx context.Context) error { _, err := mute.List(ctx, "p/"); return err },
+		"a small put": func(ctx context.Context) error { return mute.Put(ctx, "k", []byte("x"), nil, until) },
+		// One request, under the 16 MiB from which the client sends parts, and more
+		// than the kernel takes: it is a write that stalls.
+		"a put never read":  func(ctx context.Context) error { return mute.Put(ctx, "k", make([]byte, 15<<20), nil, until) },
 		"a read":            func(ctx context.Context) error { _, _, err := mute.Get(ctx, "k", "v"); return err },
 		"a delete":          func(ctx context.Context) error { return mute.Delete(ctx, "k", "v") },
 		"a list that stops": func(ctx context.Context) error { _, err := moving.List(ctx, "stops/"); return err },
@@ -91,6 +94,17 @@ func TestS3_BoundedWaits(t *testing.T) {
 		}
 		cancel()
 	}
+	// A write alone, with no read under way whose deadline could end it.
+	c, err := short.(*http.Transport).DialContext(ctx, "tcp", silent.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := time.AfterFunc(bound, func() { _ = c.Close() })
+	if _, err := c.Write(make([]byte, 15<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("a write that is never read: %v; want its deadline to end it", err)
+	}
+	guard.Stop()
+	_ = c.Close()
 	began := time.Now()
 	if got, err := moving.List(ctx, "p/"); err != nil || len(got) != keys || time.Since(began) <= 2*quiet {
 		t.Errorf("a list that keeps moving: %d keys after %s, %v; want %d, after more than the wait", len(got), time.Since(began), err, keys)
