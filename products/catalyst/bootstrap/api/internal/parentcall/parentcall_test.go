@@ -1,6 +1,7 @@
 package parentcall
 
 import (
+	"context"
 	"crypto/rsa"
 	"errors"
 	"io"
@@ -34,7 +35,7 @@ func newSigner(t *testing.T) *handoverjwt.Signer {
 func receiver(t *testing.T, name string, key func() (*rsa.PublicKey, error)) (url string, served *int) {
 	t.Helper()
 	served = new(int)
-	v := Verifier{OwnFQDN: func() string { return name }, ParentKey: key}
+	v := Verifier{OwnFQDN: func() string { return name }, ParentKey: key, Gate: func(context.Context) error { return nil }}
 	srv := httptest.NewServer(v.Only(JobsImport)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { *served++ })))
 	t.Cleanup(srv.Close)
 	return srv.URL, served

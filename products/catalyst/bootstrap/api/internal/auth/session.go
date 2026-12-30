@@ -254,20 +254,37 @@ type Config struct {
 	// verified with LocalPublicKey, with no key-set fetch. Agent tokens
 	// name it; sessions name no key.
 	LocalKeyID string
-	// LocalKey, when set, answers for LocalPublicKey and LocalKeyID at every
-	// token (handoverjwt.Signer.VerificationKey): the signer's key can be
-	// renewed while the process runs, and a copy taken at start would go on
-	// accepting the sessions of the replaced key.
-	LocalKey func() (*rsa.PublicKey, string)
+	// LocalSigner, when set, answers for LocalPublicKey and LocalKeyID at
+	// every token: the signer's key can be renewed while the process runs,
+	// and a copy taken at start would go on accepting the sessions of the
+	// replaced key.
+	LocalSigner KeyHolder
 	// LocalIssuer is the claim iss of the sessions and agent tokens this
 	// API signs. Empty = no token of LocalPublicKey is accepted.
 	LocalIssuer string
 }
 
+// KeyHolder is the signer of the API's own sessions (handoverjwt.Signer).
+type KeyHolder interface {
+	// VerificationKey is the public key in use and its identifier.
+	VerificationKey() (*rsa.PublicKey, string)
+	// InUse ends when that key is replaced.
+	InUse() context.Context
+}
+
+// keyInUse returns the context of the key in use, or nil when the key cannot
+// be replaced while the process runs.
+func (c *Config) keyInUse() context.Context {
+	if c.LocalSigner == nil {
+		return nil
+	}
+	return c.LocalSigner.InUse()
+}
+
 // localKey returns the API's own verification key in use and its identifier.
 func (c *Config) localKey() (*rsa.PublicKey, string) {
-	if c.LocalKey != nil {
-		return c.LocalKey()
+	if c.LocalSigner != nil {
+		return c.LocalSigner.VerificationKey()
 	}
 	return c.LocalPublicKey, c.LocalKeyID
 }

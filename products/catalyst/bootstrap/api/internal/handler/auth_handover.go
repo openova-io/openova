@@ -30,6 +30,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -43,6 +44,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jtistore"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
 )
 
@@ -326,58 +328,27 @@ func (h *Handler) AuthHandover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// #4101: the verifier must also accept tokens signed by THIS
-	// catalyst-api's OWN handover signer. The mothership→Sovereign
-	// handover is signed by the mothership and verified with the mounted
-	// mothership public key (pubKey above). But the "Enter org" support
-	// handover (#3378 B2, org_enter_org.go) is signed by the SOVEREIGN's
-	// own handoverSigner — the same Pod both mints and redeems it — yet
-	// still stamps iss=console.<parent>. Verifying ONLY with the
-	// mothership key rejected every Enter-org token with
-	// "crypto/rsa: verification error" → "invalid token" (live on
-	// omantel.biz entering console.demo.omani.homes, 2026-06-22). Collect
-	// the local signer's public key as an additional candidate; the
-	// keyfunc tries the mounted key first, then the local one.
+	// ── 2. Parse + verify JWT ───────────────────────────────────────────
+	// The Sovereign's own signer counts always (#4101: it signs the support
+	// handover of org_enter_org.go), the parent's key until the release
+	// (internal/released).
 	var localPub *rsa.PublicKey
 	if h.handoverSigner != nil {
 		if lp, lerr := h.handoverSigner.PublicRSAKey(); lerr == nil {
 			localPub = lp
 		}
 	}
-
-	// ── 2. Parse + verify JWT ───────────────────────────────────────────
-	//
-	// We verify the signature manually against each candidate key because
-	// jwt.ParseWithClaims short-circuits on the first key returned by the
-	// keyfunc. To try multiple keys we attempt the parse once per key and
-	// accept the first that validates.
-	var claims authHandoverClaims
-	var tok *jwt.Token
-	candidates := []*rsa.PublicKey{pubKey}
-	if localPub != nil && (pubKey == nil || localPub.N.Cmp(pubKey.N) != 0) {
-		candidates = append(candidates, localPub)
-	}
-	var parseErr error
-	for _, cand := range candidates {
-		claims = authHandoverClaims{}
-		key := cand
-		tok, parseErr = jwt.ParseWithClaims(raw, &claims,
-			func(t *jwt.Token) (any, error) {
-				if _, ok := t.Method.(*jwt.SigningMethodRSA); !ok {
-					return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
-				}
-				return key, nil
-			},
-			jwt.WithValidMethods([]string{"RS256"}),
-			jwt.WithExpirationRequired(),
-		)
-		if parseErr == nil && tok != nil && tok.Valid {
-			break
+	claims, err := released.SignIn[authHandoverClaims](r.Context(), raw, localPub, pubKey, h.parentGate)
+	if err != nil {
+		h.log.Warn("auth_handover: token refused", "err", err)
+		switch {
+		case errors.Is(err, released.ErrReleased):
+			writeAuthError(w, released.ErrReleased.Error())
+		case errors.Is(err, released.ErrUnknown):
+			writeJSON(w, http.StatusServiceUnavailable, authHandoverError{Error: released.ErrUnknown.Error()})
+		default:
+			writeAuthError(w, "invalid token")
 		}
-	}
-	if parseErr != nil || tok == nil || !tok.Valid {
-		h.log.Warn("auth_handover: JWT parse failed", "err", parseErr)
-		writeAuthError(w, "invalid token")
 		return
 	}
 

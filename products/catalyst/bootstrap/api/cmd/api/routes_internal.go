@@ -43,9 +43,9 @@ func newRecordsMove(log *slog.Logger, h *handler.Handler) *lifecycle.RecordsMove
 }
 
 // newParentCalls verifies the calls the parent makes at hand-over
-// (internal/parentcall) with the same name and the same key.
-func newParentCalls(log *slog.Logger) parentcall.Verifier {
-	return parentcall.Verifier{OwnFQDN: ownFQDN, ParentKey: parentKey, Log: log}
+// (internal/parentcall) with the same name and the same key, until the release.
+func newParentCalls(d routeDeps) parentcall.Verifier {
+	return parentcall.Verifier{OwnFQDN: ownFQDN, ParentKey: parentKey, Gate: d.parentGate, Log: d.log}
 }
 
 // onSovereign puts check in front of a route on a Sovereign only. On a parent,
@@ -120,7 +120,7 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// route (internal/parentcall); the handler then rejects a record that
 	// names another FQDN.
 	r.Group(func(r chi.Router) {
-		r.Use(newParentCalls(d.log).Only(parentcall.DeploymentsImport))
+		r.Use(newParentCalls(d).Only(parentcall.DeploymentsImport))
 		r.Post("/api/v1/internal/deployments/import", h.HandleDeploymentImport)
 	})
 
@@ -144,7 +144,7 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// Idempotent: jobs.Store.ImportSnapshot never regresses a terminal
 	// row and preserves the chroot's own region-a rows.
 	r.Group(func(r chi.Router) {
-		r.Use(newParentCalls(d.log).Only(parentcall.JobsImport))
+		r.Use(newParentCalls(d).Only(parentcall.JobsImport))
 		r.Post("/api/v1/internal/jobs/import", h.HandleJobsImport)
 	})
 

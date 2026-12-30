@@ -26,7 +26,13 @@
 //	                              rs256). Selects bearer verification.
 //	OPENOVA_MCP_RS256_PUBKEY_PEM  PEM of the RS256 public key (the
 //	                              Sovereign handover-jwt public key) when
-//	                              verify=rs256.
+//	                              verify=rs256. Used only when no key set
+//	                              is published.
+//	OPENOVA_MCP_RS256_PUBKEY_SET  the published signer key set (JWKS); it is
+//	                              then the only source of verify keys.
+//	OPENOVA_MCP_RS256_PUBKEY_SET_FILE
+//	                              stdio only: file of that set, read at every
+//	                              call (keyset.go).
 //	OPENOVA_MCP_HS256_SECRET      HS256 shared secret when verify=hs256.
 //	OPENOVA_MCP_BEARER_FILE       stdio only: file of the bearer of a call
 //	                              that omits _auth, read at every call. Unset
@@ -194,6 +200,7 @@ type server struct {
 	resolver       *identity.Resolver
 	fallbackBearer string // HTTP transport: the request's Authorization bearer
 	bearerFile     string // stdio: the fallback bearer is read from it at every call
+	keySet         string // stdio: the signer key set the resolver was built from (keyset.go)
 	out            io.Writer
 
 	// lineDelimited records the framing the most-recent inbound message
@@ -317,6 +324,7 @@ func (s *server) resolveFromParams(params json.RawMessage) (*identity.Identity, 
 }
 
 func (s *server) resolveBearer(bearer string) (*identity.Identity, error) {
+	s.followKeySet()
 	if bearer == "" {
 		return nil, errors.New("no bearer (send Authorization: Bearer <token>, or set _auth.token in arguments)")
 	}
@@ -478,7 +486,10 @@ func contextPin() identity.Context {
 	}
 }
 
-func buildResolver() (*identity.Resolver, error) {
+func buildResolver() (*identity.Resolver, error) { return resolverFor(publishedKeySet()) }
+
+// resolverFor builds the resolver with the published signer key set setStr.
+func resolverFor(setStr string) (*identity.Resolver, error) {
 	pin := contextPin()
 	var r *identity.Resolver
 	switch verifyMode() {
@@ -499,10 +510,16 @@ func buildResolver() (*identity.Resolver, error) {
 		// on a Sovereign is the MOTHERSHIP-injected handover key, preserved
 		// there by #4450); OPENOVA_MCP_RS256_PUBKEY_SET carries the Sovereign's
 		// own catalyst-api signer set (`signers.jwks` on the same Secret). Both
-		// are optional and both are unioned — see identity.Resolver.rsaPubs.
+		// are optional. Where a set is published it is the whole answer:
+		// catalyst-api puts the key of `public.jwk` into it while that key
+		// counts and leaves it out after the release. The single key serves
+		// an installation that publishes no set.
 		pemStr := strings.TrimSpace(os.Getenv("OPENOVA_MCP_RS256_PUBKEY_PEM"))
-		setStr := strings.TrimSpace(os.Getenv("OPENOVA_MCP_RS256_PUBKEY_SET"))
-		pubs, perr := parseRSAPublicKeySet(pemStr, setStr)
+		source := setStr
+		if source == "" {
+			source = pemStr
+		}
+		pubs, perr := parseRSAPublicKeySet(source)
 		switch {
 		case pemStr == "" && setStr == "":
 			log.Printf("WARNING: verify=rs256 but neither OPENOVA_MCP_RS256_PUBKEY_PEM nor OPENOVA_MCP_RS256_PUBKEY_SET is set — starting in DEGRADED mode: /healthz + /readyz serve, tools/list is the empty unauthenticated surface, tools/call is rejected 401. Wire the Sovereign handover verify pubkey (PKIX PEM, RSA JWK, or a JWKS document) to enable authenticated tools. A missing OPTIONAL verify Secret must never CrashLoop the pod — the cutover settle-gate needs Ready.")

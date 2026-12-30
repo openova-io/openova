@@ -27,8 +27,9 @@ const (
 	// apiDeployment is the console API. It signs and checks the sessions of
 	// every region and runs in the own region only.
 	apiDeployment = "/apis/apps/v1/namespaces/catalyst-system/deployments/catalyst-api"
-	// mcpDeployment reads the published keys once, when its Pod starts.
-	mcpDeployment = "/apis/apps/v1/namespaces/catalyst-system/deployments/openova-mcp"
+	// mcpDeployment is the tool server, which every kit installs in the own
+	// region. It reads the published keys once, when its Pod starts.
+	mcpDeployment = "/apis/apps/v1/namespaces/catalyst-system/deployments/openova-mcp-bp-openova-mcp"
 
 	// tokenCacheAge covers the ten seconds for which an API server may
 	// remember that it accepted a ServiceAccount token deleted since.
@@ -63,6 +64,9 @@ func (r *releaser) sessionKeyRenew(ctx context.Context) (string, map[string]stri
 			return "", nil, fmt.Errorf("region %s: %w", g.name, err)
 		}
 		return "", nil, fmt.Errorf("region %s runs a console API of its own, whose session key this step does not renew", g.name)
+	}
+	if err := r.readerRuns(ctx); err != nil {
+		return "", nil, err
 	}
 	if err := r.d.sleep(ctx, tokenCacheAge); err != nil {
 		return "", nil, err
@@ -147,17 +151,23 @@ func (r *releaser) servesSessionKey(ctx context.Context, want string) (bool, str
 	return true, "the console's sessions are signed with the renewed key " + want, nil
 }
 
+// readerRuns: the tool server is there to be restarted. The kit always
+// installs it, so its absence is a fault and never "nothing to restart".
+func (r *releaser) readerRuns(ctx context.Context) error {
+	code, body, err := r.d.cluster.Get(ctx, mcpDeployment)
+	if err != nil {
+		return err
+	}
+	if code == http.StatusNotFound {
+		return ops.Transient(errors.New("the tool server, which holds the published keys from its start on, is not found: there is no Deployment " + mcpDeployment))
+	}
+	return status(http.MethodGet, mcpDeployment, code, body)
+}
+
 // rollReader restarts the one workload that holds the published keys from its
 // start on, and waits until none of its older Pods is left.
 func (r *releaser) rollReader(ctx context.Context) (string, error) {
-	code, body, err := r.d.cluster.Get(ctx, mcpDeployment)
-	if err != nil {
-		return "", err
-	}
-	if code == http.StatusNotFound {
-		return "no other workload holds the published keys", nil
-	}
-	if err := status(http.MethodGet, mcpDeployment, code, body); err != nil {
+	if err := r.readerRuns(ctx); err != nil {
 		return "", err
 	}
 	patch := []byte(`{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":"` + r.d.now().UTC().Format(time.RFC3339) + `"}}}}}`)
@@ -194,10 +204,10 @@ func (r *releaser) rollReader(ctx context.Context) (string, error) {
 			want = *dep.Spec.Replicas
 		}
 		if s := dep.Status; dep.Metadata.Generation > 0 && s.ObservedGeneration >= dep.Metadata.Generation && s.UpdatedReplicas == want && s.Replicas == want {
-			return "openova-mcp runs with the renewed key", nil
+			return "the tool server runs with the renewed key", nil
 		}
 		if !r.d.now().Before(end) {
-			return "", ops.Transient(fmt.Errorf("openova-mcp still has a Pod from before the renewal after %s", rollDeadline))
+			return "", ops.Transient(fmt.Errorf("the tool server still has a Pod from before the renewal after %s", rollDeadline))
 		}
 		if err := r.d.sleep(ctx, rollInterval); err != nil {
 			return "", err

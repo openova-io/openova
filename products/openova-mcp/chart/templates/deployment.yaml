@@ -115,8 +115,9 @@ spec:
                   name: {{ .Values.auth.rs256PubkeySetSecret.name }}
                   key: {{ .Values.auth.rs256PubkeySetSecret.key }}
                   # optional — the key is absent until a catalyst-api that
-                  # publishes it has booted. The binary unions whatever it
-                  # gets; an unset env is simply one fewer source (#5175).
+                  # publishes it has booted. Where it is set, it is the only
+                  # source of verify keys; unset, the binary uses the one key
+                  # above (#5175).
                   optional: true
             {{- end }}
             {{- if and (eq .Values.auth.verify "hs256") .Values.auth.hs256Secret.name }}

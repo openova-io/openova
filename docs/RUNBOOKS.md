@@ -1511,13 +1511,16 @@ Part two of a judgment signs in as the owner with a mailed code (`tests/acceptan
 
 ### 2.33 People sign in again after the parent's release (session-key-renew)
 
-The cutover step *parent-release* renews the key that signs the console's sessions, in the sub-step `session-key-renew` between *access-revoke* and *release-call*. A session signed before it is refused in every region, and **every person signs in to the console again**, also the one who watches the cutover. The cutover itself goes on without a session.
+The cutover step *parent-release* renews the key that signs the console's sessions, in the sub-step `session-key-renew` between *access-revoke* and *release-call*. A session signed by the console's key before that is refused in every region, and **every person signs in to the console again**, also the one who watches the cutover. The cutover itself goes on without a session.
 
 - One console API, in the region that runs the control plane, signs and checks the sessions of every region. It makes the new key itself and writes it over the present one on its own volume; the key leaves neither.
 - The status ConfigMap `catalyst/self-sovereign-cutover-status` then holds `release.session-key-renew: done`, `sessionKey.id` (the thumbprint of the public key in use) and `sessionKey.replaced` (the one before). `GET /api/v1/auth/signers.jwks` serves the key `sessionKey.id` alone.
-- The step restarts `catalyst-system/openova-mcp`, which reads the published keys when it starts. The model gateway and the agent workspaces read the published keys again within five minutes; an agent's token signed before is refused until the agent has a new one.
-- A region that does not answer, a session signed before that is still accepted, or a Pod of openova-mcp from before the renewal that does not end, fails the step, and the parent is not asked to release. The next run makes one more key and people sign in once more.
-- *custody-proof* fails while the API signs with another key than `sessionKey.id`, for example after an older copy of its volume was restored; the next run renews the key again. Take a new copy of that volume once the cutover is complete, and restore from that one.
+- **Open connections end with the key.** A Pod shell and a Pod log close with the code 1008 and the words "the console's key was renewed: sign in again"; an event stream ends with the event `session-ended`. Signing in again opens them again. What a shell started inside a Pod goes on as any process of that Pod.
+- The step restarts `catalyst-system/openova-mcp-bp-openova-mcp`, which reads the published keys when it starts. The model gateway and the agent workspaces read the published keys again within five minutes; an agent's token signed before is refused until the agent has a new one.
+- **The parent's signature opens nothing after the release.** The console's hand-over sign-in and the calls the parent makes to the API answer a token signed by the parent with 401 from *access-revoke* on. The API asks the status ConfigMap at each such call, so this holds after a restart; when it cannot read the ConfigMap it answers 503 and accepts nothing. An installation released by an earlier version is known by `custodyHolder: self` in the same ConfigMap.
+- A region that does not answer, a session signed before that is still accepted, or a tool server that is not found or keeps a Pod from before the renewal, fails the step, and the parent is not asked to release. The next run makes one more key and people sign in once more.
+- *custody-proof* fails while the API signs with another key than `sessionKey.id`; until the release is complete, the next run renews the key again.
+- The renewal belongs to the release. An installation released before this version keeps its key; its renewal needs a later version. Take a new copy of the API's volume once the cutover is complete, and restore from that one: a copy from before holds the replaced key.
 
 ## §3 — Blueprint authoring
 

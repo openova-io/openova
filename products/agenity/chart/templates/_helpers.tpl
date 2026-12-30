@@ -368,13 +368,15 @@ pass() {
 {{- /*
 agenity.mcpServer — the openova tool-server entry of CHEPHERD_EXTRA_MCP_JSON
 and of the onboarding file, as JSON. The launcher reads the signer key set the
-sidecar wrote into OPENOVA_MCP_RS256_PUBKEY_SET when the tool server starts;
+sidecar wrote into OPENOVA_MCP_RS256_PUBKEY_SET when the tool server starts,
+and the running tool server reads the file again at every call, so a renewed
+signer key needs no restart;
 the bearer reaches the tool server through the bearer-file setting of the
 workspace container's environment, read at every call. Only knobs that are no
 credential are written here.
 */ -}}
 {{- define "agenity.mcpServer" -}}
-{{- $env := dict "OPENOVA_MCP_CATALYST_API_URL" (include "agenity.catalystApiUrl" .) "OPENOVA_MCP_CONTEXT" .Values.openovaMCP.context "OPENOVA_MCP_VERIFY" .Values.openovaMCP.verify -}}
+{{- $env := dict "OPENOVA_MCP_CATALYST_API_URL" (include "agenity.catalystApiUrl" .) "OPENOVA_MCP_CONTEXT" .Values.openovaMCP.context "OPENOVA_MCP_VERIFY" .Values.openovaMCP.verify "OPENOVA_MCP_RS256_PUBKEY_SET_FILE" (printf "%s/signers.jwks" (include "agenity.toolsDir" .)) -}}
 {{- $tenantHost := include "agenity.mcpTenantHost" . -}}
 {{- if $tenantHost -}}{{- $_ := set $env "OPENOVA_MCP_TENANT_HOST" $tenantHost -}}{{- end -}}
 {{- $launch := printf "f=%s/signers.jwks; if [ -s \"$f\" ]; then OPENOVA_MCP_RS256_PUBKEY_SET=$(cat \"$f\"); export OPENOVA_MCP_RS256_PUBKEY_SET; fi; exec %s" (include "agenity.toolsDir" .) .Values.openovaMCP.binaryPath -}}

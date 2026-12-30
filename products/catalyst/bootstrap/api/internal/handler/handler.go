@@ -31,6 +31,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/rungroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/startgate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -456,6 +457,7 @@ type Handler struct {
 	//   GET  /api/v1/handover/public-key
 	// Nil when CATALYST_HANDOVER_KEY_PATH is unset (Sovereign-side).
 	handoverSigner *handoverjwt.Signer
+	parentGate     released.Check // nil: the gate of this cluster (auth_handover.go)
 
 	// ── /auth/handover fields (issue #606, Phase-8b Agent C) ─────────────────
 	// kc — Keycloak client for the /auth/handover endpoint (Sovereign realm).

@@ -22,7 +22,7 @@ func registerPublicHandover(r chi.Router, d routeDeps) {
 	// place is the parent's signature: parentcall.Only takes nothing but a
 	// token the parent signed for this Sovereign and this route.
 	r.Group(func(r chi.Router) {
-		r.Use(newParentCalls(d.log).Only(parentcall.TofuArchive))
+		r.Use(newParentCalls(d).Only(parentcall.TofuArchive))
 		r.Post("/api/v1/handover/tofu-archive", h.ReceiveTofuArchive)
 	})
 	// The release (SOV-430): the child, which holds its own OpenTofu state,
