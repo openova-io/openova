@@ -743,6 +743,14 @@ jobs:
             echo "::warning::The requested nodes and providers are not all measured (exit $rc): $(tr '\n' ' ' < "$d/reason")"
           fi
           { echo "### Nodes and providers requested"; echo; echo '```'; cat "$d/values" "$d/reason"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # Before this fact the end of the dispatch keeps the flight store, so that a run whose set-up failed can come again.
+      - name: "Part one: it begins to judge (noted in the flight store)"
+        if: inputs.part == 'one'
+        env:
+          FLIGHT_RUN: ${{ inputs.flight_run }}
+          STORE: /dev/shm/ownci-train/flight
+        run: |
+          date -u +%Y-%m-%dT%H:%M:%SZ | ownci flight put -store "$STORE" -run "$FLIGHT_RUN" -name part_one_began -from -
       - name: Run the suite
         id: run
         working-directory: candidate
@@ -1498,6 +1506,10 @@ jobs:
             mv "$PART_KEYS/login" "$PART_KEYS/old/$id.kubeconfig"
           done
           printf '%s' "$MAILBOX" | base64 -d > "$PART_KEYS/mailbox"
+          # The log blanks the password too: a mail server may repeat it in its refusal, which the suite prints as it came.
+          pw="$(jq -er '.password | strings | select(length > 0 and (test("[[:cntrl:]]") | not))' "$PART_KEYS/mailbox" 2> /dev/null)" \
+            || { echo "::error::The gate's mailbox file names no password of one line."; exit 2; }
+          echo "::add-mask::${pw//'%'/%25}"
       - name: "Part two: wait as the owner for the end of the cutover, judge it and join the parts"
         id: suite
         working-directory: candidate

@@ -23,9 +23,10 @@ name: release flight
 # step and evaluates the guards for each of those cases).
 #
 # The installation is owned by the gate's own mailbox, never by a person: each job that signs a session takes the address
-# from the mailbox file (scripts/sovereign-lifecycle.sh owner-env), and no log, summary or output shows it.
+# (scripts/sovereign-lifecycle.sh owner-env), and no log, summary or output shows it. The runner takes it from the mailbox
+# file and hands this workflow the address alone (address-only in push-secrets.txt): the password is never in a flight.
 #
-# Its secrets, CATALYST_MOTHERSHIP_KEY, ACCEPTANCE_PARENT_KUBECONFIG and ACCEPTANCE_OWNER_MAILBOX, come from root-only files under
+# Its secrets, CATALYST_MOTHERSHIP_KEY, ACCEPTANCE_PARENT_KUBECONFIG and ACCEPTANCE_OWNER_ADDRESS, come from root-only files under
 # /dev/shm/ownci-train (scripts/ci-runner/push-secrets.txt; a missing file refuses the run before any
 # job). Every file this workflow writes with them goes under /dev/shm/ownci-train/run, for one run. The
 # facts the gate needs (the region kubeconfigs, base64, the deployment, the candidate) go into the
@@ -146,10 +147,10 @@ jobs:
           echo "PYTHONPATH=$RUN/py" >> "$GITHUB_ENV"
       - name: The owner of the flight is the gate's own mailbox (no address, no flight)
         env:
-          MAILBOX: ${{ secrets.ACCEPTANCE_OWNER_MAILBOX }}
+          OWNER: ${{ secrets.ACCEPTANCE_OWNER_ADDRESS }}
         run: |
           set -o pipefail
-          printf '%s' "$MAILBOX" | bash scripts/sovereign-lifecycle.sh owner-env || { echo "::error::No owner for this flight: $KEYS/owner-mailbox must name the address of the gate's own mailbox (docs/RUNBOOKS.md section 0.8). Nothing was wiped or created."; exit 1; }
+          printf '%s' "$OWNER" | bash scripts/sovereign-lifecycle.sh owner-env || { echo "::error::No owner for this flight: $KEYS/owner-mailbox must name the address of the gate's own mailbox (docs/RUNBOOKS.md section 0.8). Nothing was wiped or created."; exit 1; }
       - name: Self-test of the lifecycle script (no network)
         run: bash scripts/sovereign-lifecycle.sh --self-test
       - name: The fresh installation of the standing deployment and the flights of its candidate in a row, from the records on main
@@ -415,10 +416,10 @@ jobs:
             -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -oras "$RUNNER_TEMP/tools/oras" -cosign "$RUNNER_TEMP/tools/cosign" >> "$GITHUB_STEP_SUMMARY"
       - name: The owner of the flight is the gate's own mailbox
         env:
-          MAILBOX: ${{ secrets.ACCEPTANCE_OWNER_MAILBOX }}
+          OWNER: ${{ secrets.ACCEPTANCE_OWNER_ADDRESS }}
         run: |
           set -o pipefail
-          printf '%s' "$MAILBOX" | bash scripts/sovereign-lifecycle.sh owner-env || { echo "::error::No owner for this flight: $KEYS/owner-mailbox must name the address of the gate's own mailbox (docs/RUNBOOKS.md section 0.8). Nothing was wiped or created."; exit 1; }
+          printf '%s' "$OWNER" | bash scripts/sovereign-lifecycle.sh owner-env || { echo "::error::No owner for this flight: $KEYS/owner-mailbox must name the address of the gate's own mailbox (docs/RUNBOOKS.md section 0.8). Nothing was wiped or created."; exit 1; }
       - name: The mothership key and the parent kubeconfig (never echoed)
         env:
           K: ${{ secrets.CATALYST_MOTHERSHIP_KEY }}
@@ -577,10 +578,10 @@ jobs:
           echo "PYTHONPATH=$RUN/py" >> "$GITHUB_ENV"
       - name: The owner of the flight is the gate's own mailbox
         env:
-          MAILBOX: ${{ secrets.ACCEPTANCE_OWNER_MAILBOX }}
+          OWNER: ${{ secrets.ACCEPTANCE_OWNER_ADDRESS }}
         run: |
           set -o pipefail
-          printf '%s' "$MAILBOX" | bash scripts/sovereign-lifecycle.sh owner-env || { echo "::error::No owner for this flight: $KEYS/owner-mailbox must name the address of the gate's own mailbox (docs/RUNBOOKS.md section 0.8); the deployment $ID stands and this job reads it as that owner."; exit 1; }
+          printf '%s' "$OWNER" | bash scripts/sovereign-lifecycle.sh owner-env || { echo "::error::No owner for this flight: $KEYS/owner-mailbox must name the address of the gate's own mailbox (docs/RUNBOOKS.md section 0.8); the deployment $ID stands and this job reads it as that owner."; exit 1; }
       - name: The mothership key (never echoed)
         env:
           K: ${{ secrets.CATALYST_MOTHERSHIP_KEY }}
@@ -656,6 +657,8 @@ jobs:
           # The hours this flight sent, not what the installation says of them: the gate holds its record against them.
           HOURS=""; [ -z "$part" ] || HOURS="$(jq -r '.releaseAfterHours' <<< "$TRAIN_PROVISION_REQUEST")"
           put hold_hours "$HOURS"
+          # The runner shreds a login or mailbox file that is older than 72 hours (ownci flight expire): they count from here.
+          touch -c "$KEYS/parent-kubeconfig" "$KEYS/owner-mailbox"
           { echo "### The gate of this flight: a separate dispatch"; echo '```'
             echo "sh scripts/ci-runner/run-push.sh -dispatch release-gate.yaml flight_run=$OWNCI_FLIGHT_RUN env=$LABEL deployment_id=$ID candidate_id=$CANDIDATE_ID previous_deployment_id=$PREV_ID previous_wipe_orphans='$LEFTOVERS' preflight='$PREFLIGHT' nodes_requested='$NODES' providers_requested='$PROVIDERS' capabilities='$CAPS' part=$part hold_hours=$HOURS"
             [ -z "$part" ] || echo "# once part one is sealed, from 4 hours before the end of the pause on: the same line with part=two"

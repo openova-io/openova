@@ -18,10 +18,13 @@ name: release-gate
 #          inside the runner's limit of this workflow (timeout=12h, scripts/ci-runner/push-run.txt) and the job end runs.
 #   The two parts (docs/RUNBOOKS.md section 0.9): part=one inside the pause before the release seals a partial record in the store,
 #          part=two judges the end after it and writes the one record. The store refuses a whole run of an installation that
-#          is judged in two parts, a second part one, and a part two that comes without part one or too early.
+#          is judged in two parts, a second part one, a part one without a store, either part as a discovery run, and a
+#          part two that comes without part one or too early.
 #   end    when the store was this dispatch's: the gate's mailbox file is shredded and the flight store
 #          ended (ownci flight end, every fact overwritten first), also when the gate fails. Only a sealed part one keeps
-#          them, for part two, and so does a dispatch of part two that ended before it opened the sealed record.
+#          them, for part two, and so does a part one that ended before its suite began (part_one_began) or a part two
+#          that ended before it opened the sealed record (part_two_began). What no dispatch ever ends, the runner ends:
+#          a login or the mailbox file older than 72 hours is shredded when the next workflow starts (ownci flight expire).
 # The secrets are the files scripts/ci-runner/push-secrets.txt names for this workflow by name; a missing file refuses
 # the run before any job starts (ownci secrets); part two is not given the parent kubeconfig and starts without it. The session is not one of them: the gate mints its own. The use of
 # ACCEPTANCE_PARENT_KUBECONFIG (FND-079) is kept to the workflows of the list of scripts/check-gate-parent-access.py.
@@ -149,6 +152,8 @@ jobs:
           case "$PART" in
             '') [ -z "$two_parts" ] || { echo "::error::This installation pauses before its release and is judged in two parts: dispatch part=one inside the pause, then part=two. A whole run is refused."; rc=1; } ;;
             one)
+              [ -d "$OWNCI_FLIGHT_STORE" ] || { echo "::error::part=one and there is no flight store: part one seals its record there, so nothing it judges could be kept. A part one that began and did not seal has ended it, and that installation is not judged; a gate alone begins one first (ownci flight begin). Nothing is judged."; rc=1; }
+              [ "$DISCOVERY" != true ] || { echo "::error::discovery=true with part=one: a discovery run does not wait for the pause and never seals, so this installation could not be judged after it. Dispatch part one without it."; rc=1; }
               [ "$alone" = true ] || [ "$two_parts" = one ] || { echo "::error::This flight asked for no pause before the release: there is no part one. Dispatch the gate that flight printed."; rc=1; }
               [ -z "$sealed" ] || { echo "::error::Part one of this installation is sealed already: one installation gives one record. Dispatch part=two."; rc=1; } ;;
             two)
@@ -234,6 +239,12 @@ jobs:
           # this run, so a sealed record here is this run's). Every other end, part two's too, leaves nothing.
           if [ "$PART" = one ] && held partial_record; then
             echo "Part one is sealed: the flight store and the mailbox file stay for part two, which shreds them."
+            exit "$rc"
+          fi
+          # The same for a part one that ended before its suite began (a checkout failed, and the runner plays the run again):
+          # nothing is judged yet, and without the store nothing could be.
+          if [ "$PART" = one ] && ! held part_one_began; then
+            echo "Part one ended before it began to judge: the flight store and the mailbox file stay. Lay the parent kubeconfig down again and dispatch part one again (the runner's own second play of this run needs neither)."
             exit "$rc"
           fi
           # A part two whose first jobs failed or were cancelled has judged nothing: it can be dispatched again.

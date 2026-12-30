@@ -40,17 +40,15 @@ _tok() {
   python3 -c 'import jwt,time,os;k=open(os.environ["KEY"]).read();n=int(time.time());print(jwt.encode({"iss":os.environ["ISS"],"typ":"session","email":os.environ["SOVEREIGN_OWNER_EMAIL"],"sub":os.environ["SOVEREIGN_OWNER_EMAIL"],"realm_access":{"roles":["catalyst-owner"]},"tier":"owner","iat":n,"exp":n+900},k,algorithm="RS256"))'
 }
 
-# owner-env — reads the gate's mailbox file as the check machine keeps it (/dev/shm/ownci-train/owner-mailbox: the base64
-# of a JSON object with the key address) from the standard input and makes that address the owner for the steps after it:
-# a line SOVEREIGN_OWNER_EMAIL=<address> in the file GITHUB_ENV, after the runner is told to blank the address in the log.
-# A refusal says what is wrong and never prints what the file holds. Exit 2: no address, nothing written.
+# owner-env — reads the address of the gate's own mailbox from the standard input (the check machine takes it from the
+# mailbox file and hands the flight nothing else of it) and makes it the owner for the steps after it: a line
+# SOVEREIGN_OWNER_EMAIL=<address> in the file GITHUB_ENV, after the runner is told to blank the address in the log.
+# A refusal says what is wrong and never prints what it read. Exit 2: no address, nothing written.
 owner_env() {
-  local doc a
-  [ -n "${GITHUB_ENV:-}" ] || { echo "usage: GITHUB_ENV=<file> $0 owner-env < <mailbox file>"; return 2; }
-  doc="$(cat)"
-  [ -n "$doc" ] || { echo "OWNER REFUSED: the gate's mailbox file is missing or empty; the gate's installation is owned by the address it names. Nothing was wiped or created."; return 2; }
-  doc="$(base64 -d 2>/dev/null <<< "$doc" | tr -d '\0')" && a="$(jq -er '.address | strings' 2>/dev/null <<< "$doc")" && [[ "$a" =~ $OWNER_FORM ]] \
-    || { echo "OWNER REFUSED: the gate's mailbox file names no address (it is the base64 of a JSON object whose key address is one e-mail address). Nothing was wiped or created."; return 2; }
+  local a
+  [ -n "${GITHUB_ENV:-}" ] || { echo "usage: GITHUB_ENV=<file> $0 owner-env < <the address>"; return 2; }
+  a="$(tr -d '\0')"
+  [[ "$a" =~ $OWNER_FORM ]] || { echo "OWNER REFUSED: no address of the gate's mailbox, or not one e-mail address; the gate's installation is owned by it. Nothing was wiped or created."; return 2; }
   echo "::add-mask::$a"
   echo "SOVEREIGN_OWNER_EMAIL=$a" >> "$GITHUB_ENV"
   echo "The owner of this flight is the address of the gate's mailbox."
@@ -900,19 +898,17 @@ self_test() {
     owner_run SOVEREIGN_OWNER_EMAIL="$m" -- standing > "$own/out" 2>&1; got=$?
     is "owner: the variable set to ${m@Q} stops the command before any call, as no other owner" "$got $([ -e "$own/token" ] && echo called) $(cat "$own/out")" "2  SOVEREIGN_OWNER_EMAIL is set and is not one e-mail address: nothing is done"
   done
-  mailbox_case() { # mailbox_case <name> <wanted exit> <file text>: owner-env, and that a refusal prints nothing of the file
+  mailbox_case() { # mailbox_case <name> <wanted exit> <text>: owner-env, and that a refusal prints nothing of the text
     : > "$own/env"; printf '%s' "$3" | owner_run -u SOVEREIGN_OWNER_EMAIL GITHUB_ENV="$own/env" -- owner-env > "$own/out" 2>&1; got=$?
     if [ "$got" = "$2" ] && { [ "$2" = 0 ] || { [ ! -s "$own/env" ] && grep -q '^OWNER REFUSED: ' "$own/out" && ! grep -q -e s3cret -e mail.test "$own/out"; }; }; then echo "ok   $1"
     else echo "FAIL $1: exit $got: $(tr '\n' ' ' < "$own/out")"; failed=1; fi
   }
-  mailbox_case "owner-env: the address of the mailbox file is the owner of the steps after it" 0 "$(printf '{"address":"gate@mail.test","imap":"mail.test:993","password":"s3cret"}' | base64 -w0)"
+  mailbox_case "owner-env: the address is the owner of the steps after it" 0 gate@mail.test
   is "owner-env: the address goes into the environment file, and the log blanks it first" "$(cat "$own/env") $(head -n 1 "$own/out") $(sed 1d "$own/out" | grep -c mail.test)" "SOVEREIGN_OWNER_EMAIL=gate@mail.test ::add-mask::gate@mail.test 0"
-  mailbox_case "owner-env: a missing or empty mailbox file is refused" 2 ""
-  mailbox_case "owner-env: a mailbox file without an address is refused" 2 "$(printf '{"imap":"mail.test:993","password":"s3cret"}' | base64 -w0)"
-  mailbox_case "owner-env: a mailbox file with an empty address is refused" 2 "$(printf '{"address":"","password":"s3cret"}' | base64 -w0)"
-  mailbox_case "owner-env: an address of two lines is refused" 2 "$(printf '{"address":"gate@mail.test\\nX=1","password":"s3cret"}' | base64 -w0)"
-  mailbox_case "owner-env: a mailbox file that is not base64 of a JSON object is refused" 2 '{"address":"gate@mail.test","password":"s3cret"}'
-  mailbox_case "owner-env: base64 of something else is refused" 2 "$(printf 's3cret' | base64 -w0)"
+  mailbox_case "owner-env: no address is refused" 2 ""
+  mailbox_case "owner-env: an address of two lines is refused" 2 $'gate@mail.test\nX=1'
+  mailbox_case "owner-env: a whole mailbox document is refused" 2 '{"address":"gate@mail.test","password":"s3cret"}'
+  mailbox_case "owner-env: something else is refused" 2 s3cret
   _tok() { echo stand-in; }
   for s in wiping wiped ready provisioning failed; do printf '{"status":"%s","lastWipeReport":{"tofuDestroyed":true}}\n' "$s" > "$d/$s"; done
   printf '{"deployments":[{"id":"aa11","status":"ready","sovereignFQDN":"t1.omani.works","startedAt":"2026-11-20T10:00:00Z"},{"id":"bb22","status":"wiped"},{"id":"cc33","status":"failed"}]}\n' > "$d/list"
@@ -1414,6 +1410,6 @@ case "${1:-}" in
      echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file> | providers <body file> | requested <id>"
      echo "          | target flight|resume <id> | record [<id>] | certs <body file> | cloudinit-log <id> [<dir>] | store <dir> | stored <id> <dir>"
      echo "          | resume-check <dir> <candidate id> | unseal <sealed file> <out file>
-          | owner-env < <mailbox file>}"
+          | owner-env < <address>}"
      echo "  fire needs PREV_ID=<last wiped id> with a clean sweep; wipe ALWAYS captures first."; exit 2 ;;
 esac

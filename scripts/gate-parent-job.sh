@@ -2045,6 +2045,7 @@ STUB
 #!/usr/bin/env bash
 v="$2"; shift 2
 while [ $# -gt 1 ]; do case "$1" in -store) s="$2" ;; -run) r="$2" ;; -name) n="$2" ;; -from | -to) f="$2" ;; esac; shift 2; done
+[ "$v" != get ] || [ -d "$s" ] || exit 3 # as the runner's: no store holds no fact
 [ "$(cat "$s/.run")" = "$r" ] || { echo "ownci flight: refused" >&2; exit 2; }
 case "$v" in put) cat > "$s/$n" ;; get) [ -e "$s/$n" ] || exit 3; cp "$s/$n" "$f" ;; esac
 STUB
@@ -2104,7 +2105,8 @@ STUB
   done
   [ -z "$u" ]; ok $? "joined: a partial record, another run, installation, candidate, suite or release, fewer capabilities, an installation called fresh, a missing check, step or journey, a FAIL turned SKIP, any better result and another field are refused$u"
   # The store of release-gate.yaml between the parts: the texts of its steps, run as GitHub runs them.
-  local rg="$TOOLS/.github/workflows/release-gate.yaml" gs="$T/part/gs" refuse keep gone logins
+  local rg="$TOOLS/.github/workflows/release-gate.yaml" gs="$T/part/gs" refuse keep gone logins began BOX
+  unset BOX
   step_body() { awk -v n="      - name: $1" '$0 == n {f = 1; next} f && /^(      - |  [a-z])/ {exit} f && r {sub(/^          /, ""); print} f && $0 == "        run: |" {r = 1}' "$rg"; }
   refuse="$(step_body 'Refuse a store of another flight')" gone="$(step_body 'Shred the parent kubeconfig')" keep="$(step_body 'Shred the mailbox file and end the flight store')"
   facts() { rm -rf "$gs"; mkdir -p "$gs/held"; echo flight-1 > "$gs/.run"; touch "$gs/held/parent-kubeconfig" "$gs/held/owner-mailbox"; while [ $# -gt 1 ]; do printf '%s' "$2" > "$gs/$1"; shift 2; done; }
@@ -2119,11 +2121,15 @@ STUB
   facts "${flight[@]}" part one; gated '' && u="$u whole-of-two-parts"; gated one || u="$u one"; gated two && u="$u two-first"
   HOURS=14 gated one && u="$u other-hours"; HOURS='' gated one && u="$u no-hours"
   facts "${flight[@]}" part one partial_sha256 0a hold_until "$(at 200)" partial_record x; gated one && u="$u one-twice"; gated two || u="$u two"; gated three && u="$u three"
+  facts "${flight[@]}" part one; DISC=true gated one && u="$u one-as-discovery"; grep -q 'discovery=true with part=one' "$T/part/out" || u="$u one-as-discovery-unsaid"
+  rm -rf "$gs"; gated one && u="$u one-without-a-store"; grep -q 'part=one and there is no flight store' "$T/part/out" || u="$u one-without-a-store-unsaid"
+  ID='' CANDIDATE_ID='' LABEL='' HOURS='' CAPS='' gated '' || u="$u whole-alone-without-a-store"
+  facts "${flight[@]}" part one partial_sha256 0a hold_until "$(at 200)" partial_record x
   DISC=true gated two && u="$u two-as-discovery"; grep -q 'discovery=true with part=two' "$T/part/out" || u="$u two-as-discovery-unsaid"; CAPS='' gated two && u="$u other-capabilities"
   facts "${flight[@]}" part one partial_sha256 0a hold_until "$(at 300)" partial_record x; gated two && u="$u two-too-early"
   facts "${flight[@]}" part one partial_sha256 0a hold_until soon partial_record x; gated two && u="$u two-without-end"
   facts deployment_id d2 candidate_id c1 env envone hold_hours 15 partial_sha256 0a hold_until "$(at 100)"; gated two && u="$u two-of-another"
-  [ -z "$u" ]; ok $? "release-gate: a whole run of an installation in two parts, a second part one, and a part two without part one, too early, of another installation or with other hours than the flight sent are refused, and so are part one without a pause and part two as a discovery run$u"
+  [ -z "$u" ]; ok $? "release-gate: a whole run of an installation in two parts, a second part one, and a part two without part one, too early, of another installation or with other hours than the flight sent are refused, and so are part one without a pause or without a store, and either part as a discovery run$u"
   u='' # every fact that the flight did not hand over and the dispatch names
   facts deployment_id d1 candidate_id c1 env envone hold_hours 15; gated '' && u="$u capabilities"; CAPS='' gated '' || u="$u none-named"
   facts deployment_id d1 env envone hold_hours 15 capabilities two-clouds; gated '' && u="$u candidate"
@@ -2145,16 +2151,22 @@ STUB
   ended() { ( export PART="$1" FLIGHT_RUN=flight-1 OWNCI_FLIGHT_STORE="$gs" KEYS="$gs/held" RUNNER_TEMP="$T/part"; bash --noprofile --norc -eo pipefail -c "$keep" ) > "$T/part/out" 2>&1 || return 2; [ -e "$gs/.ended" ] && [ ! -e "$gs/held/parent-kubeconfig" ] && [ ! -e "$gs/held/owner-mailbox" ] && [ -z "$(find "$gs/held" -type f)" ]; }
   stays() { ! ended "$1" && [ ! -e "$gs/.ended" ] && [ ! -e "$gs/held/parent-kubeconfig" ] && [ -e "$gs/held/owner-mailbox" ]; }
   u=''
-  facts "${flight[@]}" part one; ended one || u="$u one-not-sealed"
+  facts "${flight[@]}" part one; stays one || u="$u one-not-begun"; gated one || u="$u one-played-again"
+  # The step of the job live that writes that fact stands after every step of its set-up, right before the suite.
+  began="$(rg="$TOOLS/.github/workflows/foundation-gate.yaml" step_body '"Part one: it begins to judge (noted in the flight store)"')"
+  [ "$(awk '/^  live:/ {j = 1} /^  part_two:/ {exit} j && /^      - name: / {if ($0 == "      - name: Run the suite") print last; last = $0}' "$TOOLS/.github/workflows/foundation-gate.yaml")" \
+    = '      - name: "Part one: it begins to judge (noted in the flight store)"' ] || u="$u the-fact-is-not-right-before-the-suite"
+  ( export STORE="$gs" FLIGHT_RUN=flight-1; bash --noprofile --norc -eo pipefail -c "$began" ) > "$T/part/out" 2>&1 && [ -s "$gs/part_one_began" ] || u="$u began"
+  ended one || u="$u one-not-sealed"; rm -rf "$gs"; gated one && u="$u one-played-again-after-it-began"
   facts "${flight[@]}" part one partial_record x; stays one || u="$u one-sealed"; stays two || u="$u two-not-begun"
   printf 1 > "$gs/part_two_began"; mkdir -p "$gs/held/part-two/old"; touch "$gs/held/part-two/mailbox" "$gs/held/part-two/old/r.kubeconfig"; ended two || u="$u two"
   facts "${flight[@]}"; ended '' || u="$u whole"
-  [ -z "$u" ]; ok $? "release-gate: only a sealed part one, and a part two that did not open it, keep the store and the mailbox file; the parent kubeconfig stays at no end, and every other end shreds everything$u"
+  [ -z "$u" ]; ok $? "release-gate: only a sealed part one, a part one that did not begin to judge (it can be played again) and a part two that did not open it, keep the store and the mailbox file; the parent kubeconfig stays at no end, and every other end shreds everything$u"
   logins="$(rg="$TOOLS/.github/workflows/foundation-gate.yaml" step_body "\"Part two: the gate's mailbox and the logins that must be refused (never echoed)\"")"
   named() { # named PARTIAL-JSON: the step that lays the old logins down for part two
     rm -rf "$T/part/two"; mkdir -p "$T/part/two"; printf '%s' "$1" > "$T/part/logins.json"
     ( export PART_KEYS="$T/part/two/key" PARTIAL="$T/part/logins.json" KA KB MAILBOX
-      KA="$(printf one | base64)" KB="$(printf two | base64)" MAILBOX="$(printf m | base64)"
+      KA="$(printf one | base64)" KB="$(printf two | base64)" MAILBOX="$(printf '%s' "${BOX-{\"password\":\"a%b\"\}}" | base64 -w0)"
       bash --noprofile --norc -eo pipefail -c "$logins" ) > "$T/part/out" 2>&1
   }
   local one two; one="sha256:$(printf one | sha256sum | cut -d ' ' -f 1)" two="sha256:$(printf two | sha256sum | cut -d ' ' -f 1)"
@@ -2165,7 +2177,10 @@ STUB
   named "{\"logins\": {\"r-1\": \"$one\", \"r-2\": \"$two\", \"r-3\": \"$two\"}}" && u="$u one-login-twice"
   named "{\"logins\": {\"../r\": \"$one\", \"r-2\": \"$two\"}}" && u="$u a-path"
   named '{}' && u="$u no-logins"
-  [ -z "$u" ]; ok $? "foundation-gate: part two names each old login by the region part one read with it, and refuses a login part one did not use$u"
+  o="{\"logins\": {\"r-1\": \"$one\", \"r-2\": \"$two\"}}"
+  named "$o" && [ "$(cat "$T/part/out")" = '::add-mask::a%25b' ] || u="$u password-not-blanked"
+  for BOX in '{}' '{"password":""}' '{"password":"a\nb"}' m; do named "$o" && u="$u no-password [$BOX]"; done; unset BOX
+  [ -z "$u" ]; ok $? "foundation-gate: part two names each old login by the region part one read with it, refuses a login part one did not use, and has the log blank the mailbox's password$u"
   # The same states in a discovery run (GATE_DISCOVERY=true, the input discovery of the workflow), with the
   # deadline of 180 minutes and a status that reads complete from its second reading on: the status is read
   # once and nothing pauses, the suite runs at once with its inputs of today in every state but unreachable,

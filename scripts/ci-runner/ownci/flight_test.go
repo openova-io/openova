@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // flightMarker is a fact's value no message may ever carry.
@@ -368,5 +369,93 @@ func TestFlightStoreRefusesALink(t *testing.T) {
 	}
 	if ents, _ := os.ReadDir(target); len(ents) != 0 {
 		t.Fatalf("begin or put wrote through a link: %v", ents)
+	}
+}
+
+// The logins of a flight nobody judged are shredded when they are older than loginLife, wherever they
+// lie; the store and its other facts, a file nobody named and a link stay. A younger file stays.
+func TestExpireShredsTheLoginsNobodyEnded(t *testing.T) {
+	c := begun(t)
+	for _, f := range []string{"kubeconfig-a", "kubeconfig-b", "partial_record"} {
+		if code := c.run(flightMarker, "put", "-name", f, "-from", "-"); code != 0 {
+			t.Fatal(c.out.String())
+		}
+	}
+	dir := filepath.Dir(c.store)
+	logins := []string{"mothership-key", "parent-kubeconfig", "owner-mailbox", "run/key/a.yaml", "part-two/mailbox", "part-two/old/r-1.kubeconfig"}
+	stay := []string{"note", "flight/partial_record", "flight/.run"}
+	outside := filepath.Join(t.TempDir(), "outside")
+	writeFile(t, outside, "x")
+	for _, f := range append([]string{"note"}, logins...) {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, f)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, f), flightMarker)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "part-two", "link")); err != nil {
+		t.Fatal(err)
+	}
+	// A copy that kept an old time is not old: the age counts from the day the file came here.
+	old := time.Now().Add(-90 * 24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, "owner-mailbox"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	logins = append(logins, "flight/kubeconfig-a", "flight/kubeconfig-b")
+	there := func(f string) bool { _, err := os.Lstat(filepath.Join(dir, f)); return err == nil }
+	var out, errb bytes.Buffer
+	refuse := func(code int, format string, a ...any) int { errb.WriteString(format); return code }
+	for _, at := range []time.Duration{0, loginLife - time.Minute} {
+		if code := flightExpire(c.store, time.Now().Add(at), &out, refuse); code != 0 || out.Len()+errb.Len() != 0 {
+			t.Errorf("%v later: exit %d, %q%q; want silence", at, code, out.String(), errb.String())
+		}
+	}
+	for _, f := range append(logins, stay...) {
+		if !there(f) {
+			t.Errorf("%s is gone before its time", f)
+		}
+	}
+	if code := flightExpire(c.store, time.Now().Add(loginLife+time.Minute), &out, refuse); code != 0 || errb.Len() != 0 {
+		t.Errorf("exit %d, %q", code, errb.String())
+	}
+	for _, f := range logins {
+		if there(f) {
+			t.Errorf("%s stays", f)
+		}
+	}
+	for _, f := range append(stay, "part-two/link") {
+		if !there(f) {
+			t.Errorf("%s is gone", f)
+		}
+	}
+	b, err := os.ReadFile(outside) // #nosec G304 -- the test's own file
+	if err != nil || string(b) != "x" {
+		t.Errorf("the file a link names was touched: %q, %v", b, err)
+	}
+	if s := out.String(); strings.Count(s, "nobody ended it for 72 hours") != 7 || strings.Contains(s, flightMarker) {
+		t.Errorf("it says %q", s)
+	}
+	// Through the command, as run-workflow.sh calls it; and a machine that never had a flight.
+	c.runID = ""
+	for _, store := range []string{c.store, filepath.Join(dir, "none", "flight")} {
+		out.Reset()
+		if code := runFlight([]string{"expire", "-store", store}, nil, &out, &errb); code != 0 || out.Len()+errb.Len() != 0 {
+			t.Errorf("expire of %s: exit %d, %q%q", store, code, out.String(), errb.String())
+		}
+	}
+	chmodOnPurpose(t, dir, 0o777)
+	if code := runFlight([]string{"expire", "-store", c.store}, nil, &out, &errb); code != 2 {
+		t.Errorf("a folder others can write: exit %d, want 2", code)
+	}
+}
+
+// The machine ends old logins before it reads any file of a run.
+func TestEveryWorkflowEndsOldLoginsFirst(t *testing.T) {
+	b, err := os.ReadFile("../run-workflow.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, plan := strings.Index(string(b), "\nownci flight expire ||"), strings.Index(string(b), "\nplan=\"$(ownci secrets ")
+	if first < 0 || plan < first {
+		t.Errorf("run-workflow.sh runs ownci flight expire at %d and plans its secrets at %d", first, plan)
 	}
 }

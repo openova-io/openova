@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,12 +18,12 @@ const (
 // The names that can wipe or reach a Sovereign: the mothership's key and the kubeconfigs of the
 // parent and of the two regions, and the mailbox that gets the owner's sign-in code. Only the
 // flight and the gate of an installation receive them.
-var wipeCapable = []string{"ACCEPTANCE_KUBECONFIG_A", "ACCEPTANCE_KUBECONFIG_B", "ACCEPTANCE_OWNER_MAILBOX", "ACCEPTANCE_PARENT_KUBECONFIG", "CATALYST_MOTHERSHIP_KEY"}
+var wipeCapable = []string{"ACCEPTANCE_KUBECONFIG_A", "ACCEPTANCE_KUBECONFIG_B", "ACCEPTANCE_OWNER_ADDRESS", "ACCEPTANCE_OWNER_MAILBOX", "ACCEPTANCE_PARENT_KUBECONFIG", "CATALYST_MOTHERSHIP_KEY"}
 
 // What push-secrets.txt hands a dispatch of the flight and of the gate: exactly their named
 // secrets, plus the two "*" names every workflow without a line of its own receives.
 var flightAndGateSecrets = map[string]string{
-	flightWorkflow: "ACCEPTANCE_OWNER_MAILBOX ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN CATALYST_MOTHERSHIP_KEY GITHUB_TOKEN OWNCI_REGISTRY_TOKEN",
+	flightWorkflow: "ACCEPTANCE_OWNER_ADDRESS ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN CATALYST_MOTHERSHIP_KEY GITHUB_TOKEN OWNCI_REGISTRY_TOKEN",
 	gateWorkflow:   "ACCEPTANCE_KUBECONFIG_A ACCEPTANCE_KUBECONFIG_B ACCEPTANCE_OWNER_MAILBOX ACCEPTANCE_PARENT_KUBECONFIG BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN RELEASE_WRITER_KEY",
 }
 
@@ -57,8 +59,13 @@ func TestAWipeCapableSecretGoesToTheFlightAndTheGateOnly(t *testing.T) {
 		if !strings.HasPrefix(l.file, "/dev/shm/ownci-train/") {
 			t.Errorf("push-secrets.txt reads %s of %s from %s: a wipe-capable secret is a file of one run under /dev/shm/ownci-train", l.name, l.workflow, l.file)
 		}
-		// The parent's login alone may be left out, of part two of the gate: nothing reads it there.
-		if want := map[bool]string{true: unlessPartTwo}[l.workflow == gateWorkflow && l.name == "ACCEPTANCE_PARENT_KUBECONFIG"]; l.mark != want {
+		// The parent's login alone may be left out, of part two of the gate: nothing reads it there. The
+		// mailbox file reaches the flight as its address alone, and the gate alone whole.
+		want := map[string]string{gateWorkflow + " ACCEPTANCE_PARENT_KUBECONFIG": unlessPartTwo, flightWorkflow + " ACCEPTANCE_OWNER_ADDRESS": addressOnly}[l.workflow+" "+l.name]
+		if l.workflow == flightWorkflow && strings.HasSuffix(l.file, "/owner-mailbox") != (l.mark == addressOnly) {
+			t.Errorf("%s reads %s with the mark %q: the flight is handed the address of the mailbox file alone", l.name, l.file, l.mark)
+		}
+		if l.mark != want {
 			t.Errorf("%s of %s carries the mark %q, want %q", l.name, l.workflow, l.mark, want)
 		}
 	}
@@ -182,6 +189,57 @@ func TestPartTwoOfTheGateNeedsNoLoginOfTheParent(t *testing.T) {
 		if got != rc || out.Len() != 0 || part == "two" && errOut.String() != "run-workflow: "+gateWorkflow+" runs as part two and is not handed "+parent+"\n" {
 			t.Errorf("part %s without the file: exit %d, stdout %q, stderr %q; want exit %d", part, got, out.String(), errOut.String(), rc)
 		}
+	}
+}
+
+// The flight is told the address of the gate's mailbox and nothing else of its file, by the plan, by
+// the command that reads it and by the lines of run-workflow.sh that hand it to act.
+func TestTheFlightIsHandedTheAddressOfTheMailboxAlone(t *testing.T) {
+	const doc = `{"address":"gate@mail.test","imap":"mail.test:993","password":"s3cret"}`
+	dir := t.TempDir()
+	box, list := filepath.Join(dir, "box"), filepath.Join(dir, "push-secrets.txt")
+	writeFile(t, box, base64.StdEncoding.EncodeToString([]byte(doc))+"\n")
+	writeFile(t, list, flightWorkflow+" ACCEPTANCE_OWNER_ADDRESS "+box+" address-only\n")
+	run := func(args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		rc := runSecrets(args, &out, &errOut)
+		return rc, out.String(), errOut.String()
+	}
+	if rc, out, errs := run("-file", list, "-workflow", flightWorkflow); rc != 0 || out != "ACCEPTANCE_OWNER_ADDRESS "+box+" address\n" || errs != "" {
+		t.Errorf("the plan: exit %d, %q, %q", rc, out, errs)
+	}
+	if rc, out, errs := run("-address-of", box); rc != 0 || out != "gate@mail.test\n" || errs != "" {
+		t.Errorf("the address: exit %d, %q, %q", rc, out, errs)
+	}
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	for _, text := range []string{"", doc, b64("s3cret"), b64(`{"password":"s3cret"}`), b64(`{"address":"","password":"s3cret"}`), b64(`{"address":7,"password":"s3cret"}`),
+		b64(`{"address":"s3cret"}`), b64(`{"address":"gate@mail.test\nX=s3cret"}`), b64(`{"address":"gate@mail.test ","password":"s3cret"}`)} {
+		writeFile(t, box, text)
+		if rc, out, errs := run("-address-of", box); rc != 2 || out != "" || strings.Contains(errs, "s3cret") || strings.Contains(errs, "mail.test") || !strings.Contains(errs, box) {
+			t.Errorf("%q: exit %d, %q, %q; want a refusal that prints nothing of the file", text, rc, out, errs)
+		}
+	}
+	if _, err := parseSecrets(strings.NewReader(gateWorkflow+" NAME /c address-only\n"), "l"); err == nil || !strings.Contains(err.Error(), "only a line of "+flightWorkflow+" may") {
+		t.Errorf("the mark on a line of the gate: %v", err)
+	}
+
+	// run-workflow.sh: its own loop over a plan, with a stand-in for ownci that prints the address.
+	b, err := os.ReadFile("../run-workflow.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, loop, ok := strings.Cut(string(b), "\nwhile read -r name src how; do\n")
+	loop, _, ok2 := strings.Cut(loop, "\ndone <<EOF\n")
+	if !ok || !ok2 {
+		t.Fatal("run-workflow.sh has no loop over the plan of its secrets")
+	}
+	writeFile(t, box, "whole-file")
+	script := "set -eu\nsecret_flags= leak_pairs= token_src=-\nownci() { [ \"$1 $2 $3\" = \"secrets -address-of " + box + "\" ] || return 2; echo gate@mail.test; }\n" +
+		"while read -r name src how; do\n" + loop + "\ndone <<EOF\nACCEPTANCE_OWNER_ADDRESS " + box + " address\nOTHER " + box + "\nEOF\n" +
+		"echo \"$(printenv ACCEPTANCE_OWNER_ADDRESS) $(printenv OTHER)$secret_flags\"\n"
+	got, err := exec.Command("/bin/sh", "-c", script).CombinedOutput() // #nosec G204 -- the loop of run-workflow.sh of this tree
+	if want := "gate@mail.test whole-file -s ACCEPTANCE_OWNER_ADDRESS -s OTHER\n"; err != nil || string(got) != want {
+		t.Errorf("run-workflow.sh hands over %q (%v), want %q", got, err, want)
 	}
 }
 

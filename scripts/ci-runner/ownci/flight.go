@@ -10,6 +10,7 @@ package main
 //	ownci flight put -run <id> -name <fact> -from <file|->  keep a fact (a copy of the file, or stdin)
 //	ownci flight get -run <id> -name <fact> -to <file>      copy a fact to a file (mode 0600); exit 3: absent
 //	ownci flight end                                        overwrite every fact with zeros, remove the store
+//	ownci flight expire                                     shred the logins nobody used for 72 hours (loginLife)
 //
 // The store belongs to ONE run: begin records the run's id and the time it began the store (in
 // .run, never a secret), put keeps facts only in a store its run began, and get takes facts only
@@ -48,7 +49,18 @@ const (
 	// runRecord holds the run that began the store; a fact name cannot start with '.'.
 	runRecord = ".run"
 	maxRunID  = 128
+	// loginLife is how long a login of a flight, or the gate's mailbox file, may lie in memory. The
+	// flight sets the files' time when it hands over; the pause (14 hours), the longest part one and
+	// the longest part two after it are 38 hours, so a judgment that is dispatched is never cut.
+	loginLife = 72 * time.Hour
 )
+
+// loginsBeside are the files beside the store that let somebody in: the three a person lays down,
+// and what a flight or part two of the gate writes for one run and shreds itself unless it is killed.
+var loginsBeside = []string{"mothership-key", "parent-kubeconfig", "owner-mailbox", "run", "part-two"}
+
+// loginsInStore are the facts of the store that let somebody in. Its other facts hold no key.
+var loginsInStore = []string{"kubeconfig-a", "kubeconfig-b"}
 
 var flightNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
@@ -168,7 +180,7 @@ func runFlight(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "ownci flight: "+format+"\n", a...)
 		return code
 	}
-	const usage = "usage: ownci flight begin -run <id> | put -run <id> -name <fact> -from <file|-> | get -run <id> -name <fact> -to <file> | end  [-store <folder>]"
+	const usage = "usage: ownci flight begin -run <id> | put -run <id> -name <fact> -from <file|-> | get -run <id> -name <fact> -to <file> | end | expire  [-store <folder>]"
 	if len(args) == 0 {
 		return refuse(2, usage)
 	}
@@ -190,7 +202,7 @@ func runFlight(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return refuse(2, "-store %q is not an absolute path", *store)
 	}
 	*store = filepath.Clean(*store)
-	if verb != "end" && (!flightNameRE.MatchString(*run) || len(*run) > maxRunID) {
+	if verb != "end" && verb != "expire" && (!flightNameRE.MatchString(*run) || len(*run) > maxRunID) {
 		return refuse(2, "-run %q is not a run id (letters, digits, '.', '_', '-', at most %d): the store belongs to one run", *run, maxRunID)
 	}
 	switch verb {
@@ -214,6 +226,11 @@ func runFlight(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return refuse(2, usage)
 		}
 		return flightEnd(*store, stdout, refuse)
+	case "expire":
+		if *run != "" || *name != "" || *from != "" || *to != "" {
+			return refuse(2, usage)
+		}
+		return flightExpire(*store, time.Now(), stdout, refuse)
 	}
 	return refuse(2, usage)
 }
@@ -389,6 +406,67 @@ func flightEnd(store string, stdout io.Writer, refuse func(int, string, ...any) 
 	}
 	_, _ = fmt.Fprintf(stdout, "ownci flight: removed the flight store %s (%d files, overwritten first)\n", store, len(ents))
 	return 0
+}
+
+// flightExpire shreds every login of loginsBeside and loginsInStore that has lain there, as it is,
+// for longer than loginLife, and says so. The store and its other facts stay: they are the evidence
+// of a flight that did not finish, and hold no key. The age is the time of the last change of the
+// file or its state (ctime), which no copy that keeps an old time can set back. Nothing there: silent.
+func flightExpire(store string, now time.Time, stdout io.Writer, refuse func(int, string, ...any) int) int {
+	dir := filepath.Dir(store)
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return 0
+	}
+	if err := checkParent(dir); err != nil {
+		return refuse(2, "the logins of a flight: %v", err)
+	}
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return refuse(1, "%s cannot be opened: %v", dir, err)
+	}
+	defer func() { _ = r.Close() }()
+	places := loginsBeside
+	for _, n := range loginsInStore {
+		places = append(places[:len(places):len(places)], filepath.Base(store)+"/"+n)
+	}
+	code := 0
+	for _, place := range places {
+		gone := 0
+		err := fs.WalkDir(r.FS(), place, func(name string, d fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			fi, err := d.Info()
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			st, ok := fi.Sys().(*syscall.Stat_t)
+			if !ok || now.Sub(time.Unix(st.Ctim.Unix())) <= loginLife {
+				return nil
+			}
+			if err := shredFact(r, name); err != nil {
+				return err
+			}
+			gone++
+			return nil
+		})
+		if gone > 0 {
+			_, _ = fmt.Fprintf(stdout, "ownci flight: shredded %s/%s (%d files): nobody ended it for %d hours; an installation whose judgment needed it is not judged any more\n", dir, place, gone, int(loginLife.Hours()))
+		}
+		if err != nil {
+			code = refuse(1, "%s/%s is older than %d hours and could not be shredded: %v", dir, place, int(loginLife.Hours()), err)
+		}
+	}
+	return code
 }
 
 // shredFact overwrites a fact with zeros, then removes it.

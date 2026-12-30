@@ -323,7 +323,9 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   registry holds, and every step that pushes, signs or writes a branch is skipped by its own
   `!inputs.dry_run` condition. A read-only registry credential for dry runs is owed. In the same way
   `unless-part-two`, on a line of `release-gate.yaml` only, leaves the login of the parent out of a
-  dispatch whose input `part` is `two`: the first job of the run before it shredded that file. Any other
+  dispatch whose input `part` is `two`: the first job of the run before it shredded that file. `address-only`,
+  on a line of `release-flight.yaml` only, hands the flight the address in the gate's mailbox file and
+  nothing else of it (`ownci secrets -address-of`). Any other
   run without a listed file stops before it starts ("is missing").
   `ownci secrets` (for `run-workflow.sh`) and `ownci publishes` read the list with one parser
   (`parseSecrets`). The leak check runs on every
@@ -343,7 +345,9 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `end` overwrites and removes every fact. A store already there when a run begins is refused,
   never reused and never removed: a run that did not finish left it, the message names the store,
   the run that began it and when, and `ownci flight end -store <store>` removes it once a person
-  has read it. `scripts/sovereign-lifecycle.sh` `store`/`stored` use it in place of the artifacts
+  has read it. `expire`, at the start of every workflow on the machine, shreds the logins of a flight and
+  the gate's mailbox file that lay there for 72 hours, says so, and leaves the store's other facts.
+  `scripts/sovereign-lifecycle.sh` `store`/`stored` use it in place of the artifacts
   API when `OWNCI_FLIGHT_STORE` names the store, as the run `OWNCI_FLIGHT_RUN` names. Only a job
   that runs on the machine itself (a host job) reaches that folder.
 - **Signing.** There is no Actions identity token, so `sign-and-attest` signs and attests with
