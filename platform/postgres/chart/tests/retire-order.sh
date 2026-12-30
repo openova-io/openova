@@ -10,7 +10,10 @@
 #       on by the same flag as the instances.
 #   O2  the namespaces the static entries of 16a, 16c and 16d name are the
 #       gate's consumers and are exactly keycloak, harbor, grafana and
-#       powerdns-admin; the release is in ring foundation and depends directly
+#       powerdns-admin; the gate also names auth, billing and ferretdb of
+#       org-services, skipped while they run on their own Cluster (SEC-645: no
+#       installation the platform wrote does otherwise, so they are no edge);
+#       the release is in ring foundation and depends directly
 #       on the three instances and on the HelmRelease of each consumer of ring
 #       foundation or provider (Keycloak, Harbor): Flux reconciles it, so the
 #       removal, only once each of them is Ready. A consumer of a ring a
@@ -67,7 +70,11 @@ fi
 deps="$(hrs "select(.metadata.name == \"$RET\") | .spec.dependsOn[] | .name" | words)"
 ret_ring="$(hrs "select(.metadata.name == \"$RET\") | .metadata.labels[\"catalyst.openova.io/ring\"]")"
 static="$(for i in $INSTANCES; do hrs "select(.metadata.name == \"$i\") | .spec.values.databaseCredentials.static[] | .namespace"; done | words)"
-gate="$(hrs "select(.metadata.name == \"$RET\") | .spec.values.retireGate.consumers[] | .namespace" | words)"
+gate="$(hrs "select(.metadata.name == \"$RET\") | .spec.values.retireGate.consumers[] | select(.namespace != \"org-services\") | .namespace" | words)"
+org="$(hrs "select(.metadata.name == \"$RET\") | .spec.values.retireGate.consumers[] | select(.namespace == \"org-services\") | .name + \"=\" + (.ownDatabase // \"-\")" | words)"
+own='${SOVEREIGN_ORG_PG_OWN_CLUSTER:=true}${SOVEREIGN_ORG_PG_HOST:=}'
+[ "$org" = "auth=$own billing=$own ferretdb=$own" ] && pass "O2 the gate names auth, billing and ferretdb of org-services, skipped only on their own Cluster with no host set" \
+  || fail "O2 the gate names '$org' of org-services, not auth, billing and ferretdb with ownDatabase $own: the owner logins can retire while one of them needs its own"
 [ "$static" = "$WANT_CONSUMERS" ] && pass "O2 the static entries of 16a, 16c and 16d name the consumers $WANT_CONSUMERS" \
   || fail "O2 the static entries of 16a, 16c and 16d name the consumer namespaces '$static', not '$WANT_CONSUMERS'"
 [ "$gate" = "$WANT_CONSUMERS" ] && pass "O2 the gate checks the consumers $WANT_CONSUMERS" \

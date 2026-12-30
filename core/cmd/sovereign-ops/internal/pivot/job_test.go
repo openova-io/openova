@@ -39,7 +39,8 @@ type jobSpec struct {
 				}
 				Volumes []struct {
 					Name      string
-					EmptyDir  *struct{ Medium string }
+					EmptyDir  *struct{ Medium, SizeLimit string }
+					ConfigMap *struct{ Name string }
 					Projected *struct {
 						Sources []struct {
 							ServiceAccountToken *struct{ Audience, Path string }
@@ -58,6 +59,50 @@ func readYAML(t *testing.T, file string, v interface{}) []byte {
 	must(t, err)
 	must(t, yaml.Unmarshal(b, v))
 	return b
+}
+
+// planFolders holds a Job that plans the pack's module to the folders of the
+// plan: --tree-dir is an emptyDir on the disk with a limit, --workdir one in
+// memory, and --tofu-cli-config a file of a read-only ConfigMap volume.
+func (j jobSpec) planFolders(t *testing.T, what string) {
+	t.Helper()
+	pod := j.Spec.Template.Spec
+	if len(pod.Containers) != 1 || len(pod.Containers[0].Args) == 0 {
+		t.Fatalf("%s is not one container with arguments", what)
+	}
+	c := pod.Containers[0]
+	arg := func(name string) string {
+		for _, a := range c.Args {
+			if v, ok := strings.CutPrefix(a, name+"="); ok {
+				return v
+			}
+		}
+		t.Errorf("%s does not pass %s", what, name)
+		return ""
+	}
+	// at is the index of the volume mounted at dir and whether it is read-only.
+	at := func(dir string) (int, bool) {
+		for _, m := range c.VolumeMounts {
+			for i, v := range pod.Volumes {
+				if m.MountPath == dir && v.Name == m.Name {
+					return i, m.ReadOnly
+				}
+			}
+		}
+		return -1, false
+	}
+	if i, _ := at(arg("--tree-dir")); i < 0 || pod.Volumes[i].EmptyDir == nil || pod.Volumes[i].EmptyDir.Medium != "" || pod.Volumes[i].EmptyDir.SizeLimit == "" {
+		t.Errorf("%s: the tree folder is not an emptyDir on the disk with a limit", what)
+	}
+	if i, _ := at(arg("--workdir")); i < 0 || pod.Volumes[i].EmptyDir == nil || pod.Volumes[i].EmptyDir.Medium != "Memory" {
+		t.Errorf("%s: the work folder is not an emptyDir of medium Memory", what)
+	}
+	if i, ro := at(path.Dir(arg("--tofu-cli-config"))); i < 0 || !ro || pod.Volumes[i].ConfigMap == nil {
+		t.Errorf("%s: the CLI configuration is not a file of a read-only ConfigMap volume", what)
+	}
+	if i, ro := at("/etc/opentofu/oci"); i < 0 || !ro || pod.Volumes[i].Secret == nil {
+		t.Errorf("%s: the login of the provider mirror is not mounted read-only at /etc/opentofu/oci", what)
+	}
 }
 
 // credentialName is an environment variable name the guard of the
@@ -80,6 +125,7 @@ func TestOwnershipPivotJob(t *testing.T) {
 	if job.Kind != "Job" || len(pod.Containers) != 1 {
 		t.Fatalf("%s is not a Job of one container", file)
 	}
+	job.planFolders(t, file)
 	c := pod.Containers[0]
 	if len(c.Command) != 0 || len(c.Args) == 0 || c.Args[0] != "ownership-pivot" {
 		t.Fatalf("the container runs %v %v, not the image's entry point with the command ownership-pivot", c.Command, c.Args)

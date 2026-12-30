@@ -89,6 +89,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -101,7 +102,6 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifycallers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -762,11 +762,17 @@ func notifyRegistrar(h *Handler) notifycallers.Registrar {
 // notifyChild shows dep to the registrar: whether it is gone, and the stored
 // kubeconfig of each region (the recorded ones and those a restart left on disk).
 func notifyChild(h *Handler, dep *Deployment) notifycallers.Child {
-	return notifycallers.Child{ID: dep.ID, FQDN: dep.Request.SovereignFQDN, MailMode: dep.Request.MailMode,
+	return notifycallers.Child{ID: dep.ID, FQDN: dep.Request.SovereignFQDN, MailMode: dep.Request.MailMode, Regions: dep.Request.Regions,
 		Gone: func() bool {
-			dep.mu.Lock()
-			defer dep.mu.Unlock()
-			return dep.wipeInFlight || dep.Status == "wiping" || dep.Status == "wiped" || dep.Status == lifecycle.StatusReleased
+			// dep may be out of date: a release puts another record in its place.
+			val, ok := h.deployments.Load(dep.ID)
+			if !ok {
+				return true
+			}
+			now := val.(*Deployment)
+			now.mu.Lock()
+			defer now.mu.Unlock()
+			return now.wipeInFlight || notifycallers.Ended(now.Status)
 		},
 		Kubeconfigs: func() map[string]string {
 			paths := map[string]string{}
@@ -774,9 +780,7 @@ func notifyChild(h *Handler, dep *Deployment) notifycallers.Child {
 				paths[region] = filepath.Join(h.kubeconfigsDir, dep.ID+"-"+region+".yaml")
 			}
 			dep.mu.Lock()
-			for region, path := range dep.secondaryKubeconfigPaths {
-				paths[region] = path
-			}
+			maps.Copy(paths, dep.secondaryKubeconfigPaths)
 			dep.mu.Unlock()
 			if path, ok := h.resolvePrimaryKubeconfigPath(dep); ok {
 				paths[notifycallers.PrimaryCluster] = path
@@ -807,16 +811,9 @@ func StartNotificationCallers(h *Handler) {
 // for a sovereign-admin: the registration of an existing child, made now.
 func RegisterNotificationCaller(h *Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !callerIsSovereignAdmin(r) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden", "message": "only a sovereign-admin registers a notification caller"})
-			return
-		}
-		val, ok := h.deployments.Load(chi.URLParam(r, "id"))
-		if !ok {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not-found", "message": "no such deployment"})
-			return
-		}
-		if dep := val.(*Deployment); !refuseReleased(w, dep) {
+		val, _ := h.deployments.Load(chi.URLParam(r, "id"))
+		dep, _ := val.(*Deployment)
+		if !notifycallers.Refused(w, callerIsSovereignAdmin(r), dep != nil) && !refuseReleased(w, dep) {
 			notifyRegistrar(h).Serve(w, r, notifyChild(h, dep))
 		}
 	}

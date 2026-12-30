@@ -256,7 +256,7 @@ func (h *Handler) SelfHealSecondaryKubeconfigsOnDisk(log *slog.Logger) {
 			continue
 		}
 		stem := strings.TrimSuffix(name, ext)
-		if stem == "" {
+		if stem == "" || h.k8sCache.IsChild(stem) { // a child keeps the address its region sent
 			continue
 		}
 		path := filepath.Join(dir, name)

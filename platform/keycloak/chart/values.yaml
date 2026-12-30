@@ -774,6 +774,12 @@ keycloak:
       registry: ghcr.io
       repository: openova-io/openova/keycloak-fapi-consent
       tag: "8247482"  # keycloak-fapi pin
+      # The registry serves this first-party image only to a login, and so does
+      # the Sovereign's own registry after the cutover. ghcr-pull is reflected
+      # into every namespace. The Pod names it only while enabled is true.
+      # Guard: tools/guards/cmd/pull-credentials.
+      pullSecrets:
+        - ghcr-pull
   # Pod-template label so the keycloak StatefulSet satisfies kyverno baseline
   # `cilium-l7-mtls` (Enforce) — the catalyst-network controller attaches the
   # Pod to the L7 mTLS mesh via this label. `common.labels.matchLabels` PICKS

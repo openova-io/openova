@@ -21,11 +21,16 @@ type logTarget struct {
 }
 
 // newLogTarget returns the target, or false when the values do not name one
-// (then the log stays on the node, as it does today).
+// (then the log stays on the node, as it does today). The parent keeps one log
+// per node name, so the name says the region: a cloud that names its machines
+// by a private address could give two regions the same one.
 func newLogTarget(v Values, host string) (logTarget, bool) {
 	api, id, token := v.Str("catalyst_api_url"), v.Str("deployment_id"), v.Str("kubeconfig_bearer_token")
 	if api == "" || id == "" || token == "" {
 		return logTarget{}, false
+	}
+	if region := v.Str("region"); region != "" && !strings.Contains(strings.ToLower(host), strings.ToLower(region)) {
+		host = strings.TrimRight(region+"-"+host, "-")
 	}
 	u := strings.TrimRight(api, "/") + "/api/v1/deployments/" + url.PathEscape(id) + "/cloudinit-log?node=" + url.QueryEscape(host)
 	return logTarget{url: u, token: token}, true
@@ -42,6 +47,24 @@ func pushClient() *http.Client {
 			},
 		},
 	}
+}
+
+// logClient is pushClient for the log. The log goes to the same service with
+// the same token as the kubeconfig, so both follow the one value that says
+// whether a fresh node can check that service's certificate (postClient).
+func logClient(v Values) *http.Client {
+	c := pushClient()
+	if v.Bool("kubeconfig_insecure_tls") {
+		c.Transport.(*http.Transport).TLSClientConfig = postClient(true).Transport.(*http.Transport).TLSClientConfig
+	}
+	return c
+}
+
+// nodeLogWriter opens the first boot's log for the lines of the detached
+// uploader, which has no output of its own: a log that does not arrive says
+// why on the node. The caller closes it.
+func nodeLogWriter(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0) // #nosec G304 -- the cloud-init log of this node
 }
 
 // pushLog sends the log file once. A failure is returned for the log only:
@@ -71,12 +94,19 @@ func pushLog(ctx context.Context, c *http.Client, t logTarget, logFile string) e
 	return nil
 }
 
-// pushLoop sends the log `times` times, `every` apart, logging failures.
+// pushLoop sends the log `times` times, `every` apart. It logs a failure when
+// it differs from the one before, so a parent that is away fills no log.
 func pushLoop(ctx context.Context, c *http.Client, t logTarget, logFile string, every time.Duration, times int, log io.Writer) {
+	last := ""
 	for i := 0; i < times; i++ {
+		now := ""
 		if err := pushLog(ctx, c, t, logFile); err != nil {
-			_, _ = fmt.Fprintf(log, "[firstboot] %v\n", err)
+			now = err.Error()
 		}
+		if now != "" && now != last {
+			_, _ = fmt.Fprintf(log, "[firstboot] %s\n", now)
+		}
+		last = now
 		if i+1 < times && sleepCtx(ctx, every) != nil {
 			return
 		}

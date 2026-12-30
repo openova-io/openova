@@ -200,11 +200,10 @@ func (rv *Review) frame(ctx context.Context, agent string, raw json.RawMessage) 
 		return *refused
 	}
 	b, rec := rv.B, s.Status.Recording
+	if refused := rv.readable(ctx, s); refused != nil {
+		return *refused
+	}
 	switch {
-	case rec == nil || !recording.ValidPrefix(rec.Prefix) || !strings.HasSuffix(rec.Prefix, "/"+a.UID+"/"):
-		return refusal("not-recorded", "the session has no recording")
-	case b.Store == nil || b.Verifier == nil:
-		return refusal("unavailable", "no recordings bucket is bound to the access controller")
 	case rec.State != accessv1.RecordingSealed:
 		return refusal("not-sealed", "the recording is "+strconv.Quote(rec.State)+"; a frame is drawn from a sealed recording only")
 	case !isDigest(rec.ManifestSHA256):
@@ -243,6 +242,10 @@ func (rv *Review) frame(ctx context.Context, agent string, raw json.RawMessage) 
 		default:
 			png, err = rv.Frames.Frame(fctx, rec.Prefix, rec.ManifestSHA256, a.Stream, *a.OffsetSeconds*1000)
 		}
+	}
+	if errors.As(err, &fe) && fe.Code == "retention-ended" {
+		// The keeping time ended after the check above.
+		return frameRefusal(fe.Code, (&recording.Removal{RetainUntil: m.RetainUntil}).NoLongerKept())
 	}
 	if err != nil {
 		return rv.frameFailed(ctx, err)

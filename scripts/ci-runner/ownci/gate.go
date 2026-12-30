@@ -17,6 +17,8 @@ type commitStatus struct {
 	Context     string `json:"context"`
 	State       string `json:"state"`
 	Description string `json:"description"`
+	// Updated is when it was posted (RFC 3339, whole seconds).
+	Updated string `json:"updated_at"`
 }
 
 // latest reads the combined status of the poster's commit, every page: the newest status of
@@ -134,20 +136,45 @@ func runGate(args []string) error {
 	if *sha == "" {
 		return fmt.Errorf("gate needs -sha")
 	}
-	ex := map[string]bool{}
-	for _, c := range strings.Split(*exclude, ",") {
+	p := newPoster(*repo, *sha, *tokenFile, *dry)
+	return postVerdict(p, *context, contextSet(*exclude))
+}
+
+// contextSet is the set of a comma-separated list of contexts.
+func contextSet(list string) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range strings.Split(list, ",") {
 		if c = strings.TrimSpace(c); c != "" {
-			ex[c] = true
+			out[c] = true
 		}
 	}
-	p := newPoster(*repo, *sha, *tokenFile, *dry)
-	all, err := p.latest()
-	if err != nil {
-		return err
+	return out
+}
+
+// postVerdict posts the verdict and looks again: when another run of the head wrote a newer
+// result between the look and the post, the gate posted here is older than that run's own gate
+// and is posted once more from the newer statuses (at most convergeTries times).
+func postVerdict(p *poster, context string, ex map[string]bool) error {
+	last := ""
+	for i := 0; i < convergeTries; i++ {
+		all, err := p.latest()
+		if err != nil {
+			if i > 0 {
+				return nil // the verdict is posted; the second look is a repair only
+			}
+			return err
+		}
+		state, desc := gateVerdictWithout(context, all, ex)
+		if state+desc == last {
+			return nil
+		}
+		last = state + desc
+		fmt.Println(state + ": " + desc)
+		if err := p.post(context, state, desc, ""); err != nil {
+			return err
+		}
 	}
-	state, desc := gateVerdictWithout(*context, all, ex)
-	fmt.Println(state + ": " + desc)
-	return p.post(*context, state, desc, "")
+	return nil
 }
 
 // runSupersede marks every status of an old head that has not ended as error "superseded":

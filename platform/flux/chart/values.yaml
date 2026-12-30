@@ -176,6 +176,16 @@ flux2:
         - --leader-election-lease-duration=60s
         - --leader-election-renew-deadline=40s
         - --leader-election-retry-period=5s
+        # The places: how many releases are installed, upgraded or tested at
+        # the same time. Four is the controller's own default, stated here
+        # because the kit's order is built on it. A release whose dependsOn is
+        # not met gives its place back at once; a hook, an install that waits
+        # for its workload and a Helm test keep theirs. So what a release needs
+        # from another one is a dependsOn and never a wait inside the release
+        # (docs/RUNBOOKS.md section 4.5), and then four places cannot fill with
+        # releases that wait for a fifth. A higher number would only need more
+        # such waits to fill, and more memory than the limit above is set for.
+        - --concurrent=4
   # #3735: notification-controller is rendered by the flux2 chart by default
   # (version-pin-replay Case 5 asserts its Deployment present). Proxy its image
   # too so every Catalyst-installed Flux controller pulls from Harbor. Catalyst

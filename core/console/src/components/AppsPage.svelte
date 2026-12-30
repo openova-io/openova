@@ -6,6 +6,7 @@
     type AppRuntimeStatus,
   } from '../lib/api';
   import { API_BASE, path } from '../lib/config';
+  import { ADDRESS_UNKNOWN, appAddress } from '../lib/orgAddress';
   import { latest, openOrgStream } from '../lib/orgStream';
   import { getAppStateStore } from '../lib/stores/appState.svelte';
   import DataInstances from './DataInstances.svelte';
@@ -224,8 +225,8 @@
   }
 
   function openApp(slug: string) {
-    if (!activeOrg) return;
-    window.open(`https://${activeOrg.slug}.omani.rest/${slug}`, '_blank');
+    const url = activeOrg && appAddress(activeOrg, slug);
+    if (url) window.open(url, '_blank');
   }
 
   // SOURCE OF TRUTH for "what's deployed" is the org record's Apps list.
@@ -505,7 +506,7 @@
             <!-- Hover actions: Open + Remove for installed; Add for not-installed -->
             <div class="actions-corner">
               {#if st.state === 'installed'}
-                <button class="icon-btn open" onclick={(e) => { e.preventDefault(); e.stopPropagation(); openApp(app.slug); }} title="Open">
+                <button class="icon-btn open" onclick={(e) => { e.preventDefault(); e.stopPropagation(); openApp(app.slug); }} disabled={!activeOrg || !appAddress(activeOrg, app.slug)} title={activeOrg && !appAddress(activeOrg, app.slug) ? ADDRESS_UNKNOWN : 'Open'}>
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
                 </button>
                 <button class="icon-btn del" onclick={(e) => { e.preventDefault(); e.stopPropagation(); requestRemove(app); }} title="Remove">

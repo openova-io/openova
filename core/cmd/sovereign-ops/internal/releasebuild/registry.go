@@ -2,7 +2,9 @@ package releasebuild
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,6 +44,11 @@ const (
 	longestWait = 60 * time.Second // a registry that asks for more is not waited for
 )
 
+// errNotHeld is the one answer that says a registry does not hold a manifest.
+// A refused login, a failing registry and no answer are other errors: they say
+// nothing about the manifest.
+var errNotHeld = errors.New("the registry answered 404 Not Found")
+
 func newResolver() *resolver {
 	return &resolver{client: &http.Client{Timeout: 60 * time.Second}, logins: dockerLogins(), tokens: map[string]string{}, wait: 2 * time.Second,
 		base: func(host string) string {
@@ -53,7 +60,9 @@ func newResolver() *resolver {
 }
 
 // dockerLogins reads the logins of config.json in DOCKER_CONFIG, else in
-// ~/.docker; no file gives none.
+// ~/.docker; no file gives none. When it has none for ghcr.io, GHCR_USER and
+// GHCR_TOKEN are that login: the steps that verify a candidate hold the
+// release's read login in those two names only.
 func dockerLogins() map[string]string {
 	dir := os.Getenv("DOCKER_CONFIG")
 	if dir == "" {
@@ -66,16 +75,19 @@ func dockerLogins() map[string]string {
 		} `json:"auths"`
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "config.json")) // #nosec G304 -- the Docker client configuration
-	out := map[string]string{}
 	if err != nil || json.Unmarshal(b, &cfg) != nil {
-		return out
+		cfg.Auths = nil
 	}
+	out := map[string]string{}
 	for k, v := range cfg.Auths {
 		host := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(k, "https://"), "http://"), "/")
 		if host == "index.docker.io/v1" {
 			host = "docker.io"
 		}
 		out[host] = v.Auth
+	}
+	if user, token := os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN"); out["ghcr.io"] == "" && user != "" && token != "" {
+		out["ghcr.io"] = base64.StdEncoding.EncodeToString([]byte(user + ":" + token))
 	}
 	return out
 }
@@ -100,6 +112,9 @@ func (rs *resolver) Resolve(ctx context.Context, r ref) (string, error) {
 		return "", fmt.Errorf("%s: %w", r, err)
 	}
 	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", fmt.Errorf("%s: %w", r, errNotHeld)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("%s: the registry answered %s", r, resp.Status)
 	}

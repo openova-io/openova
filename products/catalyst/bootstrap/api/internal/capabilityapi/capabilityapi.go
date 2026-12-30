@@ -89,7 +89,7 @@ func New(cache func() *k8scache.Factory, deps func() (intent.Deps, error)) *Rout
 		deps: deps,
 		cache: func() lister {
 			if f := cache(); f != nil {
-				return f
+				return f.Scope("")
 			}
 			return nil
 		},

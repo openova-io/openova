@@ -39,7 +39,7 @@ const (
 	// Every is the bytes of instructions between two states of a stream.
 	Every = 4 << 20
 	// Root is the prefix of every index, outside every recording's prefix.
-	Root = "frames/"
+	Root = recording.FrameRoot
 	// indexName is the index document's name under the index's base.
 	indexName = "index.json"
 	// FailedSchema names the form of the marker of an index failed for good.

@@ -318,8 +318,8 @@ func TestRender_HelmRepoDefaults(t *testing.T) {
 }
 
 // TestRender_VClusterImageRegistryOverride proves the proxy registry is
-// operator-overridable (Principle #4) — cutover Step-04 flips it to
-// harbor.<sovereign-fqdn> post-handover (#3760).
+// the one the caller names (#3760): the controller hands in the Sovereign's
+// own host after the cutover.
 func TestRender_VClusterImageRegistryOverride(t *testing.T) {
 	t.Parallel()
 	out, err := Render(Inputs{

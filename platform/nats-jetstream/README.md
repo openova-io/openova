@@ -10,7 +10,7 @@ Catalyst's control-plane event spine. **Catalyst control plane component** (per 
 
 Per [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) §5: every state change in a Sovereign flows through NATS JetStream as the event log + KV store. The projector service consumes JetStream subjects, materializes per-Environment KV state, and fans out to the console via SSE. JetStream replaces what was previously specified as "Redpanda + Valkey" for the control plane — Apache 2.0, native KV, native multi-tenant Accounts (per [`docs/GLOSSARY.md`](../../docs/GLOSSARY.md) — `event-spine`).
 
-**Application-tier event needs** (e.g. an App that wants Kafka or Redis-compatible streaming) remain free to install Strimzi/Kafka or Valkey as Application Blueprints — this is the control plane only.
+**The events of a product** do not go over this bus: it is the control plane's only. A product that needs events installs its own instance of this Blueprint in its own namespace, with its own streams and credential ([ADR-0041](../../docs/adr/0041-product-events-on-an-own-jetstream-instance.md)). The chart values that make this possible are the work of SVC-372; until it is merged, the chart renders the platform's instance only. Kafka is not offered. An App that wants a Redis-compatible cache installs Valkey as an Application Blueprint.
 
 ---
 

@@ -1,5 +1,5 @@
 {{- /*
-Namespace-scoped Role + RoleBinding letting organization-controller READ the
+Namespace-scoped Role + RoleBinding letting organization-controller WATCH the
 Sovereign's variables document, flux-system/sovereign-variables (contract C5).
 
 The controller renders the per-Organization Keycloak of an Organization the
@@ -8,9 +8,14 @@ from the document's MAIL_MODE, MAIL_RELAY_HOST and MAIL_RELAY_PORT
 (controller/org_tenant.go, realmMailRelay), as it came for the org-tenants
 overlay this replaces.
 
-The controller reads it through its uncached reader (mgr.GetAPIReader()), one
-get by name, so it needs no list or watch: `get` on the one named ConfigMap is
-the complete grant. Cluster-wide configmaps stay out of
+The mail relay is read through the uncached reader (mgr.GetAPIReader()), one
+get by name. The image registry of the vCluster releases is watched: when the
+cutover switches the document to the Sovereign's own registry, every
+Organization is rendered again (controller/image_registry.go,
+core/controllers/pkg/upstreamwatch). That informer is filtered on
+metadata.name, so the API server authorizes its list and watch against
+resourceNames, and `get`, `list` and `watch` on the one named ConfigMap is the
+complete grant. Cluster-wide configmaps stay out of
 organization-controller-clusterrole.yaml (#1095 CC3 audit).
 */ -}}
 {{- if .Values.controllers.organization.enabled }}
@@ -22,12 +27,11 @@ metadata:
   labels:
     {{- include "controllers.labels" (dict "name" "organization" "root" .) | nindent 4 }}
 rules:
-  # The variables document, by name. `get` only: the controller never lists,
-  # watches or writes it.
+  # The variables document, by name. Read only: the controller never writes it.
   - apiGroups: [""]
     resources: ["configmaps"]
     resourceNames: ["sovereign-variables"]
-    verbs: ["get"]
+    verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

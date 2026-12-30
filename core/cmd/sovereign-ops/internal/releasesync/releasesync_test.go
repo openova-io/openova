@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,6 +25,7 @@ type fakeClosure struct {
 	calls                               []string
 	copied                              map[string]bool
 	tags                                map[string]string
+	platforms                           []string // what Copy and MoveChannel were told of the nodes
 }
 
 func newFake(rel *release.Release) *fakeClosure {
@@ -48,7 +51,8 @@ func (f *fakeClosure) Local(_ context.Context, channel string) (string, bool, er
 	return v, ok, nil
 }
 
-func (f *fakeClosure) Copy(_ context.Context, v string) error {
+func (f *fakeClosure) Copy(_ context.Context, v string, platforms []string) error {
+	f.platforms = append(f.platforms, strings.Join(platforms, ","))
 	f.calls = append(f.calls, "copy "+v)
 	if f.copyErr != nil {
 		return f.copyErr
@@ -57,7 +61,8 @@ func (f *fakeClosure) Copy(_ context.Context, v string) error {
 	return nil
 }
 
-func (f *fakeClosure) MoveChannel(_ context.Context, v, channel string) error {
+func (f *fakeClosure) MoveChannel(_ context.Context, v, channel string, platforms []string) error {
+	f.platforms = append(f.platforms, strings.Join(platforms, ","))
 	f.calls = append(f.calls, "move "+v+" "+channel)
 	if f.moveErr != nil {
 		return f.moveErr
@@ -78,6 +83,20 @@ type fakeCluster struct {
 func (f *fakeCluster) Nodes(context.Context) ([]Node, error) {
 	f.reads++
 	return f.nodes, f.err
+}
+
+// The copy and the move are told the platforms of the nodes that are there at
+// that moment, so an image without the platform of a node that joined since the
+// last copy is seen.
+func TestHandsOnThePlatformsOfTheNodes(t *testing.T) {
+	cl := newFake(rel002())
+	k := &fakeCluster{nodes: []Node{{"a", "v1.31.4+k3s1", "linux/arm64"}, {"b", "v1.31.4+k3s1", "linux/amd64"}, {"c", "v1.31.4+k3s1", "linux/arm64"}}}
+	if ev, err := Run(context.Background(), local("true"), cl, k, io.Discard); err != nil {
+		t.Fatal(ev, err)
+	}
+	if want := []string{"linux/amd64,linux/arm64", "linux/amd64,linux/arm64"}; !slices.Equal(cl.platforms, want) {
+		t.Errorf("told %q, want %q", cl.platforms, want)
+	}
 }
 
 // rel002 is the release 0.0.2 of the channel stable, which takes an upgrade

@@ -43,10 +43,12 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -56,6 +58,8 @@ import (
 	"time"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/controllers/pkg/upstream"
 )
 
 // repoRootForPivotTest walks up from this test file to the monorepo root (the
@@ -887,9 +891,95 @@ func TestRegistryPivotKeepsEmbeddedMirrorFirst(t *testing.T) {
 	}
 }
 
+// TestRegistryPivotAsksTheHostedProjectForAFirstPartyImage: the release keeps the first-party
+// images in a hosted project, every other image of the same public registry in the proxy project.
+// The file in force on a running node is the pivot's hosts.toml, so it carries both rules of
+// registryPivot.hostedRewrites (SOV-677): a first-party name is asked at the hosted project, any
+// other at the proxy project, after the nodes' own mirror and before today's proxy entry, which
+// still answers when the hosted project refuses the login.
+func TestRegistryPivotAsksTheHostedProjectForAFirstPartyImage(t *testing.T) {
+	fns := pivotWriterFns(t, pivotChartScript(t))
+	const local = "registry.t99.omani.works"
+	rules, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "..", "platform", "self-sovereign-cutover", "chart", "values.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		RegistryPivot struct {
+			HostedRewrites map[string]map[string]string `json:"hostedRewrites"`
+		} `json:"registryPivot"`
+	}
+	if err := yaml.Unmarshal(rules, &values); err != nil {
+		t.Fatal(err)
+	}
+	hosted, err := json.Marshal(values.RegistryPivot.HostedRewrites)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks, err := upstream.Variables{LocalRegistryHost: local, ProxyProjects: map[string]string{"ghcr.io": "proxy-ghcr"}}.HostedHosts(hosted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered, certsD := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(rendered, "ghcr.io.hosts.toml"), blocks["ghcr.io"], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seedK3sFiles(t, certsD, local, k3sEmbeddedMirrorBlock, map[string]string{local: "", "ghcr.io": "proxy-ghcr", "quay.io": "proxy-quay", "_default": ""})
+	runPivotWriter(t, "rendered_dir=\""+rendered+"\"\n"+fns, certsD, local, "ghcr.io:proxy-ghcr quay.io:proxy-quay")
+
+	got := readToml(t, filepath.Join(certsD, "ghcr.io", "hosts.toml"))
+	var tables []string
+	for _, m := range hostTableRe.FindAllStringSubmatch(got, -1) {
+		tables = append(tables, m[1])
+	}
+	want := []string{"https://127.0.0.1:6443/v2", "https://" + local + "/v2", "https://" + local + "/v2/proxy-ghcr"}
+	if !reflect.DeepEqual(tables, want) {
+		t.Fatalf("ghcr.io hosts %q, want %q:\n%s", tables, want, got)
+	}
+	// Apply the rules of the file as k3s's containerd does.
+	_, table, _ := strings.Cut(got, "[host.\"https://"+local+"/v2\".rewrite]\n")
+	table, _, _ = strings.Cut(table, "\n[")
+	type rule struct {
+		re *regexp.Regexp
+		to string
+	}
+	var inForce []rule
+	for _, m := range regexp.MustCompile(`(?m)^    ("(?:[^"\\]|\\.)*") = ("(?:[^"\\]|\\.)*")$`).FindAllStringSubmatch(table, -1) {
+		from, err1 := strconv.Unquote(m[1])
+		to, err2 := strconv.Unquote(m[2])
+		if err1 != nil || err2 != nil {
+			t.Fatalf("rule %q: %v %v", m[0], err1, err2)
+		}
+		inForce = append(inForce, rule{regexp.MustCompile(from), to})
+	}
+	if len(inForce) != len(values.RegistryPivot.HostedRewrites["ghcr.io"]) {
+		t.Fatalf("%d rules in the file, want the chart's:\n%s", len(inForce), got)
+	}
+	for repo, path := range map[string]string{
+		"openova-io/openova/wordpress":      "openova-io/openova/wordpress",
+		"openova-io/openova-mcp":            "proxy-ghcr/openova-io/openova-mcp",
+		"cloudnative-pg/postgresql":         "proxy-ghcr/cloudnative-pg/postgresql",
+		"someone/openova-io/openova/mirror": "proxy-ghcr/someone/openova-io/openova/mirror",
+	} {
+		var asked []string
+		for _, r := range inForce {
+			if r.re.MatchString(repo) {
+				asked = append(asked, r.re.ReplaceAllString(repo, r.to))
+			}
+		}
+		if !reflect.DeepEqual(asked, []string{path}) {
+			t.Errorf("ghcr.io/%s is asked at %q, want %q alone", repo, asked, path)
+		}
+	}
+	if quay := readToml(t, filepath.Join(certsD, "quay.io", "hosts.toml")); strings.Contains(quay, "rewrite") {
+		t.Errorf("quay.io has no hosted project:\n%s", quay)
+	}
+}
+
 // TestRegistryPivotWithoutEmbeddedMirrorWritesTodaysFile: a node whose k3s runs without
 // --embedded-registry (no mirror block in k3s's files) gets exactly the file of the pivot
-// before SOV-137.
+// before SOV-137 while node-registries rendered no hosted block: an image of sovereign-ops
+// older than the block (SOV-677), or a variables document it refused.
 func TestRegistryPivotWithoutEmbeddedMirrorWritesTodaysFile(t *testing.T) {
 	fns := pivotWriterFns(t, pivotChartScript(t))
 	const local = "registry.t99.omani.works"

@@ -46,9 +46,9 @@ func (h *Handler) StartConsumer(ctx context.Context, sub Subscriber) error {
 		case "provision.started":
 			return h.handleProvisionStarted(event)
 		case "provision.completed":
-			return h.handleProvisionCompleted(event)
-		case "provision.failed":
-			return h.handleProvisionFailed(event)
+			return h.handleProvisionCompleted(ctx, event)
+		case "provision.failed", "provision.org_create_failed":
+			return h.handleProvisionFailed(ctx, event)
 
 		// Day-2 app lifecycle (#74 — add the three missing emails).
 		case "provision.app_ready":
@@ -190,37 +190,46 @@ func (h *Handler) handleProvisionStarted(event *events.Event) error {
 	return h.Mailer.Send(data.Email, "We're setting up your tenant", body)
 }
 
-func (h *Handler) handleProvisionCompleted(event *events.Event) error {
-	var data struct {
-		Email        string   `json:"email"`
-		OrgName      string   `json:"org_name"`
-		WorkspaceURL string   `json:"workspace_url"`
-		Apps         []string `json:"apps"`
-	}
-	if err := json.Unmarshal(event.Data, &data); err != nil {
+// handleProvisionCompleted tells the owner that his Organization is set up, by
+// its first launch or by a launch again. The event names only the tenant, so
+// the address comes from the tenant's owner, as for a launch that failed.
+func (h *Handler) handleProvisionCompleted(ctx context.Context, event *events.Event) error {
+	info, err := h.enrichOrSkip(ctx, event, event.Type)
+	if err != nil {
 		return err
 	}
-	if data.Email == "" {
+	if info == nil {
 		return nil
 	}
-	body := templates.ProvisionCompletedEmail(data.OrgName, data.WorkspaceURL, data.Apps)
-	return h.Mailer.Send(data.Email, "Your tenant is ready!", body)
+	body := templates.ProvisionCompletedEmail(info.OrgName, info.WorkspaceURL)
+	return h.Mailer.Send(info.OwnerEmail, info.OrgName+" is ready", body)
 }
 
-func (h *Handler) handleProvisionFailed(event *events.Event) error {
+// handleProvisionFailed tells the owner that an Organization he has paid for
+// is not set up. Both producers name only the tenant and the cause
+// (`provision.failed` as `error`, `provision.org_create_failed` as `reason`),
+// so the address comes from the tenant's owner, as for the day-2 events.
+func (h *Handler) handleProvisionFailed(ctx context.Context, event *events.Event) error {
 	var data struct {
-		Email    string `json:"email"`
-		OrgName  string `json:"org_name"`
-		ErrorMsg string `json:"error_msg"`
+		Error  string `json:"error"`
+		Reason string `json:"reason"`
 	}
 	if err := json.Unmarshal(event.Data, &data); err != nil {
 		return err
 	}
-	if data.Email == "" {
+	info, err := h.enrichOrSkip(ctx, event, event.Type)
+	if err != nil {
+		return err
+	}
+	if info == nil {
 		return nil
 	}
-	body := templates.ProvisionFailedEmail(data.OrgName, data.ErrorMsg)
-	return h.Mailer.Send(data.Email, "Something went wrong with your tenant", body)
+	cause := data.Error
+	if cause == "" {
+		cause = data.Reason
+	}
+	body := templates.ProvisionFailedEmail(info.OrgName, cause)
+	return h.Mailer.Send(info.OwnerEmail, info.OrgName+" could not be set up yet", body)
 }
 
 // ---------------------------------------------------------------------------

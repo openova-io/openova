@@ -4,6 +4,8 @@
 //	ownci queue   posts pending for every selected job before it runs
 //	ownci watch   runs act, reads its JSON log, writes one log per job, posts a commit status per job
 //	ownci unrun   gives every job an ended workflow has not judged the final state error, with the reason (run-pr.sh; unrun.go)
+//	ownci ledger  the newest result of each job of a commit, kept on the home machine (ledger.go)
+//	ownci settle  ends the wait of a try that died before it had a result (poll.sh; settle.go)
 //	ownci status  posts one commit status
 //	ownci gate    posts ci-gate: success only when every other status of the head is success
 //	ownci supersede  marks the statuses of an old head that have not ended as error "superseded"
@@ -17,6 +19,7 @@
 //	ownci vars     the variables a workflow receives on a push or dispatch run, and their values (run-workflow.sh; vars.go)
 //	ownci timeout  how long one run of a workflow may take: push-run.txt's timeout=, else the machine's (timeout.go)
 //	ownci flight   the local flight store in /dev/shm: put, get, end (sovereign-lifecycle.sh; flight.go)
+//	ownci chain-judge  may a release go on after this chain of run-push.sh (exit 0: yes; chainjudge.go)
 //
 // It uses only the standard library; it reads YAML through yq (yq -o=json).
 package main
@@ -29,7 +32,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|status|gate|supersede|match|claim|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|settle|status|gate|supersede|match|claim|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight|chain-judge [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -42,6 +45,10 @@ func main() {
 		err = runQueue(os.Args[2:])
 	case "unrun":
 		err = runUnrun(os.Args[2:])
+	case "ledger":
+		err = runLedger(os.Args[2:])
+	case "settle":
+		err = runSettle(os.Args[2:])
 	case "status":
 		err = runStatus(os.Args[2:])
 	case "gate":
@@ -70,6 +77,8 @@ func main() {
 		os.Exit(runTimeout(os.Args[2:], os.Stdout, os.Stderr))
 	case "flight":
 		os.Exit(runFlight(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	case "chain-judge":
+		os.Exit(runChainJudge(os.Args[2:], os.Stdout, os.Stderr))
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

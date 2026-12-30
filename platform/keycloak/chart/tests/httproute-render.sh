@@ -20,6 +20,7 @@
 #      (silent-skip behaviour preserved for standalone-install
 #      contexts on non-Catalyst clusters)
 #   4. Operator host override propagates correctly
+#   6. The redirects of the HTTPS route state no scheme (AIP-619)
 
 set -euo pipefail
 
@@ -108,5 +109,27 @@ if grep -qE '^  placement: single-region$' <<<"$appcr"; then
   exit 1
 fi
 echo "[bp-keycloak] Case 5: PASS"
+
+# ── Case 6: the redirects are served on the HTTPS listener ────────────
+# Cilium 1.20 serves a redirect that states a scheme only to requests that did
+# not arrive with that scheme. On the HTTPS listener `scheme: https` makes the
+# rule dead, and the account console answers instead of the intercept.
+echo "[bp-keycloak] Case 6: redirects of the HTTPS route state no scheme"
+out=$("$helm" template smoke "$chart_dir" \
+        --set gateway.enabled=true \
+        --set gateway.host=auth.example.com \
+        --set sovereignFQDN=example.com 2>&1)
+route_block=$(echo "$out" | awk '/^---$/{f=0} /^kind: HTTPRoute$/{f=1} f')
+if ! grep -q 'hostname: "console.example.com"' <<<"$route_block"; then
+  echo "FAIL: the account console intercept did not render"
+  echo "$route_block"
+  exit 1
+fi
+if grep -qE '^[[:space:]]*scheme:' <<<"$route_block"; then
+  echo "FAIL: a redirect states a scheme: the gateway never serves it over HTTPS"
+  echo "$route_block"
+  exit 1
+fi
+echo "[bp-keycloak] Case 6: PASS"
 
 echo "[bp-keycloak] All HTTPRoute render cases PASS"
