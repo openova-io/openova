@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -184,6 +185,67 @@ func TestSecondaryKubeconfigRenewsTheRegistration(t *testing.T) {
 	}
 }
 
+// TestAClusterStoredTwiceIsRegisteredOnce: a repeated call at first boot stores
+// the first region a second time, under the region's own name. The service
+// refuses a set that holds one key twice, so the cluster is named once and the
+// further region is registered as well.
+func TestAClusterStoredTwiceIsRegisteredOnce(t *testing.T) {
+	var stub *noticeStub
+	stub = startNoticeStub(t, func(n int, w http.ResponseWriter, _ *http.Request) {
+		kids := map[string]bool{}
+		for _, key := range strings.Fields(registered(t, stub.requests()[n-1])) {
+			_, kid, _ := strings.Cut(key, "=")
+			if kids[kid] {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			kids[kid] = true
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	h, _, id, bearer := makePutFixture(t, "phase1-watching")
+	setRegions(t, h, id, "region-a", "region-b")
+	h.k8sCache = newK8sCacheForUnreachableClusters(t)
+	t.Setenv("SOVEREIGN_FQDN", "")
+	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", h.kubeconfigsDir)
+	// Both files of the first region lead to one cluster, so to one key.
+	withNotifySeams(t, func(path string) ([]byte, error) {
+		return keyDocument(strings.Replace(path, "-region-a-0.yaml", ".yaml", 1)), nil
+	})
+
+	putKubeconfigOK(t, h, id, bearer, "")
+	waitForRegistrations(t)
+	// The machine's own address: the cache's first look at the cluster ends at once.
+	local, _ := rewriteKubeconfigServerHost(secondaryKubeconfigFixture, "127.0.0.1")
+	for _, step := range []struct{ region, want string }{
+		{"region-a-0", "primary=" + id + ".yaml"},
+		{"region-b-1", "primary=" + id + ".yaml region-b-1=" + id + "-region-b-1.yaml"},
+	} {
+		before := len(stub.requests())
+		body, err := json.Marshal(map[string]string{
+			"deploymentId": id, "regionKey": step.region, "kubeconfigYaml": local,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/sovereign/secondary-kubeconfig", bytes.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+bearer)
+		w := httptest.NewRecorder()
+		h.HandleSovereignSecondaryKubeconfig(w, r)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("%s: %d %s", step.region, w.Code, w.Body.String())
+		}
+		waitForRegistrations(t)
+		seen := stub.requests()
+		if len(seen) != before+1 {
+			t.Errorf("after %s: %d registrations, want 1: a refused one is repeated", step.region, len(seen)-before)
+		}
+		if got := registered(t, seen[len(seen)-1]); got != step.want {
+			t.Errorf("after %s: registration %q, want %q", step.region, got, step.want)
+		}
+	}
+}
+
 // TestRegistrationNamesTheAccountThatCalls: a child with its own mail server
 // calls with its API (ADR-0045), one in the mode parent with its notification
 // service. The mode is the one the create stored.
@@ -234,6 +296,57 @@ func TestACallerOfItsParentRegistersNobody(t *testing.T) {
 	waitForRegistrations(t)
 	if seen := stub.requests(); len(seen) != 0 {
 		t.Errorf("called %s %s", seen[0].method, seen[0].path)
+	}
+}
+
+// TestRegistrationIsCompletedWhenARegionAnswersLate: the second region hands its
+// kubeconfig in and its API then stays silent for longer than all the tries at
+// the short pauses. The route names it, and once it answers both clusters are
+// registered with no new login.
+func TestRegistrationIsCompletedWhenARegionAnswersLate(t *testing.T) {
+	stub := startNoticeStub(t, noticeAnswer(http.StatusNoContent, ""))
+	h, _, id, bearer := makePutFixture(t, "phase1-watching")
+	setRegions(t, h, id, "region-a", "region-b")
+	var asked atomic.Int64
+	var answers atomic.Bool
+	withNotifySeams(t, func(path string) ([]byte, error) {
+		if strings.Contains(path, "region-b-1") {
+			asked.Add(1)
+			if !answers.Load() {
+				return nil, errors.New("no answer")
+			}
+		}
+		return keyDocument(path), nil
+	})
+	t.Cleanup(func() { answers.Store(true) }) // a failed test ends its loop too
+
+	putKubeconfigOK(t, h, id, bearer, "")
+	waitForRegistrations(t)
+	w := registerCaller(h, id, true)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"missing":["region-b-1"]`) {
+		t.Errorf("before the second region's login: %d %s, want it named as missing", w.Code, w.Body.String())
+	}
+
+	putKubeconfigOK(t, h, id, bearer, "region-b-1")
+	waitForNotify(t, "the second region is asked more than 60 times", func() bool { return asked.Load() > 62 })
+	w = registerCaller(h, id, true)
+	if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), `"missing":["region-b-1"]`) {
+		t.Errorf("while the second region is silent: %d %s, want it named as missing", w.Code, w.Body.String())
+	}
+	for _, r := range stub.requests() {
+		if got, want := registered(t, r), "primary="+id+".yaml"; got != want {
+			t.Fatalf("registered %q while the second region is silent, want %q", got, want)
+		}
+	}
+
+	answers.Store(true)
+	waitForRegistrations(t)
+	seen := stub.requests()
+	if got, want := registered(t, seen[len(seen)-1]), "primary="+id+".yaml region-b-1="+id+"-region-b-1.yaml"; got != want {
+		t.Errorf("last registration %q, want %q", got, want)
+	}
+	if w = registerCaller(h, id, true); !strings.Contains(w.Body.String(), `"clusters":["primary","region-b-1"],"id":"`+id+`","missing":[]`) {
+		t.Errorf("complete registration: %s", w.Body.String())
 	}
 }
 

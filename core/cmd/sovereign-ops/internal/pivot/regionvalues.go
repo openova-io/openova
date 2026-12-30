@@ -88,7 +88,11 @@ func (p *pivot) regionProvider(id string) (string, error) {
 	if prov := p.kit.providers[id]; prov != "" {
 		return prov, nil
 	}
-	return "", fmt.Errorf("SOVEREIGN_REGIONS_JSON names no provider of region %s; its cloud values come from its own provider's pack, never from the primary's", id)
+	return "", noProvider(id)
+}
+
+func noProvider(id string) error {
+	return fmt.Errorf("SOVEREIGN_REGIONS_JSON names no provider of region %s; its state, its key and its cloud values come from its own provider's pack, never from the primary's", id)
 }
 
 // valueGroups are the groups of cloud values of the regions of the Sovereign:

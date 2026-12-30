@@ -199,6 +199,19 @@ type Custody struct {
 	ReleasedAt   *time.Time `json:"releasedAt,omitempty"`
 	StateSerial  *int64     `json:"stateSerial,omitempty"`
 	StateLineage string     `json:"stateLineage,omitempty"`
+	// MailService is the mail service the child chose at its release: "own",
+	// "parent", or "" when it did not say (ADR-0044 N9).
+	MailService string `json:"mailService,omitempty"`
+	// OperatorCredentialSame and CredentialKnownElsewhere are the parent's
+	// last comparison of the child's cloud key, by provider: with the parent's
+	// own operator credential, and with the other deployments it knows. They
+	// are saved before the first purge, which removes what they compare, and
+	// nil until then.
+	OperatorCredentialSame   map[string]bool `json:"operatorCredentialSame,omitempty"`
+	CredentialKnownElsewhere map[string]bool `json:"credentialKnownElsewhere,omitempty"`
+	// CredentialAdopted: the child goes on with the key it was created with.
+	// No key was revoked, whatever the release body says.
+	CredentialAdopted bool `json:"credentialAdopted,omitempty"`
 }
 
 // RetryCall is one accepted retry call of a deployment.
@@ -350,6 +363,10 @@ type RedactedRequest struct {
 	OrgNames                provisioner.OrgNames       `json:"orgNames,omitzero"`       // SOV-330: decided with the zone, kept for every retry, with the pool zones delegated
 	CloudCredentialMode     string                     `json:"cloudCredentialMode,omitempty"`
 	CloudIdentity           provisioner.CloudIdentity  `json:"cloudIdentity,omitzero"`
+	// The mark of the cloud key and the fingerprint, by provider, of the key
+	// it speaks of (package cloudkeyuse); a tombstone keeps both.
+	CloudCredentialShared      *bool             `json:"cloudCredentialShared,omitempty"`
+	CloudCredentialFingerprint map[string]string `json:"cloudCredentialFingerprint,omitempty"`
 	// DNSEdgeOnly (NET-186): kept so that an apply after a restart writes the
 	// switch again; a record saved without the key restores it off.
 	DNSEdgeOnly bool `json:"dnsEdgeOnly,omitempty"`
@@ -418,9 +435,11 @@ func Redact(req provisioner.Request) RedactedRequest {
 		OrgNames:                req.OrgNames,
 		CloudCredentialMode:     req.CloudCredentialMode,
 		CloudIdentity:           req.CloudIdentity,
-		DNSEdgeOnly:             req.DNSEdgeOnly,
-		NodeContentDigest:       req.NodeContentDigest,
-		NodeContentVersion:      req.NodeContentVersion,
+
+		CloudCredentialShared: req.CloudCredentialShared, CloudCredentialFingerprint: maps.Clone(req.CloudCredentialFingerprint),
+		DNSEdgeOnly:        req.DNSEdgeOnly,
+		NodeContentDigest:  req.NodeContentDigest,
+		NodeContentVersion: req.NodeContentVersion,
 	}
 	// Credentials: present-and-non-empty → redactedMarker; empty → empty.
 	// This is the test-load-bearing branch for TestRedact_OmitsAllSecrets.
@@ -521,9 +540,11 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		OrgNames:                r.OrgNames,
 		CloudCredentialMode:     r.CloudCredentialMode,
 		CloudIdentity:           r.CloudIdentity,
-		DNSEdgeOnly:             r.DNSEdgeOnly,
-		NodeContentDigest:       r.NodeContentDigest,
-		NodeContentVersion:      r.NodeContentVersion,
+
+		CloudCredentialShared: r.CloudCredentialShared, CloudCredentialFingerprint: maps.Clone(r.CloudCredentialFingerprint),
+		DNSEdgeOnly:        r.DNSEdgeOnly,
+		NodeContentDigest:  r.NodeContentDigest,
+		NodeContentVersion: r.NodeContentVersion,
 	}
 }
 

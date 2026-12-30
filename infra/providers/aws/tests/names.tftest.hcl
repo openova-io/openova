@@ -700,8 +700,8 @@ run "each_control_plane_reads_only_its_own_document" {
   }
 
   assert {
-    condition     = alltrue([for n in ["docker.io", "ghcr.io"] : jsonencode(jsondecode(aws_s3_object.worker_registries.content).mirrors[n].endpoint) == jsonencode(["https://registry.catalyst.example", "https://registry.openova.example"])]) && jsondecode(aws_s3_object.worker_registries.content).mirrors["ghcr.io"].rewrite["^openova-io/openova/(.*)"] == "openova-io/openova/$1"
-    error_message = "The workers' registry file does not send docker.io and the first-party names of ghcr.io to this region's registry and then to the origin."
+    condition     = alltrue([for n in ["docker.io", "ghcr.io"] : jsonencode(jsondecode(aws_s3_object.worker_registries.content).mirrors[n].endpoint) == jsonencode(["https://registry.openova.example", "https://registry.catalyst.example"])]) && jsondecode(aws_s3_object.worker_registries.content).mirrors["ghcr.io"].rewrite["^openova-io/openova/(.*)"] == "openova-io/openova/$1"
+    error_message = "The workers' registry file does not send docker.io and the first-party names of ghcr.io to the origin and then to this region's registry."
   }
 
   assert {
@@ -748,5 +748,21 @@ run "the_workers_have_the_registry_map_of_the_control_plane" {
   assert {
     condition     = length(local.control_plane_render) > 0 && alltrue([for r in local.control_plane_render : strcontains(r, "/etc/rancher/k3s/registries.yaml") && strcontains(r, aws_s3_object.worker_registries.content)])
     error_message = "The control plane's registry map is not the workers'."
+  }
+}
+
+# SOV-677: a worker replaced after the switch reads the file the inputs give
+# then: the pivot has set SOVEREIGN_CONSUME to local, so every address in it is
+# the Sovereign's own registry, and the origin's login is gone from it.
+run "a_worker_replaced_after_the_switch_asks_its_own_registry" {
+  command = plan
+  variables {
+    harbor_robot_token = "robot-openova-secret"
+    variables          = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, { SOVEREIGN_CONSUME = "local" })
+  }
+
+  assert {
+    condition     = jsonencode(distinct(flatten([for n, m in jsondecode(aws_s3_object.worker_registries.content).mirrors : m.endpoint]))) == jsonencode(["https://${var.variables["LOCAL_REGISTRY_HOST"]}"]) && jsonencode(jsondecode(aws_s3_object.worker_registries.content).configs) == "{}"
+    error_message = "The workers' registry file names another registry than the Sovereign's own, or holds the origin's login."
   }
 }

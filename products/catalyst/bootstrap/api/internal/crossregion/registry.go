@@ -19,7 +19,7 @@ var sharedRegistryKeys = []string{
 // KeepOwnRegistry takes out of patch every value that would tie the region's
 // Harbor to another region, when the region's own substitutes say that it has a
 // registry of its own. Every other installation's patch stays as it is.
-func KeepOwnRegistry(substitute map[string]string, patch map[string]any) {
+func KeepOwnRegistry(substitute map[string]string, patch map[string]string) {
 	if !strings.EqualFold(strings.TrimSpace(substitute[RegistryPerRegionKey]), "true") {
 		return
 	}

@@ -230,7 +230,7 @@ variables {
     REGISTRY_PATH_RELEASE              = "openova-io/release"
     REGISTRY_PATH_PROVIDER_PACKS       = "openova-io/provider-packs"
     REGISTRY_PATH_XPKG                 = "proxy-xpkg"
-    REGISTRY_PATH_TOFU_PROVIDERS       = "tofu-providers"
+    REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers"
     REGISTRY_PATH_NODE_ARTIFACTS       = "node-artifacts"
     REGISTRY_PATH_VULN_DB              = "proxy-vulndb/aquasecurity/trivy-db"
     REGISTRY_PROXY_PROJECTS_JSON       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}"
@@ -1069,15 +1069,15 @@ run "node_registry_file_follows_the_variables_document" {
       configs = { "registry.parent.example.test" = { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } } }
       mirrors = {
         "*"                         = { endpoint = ["https://registry.sov.example.test"] }
-        "docker.io"                 = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "gcr.io"                    = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-gcr/$1" } }
-        "ghcr.io"                   = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-ghcr/$1" } }
-        "harbor.openova.io"         = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"] }
-        "quay.io"                   = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-quay/$1" } }
-        "registry-1.docker.io"      = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
-        "registry.k8s.io"           = { endpoint = ["https://registry.sov.example.test", "https://registry.parent.example.test"], rewrite = { "(.*)" = "proxy-k8s/$1" } }
+        "docker.io"                 = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "gcr.io"                    = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-gcr/$1" } }
+        "ghcr.io"                   = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-ghcr/$1" } }
+        "harbor.openova.io"         = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"] }
+        "quay.io"                   = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-quay/$1" } }
+        "registry-1.docker.io"      = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-dockerhub/$1" } }
+        "registry.k8s.io"           = { endpoint = ["https://registry.parent.example.test", "https://registry.sov.example.test"], rewrite = { "(.*)" = "proxy-k8s/$1" } }
         "registry.sov.example.test" = { endpoint = ["https://registry.sov.example.test"] }
-        "xpkg.upbound.io"           = { endpoint = ["https://registry.sov.example.test", "https://xpkg.example.test"] }
+        "xpkg.upbound.io"           = { endpoint = ["https://xpkg.example.test", "https://registry.sov.example.test"] }
       }
     })
     error_message = "SOV-132: the registry file must follow the rule of contract C5 for the document of this test."
@@ -1121,7 +1121,7 @@ run "node_registry_file_without_origin_when_consume_is_local" {
       REGISTRY_PATH_RELEASE              = "openova-io/release"
       REGISTRY_PATH_PROVIDER_PACKS       = "openova-io/provider-packs"
       REGISTRY_PATH_XPKG                 = "proxy-xpkg"
-      REGISTRY_PATH_TOFU_PROVIDERS       = "tofu-providers"
+      REGISTRY_PATH_TOFU_PROVIDERS       = "openova-io/tofu-providers"
       REGISTRY_PATH_NODE_ARTIFACTS       = "node-artifacts"
       REGISTRY_PATH_VULN_DB              = "proxy-vulndb/aquasecurity/trivy-db"
       REGISTRY_PROXY_PROJECTS_JSON       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}"
@@ -1203,7 +1203,7 @@ run "catalog_url_and_candidate" {
       REGISTRY_HOST                = "registry.parent.example.test", REGISTRY_SCHEME = "https", LOCAL_REGISTRY_HOST = "registry.sov.example.test", ORIGIN_REGISTRY_HOST = "ghcr.io",
       ORIGIN_REGISTRY_SCHEME       = "https", ORIGIN_REGISTRY_CA_B64 = "", ORIGIN_PROXY_ENDPOINTS_JSON = "{\"docker.io\":\"https://registry.parent.example.test\",\"gcr.io\":\"https://registry.parent.example.test\",\"ghcr.io\":\"https://registry.parent.example.test\",\"harbor.openova.io\":\"https://registry.parent.example.test\",\"quay.io\":\"https://registry.parent.example.test\",\"registry-1.docker.io\":\"https://registry.parent.example.test\",\"registry.k8s.io\":\"https://registry.parent.example.test\",\"xpkg.upbound.io\":\"https://xpkg.example.test\"}", REGISTRY_PULL_SECRET = "ghcr-pull",
       REGISTRY_PATH_CHARTS         = "openova-io", REGISTRY_PATH_RELEASE = "openova-io/release", REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
-      REGISTRY_PATH_TOFU_PROVIDERS = "tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
+      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
       RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "20261120T060000Z-4be7a11", RELEASE_AUTO = "false",
       RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
       DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
@@ -1269,7 +1269,7 @@ run "variables_refuses_a_key_that_is_not_a_key_name" {
       REGISTRY_HOST                = "registry.parent.example.test", REGISTRY_SCHEME = "https", LOCAL_REGISTRY_HOST = "registry.sov.example.test", ORIGIN_REGISTRY_HOST = "ghcr.io",
       ORIGIN_REGISTRY_SCHEME       = "https", ORIGIN_REGISTRY_CA_B64 = "", ORIGIN_PROXY_ENDPOINTS_JSON = "{\"docker.io\":\"https://registry.parent.example.test\",\"gcr.io\":\"https://registry.parent.example.test\",\"ghcr.io\":\"https://registry.parent.example.test\",\"harbor.openova.io\":\"https://registry.parent.example.test\",\"quay.io\":\"https://registry.parent.example.test\",\"registry-1.docker.io\":\"https://registry.parent.example.test\",\"registry.k8s.io\":\"https://registry.parent.example.test\",\"xpkg.upbound.io\":\"https://xpkg.example.test\"}", REGISTRY_PULL_SECRET = "ghcr-pull",
       REGISTRY_PATH_CHARTS         = "openova-io", REGISTRY_PATH_RELEASE = "openova-io/release", REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
-      REGISTRY_PATH_TOFU_PROVIDERS = "tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
+      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
       RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "", RELEASE_AUTO = "false",
       RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
       DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
@@ -1292,7 +1292,7 @@ run "variables_refuses_a_value_with_a_control_character" {
       REGISTRY_HOST                = "registry.parent.example.test", REGISTRY_SCHEME = "https", LOCAL_REGISTRY_HOST = "registry.sov.example.test", ORIGIN_REGISTRY_HOST = "ghcr.io",
       ORIGIN_REGISTRY_SCHEME       = "https", ORIGIN_REGISTRY_CA_B64 = "", ORIGIN_PROXY_ENDPOINTS_JSON = "{\"docker.io\":\"https://registry.parent.example.test\",\"gcr.io\":\"https://registry.parent.example.test\",\"ghcr.io\":\"https://registry.parent.example.test\",\"harbor.openova.io\":\"https://registry.parent.example.test\",\"quay.io\":\"https://registry.parent.example.test\",\"registry-1.docker.io\":\"https://registry.parent.example.test\",\"registry.k8s.io\":\"https://registry.parent.example.test\",\"xpkg.upbound.io\":\"https://xpkg.example.test\"}", REGISTRY_PULL_SECRET = "ghcr-pull",
       REGISTRY_PATH_CHARTS         = "openova-io", REGISTRY_PATH_RELEASE = "openova-io/release", REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
-      REGISTRY_PATH_TOFU_PROVIDERS = "tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
+      REGISTRY_PATH_TOFU_PROVIDERS = "openova-io/tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
       RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "", RELEASE_AUTO = "false",
       RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
       DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
@@ -1384,9 +1384,11 @@ run "post_back_render_fits_the_size_guards_with_room" {
     sovereign_subdomain     = "ae1r3b3eqk10j5wbg8ulhppktid7yj0g9"
     ssh_public_key          = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfxPSrXwdxgFhS9hMbVHdAee21BJZFReoM9QleQIH1OM sovereign-admin"
     variables = {
+      "CLOUD_CREDENTIAL_FINGERPRINT"       = "63c610bbef158285b67a79c895b7be25d770d85a892d41456d361751dd172998"
       "CLOUD_CREDENTIAL_MODE"              = "supplied"
       "CLOUD_CREDENTIAL_ROTATION_NONCE"    = ""
       "CLOUD_CREDENTIAL_ROTATION_SCHEDULE" = "0 2 1 * *"
+      "CLOUD_CREDENTIAL_SHARED"            = "false"
       "DNS_MODE"                           = "delegated"
       "DNS_UPSTREAM_API_URL"               = ""
       "GITOPS_REPO_URL"                    = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
@@ -1417,7 +1419,7 @@ run "post_back_render_fits_the_size_guards_with_room" {
       "REGISTRY_PATH_NODE_ARTIFACTS"       = "node-artifacts"
       "REGISTRY_PATH_PROVIDER_PACKS"       = "openova-io/provider-packs"
       "REGISTRY_PATH_RELEASE"              = "openova-io/release"
-      "REGISTRY_PATH_TOFU_PROVIDERS"       = "tofu-providers"
+      "REGISTRY_PATH_TOFU_PROVIDERS"       = "openova-io/tofu-providers"
       "REGISTRY_PATH_VULN_DB"              = "proxy-vulndb/proxy-vulndb/aquasecurity/trivy-db"
       "REGISTRY_PATH_XPKG"                 = "proxy-xpkg"
       "REGISTRY_PROXY_PROJECTS_JSON"       = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"public.ecr.aws\":\"proxy-ecr\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"proxy-xpkg\"}"
@@ -1528,12 +1530,12 @@ run "post_back_render_fits_the_size_guards_with_room" {
 
   # SOV-132: this document has no origin per name and its origin host is not a
   # proxy name: every name takes the origin registry, the origin host gets an
-  # entry of its own (local first), and only it gets the robot login.
+  # entry of its own (origin first), and only it gets the robot login.
   assert {
     condition = (
       length(yamldecode(local.registry_mirror_yaml_hetzner).mirrors) == 11
-      && jsonencode(yamldecode(local.registry_mirror_yaml_hetzner).mirrors[var.variables["ORIGIN_REGISTRY_HOST"]]) == jsonencode({ endpoint = ["https://${var.variables["LOCAL_REGISTRY_HOST"]}", "https://${var.variables["ORIGIN_REGISTRY_HOST"]}"] })
-      && alltrue([for n, m in yamldecode(local.registry_mirror_yaml_hetzner).mirrors : m.endpoint[1] == "https://${var.variables["ORIGIN_REGISTRY_HOST"]}" if length(m.endpoint) == 2])
+      && jsonencode(yamldecode(local.registry_mirror_yaml_hetzner).mirrors[var.variables["ORIGIN_REGISTRY_HOST"]]) == jsonencode({ endpoint = ["https://${var.variables["ORIGIN_REGISTRY_HOST"]}", "https://${var.variables["LOCAL_REGISTRY_HOST"]}"] })
+      && alltrue([for n, m in yamldecode(local.registry_mirror_yaml_hetzner).mirrors : m.endpoint[0] == "https://${var.variables["ORIGIN_REGISTRY_HOST"]}" if length(m.endpoint) == 2])
       && jsonencode(keys(yamldecode(local.registry_mirror_yaml_hetzner).configs)) == jsonencode([var.variables["ORIGIN_REGISTRY_HOST"]])
       && strcontains(local.secondary_region_worker_cloud_init["nbg1-1"], "    content: |\n      ${local.registry_mirror_yaml_hetzner}\n")
     )

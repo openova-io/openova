@@ -169,6 +169,7 @@ var variableClasses = map[string]varClass{
 	"K3S_VERSION": classCopied, "K3S_UPGRADE_CONCURRENCY": classCopied,
 	"CLOUD_CREDENTIAL_MODE": classCopied, "CLOUD_CREDENTIAL_ROTATION_SCHEDULE": classCopied,
 	"CLOUD_CREDENTIAL_ROTATION_NONCE": classCopied, "GITOPS_REPO_URL": classCopied,
+	"CLOUD_CREDENTIAL_SHARED": classCopied, "CLOUD_CREDENTIAL_FINGERPRINT": classCopied,
 	"SOVEREIGN_TIME_ZONE": classCopied, "KURED_START_TIME": classCopied, "KURED_END_TIME": classCopied,
 	"KURED_TIME_ZONE": classCopied, "RINGS_DISABLED_JSON": classCopied,
 	// The region consumes its own registry with no origin: localConsume and
@@ -198,9 +199,10 @@ var variableClasses = map[string]varClass{
 	"ORG_NAME": classCopied, "ORG_POOL_DOMAINS": classCopied, "PARENT_DOMAINS_FILTER": classCopied,
 	"PARENT_DOMAINS_YAML": classCopied, "POWERDNS_DNSDIST_EDGE_ONLY": classCopied, "POWERDNS_DNSDIST_HOSTPORT": classCopied,
 	"PROVIDER": classCopied, "PROVIDER_API_CIDRS_YAML": classCopied, "PROVIDER_OVERLAY_PATH": classCopied,
-	"QA_FIXTURES_ENABLED": classCopied, "SOVEREIGN_BCP_TOPOLOGY": classCopied,
-	"SOVEREIGN_CNPG_STORAGE_CLASS": classCopied,
-	"SOVEREIGN_CONSOLE_GATEWAY":    classCopied,
+	"PROVIDER_API_ENDPOINTS_YAML": classCopied,
+	"QA_FIXTURES_ENABLED":         classCopied, "SOVEREIGN_BCP_TOPOLOGY": classCopied,
+	"SOVEREIGN_CNPG_STORAGE_CLASS": classCopied, "STORAGE_DRIVER_RELEASE": classCopied,
+	"SOVEREIGN_CONSOLE_GATEWAY": classCopied,
 	// One console load balancer for the Sovereign, in each cloud's main.tf.
 	"SOVEREIGN_CONSOLE_LB_IP": classCopied,
 	"SOVEREIGN_DEPLOYMENT_ID": classCopied, "SOVEREIGN_ENABLE_HOT_STANDBY": classCopied,
@@ -276,6 +278,11 @@ var variableClasses = map[string]varClass{
 	// No writer: removed at _shared/cloudinit-control-plane.tftpl:599-600 in
 	// favour of SOVEREIGN_LB_IP (found file of SOV-970).
 	"SOVEREIGN_CONTROL_PLANE_IP": classLeftOut,
+	// Written live by the first boot, both together: the region's own pod range
+	// and the switch of its route controller (aws/main.tf,
+	// provider_substitutes_yaml). The switch is left out with the range, so no
+	// document turns the controller on without a range; the kit's default is off.
+	"REGION_POD_CIDR": classLeftOut, "REGION_CLOUD_ROUTES": classLeftOut,
 }
 
 // localConsume are the values that make a region consume its own registry

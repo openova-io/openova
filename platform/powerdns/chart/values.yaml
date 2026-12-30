@@ -210,7 +210,7 @@ powerdns:
   # sets PGHOST here with it.
   initContainers:
     - name: wait-for-database
-      image: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16
+      image: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a
       imagePullPolicy: IfNotPresent
       env:
         - name: PGHOST
@@ -458,13 +458,17 @@ powerdns:
       trusted-notification-proxy=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 
       # ── Performance tuning ───────────────────────────────────────────
-      # `query-cache-ttl=20` smooths bursts (normal default) without
-      # sacrificing rapid record-update propagation. `cache-ttl=20` caps
-      # the packet cache. Both align with the dnsdist companion's
-      # rate-limiting posture — bursts that survive dnsdist hit a warm
-      # cache.
-      query-cache-ttl=20
-      cache-ttl=20
+      # No answer is kept: every Pod has caches of its own, and a change
+      # empties only those of the Pod that took it. Another Pod then went on
+      # giving the old serial (up to 20 s) and the old "no such record" (60 s
+      # by default): a copy that was told of a change asked for the serial,
+      # read the old one and did not transfer the zone, and its next look is
+      # hours later (the zone's SOA refresh). `cache-ttl` is the packet cache,
+      # the other two are those of database answers with and without a record.
+      # The dnsdist companion limits the queries of one source.
+      cache-ttl=0
+      query-cache-ttl=0
+      negquery-cache-ttl=0
 
       # ── REST API CORS ────────────────────────────────────────────────
       # The Catalyst console posts to /api/v1 from console.openova.io;
@@ -523,7 +527,7 @@ postgres:
     # Step-04's containerd mirror redirects harbor.openova.io → local Harbor.
     # The tag is set separately via pgVersion.
     imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
-    pgVersion: "16"
+    pgVersion: "16.15-202608310817-system-bullseye@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a"
     database: pdns
     owner: pdns
     resources:

@@ -230,6 +230,7 @@ type Factory struct {
 	// /healthz handler reads.
 	mu       sync.RWMutex
 	clusters map[string]*clusterState
+	children func() []string // SetChildren (children.go); guarded by mu
 
 	// terminated — the set of DEPLOYMENT ids whose watch reflectors were
 	// torn down at a terminal-FAILED conclusion and must NOT be

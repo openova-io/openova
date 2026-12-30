@@ -57,7 +57,7 @@ for text in ('{\\"username\\":\\"${ORG}\\",\\"visibility\\":\\"public\\"}',
              '\\"private\\":true,\\"auto_init\\":true,\\"default_branch\\":\\"main\\"',
              '"/repos/${ORG}/${r}/contents/README.md"'):
     assert text in script, "the script lacks " + text
-assert "DELETE" not in script and "PATCH" not in script, "the Job must never change an existing repository"
+assert "DELETE" not in script and "PATCH /repos" not in script and "PATCH \"/repos" not in script, "the Job must never change an existing repository"
 print("%s | %s | %s" % (env["ORG"], env["REPOS"], env["GITEA_URL"]))
 PY
 }
@@ -67,6 +67,8 @@ WANT="openova | sovereign-regions provider-pack | http://gitea-http.gitea.svc.cl
 echo "[platform-repos] Case 1: default render"
 render > "$TMP/1.yaml"
 [ "$(inspect "$TMP/1.yaml")" = "$WANT" ] || fail "default render: $(inspect "$TMP/1.yaml")"
+got="$(yq -o=json -I=0 '.spec.template.spec | [(.containers[0].env[] | select(.name == "READER*") | .value), (.volumes[] | select(.name == "git-reader") | .secret.secretName)]' "$TMP/1.yaml")"
+[ "$got" = '["provider-pack-reader","provider-pack","provider-pack-reader"]' ] || fail "the reader, its repositories and its Secret: $got"
 
 echo "[platform-repos] Case 2: a region that is not the writer"
 absent "outside the writer region" --set platformRepos.regionId=region-b --set platformRepos.writerRegionId=region-a
@@ -152,20 +154,25 @@ got="$(yq -o=json -I=0 '.spec.podFailurePolicy' "$TMP/1.yaml")"
 [ "$got" = '{"rules":[{"action":"FailJob","onExitCodes":{"containerName":"ensure","operator":"In","values":[3]}}]}' ] \
   || fail "podFailurePolicy: $got"
 [ "$(yq '.spec.backoffLimit' "$TMP/1.yaml")" = 6 ] || fail "backoffLimit: $(yq '.spec.backoffLimit' "$TMP/1.yaml")"
-mkdir -p "$TMP/bin" "$TMP/admin"
+mkdir -p "$TMP/bin" "$TMP/admin" "$TMP/reader"
+printf readerpassword > "$TMP/reader/password"
 printf gitea_admin > "$TMP/admin/username"
 printf secret > "$TMP/admin/password"
 printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/sleep"
 # Logs "<method> <path>" of each request and answers by FAKE_MODE: refuse = 401 to everything;
-# wait = no answer to the first two requests, then 200; broken = 200 to GET /user, 500 to the rest.
+# wait = no answer to the first two requests, then 200 (204 to a PUT); fresh = as wait, but the
+# reader does not exist (404) and a POST answers 201; broken = 200 to GET /user, 500 to the rest.
+# FAKE_LOG.args gets every argument, FAKE_LOG.body the content of each body given as a file.
 cat > "$TMP/bin/curl" <<'SH'
 #!/bin/sh
 out=/dev/null; method=GET; url=""
+printf '%s\n' "$@" >> "$FAKE_LOG.args"
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
     -X) method="$2"; shift 2 ;;
-    -w|-u|-H|--max-time|--data) shift 2 ;;
+    --data) case "$2" in @*) cat "${2#@}" >> "$FAKE_LOG.body"; echo >> "$FAKE_LOG.body" ;; esac; shift 2 ;;
+    -w|-u|-H|--max-time) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
@@ -175,13 +182,21 @@ echo "$req" >> "$FAKE_LOG"
 n="$(grep -c . "$FAKE_LOG")"
 case "$FAKE_MODE" in
   refuse) printf '%s' '{"message":"user'"'"'s password is invalid"}' > "$out"; printf 401 ;;
-  wait) if [ "$n" -le 2 ]; then printf 000; exit 7; fi; printf '%s' '{"empty":false}' > "$out"; printf 200 ;;
+  wait|fresh) if [ "$n" -le 2 ]; then printf 000; exit 7; fi
+    printf '%s' '{"empty":false}' > "$out"
+    case "$FAKE_MODE $req" in
+      *" PUT "*) printf 204 ;;
+      "fresh GET /users/"*) printf 404 ;;
+      "fresh POST "*) printf 201 ;;
+      *) printf 200 ;;
+    esac ;;
   broken) if [ "$req" = "GET /user" ]; then printf 200; else printf 500; fi ;;
 esac
 SH
 chmod +x "$TMP/bin/curl" "$TMP/bin/sleep"
 yq '.spec.template.spec.containers[0].args[0]' "$TMP/1.yaml" \
-  | sed -e "s#/etc/gitea-admin/#$TMP/admin/#g" -e "s#/tmp/out#$TMP/out#g" > "$TMP/job.sh"
+  | sed -e "s#/etc/gitea-admin/#$TMP/admin/#g" -e "s#/etc/git-reader/#$TMP/reader/#g" \
+        -e "s#/tmp/out#$TMP/out#g" -e "s#/tmp/reader.json#$TMP/reader.json#g" > "$TMP/job.sh"
 jobenv() { yq ".spec.template.spec.containers[0].env[] | select(.name == \"$1\") | .value" "$TMP/1.yaml"; }
 # Runs the script with the Job's env and prints its exit code.
 runjob() {
@@ -189,6 +204,7 @@ runjob() {
   : > "$TMP/$1.log"
   env FAKE_MODE="$1" FAKE_LOG="$TMP/$1.log" PATH="$TMP/bin:$PATH" GITEA_URL="$(jobenv GITEA_URL)" \
     ORG="$(jobenv ORG)" REPOS="$(jobenv REPOS)" ADMIN_SECRET="$(jobenv ADMIN_SECRET)" \
+    READER="$(jobenv READER)" READER_REPOS="$(jobenv READER_REPOS)" \
     sh "$TMP/job.sh" > "$TMP/$1.out" 2> "$TMP/$1.err" || rc=$?
   echo "$rc"
 }
@@ -201,10 +217,30 @@ grep -q -F "user's password is invalid" "$TMP/refuse.err" || fail "the refusal d
 rc="$(runjob wait)"
 [ "$rc" = 0 ] || fail "a Gitea that answers late: exit $rc: $(cat "$TMP/wait.err")"
 [ "$(cat "$TMP/wait.log")" = "$(printf '%s\n' 'GET /user' 'GET /user' 'GET /user' 'GET /orgs/openova' \
-  'GET /repos/openova/sovereign-regions' 'GET /repos/openova/provider-pack')" ] || fail "a Gitea that answers late: $(cat "$TMP/wait.log")"
-[ "$(tail -n 1 "$TMP/wait.out")" = "[platform-repos] every repository exists" ] || fail "a Gitea that answers late: $(cat "$TMP/wait.out")"
+  'GET /repos/openova/sovereign-regions' 'GET /repos/openova/provider-pack' 'GET /users/provider-pack-reader' \
+  'PATCH /admin/users/provider-pack-reader' 'PUT /repos/openova/provider-pack/collaborators/provider-pack-reader')" ] || fail "a Gitea that answers late: $(cat "$TMP/wait.log")"
+[ "$(tail -n 1 "$TMP/wait.out")" = "[platform-repos] user provider-pack-reader may read: provider-pack" ] || fail "a Gitea that answers late: $(cat "$TMP/wait.out")"
+rc="$(runjob fresh)"
+[ "$rc" = 0 ] || fail "a Gitea without the reader: exit $rc: $(cat "$TMP/fresh.err")"
+[ "$(tail -n 3 "$TMP/fresh.log")" = "$(printf '%s\n' 'GET /users/provider-pack-reader' 'POST /admin/users' \
+  'PUT /repos/openova/provider-pack/collaborators/provider-pack-reader')" ] || fail "a Gitea without the reader: $(cat "$TMP/fresh.log")"
+for m in wait fresh; do
+  [ "$(yq -p=json -o=json -I=0 '[.username, .login_name, .source_id, .password, .must_change_password, .restricted]' "$TMP/$m.log.body")" \
+    = '["provider-pack-reader","provider-pack-reader",0,"readerpassword",false,true]' ] || fail "the reader's body ($m): $(cat "$TMP/$m.log.body")"
+  grep -q -x -F '{"permission":"read"}' "$TMP/$m.log.args" || fail "the reader is not given read alone ($m)"
+  if grep -q -F readerpassword "$TMP/$m.log.args"; then fail "the reader's password is an argument of curl ($m)"; fi
+done
 rc="$(runjob broken)"
 [ "$rc" = 1 ] || fail "a failure other than a refusal exits $rc, not 1 (retried): $(cat "$TMP/broken.err")"
 [ "$(cat "$TMP/broken.log")" = "$(printf '%s\n' 'GET /user' 'GET /orgs/openova')" ] || fail "a 500: $(cat "$TMP/broken.log")"
+
+echo "[platform-repos] Case 9: a reader the chart cannot serve"
+refused() { # TEXT [helm argument...]
+  local text="$1"; shift
+  if render "$@" > "$TMP/9.out" 2>&1; then fail "rendered: $text"; fi
+  grep -q -F "$text" "$TMP/9.out" || fail "refused for another reason: $(cat "$TMP/9.out")"
+}
+refused 'platformRepos.reader.secretName "other" is no key of generatedSecrets' --set platformRepos.reader.secretName=other
+refused 'platformRepos.reader.repos names "other", which is no repository of platformRepos.repos' --set 'platformRepos.reader.repos={other}'
 
 echo "platform-repos-job: all cases passed"

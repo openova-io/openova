@@ -190,6 +190,7 @@ func dashFixtureClients(objs ...runtime.Object) (*dynamicfake.FakeDynamicClient,
 		// rather than the hash-suffixed ReplicaSet.
 		{schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "ReplicaSet"}},
 		{schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "ReplicaSetList"}},
+		{schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRouteList"}}, // read by /sovereign/cloud
 	}
 	for _, g := range gvks {
 		if strings.HasSuffix(g.gvk.Kind, "List") {
@@ -199,12 +200,13 @@ func dashFixtureClients(objs ...runtime.Object) (*dynamicfake.FakeDynamicClient,
 		}
 	}
 	gvrToListKind := map[schema.GroupVersionResource]string{
-		{Version: "v1", Resource: "pods"}:                               "PodList",
-		{Version: "v1", Resource: "persistentvolumeclaims"}:             "PersistentVolumeClaimList",
-		{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}: "PodMetricsList",
-		{Version: "v1", Resource: "namespaces"}:                         "NamespaceList",
-		{Version: "v1", Resource: "nodes"}:                              "NodeList",
-		{Group: "apps", Version: "v1", Resource: "replicasets"}:         "ReplicaSetList",
+		{Version: "v1", Resource: "pods"}:                                           "PodList",
+		{Version: "v1", Resource: "persistentvolumeclaims"}:                         "PersistentVolumeClaimList",
+		{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}:             "PodMetricsList",
+		{Version: "v1", Resource: "namespaces"}:                                     "NamespaceList",
+		{Version: "v1", Resource: "nodes"}:                                          "NodeList",
+		{Group: "apps", Version: "v1", Resource: "replicasets"}:                     "ReplicaSetList",
+		{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}: "HTTPRouteList",
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, gvrToListKind, objs...)
 	core := kfake.NewSimpleClientset()

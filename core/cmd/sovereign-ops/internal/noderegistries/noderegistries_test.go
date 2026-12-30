@@ -41,7 +41,7 @@ func document() map[string]string {
 		"REGISTRY_PATH_RELEASE":              "openova-io/release",
 		"REGISTRY_PATH_PROVIDER_PACKS":       "openova-io/provider-packs",
 		"REGISTRY_PATH_XPKG":                 "proxy-xpkg",
-		"REGISTRY_PATH_TOFU_PROVIDERS":       "tofu-providers",
+		"REGISTRY_PATH_TOFU_PROVIDERS":       "openova-io/tofu-providers",
 		"REGISTRY_PATH_NODE_ARTIFACTS":       "node-artifacts",
 		"REGISTRY_PATH_VULN_DB":              "proxy-vulndb/aquasecurity/trivy-db",
 		"REGISTRY_PROXY_PROJECTS_JSON":       `{"docker.io":"proxy-dockerhub","gcr.io":"proxy-gcr","ghcr.io":"proxy-ghcr","public.ecr.aws":"proxy-ecr","quay.io":"proxy-quay","registry-1.docker.io":"proxy-dockerhub","registry.k8s.io":"proxy-k8s","xpkg.upbound.io":"proxy-xpkg"}`,
@@ -270,12 +270,54 @@ func TestMainWritesTheFileFromTheVariablesDocument(t *testing.T) {
 	if string(got) != string(want) {
 		t.Errorf("wrote\n%s\nwant\n%s", got, want)
 	}
-	if len(evidence) != 1 || !strings.Contains(evidence[0], "flux-system/sovereign-variables") {
+	if len(evidence) != 2 || !strings.Contains(evidence[0], "flux-system/sovereign-variables") || !strings.Contains(evidence[1], "ghcr.io.hosts.toml") {
 		t.Errorf("evidence %v", evidence)
 	}
-	left, _ := filepath.Glob(filepath.Join(filepath.Dir(to), ".registries.yaml.*"))
+	// Beside it, for the pivot's hosts.toml, the same rules as a block of the local registry.
+	block := filepath.Join(filepath.Dir(to), "ghcr.io.hosts.toml")
+	toml, err := os.ReadFile(filepath.Clean(block))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(toml), "[host.\"https://registry.alpha.example.org/v2\"]\n") ||
+		!strings.Contains(string(toml), "\n    \"^openova-io/openova/(.*)\" = \"openova-io/openova/$1\"\n") {
+		t.Errorf("the block of ghcr.io:\n%s", toml)
+	}
+	if info, err := os.Stat(block); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("mode of the block %v, %v; want 0644", info, err)
+	}
+	left, _ := filepath.Glob(filepath.Join(filepath.Dir(to), ".*"))
 	if len(left) != 0 {
 		t.Errorf("temporary files left: %v", left)
+	}
+}
+
+// A region whose first boot also wrote its own pod range and the switch of
+// its route controller (the pack aws) gets the same complete file: a document
+// contract C5 refuses would leave the file empty.
+func TestMainWritesTheFileOfARegionWithRouteKeys(t *testing.T) {
+	doc := document()
+	doc["REGION_POD_CIDR"] = "10.42.0.0/16"
+	doc["REGION_CLOUD_ROUTES"] = "true"
+	cluster(t, http.StatusOK, doc)
+	to := filepath.Join(t.TempDir(), "registries.yaml")
+	evidence, err := Main(context.Background(), []string{"--to", to, "--hosted-rewrites", hosted}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Clean(to))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := Render(document(), []byte(hosted))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("wrote %q\nwant the file of the same document without the two keys\n%s\nevidence %v", got, want, evidence)
+	}
+	if n := len(mirrors(t, got)); n != 8+2 {
+		t.Errorf("%d names, want the 8 proxied names, the local host and *", n)
 	}
 }
 

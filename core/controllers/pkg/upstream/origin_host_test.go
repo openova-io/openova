@@ -43,10 +43,10 @@ func TestRegistriesYAMLOriginHostIsAProxyName(t *testing.T) {
 	}
 	before := parse(b)
 	want := map[string]mirror{
-		"ghcr.io":                     {Endpoint: []string{local, near}, Rewrite: map[string]string{"(.*)": "proxy-ghcr/$1"}},
-		"quay.io":                     {Endpoint: []string{local, "https://ghcr.io"}, Rewrite: map[string]string{"(.*)": "proxy-quay/$1"}},
-		"registry.parent.example.net": {Endpoint: []string{local, parent}},
-		"root.example.net":            {Endpoint: []string{local, "https://root.example.net"}},
+		"ghcr.io":                     {Endpoint: []string{near, local}, Rewrite: map[string]string{"(.*)": "proxy-ghcr/$1"}},
+		"quay.io":                     {Endpoint: []string{"https://ghcr.io", local}, Rewrite: map[string]string{"(.*)": "proxy-quay/$1"}},
+		"registry.parent.example.net": {Endpoint: []string{parent, local}},
+		"root.example.net":            {Endpoint: []string{"https://root.example.net", local}},
 		"registry.alpha.example.org":  {Endpoint: []string{local}},
 		"*":                           {Endpoint: []string{local}},
 	}

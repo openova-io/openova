@@ -34,6 +34,8 @@
 #             (bp-nemo-guardrails, #5468): it is not in the list;
 #   warmup-pinform  the same step, with no container and a fake skopeo, copies a pin
 #             name:tag@digest by its digest to name@digest (skopeo refuses a tag and a digest together);
+#   warmup-published  the same step, called by an image build (SOV-646), copies the reference the
+#             build has just published and no other, though the ref's list names an older image;
 #   warmup-fail  the same step for a list naming an image ghcr does not have exits non-zero;
 #   warmup-listed  the same step for a tree whose listed Blueprint pins an image ghcr does not
 #             have exits non-zero, that copy marked failed: only the unlisted pin leaves the list;
@@ -214,6 +216,16 @@ prc=0
     echo "ok   — warmup-pinform: the pin ${PIN##*/} is copied by its digest to ${BYDIG} at the destination, the reference a node resolves"
   else echo "FAIL — warmup-pinform: the step exited ${prc}; skopeo was called as: $(tr '\n' ' ' <"${W}/pin-args")"; fi
 } >"${W}/out/case-warmup-pinform.txt"
+# Case warmup-published, with the same fake skopeo and the same tree, whose list names ${PIN}: the
+# step as an image build calls it, with the reference it has just published in PUBLISHED_IMAGES.
+JUST="openova-io/openova/site-tunnel@sha256:$(printf '%064d' 7)"; : >"${W}/pub-args"; brc=0
+(cd "${W}/gh-pin" && . "${W}/warmup-env.sh" && PUBLISHED_IMAGES="ghcr.io/${JUST}" RUNNER_TEMP="${W}/rt" PIN_ARGS="${W}/pub-args" PATH="${W}/pin-bin:${PATH}" \
+  bash --noprofile --norc -eo pipefail "${W}/warmup-step-pin.sh") >"${W}/out/warmup-published.out" 2>&1 || brc=$?
+{
+  if [ "${brc}" -eq 0 ] && grep -q " docker://ghcr.io/${JUST} docker://localhost:5002/${JUST}$" "${W}/pub-args" && ! grep -q "conformance" "${W}/pub-args"; then
+    echo "ok   — warmup-published: the reference an image build hands over is copied by its digest, and no image of the ref's list with it"
+  else echo "FAIL — warmup-published: the step exited ${brc}; skopeo was called as: $(tr '\n' ' ' <"${W}/pub-args")"; fi
+} >"${W}/out/case-warmup-published.txt"
 
 # ---- TLS for both registries: one CA, one certificate for localhost.
 (

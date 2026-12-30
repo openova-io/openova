@@ -175,6 +175,12 @@ var n163Edges = []n162Edge{
 	{from: "catalyst", to: "harbor", port: 8080},
 	{from: "harbor", to: "dns:ghcr.io", port: 443},
 	{from: "harbor", to: "dns:pkg-containers.githubusercontent.com", port: 443},
+	// The artifacts of other registries that copy reads where the nodes pull
+	// them: at an endpoint, or, without one, at their own registry.
+	{from: "harbor", to: "dns:parent.example.test", port: 443},
+	{from: "harbor", to: "dns:d3qrbvrml4iuq4.cloudfront.net", port: 443},
+	{from: "harbor", to: "dns:nvcr.io", port: 443},
+	{from: "harbor", to: "dns:layers.nvcr.io", port: 443},
 	{from: "harbor", to: "dns:registry.t99.omani.works", port: 443},
 	{from: "harbor", to: "entity:ingress", port: 443},
 	// registry-pivot: containerd of the nodes and the seed peers of Dragonfly
@@ -293,6 +299,11 @@ var n163OpenTargets = map[string]string{
 	"default/kubernetes":                        "entity:kube-apiserver",
 	"kube-system/cilium-gateway-cilium-gateway": "entity:ingress",
 }
+
+// n163Endpoints is the chart value of ORIGIN_PROXY_ENDPOINTS_JSON on a
+// Sovereign whose parent's registry serves every other registry but one.
+const n163Endpoints = `originProxyEndpoints: '{"docker.io":"https://parent.example.test","quay.io":"https://parent.example.test","xpkg.upbound.io":"https://xpkg.upbound.io"}'
+`
 
 // n163Cutover holds the endpoints of the self-sovereign cutover that move a
 // flow of ring 2: the chart's values with the overrides of slot 06a.
@@ -528,7 +539,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 	if !readsStore {
 		t.Error("slot 26 does not read objectStorageEndpoint from the key s3-endpoint of the Secret object-storage with an optional valuesFrom: the registry and the backups lose their object storage")
 	}
-	allow, raw := n163Render(t, root, helmBin, "objectStorageEndpoint: "+n163ObjectStore+"\n")
+	allow, raw := n163Render(t, root, helmBin, "objectStorageEndpoint: "+n163ObjectStore+"\n"+n163Endpoints)
 	var slot struct {
 		Enforced []string `yaml:"enforcedNamespaces"`
 	}
@@ -1072,7 +1083,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 			if dir == "egress" {
 				// The model hub, where the server of bp-bge (kit slot 42, PRD-208) fetches the
 				// weights of its hf:// models, the rule of vllm.
-				known[`{"toFQDNs":[{"matchName":"huggingface.co"},{"matchPattern":"*.huggingface.co"},{"matchPattern":"*.hf.co"},{"matchPattern":"*.xethub.hf.co"}]}`] = map[string]bool{"443": true}
+				known[`{"toFQDNs":[{"matchName":"huggingface.co"},{"matchPattern":"*.huggingface.co"},{"matchPattern":"**.hf.co"}]}`] = map[string]bool{"443": true}
 			}
 			if dir == "ingress" {
 				known[`{"fromEndpoints":[{"matchLabels":{"app.kubernetes.io/name":"model-meter","io.kubernetes.pod.namespace":"model-gateway"}}]}`] = dialed

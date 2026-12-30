@@ -17,6 +17,11 @@
 // every name lists the region's own registry and no origin. The Dragonfly
 // proxy is never in the list. --hosted-rewrites is the rewrite map of the
 // names whose images live in a hosted project, as the born file has it.
+// For each name of that map it also writes <directory of --to>/<name>.hosts.toml:
+// the local registry's block of containerd's hosts.toml with the same rules
+// (upstream.Variables.HostedHosts). k3s turns registries.yaml into hosts.toml
+// only at its start, so on a running node the pivot writes hosts.toml itself,
+// and puts this block in.
 // --self-to also places this binary, for a container that runs the actions.
 // A document that cannot give the file (missing or invalid) leaves an EMPTY
 // file, which install refuses: no node acks local-only, while the other
@@ -56,11 +61,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -129,8 +136,9 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	}
 	data, err := api.configMapData(ctx, c.namespace, c.name)
 	var body []byte
+	var hosts map[string][]byte
 	if err == nil {
-		if body, err = Render(data, []byte(c.rewrites)); err != nil {
+		if body, hosts, err = renderBoth(data, []byte(c.rewrites)); err != nil {
 			err = fmt.Errorf("ConfigMap %s/%s: %w", c.namespace, c.name, err)
 		}
 	}
@@ -144,8 +152,16 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		return append(evidence, fmt.Sprintf("wrote an EMPTY %s: %v; install refuses it, so no node acks local-only", c.to, err)), nil
 	}
 	sum := sha256.Sum256(body)
-	return append(evidence, fmt.Sprintf("wrote %s from %s/%s: every name pulls from the local registry only (sha256 %s)",
-		c.to, c.namespace, c.name, hex.EncodeToString(sum[:]))), nil
+	evidence = append(evidence, fmt.Sprintf("wrote %s from %s/%s: every name pulls from the local registry only (sha256 %s)",
+		c.to, c.namespace, c.name, hex.EncodeToString(sum[:])))
+	for _, name := range slices.Sorted(maps.Keys(hosts)) {
+		file := filepath.Join(filepath.Dir(c.to), name+".hosts.toml")
+		if err := write(file, hosts[name], 0o644); err != nil {
+			return nil, err
+		}
+		evidence = append(evidence, fmt.Sprintf("wrote %s: the hosted and proxy project rules of %s for containerd", file, name))
+	}
+	return evidence, nil
 }
 
 // action parses the flags of an action on a node's file and runs it.
@@ -173,14 +189,27 @@ func action(name string, args []string, stderr io.Writer) ([]string, error) {
 // Render returns the node registry file of the variables document data once
 // the region consumes its own registry, with no Dragonfly proxy.
 func Render(data map[string]string, hostedRewrites []byte) ([]byte, error) {
+	body, _, err := renderBoth(data, hostedRewrites)
+	return body, err
+}
+
+// renderBoth is Render, and for each name of hostedRewrites the local
+// registry's block of hosts.toml with that name's rules.
+func renderBoth(data map[string]string, hostedRewrites []byte) ([]byte, map[string][]byte, error) {
 	v, err := upstream.FromMap(data)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if len(hostedRewrites) == 0 {
-		hostedRewrites = nil
+	v = v.Flipped()
+	body, err := v.RegistriesYAML("", hostedRewrites)
+	if err != nil {
+		return nil, nil, err
 	}
-	return v.Flipped().RegistriesYAML("", hostedRewrites)
+	hosts, err := v.HostedHosts(hostedRewrites)
+	if err != nil {
+		return nil, nil, err
+	}
+	return body, hosts, nil
 }
 
 // Keep copies the node's own file to node+Kept with its mode, or an empty
