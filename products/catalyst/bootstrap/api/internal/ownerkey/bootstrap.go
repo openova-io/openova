@@ -22,7 +22,7 @@ const (
 
 // DepsOf wires the route to the platform. Each request asks for its own ops,
 // because the operations of one Ops share the client that its Read found.
-func DepsOf(ops func() cutoverreconcile.Ops, core func() (kubernetes.Interface, error), store func() *openbao.Client, bus func() *audit.Bus) Deps {
+func DepsOf(ops func() cutoverreconcile.Ops, core func() (kubernetes.Interface, error), run RunNow, store func() *openbao.Client, bus func() *audit.Bus) Deps {
 	return Deps{
 		Status: func(ctx context.Context) (map[string]string, error) { return ops().Read(ctx) },
 		Bootstrap: func(ctx context.Context) (map[string][]byte, error) {
@@ -50,7 +50,7 @@ func DepsOf(ops func() cutoverreconcile.Ops, core func() (kubernetes.Interface, 
 			_, err := o.Fire(ctx)
 			return err
 		},
-		Replacement: cronReplacement{core},
+		Replacement: cronReplacement{core, run},
 		Cloud:       func(context.Context) (Cloud, error) { return Cloud{}, errors.New("no cloud is wired") },
 		Pages:       func(context.Context, string) Pages { return Pages{} },
 		Audit: func(ctx context.Context, ev audit.Event) {

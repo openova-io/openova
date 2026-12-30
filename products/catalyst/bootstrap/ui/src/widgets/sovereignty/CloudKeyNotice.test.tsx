@@ -5,8 +5,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { FakeEventSource } from '@/test/fakeEventSource'
+import { resetLiveStreams } from '@/lib/liveStream'
 import { NotificationBell, NotificationProvider } from '@/shared/ui/notifications'
 
 vi.mock('@/shared/lib/detectMode', () => ({ DETECTED_MODE: { mode: 'sovereign', sovereignFQDN: 'sov.example.test' } }))
@@ -250,6 +252,64 @@ describe('while a replacement runs', () => {
     serve(viewOf({ state: 'replacing', waiting: { since: OFF } }))
     draw(<CloudKeyNotice />)
     expect((await screen.findByTestId('cloud-key-waiting')).textContent).toMatch(/next pass/)
+  })
+})
+
+describe('what makes the console read the state again', () => {
+  let undo: () => void
+  beforeEach(() => {
+    undo = FakeEventSource.install()
+  })
+  afterEach(() => {
+    cleanup()
+    resetLiveStreams()
+    undo()
+  })
+  const reads = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/v1/sovereign/cloud-key')).length
+  /** Serves the view of the moment, the id of this Sovereign and a session of the Sovereign. */
+  const follow = (current: () => unknown) =>
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/sovereign/self')) return answer(200, { deploymentId: 'dep-1', sovereignFQDN: 'sov.example.test' })
+      if (url.endsWith('/v1/whoami')) return answer(200, {})
+      return answer(200, current())
+    })
+
+  it('is the status of the cutover and a run of the replacement, and no other object', async () => {
+    let view = viewOf({ notice: notice('no-api') })
+    follow(() => view)
+    draw(<><CloudKeyNotice /><CloudKeyReminder /></>)
+    await screen.findByTestId('cloud-key-reminder')
+    await waitFor(() => expect(FakeEventSource.live()).toHaveLength(1))
+    const es = FakeEventSource.live()[0]!
+    expect(decodeURIComponent(es.url)).toContain('/sovereigns/dep-1/k8s/stream?kinds=configmap,job')
+    act(() => es.open())
+    const say = (kind: string, name: string, namespace = 'catalyst') =>
+      act(() => es.emit('message', { cluster: 'dep-1', kind, type: 'MODIFIED', object: { metadata: { name, namespace } }, at: 'now' }))
+    const settle = () => act(() => new Promise<void>((done) => setTimeout(done, 400)))
+    const before = reads()
+
+    say('configmap', 'another')
+    say('configmap', 'self-sovereign-cutover-status', 'elsewhere')
+    say('job', 'credential-rotation-1')
+    await settle()
+    expect(reads()).toBe(before)
+
+    say('configmap', 'self-sovereign-cutover-status')
+    await settle()
+    expect(reads()).toBe(before + 1)
+
+    view = viewOf({ state: 'settled' })
+    say('job', 'cloud-key-replacement-manual-1767081600')
+    await waitFor(() => expect(screen.queryByTestId('cloud-key-reminder')).toBeNull())
+    expect(reads()).toBe(before + 2)
+  })
+
+  it('is nothing while nothing is open: no stream stands', async () => {
+    follow(() => viewOf({ state: 'settled' }))
+    draw(<CloudKeyNotice />)
+    await waitFor(() => expect(reads()).toBe(1))
+    await act(() => new Promise<void>((done) => setTimeout(done, 100)))
+    expect(FakeEventSource.instances).toHaveLength(0)
   })
 })
 

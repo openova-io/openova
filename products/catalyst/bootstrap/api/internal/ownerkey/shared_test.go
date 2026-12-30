@@ -193,7 +193,7 @@ func TestAKeyAfterTheCutoverWithoutANotice(t *testing.T) {
 }
 
 func TestDepsWithoutACloudAreNoKey(t *testing.T) {
-	d := DepsOf(nil, nil, nil, nil)
+	d := DepsOf(nil, nil, nil, nil, nil)
 	if _, err := d.Cloud(context.Background()); err == nil {
 		t.Error("a cloud that is not wired is no error")
 	}

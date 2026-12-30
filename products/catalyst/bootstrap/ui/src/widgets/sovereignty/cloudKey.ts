@@ -8,9 +8,11 @@
  */
 
 import { useCallback, useSyncExternalStore } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { UNCHANGED, useLiveQuery, type K8sStreamEvent } from '@/lib/useLiveQuery'
 import { API_BASE } from '@/shared/config/urls'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
+import { SELF_QUERY_KEY, fetchSovereignSelf } from '@/shared/lib/sovereignSelf'
 
 export interface CloudKeyNoticeData {
   reason: string
@@ -100,8 +102,21 @@ export function parseCloudKeyView(raw: unknown): CloudKeyView | null {
 /* ── The query ──────────────────────────────────────────────────── */
 
 const QUERY_KEY = ['sovereign', 'cloud-key'] as const
-/** While something is open its state is read again this often; else only when the page gets the focus. */
-const OPEN_REFETCH_MS = 20_000
+/** Where the state changes: the status of the cutover and the runs that replace the key. */
+const STATE_KINDS = ['configmap', 'job'] as const
+const NO_KINDS = [] as const
+const STATE_NAMESPACE = 'catalyst'
+const STATUS_CONFIGMAP = 'self-sovereign-cutover-status'
+const REPLACEMENT_RUN = 'cloud-key-replacement-'
+
+/** While something is open an object of STATE_KINDS that holds the state makes the console read it again. */
+const isOpen = (v: CloudKeyView | null | undefined): boolean => !!v && (v.notice !== null || ['replacing', 'disabled'].includes(v.state))
+
+function holdsState(ev: K8sStreamEvent): boolean {
+  const meta = ev.object.metadata as { name?: string; namespace?: string } | undefined
+  if (meta?.namespace !== STATE_NAMESPACE || !meta.name) return false
+  return ev.kind === 'configmap' ? meta.name === STATUS_CONFIGMAP : ev.kind === 'job' && meta.name.startsWith(REPLACEMENT_RUN)
+}
 
 async function readCloudKey(): Promise<CloudKeyView | null> {
   const resp = await fetch(`${API_BASE}/v1/sovereign/cloud-key`, {
@@ -123,12 +138,17 @@ export interface CloudKeyQuery {
 
 /** The state of the cloud key, for the owner of a Sovereign; null for everybody else and on the parent. */
 export function useCloudKey(): CloudKeyQuery {
-  const { data, isError, refetch } = useQuery({
+  const sovereign = DETECTED_MODE.mode === 'sovereign'
+  const open = isOpen(useQueryClient().getQueryData<CloudKeyView | null>(QUERY_KEY))
+  const self = useQuery({ queryKey: SELF_QUERY_KEY, queryFn: fetchSovereignSelf, enabled: sovereign && open, staleTime: Infinity, retry: false })
+  // With nothing open it depends on no stream: it is read on a mount and when the page gets the focus.
+  const { data, isError, refetch } = useLiveQuery<CloudKeyView | null>({
     queryKey: QUERY_KEY,
     queryFn: readCloudKey,
-    enabled: DETECTED_MODE.mode === 'sovereign',
-    refetchOnWindowFocus: 'always',
-    refetchInterval: (q) => (q.state.data?.notice || ['replacing', 'disabled'].includes(q.state.data?.state ?? '') ? OPEN_REFETCH_MS : false),
+    sovereignId: self.data?.deploymentId ?? '',
+    kinds: open ? STATE_KINDS : NO_KINDS,
+    reduce: (_, ev) => (holdsState(ev) ? undefined : UNCHANGED),
+    enabled: sovereign,
   })
   const refresh = useCallback(() => void refetch(), [refetch])
   return { view: data ?? null, unreadable: isError, refresh }

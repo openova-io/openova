@@ -342,7 +342,7 @@ func TestDepsOf(t *testing.T) {
 			Read: func(context.Context) (map[string]string, error) { calls = append(calls, "read"); return nil, readErr },
 			Fire: func(context.Context) (bool, error) { calls = append(calls, "fire"); return false, nil },
 		}
-	}, func() (kubernetes.Interface, error) { return client, nil }, func() *openbao.Client { return nil }, func() *audit.Bus { return nil })
+	}, func() (kubernetes.Interface, error) { return client, nil }, nil, func() *openbao.Client { return nil }, func() *audit.Bus { return nil })
 	ctx := context.Background()
 	if d.Store() != nil {
 		t.Error("a store that is not wired is not nil")

@@ -311,16 +311,13 @@ func TestTheAddressesAreHTTPS(t *testing.T) {
 	}
 }
 
-// TestTheRunIsMadeFromTheCronJob: the Job carries the labels that admission
-// asks for and belongs to the CronJob; a run that works is seen, one that has
-// ended or belongs to another CronJob is not.
+// TestTheRunIsMadeFromTheCronJob: a start asks for one run of the CronJob; a
+// run that works is seen, one that has ended or belongs to another CronJob is
+// not. What the Job carries is held by TestTheKeyReplacementRunsFromItsCronJob
+// of package handler.
 func TestTheRunIsMadeFromTheCronJob(t *testing.T) {
 	ctx := context.Background()
 	cron := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Namespace: "catalyst", Name: "cloud-key-replacement", UID: "u1"}}
-	cron.Spec.JobTemplate.Labels = map[string]string{"app.kubernetes.io/managed-by": "flux"}
-	cron.Spec.JobTemplate.Annotations = map[string]string{"note": "x"}
-	limit := int64(7)
-	cron.Spec.JobTemplate.Spec.ActiveDeadlineSeconds = &limit
 	run := func(name, owner string, ended bool) *batchv1.Job {
 		j := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "catalyst", Name: name, OwnerReferences: []metav1.OwnerReference{{Kind: "CronJob", Name: owner}}}}
 		if ended {
@@ -329,33 +326,35 @@ func TestTheRunIsMadeFromTheCronJob(t *testing.T) {
 		return j
 	}
 	client := fake.NewSimpleClientset(cron, run("old", "cloud-key-replacement", true), run("other", "credential-rotation", false))
-	c := cronReplacement{func() (kubernetes.Interface, error) { return client, nil }}
+	var asked []string
+	var refusal error
+	runNow := func(_ context.Context, ns, name string) error {
+		asked = append(asked, ns+"/"+name)
+		return refusal
+	}
+	c := cronReplacement{func() (kubernetes.Interface, error) { return client, nil }, runNow}
 	if running, err := c.Running(ctx); err != nil || running {
 		t.Fatalf("running %v, %v", running, err)
 	}
-	if err := c.Start(ctx); err != nil {
+	if err := c.Start(ctx); err != nil || !reflect.DeepEqual(asked, []string{"catalyst/cloud-key-replacement"}) {
+		t.Fatalf("asked for %v, %v", asked, err)
+	}
+	if _, err := client.BatchV1().Jobs("catalyst").Create(ctx, run("new", "cloud-key-replacement", false), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
-	}
-	jobs, err := client.BatchV1().Jobs("catalyst").List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/managed-by=flux"})
-	if err != nil || len(jobs.Items) != 1 {
-		t.Fatalf("%d runs with the label of the template, %v", len(jobs.Items), err)
-	}
-	job := jobs.Items[0]
-	if job.Annotations["note"] != "x" || job.Annotations["cronjob.kubernetes.io/instantiate"] != "manual" ||
-		len(job.OwnerReferences) != 1 || job.OwnerReferences[0].UID != "u1" || *job.Spec.ActiveDeadlineSeconds != limit {
-		t.Errorf("%+v", job)
 	}
 	if running, err := c.Running(ctx); err != nil || !running {
 		t.Errorf("the run is not seen: %v, %v", running, err)
 	}
-	if len(cron.Spec.JobTemplate.Labels) != 1 {
-		t.Error("the template was changed")
+	refusal = errors.New("refused")
+	if err := c.Start(ctx); !errors.Is(err, refusal) {
+		t.Errorf("a refused start: %v", err)
 	}
-	none := cronReplacement{func() (kubernetes.Interface, error) { return fake.NewSimpleClientset(), nil }}
-	if err := none.Start(ctx); !errors.Is(err, ErrNoReplacement) {
-		t.Errorf("no CronJob: %v", err)
+	asked = nil
+	none := cronReplacement{func() (kubernetes.Interface, error) { return fake.NewSimpleClientset(), nil }, runNow}
+	if err := none.Start(ctx); !errors.Is(err, ErrNoReplacement) || asked != nil {
+		t.Errorf("no CronJob: %v, asked for %v", err, asked)
 	}
-	broken := cronReplacement{func() (kubernetes.Interface, error) { return nil, errors.New("x") }}
+	broken := cronReplacement{func() (kubernetes.Interface, error) { return nil, errors.New("x") }, runNow}
 	if _, err := broken.Running(ctx); err == nil {
 		t.Error("no cluster is no error")
 	}

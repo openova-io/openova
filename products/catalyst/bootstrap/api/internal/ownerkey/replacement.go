@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -17,7 +18,6 @@ import (
 const (
 	replacementNamespace = "catalyst"
 	replacementCronJob   = "cloud-key-replacement"
-	fromCronJobLabel     = "catalyst.openova.io/from-cronjob"
 )
 
 // ErrNoReplacement: this Sovereign has no job that replaces the cloud key.
@@ -31,8 +31,27 @@ type Replacement interface {
 	Start(ctx context.Context) error
 }
 
+// RunNow makes one Job from a CronJob: the act behind "Run now".
+type RunNow func(ctx context.Context, namespace, cronJob string) error
+
+// RunNowBy is RunNow by the platform's one function that makes a Job from a
+// CronJob. A run made in the same second is the run that was asked for.
+func RunNowBy(client func() (dynamic.Interface, error), create func(ctx context.Context, dyn dynamic.Interface, namespace, cronJob string, now time.Time) (string, error)) RunNow {
+	return func(ctx context.Context, namespace, cronJob string) error {
+		dyn, err := client()
+		if err != nil {
+			return err
+		}
+		if _, err := create(ctx, dyn, namespace, cronJob, time.Now().UTC()); !apierrors.IsAlreadyExists(err) {
+			return err
+		}
+		return nil
+	}
+}
+
 type cronReplacement struct {
 	core func() (kubernetes.Interface, error)
+	run  RunNow
 }
 
 func (c cronReplacement) cronJob(ctx context.Context) (kubernetes.Interface, *batchv1.CronJob, error) {
@@ -67,27 +86,12 @@ func (c cronReplacement) Running(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-// Start does what `kubectl create job --from=cronjob` does: the labels of the
-// template are what the admission policy lets a Job in by, and the owner
-// reference puts the run into the history of the CronJob and removes it with it.
+// Start starts one run of the CronJob, as "Run now" does.
 func (c cronReplacement) Start(ctx context.Context) error {
-	client, cron, err := c.cronJob(ctx)
-	if err != nil {
+	if _, _, err := c.cronJob(ctx); err != nil {
 		return err
 	}
-	template := cron.Spec.JobTemplate
-	labels, annotations := map[string]string{}, map[string]string{}
-	maps.Copy(labels, template.Labels)
-	maps.Copy(annotations, template.Annotations)
-	labels[fromCronJobLabel] = cron.Name
-	annotations["cronjob.kubernetes.io/instantiate"] = "manual"
-	if _, err := client.BatchV1().Jobs(replacementNamespace).Create(ctx, &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: cron.Name + "-manual-", Namespace: replacementNamespace, Labels: labels, Annotations: annotations,
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "CronJob", Name: cron.Name, UID: cron.UID}},
-		},
-		Spec: template.Spec,
-	}, metav1.CreateOptions{}); err != nil {
+	if err := c.run(ctx, replacementNamespace, replacementCronJob); err != nil {
 		return fmt.Errorf("start a run of %s: %w", replacementCronJob, err)
 	}
 	return nil
