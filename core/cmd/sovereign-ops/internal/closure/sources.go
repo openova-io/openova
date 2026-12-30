@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/fluxsource"
+	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
 
@@ -97,8 +99,45 @@ func (s *sources) at(name, repo string) (places, error) {
 // of returns the places a is read at, and whether they are those of another
 // registry than --from. An artifact whose source nothing names is refused with
 // errNoSource, before a request: the origin answers for the path of another
-// registry's artifact only that it has none.
+// registry's artifact only that it has none. An image the release says to fetch
+// at its origin is never read at the parent registry (fetched).
 func (s *sources) of(a release.Artifact, from *registry, releasePath string) (places, bool, error) {
+	ps, public, err := s.placesOf(a, from, releasePath)
+	if err == nil && a.Fetch == release.FetchOrigin {
+		return s.fetched(a, ps, public)
+	}
+	return ps, public, err
+}
+
+// fetched are the places of an image the release says to fetch at its origin:
+// never the parent registry, which does not carry it, neither as --from nor as
+// a place of a registry; when no other place is left, its source alone. A
+// registry of an installation, which holds the whole release, gives it as every
+// other.
+func (s *sources) fetched(a release.Artifact, ps places, public bool) (places, bool, error) {
+	atParent := func(p place) bool { return imageorigin.IsParent(fluxsource.ParentRegistry, p.reg.host) }
+	if !slices.ContainsFunc(ps, atParent) {
+		return ps, public, nil
+	}
+	if ps = slices.DeleteFunc(slices.Clone(ps), atParent); len(ps) > 0 {
+		return ps, true, nil
+	}
+	if s == nil {
+		return nil, false, fmt.Errorf("%w: the parent registry does not carry it, and without --proxy-projects its repository at %s is not known", errNoSource, a.Source)
+	}
+	if a.Source == "" || imageorigin.IsParent(fluxsource.ParentRegistry, a.Source) {
+		return nil, false, fmt.Errorf("%w: the parent registry does not carry it, and the release records no other source for it", errNoSource)
+	}
+	r, err := s.registry("https://" + a.Source)
+	if err != nil {
+		return nil, false, err
+	}
+	_, repo := s.proxied(a)
+	return places{{r, repo}}, true, nil
+}
+
+// placesOf is the rule of type sources for every artifact.
+func (s *sources) placesOf(a release.Artifact, from *registry, releasePath string) (places, bool, error) {
 	here := places{{from, a.Path}}
 	if s == nil {
 		return here, false, nil

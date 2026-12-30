@@ -79,7 +79,7 @@ func chartCheck(ctx context.Context, args []string, stderr io.Writer, d deps) ([
 			problems = append(problems, err.Error())
 		}
 	}
-	arts, problems := resolveAll(ctx, d, images, m.path, m.source, release.KindImage, nil, problems)
+	arts, problems := resolveAll(ctx, d, m, images, m.path, release.KindImage, nil, problems)
 	if len(problems) > 0 {
 		sort.Strings(problems)
 		return nil, fmt.Errorf("the release cannot take the chart %s, %d problems:\n  %s", chart.Name, len(problems), strings.Join(problems, "\n  "))

@@ -1,0 +1,19 @@
+{{- /*
+The account of the products' door (SEC-635). It has no Role and no binding: its
+two rights are the two routes of catalyst-api that admit it for the products of
+the value productDoor, and nothing in the cluster. No Pod mounts its token; a
+token is asked for one product, by its audience, and ends by itself. It exists
+only where a product is listed. The guard tools/guards/cmd/product-rights fails
+on any binding or fixed token. Helm only: the raw Kustomize copy lists no
+product, so templates/kustomization.yaml does not list this file.
+*/ -}}
+{{- if .Values.productDoor.products }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: catalyst-product-door
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: catalyst-product-door
+automountServiceAccountToken: false
+{{- end }}
