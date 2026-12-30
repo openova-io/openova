@@ -2,6 +2,7 @@
 
 Status: Accepted
 Date: 2026-11-24
+Superseded in part by: ADR-0063: the last sentence of R1, which gate check measures the numbers. The numbers stay in force.
 Unfreezes: topology-continuum
 Unfreezes: application-controller
 Unfreezes: topology-region-git-layout

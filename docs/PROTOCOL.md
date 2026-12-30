@@ -278,7 +278,7 @@ flowchart TD
 4. **Refuse, don't reclaim** (Cause 3): flip `provisioner.go:1997-2021` — when over-quota AND any non-wiped deployment exists, **REFUSE the fire** with a named error; destructive reclaim is never in-band at fire time. Protect-set seeds from the §5.0 repo-tracked list AND cross-checks **live cloud inventory** (Huawei ECS/VPC API), never the in-memory deployments store alone (#4675: false-empty store = production deleted). Close #4675 with this.
 5. **Wipe gate**: `POST /deployments/{id}/wipe` additionally requires UAT-evidence-extracted OR another-converged-env-exists proof (beyond the existing `wipeMinLifeProtection`).
 6. **Pre-fire evidence line** in the session log: `PRE-FLIGHT PASS vpc=X/5 evs=Y/400 eip=Z free` — its absence in `docs/sessions/` on any fire is a protocol violation (grep-auditable; today's count: zero hits, ~20 fires).
-7. **Mothership image-path gate** (check 7, #6778): `prov-preflight.sh` refuses to fire unless every image a fresh Sovereign pulls resolves tag -> index -> `linux/amd64` child -> config blob along the path the NODE uses — the `registries.yaml` mirror table parsed from `infra/providers/huawei/main.tf` (on kom4dc the bastion EIP, not the public `harbor.openova.io`, which answers differently) — with the image set built from the repo (`scripts/check-mothership-proxy-image-path.sh`). Quota headroom and health endpoints say nothing about a damaged proxy-cache entry: hw306 and hw307 (2026-09-02) were fired on 13/13 green while the CNPG child manifest was 404. Since SOV-132 a node has no public fallback (`--disable-default-registry-endpoint`), so every miss FAILS, and the walk reads every layer by HEAD with the node's own robot login (2026-11-20: a list built from chart defaults, no layer read and an anonymous read had passed 93 images while 36 were missing from the list, 25 cache entries were damaged and two first-party pins were absent from the origin). The list is what a fresh install applies — every kit release with the kit's values, the raw manifests of `clusters/_template` with their `images:` overrides, k3s's own images, the Phase-0 pulls — and a blob not cached yet is re-read for up to 10 minutes. A DAMAGED CACHE ENTRY is repaired registry-side (SOV-162), a first-party image MISSING AT THE ORIGIN is warmed for the ref (`warmup-bastion-harbor.yaml`, by hand); the cut checks the same first-party list (check 5 of `scripts/check-train-coherent.sh`). Evidence line: `IMAGE-PATH PASS <n> images resolved through the origin (index+child+config+layers)`, written next to `PRE-FLIGHT PASS`; a red result is fixed by purging the cache entry as Harbor admin, never by firing anyway.
+7. **Mothership image-path gate** (check 7, #6778): `prov-preflight.sh` refuses to fire unless every image a fresh Sovereign pulls resolves tag -> index -> `linux/amd64` child -> config blob along the path the NODE uses — the `registries.yaml` mirror table parsed from `infra/providers/huawei/main.tf` (on kom4dc the bastion EIP, not the public `harbor.openova.io`, which answers differently) — with the image set built from the repo, or, with `PREFLIGHT_RELEASE=<candidate id>`, read from the list signed with that candidate, which is refused when its signature or its release does not fit (`scripts/check-mothership-proxy-image-path.sh`). Quota headroom and health endpoints say nothing about a damaged proxy-cache entry: hw306 and hw307 (2026-09-02) were fired on 13/13 green while the CNPG child manifest was 404. Since SOV-132 a node has no public fallback (`--disable-default-registry-endpoint`), so every miss FAILS, and the walk reads every layer by HEAD with the node's own robot login (2026-11-20: a list built from chart defaults, no layer read and an anonymous read had passed 93 images while 36 were missing from the list, 25 cache entries were damaged and two first-party pins were absent from the origin). The list is what a fresh install applies — every kit release with the kit's values, the raw manifests of `clusters/_template` with their `images:` overrides, k3s's own images, the Phase-0 pulls — and a blob not cached yet is re-read for up to 10 minutes. A DAMAGED CACHE ENTRY is repaired registry-side (SOV-162), a first-party image MISSING AT THE ORIGIN is warmed for the ref (`warmup-bastion-harbor.yaml`, by hand); the cut checks the same first-party list (check 5 of `scripts/check-train-coherent.sh`). Evidence line: `IMAGE-PATH PASS <n> images resolved through the origin (index+child+config+layers)`, written next to `PRE-FLIGHT PASS`; a red result is fixed by purging the cache entry as Harbor admin, never by firing anyway.
 
 ---
 
@@ -550,3 +550,102 @@ Every ticket carries these lines at its head, word for word.
 23. Never open, search or quote any repository other than the platform repository.
 24. Never wait with `sleep`. The finish step "checks" has the one command that waits. While your pull request waits for its checks, do no other work.
 25. Do not open a pull request with the trailer `Work-Package: PLAN`. Only the architect does.
+
+## 12. How a task is delivered: from an issue to a validated installation
+
+Agreed on 30 December 2026 between the session that runs this repository's pipeline and a second session that measured it from outside and read how others build with many agents. The founder ordered both: "this is our factory pipeline". This section is for every repository of the portfolio, not only this one; section 12.7 says what another repository takes from it. Where this section and section 11 differ, this section holds: the marker file of 11.3 step 6 is replaced by 12.2 step 6, and the merge of 11.3 step 8 by 12.2 step 4.
+
+### 12.1 What was measured
+
+Counted over the 48 hours to 30 December 2026, 15:00 (UTC+4), in this repository.
+
+| Fact | Number |
+|---|---|
+| Pull requests merged | 83, of them 33 that only booked work or changed the plan |
+| Opened to merged | median 1.6 hours, 90 % within 6.1 hours |
+| Open pull requests | 310 |
+| Check jobs of the merged pull requests' last heads | 3,891 jobs, 354 job hours from first pending to end (waiting in line included, earlier rounds not counted), over 81 of the merged pull requests; a round took 46 minutes in the middle |
+| The largest single job | the tree guards: 26 minutes, run whole for every change |
+| The long install tests before every merge | 45 to 49 minutes and 21 minutes |
+| Check machines | one at load 55 on 16 cores while another stood 82 % idle: a round was bound to one machine |
+| Tokens of one session and its agents, by kind of work | 3,273 million in all; writing code 693 million; joining finished work with a moved main 602 million; second reads 363 million. All tokens are counted (written, new input and re-read context, which is most of the sum), sorted by the words of each agent's short title |
+| Second reads that named a must-fix | 57 of 80 result files, also four of five reads of joined ordinary batches. This row covers a longer time (since 27 December) and is a rough count by the words of the files, made by the session that runs the pipeline |
+| Points not validated on an installation | 4,943 of 4,959: nothing was deployed after a merge |
+
+The conclusion both sessions share: work waited, waiting made joining, and joining cost almost as much as writing. Checks were added one by one and the whole path was never measured.
+
+### 12.2 The steps
+
+| # | Step | The rule |
+|---|---|---|
+| 1 | **A task begins as an issue.** | One issue is one task is one pull request. A program makes the plan row from the issue (identifier, points, order); nobody writes a row by hand or by a pull request. What a public issue may not say stands in an issue of the private repository. The rows that stand are not moved. |
+| 2 | **Before a push: two minutes.** | Format, lint and tests of the changed module, and the guard against names. That guard is not optional in a public repository: a pushed branch is published. No longer run before a push: the whole guard set and the long self-tests. The round runs them. |
+| 3 | **One round.** | The checks the change affects, each on any check machine that has room. No check runs twice and none is lost. The long install tests are not part of it. |
+| 4 | **Merge at the minute of green.** | The runner merges, not a person. A change is tested on the main it lands on, so two changes that are green alone cannot turn main red together. At most two rounds per task; a third means the task is cut smaller. A hold exists only while a second reader is at work. |
+| 5 | **A second reader only where a mistake is costly.** | Keys, access, data, money, and what cannot be undone: every change is read by an independent reader who tries to refute it. Ordinary work: one read per joined batch, none per single change. A reader reads at most twice; a third read means the task is cut smaller. Nothing merges with a must-fix open. |
+| 6 | **The merge books the task.** | The merge commit carries `Work-Package: <ID>` or `Repair-Task: <ID>`. A program books the row from it. There is no second pull request for the booking. |
+| 7 | **After the merge: built and deployed.** | The images of the changed parts are built and signed on the one release machine, per batch of merges, without a hand. One standing installation takes each release in place through its own mirror, which is the path a customer's installation takes. |
+| 8 | **The task closes on the installation.** | The issue closes when the automatic user walk for it passes on the standing installation. "Done" means that, never "merged". |
+| 9 | **Every night: from zero.** | One fresh installation, with its cutover, runs every test. A test red there that the pull request's round had left out is counted by name. The long install tests run on main after each batch; a red one names its culprit, the runner reverts it, and no release is cut from a red main. |
+| 10 | **The pipeline learns in both directions.** | A mistake seen twice becomes an automatic check with the repair in its error text, and the rule text is cut by as much. A check that was red without a fault twice is repaired or removed the same day. No check goes away unless another catches the same fault. |
+
+### 12.3 What stays in front of the merge, and why
+
+- **The guard against names** (`installation-literals`), before every push: the repository is public under a confidentiality agreement.
+- **Release-owned lines** (11.4): no pull request changes a chart `version:`, a pin or an image tag line. A change that raises a product's `appVersion` is the one case a check must allow: the image is built after the merge.
+- **The guards that stand where a human reviewer would**: no NodePort, no new polling, no moving tag, no baseline raised, the shape of the API. The authors are agents, many at once, and they write plausible code fast.
+- **Agents write; the runner merges.** Pull-request code never runs where the merge right or the signing key is held.
+
+### 12.4 What was dropped on 30 December
+
+| Dropped | Because |
+|---|---|
+| A pull request that only books merged work | The merge commit already says it (step 6). It was 40 % of all merges, each with a round of its own (about 14 checks, the 26-minute tree guards among them); its cost was the number of merges and the main it moved under every waiting change. |
+| The long run before a push for ordinary work | It repeated the round and cost 35 to 50 minutes per push. |
+| A fixed limit of check rounds at once | The machines' load decides, not a number. |
+| One merge at a time, each after a hand look at a shared machine | Nothing of this repository's main is applied there. |
+| A round bound to one machine | It left machines idle beside a full one. |
+| The long install tests before every merge | Once per batch on main finds the same fault and names the culprit (step 9). |
+| A baseline that must be rewritten exactly by every change that shrinks a count | Two such changes always conflicted in one number. A lower count passes; main lowers the baseline. |
+| A second reader for every single ordinary change | See step 5; whether that was right is measured (12.5). |
+
+Not taken now: a new cluster for builds. Sixteen machines stood partly idle; the queue was the limit, not the count. It is reopened only by the waiting-time number in 12.5.
+
+### 12.5 The measures
+
+The same two scripts that gave 12.1 are run again on 6 January 2027 and after every later change of this section. Both numbers are shown, before and after, also when they are bad. The week before 6 January holds a holiday: the comparison is per merged pull request, never by totals.
+
+| Measure | 30 December | The step has failed if, a week after it is in |
+|---|---|---|
+| Tokens per merged pull request that carries code | 65 million (3,273 million over 50) | it is still over 50 million |
+| Share of the agents' tokens spent on joining with a moved main, always shown with the number of finished, unmerged pull requests of that day (a smaller pile lowers this share by itself) | 18 % (602 of 3,273 million), 310 open | it is still over 10 % |
+| Opened to merged, median | 1.6 hours | it is still over one hour |
+| Faults found after the merge, per 50 merged pull requests | being counted this week | it is higher than before |
+| Tests the selection left out that were red in the nightly run | being counted this week | any such test is not added to the selection the same day |
+| A check's wait from ready to started | not yet measured | median over 2 minutes or 90 % over 10 minutes: with idle machines the queue is wrong, with busy machines they must grow |
+
+### 12.6 What is in force and what is being built
+
+| Step | State on 30 December 2026 | Plan row |
+|---|---|---|
+| 1 issue first, row by a program | being built; until then a row is added by a plan change | FND-668 |
+| 2 two minutes before a push | in force for ordinary work by the session's own tool; one command in this repository being built | FND-667 |
+| 3 any free machine | being built | FND-662 |
+| 4 merge at green | in force by a loop that watches one head; the runner's own queue being built | FND-666 |
+| 5 second reader | in force | |
+| 6 the merge books | being built; until then one booking pull request a day | FND-665 |
+| 7 built and deployed after the merge | being built; image builds return when the registry's store has moved | FND-669, FND-670 |
+| 8 the walk closes the task | being built | FND-670 |
+| 9 nightly from zero; long tests on main | being built | FND-663, FND-671 |
+| 10 learning | in force; first cases: FND-664, FND-672, FND-673 | |
+
+### 12.7 For another repository of the portfolio
+
+A product's session takes the steps that do not need this repository's runner, and measures itself the same way:
+
+1. An issue per task; the pull request names it; the issue closes when a user walk passes on what the product's user runs (its running environment, or for an app the installed app on a phone), not at the merge.
+2. Two minutes before a push; one round on the product's own pipeline; merge at green without a person in between.
+3. A second reader only for keys, access, data, money and what cannot be undone.
+4. No pull request whose only content is a record of another pull request.
+5. A mistake seen twice becomes a check; a check red without a fault twice is repaired or removed.
+6. Count three numbers once a week and show them also when they are bad: opened to merged, tokens per merged pull request that carries code, faults found after the merge. The two measuring scripts take any repository and any session's records; where they lie is named in the sessions' shared notes.

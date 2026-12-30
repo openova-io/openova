@@ -29,26 +29,27 @@ token). Detects via `helm release secret label status=deployed` +
 Ready=Unknown for >threshold. The job never writes the spec of a release:
 what is wanted has one writer, and the intent lock refuses any other.
 
-(B) TBD-A66 / ISSUE #1989 — slow secondary CP apiserver-flap recovery
-    -----------------------------------------------------------------
-On embedded-etcd k3s secondary CPs (nbg1-2 / hel1-1 in the t37
-canonical walk) apiserver flaps during the bootstrap cascade. helm-
-controller completes the install — the HR's OWN
-`.status.history[0].status` transitions to "deployed" — but the
-apiserver write that flips `.status.conditions[type=Ready]` from
-Unknown → True is lost. A retry (branch A) does NOT recover
-this state because helm-controller's "is the release in storage?"
-short-circuit returns yes on the next reconcile, so it never re-
-evaluates Ready.
-
-Recovery: direct status-subresource patch flipping Ready=True, stamped
-with `stuck-hr-recovery.openova.io/auto-corrected-at=<RFC3339>` for
-audit + idempotency.
+(B) TBD-A66 / ISSUE #1989 — lost write of the Ready condition
+    ---------------------------------------------------------
+helm-controller completes the install, but the apiserver on a slow
+secondary CP loses the write that flips Ready from Unknown to True. The
+release looks the same as in (A), and the recovery is the same request.
+This job once wrote Ready=True into the status here. That reported a
+success nobody had measured, so it is gone: helm-controller compares the
+release with its storage and writes the condition itself.
 
 The primary mitigation (extended leader-election lease durations +
 memory headroom in values.yaml) reduces the frequency of the trigger.
 This CronJob is the recovery safety net: every 2 minutes it scans every
-HelmRelease in the cluster and applies whichever branch matches.
+HelmRelease in the cluster. A release that a person suspended is left
+alone.
+
+LIMIT: a release with spec.kubeConfig (an Application that goes into a
+vCluster) keeps its Helm storage in that other cluster, which this job
+cannot read. It is skipped, and the log says why. The history in its status
+is no evidence instead: during an upgrade it still names the old revision,
+and a request at every run would clear the failure count of a release that
+is really failing.
 
 WHY A CRONJOB AND NOT A WEBHOOK / OPERATOR
 ------------------------------------------
@@ -111,25 +112,14 @@ rules:
     resources: ["helmreleases"]
     verbs: ["get", "list", "watch"]
   # Patch metadata.annotations of stuck HRs to ask helm-controller for a
-  # retry (issue #925 branch). Cluster-wide because Organization HRs live
-  # in their own namespaces. The same verb covers our audit annotation
-  # `stuck-hr-recovery.openova.io/auto-corrected-at`.
+  # retry. Cluster-wide because Organization HRs live in their own
+  # namespaces. No right on helmreleases/status: only helm-controller says
+  # that a release is Ready.
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
     verbs: ["patch"]
-  # TBD-A66 branch: patch .status.conditions.Ready directly when the
-  # HR's own .status.history[0].status proves the install completed but
-  # apiserver flap on a slow secondary CP dropped the Ready=True write.
-  # The status subresource is a separate RBAC target from the main
-  # resource — without this rule `kubectl patch --subresource=status`
-  # returns 403.
-  - apiGroups: ["helm.toolkit.fluxcd.io"]
-    resources: ["helmreleases/status"]
-    verbs: ["patch", "update"]
-  # Read Helm release secrets to confirm Status=deployed (the precondition
-  # for the issue #925 fallback branch). The TBD-A66 branch uses the HR's
-  # own .status.history[0].status instead, so secret reads aren't needed
-  # for it — but the fallback path still uses them.
+  # Read Helm release secrets to confirm Status=deployed, the precondition
+  # of a retry.
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "list"]
@@ -172,49 +162,26 @@ data:
     #!/bin/sh
     # Detect HelmReleases stuck in Ready=Unknown and recover them.
     #
-    # Two distinct stuck-state failure modes are handled:
-    #
-    # (A) Leader-election loss recovery (issue #925)
-    #     ─────────────────────────────────────────
-    #     helm-controller lost leadership mid-install. The Helm release
-    #     SECRET shows Status=deployed (storage write committed by the
-    #     previous leader) but the Ready condition was never flipped.
-    #     Fix: ask helm-controller for one retry through its annotations
-    #     requestedAt + resetAt. The spec of the release stays as it is.
-    #
-    # (B) Slow-secondary-CP apiserver-flap recovery (TBD-A66, issue #1989)
-    #     ─────────────────────────────────────────────────────────
-    #     On embedded-etcd k3s secondary CPs (nbg1-2/hel1-1 in t37 walk)
-    #     apiserver flaps during the bootstrap cascade. helm-controller
-    #     completes the install — the HR's OWN .status.history[0].Status
-    #     transitions to "deployed" — but the apiserver write that flips
-    #     .status.conditions[Ready] from Unknown → True is lost. A
-    #     retry (branch A) does NOT recover this state because
-    #     helm-controller's "is the release in storage?" short-circuit
-    #     returns yes on the next reconcile, so it never re-evaluates
-    #     Ready. The only safe recovery is a direct status-subresource
-    #     patch that flips Ready=True and stamps an audit annotation.
+    # The Helm release is deployed, but the Ready condition was never
+    # flipped: helm-controller lost its leadership mid-install (issue #925),
+    # or the apiserver lost the write (issue #1989). For both, ask
+    # helm-controller for one retry through its annotations requestedAt +
+    # resetAt. It measures the release and writes the status itself: this
+    # job writes neither the spec nor the status of a release.
     #
     # Algorithm:
     #   1. List every HelmRelease cluster-wide.
-    #   2. For each: read .status.conditions[type=Ready] + history[0].
-    #      - If Ready.status != "Unknown" → skip.
-    #      - If Ready.lastTransitionTime within threshold → skip
-    #        (still might be a real in-flight install).
-    #      - If already annotated stuck-hr-recovery.openova.io/
-    #        auto-corrected-at → skip (idempotent re-runs).
-    #   3. Decision tree:
-    #      (B) If .status.history[0].status == "deployed" → status-patch
-    #          Ready=True with audit annotation. PREFERRED branch — the
-    #          HR itself confirms install succeeded.
-    #      (A) Else fall back: read the Helm release secret in the HR's
-    #          storageNamespace. If secret label status=deployed →
-    #          ask helm-controller for a retry (issue #925 recovery).
-    #      Else skip (HR really IS still installing; not stuck).
+    #   2. Skip it if Ready is not Unknown, if it became Unknown within the
+    #      threshold (it may be a real install), if it is suspended, or if
+    #      it installs into another cluster (spec.kubeConfig), where this
+    #      job cannot read its Helm storage.
+    #   3. Read the newest Helm release secret in the HR's storageNamespace.
+    #      Ask for the retry if its status is deployed; any other status
+    #      means that Helm is still at work or that the install failed.
     #
-    # Guardrail: if more than 10 HRs would be acted on in a single run,
-    # log and exit non-zero — that signals a cluster-wide problem (real
-    # outage) where touching everything would mask the cause.
+    # Guardrail: after 10 HRs in a single run, stop, log and exit non-zero:
+    # more than that signals a cluster-wide problem (real outage) where
+    # touching everything would mask the cause.
     set -eu
     THRESHOLD_HUMAN="$(cat /config/stuck-threshold)"
     # Convert "5m" / "30s" / "1h" to seconds for date math.
@@ -225,123 +192,67 @@ data:
       *)  THRESHOLD_SEC="$THRESHOLD_HUMAN" ;;
     esac
     NOW="$(date -u +%s)"
-    NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     ACTED=0
     SCANNED=0
 
     # Build a list of
-    # "ns|name|storageNs|releaseName|readyStatus|readyTransition|historyStatus|autoCorrectedAt"
-    # in a single kubectl call (cheap — JSONPath does the work server-side).
-    # NOTE: jsonpath dot-escape on the annotation key — `\.` segments are
-    # required because the annotation contains literal dots (RFC1123 host
-    # name segment style). kubectl jsonpath supports `\.` as a literal
-    # dot since v1.16.
-    HRS="$(kubectl get hr -A -o jsonpath='{range .items[*]}{.metadata.namespace}|{.metadata.name}|{.spec.storageNamespace}|{.spec.releaseName}|{range .status.conditions[?(@.type=="Ready")]}{.status}|{.lastTransitionTime}{end}|{.status.history[0].status}|{.metadata.annotations.stuck-hr-recovery\.openova\.io/auto-corrected-at}{"\n"}{end}')" || HRS=""
+    # "ns|name|storageNs|releaseName|kubeConfig|suspended|readyStatus|readyTransition"
+    # in a single kubectl call.
+    HRS="$(kubectl get hr -A -o jsonpath='{range .items[*]}{.metadata.namespace}|{.metadata.name}|{.spec.storageNamespace}|{.spec.releaseName}|{.spec.kubeConfig.secretRef.name}{.spec.kubeConfig.configMapRef.name}|{.spec.suspend}|{range .status.conditions[?(@.type=="Ready")]}{.status}|{.lastTransitionTime}{end}{"\n"}{end}')" || HRS=""
 
-    echo "$HRS" | while IFS='|' read -r NS NAME STORAGE_NS RELEASE_NAME READY_STATUS READY_TRANSITION HISTORY_STATUS AUTO_CORRECTED_AT; do
+    echo "$HRS" | { REFUSED=0; while IFS='|' read -r NS NAME STORAGE_NS RELEASE_NAME KUBE_CONFIG SUSPENDED READY_STATUS READY_TRANSITION; do
       [ -z "$NAME" ] && continue
       SCANNED=$((SCANNED+1))
       # Only act on Ready=Unknown.
       [ "$READY_STATUS" = "Unknown" ] || continue
       [ -n "$READY_TRANSITION" ] || continue
-      # Idempotency: if we've already auto-corrected this HR (annotation
-      # present), skip — either the correction stuck and Ready won't be
-      # Unknown anymore (so we wouldn't be here), or helm-controller
-      # re-flipped it back to Unknown which means there's a genuine
-      # ongoing problem and operator should investigate.
-      [ -z "$AUTO_CORRECTED_AT" ] || { echo "skip $NS/$NAME: already auto-corrected at $AUTO_CORRECTED_AT"; continue; }
-      # Has the Unknown state persisted past the threshold?
-      TRANSITION_SEC="$(date -u -d "$READY_TRANSITION" +%s 2>/dev/null || echo 0)"
-      [ "$TRANSITION_SEC" -gt 0 ] || continue
+      # Has the Unknown state persisted past the threshold? The date of
+      # this image is busybox's: it does not read 2026-01-02T03:04:05Z,
+      # and it does read 2026-01-02 03:04:05. A time that cannot be read
+      # is said, never passed over.
+      TRANSITION_TIME="${READY_TRANSITION%Z}"
+      TRANSITION_SEC="$(date -u -d "${TRANSITION_TIME%%T*} ${TRANSITION_TIME#*T}" +%s 2>/dev/null)" || {
+        echo "skip $NS/$NAME: cannot read the time $READY_TRANSITION"
+        continue
+      }
       AGE=$((NOW - TRANSITION_SEC))
       [ "$AGE" -ge "$THRESHOLD_SEC" ] || continue
 
-      # ── Branch B (TBD-A66): HR's own history says deployed ─────────
-      # The HR controller already wrote history[0].status=deployed,
-      # which proves the install completed. Ready=Unknown is therefore
-      # a lost-write on the conditions subresource (apiserver flap on
-      # slow secondary CP). Direct status patch is the safe recovery.
-      if [ "$HISTORY_STATUS" = "deployed" ]; then
-        ACTED=$((ACTED+1))
-        if [ "$ACTED" -gt 10 ]; then
-          echo "GUARDRAIL: more than 10 stuck HRs detected — refusing to mass-recover. Investigate cluster-wide outage."
-          exit 1
-        fi
-        # TBD-A66-followup (issue #1995): structured [A66] log lines so
-        # operators / agents can grep CronJob output to confirm the
-        # branch fired and whether the patch landed. Previously the
-        # whole branch was a single human-readable line and the patch
-        # outcome swallowed stderr (`2>&1`), so silent failures looked
-        # identical to silent successes — t38 / agent ae9d7638 lost
-        # ~10min diagnosing exactly this.
-        echo "[A66] HR $NS/$NAME Ready=Unknown for ${AGE}s, history[0]=deployed → attempting patch"
-        # Step 1: stamp audit annotation on the object's metadata so
-        # idempotency works regardless of whether the status patch
-        # below races against a helm-controller reconcile.
-        kubectl annotate hr -n "$NS" "$NAME" --field-manager=catalyst-helm-release-stuck-recovery --overwrite "stuck-hr-recovery.openova.io/auto-corrected-at=${NOW_ISO}" >/dev/null
-        # Step 2: patch the status subresource. We use a JSON-merge
-        # patch on the entire status object replacing only conditions
-        # — the helm-controller's next reconcile will re-render the
-        # rest of status from the HR spec + history without loss.
-        # `--subresource=status` requires kubectl ≥ v1.24 (we ship
-        # 1.31.4 in this CronJob image, so safe).
-        #
-        # Stderr capture (TBD-A66-followup, issue #1995): keep stderr
-        # separate from stdout — we LOG it on failure rather than
-        # discard it. Stdout is redirected to /dev/null because a
-        # successful kubectl patch echoes "helmrelease.helm.toolkit.fluxcd.io/<name> patched"
-        # which would interleave with our structured log lines. Stderr
-        # is captured to a temp file (mktemp under /tmp, the writable
-        # emptyDir mount) so multi-line apiserver errors survive intact.
-        PATCH_BODY='{"status":{"conditions":[{"type":"Ready","status":"True","reason":"ReconciliationSucceeded","message":"auto-corrected from deployed-but-unknown-Ready by stuck-hr-recovery (TBD-A66)","lastTransitionTime":"'"$NOW_ISO"'"}]}}'
-        PATCH_ERR_FILE="$(mktemp /tmp/a66-patch-err.XXXXXX)"
-        if kubectl patch hr -n "$NS" "$NAME" --field-manager=catalyst-helm-release-stuck-recovery --subresource=status --type=merge -p "$PATCH_BODY" >/dev/null 2>"$PATCH_ERR_FILE"; then
-          echo "[A66] HR $NS/$NAME patched to Ready=True"
-        else
-          PATCH_ERR="$(tr '\n' ' ' <"$PATCH_ERR_FILE")"
-          echo "[A66] HR $NS/$NAME patch FAILED: ${PATCH_ERR:-<no stderr captured>}"
-          # Roll back the annotation so the next run isn't blocked by
-          # idempotency guard on a half-applied recovery. Capture stderr
-          # here too — if annotation rollback fails the operator needs
-          # to know (a stuck idempotency annotation would mask repeat
-          # patch attempts in the next CronJob run).
-          if ! kubectl annotate hr -n "$NS" "$NAME" --field-manager=catalyst-helm-release-stuck-recovery "stuck-hr-recovery.openova.io/auto-corrected-at-" >/dev/null 2>>"$PATCH_ERR_FILE"; then
-            ROLLBACK_ERR="$(tail -1 "$PATCH_ERR_FILE" 2>/dev/null || true)"
-            echo "[A66] HR $NS/$NAME annotation rollback also failed: ${ROLLBACK_ERR:-<no stderr captured>}"
-          fi
-        fi
-        rm -f "$PATCH_ERR_FILE"
-        continue
-      fi
+      # A person suspended this release on purpose: leave it alone.
+      # helm-controller would not act on the request anyway.
+      [ "$SUSPENDED" != "true" ] || { echo "skip $NS/$NAME: suspended"; continue; }
 
-      # ── Branch A (issue #925): fall back to helm-secret + a requested retry ──
-      # Resolve storage ns + release name (defaults match upstream HR semantics).
+      # This release goes into another cluster, and so does its Helm
+      # storage: an empty answer here would say nothing about it.
+      [ -z "$KUBE_CONFIG" ] || { echo "skip $NS/$NAME: it installs through spec.kubeConfig, this job does not see its Helm storage"; continue; }
+
+      # Is an install or upgrade of this release still running? Helm says
+      # so in its newest release secret, and only "deployed" is no. The
+      # newest one is the one with the highest revision, compared as a
+      # number: by name, v9 would come after v10.
       EFFECTIVE_STORAGE_NS="${STORAGE_NS:-$NS}"
       EFFECTIVE_RELEASE="${RELEASE_NAME:-$NAME}"
-
-      # Find the most recent Helm release secret for this release. Helm
-      # secrets are named sh.helm.release.v1.<release>.v<n>; we list and
-      # take the highest-version one.
-      LATEST_SECRET="$(kubectl get secret -n "$EFFECTIVE_STORAGE_NS" -l "owner=helm,name=$EFFECTIVE_RELEASE" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null | tr ' ' '\n' | sort -t v -k 4 -n | tail -1)"
-      [ -n "$LATEST_SECRET" ] || { echo "skip $NS/$NAME: no helm secret found"; continue; }
-      SECRET_STATUS="$(kubectl get secret -n "$EFFECTIVE_STORAGE_NS" "$LATEST_SECRET" -o jsonpath='{.metadata.labels.status}' 2>/dev/null || echo "")"
-      # Only act if Helm itself thinks the release is deployed; if it's
-      # pending-install / failed / etc the HR really IS still in flight.
-      [ "$SECRET_STATUS" = "deployed" ] || { echo "skip $NS/$NAME: helm secret status=$SECRET_STATUS history=$HISTORY_STATUS"; continue; }
+      LATEST="$(kubectl get secret -n "$EFFECTIVE_STORAGE_NS" -l "owner=helm,name=$EFFECTIVE_RELEASE" -o jsonpath='{range .items[*]}{.metadata.labels.version}|{.metadata.labels.status}{"\n"}{end}' | sort -n | tail -n 1)"
+      [ -n "$LATEST" ] || { echo "skip $NS/$NAME: no helm secret found"; continue; }
+      [ "${LATEST#*|}" = "deployed" ] || { echo "skip $NS/$NAME: helm revision ${LATEST%%|*} is ${LATEST#*|}"; continue; }
 
       ACTED=$((ACTED+1))
       if [ "$ACTED" -gt 10 ]; then
-        echo "GUARDRAIL: more than 10 stuck HRs detected — refusing to mass-recover. Investigate cluster-wide outage."
+        echo "GUARDRAIL: more than 10 stuck HRs detected — 10 were asked for, stopping here. Investigate cluster-wide outage."
         exit 1
       fi
 
-      echo "RECOVER $NS/$NAME (Ready=Unknown for ${AGE}s, helm secret $LATEST_SECRET status=deployed) — asking helm-controller for a retry (issue #925 branch)"
+      echo "RECOVER $NS/$NAME (Ready=Unknown for ${AGE}s, helm revision ${LATEST%%|*} is deployed) — asking helm-controller for a retry"
       # helm-controller honours resetAt only when it carries the same
       # token as requestedAt, so both are set in one patch.
       RETRY_TOKEN="$(date -u +%s)-$NAME"
-      kubectl patch hr -n "$NS" "$NAME" --field-manager=catalyst-helm-release-stuck-recovery --type=merge -p '{"metadata":{"annotations":{"reconcile.fluxcd.io/requestedAt":"'"$RETRY_TOKEN"'","reconcile.fluxcd.io/resetAt":"'"$RETRY_TOKEN"'"}}}' >/dev/null
-      echo "RETRY REQUESTED $NS/$NAME token=$RETRY_TOKEN (issue #925 branch)"
-    done
+      kubectl patch hr -n "$NS" "$NAME" --field-manager=catalyst-helm-release-stuck-recovery --type=merge -p '{"metadata":{"annotations":{"reconcile.fluxcd.io/requestedAt":"'"$RETRY_TOKEN"'","reconcile.fluxcd.io/resetAt":"'"$RETRY_TOKEN"'"}}}' >/dev/null || {
+        echo "REFUSED $NS/$NAME: helm-controller was not asked for a retry"
+        REFUSED=1
+        continue
+      }
+      echo "RETRY REQUESTED $NS/$NAME token=$RETRY_TOKEN"
+    done; [ "$REFUSED" -eq 0 ]; }
 
     echo "scan complete: scanned=$SCANNED acted=$ACTED threshold=${THRESHOLD_SEC}s"
 ---
