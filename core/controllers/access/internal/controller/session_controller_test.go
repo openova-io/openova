@@ -1748,7 +1748,8 @@ func TestSessionRecording_StoreUnreachableAtClose(t *testing.T) {
 // after the keeping time of the recording has ended. A store takes no lock that
 // ends in the past, so the manifest and its signature are locked for one day,
 // the manifest, the event and the status state the keeping time as declared,
-// and the condition claims no lock. The session closes. A keeping time that
+// and the condition claims no lock. The status also states the end of that lock,
+// so a reader can name a day of removal that is kept. The session closes. A keeping time that
 // ends within the hour is sealed the same way, but has not ended.
 func TestSessionRecording_SealedAfterKeepingTime(t *testing.T) {
 	prefix, end := "org/acme/2026/11/20/"+sessUID+"/", time.Date(2026, 12, 20, 14, 5, 0, 0, time.UTC) // 30 days from the close
@@ -1786,6 +1787,9 @@ func TestSessionRecording_SealedAfterKeepingTime(t *testing.T) {
 			if v := rig.st.Versions(prefix + k); len(v) != 1 || !v[0].RetainUntil.Equal(c.lock) {
 				t.Errorf("%s: %s: %+v, want one version locked until %s", c.name, k, v, c.lock)
 			}
+		}
+		if l := st.Recording.LockedUntil; l == nil || !l.Time.Equal(c.lock) {
+			t.Errorf("%s: the status states a lock until %v, want %s", c.name, l, c.lock)
 		}
 		m, err := recording.Verify(context.Background(), rig.st, rig.signer, prefix)
 		if err != nil || m.RetainUntil != "2026-12-20T14:05:00Z" {

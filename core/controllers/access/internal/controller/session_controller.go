@@ -1052,7 +1052,9 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 		return false, 0, err
 	}
 	rec.State, rec.ManifestSHA256, rec.Streams = accessv1.RecordingSealed, digest, statusStreams(m.Streams)
-	rec.RetainUntil = &metav1.Time{Time: until}
+	// An object an earlier pass of this seal stored has that pass's lock, which
+	// never ends later than this one.
+	rec.RetainUntil, rec.LockedUntil = &metav1.Time{Time: until}, &metav1.Time{Time: lock}
 	c.Status, c.Reason, c.Message = metav1.ConditionTrue, "Sealed", "the recording is sealed and its manifest signed"
 	if !until.After(now) {
 		c.Reason = "SealedAfterKeepingTime"

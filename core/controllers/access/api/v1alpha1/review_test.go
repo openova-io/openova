@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
+	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/pruning"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -227,5 +229,23 @@ func TestVerdictAndCopy(t *testing.T) {
 	out.Status.Review.Findings[0].Disposition.Decision = "dismissed"
 	if r := in.Status.Review; r.State != "pending" || r.Findings[0].Excerpt != "history -c" || r.Findings[0].Disposition.Decision != "confirmed" {
 		t.Errorf("the copy shares its review with the original: %+v", r)
+	}
+}
+
+// TestRecordingStatusIsStored proves the definition states every field of a
+// sealed recording's status: the API server drops, without an error, a field it
+// does not state, and the console would then name too early a day of removal.
+func TestRecordingStatusIsStored(t *testing.T) {
+	at := metav1.NewTime(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&accessv1.AccessSession{Status: accessv1.AccessSessionStatus{
+		Recording: &accessv1.RecordingStatus{State: accessv1.RecordingSealed, Prefix: "p/", ManifestSHA256: "m",
+			Streams: []accessv1.RecordingStream{{Name: "screen", Chunks: 1, Bytes: 1, Chain: "c"}}, SealedAt: &at, RetainUntil: &at, LockedUntil: &at}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recording := map[string]any{"status": map[string]any{"recording": obj["status"].(map[string]any)["recording"]}}
+	if dropped := pruning.PruneWithOptions(recording, readSchema(t, sessionCRD).structural, true,
+		structuralschema.UnknownFieldPathOptions{TrackUnknownFieldPaths: true}); len(dropped) > 0 {
+		t.Errorf("the definition does not state %v", dropped)
 	}
 }
