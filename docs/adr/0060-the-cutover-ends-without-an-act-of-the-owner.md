@@ -281,12 +281,6 @@ Three packages, A, B and C, that can be built at the same time; each merges alon
 
 This section records where the first build of package B and of `roll-storage-nodes` differs from the text above, or settles what the text left open. The text above stays as it was decided.
 
-**The Sovereign ends only a key it made itself.** Steps 9 and 10 of decision 3, and the monthly run, switch off and delete a key only when the store records its origin as `replaced`, which means that this Sovereign made it. The key of creation, a key the owner entered and a key without a recorded origin are left by every reader and stay valid. The notice `first-key-still-valid` then names the old key by the end of its id, and the owner may delete it. Nothing waits for that. Three things follow:
-
-- The consequence "the key is gone about eight days after the cutover" does not hold for the key of creation. What the parent knew of it keeps its worth until the owner deletes the key, and "independent" does not claim more.
-- Where the cloud allows two keys for one identity, the next monthly replacement finds no room and rests with the notice `limit-reached` until the old key is deleted.
-- SOV-G20 as built fails on a Sovereign where a notice stands. It must be brought in line with this rule before it is added to the gate.
-
 **The saga (decision 3, package B1).**
 
 1. SOV-G20 and SOV-G21 are written in the acceptance suite but do not stand in the gate's list yet; only a plan change can add them. The suite reads the list of the user's keys from a file named by `ACCEPT_CLOUD_KEY_LIST`.

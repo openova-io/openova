@@ -1391,11 +1391,11 @@ Then run the hand-over again: the step goes on from where it stopped and sets `r
 
 *The question.* The create form and the form for a new key ask "Is this key used by anything else?". Only "No" lets the Sovereign replace that key by itself and end it. With "Yes" or "I do not know" it never ends the key. If a key turns out to be used elsewhere, the owner says so under Settings; for that key this cannot be taken back.
 
-*The state `disabled`.* It occurs only for an old key that the Sovereign made itself. That key is switched off and is deleted after at least seven days. The page shows both dates. If something stops working in that time, press "Something still uses the old key: switch it on again". A key that the owner enters meanwhile is stored and waits until the old key is deleted.
+*The state `disabled`.* The old key is switched off and is deleted after at least seven days. The page shows both dates. If something stops working in that time, press "Something still uses the old key: switch it on again". A key that the owner enters meanwhile is stored and waits until the old key is deleted.
 
 *The routes*, for the owner of the Sovereign alone: `GET` and `PUT /api/v1/sovereign/cloud-key`, `POST /api/v1/sovereign/cloud-key/check`, and `POST /api/v1/sovereign/cloud-key/shared` with `{"key":"current"}` or `{"key":"old"}`. No answer holds a key value. `PUT` takes a key only when it is not in use, not being replaced and was never replaced. On a Sovereign without the CronJob it answers `replacement-not-installed` and stores nothing. The address `PUT /api/v1/sovereign/cutover/own-cloud-key` stays for one release; a key that comes there without an answer counts as shared.
 
-*Copies older than the replacement.* `cloudKey.replacedAt` says when the Sovereign moved to its new key. An export of its variables made before that time holds the old key, which is no longer in use and may be deleted at any time: make a new export (§2.17, `sovereign-ops decommission` needs it). An etcd snapshot or an OpenBao snapshot older than that time brings the old key back: after such a restore, enter a new key under Settings if the cloud no longer accepts it.
+*Copies older than the replacement.* `cloudKey.replacedAt` says when the Sovereign moved to its new key. An export of its variables made before that time holds a key that is being ended: make a new export (§2.17, `sovereign-ops decommission` needs it). An etcd snapshot or an OpenBao snapshot older than that time brings the ended key back: after such a restore, enter a new key under Settings.
 
 *A cutover that asked for a key before the upgrade* shows the same form on its card and goes on by itself once the key is stored.
 
