@@ -129,6 +129,8 @@ jobs:
       #       #745-era dashboard route (v0.9.4), which the
       #       OLD (pre-#745) dashboard did NOT have. A cache-served archaic
       #       /app bundle fails here instead of reaching a live Sovereign.
+      #   (c) all layers together stay under a limit, because a new node loads each of
+      #       them before a workspace starts there.
       - name: Smoke-gate the built image (#4118)
         run: |
           set -euo pipefail
@@ -141,6 +143,19 @@ jobs:
           # Each probe runs as the image's own user and with the rights that the
           # chart leaves it: none.
           run=(docker run --rm --cap-drop ALL --security-opt no-new-privileges)
+          echo "::group::the size of the image"
+          # Unpacked and layer by layer: a file that a later layer removes still counts.
+          # The parts of the image come to about 1450 MB: the programs of the agents 600,
+          # the Python tool 330, the system packages with their base 290, Node 185, our own
+          # programs 30. npm's cache adds 295 or more. Raise the limit only for a part that
+          # the agents need.
+          limit=1650
+          size="$(docker history --human=false --format '{{.Size}}' "$IMG" | awk '{ sum += $1 } END { printf "%d", sum / 1000000 }')" \
+            || { echo "FAIL: cannot read the size of the image"; exit 1; }
+          [ "$size" -gt 0 ] || { echo "FAIL: the layers of the image have no size"; exit 1; }
+          echo "${size} MB, the limit is ${limit} MB"
+          [ "$size" -le "$limit" ] || { echo "FAIL: the image has ${size} MB, the limit is ${limit} MB"; exit 1; }
+          echo "::endgroup::"
           echo "::group::the user of the image"
           who="$("${run[@]}" --entrypoint sh "$IMG" -c 'echo "$(id -u):$(id -g)"')"
           [ "$who" = 1000:1000 ] || { echo "FAIL: the image runs as ${who}, not as its user 1000:1000"; exit 1; }

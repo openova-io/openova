@@ -10,10 +10,13 @@
 #      the install scripts of packages, runs as root while it is built. What the image
 #      takes from another stage is root's: a copy without --chown keeps the owner, and
 #      user 1000 of the stage that builds the page is the user of the agents.
-#   3. The gate of the image build looks at that user, runs as it without any right,
-#      looks for a program or a page that it could change, and starts OpenCode. Its
-#      step is taken out of the workflow and runs here with a stand-in for docker: it
-#      passes with the chosen program and the right user.
+#   3. No layer of the image holds the cache of npm, which nothing reads there: npm runs
+#      only in stages that the image is not built on.
+#   4. The gate of the image build looks at that user, runs as it without any right,
+#      looks for a program or a page that it could change, starts OpenCode, and has a
+#      limit for the size of all layers. Its step is taken out of the workflow and runs
+#      here with a stand-in for docker: it passes with the chosen program, the right
+#      user and a size under the limit.
 #
 # After each part broken variants must fail, each for its own reason.
 #
@@ -31,7 +34,8 @@ cp "$repo/.github/workflows/agenity-build.yaml" "$tmp/good/products/agenity/"
 
 # judge <dir>: prints the first fault and returns 1, or returns 0.
 judge() {
-  local d="$1" steps line image word owner kept='' stages=" " user=root bad rest command='(^|[[:space:];&|(])'
+  local d="$1" steps line image word owner kept='' stages=" " user=root bad rest command='(^|[[:space:];&|(])' stage=''
+  local -A base=() npm=()
   # One line per instruction, without the comments.
   steps="$(sed -E '/^[[:space:]]*#/d' "$d/products/agenity/Containerfile" | sed -E -e ':a' -e '/\\$/{N;s/[[:space:]]*\\\n[[:space:]]*/ /;ba' -e '}')"
   while IFS= read -r line; do
@@ -41,7 +45,8 @@ judge() {
         image="$2"
         [[ "$stages" == *" $image "* || "$image" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "base image without a digest: $image"; return 1; }
         [ "${3:-}" != AS ] || stages+="$4 "
-        user=root kept='' ;;
+        stage="${4:-the last}"
+        base[$stage]="$image" user=root kept='' ;;
       "USER "*) user="$2" ;;
       "COPY "*)
         image='' owner=''
@@ -60,11 +65,17 @@ judge() {
         fi
         # A stage starts as root until its own USER line.
         [[ ! "$rest" =~ $command'npm ci ' || ! "$user" =~ ^(root|0)(:|$) ]] || { echo "install scripts run as root: ${line:0:60}"; return 1; }
+        [[ ! "$rest" =~ $command(npm|npx)\  ]] || npm[$stage]="${line:0:60}"
         rest="$(sed -E 's/npm (ci|run) //g' <<<"$rest")"
         [[ ! "$rest" =~ $command(npm|npx)\  ]] || { echo "npm without the lock file: ${line:0:60}"; return 1; }
         [[ ! "$line" =~ pip3?\ install || "$line" == *" --require-hashes "* ]] || { echo "pip without checksums: ${line:0:60}"; return 1; } ;;
     esac
   done <<<"$steps"
+  # The last stage and each that it is built on: their layers are the image's.
+  while [ -n "$stage" ]; do
+    [ -z "${npm[$stage]:-}" ] || { echo "a layer of the image holds the cache of npm: ${npm[$stage]}"; return 1; }
+    stage="${base[$stage]:-}"
+  done
   # The user that the last stage ends with, by number: Kubernetes cannot judge a name.
   [ "$user" = 1000:1000 ] || { echo "the image runs as $user"; return 1; }
   [ -z "$kept" ] || { echo "a copy into the image that is not root's: $kept"; return 1; }
@@ -111,6 +122,8 @@ broken npm-by-name Containerfile 's/npm ci --omit=optional.*/npm install -g a@1 
 broken optional-in-silence Containerfile 's/ --omit=optional//' "do not come from their lock file"
 broken install-scripts-as-root Containerfile '/^USER nobody/d' "install scripts run as root"
 broken page-packages-as-root Containerfile '/^USER node$/d' "install scripts run as root"
+broken image-built-on-the-npm-stage Containerfile 's/^FROM runtime-base$/FROM agent-tools/' "holds the cache of npm"
+broken npm-in-the-image Containerfile 's/^(USER 1000.*)$/USER nobody\nRUN cd \/x \&\& npm ci --omit=dev\n\1/' "holds the cache of npm"
 broken image-as-root Containerfile '/^USER 1000/d' "the image runs as root"
 broken root-at-the-end Containerfile '$a USER 0' "the image runs as 0"
 broken page-of-the-agents-user Containerfile '/^COPY .*web-builder .*\/app\/web/s/--chown=0:0 //' "not root's: COPY --from=web-builder"
@@ -131,6 +144,7 @@ mkdir "$tmp/bin"
 cat >"$tmp/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 # Stands in for the image: every other probe of the gate passes.
+[[ "$*" != "history --human=false --format {{.Size}} "* ]] || { printf '%s\n' $LAYERS; exit; }
 [[ "$*" == "run --rm --cap-drop ALL --security-opt no-new-privileges --entrypoint "* ]] || { echo "a probe with more rights than the chart gives: $*" >&2; exit 125; }
 case "$*" in
   *"id -u"*) echo "$IMAGE_USER" ;;
@@ -141,13 +155,15 @@ case "$*" in
 esac
 STUB
 chmod +x "$tmp/bin/docker"
-# gate <what opencode says> <its package> [user of the image] [a file that user could change]
-gate() { (cd "$repo" && PATH="$tmp/bin:$PATH" OPENCODE_SAYS="$1" OPENCODE_PACKAGE="$2" IMAGE_USER="${3:-1000:1000}" LOOSE="${4:-}" bash "$tmp/gate.sh") >"$tmp/gate.out" 2>&1; }
+# The layers have the sizes of the image's parts, as they were measured one by one.
+parts="0 78000000 213000000 331000000 185000000 598000000 31000000"
+# gate <what opencode says> <its package> [user of the image] [a file that user could change] [sizes of the layers]
+gate() { (cd "$repo" && PATH="$tmp/bin:$PATH" OPENCODE_SAYS="$1" OPENCODE_PACKAGE="$2" IMAGE_USER="${3:-1000:1000}" LOOSE="${4:-}" LAYERS="${5:-$parts}" bash "$tmp/gate.sh") >"$tmp/gate.out" 2>&1; }
 
 gate "opencode v$want" cli-linux-x64-baseline || { cat "$tmp/gate.out" >&2; echo "FAIL: the gate is red with the chosen OpenCode" >&2; exit 1; }
-# red <name> <what opencode says> <its package> <expected fault> [user of the image] [a file that user could change]
+# red <name> <what opencode says> <its package> <expected fault> [user of the image] [a file that user could change] [sizes of the layers]
 red() {
-  if gate "$2" "$3" "${5:-}" "${6:-}"; then echo "FAIL: the gate passes with $1" >&2; exit 1; fi
+  if gate "$2" "$3" "${5:-}" "${6:-}" "${7:-}"; then echo "FAIL: the gate passes with $1" >&2; exit 1; fi
   grep -qF "$4" "$tmp/gate.out" || { cat "$tmp/gate.out" >&2; echo "FAIL: the gate is red with $1 for another reason" >&2; exit 1; }
   echo "  ok: the gate is red with $1"
 }
@@ -156,4 +172,6 @@ red another-version "opencode v0.0.1" cli-linux-x64-baseline "chosen is $want"
 red the-program-of-the-build-machine "opencode v$want" cli-linux-x64 "not the program for every processor"
 red the-image-as-root "opencode v$want" cli-linux-x64-baseline "the image runs as 0:0" 0:0
 red a-page-that-agents-can-change "opencode v$want" cli-linux-x64-baseline "an agent could change /app/web/dist" "" /app/web/dist
+red the-cache-of-npm-in-a-layer "opencode v$want" cli-linux-x64-baseline "the limit is 1650 MB" "" "" "$parts 295000000"
+red layers-without-a-size "opencode v$want" cli-linux-x64-baseline "have no size" "" "" 0
 echo "[image-parts-are-pinned] PASS"
