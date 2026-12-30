@@ -1,0 +1,12 @@
+#!/usr/bin/env node
+// kubectl of the stand-in Sovereign (FND-658): 'get <kind> ... -o json' answers what ../organizations.ts holds, a
+// delete succeeds. The self-test puts this folder first on the PATH for the run of SELF-G17 and SELF-G18.
+const args = process.argv.slice(2)
+const get = args.indexOf('get')
+if (get !== -1) {
+  const r = await fetch(`http://127.0.0.1:${process.env.GATE_PORT}/kube?kind=${encodeURIComponent(args[get + 1])}`)
+  process.stdout.write(await r.text())
+} else if (!args.includes('delete')) {
+  console.error(`the stand-in kubectl has no ${args.join(' ')}`)
+  process.exitCode = 1
+}
