@@ -491,7 +491,7 @@ func TestIdentityStep_NoSecretInTheStatusOrTheLog(t *testing.T) {
 }
 
 // TestIdentityStep_ARefusalIsRetriedOnAReadyOrganization drives an Organization
-// to Ready (its vCluster, boundary and console listeners are there) while the
+// to Ready (its vCluster, boundary, console listeners and certificate are there) while the
 // realm holds no client catalyst-ui: the pass asks to be run again although
 // nothing else is missing. Once the client is there, the next pass registers
 // the callback and asks for nothing.
@@ -508,6 +508,8 @@ func TestIdentityStep_ARefusalIsRetriedOnAReadyOrganization(t *testing.T) {
 		}
 	}
 	admitGatewayListeners(t, r)
+	names, _ := orgConsoleTLSNamesForOrg(poolOrg())
+	setCertStatus(t, r.Client, names.CertName, "issued")
 	for _, c := range []struct {
 		err            error
 		status, reason string

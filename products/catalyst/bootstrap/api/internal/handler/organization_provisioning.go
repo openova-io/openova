@@ -68,6 +68,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/tenantpublic"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgboundary"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgconsole"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgdelete"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
@@ -606,13 +607,13 @@ func orgTenantRecordToResponse(rec store.OrganizationProvisionRecord) orgTenantR
 	// The inference runs in ONE direction only: a boundary that is not up
 	// cannot have charts installed in it, so both steps degrade to the
 	// observed phase. It never promotes a step — an unobserved boundary
-	// reads "pending", never "done" (boundaryStepFor).
+	// reads "pending", never "done" (orgboundary.StepFor).
 	//
 	// Terminal records are left alone: STSDone is now itself gated on an
 	// observed-Ready boundary (runOrganizationPipeline step 7), and a
 	// STSFailed record's per-step failure detail comes from last_error.
 	if rec.State != store.STSDone && rec.State != store.STSFailed {
-		observed := boundaryStepFor(rec.BoundaryPhase)
+		observed := orgboundary.StepFor(rec.BoundaryPhase)
 		if observed != "done" {
 			if steps.VCluster == "done" {
 				steps.VCluster = observed
@@ -1394,9 +1395,9 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		// orgpromote) re-runs this step on each Organization or namespace
 		// event while the Org's CR exists; both finalisers above are
 		// idempotent, so each pass simply re-ensures them.
-		phase, ready := h.observeOrgBoundary(ctx, rec)
+		phase, ready, vclusterReady := h.observeOrgBoundary(ctx, rec)
 		rec.BoundaryPhase = phase
-		if !ready {
+		if !vclusterReady {
 			h.log.Info("org-tenant: holding non-terminal — boundary not observed Ready",
 				"slug", rec.Subdomain, "org_tenant_id", rec.OrganizationID,
 				"boundary_phase", phase, "state", string(rec.State))
@@ -1416,7 +1417,10 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 			appsReady = errors.Is(appsErr, errNoInitialApplicationRenderer) || (appsErr == nil && apps.Complete())
 			h.log.Info("org-tenant: initial Applications pass", "slug", rec.Subdomain, "ready", appsReady, "refused", apps.Refused, "err", appsErr)
 		}
-		if !appsReady {
+		// NET-632 — the Applications are asked for as soon as the vCluster is
+		// up; done waits for the whole boundary, the certificate of the
+		// Organization's hosts with it.
+		if !ready || !appsReady {
 			rec.LastError = ""
 			return persist(rec)
 		}
