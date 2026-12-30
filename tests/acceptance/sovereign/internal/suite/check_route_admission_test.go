@@ -137,6 +137,35 @@ func (f *routeFake) admission(region, as, ns string, route kube.Object) error {
 		route.Str("kind") + " " + ns + "/" + route.Str("metadata", "name") + " is refused: the namespace " + ns + " does not own the host")
 }
 
+// patch is the API server's answer to a merge patch of the route of the check.
+func (f *routeFake) patch(as, body string, rest []string) error {
+	var p struct {
+		Metadata map[string]any
+		Spec     map[string]any
+	}
+	if err := json.Unmarshal([]byte(body), &p); err != nil {
+		f.t.Fatalf("the patch %q is not JSON: %v", body, err)
+	}
+	meta := f.route["metadata"].(map[string]any)
+	if p.Spec != nil {
+		if !slices.Equal(rest, []string{"--dry-run=server"}) {
+			f.t.Errorf("the spec of a route is changed with %q; want a dry run", rest)
+		}
+		if f.fault == "deleting-not-judged" && meta["deletionTimestamp"] != nil {
+			return nil
+		}
+		return f.admission("region-a", as, "acme", kube.Object{"kind": "HTTPRoute", "metadata": meta, "spec": p.Spec})
+	}
+	if f.fault == "finalizer-kept" && p.Metadata["finalizers"] == nil {
+		return errors.New("admission webhook denied the request: Policy route-host-ownership failed")
+	}
+	meta["finalizers"] = p.Metadata["finalizers"]
+	if meta["finalizers"] == nil && meta["deletionTimestamp"] != nil && f.fault != "stuck" {
+		f.route = nil
+	}
+	return nil
+}
+
 func (f *routeFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
 	as := ""
 	if user, ok := strings.CutPrefix(args[0], "--as="); ok {
@@ -188,9 +217,20 @@ func (f *routeFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, a
 			return nil, nil
 		}
 		return f.read(), nil
+	case r.ID == "region-a" && f.route != nil && strings.HasPrefix(call, "-n acme patch httproutes.gateway.networking.k8s.io "+name+" --type=merge -p "):
+		return nil, f.patch(as, args[7], args[8:])
+	case r.ID == "region-a" && f.route != nil && call == "-n acme delete httproutes.gateway.networking.k8s.io "+name+" --wait=false":
+		meta := f.route["metadata"].(map[string]any)
+		if meta["finalizers"] == nil {
+			f.t.Error("the route is deleted without a finalizer: nothing can be measured")
+		}
+		if f.fault != "not-deleting" {
+			meta["deletionTimestamp"] = "2026-12-01T00:00:00Z"
+		}
+		return nil, nil
 	case r.ID == "region-a" && strings.HasPrefix(call, "-n acme delete httproutes.gateway.networking.k8s.io net-g11-") && strings.HasSuffix(call, " --ignore-not-found --wait=false"):
 		f.calls = append(f.calls, call)
-		if f.route != nil && call == "-n acme delete httproutes.gateway.networking.k8s.io "+name+" --ignore-not-found --wait=false" && f.fault != "stuck" {
+		if f.route != nil && call == "-n acme delete httproutes.gateway.networking.k8s.io "+name+" --ignore-not-found --wait=false" && f.fault != "stuck" && kube.Object(f.route).Get("metadata", "finalizers") == nil {
 			f.route = nil
 		}
 		return nil, nil
@@ -220,6 +260,9 @@ func TestRouteAdmissionCheck(t *testing.T) {
 		{"the route is not created", "refused", `admission webhook "validate.gateway.networking.k8s.io" denied the request`, net191Admits, redirectOnly},
 		{"the route is left", "stuck", "the HTTPRoute acme/net-g11-", net191Admits, redirectOnly},
 		{"no policy", "no-policy", "an HTTPRoute on the console host of A is admitted; a GRPCRoute on the console host of A is admitted; an HTTPRoute on a host of B is admitted; an HTTPRoute on a host of A and one of B is admitted; an HTTPRoute on every host of the parent domain of A is admitted; an HTTPRoute without a host is admitted", net191Admits, redirectOnly},
+		{"a policy that leaves out what is being deleted", "deleting-not-judged", "the console host of A on a route that is being deleted is admitted", net191Admits, redirectOnly},
+		{"a policy that holds a finalizer", "finalizer-kept", "the finalizer cannot go", net191Admits, redirectOnly},
+		{"the route is not being deleted", "not-deleting", "the route is not being deleted: nothing was measured", net191Admits, redirectOnly},
 		{"no rule on the network agent's label", "no-lock", "an HTTPRoute with the label of the network agent on the console host of A is admitted; an HTTPRoute with the label of the network agent and no host is admitted", net191Admits, redirectOnly},
 		{"no policy in the second region", "no-policy-b", "an HTTPRoute on the console host of A is admitted", net191Admits, redirectOnly},
 		{"a policy for HTTPRoutes only", "http-only", "a GRPCRoute on the console host of A is admitted", net191Admits, redirectOnly},
@@ -264,7 +307,7 @@ func TestRouteAdmissionCheck(t *testing.T) {
 			for i := range want {
 				ok = ok && strings.HasPrefix(f.calls[i], want[i])
 			}
-			if !ok || (f.route != nil) != (tc.fault == "stuck") {
+			if !ok || (f.route != nil) != (tc.fault == "stuck" || tc.fault == "finalizer-kept") {
 				t.Errorf("writes %q, route left %v; want %q and no route left", f.calls, f.route != nil, want)
 			}
 		})

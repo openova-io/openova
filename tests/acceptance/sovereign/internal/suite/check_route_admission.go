@@ -68,8 +68,13 @@ import (
 // The first region is asked from the namespace A; every other region from the
 // namespace default, which each has and no Organization owns.
 //
-// Before it ends, also when a step failed, the check deletes its route from
-// the host namespace A and waits until it is gone; it fails naming the route
+// A route that is being deleted is served until its last finalizer goes. The
+// check puts a finalizer on its own route, deletes it, and asks with
+// --dry-run=server for the console host of A: the policy must refuse it. The
+// finalizer must then go, because that update leaves the spec as it is.
+//
+// Before it ends, also when a step failed, the check takes its finalizer off,
+// deletes its route from the host namespace A and waits until it is gone; it fails naming the route
 // that is left.
 const (
 	routeAdmissionID = "NET-G11"
@@ -84,6 +89,9 @@ const (
 	// routeLabelPolicy is the admission rule that binds the label of the
 	// network agent (platform/kyverno, templates/webhook-exemption-label.yaml).
 	routeLabelPolicy = "webhook-exemption-label"
+	// routeHold is the finalizer that keeps the route of the check while it is
+	// being deleted.
+	routeHold = "acceptance.openova.io/net-g11"
 )
 
 // routeWaits are the longest waits of the check and the pause between two reads.
@@ -240,6 +248,7 @@ func (c routeAdmissionCheck) Run(ctx context.Context, cc *CheckContext, rec Step
 	})
 	if r.step("the HTTPRoute "+r.name+" is created in the host namespace "+r.a.label+" of A in region "+r.region.ID, r.create(ctx)) {
 		r.judge(ctx)
+		r.step("the HTTPRoute "+r.name+", while it is being deleted, does not take the console host of A, and its finalizer can go", r.deleting(ctx))
 	}
 	for i, region := range cc.Regions {
 		ns := r.a.label
@@ -410,18 +419,61 @@ func (r *routeRun) judge(ctx context.Context) {
 	}
 }
 
+// patch sends a merge patch of the route of the check.
+func (r *routeRun) patch(ctx context.Context, body string, args ...string) error {
+	_, err := r.c.kubectl(r.region, ctx, nil, append([]string{"-n", r.a.label, "patch", "httproutes.gateway.networking.k8s.io", r.name, "--type=merge", "-p", body}, args...)...)
+	return err
+}
+
+// deleting asks for the console host of A on the route while it is being
+// deleted, and then takes the finalizer off.
+func (r *routeRun) deleting(ctx context.Context) func(ev Evidence) error {
+	return func(ev Evidence) error {
+		if err := r.patch(ctx, `{"metadata":{"finalizers":["`+routeHold+`"]}}`); err != nil {
+			return err
+		}
+		if _, err := r.c.kubectl(r.region, ctx, nil, "-n", r.a.label, "delete", "httproutes.gateway.networking.k8s.io", r.name, "--wait=false"); err != nil {
+			return err
+		}
+		o, err := r.route(ctx)
+		if err != nil {
+			return err
+		}
+		if o.Str("metadata", "deletionTimestamp") == "" {
+			return errors.New("the route is not being deleted: nothing was measured")
+		}
+		err = r.patch(ctx, `{"spec":{"hostnames":["console.`+r.a.zone+`"]}}`, "--dry-run=server")
+		switch {
+		case err == nil:
+			ev["answer"] = "admitted"
+			return errors.New("the console host of A on a route that is being deleted is admitted")
+		case !strings.Contains(err.Error(), routePolicy) || !strings.Contains(err.Error(), " is refused: "):
+			return fmt.Errorf("the console host of A on a route that is being deleted fails for another reason than the policy %s: %w", routePolicy, err)
+		}
+		ev["answer"] = err.Error()
+		if err := r.patch(ctx, `{"metadata":{"finalizers":null}}`); err != nil {
+			return fmt.Errorf("the finalizer cannot go: %w", err)
+		}
+		return nil
+	}
+}
+
 func (r *routeRun) cleanup(ctx context.Context) func(ev Evidence) error {
 	return func(ev Evidence) error {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.c.waits.gone+time.Minute)
 		defer cancel()
+		o, err := r.route(cctx)
+		if err == nil && o.Get("metadata", "finalizers") != nil {
+			err = r.patch(cctx, `{"metadata":{"finalizers":null}}`)
+		}
 		_, derr := r.c.kubectl(r.region, cctx, nil, "-n", r.a.label, "delete", "httproutes.gateway.networking.k8s.io", r.name, "--ignore-not-found", "--wait=false")
-		_, err := poll(cctx, r.c.waits.gone, r.c.waits.every, func() (bool, string, error) {
+		_, left := poll(cctx, r.c.waits.gone, r.c.waits.every, func() (bool, string, error) {
 			o, err := r.route(cctx)
 			if err != nil {
 				return false, err.Error(), nil
 			}
 			return o == nil, "the HTTPRoute " + r.a.label + "/" + r.name + " is left", nil
 		})
-		return errors.Join(derr, err)
+		return errors.Join(err, derr, left)
 	}
 }

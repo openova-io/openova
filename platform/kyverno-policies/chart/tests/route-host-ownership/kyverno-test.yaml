@@ -137,4 +137,7 @@ results:
     resources:
       - acme/service-parent
       - acme/no-parent
+      # no old object, as in the background scan; an update is judged in
+      # core/cmd/cert-manager-dynadot-webhook/remotekeyscope/route_being_deleted_test.go
+      - acme/being-deleted
     result: skip

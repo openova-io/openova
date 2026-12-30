@@ -44,8 +44,14 @@ spec:
         operations: ["CREATE", "UPDATE"]
         resources: ["tcproutes", "udproutes"]
   matchConditions:
-    - name: not-being-deleted
-      expression: "!has(object.metadata.deletionTimestamp)"
+    # An object that is being deleted is served until its last finalizer goes, so
+    # a change of its spec is judged. What leaves the spec alone is not: a
+    # finalizer can go, and the background scan reports nothing. Without an old
+    # object the API server gives null and the engine an empty one.
+    - name: not-only-being-deleted
+      expression: >-
+        !has(object.metadata.deletionTimestamp) ||
+        (oldObject != null && has(oldObject.metadata) && object.?spec != oldObject.?spec)
     # A Gateway or a ListenerSet is judged by its namespace; a route when it
     # has a parent other than a Service (a route between Services is no route
     # of a Gateway).
