@@ -154,9 +154,26 @@ spec:
       self: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       configuredRegions: ${SOVEREIGN_CONFIGURED_REGIONS_YAML:-[]}
       peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:-[]}
-    # The Job that makes the bucket valuesFrom names. The vendored chart renders
-    # it only when a bucket is named.
+    # ── The volume servers: one per machine ──
+    # The vendored chart refuses to place two of them on one machine, so a
+    # region with fewer machines than servers keeps the rest Pending for ever.
+    # The pack of such a region names its own number. The store keeps one copy
+    # of each object (global.replicationPlacment "000"), so one server is
+    # enough to accept a write. The places for volumes, servers times
+    # maxVolumes, must not become fewer than 30 (#6765: "Not enough free
+    # volumes"). The disk is the chart's own; the list is repeated because Helm
+    # replaces a list as a whole.
     seaweedfs:
+      volume:
+        replicas: ${SEAWEEDFS_VOLUME_SERVERS:=3}
+        dataDirs:
+          - name: data
+            type: persistentVolumeClaim
+            size: 100Gi
+            storageClass: ""
+            maxVolumes: ${SEAWEEDFS_VOLUMES_PER_SERVER:=10}
+      # The Job that makes the bucket of the list above. The vendored chart
+      # renders it only when a bucket is named.
       s3:
         createBucketsHook:
           resources:
