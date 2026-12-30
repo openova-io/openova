@@ -76,6 +76,13 @@ test('CTL-628 The owner follows the notice, stores a new cloud key and the conso
   await expect(asked.getByLabel('Secret access key')).toHaveValue('')
   expect(await page.content(), 'the key stays nowhere in the page').not.toContain(SECRET)
 
+  now.acts['PUT'] = { status: 200, body: { result: 'stored', staysShared: true } }
+  await asked.getByLabel('Access key ID').fill('fake-id')
+  await asked.getByLabel('Secret access key').fill(SECRET)
+  await asked.getByTestId('shared-key-no').check()
+  await asked.getByTestId('own-cloud-key-submit').click()
+  await expect(asked.getByTestId('own-cloud-key-stored'), 'a key once named as shared stays so').toContainText('so it stays protected')
+
   now.acts['PUT'] = { status: 422, body: { error: 'is-replaced-key' } }
   await asked.getByLabel('Access key ID').fill('fake-id')
   await asked.getByLabel('Secret access key').fill(SECRET)
@@ -116,7 +123,7 @@ test('CTL-628 Without a notice the owner is asked nothing', async ({ page }) => 
 const REPLACED = { replacedAt: '2026-12-28T07:00:00Z' }
 const FORM = { takesKey: true }
 const DELETE = { mayDeleteOldKey: true }
-const CONFIRM = { canConfirmUnused: true }
+const CONFIRM = { canConfirmUnused: true, fingerprint: 'f0f0' }
 const REASONS: [string, Record<string, unknown>, Record<string, unknown>, string][] = [
   ['shared-key', { shared: true }, FORM, 'may be used by something else'],
   ['no-api', {}, FORM, 'offers no way to create a key'],
@@ -157,7 +164,7 @@ test('CTL-628 The owner says that nothing else uses the old key, and the Soverei
   await expect(asked.getByTestId('cloud-key-steps')).toHaveCount(0)
   await asked.getByRole('button', { name: 'Nothing else uses the old key' }).click()
   await expect(asked.getByTestId('cloud-key-unused')).toContainText('deletes it after at least seven days')
-  expect(now.sent).toEqual([{ call: 'POST /unused', body: { key: 'old' } }])
+  expect(now.sent).toEqual([{ call: 'POST /unused', body: { key: 'old', fingerprint: 'f0f0' } }])
 })
 
 test('CTL-628 Nobody is told to delete an old key that something else uses', async ({ page }) => {

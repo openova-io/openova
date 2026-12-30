@@ -86,8 +86,9 @@ type Deps struct {
 
 // Route shows the owner what the Sovereign needs for its cloud key, takes a new
 // key and starts what works with it. The key is write only: no answer, log line or audit event holds
-// a value of the key, its length or its fingerprint, and no text of a parser or
-// of the store is passed on, because either may quote the body.
+// a value of the key or its length, and no text of a parser or
+// of the store is passed on, because either may quote the body. A fingerprint is
+// in one answer alone: the notice that asks about the old key names it.
 type Route struct {
 	log  *slog.Logger
 	deps Deps
@@ -122,13 +123,14 @@ var (
 	refuseRunning  = refusal{http.StatusConflict, "key-in-use", "The Sovereign is working with a stored key right now. Try again when that has ended."}
 	refuseBody     = refusal{http.StatusBadRequest, "invalid-body", "Send every requested field once, each filled in, and nothing else."}
 	refuseSame     = refusal{http.StatusUnprocessableEntity, "bootstrap-key", "This is, in whole or in part, the key the Sovereign uses already. Create a new key at the cloud and supply every part of that one."}
-	refuseCurrent  = refusal{http.StatusUnprocessableEntity, "is-current-key", "This is the key the Sovereign uses now. Nothing was stored. Create a new key at the cloud."}
-	refuseOld      = refusal{http.StatusUnprocessableEntity, "is-old-key", "This is the key that is being replaced. Nothing was stored. Create a new key at the cloud."}
+	refuseCurrent  = refusal{http.StatusUnprocessableEntity, "is-current-key", "This is the key the Sovereign uses now. It was not stored again. Create a new key at the cloud."}
+	refuseOld      = refusal{http.StatusUnprocessableEntity, "is-old-key", "This is the key that is being replaced. It was not stored again. Create a new key at the cloud."}
 	refuseReplaced = refusal{http.StatusUnprocessableEntity, "is-replaced-key", "This key was replaced already, and a replaced key does not come back. Nothing was stored."}
 	refuseNoRecord = refusal{http.StatusServiceUnavailable, "cannot-compare", "The key could not be compared with the key the Sovereign uses now. Nothing was stored."}
 	refuseWhich    = refusal{http.StatusBadRequest, "invalid-body", "Name the key to mark: current or old."}
 	refuseOnlyOld  = refusal{http.StatusBadRequest, "invalid-body", "Only the old key can be named as one that nothing else uses."}
 	refuseNotAsked = refusal{http.StatusConflict, "not-asked", "The Sovereign does not ask about the old key now. Nothing was noted."}
+	refuseOther    = refusal{http.StatusConflict, "not-the-old-key", "The old key is another one by now. Nothing was noted. Load the page again."}
 	refuseMarked   = refusal{http.StatusConflict, "is-shared-key", "The old key is marked as used by something else, and that mark stays. The Sovereign does not end it."}
 	refuseNoKey    = refusal{http.StatusConflict, "no-such-key", "The Sovereign knows no such key. Nothing was marked."}
 	refuseCloud    = refusal{http.StatusServiceUnavailable, "cloud-unavailable", "The cloud of this Sovereign could not be read. Nothing was stored."}
@@ -192,6 +194,9 @@ func (rt *Route) MarkUnused(w http.ResponseWriter, r *http.Request) {
 // done is what came of one act: the cloud, the answer, and which key it was about.
 type done struct {
 	provider, result, key string
+	// staysShared: the owner said that nothing else uses the key, and it was
+	// named as shared before.
+	staysShared bool
 }
 
 // act runs one act of the owner behind the session, the tier and the rate
@@ -216,7 +221,11 @@ func (rt *Route) act(w http.ResponseWriter, r *http.Request, auditType string, d
 		return
 	}
 	rt.record(r, claims, auditType, did, "ok", did.result)
-	answer(w, http.StatusOK, map[string]string{"result": did.result})
+	said := map[string]any{"result": did.result}
+	if did.staysShared {
+		said["staysShared"] = true
+	}
+	answer(w, http.StatusOK, said)
 }
 
 // mayAct admits an owner of the Sovereign. The tier of a session bound to one
@@ -376,7 +385,9 @@ func (rt *Route) running(ctx context.Context) (bool, *refusal) {
 }
 
 // store judges the request and writes the key with the owner's answer whether
-// something else uses it too. A nil refusal is "stored".
+// something else uses it too. A nil refusal is "stored". That something else uses
+// a key goes one way: its fingerprint is on the lasting list before the key is
+// written, and no later answer takes it off.
 func (rt *Route) store(r *http.Request) (done, *refusal) {
 	ctx := r.Context()
 	store := rt.deps.Store()
@@ -393,18 +404,25 @@ func (rt *Route) store(r *http.Request) (done, *refusal) {
 	if no != nil {
 		return did, no
 	}
-	creds, shared, ok := readKey(r, a.fields)
+	creds, word, ok := readKey(r, a.fields)
 	if !ok {
 		return did, &refuseBody
 	}
 	// A key without a fingerprint cannot be told apart: its mark says nothing,
 	// and every reader of it takes the key as shared.
 	print, known := cloudkey.Fingerprint(a.provider, creds), printsOf(status)
+	shared := word == nil || *word
 	if print != "" {
-		switch print {
-		case known.Current:
-			return did, &refuseCurrent
-		case known.Old:
+		if print == known.Current || print == known.Old {
+			// The key is not taken; what the owner says of it is.
+			if word != nil && *word {
+				if no := rt.keepShared(ctx, store, a.provider, print); no != nil {
+					return did, no
+				}
+			}
+			if print == known.Current {
+				return did, &refuseCurrent
+			}
 			return did, &refuseOld
 		}
 		// A replaced key does not come back, whatever the owner's answer to it is.
@@ -424,6 +442,19 @@ func (rt *Route) store(r *http.Request) (done, *refusal) {
 	}
 	if same {
 		return did, &refuseSame
+	}
+	switch {
+	case print == "":
+	case shared:
+		if no := rt.keepShared(ctx, store, a.provider, print); no != nil {
+			return did, no
+		}
+	default:
+		if shared, err = listed(ctx, store, a.provider, listShared, print); err != nil {
+			rt.log.Error("own cloud key refused: the list of the shared keys is unreadable", "provider", a.provider, "kind", storeKind(ctx, err))
+			return did, &refuseNoRecord
+		}
+		did.staysShared = shared
 	}
 	if err := store.PutKVv2(ctx, storeMount, keyPath(a.provider, a.path), map[string]any{
 		"credentials": creds, "mode": "supplied", "origin": "owner", "shared": shared, "fingerprint": print,
@@ -445,6 +476,22 @@ func (rt *Route) store(r *http.Request) (done, *refusal) {
 		did.result = "waiting"
 	}
 	return did, nil
+}
+
+// keepShared puts the fingerprint of an entered key on the lasting list of the
+// keys that something else uses.
+func (rt *Route) keepShared(ctx context.Context, store Store, provider, print string) *refusal {
+	err := store.UpdateKVv2(ctx, storeMount, keyPath(provider, pathShared), func(held map[string]any) (map[string]any, error) {
+		return withPrint(held, listShared, print)
+	})
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errReplaced):
+		return &refuseReplaced
+	}
+	rt.log.Error("own cloud key refused: its mark was not stored", "provider", provider, "kind", storeKind(ctx, err))
+	return &refuseStore
 }
 
 // check starts one run of the replacement; a run that works already is enough.
@@ -479,7 +526,9 @@ func (rt *Route) check(r *http.Request) (done, *refusal) {
 // mark adds the fingerprint of the named key to one of the two lists of the
 // owner and starts one run, so that a key marked as shared that is switched off
 // already comes back at once. The mark stands without that run: every run
-// reads the lists before it ends a key.
+// reads the lists before it ends a key. "Nothing else uses it" names its key by
+// the fingerprint the owner was shown: a page that stayed open while the old key
+// became another one confirms nothing.
 func (rt *Route) mark(r *http.Request, name string) (done, *refusal) {
 	ctx := r.Context()
 	store := rt.deps.Store()
@@ -487,9 +536,10 @@ func (rt *Route) mark(r *http.Request, name string) (done, *refusal) {
 		return done{}, &refuseNoStore
 	}
 	var body struct {
-		Key string `json:"key"`
+		Key         string  `json:"key"`
+		Fingerprint *string `json:"fingerprint"`
 	}
-	if !readBody(r, &body) || body.Key != keyCurrent && body.Key != keyOld {
+	if !readBody(r, &body) || body.Key != keyCurrent && body.Key != keyOld || name != listUnused && body.Fingerprint != nil {
 		return done{}, &refuseWhich
 	}
 	did := done{key: body.Key}
@@ -507,6 +557,9 @@ func (rt *Route) mark(r *http.Request, name string) (done, *refusal) {
 	print := printsOf(status).of(body.Key)
 	if print == "" {
 		return did, &refuseNoKey
+	}
+	if name == listUnused && (body.Fingerprint == nil || *body.Fingerprint != print) {
+		return did, &refuseOther
 	}
 	c, err := rt.deps.Cloud(ctx)
 	if err != nil || !providerName.MatchString(c.Provider) {
@@ -603,28 +656,29 @@ func pivotRuns(status map[string]string, wait *Wait) bool {
 }
 
 // readKey reads exactly the requested fields. It answers no reason: a parser's
-// error may quote the body. A body that does not say whether something else uses
-// the key means that something does: the product never ends such a key.
-func readKey(r *http.Request, fields []string) (creds map[string]string, shared, ok bool) {
+// error may quote the body. shared is nil where the body does not say whether
+// something else uses the key, which means that something does: the product never
+// ends such a key.
+func readKey(r *http.Request, fields []string) (creds map[string]string, shared *bool, ok bool) {
 	var body struct {
 		Credentials map[string]string `json:"credentials"`
 		Shared      *bool             `json:"cloudCredentialShared"`
 	}
 	if !readBody(r, &body) {
-		return nil, true, false
+		return nil, nil, false
 	}
 	if len(body.Credentials) != len(fields) {
-		return nil, true, false
+		return nil, nil, false
 	}
 	out := make(map[string]string, len(fields))
 	for _, f := range fields {
 		v := strings.TrimSpace(body.Credentials[f]) // a pasted key often ends in a line break
 		if v == "" || strings.ContainsFunc(v, unicode.IsControl) {
-			return nil, true, false
+			return nil, nil, false
 		}
 		out[f] = v
 	}
-	return out, body.Shared == nil || *body.Shared, len(out) == len(body.Credentials)
+	return out, body.Shared, len(out) == len(body.Credentials)
 }
 
 // readBody reads one JSON value of a limited size without unknown members.

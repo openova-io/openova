@@ -117,6 +117,8 @@ type Notice struct {
 	MayDeleteOldKey bool `json:"mayDeleteOldKey"`
 	// CanConfirmUnused: the owner can say that nothing else uses the old key.
 	CanConfirmUnused bool `json:"canConfirmUnused"`
+	// Fingerprint names the old key for that word; it stands only beside it.
+	Fingerprint string `json:"fingerprint,omitempty"`
 	// KeepOldKey: the old key is marked as shared, or its mark cannot be read.
 	KeepOldKey bool `json:"keepOldKey"`
 	// EarlierKey: the notice speaks of a key that was left before, not of the old
@@ -200,7 +202,7 @@ func canMark(status map[string]string, v KeyView) []string {
 
 func noticeOf(status map[string]string, v KeyView) *Notice {
 	n := Notice{Steps: []string{}}
-	// The fingerprint of the key the notice speaks of; it is in no answer.
+	// The fingerprint of the key the notice speaks of.
 	var of struct {
 		Fingerprint string `json:"fingerprint"`
 	}
@@ -225,6 +227,9 @@ func noticeOf(status map[string]string, v KeyView) *Notice {
 	if ends && !v.Shared && v.ReplacedAt != "" && !n.EarlierKey {
 		known := old != "" && of.Fingerprint == old
 		n.MayDeleteOldKey, n.CanConfirmUnused, n.KeepOldKey = known && a.endsKey, known && a.asksUse, !known
+		if n.CanConfirmUnused {
+			n.Fingerprint = old
+		}
 	}
 	return &n
 }
@@ -232,6 +237,7 @@ func noticeOf(status map[string]string, v KeyView) *Notice {
 // keepOld takes back every offer to end the old key.
 func (v *KeyView) keepOld() {
 	v.Notice.MayDeleteOldKey, v.Notice.CanConfirmUnused, v.Notice.KeepOldKey = false, false, true
+	v.Notice.Fingerprint = ""
 }
 
 func fieldNames(fields []string) bool {

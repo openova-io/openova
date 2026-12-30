@@ -234,14 +234,14 @@ function MarkShared({ view, onDone }: { view: CloudKeyView; onDone: () => void }
 }
 
 /** The one act that ends an old key whose last use the cloud does not tell: nobody goes to the cloud for it. */
-function ConfirmUnused({ onDone }: { onDone: () => void }) {
+function ConfirmUnused({ fingerprint, onDone }: { fingerprint: string; onDone: () => void }) {
   const [sending, setSending] = useState(false)
   const [result, setResult] = useState<ActResult | null>(null)
 
   async function confirm() {
     setSending(true)
     setResult(null)
-    setResult(await confirmUnused())
+    setResult(await confirmUnused(fingerprint))
     setSending(false)
     onDone()
   }
@@ -347,7 +347,7 @@ export function CloudKeyNotice() {
           <p className="mt-1">{words.ask} {words.effect ?? 'Nothing waits for this: the Sovereign works on.'}</p>
           {n.detail ? <p className="mt-2 text-[var(--color-text-dim)]" data-testid="cloud-key-detail">{n.detail}</p> : null}
           <OldKey view={view} n={n} />
-          {n.canConfirmUnused ? <ConfirmUnused onDone={refresh} /> : null}
+          {n.canConfirmUnused ? <ConfirmUnused fingerprint={n.fingerprint} onDone={refresh} /> : null}
           <CloudLink n={n} />
           {steps.length > 0 ? (
             <ol className="mt-3 list-decimal space-y-1 pl-5" data-testid="cloud-key-steps">

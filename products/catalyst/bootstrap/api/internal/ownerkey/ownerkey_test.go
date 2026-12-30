@@ -45,6 +45,7 @@ type fakeStore struct {
 	writes []stored
 	held   map[string]any // what UpdateKVv2 reads
 	err    error
+	fail   string // the one path whose writes fail
 }
 
 func (f *fakeStore) UpdateKVv2(ctx context.Context, mount, path string, change func(map[string]any) (map[string]any, error)) error {
@@ -58,6 +59,9 @@ func (f *fakeStore) UpdateKVv2(ctx context.Context, mount, path string, change f
 func (f *fakeStore) PutKVv2(_ context.Context, mount, path string, data map[string]any) error {
 	if f.err != nil {
 		return f.err
+	}
+	if f.fail != "" && f.fail == path {
+		return errors.New("sealed")
 	}
 	f.writes = append(f.writes, stored{mount, path, data})
 	return nil
@@ -147,6 +151,16 @@ func (r *rig) noKey(t *testing.T, w *httptest.ResponseRecorder) {
 	}
 }
 
+// listedFirst is what is written before a key that something else uses.
+func listedFirst() stored {
+	return stored{"secret", sharedList, map[string]any{"fingerprints": []string{ownPrint()}}}
+}
+
+const (
+	sharedList = "catalyst/cloud/aws/sovereign-shared"
+	nextKey    = "catalyst/cloud/aws/sovereign-next"
+)
+
 // ownPrint is the fingerprint of the key of goodBody.
 func ownPrint() string {
 	return cloudkey.Fingerprint("aws", map[string]string{"access_key": markID, "secret_key": markSecret})
@@ -158,7 +172,7 @@ func TestTheKeyIsStoredAndTheChainStarts(t *testing.T) {
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"result":"stored"}` {
 		t.Fatalf("answer %d %s", w.Code, w.Body)
 	}
-	want := []stored{{"secret", "catalyst/cloud/aws/sovereign", map[string]any{
+	want := []stored{listedFirst(), {"secret", "catalyst/cloud/aws/sovereign", map[string]any{
 		"credentials": map[string]string{"access_key": markID, "secret_key": markSecret},
 		"mode":        "supplied", "origin": "owner", "shared": true, "storedAt": "2026-12-25T08:00:00Z", "fingerprint": ownPrint(),
 	}}}
@@ -180,7 +194,7 @@ func TestTheKeyIsStoredAndTheChainStarts(t *testing.T) {
 func TestAStartThatFailsDoesNotLoseTheKey(t *testing.T) {
 	r := newRig()
 	r.fireErr = errors.New("engine")
-	if w := r.put(owner, "application/json", goodBody); w.Code != http.StatusOK || len(r.store.writes) != 1 || !strings.Contains(w.Body.String(), "stored-not-started") {
+	if w := r.put(owner, "application/json", goodBody); w.Code != http.StatusOK || len(r.store.writes) != 2 || !strings.Contains(w.Body.String(), "stored-not-started") {
 		t.Fatalf("answer %d %s, writes %d", w.Code, w.Body, len(r.store.writes))
 	}
 }
@@ -198,7 +212,7 @@ func TestAnotherKeyOfTheSameProject(t *testing.T) {
 	r := newRig()
 	withPlace(r)
 	w := r.put(owner, "application/json", `{"credentials":{"access_key":"`+markID+`","project_id":"p-1","secret_key":"`+markSecret+`"}}`)
-	if w.Code != http.StatusOK || len(r.store.writes) != 1 {
+	if w.Code != http.StatusOK || len(r.store.writes) != 2 {
 		t.Fatalf("answer %d %s, writes %d", w.Code, w.Body, len(r.store.writes))
 	}
 	r.noKey(t, w)

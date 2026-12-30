@@ -222,12 +222,19 @@ describe('the acts', () => {
     await form({ status: 200, body: { result: 'stored' } })
     fireEvent.click(screen.getByTestId(`shared-key-${choice}`))
     store()
-    await waitFor(() => expect(screen.getByTestId('own-cloud-key-stored').textContent).toMatch(/moves to it now/))
+    await waitFor(() => expect(screen.getByTestId('own-cloud-key-stored').textContent).toMatch(/moves to it now[^.]*\.$/))
     const [url, init] = acts()[0]!
     expect(url).toMatch(/\/v1\/sovereign\/cloud-key$/)
     expect(JSON.parse(init.body as string)).toEqual({ credentials: { access_key: 'fake-id', secret_key: SECRET }, ...sent })
     expect((screen.getByTestId(`shared-key-${choice}`) as HTMLInputElement).checked).toBe(false)
     expect(document.body.innerHTML).not.toContain(SECRET)
+  })
+
+  it('says that a key once named as shared stays protected', async () => {
+    await form({ status: 200, body: { result: 'stored', staysShared: true } })
+    fireEvent.click(screen.getByTestId('shared-key-no'))
+    store()
+    await waitFor(() => expect(screen.getByTestId('own-cloud-key-stored').textContent).toMatch(/moves to it now.*stays protected/))
   })
 
   it.each([
@@ -257,13 +264,14 @@ describe('the acts', () => {
     [200, { result: 'marked' }, 'cloud-key-unused', /deletes it after at least seven days/],
     [200, { result: 'marked-not-started' }, 'cloud-key-unused', /at its next pass/],
     [409, { error: 'is-shared-key' }, 'cloud-key-unused-error', /used by something else/],
+    [409, { error: 'not-the-old-key' }, 'cloud-key-unused-error', /another one by now/],
   ])('ends the old key for the owner in one click (HTTP %i, %o)', async (status, body, where, words) => {
-    serve(viewOf({ ...REPLACED, notice: notice('use-unreadable', { canConfirmUnused: true }) }), { status, body })
+    serve(viewOf({ ...REPLACED, notice: notice('use-unreadable', { canConfirmUnused: true, fingerprint: 'f0f0' }) }), { status, body })
     draw(<CloudKeyNotice />)
     fireEvent.click(await screen.findByTestId('cloud-key-confirm-unused'))
     await waitFor(() => expect(screen.getByTestId(where).textContent).toMatch(words))
     expect(acts()[0]![0]).toMatch(/\/cloud-key\/unused$/)
-    expect(JSON.parse(acts()[0]![1].body as string)).toEqual({ key: 'old' })
+    expect(JSON.parse(acts()[0]![1].body as string)).toEqual({ key: 'old', fingerprint: 'f0f0' })
   })
 
   it('marks the key in use as shared only after a second click', async () => {

@@ -751,7 +751,8 @@ func TestSharedOfTheKeyInUse(t *testing.T) {
 }
 
 // TestNoticeNamesItsKey: a notice carries the fingerprint of the key it speaks
-// of, and a key the owner enters again is not named as one that was left.
+// of. A key the owner enters again keeps the note that it was left, no notice
+// names it while it is in use, and the note goes when the key has ended.
 func TestNoticeNamesItsKey(t *testing.T) {
 	c := newCkWorld(t)
 	c.api("none")
@@ -777,10 +778,113 @@ func TestNoticeNamesItsKey(t *testing.T) {
 		}
 		return c.inUse() == firstAK && c.saga().Step >= 7
 	})
-	for _, l := range c.saga().Left {
-		if l.Fingerprint == fpOf(ownKeyFix) {
-			t.Errorf("the key in use counts as left: %v", l)
+	noted := func() bool {
+		for _, l := range c.saga().Left {
+			if l.Fingerprint == fpOf(ownKeyFix) {
+				return true
+			}
 		}
+		return false
+	}
+	if !noted() {
+		t.Errorf("the note of the first key is gone: %v", c.saga().Left)
+	}
+	c.api("caller")
+	delete(c.cloud.keys, newAK)
+	delete(c.cloud.keys, key3Fix["access_key"])
+	c.monthly()
+	c.until(5*hour, 30*day, "the first key ended", func() bool { return c.cloud.keys[firstAK] == nil && c.saga().KeyID == "" })
+	// The cloud stand-in made the third key again, so that one is in use now.
+	if n := c.noticed(); noted() || n.KeyIDEnd != keyEnd(newAK) {
+		t.Errorf("a key that has ended counts as left: %v, notice %+v", c.saga().Left, n)
+	}
+}
+
+// TestSharedOnceStaysProtected: the owner enters a key as one that something
+// else uses, it never becomes the key in use or is overtaken, and he enters it
+// again as one that nothing else uses. The first answer protects it for good.
+func TestSharedOnceStaysProtected(t *testing.T) {
+	cases := map[string]func(*ckWorld){
+		"refused by the cloud": func(c *ckWorld) {
+			c.cloud.keys[newAK].off = true
+			c.slots(1, hour)
+			if c.inUse() != firstAK || c.kv[c.ownPath()+"-next"] != nil {
+				t.Errorf("the refused key was taken: in use %s, notice %s", c.inUse(), c.notice())
+			}
+			c.cloud.keys[newAK].off = false
+		},
+		"only the note of the left key": func(c *ckWorld) {
+			c.upTo(7)
+			c.overtake()
+			c.kv[c.ownPath()+"-shared"] = map[string]interface{}{}
+		},
+	}
+	for n := 1; n <= 3; n++ {
+		cases[fmt.Sprintf("overtaken after effect %d", n)] = func(c *ckWorld) {
+			c.effects, c.die = 0, n
+			c.slots(1, hour)
+			c.overtake()
+		}
+	}
+	for name, before := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := newCkWorld(t)
+			c.unchecked = true
+			c.knows(newKeyFix, "new", "u")
+			c.enter(newKeyFix, true)
+			before(c)
+			c.enter(newKeyFix, false)
+			c.until(5*hour, 40*day, "in use again", func() bool {
+				s := c.saga()
+				return c.inUse() == newAK && (s.State != ckReplacing || s.over())
+			})
+			if c.status()[ckKeyShared] != "true" || c.kv[c.ownPath()]["shared"] != true {
+				t.Errorf("the status says shared %q, the record %v", c.status()[ckKeyShared], c.kv[c.ownPath()]["shared"])
+			}
+			c.monthly()
+			for i := 0; i < 60 && c.works(newAK); i++ {
+				c.slots(1, 5*hour)
+			}
+			if !c.works(newAK) {
+				t.Errorf("a key once named as shared was ended: %s", c.cloud.changes())
+			}
+		})
+	}
+}
+
+// overtake enters a third key and waits until it is the one in use.
+func (c *ckWorld) overtake() {
+	c.t.Helper()
+	c.knows(key3Fix, "entered", "u")
+	c.enter(key3Fix, false)
+	c.until(5*hour, 30*day, "on the third key", func() bool {
+		s := c.saga()
+		return c.inUse() == key3Fix["access_key"] && (s.State != ckReplacing || s.over())
+	})
+}
+
+// TestAMarkOfAnotherKeySaysNothing: a "not shared" beside another key's
+// fingerprint is not carried over to the fingerprint of this one, and it ends
+// no key.
+func TestAMarkOfAnotherKeySaysNothing(t *testing.T) {
+	c, kept := newCkWorld(t), false
+	c.kv[c.ownPath()]["fingerprint"] = fpOf(key3Fix)
+	c.cms["flux-system/sovereign-variables"]["CLOUD_CREDENTIAL_SHARED"] = "maybe" // no finding, so nothing goes on the list
+	c.onPut = func(path string, data map[string]interface{}) {
+		if data["fingerprint"] != fpOf(ownKeyFix) || data["credentials"] == nil {
+			return
+		}
+		kept = true
+		if data["shared"] == false {
+			t.Errorf("%s says of the first key that nothing else uses it", path)
+		}
+	}
+	c.knows(newKeyFix, "new", "u")
+	c.enter(newKeyFix, false)
+	c.until(5*hour, 20*day, "in use", func() bool { s := c.saga(); return c.inUse() == newAK && s.over() })
+	c.slots(20, 5*hour)
+	if !kept || !c.works(firstAK) {
+		t.Errorf("the first key was kept: %v, calls %s, notice %s", kept, c.cloud.changes(), c.notice())
 	}
 }
 

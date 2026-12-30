@@ -160,6 +160,20 @@ func (c *ckRun) firstPrint(keyID string) string {
 	return c.saga.FirstFingerprint
 }
 
+// lastLeft is the key that was left last, false for none. The key in use, or one
+// that a replacement moves to, is not named: its owner entered it again.
+func (c *ckRun) lastLeft() (ckLeft, bool) {
+	var inUse struct{ Current string }
+	_ = json.Unmarshal([]byte(c.status[ckKeyFingerprints]), &inUse)
+	for i := len(c.left) - 1; i >= 0; i-- {
+		fp := c.left[i].Fingerprint
+		if fp == "" || fp != inUse.Current && (c.saga == nil || fp != c.saga.Fingerprint) {
+			return c.left[i], true
+		}
+	}
+	return ckLeft{}, false
+}
+
 // outcome writes how the run ended into the record and the status, and returns
 // the error the run ends with: a wait and a rest are no failure.
 func (c *ckRun) outcome(ctx context.Context, err error) error {
@@ -170,8 +184,7 @@ func (c *ckRun) outcome(ctx context.Context, err error) error {
 		return nil
 	}
 	facts := map[string]string{ckKeyNext: "", ckKeyNotice: "", ckKeyStep: "", ckKeyAttempts: "", keyRotationError: ""}
-	if len(c.left) > 0 {
-		l := c.left[len(c.left)-1]
+	if l, ok := c.lastLeft(); ok {
 		n, merr := c.noticeJSON(l.Reason, "0000"+l.KeyIDEnd, l.Fingerprint, l.Since, "an earlier key of this Sovereign that it can no longer check is left to its owner")
 		if merr != nil {
 			return merr

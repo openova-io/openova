@@ -550,9 +550,11 @@ func (r *rotationRun) recordKey(rec map[string]interface{}, path string) (key, e
 	if origin == "" {
 		origin = ckCreation
 	}
-	// A minted key is the Sovereign's own whatever its record says.
-	shared := rec["shared"] != false && r.kit.mode != "minted"
-	return key{creds: creds, id: id, origin: origin, shared: shared, unsaid: shared && rec["shared"] == nil}, nil
+	// A minted key is the Sovereign's own whatever its record says. Every other
+	// one is, only where the record says so of this very key: a "false" beside the
+	// fingerprint of another key says nothing.
+	shared := r.kit.mode != "minted" && Shared(rec, r.kit.provider, creds)
+	return key{creds: creds, id: id, origin: origin, shared: shared, unsaid: shared && (rec["shared"] == nil || rec["shared"] == false)}, nil
 }
 
 // whole tells why next is not a key that replaces old, or "" when it is.

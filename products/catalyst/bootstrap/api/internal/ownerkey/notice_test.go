@@ -181,6 +181,9 @@ func TestTheEnteredKeyCarriesItsOwnAnswer(t *testing.T) {
 			"credentials": map[string]string{"access_key": markID, "secret_key": markSecret},
 			"mode":        "supplied", "origin": "owner", "shared": shared, "storedAt": "2026-12-25T08:00:00Z", "fingerprint": ownPrint(),
 		}}}
+		if shared {
+			want = append([]stored{listedFirst()}, want...)
+		}
 		if !reflect.DeepEqual(r.store.writes, want) {
 			t.Errorf("stored %+v, want %+v", r.store.writes, want)
 		}

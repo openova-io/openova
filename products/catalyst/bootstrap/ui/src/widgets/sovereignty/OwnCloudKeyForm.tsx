@@ -36,8 +36,8 @@ const REFUSALS: Record<string, string> = {
   'invalid-body': 'The key is not complete or holds a character that no key has. Check every field.',
   'bootstrap-key': 'This is, in whole or in part, a key the Sovereign has already. Create a new key at the cloud and enter every part of that one.',
   'cannot-compare': 'The key cannot be compared with the keys the Sovereign has. Nothing was stored. Try again in a few minutes.',
-  'is-current-key': 'This is the key the Sovereign works with now. Nothing was stored. Create a new key at the cloud and enter that one.',
-  'is-old-key': 'This is the key that is being replaced. Nothing was stored. Create a new key at the cloud and enter that one.',
+  'is-current-key': 'This is the key the Sovereign works with now. It was not stored again. Create a new key at the cloud and enter that one.',
+  'is-old-key': 'This is the key that is being replaced. It was not stored again. Create a new key at the cloud and enter that one.',
   'is-replaced-key': 'This key was replaced already, and a replaced key does not come back. Nothing was stored. Create a new key at the cloud and enter that one.',
   'cloud-unavailable': 'The cloud of this Sovereign cannot be read now. Nothing was stored. Try again in a few minutes.',
   'replacement-not-installed': 'This Sovereign has no job that replaces the cloud key yet. Nothing was stored. Update the Sovereign, then try again.',
@@ -50,10 +50,14 @@ const RESULTS: Record<string, string> = {
   'stored-not-started': 'The key is stored, but the work with it has not started. Press “Check now”.',
 }
 
+const STAYS_SHARED = 'This key was named before as one that something else uses, so it stays protected and the Sovereign never ends it.'
+
 interface Outcome {
   stored: boolean
   /** Why nothing was stored, or what the API said of the stored key. */
   text: string
+  /** The owner said "No", and the key was named as shared before. */
+  staysShared?: boolean
 }
 
 async function putOwnCloudKey(credentials: Record<string, string>, shared: SharedAnswer): Promise<Outcome> {
@@ -64,8 +68,8 @@ async function putOwnCloudKey(credentials: Record<string, string>, shared: Share
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({ credentials, cloudCredentialShared: sharedField(shared) }),
     })
-    const body = (await resp.json().catch(() => null)) as { error?: unknown; result?: unknown } | null
-    if (resp.ok) return { stored: true, text: typeof body?.result === 'string' ? body.result : '' }
+    const body = (await resp.json().catch(() => null)) as { error?: unknown; result?: unknown; staysShared?: unknown } | null
+    if (resp.ok) return { stored: true, text: typeof body?.result === 'string' ? body.result : '', staysShared: body?.staysShared === true }
     const code = typeof body?.error === 'string' ? body.error : ''
     return { stored: false, text: REFUSALS[code] ?? `The key was not stored (HTTP ${resp.status}).` }
   } catch {
@@ -130,7 +134,8 @@ export function OwnCloudKeyForm({ request, next, replacing, onStored }: OwnCloud
     }
     setSending(false)
     if (outcome.stored) {
-      setStored(RESULTS[outcome.text] ?? `The key is stored. ${next}`)
+      const said = RESULTS[outcome.text] ?? `The key is stored. ${next}`
+      setStored(outcome.staysShared ? `${said} ${STAYS_SHARED}` : said)
       setShared(null) // the answer was about this key only
       onStored?.()
       return

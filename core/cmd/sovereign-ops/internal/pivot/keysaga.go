@@ -588,10 +588,6 @@ func (c *ckRun) only(i ckIdentity, first string) error {
 func (c *ckRun) start(ctx context.Context, s *ckSaga) error {
 	s.RequestID, s.IntentAt = c.o.requestID, c.stamp()
 	c.saga = s
-	// A key the owner entered again is not one that was left any more.
-	c.left = slices.DeleteFunc(slices.Clone(c.left), func(l ckLeft) bool {
-		return l.Fingerprint != "" && l.Fingerprint == s.Fingerprint
-	})
 	if err := c.save(ctx); err != nil {
 		c.saga = nil
 		return err
@@ -622,8 +618,22 @@ func (c *ckRun) endBy(ctx context.Context, k key) (string, error) {
 	return ckBySovereign, nil
 }
 
+// entered puts an entered key that something else uses on the lasting list
+// before anything is judged or written for it: what its owner said once stands
+// also when the key is refused, or another one overtakes it.
+func (c *ckRun) entered(ctx context.Context) error {
+	fp := c.print(c.waiting.creds)
+	if !c.waiting.shared || fp == "" {
+		return nil
+	}
+	return c.addTo(ctx, ckListShared, fp)
+}
+
 // enter is steps 1 to 4 of a replacement with the key the owner entered.
 func (c *ckRun) enter(ctx context.Context, cur key) error {
+	if err := c.entered(ctx); err != nil {
+		return err
+	}
 	next := *c.waiting
 	fp := c.print(next.creds)
 	why, err := c.unfit(ctx, cur)
@@ -637,8 +647,12 @@ func (c *ckRun) enter(ctx context.Context, cur key) error {
 	if err != nil {
 		return err
 	}
+	shared, err := c.isShared(ctx, fp, next.shared)
+	if err != nil {
+		return err
+	}
 	err = c.start(ctx, &ckSaga{Step: 4, FirstKeyID: c.keyID(cur.creds), FirstFingerprint: c.print(cur.creds), Credentials: next.creds,
-		KeyID: c.keyID(next.creds), Fingerprint: fp, Origin: ckOwner, Shared: next.shared, Owner: true, EndBy: by})
+		KeyID: c.keyID(next.creds), Fingerprint: fp, Origin: ckOwner, Shared: shared, Owner: true, EndBy: by})
 	if err == nil {
 		c.waiting = nil
 	}
@@ -677,6 +691,9 @@ func (c *ckRun) unfit(ctx context.Context, inUse ...key) (string, error) {
 // it. One that cannot be used is taken out of the store and its owner is told;
 // the running replacement goes on with the key it has.
 func (c *ckRun) usable(ctx context.Context) (bool, error) {
+	if err := c.entered(ctx); err != nil {
+		return false, err
+	}
 	keys := []key{c.newKey()}
 	if !c.saga.over() {
 		first, err := c.firstKey(ctx)
@@ -752,8 +769,12 @@ func (c *ckRun) adopt(ctx context.Context, cur key) error {
 	if err != nil {
 		return err
 	}
+	shared, err := c.isShared(ctx, c.print(cur.creds), cur.shared)
+	if err != nil {
+		return err
+	}
 	return c.start(ctx, &ckSaga{Step: 5, FirstKeyID: c.keyID(boot.creds), FirstFingerprint: c.print(boot.creds), Credentials: cur.creds,
-		KeyID: c.keyID(cur.creds), Fingerprint: c.print(cur.creds), Origin: cur.origin, Shared: cur.shared, Owner: true, EndBy: by})
+		KeyID: c.keyID(cur.creds), Fingerprint: c.print(cur.creds), Origin: cur.origin, Shared: shared, Owner: true, EndBy: by})
 }
 
 // firstKey finds the first key in the store by the record's fingerprint.
@@ -782,10 +803,11 @@ func (c *ckRun) leave(ctx context.Context) error {
 	return c.leaveKey(ctx, c.saga.FirstKeyID, c.saga.FirstFingerprint, c.saga.EndBy == ckByNobody)
 }
 
-// isShared tells whether something else uses the key fp: said is what its record
-// holds, which a mark set later wins over.
+// isShared tells whether something else uses the key fp. said is what one record
+// holds of it, and a "yes" of any other place wins over it: the lasting list, the
+// Sovereign's variables, or the note of a key that was left for that reason.
 func (c *ckRun) isShared(ctx context.Context, fp string, said bool) (bool, error) {
-	if said {
+	if said || fp != "" && slices.ContainsFunc(c.left, func(l ckLeft) bool { return l.Reason == whyShared && l.Fingerprint == fp }) {
 		return true, nil
 	}
 	return c.marked(ctx, fp)
@@ -802,9 +824,15 @@ func (c *ckRun) leaveKey(ctx context.Context, id, fp string, said bool) error {
 	if shared {
 		reason = whyShared
 	}
-	if !c.isLeft(reason, id) {
-		c.left = append(c.left, ckLeft{Reason: reason, KeyIDEnd: keyEnd(id), Since: c.stamp(), Fingerprint: fp})
+	note := ckLeft{Reason: reason, KeyIDEnd: keyEnd(id), Since: c.stamp(), Fingerprint: fp}
+	// A key that is left again has one note, the last one.
+	if i := slices.IndexFunc(c.left, func(l ckLeft) bool {
+		return l.Reason == reason && l.KeyIDEnd == note.KeyIDEnd && (l.Fingerprint == fp || l.Fingerprint == "")
+	}); i >= 0 {
+		note.Since = c.left[i].Since
+		c.left = slices.Delete(slices.Clone(c.left), i, i+1)
 	}
+	c.left = append(c.left, note)
 	return nil
 }
 
@@ -991,15 +1019,21 @@ func (c *ckRun) accepted(ctx context.Context, creds map[string]string) (bool, er
 	}
 }
 
-// record is a key as the store holds it. A key whose record had no mark gets
-// none: a reading is not written down as a finding.
-func (c *ckRun) record(k key) map[string]interface{} {
+// record is a key as the store holds it. The mark is judged anew for the
+// fingerprint it is written beside. A key whose record had no mark gets none: a
+// reading is not written down as a finding.
+func (c *ckRun) record(ctx context.Context, k key) (map[string]interface{}, error) {
+	fp := c.print(k.creds)
+	shared, err := c.isShared(ctx, fp, k.shared)
+	if err != nil {
+		return nil, err
+	}
 	rec := map[string]interface{}{"credentials": k.creds, "keyId": k.id, "mode": c.kit.mode, "storedAt": c.stamp(),
-		"origin": k.origin, "shared": k.shared, "fingerprint": c.print(k.creds)}
+		"origin": k.origin, "shared": shared, "fingerprint": fp}
 	if k.unsaid {
 		delete(rec, "shared")
 	}
-	return rec
+	return rec, nil
 }
 
 // install makes k the key in use, unless it is.
@@ -1014,7 +1048,11 @@ func (c *ckRun) install(ctx context.Context, k key) error {
 		return err
 	}
 	if cur.creds == nil || c.print(cur.creds) != c.print(k.creds) {
-		if err := c.kv.put(ctx, c.ownKeyPath(), c.record(k)); err != nil {
+		rec, err := c.record(ctx, k)
+		if err != nil {
+			return err
+		}
+		if err := c.kv.put(ctx, c.ownKeyPath(), rec); err != nil {
 			return fmt.Errorf("store the key in use at %s/%s: %w", kvMount, c.ownKeyPath(), err)
 		}
 	}
@@ -1044,7 +1082,10 @@ func (c *ckRun) move(ctx context.Context) error {
 	if err := c.save(ctx); err != nil {
 		return err
 	}
-	rec := c.record(first)
+	rec, err := c.record(ctx, first)
+	if err != nil {
+		return err
+	}
 	rec["state"], rec["requestId"] = "stored", s.RequestID
 	if err := c.kv.put(ctx, c.prevPath(), rec); err != nil {
 		return fmt.Errorf("keep the first key at %s/%s: %w", kvMount, c.prevPath(), err)
@@ -1087,6 +1128,8 @@ func (c *ckRun) tidy(ctx context.Context) error {
 		return err
 	}
 	fp := s.Fingerprint
+	// An ended key is not one that is left to its owner.
+	c.left = slices.DeleteFunc(slices.Clone(c.left), func(l ckLeft) bool { return l.Fingerprint != "" && l.Fingerprint == s.FirstFingerprint })
 	if err := c.drop(ctx); err != nil {
 		return err
 	}
