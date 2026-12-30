@@ -9,7 +9,7 @@
 # workflow (heavy-workflows.txt) runs, a light workflow starts though a ticket of a heavy workflow
 # waits before it; and (c) an install waits in the same way for a light workflow of the common line of
 # all machines that found no room here in the last 30 seconds. And (d) the load limit is twice the
-# machine's cores unless its machine.env names one, for its own queue and for its answer to the common line
+# machine's cores and the light workflows at once are half of them, unless its machine.env names a number, for its own queue and for its answer to the common line
 # (pick-light.sh -probe) alike. Prints each start; exits 1 on any failure. Takes about twenty gaps: the test's
 # gap is 3 s (at the runners' 10 s it took over 200 s and was taken for a hang under a 120 s
 # limit), and the askers have 30 gaps, so an asker the queue never admits fails the test
@@ -198,6 +198,48 @@ at 16 31 yes
 at 16 32 no
 at 8 39 yes 40
 at 16 20 no 20
+# number <cores> <light workflows at once> [limit of machine.env]: with one less running there is room for one,
+# with that many there is none. The running ones are processes of this test.
+sleepers=""
+for _ in 1 2 3 4 5 6 7 8 9; do
+  sleep 300 &
+  sleepers="$sleepers $!"
+done
+number() {
+  printf 'OWNCI_MIN_DISK_GB=0\n%s\n' "${3:+OWNCI_MAX_LIGHT=$3}" > "$OWNCI_MACHINE_ENV"
+  for n in $(($2 - 1)) "$2"; do
+    rm -f "$OWNCI_CI/queue/light.last" "$OWNCI_CI/queue/running/"*
+    i=0
+    for p in $sleepers; do
+      [ "$i" -lt "$n" ] || break
+      : > "$OWNCI_CI/queue/running/$p"
+      i=$((i + 1))
+    done
+    line="$(env -u OWNCI_MAX_LIGHT CORES="$1" LOAD=0 PATH="$OWNCI_CI/bin:$PATH" sh "$here/pick-light.sh" -probe | cut -d' ' -f2)"
+    own=0
+    env -u OWNCI_MAX_LIGHT CORES="$1" LOAD=0 PATH="$OWNCI_CI/bin:$PATH" sh "$0" light && own=1
+    echo "number: $1 cores, $n run, limit of machine.env ${3:-none}: the queue starts $own; the common line sees $line places"
+    [ "$own" = $(($2 - n)) ] && [ "$line" = $(($2 - n)) ] || { echo "  expected $(($2 - n)) of both"; rc=1; }
+  done
+}
+number 16 8
+number 8 4
+number 2 2
+number 8 6 6
+number 16 3 3
+echo "number: while a heavy workflow runs that allows 6 others"
+echo 6 > "$OWNCI_CI/queue/heavy/$$"
+number 8 4
+number 16 7
+rm -f "$OWNCI_CI/queue/heavy/$$"
+echo "number: beside an install"
+exec 9> "$OWNCI_CI/host.lock"
+flock 9
+number 8 4
+number 16 6
+exec 9>&-
+# shellcheck disable=SC2086 # one process id per word
+kill $sleepers
 rm -rf "$OWNCI_CI"
-[ "$rc" -eq 0 ] && echo "test-queue: 10 starts each way, each at least $gap s after the one before it; host, heavy and load admission as above" || echo "test-queue: FAILED"
+[ "$rc" -eq 0 ] && echo "test-queue: 10 starts each way, each at least $gap s after the one before it; host, heavy, load and number admission as above" || echo "test-queue: FAILED"
 exit "$rc"

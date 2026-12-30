@@ -33,10 +33,10 @@ folder tells the next poll what is left. `test-poll.sh` checks this order.
 Inside the runs, every workflow waits in the queue of the machine that runs it (`/var/lib/ci/queue/`, the same
 order: the priority file is read again at every turn, installs included) and starts when the
 1-minute load is under `OWNCI_MAX_LOAD` (twice the machine's cores: 32 with 16 cores, 16 with 8), more
-than `OWNCI_MIN_FREE_GB` (16) GB of memory are available, fewer than `OWNCI_MAX_LIGHT` (10) light
-workflows run, and `OWNCI_LIGHT_GAP` (10) seconds have passed since the last start. While an install
+than `OWNCI_MIN_FREE_GB` (16) GB of memory are available, fewer than `OWNCI_MAX_LIGHT` (half the
+machine's cores, at least 2: 8 with 16 cores, 4 with 8) light workflows run, and `OWNCI_LIGHT_GAP` (10) seconds have passed since the last start. While an install
 runs on the machine, the load limit is `OWNCI_MAX_LOAD_BESIDE_HOST` (16) and the number is
-`OWNCI_MAX_LIGHT_BESIDE_HOST` (6). A value in the machine's `/etc/ownci/machine.env` wins; the common line
+`OWNCI_MAX_LIGHT_BESIDE_HOST` (6, or `OWNCI_MAX_LIGHT` when that is less). A value in the machine's `/etc/ownci/machine.env` wins; the common line
 below asks the machine itself, so it judges by the same numbers. A light workflow first waits for the run of the same workflow that goes
 on, so that it holds no place while it waits. The jobs of `host-jobs.txt` (among them the install
 checks `conformance-local` and `test-mesh-hermetic`, which bring two regions of the local pack up,
@@ -58,13 +58,13 @@ minute, and after `OWNCI_HOST_MOVES` (20) moves the workflow ends with an error 
 only they run: a run of any other is stopped and its head waits behind them. On a machine an
 install starts only when no light workflow waits there, or when the head's host work has waited
 `OWNCI_HOST_MAX_WAIT` (1200) seconds, once for all host workflows of the head (`OWNCI_HOST_SINCE`; on 17 December the light queue was never empty and the
-host workflows the merge gate needs waited for hours); up to `OWNCI_MAX_LIGHT` (10) light workflows run on a
-machine without an install, 6 beside one. A heavy workflow (`heavy-workflows.txt`:
+host workflows the merge gate needs waited for hours); up to `OWNCI_MAX_LIGHT` light workflows run on a
+machine without an install, at most 6 beside one. A heavy workflow (`heavy-workflows.txt`:
 `<workflow> <others>`; `test-bootstrap-api-integration.yaml` with 6) starts only when at most
 `<others>` light workflows run, and while it runs the machine takes no more than that; a light
 workflow does not wait behind the ticket of a heavy workflow that cannot start because another
 heavy one runs (that ticket is first again as soon as the running one ends). `test-queue.sh`
-checks the gap between starts, both of these rules and the load limit, `test-host-place.sh` the place of a host
+checks the gap between starts, both of these rules and the limits that follow the cores, `test-host-place.sh` the place of a host
 workflow. `ci-gate` judges every job but the install checks and names their state in its
 description (`ownci gate -exclude`); it is posted when the light workflows have ended, and again
 when the host workflows have.
@@ -101,8 +101,8 @@ lease: every look of `light-remote.sh` renews it, and a unit whose lease nobody 
 machine busy. The first machine gives up after the looks of the same time, which can take up to
 about 280 seconds; when the contact is back before that and the lease has ended the unit, the
 workflow runs again on the first machine too, and nothing of the ended one's results is taken. Its limits
-are in its `/etc/ownci/machine.env` (for example `OWNCI_MAX_LIGHT=14`; without `OWNCI_MAX_LOAD` there, the
-load limit follows its cores). `relight.sh <pr>` hands the light workflows of a running head that wait in
+are in its `/etc/ownci/machine.env` (for example `OWNCI_MAX_LIGHT=14`; without `OWNCI_MAX_LIGHT` and
+`OWNCI_MAX_LOAD` there, both limits follow its cores). `relight.sh <pr>` hands the light workflows of a running head that wait in
 its own machine's queue to it (for a machine that takes no part in the common line below). The unit there is kept when it fails, until its exit status is read: a unit
 that systemd has unloaded answers with status 0.
 
