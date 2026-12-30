@@ -148,6 +148,17 @@ toolIdentity:
   # with it, also one that goes past the tool server. The reads cover every
   # Application of the Organization.
   readOnly: false
+  # A project's name (1 to 63 small letters, digits and dashes): the agents'
+  # tools create Applications in this project only, and change (version,
+  # parameters) only Applications that belong to it. catalyst-api holds the
+  # limit: it marks what the agents create with the label
+  # catalyst.openova.io/project and refuses any other Application, one without
+  # the label too. The reads still cover the whole Organization, and an
+  # uninstall stays a person's. A person hands an existing Application to the
+  # project by setting that label in its file in Git. Empty = no limit: the
+  # agents create Applications in the Organization and change none.
+  # readOnly: true wins over it.
+  project: ""
   # The bearer's life in seconds, 60 to 3600; renewed every third of it.
   ttlSeconds: 3600
   # The Organization asked for. Empty = the release namespace, which is named

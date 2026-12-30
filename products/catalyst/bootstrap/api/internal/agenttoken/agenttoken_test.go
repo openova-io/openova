@@ -347,8 +347,8 @@ func restricted(claims *auth.Claims, method, path string) (int, bool) {
 // nothing; a token without the audience is refused; sessions and requests
 // without claims pass.
 func TestRestrict(t *testing.T) {
-	if len(MutationsAllowed) != 2 || !MutationsAllowed[0].Acting || MutationsAllowed[1].Acting || MutationsAllowed[1].MinTier != "developer" {
-		t.Fatalf("MutationsAllowed = %+v; it has two entries: the install of a token that acts for a person, and the change proposal of a developer token", MutationsAllowed)
+	if m := MutationsAllowed; len(m) != 3 || !m[0].Acting || !m[1].Acting || m[1].Project != OnlyLimited || m[2].Acting || m[2].MinTier != "developer" {
+		t.Fatalf("MutationsAllowed = %+v; it has three entries: the install of a token that acts for a person, the change of an Application by such a token that is limited to a project, and the change proposal of a developer token", MutationsAllowed)
 	}
 	agent := &auth.Claims{Typ: "agent", Tier: "viewer", Org: "acme", Audience: []string{AudienceGateway, AudienceTools, AudienceAPI}}
 	for _, m := range []string{http.MethodGet, http.MethodHead, http.MethodOptions} {
@@ -845,8 +845,8 @@ func TestActingPersonOrganizationUnreadable(t *testing.T) {
 	}
 }
 
-// TestActingPersonOpensCreateApplicationOnly: the one entry of
-// MutationsAllowed admits POST /api/v1/org/applications for a token that
+// TestActingPersonOpensCreateApplicationOnly: without a project the one
+// entry of MutationsAllowed for an acting person admits POST /api/v1/org/applications for a token that
 // acts for a person of tier admin, at any tier of its own, and nothing else;
 // a token without the claim, or with a claim of another tier or no email,
 // changes nothing.

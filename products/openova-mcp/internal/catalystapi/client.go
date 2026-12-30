@@ -56,7 +56,7 @@ type Client struct {
 }
 
 // New returns a Client targeting baseURL (e.g.
-// `https://console.openova.io` for the mothership route table, or the
+// `https://console.example.com` for the mothership route table, or the
 // in-cluster catalyst-api Service URL on a Sovereign). The default 30s
 // timeout bounds a wedged upstream.
 func New(baseURL string) *Client {
@@ -107,41 +107,8 @@ func (c *Client) get(ctx context.Context, path, bearer string, out any) error {
 // X-Tenant-Host for the own-org read path, #5516). The bearer + accept
 // headers are set identically to get().
 func (c *Client) getWithHeaders(ctx context.Context, path, bearer string, extra map[string]string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
-	if err != nil {
-		return fmt.Errorf("catalyst-api: build request: %w", err)
-	}
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-		// catalyst-api RequireSession reads the session cookie; forward
-		// the same bearer there too so the facade works against both the
-		// gateway and the catalyst-api directly.
-		req.Header.Set("Cookie", "catalyst_session="+bearer)
-	}
-	req.Header.Set("Accept", "application/json")
-	for k, v := range extra {
-		if k != "" && v != "" {
-			req.Header.Set(k, v)
-		}
-	}
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("catalyst-api: %s: %w", path, err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &APIError{Status: resp.StatusCode, Body: string(body)}
-	}
-	if out == nil {
-		return nil
-	}
-	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("catalyst-api: decode %s: %w", path, err)
-	}
-	return nil
+	_, err := c.send(ctx, http.MethodGet, path, bearer, extra, nil, out)
+	return err
 }
 
 // post issues an authenticated POST with a JSON body and decodes a 2xx
@@ -168,19 +135,35 @@ func (c *Client) post(ctx context.Context, path, bearer string, in, out any) err
 // X-Tenant-Host for the org-scoped install path, #4116). The bearer +
 // content/accept headers are set identically to post().
 func (c *Client) postWithHeaders(ctx context.Context, path, bearer string, extra map[string]string, in, out any) error {
-	payload, err := json.Marshal(in)
-	if err != nil {
-		return fmt.Errorf("catalyst-api: encode request: %w", err)
+	_, err := c.send(ctx, http.MethodPost, path, bearer, extra, in, out)
+	return err
+}
+
+// send issues one authenticated request, with in as its JSON body unless in is
+// nil, decodes a 2xx JSON body into out and returns the answer's header.
+func (c *Client) send(ctx context.Context, method, path, bearer string, extra map[string]string, in, out any) (http.Header, error) {
+	var payload io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return nil, fmt.Errorf("catalyst-api: encode request: %w", err)
+		}
+		payload = strings.NewReader(string(b))
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, strings.NewReader(string(payload)))
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, payload)
 	if err != nil {
-		return fmt.Errorf("catalyst-api: build request: %w", err)
+		return nil, fmt.Errorf("catalyst-api: build request: %w", err)
 	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
+		// catalyst-api RequireSession reads the session cookie; forward
+		// the same bearer there too so the facade works against both the
+		// gateway and the catalyst-api directly.
 		req.Header.Set("Cookie", "catalyst_session="+bearer)
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Accept", "application/json")
 	for k, v := range extra {
 		if k != "" && v != "" {
@@ -190,21 +173,21 @@ func (c *Client) postWithHeaders(ctx context.Context, path, bearer string, extra
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("catalyst-api: %s: %w", path, err)
+		return nil, fmt.Errorf("catalyst-api: %s: %w", path, err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &APIError{Status: resp.StatusCode, Body: string(body)}
+		return resp.Header, &APIError{Status: resp.StatusCode, Body: string(body)}
 	}
 	if out == nil {
-		return nil
+		return resp.Header, nil
 	}
 	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("catalyst-api: decode %s: %w", path, err)
+		return resp.Header, fmt.Errorf("catalyst-api: decode %s: %w", path, err)
 	}
-	return nil
+	return resp.Header, nil
 }
 
 // ── Wire shapes (mirror the catalyst-api handler responses exactly) ──────
@@ -243,6 +226,11 @@ type ApplicationItem struct {
 	// fronts it. Only projected by the own-org endpoint; empty for workloads
 	// with no HTTP surface.
 	ExternalURL string `json:"externalURL,omitempty"`
+
+	// Project — the project the Application belongs to, empty when it belongs
+	// to none. Only projected by the own-org endpoint. An agent that is
+	// limited to a project changes only the Applications that carry it.
+	Project string `json:"project,omitempty"`
 }
 
 // orgAppsResponse mirrors the `sovereignAppsResponse` envelope
@@ -271,6 +259,7 @@ type orgAppItem struct {
 	Topology    string `json:"topology,omitempty"`
 	ExternalURL string `json:"externalURL,omitempty"`
 	Instance    bool   `json:"instance,omitempty"`
+	Project     string `json:"project,omitempty"`
 }
 
 // orgStatusToPhase maps the own-org endpoint's CARD-status vocabulary onto
@@ -370,6 +359,7 @@ func (c *Client) ListApplicationsOrg(ctx context.Context, bearer string) (*Appli
 			Environment: a.Environment,
 			Topology:    a.Topology,
 			ExternalURL: a.ExternalURL,
+			Project:     a.Project,
 		})
 	}
 	out.Total = len(out.Items)

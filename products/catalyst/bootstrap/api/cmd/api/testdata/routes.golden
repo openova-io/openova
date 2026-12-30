@@ -238,7 +238,7 @@ POST /api/v1/migration/migrations/{name}/cutover migration.(*Route).Cutover-fm 3
 POST /api/v1/migration/migrations/{name}/rollback migration.(*Route).Rollback-fm 3
 POST /api/v1/migration/plans/{name}/migrations migration.(*Route).Start-fm 3
 POST /api/v1/ops/incidents/{id}/actions *opsproxy.Proxy 3
-POST /api/v1/org/applications handler.(*Handler).HandleOrgApplicationInstall-fm 3
+POST /api/v1/org/applications Create.(closure) 3
 POST /api/v1/org/applications/{name}/topology/preview Confine.(closure) 3
 POST /api/v1/org/applications/{name}/upgrade/preview Confine.(closure) 3
 POST /api/v1/org/billing/purchase handler.(*Handler).HandleOrgBillingPurchase-fm 3

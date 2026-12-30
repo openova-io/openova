@@ -1,0 +1,365 @@
+// Package agentproject keeps the changes of an agent whose token is limited
+// to a project (the claim project, internal/agenttoken) inside that project.
+//
+// The mark of a project is the label Label on an Application, in its file in
+// Git. This API alone writes it: Stamp sets it on an Application that a
+// limited agent creates, no request body has a field for it, and a change
+// proposal of an agent that sets it is refused (Forged). A person hands an
+// Application that already runs to a project by setting the label in the
+// Application's file.
+//
+// Gate wraps the two routes a limited agent may change state on
+// (agenttoken.MutationsAllowed):
+//
+//	POST /api/v1/org/applications         Gate.Create
+//	PUT  /api/v1/org/applications/{name}  Gate.Update
+//
+// Any other session passes through both unchanged. For a limited agent every
+// check runs before the route, and a refusal writes nothing:
+//
+//	403 outside-project       the claim names no project; the Application has
+//	                          no mark or another one, has no file, or is the
+//	                          platform's
+//	403 workspace-refused     the Application is an agent workspace, whose
+//	                          settings say what its agents may do
+//	403 name-override-refused the parameters rename what the chart renders
+//	                          (nameOverrides): Flux gives a release every live
+//	                          object of the name it renders, also a sibling's
+//	400 invalid-body          a body of other fields than those named here
+//	404 application-not-found no such Application runs in the Organization
+//	409 conflict              the file moved since the caller read it
+//	503 audit-unavailable     the change could not be recorded
+//
+// Update is a check at the enforcement point and no time-of-check gap: it
+// reads the mark from the file in Git and hands that file's blob to the route
+// as If-Match, so the commit lands only on the very file that carried the
+// mark. An uninstall has no route here: it is not an agent's.
+package agentproject
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/clusterwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/workspacegate"
+)
+
+const (
+	// Label is the mark: the project an Application belongs to.
+	Label = "catalyst.openova.io/project"
+	// Operation is the name of the audited operation: the audit type is
+	// operation-agent-application.
+	Operation = "agent-application"
+
+	// agentType is the claim typ of an agent token (agenttoken.Type, whose
+	// tests import the handler package that imports this one).
+	agentType = "agent"
+	// maxBody is the most bytes of a request body, as on the routes behind.
+	maxBody = 1 << 16
+)
+
+// nameOverrides are the Helm values that replace the name or the namespace of
+// what a chart renders.
+var nameOverrides = []string{"fullnameOverride", "nameOverride", "namespaceOverride"}
+
+// Of returns the project obj belongs to, or "".
+func Of(obj *unstructured.Unstructured) string {
+	if obj == nil {
+		return ""
+	}
+	return obj.GetLabels()[Label]
+}
+
+// Stamp sets the mark of the project of the agent of ctx on obj, a new
+// Application, and returns obj. Without a limited agent obj stays as it is.
+func Stamp(ctx context.Context, obj *unstructured.Unstructured) *unstructured.Unstructured {
+	claims, limited := limitedAgent(ctx)
+	if !limited {
+		return obj
+	}
+	labels := obj.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[Label] = claims.Project.Name
+	obj.SetLabels(labels)
+	return obj
+}
+
+// Forged reports whether proposed, the content an agent proposes for a file,
+// puts its Application into a project that the file in main, nil when there is
+// none, does not name.
+func Forged(proposed, main *unstructured.Unstructured) bool {
+	_, set := proposed.GetLabels()[Label]
+	return set && Of(proposed) != Of(main)
+}
+
+// limitedAgent returns the claims of ctx and whether they are those of an
+// agent token that carries the claim project, whatever it holds.
+func limitedAgent(ctx context.Context) (*auth.Claims, bool) {
+	claims := auth.ClaimsFromContext(ctx)
+	return claims, claims != nil && strings.EqualFold(strings.TrimSpace(claims.Typ), agentType) && claims.Project.Set
+}
+
+// Gate wraps the routes. See the package comment.
+type Gate struct {
+	deps    intent.DepsFunc
+	bus     *audit.Bus
+	cluster func(*http.Request) string
+	log     *slog.Logger
+}
+
+// New returns the Gate. deps gives the Organization's intent dependencies (nil
+// answers 503 intent-not-configured), bus records each change before it is
+// made, cluster names the deployment of the audit event.
+func New(deps intent.DepsFunc, bus *audit.Bus, cluster func(*http.Request) string, log *slog.Logger) *Gate {
+	if log == nil {
+		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	return &Gate{deps: deps, bus: bus, cluster: cluster, log: log}
+}
+
+// createBody is what a limited agent may ask of the install route: the body
+// of the tool create_application.
+type createBody struct {
+	BlueprintRef struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	} `json:"blueprintRef"`
+	Name            string         `json:"name"`
+	OrganizationRef string         `json:"organizationRef,omitempty"`
+	EnvironmentRef  string         `json:"environmentRef,omitempty"`
+	Parameters      map[string]any `json:"parameters,omitempty"`
+	Placement       *struct {
+		Mode    string   `json:"mode,omitempty"`
+		Regions []string `json:"regions,omitempty"`
+	} `json:"placement,omitempty"`
+}
+
+// updateBody is what a limited agent may ask of the update route: the
+// version, the whole tree of parameters, or both. The placement stays a
+// person's: a change of it can end a region with what it stores.
+type updateBody struct {
+	Version    string         `json:"version,omitempty"`
+	Parameters map[string]any `json:"parameters,omitzero"`
+}
+
+// Create wraps the install route. An install under the name of an Application
+// that stands is refused by the route itself, 409 application-exists, and
+// changes nothing.
+func (g *Gate) Create(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		claims, limited := limitedAgent(r.Context())
+		if !limited {
+			next(w, r)
+			return
+		}
+		var body createBody
+		if !g.admitted(w, claims) || !decode(w, r, &body) {
+			return
+		}
+		if workspacegate.IsWorkspace(body.BlueprintRef.Name) {
+			g.refuse(w, claims, body.Name, "workspace-refused", "an agent does not install an agent workspace: its settings say what its agents may do")
+			return
+		}
+		if at := newOverride(body.Parameters, nil); at != "" {
+			g.refuse(w, claims, body.Name, "name-override-refused", overrideSentence(at))
+			return
+		}
+		g.run(w, r, claims, "create", body.Name, body, "", next)
+	}
+}
+
+// Update wraps the update route behind appmanage.Confine, which has forced
+// ?namespace= to the caller's own Organization.
+func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		claims, limited := limitedAgent(r.Context())
+		if !limited {
+			next(w, r)
+			return
+		}
+		var body updateBody
+		if !g.admitted(w, claims) || !decode(w, r, &body) {
+			return
+		}
+		if body.Version == "" && body.Parameters == nil {
+			writeError(w, http.StatusBadRequest, "invalid-body", "name a version, parameters, or both: there is nothing to change")
+			return
+		}
+		org, name := r.URL.Query().Get("namespace"), chi.URLParam(r, "name")
+		d, err := intent.Ready(r.Context(), g.deps, org)
+		if err != nil {
+			intent.WriteRefusal(w, err)
+			return
+		}
+		live := d.Cache.Get(d.ClusterID, "application", org, name)
+		if live == nil {
+			writeError(w, http.StatusNotFound, "application-not-found", fmt.Sprintf("Application %q not found", name))
+			return
+		}
+		file, blob, err := intent.ReadApplication(r.Context(), d, org, name)
+		if err != nil && !errors.Is(err, gitwrite.ErrNotFound) {
+			intent.WriteRefusal(w, err)
+			return
+		}
+		project := claims.Project.Name
+		if err != nil || !belongs(live, project) || !belongs(file, project) || file.GetName() != name || file.GetNamespace() != org {
+			g.refuse(w, claims, name, "outside-project", fmt.Sprintf("Application %q does not belong to project %q; this agent changes only Applications of that project, and nothing was changed", name, project))
+			return
+		}
+		if blueprint, _, _ := unstructured.NestedString(file.Object, "spec", "blueprintRef", "name"); workspacegate.IsWorkspace(blueprint) {
+			g.refuse(w, claims, name, "workspace-refused", "an agent does not change an agent workspace: its settings say what its agents may do")
+			return
+		}
+		stands, _, _ := unstructured.NestedMap(file.Object, "spec", "parameters")
+		if at := newOverride(body.Parameters, stands); at != "" {
+			g.refuse(w, claims, name, "name-override-refused", overrideSentence(at))
+			return
+		}
+		if want := strings.Trim(r.Header.Get("If-Match"), `" `); want != "" && want != blob {
+			intent.WriteRefusal(w, &gitwrite.ConflictError{Path: intent.ApplicationPath(name), Want: want, Current: blob})
+			return
+		}
+		g.run(w, r, claims, "update", name, body, blob, next)
+	}
+}
+
+// belongs reports whether obj carries the mark of project and is not the
+// platform's own.
+func belongs(obj *unstructured.Unstructured, project string) bool {
+	return Of(obj) == project && !intent.PlatformOwned(obj)
+}
+
+// admitted refuses a claim that names no project, and one of an agent that
+// acts for no person. agenttoken.Restrict has refused both before; this
+// package does not rest on it.
+func (g *Gate) admitted(w http.ResponseWriter, claims *auth.Claims) bool {
+	if claims.Project.Valid() && claims.ActingPerson != nil {
+		return true
+	}
+	g.refuse(w, claims, "", "outside-project", "the token of this agent names no project or no person it acts for, so it changes nothing")
+	return false
+}
+
+// run records the change, then runs next with body as the whole request body
+// and, when blob is not "", with the file it may land on. An event that the
+// audit stream does not take refuses the change (503 audit-unavailable).
+func (g *Gate) run(w http.ResponseWriter, r *http.Request, claims *auth.Claims, verb, name string, body any, blob string, next http.HandlerFunc) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid-body", err.Error())
+		return
+	}
+	finish, recorded := clusterwrite.Operation(w, r, g.bus, clusterwrite.Op{Cluster: g.cluster(r), Name: Operation,
+		Target: fmt.Sprintf("%s organization=%s application=%q project=%s agent=%s acting_person=%s", verb, claims.Org, name, claims.Project.Name, claims.Agent, claims.ActingPerson.Email)})
+	if !recorded {
+		return
+	}
+	req := r.Clone(r.Context())
+	req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(raw)), int64(len(raw))
+	// Only the namespace that appmanage.Confine forced goes on: no ?force=.
+	req.URL.RawQuery = ""
+	if ns := r.URL.Query().Get("namespace"); ns != "" {
+		req.URL.RawQuery = url.Values{"namespace": {ns}}.Encode()
+	}
+	if blob != "" {
+		req.Header.Set("If-Match", `"`+blob+`"`)
+	}
+	ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+	next(ww, req)
+	err = nil
+	if status := ww.Status(); status >= http.StatusMultipleChoices {
+		err = fmt.Errorf("answered %d", status)
+	}
+	// The change stands also when the caller has gone; so does its record.
+	finish(context.WithoutCancel(r.Context()), err)
+}
+
+// newOverride returns the path of the first name override in params that
+// stands does not hold with the same value, or "".
+func newOverride(params, stands map[string]any) string {
+	had := map[string]string{}
+	collectOverrides(stands, "", had)
+	asked := map[string]string{}
+	collectOverrides(params, "", asked)
+	var refused []string
+	for at, value := range asked {
+		if had[at] != value {
+			refused = append(refused, at)
+		}
+	}
+	if len(refused) == 0 {
+		return ""
+	}
+	return slices.Min(refused)
+}
+
+// collectOverrides adds to out, by its path, each name override in v that has
+// a value.
+func collectOverrides(v any, at string, out map[string]string) {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, x := range t {
+			if value := fmt.Sprint(x); slices.Contains(nameOverrides, k) && x != nil && value != "" {
+				out[at+"."+k] = value
+			}
+			collectOverrides(x, at+"."+k, out)
+		}
+	case []any:
+		for i, x := range t {
+			collectOverrides(x, fmt.Sprintf("%s[%d]", at, i), out)
+		}
+	}
+}
+
+func overrideSentence(at string) string {
+	return "parameters" + at + " is not an agent's to set: it gives this Application's objects a name that can be another Application's; leave it out"
+}
+
+// decode reads the body into v: one JSON object of v's fields and no other,
+// numbers as they were written. It writes the answer of a refusal.
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err == nil {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		dec.UseNumber()
+		if err = dec.Decode(v); err == nil && dec.More() {
+			err = errors.New("the body holds more than one JSON value")
+		}
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid-body", err.Error())
+	}
+	return err == nil
+}
+
+// refuse answers 403 and logs who was refused what.
+func (g *Gate) refuse(w http.ResponseWriter, claims *auth.Claims, name, code, detail string) {
+	g.log.Info("agent project: refused a change", "code", code, "organization", claims.Org, "agent", claims.Agent, "project", claims.Project.Name, "application", name)
+	writeError(w, http.StatusForbidden, code, detail)
+}
+
+func writeError(w http.ResponseWriter, status int, code, detail string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "detail": detail})
+}

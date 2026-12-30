@@ -134,6 +134,12 @@ type Claims struct {
 	// (docs/contracts/model-contract.md section 2.1). nil on every other
 	// token. agenttoken.Restrict reads it.
 	ActingPerson *ActingPerson `json:"acting_person,omitempty"`
+
+	// Project is the claim project of an agent token: the one project whose
+	// Applications the agent may create and change. The zero value is a
+	// token without the claim. agenttoken.Restrict and package agentproject
+	// read it.
+	Project ProjectLimit `json:"project,omitzero"`
 }
 
 // ActingPerson is the claim acting_person of an agent token.

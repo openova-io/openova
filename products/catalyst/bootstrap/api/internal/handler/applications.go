@@ -72,6 +72,7 @@ import (
 	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/validate"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/agentproject"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -516,9 +517,8 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 	// with the Sovereign host, 201 the moment the env was set to the Org
 	// host). Empty (mothership / no registry row) ⇒ no stamp, fail-closed.
 	orgConsoleHost := h.orgConsoleHostFor(body.OrganizationRef)
-	obj := newApplicationUnstructured(body, sovereignFQDN, orgConsoleHost)
-	// CTL-162 — the Application is committed to the Organization's
-	// repository and Flux applies it; nothing is written to the cluster here.
+	obj := agentproject.Stamp(r.Context(), newApplicationUnstructured(body, sovereignFQDN, orgConsoleHost))
+	// CTL-162 — committed to the Organization's repository, applied by Flux; nothing is written to the cluster here.
 	d, err := intent.Ready(r.Context(), h.appIntent, appNS)
 	if err == nil {
 		// The other products of the Organization that the Blueprint's card depends on.

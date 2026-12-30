@@ -14,7 +14,9 @@
 #      tool-identity containers mount, and the sidecar asks for this
 #      Organization, agent agenity, tier developer, a life of one hour;
 #   6. the acting person: from the value, else the owner (then an admin) of the
-#      Organization object, else none;
+#      Organization object, else none; the project the tools are limited to:
+#      only when the value names one, never beside readOnly, and a value that
+#      names none stops the render;
 #   7. the renewal script, run with a stand-in curl: it writes the bearer and
 #      the key set by rename, never prints the bearer, keeps the old bearer on
 #      a refusal, and waits a third of the life after a pass, 30 s after a
@@ -140,6 +142,16 @@ n="$(yq 'select(.kind == "StatefulSet")' <<<"$only" | yq '[(.spec.template.spec.
 [ "$n" = 2 ] || fail "with readOnly $n of 2 tool-identity containers ask for the token that only reads"
 for wrong in yes null; do
   if render --set-string toolIdentity.readOnly=$wrong >/dev/null; then fail "readOnly=$wrong rendered"; fi
+done
+limited='{"actingPerson":"owner@acme.example","agent":"agenity","organization":"acme","project":"shop","tier":"developer","ttlSeconds":3600}'
+[ "$(body_of "$(render --set toolIdentity.project=shop --set toolIdentity.actingPerson=owner@acme.example)")" = "$limited" ] || fail "the request does not name the project"
+[ "$(body_of "$(render --set toolIdentity.project=shop --set toolIdentity.actingPerson=owner@acme.example --set toolIdentity.readOnly=true)")" = "$reads" ] || fail "readOnly does not win over project"
+[ "$(body_of "$(render --set-string toolIdentity.project=)")" = '{"agent":"agenity","organization":"acme","tier":"developer","ttlSeconds":3600}' ] || fail "an empty project changes the request"
+for wrong in Shop ' shop' 'shop ' -shop shop- shop.web 'shop/web' 'shоp' $'shop\n' '*' "$(printf 'a%.0s' {1..64})"; do
+  if render --set-string "toolIdentity.project=$wrong" >/dev/null; then fail "project '$wrong' rendered"; fi
+done
+for wrong in null true 7; do
+  if render --set "toolIdentity.project=$wrong" >/dev/null; then fail "project $wrong rendered"; fi
 done
 off="$("$helm" template agenity "$work/chart" --namespace acme -f "$work/owner.yaml" 2>/dev/null)"
 [ "$(body_of "$off")" = '{"agent":"agenity","organization":"acme","tier":"developer","ttlSeconds":3600}' ] || fail "the Organization was read on a cluster without its kind"
