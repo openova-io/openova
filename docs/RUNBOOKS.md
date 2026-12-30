@@ -1580,6 +1580,42 @@ manifests:
 
 A chart that builds the name with its fullname helper states `fullname: { name: <chart name>, overridable: <true when it takes fullnameOverride> }`. A chart that names the Cluster after the Application states `applicationSuffix`; one that names a Cluster per region states `regionNames`, the path of its map region to name. The CRD describes every field. A test fails when a chart of this repository renders a Cluster and its Blueprint has no declaration, or the other way round. A Blueprint without the declaration is fenced by what the cluster shows: its Clusters are read live, so the first start of its pods waits for that read.
 
+### 3.4b A product that works with code: its client at the Git server
+
+A product that lets each person connect to the Organization's Git server declares one ConfigMap in its release, in the Organization's namespace, next to the one that declares its sign-in client. The declaration is the same in every region the product runs in:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: workspace-git
+  labels: { git.openova.io/app-registration: "true" }
+data:
+  client.json: |
+    {"name": "Workspace",
+     "redirectUri": "https://<the product's host>/<its callback path>",
+     "scopes": ["openid", "read:user", "write:repository"],
+     "serviceAccount": "workspace"}
+```
+
+| Field | Rule |
+|---|---|
+| `name` | What the consent page shows, 1 to 60 letters, digits, spaces, dots and hyphens. The page adds the owner in brackets |
+| `redirectUri` | One exact `https` address, without a wildcard, a fragment or user information. The Git server returns to no other address |
+| `scopes` | One or more of `openid`, `profile`, `email`, `read:user`, `read:organization`, `read:repository`, `write:repository`, `read:issue`, `write:issue`. A declaration of what the product needs, not a limit: see Consent below |
+| `serviceAccount` | The product's own ServiceAccount, never `default`. It alone reads the id and the secret |
+
+The label alone marks the declaration, whatever its value: `"false"` registers too. To withdraw, remove the label or the ConfigMap.
+
+The organization-controller registers the product at the Git server of every region and keeps the registration equal to the declaration:
+
+- **Id and secret.** Each region has its own client. Its values `client_id` and `client_secret` lie in the secret store of the same region at `mounted/data/<namespace>/sa/<serviceAccount>/git-client-<ConfigMap name>/e1`. The product mounts them with a `SecretProviderClass` and `roleName: workload`, as any other Tier B value ([`SECURITY.md`](SECURITY.md) §3). The values appear after the first pass, so the pod waits for them.
+- **Consent.** The product runs the authorization code flow and sends a PKCE challenge (`S256`) with every request; it asks for the scopes it declared and no others.
+- **What a consent gives.** The person's whole right at the Git server, writing included, whatever scopes the product declared; for an administrator that is the administrator's right. The Git server the platform ships (Gitea 1.22.3) keeps no scopes with a registration and does not enforce those of a request, so the scopes are only a declaration until a Git server version that enforces them is in use. A product tells the person so before it sends them to the consent, never presents a `read:` scope as a limit, and keeps the token as it would keep that person's password.
+- **A changed declaration** changes the registration and gives it a new secret. The product reads the mounted file at each use, or restarts when it changes.
+- **A removed ConfigMap** takes the secret and the registration away in every region, and with the registration the grants people gave. The controller removes nothing while it cannot read the declarations of every region.
+- **A wrong declaration** is refused with an Event `GitClientRefused` on the ConfigMap that names the reason (`kubectl describe configmap <name>`). An earlier correct registration stays. The regions must declare the same client; while they differ, during an upgrade, the reason says so, and a change in either region starts the next pass. A region that cannot be read is not compared: the declaration of the regions that were read then applies in every region, and a difference is refused once that region answers. The cluster drops an Event after its usual time; the controller's log line `git client refused` keeps the reason.
+
 ### 3.5 Dependencies
 
 Hard, conditional, and reference dependencies all supported. Catalyst installs hard deps automatically; conditional deps are skipped if the predicate is false; reference deps resolve to a sibling Application in the same Environment.

@@ -11,8 +11,8 @@ Organization's realm on every reconcile. bp-keycloak renders
 
 WHY A ROLE AND NOT A CLUSTERROLE RULE
 -------------------------------------
-Cluster-wide configmaps were removed from organization-controller-clusterrole.yaml
-on purpose (#1095 CC3 audit). The controller reads the profile through its
+The cluster-wide `get` and writes on configmaps were removed from
+organization-controller-clusterrole.yaml on purpose (#1095 CC3 audit). The controller reads the profile through its
 uncached reader (mgr.GetAPIReader()), one get by name, so it needs no list or
 watch: `get` on the named ConfigMaps in the namespace the Keycloak chart renders
 them into is the complete grant. The namespace is the Go constant

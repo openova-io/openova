@@ -7,7 +7,7 @@
 // A 2-region Sovereign is TWO separate k3s clusters joined by Cilium
 // ClusterMesh (see internal/clusterregistry's package doc). The
 // organization-controller Deployment exists in the region-A cluster only —
-// measured on hw292 dep 1c56518035a83e03, `catalyst-system` carries the four
+// measured on a two-region Sovereign, `catalyst-system` carries the four
 // Catalyst controllers in region A and NOTHING in region B. Every write in
 // tenant_console_tls.go goes through the manager's client, which is bound to
 // the local apiserver, so the per-Org `console-https-<slug>` /
@@ -18,9 +18,9 @@
 // front-door ELB backend pools span every region's nodes so the EIPs survive a
 // region-kill, so customer TLS for `console.<slug>.<parent>` arrives at
 // whichever region the pool picks. A region with no per-Org listener answers
-// the handshake with a reset. Measured on hw292 with fresh-TCP sampling:
-// `console.uatco.omani.homes` 5/10 HTTP 200 against a 10/10 control on
-// `console.hw292.omani.works` — same VIP, same ELB, same port. Region B's
+// the handshake with a reset. Measured there with fresh-TCP sampling:
+// `console.<slug>.<parent>` 5/10 HTTP 200 against a 10/10 control on
+// the Sovereign's own console host — same VIP, same ELB, same port. Region B's
 // `kube-system/cilium-gateway-console` carried listeners for `r17probe`, an Org
 // deleted days earlier, and nothing for either live Org.
 //
@@ -56,18 +56,18 @@
 // -----------------------------------------------------------------
 // The original witness was the Cilium ClusterMesh config Secret
 // `kube-system/cilium-clustermesh`, whose non-certificate keys name every
-// REMOTE cluster this region is meshed with (hw292 region A:
-// `hw292-me-east-b`). That witness has a window in which it cannot answer: the
+// REMOTE cluster this region is meshed with (region A names
+// region B). That witness has a window in which it cannot answer: the
 // Secret does not exist until ClusterMesh is ESTABLISHED, so a 2-region
 // Sovereign whose mesh has not come up is byte-identical to a single-region
 // one. Folding its NotFound into "zero secondaries" made the anti-vacuity guard
-// itself vacuous — measured on hw293 dep a0077ba47e3720e5 on 2026-08-11, where
+// itself vacuous — measured on a two-region Sovereign on 2026-08-11, where
 // `cilium-clustermesh` was NotFound in BOTH regions, region B carried zero
 // per-Org listeners, and both Organizations still read fully provisioned.
 //
 // The second witness closes that window: `configuredRegions` from the
 // `catalyst-system/sovereign-fqdn` ConfigMap — the region list the Sovereign
-// was PROVISIONED with (hw293: `hw-me-east-215-a-rtz-prod,hw-me-east-215-b-rtz-prod`).
+// was PROVISIONED with (one cluster name per region, comma-separated).
 // It is written at bootstrap by the catalyst-platform chart, so it is
 // independent of ClusterMesh AND of the cutover chart that owns the kubeconfig
 // bridge and can fail to install (#6004). It reaches this controller as the
@@ -138,6 +138,9 @@ type consoleRegionTarget struct {
 	Host bool
 	// Client writes into that region's apiserver.
 	Client client.Client
+	// Kubeconfig is what Client was built from; empty for the host. A watch
+	// needs its own connection without Client's timeout.
+	Kubeconfig []byte
 }
 
 // consoleRegionResolution is one pass of region discovery.
@@ -160,7 +163,7 @@ type consoleRegionResolution struct {
 	// blips and wrong about verdicts: a region we could not reach is a region
 	// where this pass neither wrote the listener nor read it back, so
 	// reporting the Organization as provisioned on that basis publishes a
-	// verdict from absent evidence. On hw293 that is exactly what happened —
+	// verdict from absent evidence. On one Sovereign that is exactly what happened —
 	// the bridge Secret named an endpoint in neither region, every write to it
 	// timed out, the region landed here, and all six Organizations read
 	// Ready/Reconciled while region B carried zero per-Org listeners for
@@ -250,7 +253,7 @@ func (r *Reconciler) clusterMeshSecretNamespace() string {
 }
 
 // consoleRegionKeyFromSecretKey turns a bridge-Secret data key
-// (`me-east-215-b.yaml`) into its region key (`me-east-215-b`). Keys that are
+// (`<region>.yaml`) into its region key (`<region>`). Keys that are
 // not kubeconfig files are rejected by returning "".
 func consoleRegionKeyFromSecretKey(k string) string {
 	k = strings.TrimSpace(k)
@@ -368,7 +371,7 @@ func (r *Reconciler) consoleRegionTargets(ctx context.Context) consoleRegionReso
 	// either one alone. The ClusterMesh Secret is absent until the mesh is
 	// ESTABLISHED, so on a 2-region Sovereign whose mesh has not come up it is
 	// byte-identical to a single-region Sovereign; folding that NotFound into
-	// "zero secondaries" is what let hw293 write region A only and report every
+	// "zero secondaries" is what let one write region A only and report every
 	// Organization complete. The provisioning-time region list is decidable in
 	// exactly that window. Taking the max means neither witness can SHRINK the
 	// set the other proves — a witness that fails to load can only ever lose to
@@ -422,7 +425,7 @@ func (r *Reconciler) consoleRegionTargets(ctx context.Context) consoleRegionReso
 			}
 			// PRESENCE IS NOT USABILITY (#6107). Emptiness was the whole
 			// test here, so the 95-byte credential-less document measured on
-			// hw293 counted as a WIRED region: the shortfall check below then
+			// a Sovereign counted as a WIRED region: the shortfall check below then
 			// saw 1 declared remote against 1 wired key, reported nothing, and
 			// the region degraded a few lines later into Unreachable — which
 			// feeds Unverifiable, and `complete()` is `len(Missing) == 0`. The
@@ -440,9 +443,9 @@ func (r *Reconciler) consoleRegionTargets(ctx context.Context) consoleRegionReso
 			//
 			// #6107 second rung — USABILITY IS NOT DELIVERY. The bytes
 			// contract passes on a document that names a host in neither
-			// region: on hw293 this key held 219 bytes (sha256
-			// 881231f95cd49646…) pointing at `https://212.72.24.6:6443` while
-			// region A answered on .43 and region B on .25. So the shared
+			// region: measured, this key held 219 bytes pointing at an
+			// address of neither region, while both regions answered on
+			// their own. So the shared
 			// contract is asked its DELIVERY question, which additionally
 			// checks that the region key is one the Sovereign declares.
 			//
@@ -509,7 +512,7 @@ func (r *Reconciler) consoleRegionTargets(ctx context.Context) consoleRegionReso
 			cache.clients[region] = built
 			c = built
 		}
-		res.Targets = append(res.Targets, consoleRegionTarget{Region: region, Client: c})
+		res.Targets = append(res.Targets, consoleRegionTarget{Region: region, Client: c, Kubeconfig: kubeconfigFor[region]})
 	}
 	cache.mu.Unlock()
 

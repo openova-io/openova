@@ -393,6 +393,10 @@ CronJob `openbao-backup` puts one Raft snapshot every six hours into the object-
 
 Shared material is written by the primary region into the store of every region. A Job or a store of the primary logs in to a peer with a one-hour identity token of its own OpenBao; the peer verifies the token against the primary's issuer (its mount `jwt-peer-<primary region>`) and lets it write only below a fixed prefix, never delete. Each region reads only its own store, so a region that takes over already holds the shared values. There is no promotion step. Leases and tokens belong to one region and are never copied.
 
+**The one exception: Git clients.** A product's client at the Git server of a region (id and secret, [`RUNBOOKS.md`](RUNBOOKS.md) §3.4b) belongs to that region alone. The organization-controller of the writing region registers it in each region and logs in to a peer as the role `git-client`. That role is bound to the controller's identity. It writes a value and reads or deletes the metadata of a value, only at `mounted/<namespace>/sa/<account>/git-client-*`, and never reads a value. It may delete because a removed product must lose its secret in every region.
+
+**What a consent at the Git server gives.** The product that a person allows acts with that person's whole right at the Git server, writing included, and for an administrator with the administrator's right. The scopes in the declaration are checked against a closed list but limit nothing: the Git server the platform ships (Gitea 1.22.3) does not enforce them. They stay a declaration until a Git server version that enforces them is in use. So the decision to install a product with a Git client is the decision to trust it with the right of each person who allows it.
+
 A stretched Raft cluster (one quorum across regions) is rejected:
 
 - A single region's network blip can cause loss of quorum if the majority of nodes are in the affected region.

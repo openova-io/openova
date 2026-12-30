@@ -13,15 +13,18 @@
 #   3. No ClusterRole bound to that ServiceAccount, by a ClusterRoleBinding or
 #      a RoleBinding, in any template of the chart, grants anything on
 #      configmaps or on "*" in the core API group: the cluster-wide configmaps
-#      rule was removed on purpose, the Role is the grant. A bound ClusterRole
+#      rule was removed on purpose, the Role is the grant. The one exception is
+#      the rule $GIT_CLIENTS of the controller's own ClusterRole, to the letter:
+#      it finds the Git clients products declare (SVC-638). A bound ClusterRole
 #      the chart does not render (a built-in such as `view`) cannot be judged
 #      and fails.
 #   4. Vacuity: the case-1 assertion fails on a render whose resourceNames lost
 #      the profile.
 #   5. Vacuity: the case-3 assertion fails on a render with `resources: ["*"]`
 #      in the controller's ClusterRole, on one with a configmaps grant in a
-#      second ClusterRole bound by its own ClusterRoleBinding, and on one with
-#      a RoleBinding to the built-in `view`.
+#      second ClusterRole bound by its own ClusterRoleBinding, on one with a
+#      RoleBinding to the built-in `view`, and on one whose exception of case 3
+#      has a write verb.
 #
 # helm and yq only.
 set -euo pipefail
@@ -76,8 +79,12 @@ role_grants() {
   fi
 }
 
+# The one cluster-wide grant on configmaps: finding the declared Git clients.
+GIT_CLIENTS='{"apiGroups":[""],"resources":["configmaps"],"verbs":["list","watch"]}'
+
 # cluster_grants <full render>: 0 when no ClusterRole bound to the controller's
-# ServiceAccount grants configmaps or "*" in the core API group.
+# ServiceAccount grants configmaps or "*" in the core API group, $GIT_CLIENTS of
+# its own ClusterRole aside.
 cluster_grants() {
   local file="$1" names n rules
   # -N: without it yq prints a "---" between results from two documents,
@@ -97,6 +104,9 @@ cluster_grants() {
     # A regular expression, not ==: yq's == reads "*" as a wildcard that
     # matches every string.
     rules="$(n="$n" yq -N -o=json -I=0 'select(.kind == "ClusterRole" and .metadata.name == strenv(n)) | .rules[] | select((.apiGroups // []) | any_c(test("^(|\\*)$"))) | select((.resources // []) | any_c(test("^(configmaps|\\*)$")))' "$file")"
+    if [ "$n" = "catalyst-organization-controller" ]; then
+      rules="$(grep -vxF -- "$GIT_CLIENTS" <<<"$rules" || true)"
+    fi
     if [ -n "$rules" ]; then
       echo "FAIL: the ClusterRole $n, bound to the controller, grants configmaps cluster-wide: $rules; the namespaced Role is the grant"
       fail=1
@@ -118,7 +128,7 @@ if [ "$(yq -r '.metadata.namespace' "$TMP/rb.yaml")" != "keycloak" ] ||
   fail=1
 fi
 
-echo "[org-realm-profile-rbac] Case 3: no ClusterRole bound to the controller grants configmaps or \"*\""
+echo "[org-realm-profile-rbac] Case 3: no ClusterRole bound to the controller grants configmaps or \"*\", the list and watch of declared Git clients aside"
 cluster_grants "$TMP/all.yaml"
 
 if [ "$fail" -ne 0 ]; then
@@ -155,6 +165,10 @@ yq '(select(.kind == "ClusterRole" and .metadata.name == "catalyst-organization-
   "$TMP/all.yaml" > "$TMP/star.yaml"
 must_fail 'resources: ["*"] in the controller'"'"'s ClusterRole' "$TMP/star.yaml" \
   'ClusterRole catalyst-organization-controller, bound to the controller, grants configmaps cluster-wide: {"apiGroups":[""],"resources":["*"]'
+yq '(select(.kind == "ClusterRole" and .metadata.name == "catalyst-organization-controller") | .rules[] | select(.resources[0] == "configmaps") | .verbs) += ["create"]' \
+  "$TMP/all.yaml" > "$TMP/write.yaml"
+must_fail 'a write verb in the rule that finds the declared Git clients' "$TMP/write.yaml" \
+  'grants configmaps cluster-wide: {"apiGroups":[""],"resources":["configmaps"],"verbs":["list","watch","create"]}'
 cat "$TMP/all.yaml" - > "$TMP/other.yaml" <<EOF
 ---
 apiVersion: rbac.authorization.k8s.io/v1

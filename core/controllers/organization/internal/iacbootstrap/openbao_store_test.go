@@ -266,8 +266,8 @@ func globMatch(pattern, path string) bool {
 // TestRoleIsAProducerOfBpOpenbao: the role the store logs in as is declared in
 // bp-openbao, so the login is not refused on a Sovereign. The value
 // `producers` has exactly one entry whose role, producer-<name>, is Role; its
-// paths are exactly the one pattern of the robot tokens, and that pattern
-// holds the path of every robot the controller writes, reads and deletes.
+// paths are exactly the pattern of the robot tokens and the pattern of the Git
+// clients, and each holds the paths the controller writes, reads and deletes.
 func TestRoleIsAProducerOfBpOpenbao(t *testing.T) {
 	raw, err := os.ReadFile(bpOpenbaoValues)
 	if err != nil {
@@ -291,9 +291,9 @@ func TestRoleIsAProducerOfBpOpenbao(t *testing.T) {
 	if len(paths) != 1 {
 		t.Fatalf("%s: %d entries of producers have the role %s, want 1", bpOpenbaoValues, len(paths), Role)
 	}
-	want := []string{"catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*"}
+	want := []string{"catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*", "+/sa/+/git-client-*"}
 	if !reflect.DeepEqual(paths[0], want) {
-		t.Errorf("paths of %s = %q, want %q: the robot tokens and nothing else", Role, paths[0], want)
+		t.Errorf("paths of %s = %q, want %q: the robot tokens, the Git clients and nothing else", Role, paths[0], want)
 	}
 	for _, robot := range []string{"acme" + RobotUserSuffix, FleetRobot} {
 		if !globMatch(want[0], RobotTokenPath(robot)) {
@@ -303,6 +303,15 @@ func TestRoleIsAProducerOfBpOpenbao(t *testing.T) {
 	for _, other := range []string{"catalyst-system/sa/catalyst-api-cutover-driver/model-key-x/e1", "acme/sa/catalyst-api-cutover-driver/gitea-robot-acme-iac-bot/e1", "catalyst-system/shared/gitea-robot-acme-iac-bot/e1"} {
 		if globMatch(want[0], other) {
 			t.Errorf("the pattern %q holds %q, which is no robot token", want[0], other)
+		}
+	}
+	ref := GitClientRef{Namespace: "acme", Account: "workspace", Declaration: "board"}
+	if path, err := ref.path(); err != nil || !globMatch(want[1], path) {
+		t.Errorf("the Git client's path %q (%v) lies outside %q", path, err, want[1])
+	}
+	for _, other := range []string{"acme/shared/git-client-board/e1", "acme/sa/workspace/model-key/e1"} {
+		if globMatch(want[1], other) {
+			t.Errorf("the pattern %q holds %q, which is no Git client", want[1], other)
 		}
 	}
 }
