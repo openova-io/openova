@@ -177,6 +177,7 @@ func runStart(run string) int64 {
 
 const (
 	lightNote    = "light-remote: "
+	lineNote     = "light-run: "
 	hostNote     = "host-run: "
 	workflowNote = "run-workflow: "
 )
@@ -189,7 +190,7 @@ func firstWords(lines []string, code int) string {
 		l = strings.TrimSpace(l)
 		switch {
 		case l == "":
-		case strings.HasPrefix(l, lightNote), strings.HasPrefix(l, hostNote):
+		case strings.HasPrefix(l, lightNote), strings.HasPrefix(l, lineNote), strings.HasPrefix(l, hostNote):
 			light = l
 		case strings.HasPrefix(l, workflowNote):
 			note = l
@@ -206,10 +207,11 @@ func firstWords(lines []string, code int) string {
 	return fmt.Sprintf("no output; exit code %d", code)
 }
 
-// lastWords is the last line of the output that is not light-remote.sh's or host-run.sh's own.
+// lastWords is the last line of the output that is not light-remote.sh's, light-run.sh's or
+// host-run.sh's own.
 func lastWords(lines []string) string {
 	for i := len(lines) - 1; i >= 0; i-- {
-		if l := strings.TrimSpace(lines[i]); l != "" && !strings.HasPrefix(l, lightNote) && !strings.HasPrefix(l, hostNote) {
+		if l := strings.TrimSpace(lines[i]); l != "" && !strings.HasPrefix(l, lightNote) && !strings.HasPrefix(l, lineNote) && !strings.HasPrefix(l, hostNote) {
 			return l
 		}
 	}
