@@ -73,6 +73,13 @@ func makeSessionValidator(signer *handoverjwt.Signer, issuer string, log *slog.L
 			return "", nil, errors.New("unexpected claims shape")
 		}
 
+		// A support session is a sovereign-admin inside one Organization's
+		// console, under a support address. It is not a sign-in to the
+		// applications: the bridge goes on to the person's own session.
+		if support, _ := claims["support_session"].(bool); support {
+			return "", nil, errors.New("a support session is not a sign-in to the applications")
+		}
+
 		email, _ := claims["email"].(string)
 		if email == "" {
 			if sub, ok := claims["sub"].(string); ok {

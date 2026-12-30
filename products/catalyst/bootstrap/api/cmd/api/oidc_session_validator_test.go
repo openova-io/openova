@@ -43,6 +43,7 @@ func TestMakeSessionValidator_AcceptsOnlyASession(t *testing.T) {
 		ok     bool
 	}{
 		{"session", jwt.MapClaims{"iss": issuer, "typ": "session", "email": "a@b.example", "exp": exp}, true},
+		{"support session", jwt.MapClaims{"iss": issuer, "typ": "session", "email": "support+a@b.example", "support_session": true, "exp": exp}, false},
 		{"agent token", jwt.MapClaims{"iss": issuer, "typ": "agent", "aud": "catalyst-api", "sub": "agent:x", "exp": exp}, false},
 		{"another kind", jwt.MapClaims{"iss": issuer, "email": "a@b.example", "role": "sovereign-admin", "exp": exp}, false},
 		{"another issuer", jwt.MapClaims{"iss": "https://x.example", "typ": "session", "email": "a@b.example", "exp": exp}, false},

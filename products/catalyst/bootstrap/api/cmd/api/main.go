@@ -582,6 +582,7 @@ func main() {
 	// mounted (internal/secretfile); otherwise routes are absent and KC's
 	// broker call would 404 (the realm IDP entry has the same gate, so
 	// install-order isn't a problem).
+	tenants := handler.NewTenantIndex()
 	var oidcProv *oidcprovider.Provider
 	if os.Getenv("CATALYST_OIDC_PROVIDER_ENABLED") == "true" {
 		issuerURL := env("CATALYST_OIDC_PROVIDER_ISSUER_URL", "")
@@ -592,10 +593,8 @@ func main() {
 		// CATALYST_OIDC_PROVIDER_ISSUER_URL is empty but SOVEREIGN_FQDN
 		// is set, derive `https://api.<fqdn>` here so the chart can
 		// drop the broken templated value entirely.
-		if issuerURL == "" {
-			if fqdn := os.Getenv("SOVEREIGN_FQDN"); fqdn != "" {
-				issuerURL = "https://api." + fqdn
-			}
+		if fqdn := os.Getenv("SOVEREIGN_FQDN"); issuerURL == "" && fqdn != "" {
+			issuerURL = "https://api." + fqdn
 		}
 		clientSecret := secretfile.ReadOrWarn(secretfile.ClientSecretKey, log.Warn)
 		if signer := h.GetHandoverSigner(); signer != nil && issuerURL != "" && clientSecret != "" {
@@ -605,6 +604,7 @@ func main() {
 				ExpectedClientSecret:     clientSecret,
 				Signer:                   signer,
 				SessionSubjectFromCookie: makeSessionValidator(signer, handler.SessionIssuer(), log),
+				OrganizationConsole:      tenants.IsOrganization,
 			}
 			log.Info("oidc-provider: routes wired", "issuer", issuerURL)
 		} else {
@@ -617,7 +617,7 @@ func main() {
 	// /tenant/discover and the Org scope. It is derived from the Organization
 	// objects and the pipeline records, never stored (CTL-207 deleted the
 	// flat-file tenant registry, the second store of the same answer).
-	h.SetTenantIndex(handler.NewTenantIndex())
+	h.SetTenantIndex(tenants)
 	{
 		dir := os.Getenv("CATALYST_DEPLOYMENTS_DIR")
 		if dir == "" {

@@ -400,3 +400,32 @@ func TestRunWithoutSourcePassesOnce(t *testing.T) {
 		t.Errorf("passes = %d, want 1", c.count())
 	}
 }
+
+// The sign-in bridge follows only a host of the index, written as the index
+// writes it, that is the console of an Organization.
+func TestIsOrganization(t *testing.T) {
+	const console = "console.acme.pool.test"
+	x := New()
+	if x.IsOrganization(console) || (*Index)(nil).IsOrganization(console) {
+		t.Fatal("a host was accepted without an index")
+	}
+	x.Replace([]store.TenantRegistration{
+		{Host: console, TenantID: "tnt-acme", TenantKind: store.TenantKindOrg},
+		{Host: "console.site.test", TenantID: "site", TenantKind: "sovereign"},
+	})
+	for host, want := range map[string]bool{
+		console:                  true,
+		"console.site.test":      false,
+		"console.other.test":     false,
+		console + ":443":         false,
+		console + "/x":           false,
+		console + "@evil.test":   false,
+		" " + console:            false,
+		"CONSOLE.acme.pool.test": false,
+		"":                       false,
+	} {
+		if got := x.IsOrganization(host); got != want {
+			t.Errorf("%q: %v, want %v", host, got, want)
+		}
+	}
+}

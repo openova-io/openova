@@ -174,7 +174,11 @@ func (r *Reconciler) reconcileTenantRoute(ctx context.Context, org *orgapi.Organ
 	}
 	// catalyst-api rules: health probes, BOTH handover endpoints (the
 	// mothership→Sovereign /auth/handover AND the marketplace→console
-	// /auth/org-handover #4182), and the /api/ + /catalyst/ surfaces the
+	// /auth/org-handover #4182), the browser step of the sign-in bridge
+	// (/oidc/auth: the member's session cookie belongs to this host alone, so
+	// only here can the bridge read it; Exact, as on the Sovereign's console:
+	// the bridge's other endpoints are for the sign-in server), and the
+	// /api/ + /catalyst/ surfaces the
 	// SPA's whoami + every authed fetch hit. The catch-all `/` →
 	// catalyst-ui rule is LAST so the more-specific prefixes win.
 	desiredSpec := map[string]any{
@@ -197,6 +201,7 @@ func (r *Reconciler) reconcileTenantRoute(ctx context.Context, org *orgapi.Organ
 				"matches": []any{
 					map[string]any{"path": map[string]any{"type": "Exact", "value": "/auth/handover"}},
 					map[string]any{"path": map[string]any{"type": "Exact", "value": "/auth/org-handover"}},
+					map[string]any{"path": map[string]any{"type": "Exact", "value": "/oidc/auth"}},
 				},
 				"backendRefs": apiBackendRefs,
 			},

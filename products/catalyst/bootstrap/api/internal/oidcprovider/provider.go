@@ -110,9 +110,20 @@ type Provider struct {
 	// the rest of catalyst-api's auth-gate internals.
 	SessionSubjectFromCookie func(*http.Request) (subject string, groups []string, err error)
 
+	// OrganizationConsole says whether host is the console of an Organization
+	// of this installation. Only such a host is asked for a session when the
+	// request names one (ConsoleParam). nil: no Organization console is asked.
+	OrganizationConsole func(host string) bool
+
 	// codes is the in-memory single-use code store. Codes expire in 60s.
 	codes sync.Map // map[string]codeEntry
 }
+
+// ConsoleParam is the query parameter of /oidc/auth that names the console
+// host of the Organization whose application the person opens. The
+// application's sign-in gate sets it, and Keycloak hands it on (the
+// forwardParameters of its identity provider catalyst-pin).
+const ConsoleParam = "openova_console"
 
 // Signer is the minimal contract this package needs from handoverjwt.Signer.
 type Signer interface {
@@ -165,9 +176,12 @@ func (p *Provider) Discovery(w http.ResponseWriter, r *http.Request) {
 //
 // The session cookie belongs to the console host alone, and Keycloak sends
 // the browser to the API host. So without a session the API host answers 302
-// to the same path and query on the console host, which reads the cookie.
+// to the same path and query on the console host, which reads the cookie. A
+// member of an Organization has the session on the Organization's console
+// host: when the request names one (ConsoleParam), that host is asked first
+// and the Sovereign's console after it.
 //
-// Without a session there either, we 302 the operator to the catalyst-ui
+// Without a session on any of them, we 302 the person to the catalyst-ui
 // login page with ?next=<the_oidc_auth_url>, so they can complete
 // the PIN flow and retry — the brokered flow resumes seamlessly because
 // KC preserves its `state` parameter across the bounce.
@@ -194,22 +208,12 @@ func (p *Provider) Auth(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = scope // openid is implied; we always return openid + email + groups claims
 
-	// Validate the catalyst_session cookie. If absent, ask the console host,
-	// then push the operator through the PIN flow with next=<this URL> so the
-	// broker flow can resume after PIN verify lands them back here.
+	// Validate the catalyst_session cookie. If absent, ask the next host that
+	// may hold it, then push the person through the PIN flow with
+	// next=<this URL> so the broker flow can resume after PIN verify.
 	subject, groups, err := p.SessionSubjectFromCookie(r)
 	if err != nil || subject == "" {
-		// The full /oidc/auth URL on the console host, with the SAME state +
-		// redirect_uri that KC sent.
-		console, issuerHost := consoleOrigin(p.IssuerURL)
-		original := console + "/oidc/auth?" + r.URL.RawQuery
-		if issuerHost != "" && requestHost(r) == issuerHost {
-			http.Redirect(w, r, original, http.StatusFound)
-			return
-		}
-		// Convention: catalyst-ui /login accepts a `next` param.
-		loginURL := loginURLForBounce(console, original)
-		http.Redirect(w, r, loginURL, http.StatusFound)
+		http.Redirect(w, r, p.withoutSession(requestHost(r), q.Get(ConsoleParam), r.URL.RawQuery), http.StatusFound)
 		return
 	}
 
@@ -414,6 +418,36 @@ func writeTokenError(w http.ResponseWriter, status int, errCode, detail string) 
 		"error":             errCode,
 		"error_description": detail,
 	})
+}
+
+// withoutSession is where a browser goes that has no session on host: the API
+// host, the console of the named Organization, the Sovereign's console, and
+// from the last of them to the sign-in page. Each step goes forward only, so
+// the walk ends. Every address keeps the query as Keycloak sent it (the state
+// and the redirect_uri).
+//
+// organization comes from the request. It is used only when it is the console
+// of an Organization of this installation, so nobody can send a browser to a
+// host of their own with it; any other value counts as none.
+func (p *Provider) withoutSession(host, organization, rawQuery string) string {
+	const path = "/oidc/auth?"
+	console, issuerHost := consoleOrigin(p.IssuerURL)
+	signIn := console
+	organization = strings.ToLower(strings.TrimSpace(organization))
+	if issuerHost != "" && p.OrganizationConsole != nil && p.OrganizationConsole(organization) {
+		scheme, consoleHost, _ := strings.Cut(console, "://")
+		if organization != consoleHost {
+			signIn = scheme + "://" + organization
+			if host == organization {
+				return console + path + rawQuery
+			}
+		}
+	}
+	if issuerHost != "" && host == issuerHost {
+		return signIn + path + rawQuery
+	}
+	// Convention: catalyst-ui /login accepts a `next` param.
+	return loginURLForBounce(signIn, signIn+path+rawQuery)
 }
 
 // loginURLForBounce constructs the catalyst-ui /login URL with a

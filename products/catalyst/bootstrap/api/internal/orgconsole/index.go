@@ -82,6 +82,14 @@ func (x *Index) Get(host string) (store.TenantRegistration, bool) {
 	return t, ok
 }
 
+// IsOrganization says whether host is the console host of an Organization of
+// this installation, written as the index writes it. It starts no rebuild: the
+// sign-in bridge asks it for a value that anybody may send.
+func (x *Index) IsOrganization(host string) bool {
+	t, ok := x.Get(host)
+	return ok && t.TenantKind == store.TenantKindOrg && t.Host == host
+}
+
 // List returns every registration, ordered by host.
 func (x *Index) List() []store.TenantRegistration {
 	if x == nil {
