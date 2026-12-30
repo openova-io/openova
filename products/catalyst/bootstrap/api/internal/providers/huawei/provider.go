@@ -434,11 +434,6 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		out.ResidualOrphans = map[string][]string{}
 		out.VerifiedZeroOrphans = false
 		verifyZeroOrphans(ctx, client, hw, region, scope, progress, out)
-		clean := wipeRetryShouldBreak(out)
-		// #5028 — the detached volumes of the storage driver, in every pass: one
-		// that is left gets the later passes. A list that failed ends the wipe
-		// as one of the other kinds does: with its error, to be asked again.
-		_, diskLeft := p.reapDetachedVolumes(ctx, spec, hw, region, progress, out)
 		// #4046 (2026-06-21 live audit): break on the FULL zero-orphans
 		// verdict, not just the 3-kind quota sum (networks/nat_gateways/
 		// floating_ips). The old quota-only condition broke the retry the
@@ -456,7 +451,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		for _, names := range out.ResidualOrphans {
 			totalResidual += len(names)
 		}
-		if clean && !diskLeft {
+		if wipeRetryShouldBreak(out) {
 			break
 		}
 		if pass < maxPurgePasses {
@@ -532,6 +527,10 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	// Step 3b — the IAM users of the ObjectBucket module's buckets, after the
 	// buckets whose policies name them.
 	purgeIAMUsers(client, hw, region, scope, progress, out)
+
+	// Step 4 (#5028) — the detached volumes of the storage driver, once: nothing
+	// on a free volume says whose it is, so no pass repeats this deletion.
+	p.reapDetachedVolumes(ctx, spec, hw, region, progress, out)
 
 	return out, nil
 }
