@@ -19,28 +19,74 @@ mkdir -p "$t/bin" "$t/home"
 REAL_CURL="$(command -v curl)" || { echo "FAIL curl is missing"; exit 1; }
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
   -keyout "$t/key.pem" -out "$t/cert.pem" 2>/dev/null || { echo "FAIL no test certificate"; exit 1; }
-cat > "$t/server.py" <<'EOF'
-import http.server, os, ssl, sys
-t = sys.argv[1]
-class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        with open(t + "/requests", "a") as fh:
-            fh.write("%s %s %s\n" % (self.path, self.headers.get("Authorization", "-"), self.headers.get("Cookie", "-")))
-        self.send_response(200 if self.path == "/sovereign/api/v1/version" else 302)
-        self.send_header("Location", "/sovereign/api/v1/version")
-        self.send_header("Content-Length", "0")
-        self.end_headers()
-    def log_message(self, *a): pass
-s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
-c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-c.load_cert_chain(t + "/cert.pem", t + "/key.pem")
-s.socket = c.wrap_socket(s.socket, server_side=True, do_handshake_on_connect=False)
-with open(t + "/port.new", "w") as fh:
-    fh.write(str(s.server_address[1]))
-os.rename(t + "/port.new", t + "/port")
-s.serve_forever()
+command -v go > /dev/null || { echo "FAIL go is missing (the test server is built here)"; exit 1; }
+# The parent: answers GET of the version route with 200 and every other GET with a redirect to it, and writes
+# one line per GET to $t/requests. Built outside any module (standard library only), before HOME changes below.
+cat > "$t/server.go" <<'EOF'
+package main
+
+import (
+	"crypto/tls"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"sync"
+)
+
+func header(r *http.Request, name string) string {
+	if v := r.Header.Values(name); len(v) > 0 {
+		return v[0]
+	}
+	return "-"
+}
+
+func main() {
+	t := os.Args[1]
+	cert, err := tls.LoadX509KeyPair(t+"/cert.pem", t+"/key.pem")
+	if err != nil {
+		log.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		log.Fatal(err)
+	}
+	var mu sync.Mutex
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusNotImplemented)
+			return
+		}
+		mu.Lock()
+		if fh, err := os.OpenFile(t+"/requests", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			fmt.Fprintf(fh, "%s %s %s\n", r.RequestURI, header(r, "Authorization"), header(r, "Cookie"))
+			fh.Close()
+		}
+		mu.Unlock()
+		w.Header().Set("Location", "/sovereign/api/v1/version")
+		w.Header().Set("Content-Length", "0")
+		if r.RequestURI == "/sovereign/api/v1/version" {
+			w.WriteHeader(http.StatusOK)
+		} else {
+			w.WriteHeader(http.StatusFound)
+		}
+	})
+	if err := os.WriteFile(t+"/port.new", []byte(strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)), 0o600); err != nil {
+		log.Fatal(err)
+	}
+	if err := os.Rename(t+"/port.new", t+"/port"); err != nil {
+		log.Fatal(err)
+	}
+	srv := &http.Server{Handler: handler, ErrorLog: log.New(io.Discard, "", 0)}
+	log.Fatal(srv.Serve(tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"http/1.1"}})))
+}
 EOF
-python3 "$t/server.py" "$t" 2>/dev/null & server=$!
+(cd "$t" && env GOWORK=off GOFLAGS= GO111MODULE=on go build -o server server.go) \
+  || { echo "FAIL the test server did not build"; exit 1; }
+"$t/server" "$t" 2>/dev/null & server=$!
 for _ in $(seq 100); do [ -s "$t/port" ] && break; sleep 0.1; done
 [ -s "$t/port" ] || { echo "FAIL the test server did not start"; exit 1; }
 port="$(cat "$t/port")"
