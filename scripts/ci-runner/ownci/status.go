@@ -24,10 +24,9 @@ type poster struct {
 	cancelled atomic.Bool
 	// led orders the results of all runs of the commit (ledger.go); nil: each post stands alone.
 	led *ledger
-	// marked are the workflows whose reports without the ledger are said at the commit (mark).
+	// markMu: one mark at a time is read and written (mark).
 	markMu sync.Mutex
-	marked map[string]bool
-	// refused counts the statuses that could not be posted.
+	// refused counts the statuses that could not be posted, or not be compared at the end of a run.
 	refused atomic.Int32
 	// dryPosted keeps, in dry mode, the last state and description of each context (tests).
 	dryMu     sync.Mutex

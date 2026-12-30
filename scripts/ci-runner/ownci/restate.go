@@ -210,7 +210,13 @@ func restateNewest(p *poster, all []selJob, results string) bool {
 		}
 		return out
 	}
-	standing := sync.OnceValue(p.standing)
+	standing := sync.OnceValue(func() map[string]commitStatus {
+		at := p.standing()
+		if at == nil && !p.dry {
+			p.refused.Add(1) // an older green may stand and is not seen: the marks stay
+		}
+		return at
+	})
 	return p.postNewest(mine, others, func(c string, parts []share) bool {
 		at := standing()
 		s, stands := at[c]

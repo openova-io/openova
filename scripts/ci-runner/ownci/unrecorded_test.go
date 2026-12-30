@@ -3,10 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -177,10 +180,22 @@ func orders() []string {
 	return out
 }
 
+// killedToo adds, to each order, the one in which the older run has no end and the one in which the
+// newer has none.
+func killedToo(all []string) []string {
+	out := slices.Clone(all)
+	for _, o := range all {
+		out = append(out, strings.Replace(o, "E", "", 1), strings.Replace(o, "e", "", 1))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // Every order of two runs of a head, every pair of results, the ledger reached or not by the
-// watchers and at the end of each. At the end of each run (that is when the gate is judged) it is
-// not success while the newest try of a workflow is red or goes on, and one run again that reaches
-// the ledger makes it success.
+// watchers and at the end of each, and either of them killed after its results, before its end. At
+// the end of each run (that is when the gate is judged; after a kill, when any other run judges it)
+// it is not success while the newest try of a workflow is red or goes on, and one run again that
+// reaches the ledger makes it success.
 func TestTheGateIsNeverGreenOverAResultThatIsNotKnown(t *testing.T) {
 	const a, b = "a.yaml", "b.yaml"
 	now := time.Now()
@@ -190,9 +205,10 @@ func TestTheGateIsNeverGreenOverAResultThatIsNotKnown(t *testing.T) {
 		"two that share the check":        {[]string{a, b}, []string{a, b}},
 		"two, and one of them runs again": {[]string{a, b}, []string{a}},
 	} {
-		for _, order := range orders() {
+		for _, order := range killedToo(orders()) {
 			t.Run(name+" "+order, func(t *testing.T) {
 				t.Parallel()
+				killed := len(order) < len("PREpre")
 				for bits := 0; bits < 1<<(4+len(c.old)+len(c.new)); bits++ {
 					n := 0
 					bit := func() bool { n++; return bits>>(n-1)&1 == 1 }
@@ -210,7 +226,7 @@ func TestTheGateIsNeverGreenOverAResultThatIsNotKnown(t *testing.T) {
 					posted := now.Add(-45 * time.Minute)
 					scene := fmt.Sprintf("%s, %s: older %v (ledger %v, at its end %v), newer %v (ledger %v, at its end %v)",
 						name, order, older.parts, older.watch, older.end, newer.parts, newer.watch, newer.end)
-					for _, ev := range []byte(order) {
+					for i, ev := range []byte(order) {
 						r := older
 						if ev >= 'a' {
 							r, posted = newer, now.Add(-20*time.Minute)
@@ -230,7 +246,7 @@ func TestTheGateIsNeverGreenOverAResultThatIsNotKnown(t *testing.T) {
 						for _, s := range truth {
 							green = green && s == "success"
 						}
-						if ev == 'e' && !green && gateOf(t, h.p) == "success" {
+						if (ev == 'e' || killed && i == len(order)-1) && !green && gateOf(t, h.p) == "success" {
 							t.Fatalf("%s: the gate is success after %q, the newest results are %v", scene, ev, truth)
 						}
 					}
@@ -431,12 +447,13 @@ func TestASharedGreenWithoutTheLedgerLeavesWhatANewerRunPosted(t *testing.T) {
 }
 
 // The contexts run-pr.sh and poll.sh give to ownci gate -exclude hold the mark of an install check
-// beside its own, and that of no other workflow.
+// beside its own, and that of no other workflow, nor of one that has a judged job selected too.
 func TestTheMarkOfAnInstallCheckIsNotJudged(t *testing.T) {
 	line := regexp.MustCompile(`(?s)excl="\$\((awk .*?paste -s -d, -)\)"`)
 	dir := t.TempDir()
-	put(t, filepath.Join(dir, "host-jobs.txt"), "# text install\nin.yaml up install\nhost.yaml up\n", 0o600)
-	put(t, filepath.Join(dir, "sel.tsv"), "run\tin.yaml\tup\thost\tinstall it\nrun\thost.yaml\tup\thost\tmesh\nrun\tin.yaml\tdecide\tlight\tdecide\n", 0o600)
+	put(t, filepath.Join(dir, "host-jobs.txt"), "# text install\nin.yaml up install\nhost.yaml up\nhalf.yaml up install\n", 0o600)
+	put(t, filepath.Join(dir, "sel.tsv"), "run\tin.yaml\tup\thost\tinstall it\nrun\thost.yaml\tup\thost\tmesh\nskip\tin.yaml\tother\tlight\tother\n"+
+		"run\thalf.yaml\tup\thost\tinstall half\nrun\thalf.yaml\thermetic\tlight\thermetic\n", 0o600)
 	for _, f := range []string{"run-pr.sh", "poll.sh"} {
 		m := line.FindStringSubmatch(slurp(t, filepath.Join("..", f)))
 		if m == nil {
@@ -449,8 +466,86 @@ func TestTheMarkOfAnInstallCheckIsNotJudged(t *testing.T) {
 			t.Fatalf("%s: %v %s", f, err, out)
 		}
 		got := contextSet(string(out))
-		if len(got) != 2 || !got["install it"] || !got[markContext("in.yaml")] {
+		if len(got) != 3 || !got["install it"] || !got["install half"] || !got[markContext("in.yaml")] {
 			t.Errorf("%s: not judged: %q", f, out)
+		}
+	}
+}
+
+// The end of the newer run reaches the ledger, but the commit cannot be read while its results are
+// compared and can be a moment later: the older green is not seen, so the mark is not ended.
+func TestTheMarkStaysWhenTheCommitCouldNotBeCompared(t *testing.T) {
+	t.Parallel() // four reads that fail take 30 seconds
+	h := newHead(t, "a.yaml")
+	now := time.Now()
+	newer := &headRun{start: now.Add(-30 * time.Minute).UnixMilli(), parts: map[string]string{"a.yaml": "failure"}, end: true}
+	older := &headRun{start: now.Add(-time.Hour).UnixMilli(), parts: map[string]string{"a.yaml": "success"}, watch: true, end: true}
+	for _, ev := range []byte("pr") {
+		h.do(newer, ev, now)
+	}
+	for _, ev := range []byte("pre") {
+		h.do(older, ev, now)
+	}
+	p := at(h.p, ledgerIn(h.dir))
+	p.client = &http.Client{Transport: &unreadable{h.p.client.Transport, 4}}
+	jobs := []selJob{{ID: "x", File: "a.yaml", Name: "x"}}
+	if err := restate(p, jobs, newer.results); err != nil {
+		t.Fatal(err)
+	}
+	if g := gateOf(t, h.p); g == "success" {
+		t.Errorf("the newest run is red, the gate says %s: %v", g, h.c.statuses)
+	}
+	if err := restate(at(h.p, ledgerIn(h.dir)), jobs, newer.results); err != nil {
+		t.Fatal(err)
+	}
+	if s, m := h.c.statuses["x"]["state"], h.c.statuses[markContext("a.yaml")]["state"]; s != "failure" || m != "success" {
+		t.Errorf("the next look: the commit says %s, the mark %s", s, m)
+	}
+}
+
+// unreadable refuses the next n reads.
+type unreadable struct {
+	next http.RoundTripper
+	n    int
+}
+
+func (u *unreadable) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodGet && u.n > 0 {
+		u.n--
+		return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	}
+	return u.next.RoundTrip(r)
+}
+
+// end-run.sh makes every pending status an error whose description names no try. Such a mark is
+// ended by a run that began after it, not by an older one, whether that reaches the ledger or not.
+func TestAMarkThatNamesNoTryOutlastsAnOlderRun(t *testing.T) {
+	now := time.Now()
+	run := func(m int, watch bool, state string) *headRun {
+		return &headRun{start: now.Add(time.Duration(-m) * time.Minute).UnixMilli(), parts: map[string]string{"a.yaml": state}, watch: watch, end: true}
+	}
+	for _, reached := range []bool{true, false} {
+		h := newHead(t, "a.yaml")
+		older, newer := run(60, reached, "success"), run(30, false, "failure")
+		h.do(older, 'p', now)
+		h.do(newer, 'p', now)
+		h.do(newer, 'r', now)
+		c := markContext("a.yaml")
+		if err := at(h.p, nil).post(c, "error", "timed out on the runner", ""); err != nil {
+			t.Fatal(err)
+		}
+		h.c.statuses[c]["updated_at"] = now.Add(-10 * time.Minute).UTC().Format(time.RFC3339)
+		h.do(older, 'r', now)
+		h.do(older, 'e', now)
+		if g := gateOf(t, h.p); g != "failure" {
+			t.Errorf("ledger reached by the older run %v: the newest run is red, the gate says %s: %v", reached, g, h.c.statuses)
+		}
+		again := run(1, true, "success")
+		for _, ev := range []byte("pre") {
+			h.do(again, ev, now)
+		}
+		if g := gateOf(t, h.p); g != "success" {
+			t.Errorf("a run that began after the error was green, the gate says %s: %v", g, h.c.statuses)
 		}
 	}
 }

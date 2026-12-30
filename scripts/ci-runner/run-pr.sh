@@ -301,10 +301,13 @@ done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
 
 # 5. ci-gate, from the light workflows alone (the install-after-merge rule: the install is judged on main after
 # merges, it is no gate for a merge): success when every other status of the head but the
-# install checks is success; its description names the install's state. Posted when the light
+# install checks is success; its description names the install's state. The mark of a workflow
+# without the ledger is left out only when the install is all that was selected of it. Posted when the light
 # workflows have ended, and again when the install has.
 excl="$(awk 'NR == FNR { if ($1 !~ /^#/ && $3 == "install") inst[$1 " " $2] = 1; next }
-  ($2 " " $3) in inst {print $5; print "ownci ledger (" $2 ")"}' "$here/host-jobs.txt" FS='\t' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
+  ($2 " " $3) in inst {print $5; only[$2] = 1; next}
+  $1 == "run" {judged[$2] = 1}
+  END {for (w in only) if (!(w in judged)) print "ownci ledger (" w ")"}' "$here/host-jobs.txt" FS='\t' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
 # A context two workflows share (a job of the same name in each) is written once more from the
 # run's results first: a part that ran on another machine was not known to the other's watcher.
 [ ! -e "$run/stopped" ] || exit 143

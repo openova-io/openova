@@ -31,13 +31,14 @@ const unrecorded = "unrecorded"
 
 func markContext(workflow string) string { return "ownci ledger (" + workflow + ")" }
 
-// mark posts that a try of the workflow reports without the ledger; once for each poster. The mark
-// of a try that began later is left: what ends that one ends this one too. A failure is repeated
-// at the next report.
+// mark posts that a try of the workflow reports without the ledger. It looks at the commit at every
+// such report: the end of a newer run may have ended the mark while this one works, and this one may
+// be killed before its own end. The mark of a try that began later is left (outlasts): what ends
+// that one ends this one too. A failure is repeated at the next report.
 func (p *poster) mark(workflow string, start int64) {
 	p.markMu.Lock()
 	defer p.markMu.Unlock()
-	if p.dry || p.cancelled.Load() || p.marked[workflow] {
+	if p.dry || p.cancelled.Load() {
 		return
 	}
 	at := p.standing()
@@ -45,16 +46,20 @@ func (p *poster) mark(workflow string, start int64) {
 		return
 	}
 	c := markContext(workflow)
-	if s, ok := at[c]; !ok || s.State == "success" || tryIn(s.Description) < start {
+	if s, ok := at[c]; !ok || s.State == "success" || tryIn(s.Description) != start && !outlasts(s, start) {
 		if err := p.post(c, "pending", withTry("this run does not reach the ledger: its results are not safe from an older run's until it ends", start), ""); err != nil {
 			fmt.Fprintln(os.Stderr, "ownci:", err)
-			return
 		}
 	}
-	if p.marked == nil {
-		p.marked = map[string]bool{}
+}
+
+// outlasts says that s, a mark that is open, is not ended or replaced by a try that began at start:
+// it is of a newer try, or it names none (end-run.sh made it an error) and was posted after start.
+func outlasts(s commitStatus, start int64) bool {
+	if try := tryIn(s.Description); try > 0 {
+		return try > start
 	}
-	p.marked[workflow] = true
+	return !mayCover(s, true, start)
 }
 
 // reportedAlone says that a report of this watcher did not reach the ledger: at the commit (mark)
@@ -113,15 +118,14 @@ func settleMarks(p *poster, all []selJob, results string, recorded bool) error {
 		c := markContext(f)
 		s, stands := at[c]
 		open := stands && s.State != "success"
-		try := tryIn(s.Description)
-		if open && try > start[f] {
+		if open && outlasts(s, start[f]) {
 			continue
 		}
 		state, desc := "", ""
 		switch {
 		case recorded && open:
 			state, desc = "success", "the results are in the ledger"
-		case !recorded && (open || alone[f]) && (s.State != "error" || try != start[f]):
+		case !recorded && (open || alone[f]) && (s.State != "error" || tryIn(s.Description) != start[f]):
 			state, desc = "error", "results of this run are not in the ledger, an older green may stand over a red: run this workflow again"
 		default:
 			continue

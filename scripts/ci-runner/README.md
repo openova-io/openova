@@ -112,7 +112,7 @@ the newest result counts again, or `error` where there is none.
 **A result that is not in the ledger.** When a try reports without the ledger, nobody can tell later
 whether an older run's green stands over its red. The commit then says so itself, in one status for
 each workflow, `ownci ledger (<workflow file>)`, which the gate judges like every other (for an
-install check it is left out, as the check is):
+install check it is left out, as the check is, unless another job of its workflow is selected too):
 
 | State | It means | What to do |
 |---|---|---|
@@ -121,7 +121,10 @@ install check it is left out, as the check is):
 | `error` "run this workflow again" | The run ended and the ledger did not answer then either. No check of that workflow can be trusted, also a green one | Look why the first machine does not answer (the run's output has "posting without the ledger:" and the reason), then run that workflow once more: `run-pr.sh <pr> <workflow file>`, or the whole head |
 
 One run again that reaches the ledger ends the error, green or red by its own results; the end of an
-older run never does. The price of an outage that lasts to the end of a run is that one run again for
+older run never does. No run starts by itself for a mark: when one stays `error`, or `pending` while
+no run of the head is alive (a run by name was killed), a person runs that workflow once more with
+`run-pr.sh <pr> <workflow file>`. An `error` that `end-run.sh` wrote ends only with a run that began
+after it. The price of an outage that lasts to the end of a run is that one run again for
 each workflow that reported during it.
 
 **A workflow that did not run.** When a workflow of a run has ended, `ownci unrun` looks for a
