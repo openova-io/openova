@@ -44,8 +44,11 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   request with the customer's paid orders (`store/same_purchase.go`). The same
   plan, package, applications, add-ons, topology and overage answer is the same
   purchase, whatever the Organization, the order of the lists or the voucher;
-  and a customer orders one Organization once. This is per customer: two owners
-  of one Organization can each order it, and each pays. The answer is 409 with the code
+  and a customer orders one Organization once. This comparison is
+  per customer. A second owner who orders an Organization that is already paid
+  is refused by the rule of one payment for each Organization
+  (`refuseSecondPaymentTx`): 409 "This order is already paid", and he pays
+  nothing. The answer to a repeat of the customer's own is 409 with the code
   `already-ordered`, `order_id` and `tenant_id` of the newest such order the
   customer still has, and nothing is written. An order whose Organization is
   deleted (event `tenant.deleted`, table `deleted_organizations`) is not one he

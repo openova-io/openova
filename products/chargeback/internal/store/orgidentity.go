@@ -167,9 +167,11 @@ func closeOrganizationCustomer(ctx context.Context, tx *sql.Tx, id string) error
 	}
 	// Kind external, like RetireOrganizationCustomer: nothing that acts on an
 	// Organization by its name (a suspension, a wallet debit, a spend limit)
-	// acts for a closed record.
+	// acts for a closed record. closed_at is what the erasure of a person reads
+	// (erasure.go): without it the customer would count as still served.
 	if _, err := tx.ExecContext(ctx, `UPDATE customers SET slug = slug || '-closed-' || left(id::text, 8), org_former_slug = slug,
 		kind = 'external', org_slug = NULL, status = 'suspended', org_closed_at = now(), org_deleted_at = COALESCE(org_deleted_at, now()),
+		closed_at = COALESCE(closed_at, now()),
 		org_candidate_tenant_id = '', org_candidate_uid = '', org_candidate_since = NULL, updated_at = now()
 		WHERE id = $1`, id); err != nil {
 		return mapErr(err)
