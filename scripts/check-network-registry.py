@@ -33,8 +33,8 @@ Each violation prints one line: `<rule>: <what is wrong>`. The rules:
 A document that breaks document-shape is not checked by the other rules.
 
 --self-test: every file valid-*.json under scripts/tests/check-network-registry/
-must pass, and every file invalid/<rule>.json must fail with a line for
-<rule>. Each rule has such a file.
+must pass, and every file invalid/<rule>.json or invalid/<rule>.<case>.json
+must fail with a line for <rule>. Each rule has such a file.
 
 Exit codes: 0 valid (self-test: every case as expected), 1 violations
 (self-test: a case not as expected), 2 usage error or unreadable file.
@@ -282,18 +282,18 @@ def self_test():
         else:
             print(f"ok   {f.name} passes")
     for rule in RULES:
-        f = SELF_TEST_DIR / "invalid" / f"{rule}.json"
-        if not f.is_file():
+        cases = sorted((SELF_TEST_DIR / "invalid").glob(f"{rule}.*json"))
+        if not cases:
             failed += 1
-            print(f"SELF-TEST FAIL: no case for rule {rule} ({f})")
-            continue
-        lines = check(load(f))
-        if any(line.startswith(rule + ": ") for line in lines):
-            print(f"ok   invalid/{f.name} fails with {rule}")
-        else:
-            failed += 1
-            print(f"SELF-TEST FAIL: invalid/{f.name} must fail with {rule}, got: {lines}")
-    extra = sorted(p.name for p in (SELF_TEST_DIR / "invalid").glob("*.json") if p.stem not in RULES)
+            print(f"SELF-TEST FAIL: no case for rule {rule}")
+        for f in cases:
+            lines = check(load(f))
+            if any(line.startswith(rule + ": ") for line in lines):
+                print(f"ok   invalid/{f.name} fails with {rule}")
+            else:
+                failed += 1
+                print(f"SELF-TEST FAIL: invalid/{f.name} must fail with {rule}, got: {lines}")
+    extra = sorted(p.name for p in (SELF_TEST_DIR / "invalid").glob("*.json") if p.name.split(".")[0] not in RULES)
     for name in extra:
         failed += 1
         print(f"SELF-TEST FAIL: invalid/{name} names no rule")
