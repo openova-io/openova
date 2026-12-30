@@ -16,6 +16,7 @@ type bucket struct {
 	got  []*http.Request
 	body []string
 	list string
+	deny int // the status of a delete, 204 when it is 0
 }
 
 func (b *bucket) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -30,7 +31,7 @@ func (b *bucket) RoundTrip(r *http.Request) (*http.Response, error) {
 	case r.Method == http.MethodPut:
 		res.Header.Set("ETag", `"e"`)
 	case r.Method == http.MethodDelete:
-		res.StatusCode = http.StatusNoContent
+		res.StatusCode = max(b.deny, http.StatusNoContent)
 	case r.URL.Query().Has("versions"):
 		res.Header.Set("Content-Type", "application/xml")
 		res.Body = io.NopCloser(strings.NewReader(b.list))
@@ -131,6 +132,21 @@ func TestS3List(t *testing.T) {
 	}
 	if err := st.Delete(ctx, "p/a", "a1"); err != nil || b.got[2].Method != http.MethodDelete || b.got[2].URL.Path != "/guacamole-recordings-1f2e/p/a" || b.got[2].URL.Query().Get("versionId") != "a1" {
 		t.Errorf("Delete: %v %s %s", err, b.got[2].Method, b.got[2].URL)
+	}
+}
+
+// TestRefused: a delete the store answers 403 is its refusal; a store that
+// fails, a binding that is not there and an accepted delete are not.
+func TestRefused(t *testing.T) {
+	for status, want := range map[int]bool{http.StatusForbidden: true, http.StatusNotImplemented: false, 0: false} {
+		st := recording.S3{Dir: binding(t, "http://s3.example:8333", "true"), Transport: &bucket{deny: status}}
+		err := st.Delete(t.Context(), "p/a", "a1")
+		if (err == nil) != (status == 0) || recording.Refused(err) != want {
+			t.Errorf("a delete answered %d: %v, refused %v", status, err, recording.Refused(err))
+		}
+	}
+	if err := (recording.S3{Dir: t.TempDir()}).Delete(t.Context(), "p/a", "a1"); err == nil || recording.Refused(err) {
+		t.Errorf("no binding: %v", err)
 	}
 }
 

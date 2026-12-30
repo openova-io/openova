@@ -6,6 +6,9 @@
 // same way with the controller's own binding, tries to delete every version under the prefix: each delete is
 // refused, and the recording is still valid after. Its own folder: every spec of a folder runs under each check
 // whose implementation names it, and e2e/gate/access is that of the required checks ACC-G04 and ACC-G16.
+// The second test (ACC-648) is the other half of the lock, which the removal of a recording after its keeping time
+// rests on: the subcommand probe-lock-end stores objects of its own under a lock of one minute and shows that the
+// store refuses to delete them before its end and deletes them after.
 
 import { test, expect, consoleURL, openHost, pressInCanvas, regionKubectl, typeIntoCanvas } from '../fixtures.ts'
 import { apply, fixtures, kubectl, read } from '../access/helpers.ts'
@@ -13,8 +16,16 @@ import { apply, fixtures, kubectl, read } from '../access/helpers.ts'
 const REGION = 'a' // the controller runs in the primary region only (decision A21)
 const IMAGE = 'harbor.openova.io/proxy-dockerhub/library/alpine:3.20'
 const CONTROLLER = ['-n', 'guacamole', 'exec', 'deploy/access-controller', '-c', 'controller', '--', '/access-controller']
-// The flags of the controller that its subcommands verify and probe-locks read (cmd/main.go, recordingFlags).
+// The flags of the controller that its subcommands read (cmd/main.go, recordingFlags).
 const RECORDING_FLAGS = ['--recording-binding-dir=', '--openbao-address=', '--openbao-role=', '--openbao-token-file=', '--transit-key=']
+
+async function recordingFlags(): Promise<string[]> {
+  const args = JSON.parse(await kubectl(REGION, ['-n', 'guacamole', 'get', 'deploy', 'access-controller', '-o',
+    'jsonpath={.spec.template.spec.containers[?(@.name=="controller")].args}'])) as string[]
+  const flags = args.filter((a) => RECORDING_FLAGS.some((f) => a.startsWith(f)))
+  expect(flags.map((a) => a.slice(0, a.indexOf('=') + 1)).sort(), 'the controller\'s recording flags').toEqual([...RECORDING_FLAGS].sort())
+  return flags
+}
 
 interface Verdict { verdict: string; detail?: string; manifest?: Manifest }
 interface Manifest {
@@ -63,10 +74,7 @@ test('ACC-G06 A recording stored, sealed and immutable: the ended session\'s rec
     const sealed = Date.parse(rec.sealedAt ?? '')
     expect(Date.parse(rec.retainUntil ?? '') - sealed, 'locked one day from the seal').toBe(24 * 3600_000)
 
-    const args = JSON.parse(await kubectl(REGION, ['-n', 'guacamole', 'get', 'deploy', 'access-controller', '-o',
-      'jsonpath={.spec.template.spec.containers[?(@.name=="controller")].args}'])) as string[]
-    const flags = args.filter((a) => RECORDING_FLAGS.some((f) => a.startsWith(f)))
-    expect(flags.map((a) => a.slice(0, a.indexOf('=') + 1)).sort(), 'the controller\'s recording flags').toEqual([...RECORDING_FLAGS].sort())
+    const flags = await recordingFlags()
     const sub = (name: string) => regionKubectl(REGION, [...CONTROLLER, name, `--prefix=${rec.prefix}`, ...flags], 180_000)
     const verify = async (): Promise<Verdict> => {
       const r = await sub('verify')
@@ -95,4 +103,16 @@ test('ACC-G06 A recording stored, sealed and immutable: the ended session\'s rec
   } finally {
     await kubectl(REGION, ['delete', 'namespace', ns, '--wait=false', '--ignore-not-found'])
   }
+})
+
+test('ACC-G06 A lock ends: the store refuses to delete a version before the end of its lock and lets it go after, also beside a delete marker', async () => {
+  test.setTimeout(5 * 60_000)
+  const probe = await regionKubectl(REGION, [...CONTROLLER, 'probe-lock-end', ...(await recordingFlags())], 240_000)
+  expect(probe.code, `probe-lock-end ends 0 when the lock held to its end and not longer (${probe.stdout.trim()} ${probe.stderr.trim()})`).toBe(0)
+  const lines = probe.stdout.trim().split('\n')
+  for (const name of ['plain', 'marked']) {
+    const verbs = lines.map((l) => l.split(' ')).filter((w) => w[1] === name).map((w) => w[0])
+    expect(verbs.filter((v, i) => v !== verbs[i - 1]), `the object ${name}, in this order`).toEqual(['stored', 'refused', 'deleted'])
+  }
+  expect(lines.at(-1), 'no version of the probe is listed any more').toBe('gone')
 })
