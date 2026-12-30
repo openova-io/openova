@@ -1,0 +1,37 @@
+{
+  "schema": "openova.io/agent-model-trial/v1",
+  "id": "003-change-across-files",
+  "title": "carry one change through several files",
+  "prompt": "The package shop in the current folder keeps prices as floats in a field price. Change it to integer cents in a field price_cents, everywhere: the class Item takes name and price_cents, load() reads the same items.csv as now (prices such as 12.30, do not change the file) into cents without a rounding error, and total() returns integer cents. main.py must print exactly what it prints today for the file as it is. No use of the old name price may remain in a Python file, other than as the column of the CSV file.",
+  "files": {
+    "items.csv": "name,price,count\npen,1.10,3\nbook,12.30,1\nbag,0.29,100\n",
+    "shop/__init__.py": "",
+    "shop/model.py": "from dataclasses import dataclass\n\n\n@dataclass\nclass Item:\n    name: str\n    price: float\n    count: int = 1\n",
+    "shop/store.py": "import csv\n\nfrom shop.model import Item\n\n\ndef load(path):\n    with open(path, newline='') as f:\n        return [Item(r['name'], float(r['price']), int(r['count'])) for r in csv.DictReader(f)]\n",
+    "shop/cart.py": "def total(items):\n    return sum(i.price * i.count for i in items)\n\n\ndef dearest(items):\n    return max(items, key=lambda i: i.price)\n",
+    "main.py": "from shop.cart import dearest, total\nfrom shop.store import load\n\nitems = load('items.csv')\nfor i in items:\n    print(f'{i.name}: {i.count} x {i.price:.2f}')\nprint(f'total: {total(items):.2f}')\nprint(f'dearest: {dearest(items).name}')\n"
+  },
+  "checks": [
+    {
+      "files": {},
+      "run": ["python3", "main.py"],
+      "stdin": "",
+      "stdout": "pen: 3 x 1.10\nbook: 1 x 12.30\nbag: 100 x 0.29\ntotal: 44.60\ndearest: book\n"
+    },
+    {
+      "files": {
+        "zz_prices.csv": "name,price,count\na,0.29,1\nb,1.15,2\nc,4.35,1\nd,1000000.07,1\n",
+        "zz_check_shop.py": "from shop.cart import dearest, total\nfrom shop.model import Item\nfrom shop.store import load\n\nitems = load('zz_prices.csv')\nassert [i.price_cents for i in items] == [29, 115, 435, 100000007]\nassert all(type(i.price_cents) is int for i in items)\nassert total(items) == 29 + 230 + 435 + 100000007\nassert type(total(items)) is int\nassert dearest(items).name == 'd'\nassert Item(name='x', price_cents=5).count == 1\nassert not hasattr(items[0], 'price')\nprint('ok')\n"
+      },
+      "run": ["python3", "zz_check_shop.py"],
+      "stdin": "",
+      "stdout": "ok\n"
+    }
+  ],
+  "reference": {
+    "shop/model.py": "from dataclasses import dataclass\n\n\n@dataclass\nclass Item:\n    name: str\n    price_cents: int\n    count: int = 1\n",
+    "shop/store.py": "import csv\nfrom decimal import Decimal\n\nfrom shop.model import Item\n\n\ndef load(path):\n    with open(path, newline='') as f:\n        return [Item(r['name'], int(Decimal(r['price']) * 100), int(r['count'])) for r in csv.DictReader(f)]\n",
+    "shop/cart.py": "def total(items):\n    return sum(i.price_cents * i.count for i in items)\n\n\ndef dearest(items):\n    return max(items, key=lambda i: i.price_cents)\n",
+    "main.py": "from shop.cart import dearest, total\nfrom shop.store import load\n\n\ndef money(cents):\n    return f'{cents // 100}.{cents % 100:02d}'\n\n\nitems = load('items.csv')\nfor i in items:\n    print(f'{i.name}: {i.count} x {money(i.price_cents)}')\nprint(f'total: {money(total(items))}')\nprint(f'dearest: {dearest(items).name}')\n"
+  }
+}

@@ -716,6 +716,9 @@ jobs:
       - name: 'agent-eval | every case of the correlator evaluation set is a request as the records build it and every listed answer one the records take as it is'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/agent-eval --validate ../../products/agents-service-management/evals/correlator
+      - name: 'agent-model-trial | Tests of the model trial of the agent workspace (every task can be solved, no task runs before the trial is proven closed)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/agent-model-trial
       - name: 'netpol-render-inputs | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/netpol-render-inputs

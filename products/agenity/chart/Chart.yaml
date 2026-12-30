@@ -407,7 +407,8 @@ version: 0.5.49
 # button to sign in again.
 # 0.9.20: the base images, the Node archive, Claude Code, OpenCode and the Python tool are
 # pinned by digest or checksum. OpenCode also starts on processors without AVX2, and
-# neither program updates itself in a running workspace.
+# neither program updates itself in a running workspace. The image has agent-model-trial,
+# the program of the model trial (modelTrial in values.yaml).
 appVersion: "0.9.20"
 keywords:
   - agenity
