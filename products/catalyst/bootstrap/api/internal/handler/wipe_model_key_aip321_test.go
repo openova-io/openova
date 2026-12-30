@@ -69,6 +69,7 @@ func TestWipeRevokesTheModelKey(t *testing.T) {
 				ID:        id,
 				Status:    "failed",
 				StartedAt: time.Now().Add(-45 * time.Minute),
+				reapAfter: time.Millisecond, // a record without a note leaves the memory at once
 				Request: provisioner.Request{
 					SovereignFQDN:       "child.t1.example.org",
 					DeploymentID:        id,
@@ -107,6 +108,7 @@ func TestWipeRevokesTheModelKey(t *testing.T) {
 					t.Errorf("report %q and record error %q, want both to say %q", note, said, want)
 				}
 			}
+			time.Sleep(50 * time.Millisecond) // longer than reapAfter
 			rec, err := st.Load(id)
 			if _, held := h.deployments.Load(id); err != nil || !held || rec.Request.ModelKeyStanding != note || strings.Contains(rec.Error, "ovk_") {
 				t.Fatalf("held %v, stored note %q, %v: want the record with its note", held, rec.Request.ModelKeyStanding, err)

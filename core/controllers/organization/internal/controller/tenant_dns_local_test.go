@@ -81,7 +81,7 @@ func TestReconcileTenantDNS_LocalNamesGoToTheSovereignsOwnPowerDNSOnly(t *testin
 	if want := []string{"omani.homes.", "omani.homes.", "hw307.omani.works.", "hw307.omani.works."}; !reflect.DeepEqual(s.patches, want) {
 		t.Fatalf("PATCHed zones %v, want %v", s.patches, want)
 	}
-	if want := []string{"omani.homes.", "hw307.omani.works."}; !reflect.DeepEqual(s.gets, want) {
+	if want := []string{s.patches[0], s.patches[2]}; !reflect.DeepEqual(s.gets, want) {
 		t.Fatalf("zones asked %v, want each once, by its teardown: %v", s.gets, want)
 	}
 	// CTL-202: the six names of orgdns.Prefixes, written then deleted.

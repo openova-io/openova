@@ -103,6 +103,7 @@ func request(provider string) provisioner.Request {
 		DynadotAPIKey: "test-dynadot-key", DynadotAPISecret: "test-dynadot-secret",
 		GHCRPullToken: "test-ghcr-pull-token", HarborRobotToken: "test-harbor-robot-token",
 		ModelUpstreamKey: "ovk_TESTMODELUPSTREAMKEYAAAAAAAAAAAAAAAAAAAA",
+		ModelKeyStanding: "the virtual key sovereign-0123456789abcdef may still be valid",
 		DeploymentID:     "0123456789abcdef", KubeconfigBearerToken: "test-kubeconfig-bearer-token",
 		HandoverJWTPublicKey:   `{"kty":"RSA","n":"dGVzdA","e":"AQAB"}`,
 		ObjectStorageAccessKey: "test-object-storage-access-key", ObjectStorageSecretKey: "test-object-storage-secret-key",

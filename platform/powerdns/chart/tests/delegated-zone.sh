@@ -651,7 +651,8 @@ geo="$(envof "$tmp/items-writer.yaml" GEO_RECORDS)"
 [ "$(printf '%s\n' "$geo" | wc -l)" = 2 ] && ! grep -q one.t1 <<<"$geo" || fail "D16 the items rendered: $geo"
 grep -qF "\"content\":\"A \\\"ifportup(8443, {{'192.0.2.21'}, {'192.0.2.22'}})\\\"\"" <<<"$geo" && grep -qF '"ttl":30' <<<"$geo" \
   || fail "D16 an item's own TTL and port are not kept: $geo"
-grep -F x.other.test <<<"$geo" | grep -q comments && fail "D16 an item without an Organization carries a mark: $geo"
+other="$(grep -F x.other.test <<<"$geo")"
+[[ $other != *comments* ]] || fail "D16 an item without an Organization carries a mark: $other"
 NOZONE="wp.t1.sov.test x.other.test other.test" run "$tmp/items-writer.yaml" || fail "D16 the writer's script failed: $(tail -5 "$tmp/out")"
 has "PATCH $api/zones/t1.sov.test. {\"rrsets\":[{\"changetype\":\"DELETE\",\"name\":\"wp.t1.sov.test.\",\"type\":\"A\"},{\"changetype\":\"REPLACE\",\"comments\":[{\"account\":\"acme\",\"content\":\"written by the platform for the Organization named in account\"}],\"name\":\"wp.t1.sov.test.\",\"records\":[{\"content\":\"A \\\"ifportup(443, {{'192.0.2.22'}, {'192.0.2.21'}})\\\"\",\"disabled\":false}],\"ttl\":60,\"type\":\"LUA\"}]}" D16
 grep -q "zones/other.test. " "$tmp/calls" && ! grep -q -e "zones/test. " -e one.t1 "$tmp/calls" || fail "D16 the zones tried: $(grep -e other -e one.t1 "$tmp/calls")"

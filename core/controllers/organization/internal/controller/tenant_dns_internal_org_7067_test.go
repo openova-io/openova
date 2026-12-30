@@ -127,7 +127,7 @@ func TestReconcileTenantDNS_InternalOrgWritesIntoTheSovereignZone(t *testing.T) 
 	if want := []string{"hw307.omani.works.", "hw307.omani.works."}; !reflect.DeepEqual(s.patches, want) {
 		t.Fatalf("teardown PATCHed zones %v, want %v", s.patches, want)
 	}
-	if want := []string{"hw307.omani.works."}; !reflect.DeepEqual(s.gets, want) {
+	if want := s.patches[:1]; !reflect.DeepEqual(s.gets, want) {
 		t.Fatalf("GET zones %v, want the zone of the teardown alone %v", s.gets, want)
 	}
 }
