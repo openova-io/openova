@@ -92,7 +92,7 @@ func (s *Signer) Renew(publish func(present, next []byte) error) (replaced, rene
 // is fixed, so what a broken run left is overwritten by the next one.
 func replaceFile(path string, data []byte, mode os.FileMode) error {
 	next := path + ".new"
-	f, err := os.OpenFile(next, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	f, err := os.OpenFile(next, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode) // #nosec G304 -- the path is configuration: the key files of the signer
 	if err != nil {
 		return err
 	}
@@ -113,7 +113,7 @@ func replaceFile(path string, data []byte, mode os.FileMode) error {
 }
 
 func syncDir(dir string) error {
-	d, err := os.Open(dir)
+	d, err := os.Open(dir) // #nosec G304 -- the folder of the signer's key file
 	if err != nil {
 		return err
 	}

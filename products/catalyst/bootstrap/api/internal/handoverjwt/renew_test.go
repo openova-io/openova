@@ -40,7 +40,7 @@ func verifies(token string, pub *rsa.PublicKey) bool {
 
 func read(t *testing.T, path string) []byte {
 	t.Helper()
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) // #nosec G304 -- a file of the test
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestRenewKeepsThePresentKeyWhenItFails(t *testing.T) {
 		t.Fatalf("Renew = %q, %v", renewed, err)
 	}
 	// The place of the new file is taken by a folder: it cannot be written.
-	if err := os.MkdirAll(filepath.Join(keyPath+".new", "x"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(keyPath+".new", "x"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	if _, renewed, err := s.Renew(nil); err == nil || renewed != "" {

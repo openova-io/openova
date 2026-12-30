@@ -213,12 +213,11 @@ subjects: [{kind: ServiceAccount, name: {{ $pivot }}, namespace: {{ $.Release.Na
 {{- /*
 Step 07 (parent-release, SOV-435) runs under the same ServiceAccount: it deletes
 the parent's access (ServiceAccount and token by name above, ClusterRoleBinding
-by name here), restarts openova-mcp with the renewed session key (by name above),
-lists Secrets, Deployments, DaemonSets and Pods and gets
-cloud-controller-status (custody proof, bring-up wait), and lists the nodes (which
-control-plane node still uploads its etcd snapshots with the key that is
-replaced; a rotation does the same). In a peer region it acts
-with that region's own credential, not with these rights.
+by name here), restarts openova-mcp (by name above), lists Secrets, Deployments,
+DaemonSets and Pods and gets cloud-controller-status (custody proof, bring-up
+wait), and lists the nodes (which control-plane node still uploads its etcd
+snapshots with the key that is replaced; a rotation does the same). In a peer
+region it acts with that region's own credential, not with these rights.
 */}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
