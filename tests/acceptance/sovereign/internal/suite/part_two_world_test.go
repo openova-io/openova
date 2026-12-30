@@ -50,6 +50,7 @@ type partTwoWorld struct {
 	readsToEnd   int // reads of the status before the chain ends
 	reads        int
 	lying        bool // the old session stays good
+	shutOut      bool // the status route ends every session
 	noMail       bool
 	person       map[string]any
 	regions      []string
@@ -300,6 +301,10 @@ func (w *partTwoWorld) serve(rw http.ResponseWriter, r *http.Request) {
 		worldAnswer(rw, http.StatusOK, w.person)
 	case path == cutoverStatusAPI:
 		w.reads++
+		if w.shutOut {
+			worldAnswer(rw, http.StatusUnauthorized, map[string]any{})
+			return
+		}
 		if w.reads <= w.readsToEnd {
 			worldAnswer(rw, http.StatusOK, map[string]any{"state": "tethered", "raw": map[string]string{"phase": "Running", "currentStep": "parent-release"}})
 			return
@@ -424,7 +429,7 @@ func (w *partTwoWorld) run() (*Run, string, error) {
 	}
 	files, _ := filepath.Glob(filepath.Join(w.cfg.RecordDir, "*"))
 	for _, f := range files {
-		raw, rerr := os.ReadFile(f)
+		raw, rerr := os.ReadFile(f) // #nosec G304 -- a file of this test's own folder
 		if rerr != nil {
 			w.t.Fatal(rerr)
 		}

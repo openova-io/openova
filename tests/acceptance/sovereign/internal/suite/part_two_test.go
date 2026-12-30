@@ -264,6 +264,16 @@ func TestPartTwoNamesTheEndOfTheChain(t *testing.T) {
 	}
 }
 
+// A console that ends every session gets a bounded number of sign-ins.
+func TestPartTwoDoesNotAskForAMailAtEveryRead(t *testing.T) {
+	w := newPartTwoWorld(t)
+	w.shutOut = true
+	run, _, err := w.run()
+	if !errors.Is(err, errChain) || run != nil || w.chain() != chainNotEnded || w.n != 1+partTwoSignIns {
+		t.Errorf("chain %q, %d sign-ins, err %v; want %q after %d", w.chain(), w.n, err, chainNotEnded, 1+partTwoSignIns)
+	}
+}
+
 // A part one of another run, candidate or release does not join, and is refused
 // before the first sign-in.
 func TestPartTwoRefusesAnotherPartOne(t *testing.T) {

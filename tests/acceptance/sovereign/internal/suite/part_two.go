@@ -61,6 +61,10 @@ const (
 	// repetition stands before the chain counts as failed: the controller
 	// writes the two one after the other.
 	partTwoFailedFor = 10 * time.Minute
+	// partTwoSignIns bounds the new sign-ins of the wait: the key renewal ends
+	// one session and age may end two; a console that ends each one must not
+	// be asked for a mail at every read.
+	partTwoSignIns   = 5
 	cutoverStatusAPI = "/api/v1/sovereign/cutover/status"
 	cutoverStatusURL = "GET " + cutoverStatusAPI
 )
@@ -359,7 +363,8 @@ func (p *partTwo) awaitChain(ctx context.Context) string {
 			limit = 2 * time.Hour
 		}
 		deadline := p.now().Add(limit)
-		reads, signIns, last := 0, 0, "no answer yet"
+		var reads, signIns int
+		var last string
 		var failedSince time.Time
 		defer func() {
 			ev["reads"], ev["signed_in_again"], ev["chain"] = reads, signIns, word
@@ -377,12 +382,12 @@ func (p *partTwo) awaitChain(ctx context.Context) string {
 				last = err.Error()
 			case code == http.StatusUnauthorized:
 				last = "the session was ended"
+				if signIns >= partTwoSignIns {
+					return fmt.Errorf("the console ended %d sessions of the owner, each just after its sign-in", signIns)
+				}
 				if session, err := p.mail.signIn(ctx, p.client(p.r.cfg.Console, ""), p.sleep, Evidence{}); err == nil {
 					p.hold(session)
 					signIns++
-					if p.now().Before(deadline) {
-						continue
-					}
 				} else {
 					last = err.Error()
 				}
