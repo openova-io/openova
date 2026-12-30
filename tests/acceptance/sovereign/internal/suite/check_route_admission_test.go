@@ -35,7 +35,9 @@ func net191Admits(label string) any {
 }
 
 // redirectOnly is the allowedRoutes of the plain listener (orglistener.RedirectOnlyRoutes).
-func redirectOnly(string) any { return obj{"namespaces": obj{"from": "Same"}} }
+func redirectOnly(string) any {
+	return obj{"kinds": []any{obj{"kind": "HTTPRoute"}}, "namespaces": obj{"from": "Same"}}
+}
 
 // allAdmits is the allowedRoutes before NET-191.
 func allAdmits(string) any { return obj{"namespaces": obj{"from": "All"}} }

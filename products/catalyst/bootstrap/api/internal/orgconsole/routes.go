@@ -32,8 +32,8 @@ type Routes interface {
 // redirect's answer tells the bridge who gave it. So a console whose host is
 // covered by a route of the Organization is not asked at all, whatever the
 // path, and neither is one where a region's own route does not send exactly
-// that step. HTTPRoutes are the kind this reads, so the listener of the host has
-// to admit no other kind (admitsHTTPRoutesOnly).
+// that step. HTTPRoutes are the kind this reads, so the Gateway of the host has
+// to let no other kind reach its listener (admitsHTTPRoutesOnly).
 //
 // regions is the number of regions of the installation. A cluster the cache
 // holds under two ids is one region. Fewer regions than that, or one that is
@@ -72,32 +72,37 @@ func (x *Index) SignInStep(routes Routes, regions int) func(host string) bool {
 	}
 }
 
-// admitsHTTPRoutesOnly reports whether, among the Gateways of one region, there
-// is a listener for host or for the wildcard one label above it, and every such
-// listener names HTTPRoute as the only kind it admits. The plain listener is
-// not one of them: the step is asked over https.
+// admitsHTTPRoutesOnly reports whether a listener for host, or for the wildcard
+// one label above it, stands among the Gateways of one region, and no route but
+// an HTTPRoute reaches it. The whole Gateway decides that, not the listener
+// alone: Cilium 1.20 judges the kind of a route without a sectionName over all
+// listeners together (CheckGatewayRouteKindAllowed). So every listener of that
+// Gateway has to name HTTPRoute as its one kind; a TLS listener of another host
+// may name TLSRoute, which only TLS listeners serve.
 func admitsHTTPRoutesOnly(gateways []*unstructured.Unstructured, host string) bool {
 	_, zone, _ := strings.Cut(host, ".")
 	found := false
 	for _, gateway := range gateways {
+		serves, only := false, true
 		listeners, _, _ := unstructured.NestedSlice(gateway.Object, "spec", "listeners")
 		for _, li := range listeners {
 			listener, _ := li.(map[string]any)
 			name, _, _ := unstructured.NestedString(listener, "hostname")
 			protocol, _, _ := unstructured.NestedString(listener, "protocol")
-			if name = Normalize(name); protocol == "HTTP" || (name != host && name != "*."+zone) {
-				continue
-			}
+			name = Normalize(name)
+			own := protocol != "HTTP" && (name == host || name == "*."+zone)
+			serves = serves || own
 			kinds, _, _ := unstructured.NestedSlice(listener, "allowedRoutes", "kinds")
-			if len(kinds) != 1 {
-				return false
+			var kind map[string]any
+			if len(kinds) == 1 {
+				kind, _ = kinds[0].(map[string]any)
 			}
-			kind, _ := kinds[0].(map[string]any)
-			if kind["kind"] != "HTTPRoute" {
-				return false
-			}
-			found = true
+			only = only && (kind["kind"] == "HTTPRoute" || (kind["kind"] == "TLSRoute" && protocol == "TLS" && !own))
 		}
+		if serves && !only {
+			return false
+		}
+		found = found || serves
 	}
 	return found
 }

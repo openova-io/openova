@@ -108,6 +108,15 @@ for want in \
     exit 1
   }
 done
+# Every listener of the console Gateway names HTTPRoute as its one kind, and
+# keeps the selector of the namespaces.
+LISTENERS=$({ grep -o '\\"hostname\\":' <<<"$CONSOLE_LINE" || true; } | wc -l)
+KINDS=$({ grep -o '\\"allowedRoutes\\":{\\"kinds\\":\[{\\"kind\\":\\"HTTPRoute\\"}\],\\"namespaces\\":{\\"from\\":\\"Selector\\"' <<<"$CONSOLE_LINE" || true; } | wc -l)
+if [ "$LISTENERS" -ne 6 ] || [ "$KINDS" -ne 6 ]; then
+  echo "FAIL: $KINDS of $LISTENERS console listeners name HTTPRoute as their one kind; want 6 of 6." >&2
+  echo "$CONSOLE_LINE" >&2
+  exit 1
+fi
 # Collision guard: the console listener set must carry NO `*.<fqdn>` hostname.
 if grep -q '\\"hostname\\":\\"\*\.t99\.omani\.works\\"' <<<"$CONSOLE_LINE"; then
   echo "FAIL: CONSOLE_LISTENERS_YAML still carries a wildcard '*.t99.omani.works' hostname — the #5341 gateway collision is back." >&2
