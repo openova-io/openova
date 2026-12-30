@@ -294,7 +294,13 @@ render_chart() {
   printf 'ok' > "$RENDER_STATUS_FILE"
   if grep -q '^dependencies:' "$dir/Chart.yaml" 2>/dev/null \
      && ! ls "$dir"/charts/*.tgz >/dev/null 2>&1 && ! ls "$dir"/charts/*/Chart.yaml >/dev/null 2>&1; then
+    # One fetch serves every set of values: what a fetch brings stays in charts/, and
+    # one that failed is noted, so a second set does not wait for it again (SOV-638).
+    if [ -n "${LIST_TMP:-}" ] && grep -qxF -- "$dir" "$LIST_TMP/depfail" 2>/dev/null; then
+      printf 'depfail' > "$RENDER_STATUS_FILE"; return 0
+    fi
     if ! dep_build "$dir" && ! { [ "${LIST_MODE:-0}" = "1" ] && add_dep_repos "$dir" && dep_build "$dir"; }; then
+      [ -z "${LIST_TMP:-}" ] || printf '%s\n' "$dir" >> "$LIST_TMP/depfail"
       printf 'depfail' > "$RENDER_STATUS_FILE"; return 0
     fi
   fi
