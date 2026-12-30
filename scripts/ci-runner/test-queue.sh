@@ -10,7 +10,10 @@
 # waits before it; and (c) an install waits in the same way for a light workflow of the common line of
 # all machines that found no room here in the last 30 seconds. And (d) the load limit is twice the
 # machine's cores and the light workflows at once are half of them, unless its machine.env names a number, for its own queue and for its answer to the common line
-# (pick-light.sh -probe) alike. Prints each start; exits 1 on any failure. Takes about twenty gaps: the test's
+# (pick-light.sh -probe) alike. Then the locks of a machine: (e) a workflow
+# that waits for one holds no place meanwhile, and of two that wait the one with the better rank gets it,
+# though the other came first; (f) which workflow files need the lock of the browser port.
+# Prints each start; exits 1 on any failure. Takes about twenty gaps: the test's
 # gap is 3 s (at the runners' 10 s it took over 200 s and was taken for a hang under a 120 s
 # limit), and the askers have 30 gaps, so an asker the queue never admits fails the test
 # instead of hanging it. Run it on a machine of the runner (it needs flock and GNU date).
@@ -64,6 +67,21 @@ if [ "${1:-}" = light ]; then
   . "$here/queue.sh"
   if admit; then exit 0; fi
   exit 1
+fi
+if [ "${1:-}" = lock ]; then
+  # One workflow that was admitted and needs the lock: <queue folder> <rank> <name>. It says when it has
+  # the lock, whether its place is back, and ends.
+  QD="$2"
+  # shellcheck disable=SC2034 # queue.sh reads them
+  mode=light PR=1 wf="$4.yaml" ticket="$QD/light/$3_0000001_$$_$4"
+  elsewhere() { :; }
+  # shellcheck source=queue.sh
+  . "$here/queue.sh"
+  : > "$QD/running/$$"
+  wait_lock port-5173 "the port 5173" lock_folder "$QD/port-5173.d"
+  if [ -e "$QD/running/$$" ]; then echo "$4 placed"; else echo "$4 without a place"; fi >> "$QD/got"
+  rm -rf "$QD/running/$$" "$QD/port-5173.d"
+  exit 0
 fi
 check() { # <queue folder> <what>
   awk '{print $1, $3}' "$1/admitted.log" | sort -n | awk -v gap="$gap" -v what="$2" '
@@ -241,5 +259,83 @@ exec 9>&-
 # shellcheck disable=SC2086 # one process id per word
 kill $sleepers
 rm -rf "$OWNCI_CI"
-[ "$rc" -eq 0 ] && echo "test-queue: 10 starts each way, each at least $gap s after the one before it; host, heavy, load and number admission as above" || echo "test-queue: FAILED"
+
+# (e) This process holds the lock; a workflow of low rank waits for it first, then one of high rank.
+QD="$(mktemp -d)"
+mkdir -p "$QD/light" "$QD/running" "$QD/port-5173.d"
+echo "$$" > "$QD/port-5173.d/pid"
+: > "$QD/got"
+said() { # <name>: it has said that it waits.
+  n=0
+  until grep -q 'waits for the port 5173' "$QD/$1.txt" 2> /dev/null || [ "$n" -ge 50 ]; do
+    sleep 0.2
+    n=$((n + 1))
+  done
+}
+sh "$0" lock "$QD" 1.2 low > "$QD/low.txt" 2>&1 &
+low=$!
+said low
+sh "$0" lock "$QD" 0.5 high > "$QD/high.txt" 2>&1 &
+high=$!
+said high
+sleep 1
+# shellcheck disable=SC2012 # the names are process ids
+running="$(ls "$QD/running" | wc -l)"
+if [ "$running" -eq 0 ] && [ ! -s "$QD/got" ]; then
+  echo "lock: two workflows wait for a lock and hold no place"
+else
+  echo "lock: a workflow that waits for a lock holds a place: $running running, got: $(cat "$QD/got")"
+  rc=1
+fi
+rm -rf "$QD/port-5173.d"
+n=0
+until [ "$(wc -l < "$QD/got")" -ge 2 ] || [ "$n" -ge 100 ]; do
+  sleep 0.2
+  n=$((n + 1))
+done
+kill "$low" "$high" 2> /dev/null
+wait
+if [ "$(paste -s -d, "$QD/got")" = "high placed,low placed" ]; then
+  echo "lock: the better rank got it first, though it came second, and each had its place back"
+else
+  echo "lock: the better rank must get it first, each with its place back; got: $(paste -s -d, "$QD/got")"
+  rc=1
+fi
+# A lock whose holder is gone is free.
+mkdir -p "$QD/port-5173.d"
+echo 99999999 > "$QD/port-5173.d/pid"
+: > "$QD/got"
+timeout 20 sh "$0" lock "$QD" 1.2 next > /dev/null 2>&1
+if grep -q '^next placed$' "$QD/got"; then echo "lock: a lock whose holder is gone is taken"; else
+  echo "lock: a lock whose holder is gone was not taken"
+  rc=1
+fi
+
+# (f) The ports of a workflow file, by the two lines of run-workflow.sh itself.
+sed -n '/^ports=/,/^if grep .*5173/p' "$here/run-workflow.sh" > "$QD/ports.sh"
+ports_are() { # <workflow file> <the ports it needs a lock for>
+  # shellcheck disable=SC2034 # the lines of run-workflow.sh read it
+  file="$1"
+  # shellcheck source=/dev/null
+  . "$QD/ports.sh"
+  ports="$(printf '%s' "$ports" | paste -s -d, -)"
+  if [ "$ports" = "$2" ]; then echo "ports: ${1##*/} needs ${2:-none}"; else
+    echo "ports: ${1##*/} needs ${ports:-none}, not ${2:-none}"
+    rc=1
+  fi
+}
+line() { printf 'jobs:\n  j:\n    steps:\n      %s\n' "$2" > "$QD/$1.yaml"; }
+line unit '- run: npx vitest run && npx vite build && npm run build && npm test'
+line installs '- run: npm install playwright@1.59.1 && npx playwright install chromium'
+line comment '# run: npx playwright test, after npm run dev'
+line invite '- run: ./invite-check.sh'
+line browser '- run: npx playwright test e2e/a.spec.ts'
+line dev '- run: nohup npm run dev &'
+line preview '- run: npx vite preview'
+line literal '- run: curl http://localhost:5173/ http://127.0.0.1:4321/'
+for f in unit installs comment invite; do ports_are "$QD/$f.yaml" ""; done
+for f in browser dev preview; do ports_are "$QD/$f.yaml" 5173; done
+ports_are "$QD/literal.yaml" 4321,5173
+rm -rf "$QD"
+[ "$rc" -eq 0 ] && echo "test-queue: 10 starts each way, each at least $gap s after the one before it; host, heavy, load and number admission, locks and ports as above" || echo "test-queue: FAILED"
 exit "$rc"

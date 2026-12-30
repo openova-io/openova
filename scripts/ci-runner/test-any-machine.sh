@@ -646,6 +646,9 @@ case_15() {
   round a 115 1.2 s.yaml
   until_ 60 grep -q -s "its round's own way (no machine is left" "$LAB/a/runs/115/run-1/out-s.txt" && sleep 5 && ! started ' start 115 '
   verdict "no other machine is left: it waits on a" $?
+  # shellcheck disable=SC2012 # the names are process ids
+  [ "$(ls "$LAB/a/ci/queue/running" | wc -l)" -eq 1 ]
+  verdict "... without one of its places" $?
   : > "$LAB/work/go"
   until_ 60 gated 114 115 && once 2 && [ "$(most)" -eq 1 ]
   verdict "... and runs there after the first" $?
