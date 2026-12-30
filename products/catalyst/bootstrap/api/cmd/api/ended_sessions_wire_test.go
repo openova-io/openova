@@ -202,10 +202,13 @@ func TestMainGivesOneRecordOfEndedSessionsToEveryReader(t *testing.T) {
 	if !inConfig {
 		t.Error("auth.Config does not get the record: a request with an ended session is accepted")
 	}
-	for _, fun := range []string{"setK8sCache", "makeSessionValidator"} {
+	for _, fun := range []string{"setK8sCache", "newOIDCProvider"} {
 		if !passes(body, fun, "ended") {
 			t.Errorf("%s does not get the record", fun)
 		}
+	}
+	if !passes(parsedFunc(t, "oidc_session_validator.go", "newOIDCProvider"), "makeSessionValidator", "ended") {
+		t.Error("the session check of the OpenID provider does not get the record")
 	}
 }
 

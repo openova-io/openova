@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T04:30:06Z` |
+| Last refreshed | `2026-12-30T05:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,7 +307,11 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-30T05:13 | [#11786](https://github.com/openova-io/openova/pull/11786) | #7087 | docs(plan): rows from the first whole run of the acceptance  |
+| 2026-12-30T05:13 | [#11785](https://github.com/openova-io/openova/pull/11785) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
+| 2026-12-30T05:13 | [#11784](https://github.com/openova-io/openova/pull/11784) | #7087 | fix(gate): the browser tests run once, stay signed in and ju |
 | 2026-12-30T04:01 | [#11782](https://github.com/openova-io/openova/pull/11782) | #7087 | docs(plan): rows for an Organization's address that is set o |
+| 2026-12-30T04:45 | [#11779](https://github.com/openova-io/openova/pull/11779) | #7087 | fix(sign-in): a member of an Organization opens the agent wo |
 | 2026-12-30T03:01 | [#11778](https://github.com/openova-io/openova/pull/11778) | #7087 | docs(plan): rows for the firewall's front before it is switc |
 | 2026-12-30T02:11 | [#11776](https://github.com/openova-io/openova/pull/11776) | #7087 | docs(plan): rows for six faults that the acceptance suite's  |
 | 2026-12-30T03:49 | [#11775](https://github.com/openova-io/openova/pull/11775) | #7087 | fix(sovereign): Applications, compliance pages and a new Org |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-29T13:03 | [#11754](https://github.com/openova-io/openova/pull/11754) | #7087 | docs(plan): rows for the policy engine's first install and t |
 | 2026-12-29T02:54 | [#11752](https://github.com/openova-io/openova/pull/11752) | #7087 | docs(plan): rows for a calling job the runner did not see an |
 | 2026-12-29T02:18 | [#11751](https://github.com/openova-io/openova/pull/11751) | #7087 | docs(plan): rows for a wipe that the parent broke off, the o |
-| 2026-12-28T22:58 | [#11750](https://github.com/openova-io/openova/pull/11750) | #7087 | docs(plan): the tasks merged in the early hours of 29 Decemb |
-| 2026-12-28T22:53 | [#11749](https://github.com/openova-io/openova/pull/11749) | #7087 | docs(plan): the row for a Sovereign on one server names its  |
-| 2026-12-28T22:00 | [#11748](https://github.com/openova-io/openova/pull/11748) | #7087 | docs(plan): the tasks merged in the early hours of 29 Decemb |
-| 2026-12-28T21:02 | [#11747](https://github.com/openova-io/openova/pull/11747) | #7087 | docs(plan): rows for a second cloud, the cutover's proof, th |
 
 ---
 

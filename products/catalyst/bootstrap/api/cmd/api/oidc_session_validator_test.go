@@ -16,6 +16,8 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgconsole"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // TestMakeSessionValidator_AcceptsOnlyASession: the OpenID provider signs a
@@ -43,6 +45,7 @@ func TestMakeSessionValidator_AcceptsOnlyASession(t *testing.T) {
 		ok     bool
 	}{
 		{"session", jwt.MapClaims{"iss": issuer, "typ": "session", "email": "a@b.example", "exp": exp}, true},
+		{"support session", jwt.MapClaims{"iss": issuer, "typ": "session", "email": "support+a@b.example", "support_session": true, "exp": exp}, false},
 		{"agent token", jwt.MapClaims{"iss": issuer, "typ": "agent", "aud": "catalyst-api", "sub": "agent:x", "exp": exp}, false},
 		{"another kind", jwt.MapClaims{"iss": issuer, "email": "a@b.example", "role": "sovereign-admin", "exp": exp}, false},
 		{"another issuer", jwt.MapClaims{"iss": "https://x.example", "typ": "session", "email": "a@b.example", "exp": exp}, false},
@@ -58,5 +61,32 @@ func TestMakeSessionValidator_AcceptsOnlyASession(t *testing.T) {
 		if (err == nil) != c.ok || (c.ok && email != "a@b.example") {
 			t.Errorf("%s: %q, %v; want accepted=%v", c.name, email, err, c.ok)
 		}
+	}
+}
+
+// The provider the binary runs accepts the address the realm import gives
+// Keycloak's broker, and asks the index it is handed for the consoles.
+func TestNewOIDCProvider_IsWiredToTheRealmsBroker(t *testing.T) {
+	t.Setenv("SOVEREIGN_FQDN", "sovereign.example")
+	t.Setenv("CATALYST_KC_PUBLIC_ADDR", "")
+	t.Setenv("CATALYST_KC_REALM", "acme")
+	t.Setenv("CATALYST_PIN_BROKER_CLIENT_ID", "")
+	p := newOIDCProvider("https://api.sovereign.example", "test-only", nil, nil, func(host string) bool { return host == "console.a.example" }, slog.Default())
+	if want := "https://auth.sovereign.example/realms/acme/broker/catalyst-pin/endpoint"; p.RedirectURI != want {
+		t.Errorf("RedirectURI %q, want %q", p.RedirectURI, want)
+	}
+	if p.ExpectedClientID != "catalyst-pin" || !p.OrganizationConsole("console.a.example") || p.OrganizationConsole("console.b.example") {
+		t.Errorf("client %q, or the index of consoles is not asked", p.ExpectedClientID)
+	}
+}
+
+// Without the cache of the regions' routes no Organization's console is asked.
+func TestSignInStep_WithoutTheCacheNoConsoleIsAsked(t *testing.T) {
+	x := orgconsole.New()
+	x.Replace([]store.TenantRegistration{{
+		Host: "console.acme.pool.test", TenantID: "tnt-acme", TenantKind: store.TenantKindOrg, OrganizationNamespace: "acme", ServesSignInStep: true,
+	}})
+	if !x.ServesSignInStep("console.acme.pool.test") || signInStep(x, nil)("console.acme.pool.test") {
+		t.Error("the console is asked although nobody knows which route answers there")
 	}
 }
