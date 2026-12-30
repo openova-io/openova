@@ -405,7 +405,10 @@ version: 0.5.49
 # which others it needs. The image has OpenCode for models other than Claude's. /exit in the terminal of an agent stops it and no longer removes it, one agent is
 # readable on two screens of different size, and a page whose sign-in has ended has a
 # button to sign in again.
-appVersion: "0.9.19"
+# 0.9.20: the base images, the Node archive, Claude Code, OpenCode and the Python tool are
+# pinned by digest or checksum. OpenCode also starts on processors without AVX2, and
+# neither program updates itself in a running workspace.
+appVersion: "0.9.20"
 keywords:
   - agenity
   - agent-runtime
