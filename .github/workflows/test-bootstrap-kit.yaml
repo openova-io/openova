@@ -11,6 +11,11 @@ on:
     paths:
       - 'tests/e2e/bootstrap-kit/**'
       - 'docs/RUNBOOKS.md'
+      - 'CLAUDE.md'
+      - 'docs/ARCHITECTURE.md'
+      - 'docs/DOD.md'
+      - 'docs/SYSTEM-DESIGN.md'
+      - 'products/catalyst/bootstrap/ui/e2e/gate/assurance/lib.ts'
       - 'docs/adr/0033-access-plane.md'
       - 'platform/**/blueprint.yaml'
       - 'platform/**/chart/**'
@@ -43,6 +48,11 @@ on:
     paths:
       - 'tests/e2e/bootstrap-kit/**'
       - 'docs/RUNBOOKS.md'
+      - 'CLAUDE.md'
+      - 'docs/ARCHITECTURE.md'
+      - 'docs/DOD.md'
+      - 'docs/SYSTEM-DESIGN.md'
+      - 'products/catalyst/bootstrap/ui/e2e/gate/assurance/lib.ts'
       - 'docs/adr/0033-access-plane.md'
       - 'platform/**/blueprint.yaml'
       - 'platform/**/chart/**'

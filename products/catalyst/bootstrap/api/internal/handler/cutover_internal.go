@@ -173,7 +173,7 @@ func (h *Handler) sovereignHandedOver(ctx context.Context) (bool, error) {
 
 // cutoverCompleteSecretPath is the KV-v2 path of the DURABLE, revert-immune
 // sovereignty fact (#3667). It records the FINAL state of the
-// cutover state machine: once the 11 steps run green AND the 600s
+// cutover state machine: once every step runs green AND the 600s
 // deny-egress hold holds, runCutover seals this in OpenBao in the SAME
 // transaction that flips the status ConfigMap's cutoverComplete=true.
 //

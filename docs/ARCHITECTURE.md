@@ -741,45 +741,39 @@ A franchised Sovereign emerging from Phase 1 is operationally tethered to the Op
 
 The cutover follows a **30/70 model**:
 
-- **OpenTofu provisions ~30%** — k3s install, Cilium, the cold-start `registries.yaml` v1 (routing pulls through `harbor.openova.io` to absorb docker.io rate limits), Flux pointed at `github.com/openova-io/openova`, and bootstrap-kit slots 01–15 + 19. The dormant `bp-self-sovereign-cutover` Blueprint is installed at slot 06a — JobTemplate ConfigMaps + RBAC + status ConfigMap are present, but the eleven cutover Jobs are NOT created during Phase 1.
+- **OpenTofu provisions ~30%** — k3s install, Cilium, the cold-start `registries.yaml` v1 (routing pulls through `harbor.openova.io` to absorb docker.io rate limits), Flux pointed at `github.com/openova-io/openova`, and bootstrap-kit slots 01–15 + 19. The dormant `bp-self-sovereign-cutover` Blueprint is installed at slot 06a — JobTemplate ConfigMaps + RBAC + status ConfigMap are present, but the cutover Jobs are NOT created during Phase 1.
 - **The Sovereign's own ecosystem provisions the remaining ~70%** post-cutover. Once the customer's local Gitea and local Harbor have absorbed the mothership tether, every subsequent reconcile (slots 16–48, day-2 Crossplane operations, Catalyst-platform updates, customer Application installs) flows through the Sovereign's own infrastructure.
 
-The seam is a single Helm chart running an **11-step chain** (templates 01..11), triggered POST-HANDOVER by a sovereign-admin click on **"Achieve True Sovereignty"** in the admin console (or, optionally, by `catalyst-api` auto-fire on first login). The 11 steps are the canonical implementation of the nine-tether map:
+The seam is a single Helm chart running a **6-step chain**, triggered POST-HANDOVER by a sovereign-admin click on **"Achieve True Sovereignty"** in the admin console (or, optionally, by `catalyst-api` auto-fire on first login). The steps run in ascending order of the label `bp.openova.io/cutover-order` on each step ConfigMap; the number in a template's file name is not the order. The 6 steps are the canonical implementation of the nine-tether map:
 
-| # | Job | Pivots tether |
+| # | Step | Pivots tether |
 |---|---|---|
-| 1 | `gitea-mirror` | Mirrors `github.com/openova-io/openova` → local Gitea |
-| 2 | `harbor-projects` | Creates 7 proxy-cache projects on local Harbor |
-| 3 | `harbor-prewarm` | Pre-pulls all bootstrap-kit images through local Harbor, and copies the listed OpenTofu provider packages by digest (tether 9) |
-| 4 | `registry-pivot` | DaemonSet rewrites `/etc/rancher/k3s/registries.yaml` (mothership Harbor → local Harbor) |
-| 5 | `flux-gitrepository-patch` | Flips Flux source to local Gitea |
-| 6 | `helmrepository-patches` | Flips 38 HelmRepositories to local Harbor |
-| 7 | `catalyst-api-env-patch` | Removes upstream fallback in `catalyst-api` |
-| 8 | `egress-block-test` | NetworkPolicy deny-egress hold for 10 min — the sovereignty DoD proof (steps 9–11 follow it); a cloud Workspace Ready and Synced before the hold must stay so, and the OpenTofu CLI configuration may name only the local registry |
-| 9 | `gitea-token-mint` | Mints the local Gitea token for the host GitOps loop |
-| 10 | `vcluster-registry-pivot` | Pivots vcluster control-plane images to the local registry |
-| 11 | `crossplane-provider-pivot` | Pivots Crossplane provider packages off `xpkg.upbound.io`, and the OpenTofu CLI configuration's mirror off the origin (tether 9) |
+| 1 | `harbor-prewarm` | Copies the images, charts and packages of the release into the local Harbor, among them the listed OpenTofu provider packages by digest (tether 9) |
+| 2 | `registry-pivot` | DaemonSet writes the containerd `certs.d` files of every node (mothership Harbor → local Harbor) |
+| 3 | `upstream-flip` | One commit to the Sovereign's own Git repository sets `SOVEREIGN_CONSUME=local` and the registry host in every region's variables. Every Flux source, every Crossplane package and the OpenTofu CLI configuration's mirror (tether 9) follow; the step waits until no source or Crossplane package names the origin registry |
+| 4 | `ownership-pivot` | Moves the custody of the Sovereign's own infrastructure to the Sovereign: credentials, OpenTofu state, the base Workspace |
+| 5 | `parent-release` | Revokes the parent's access, asks the parent to delete what it holds and proves that it holds nothing; the cloud key of the creation is ended only where the Sovereign has minted its own (ADR-0060) |
+| 6 | `egress-block-test` | NetworkPolicy deny-egress hold for 10 min — the sovereignty DoD proof and the last step; a cloud Workspace Ready and Synced before the hold must stay so, and the OpenTofu CLI configuration may name only the local registry |
+
+The local Gitea and the Harbor projects are not steps: the bootstrap kit seeds them in Phase 1.
 
 ```mermaid
 flowchart LR
   P0[Phase 0<br/>OpenTofu<br/>k3s + cold-start] --> P1[Phase 1<br/>Bootstrap-kit<br/>slots 01-15+19]
   P1 --> H[Handover<br/>JWT redirect<br/>sovereign-admin lands]
-  H --> P2[Phase 2<br/>Cutover<br/>11 steps + DoD]
+  H --> P2[Phase 2<br/>Cutover<br/>6 steps + DoD]
   P2 --> D2[Day-2<br/>local Gitea<br/>local Harbor<br/>Crossplane]
 ```
 
-The Phase 2 cutover itself is the 11-step chain that pivots the 9 tethers — the egress-block hold (step 08) is the DoD proof, and `cutoverComplete=true` is set only if the cluster reconciles green while github.com / ghcr.io / harbor.openova.io are denied (steps 09–11 run after the hold):
+The Phase 2 cutover itself is the 6-step chain that pivots the 9 tethers — the egress-block hold, the last step, is the DoD proof, and `cutoverComplete=true` is set only if the cluster reconciles green while github.com / ghcr.io / harbor.openova.io are denied:
 
 ```mermaid
 stateDiagram-v2
   [*] --> Tethered: Phase 1 installs cutover chart DORMANT (slot 06a)
-  Tethered --> Mirror: sovereign-admin clicks "Achieve True Sovereignty"
-  Mirror --> Registry: 01 gitea-mirror → 02 harbor-projects → 03 harbor-prewarm
-  Registry --> Patch: 04 registry-pivot → 05 flux-gitrepository-patch
-  Patch --> Local: 06 helmrepository-patches (38 HelmRepositories) → 07 catalyst-api-env-patch
-  Local --> Proof: 08 egress-block-test (deny github.com + ghcr.io + harbor.openova.io, 10 min)
-  Proof --> Pivot: 09 gitea-token-mint → 10 vcluster-registry-pivot → 11 crossplane-provider-pivot
-  Pivot --> Sovereign: cutoverComplete=true only if it reconciled green during the hold
+  Tethered --> Local: sovereign-admin clicks "Achieve True Sovereignty"
+  Local --> Owned: 1 harbor-prewarm → 2 registry-pivot → 3 upstream-flip
+  Owned --> Proof: 4 ownership-pivot → 5 parent-release
+  Proof --> Sovereign: 6 egress-block-test (deny github.com + ghcr.io + harbor.openova.io, 10 min) held green → cutoverComplete=true
   Sovereign --> [*]
 ```
 
@@ -1227,10 +1221,10 @@ Console at `console.{location-code}.{sovereign-domain}`.
 
 Phase 2  Self-Sovereignty Cutover (sovereign-admin click "Achieve True Sovereignty")
 ─────────────────────────────────────────────────────────────────────
-An 11-step chain pivots the 9 tethers — see §5.6.
-Egress-block-test (step 08) holds NetworkPolicy deny-egress against
+A 6-step chain pivots the 9 tethers — see §5.6.
+Egress-block-test (the last step) holds NetworkPolicy deny-egress against
 github.com / ghcr.io / harbor.openova.io for 10 min. The Sovereign
-must reconcile green during this hold (steps 09–11 run after it);
+must reconcile green during this hold;
 otherwise cutoverComplete=false.
 
 Phase 3  Steady-state operation
@@ -1257,7 +1251,7 @@ sequenceDiagram
   MS->>PDM: /v1/commit — zone + 6 records + NS delegation
   Sov->>Sov: Phase 1 — Crossplane adopts OpenTofu state
   Sov-->>Op: handover JWT redirect → console (status ready)
-  Op->>Sov: Phase 2 — "Achieve True Sovereignty" (11 steps + egress proof)
+  Op->>Sov: Phase 2 — "Achieve True Sovereignty" (6 steps, the last the egress proof)
   Note over Op,Sov: Phase 3 — steady state, no runtime dependency on mothership
 ```
 
@@ -1884,7 +1878,7 @@ Each major Blueprint folder ships a `DESIGN.md` capturing the architectural deci
 |---|---|
 | bp-cnpg-pair | [`platform/cnpg-pair/DESIGN.md`](../platform/cnpg-pair/DESIGN.md) — synchronous `remote_apply` ReplicaCluster, ClusterMesh wiring, pre-merge guards (PRs #2087/#2093) |
 | bp-continuum | [`products/continuum/DESIGN.md`](../products/continuum/DESIGN.md) — lease + witness, switchover sequence, PDM integration |
-| bp-self-sovereign-cutover | [`platform/self-sovereign-cutover/chart/README.md`](../platform/self-sovereign-cutover/chart/README.md) — 9-tether pivot, 11-step chain, egress-block DoD test |
+| bp-self-sovereign-cutover | [`platform/self-sovereign-cutover/chart/README.md`](../platform/self-sovereign-cutover/chart/README.md) — 9-tether pivot, 6-step chain, egress-block DoD test |
 | bp-agenity | [`products/agenity/README.md`](../products/agenity/README.md) — per-Org **Agenity** workspace (Pillar 4); auto-attaches `bp-openova-mcp` with full org knowledge |
 | bp-openova-mcp | [`products/openova-mcp/README.md`](../products/openova-mcp/README.md) — RBAC-scoped OpenOva MCP server with mutating tools (e.g. `create_application`) |
 | bp-kyverno | [`platform/kyverno/README.md`](../platform/kyverno/README.md) — label-vocab mutate + validate ClusterPolicies, audit ↔ enforce toggle |
