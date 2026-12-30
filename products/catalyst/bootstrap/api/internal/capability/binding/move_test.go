@@ -165,6 +165,28 @@ func TestPlanMoves(t *testing.T) {
 	}
 }
 
+// TestPlanMovesWaitsForEveryRegion: an application in two regions of which this cluster shows one keeps its first
+// login, since the pods of the other region may still use it.
+func TestPlanMovesWaitsForEveryRegion(t *testing.T) {
+	wiki, db := moveWiki(vaultE7), moveDB("bp-postgres", vaultE7, sharedE3, "vault")
+	if err := unstructured.SetNestedSlice(wiki.Object, []interface{}{"r1", "r2"}, "spec", "regions"); err != nil {
+		t.Fatal(err)
+	}
+	for releases, finished := range map[int]bool{1: false, 2: true} {
+		var seen []unstructured.Unstructured
+		for range releases {
+			seen = append(seen, moveRelease(vaultE7))
+		}
+		moves, refusal := PlanMoves(&wiki, sqlFor("vault"), []unstructured.Unstructured{db}, seen)
+		if refusal != nil {
+			t.Fatal(refusal)
+		}
+		if got := len(moves.Providers()) == 1; got != finished {
+			t.Errorf("%d of 2 regions seen: the first login is dropped = %v, want %v", releases, got, finished)
+		}
+	}
+}
+
 // TestMovesRefuseAFileThatWentOn — a file that is neither where the cluster has the binding nor already with the
 // account asked for is not written: the move was planned on a state that is gone.
 func TestMovesRefuseAFileThatWentOn(t *testing.T) {
