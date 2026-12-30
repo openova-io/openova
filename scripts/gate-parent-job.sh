@@ -1016,7 +1016,7 @@ mint() { # $1 the e-mail, or empty for the owner session as scripts/acceptance-s
   signer="${signer:-/var/lib/catalyst/handover-jwt-private.pem}"
   if [ -n "${1:-}" ]; then
     kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
-      | sovereign-acceptance mint-session --key - --issuer "$issuer" --email "$1" --ttl "${2:-1h}" --tier "${3:-owner}"
+      | sovereign-acceptance mint-session --key - --issuer "$issuer" --email "$1" --ttl "${2:-1h}" ${3:+--tier "$3"}
   else
     kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
       | sovereign-acceptance mint-session --key - --issuer "$issuer"
