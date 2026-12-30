@@ -1803,6 +1803,11 @@ orgPostgres:
   # org-pg-app (the slot-16d hub `org-database-secret`, reflector-PUSHED
   # into ns org-services, carries the same keys). Empty = org-pg-app.
   credentialSecret: ""
+  # The Organizations' own database on the bundled Cluster (decision record
+  # 0049), a CNPG `Database` of templates/org-services/organizations-database.yaml.
+  # Never an entry of cluster.additionalDatabases: that list acts only when the
+  # Cluster is first created. Nothing reads or writes this database yet.
+  organizationsDatabase: org_organizations
   cluster:
     # false → the bundled org-pg Cluster is skipped entirely (#3370
     # shared mode: the mesh runs on shared-pg-c's sme_* Contexts).

@@ -1,0 +1,47 @@
+{{- /*
+The Organizations' own database on the bundled Cluster org-pg (decision record
+0049, step 1). Nothing uses it yet: the Organization service still keeps its
+records in the document store.
+
+A CNPG `Database`, as in platform/postgres/chart/templates/database.yaml, and
+not an entry of orgPostgres.cluster.additionalDatabases: that list is SQL of
+initdb, which runs once, when the Cluster is first created, so an installation
+that already runs would never get the database. The operator applies a
+`Database` on a new and on a running Cluster alike.
+
+It renders under the same conditions as the Cluster itself (cnpg-cluster.yaml).
+Without the bundled Cluster (orgPostgres.cluster.enabled=false) there is none,
+and the service is given no connection.
+*/ -}}
+{{- /* The database's name where this chart renders it, otherwise nothing. */ -}}
+{{- define "catalyst.organizationsDatabase" -}}
+{{- if and .Values.ingress .Values.ingress.marketplace .Values.ingress.marketplace.enabled -}}
+{{- $enabled := true -}}
+{{- if hasKey .Values.orgPostgres.cluster "enabled" -}}
+{{- $enabled = ne (toString .Values.orgPostgres.cluster.enabled) "false" -}}
+{{- end -}}
+{{- if and $enabled (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") -}}
+{{- .Values.orgPostgres.organizationsDatabase | default "org_organizations" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- with include "catalyst.organizationsDatabase" . }}
+{{- $cluster := $.Values.orgPostgres.cluster.name | default "org-pg" }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  # A PostgreSQL name may hold underscores, a Kubernetes name may not.
+  name: {{ printf "%s-%s" $cluster . | replace "_" "-" | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $.Values.orgPostgres.cluster.namespace | default "org-services" }}
+  labels:
+    catalyst.openova.io/blueprint: bp-catalyst-platform
+    catalyst.openova.io/component: org-postgres
+    app.kubernetes.io/part-of: org
+spec:
+  cluster:
+    name: {{ $cluster }}
+  name: {{ . | quote }}
+  owner: {{ $.Values.orgPostgres.cluster.owner | default "org" | quote }}
+  # Removing this object never drops the data.
+  databaseReclaimPolicy: retain
+{{- end }}
