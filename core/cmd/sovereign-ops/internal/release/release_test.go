@@ -33,7 +33,6 @@ import (
 
 const (
 	saPath    = "/api/v1/namespaces/kube-system/serviceaccounts/parent-bootstrap"
-	peerSA    = "/api/v1/namespaces/kube-system/serviceaccounts/handover-peer"
 	statusKey = "catalyst/self-sovereign-cutover-status"
 	bootPath  = "flux-system/cloud-credentials"
 	// huaweiKeys is the record the ownership pivot writes for the huawei pack:
@@ -73,6 +72,15 @@ type fakeCluster struct {
 	// rolls are the Deployments read by name; down is a region without answer.
 	rolls map[string]*fakeRoll
 	down  error
+	// tokens are the logins the region accepts, with their account; a removed
+	// account loses its logins unless keepsTokens. noTokens is a region whose
+	// token controller fills no Secret, noRights are the accounts without
+	// rights, and away is a region that answers no login.
+	tokens      map[string]string
+	keepsTokens bool
+	noTokens    bool
+	noRights    map[string]bool
+	away        error
 }
 
 func newCluster() *fakeCluster {
@@ -293,20 +301,41 @@ func (f *fakeCluster) exists(_ context.Context, path string) (bool, error) {
 
 func (f *fakeCluster) remove(_ context.Context, path string) error {
 	delete(f.objects, path)
+	if account, ok := strings.CutPrefix(path, kubeSystem+"/serviceaccounts/"); ok && !f.keepsTokens {
+		for tok, of := range f.tokens {
+			if of == account {
+				delete(f.tokens, tok)
+			}
+		}
+	}
+	if name, ok := strings.CutPrefix(path, kubeSystem+"/secrets/"); ok {
+		delete(f.data, "kube-system/"+name)
+	}
 	return nil
 }
 
 // create stands in for the token controller too: the new token Secret is
-// filled at once.
+// filled at once. An object that exists is left as it is.
 func (f *fakeCluster) create(_ context.Context, path string, body []byte) error {
 	var o struct {
-		Metadata struct{ Name, Namespace string }
+		Metadata struct {
+			Name, Namespace string
+			Annotations     map[string]string
+		}
 	}
 	if err := json.Unmarshal(body, &o); err != nil {
 		return err
 	}
-	f.created = append(f.created, path+"/"+o.Metadata.Name)
-	f.data[o.Metadata.Namespace+"/"+o.Metadata.Name] = map[string]string{"token": "peer-token-new"}
+	path += "/" + o.Metadata.Name
+	if f.objects[path] {
+		return nil
+	}
+	f.objects[path] = true
+	f.created = append(f.created, path)
+	if account := o.Metadata.Annotations["kubernetes.io/service-account.name"]; account != "" && !f.noTokens {
+		f.data[o.Metadata.Namespace+"/"+o.Metadata.Name] = map[string]string{"token": ownTokenFix}
+		f.tokens[ownTokenFix] = account
+	}
 	return nil
 }
 
@@ -431,6 +460,7 @@ type fixture struct {
 	git       *fake.Writer // the regions repository in the Sovereign's Gitea
 	gitCalls  int
 	log       *[]string // the bring-up writes and the cloud calls, in order
+	peerFile  string    // the key of the further region's kubeconfig
 }
 
 const (
@@ -518,15 +548,13 @@ func newFixture(t *testing.T, mode string) *fixture {
 	t.Cleanup(f.git.Close)
 	f.git.Put(gitwrite.Repo{Owner: "openova", Name: "sovereign-regions"}, inputsPath, inputsDoc(unitVars))
 	f.own.data[bootPath] = map[string]string{"huawei-ak": "boot-ak", "huawei-sk": "boot-sk", "huawei-project-id": "p-1"}
-	f.peer.objects[peerSA] = true
-	f.peer.objects["/api/v1/namespaces/kube-system/secrets/handover-peer-token"] = true
 	f.store = &fakeStore{data: map[string]map[string]interface{}{
 		"catalyst/cloud/huawei/sovereign":  {"credentials": map[string]interface{}{"access_key": "own-ak", "secret_key": "own-sk"}},
 		"catalyst/cloud/hetzner/sovereign": {"credentials": map[string]interface{}{"hcloud_token": "own-tok"}},
 		custodyPath:                        {"deploymentId": "dep-1", "releaseToken": "rel-tok"},
 	}}
 	f.withFiles("terraform.tfstate")
-	f.cfg = config{statusNS: "catalyst", statusName: "self-sovereign-cutover-status", workdir: t.TempDir(),
+	f.cfg = config{statusNS: "catalyst", statusName: "self-sovereign-cutover-status", workdir: t.TempDir(), peerSecret: "cutover-secondary-kubeconfigs",
 		bootSecret: bootPath, keyIDField: "access_key", repo: regionsRepo, propagateDeadline: 10 * time.Minute, propagateInterval: 30 * time.Second}
 	f.d = deps{
 		git: func(_ context.Context, fqdn string) (gitwrite.Writer, string, error) {
@@ -536,10 +564,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 			}
 			return f.git, "git-tok", nil
 		},
-		cluster: f.own,
-		peers: func(kit) ([]region, error) {
-			return []region{{name: "r2", c: f.peer, withToken: func(string) cluster { return f.peer }}}, nil
-		},
+		cluster:  f.own,
 		login:    func(context.Context) (store, string, error) { return f.store, "bao-token", nil },
 		identity: f.identity,
 		http:     srv.Client(),
@@ -549,6 +574,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 			return nil
 		},
 	}
+	f.withPeer("r2.yaml")
 	newAPI(t, f)
 	return f
 }
@@ -680,14 +706,14 @@ func TestReleaseRunsEveryStepInOrder(t *testing.T) {
 			}
 		}
 	}
-	if tok := f.store.data[peerTokenPath+"r2"]["token"]; tok != "peer-token-new" {
+	if tok := f.store.data[peerTokenPath+"r2"]["token"]; tok != ownTokenFix {
 		t.Fatalf("peer token %v", tok)
 	}
-	if !f.peer.objects["/api/v1/namespaces/kube-system/secrets/handover-peer-token"] {
-		t.Fatal("the old handover-peer token, which the Sovereign's own peer kubeconfigs carry, was deleted")
+	if f.peer.tokens[formerTokenFix] != "" || f.carries() != ownTokenFix {
+		t.Fatalf("the region accepts %v, the Sovereign's own kubeconfig carries %q", f.peer.tokens, f.carries())
 	}
 	for _, e := range ev {
-		if strings.Contains(e, "rel-tok") || strings.Contains(e, "peer-token-new") || strings.Contains(e, "boot-sk") || strings.Contains(e, "git-tok") {
+		if strings.Contains(e, "rel-tok") || strings.Contains(e, "peer-token") || strings.Contains(e, "boot-sk") || strings.Contains(e, "git-tok") {
 			t.Fatalf("evidence carries a secret: %s", e)
 		}
 	}
@@ -856,7 +882,12 @@ func TestBundleDeletedOnlyAfterProof(t *testing.T) {
 	f := newFixture(t, "minted")
 	f.identity.revoked = true
 	r := f.releaser(t)
-	f.store.data[peerTokenPath+"r2"] = map[string]interface{}{"token": "t"}
+	if _, err := r.replacePeerLogins(context.Background(), f.peers(t, r)); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range formerObjects {
+		_ = f.peer.remove(context.Background(), p)
+	}
 	for _, p := range parentObjects {
 		delete(f.own.objects, p)
 		delete(f.peer.objects, p)
@@ -887,8 +918,14 @@ func TestBundleDeletedOnlyAfterProof(t *testing.T) {
 		{"bootstrap key still accepted", func() { f.identity.accepted = true }, func() { f.identity.accepted = false }, "still accepts the bootstrap key"},
 		{"another session key in use", func() { f.api.n = 2 }, func() { f.api.n = 1 }, `signs sessions with "kid-2"`},
 		{"peer token missing", func() { delete(f.store.data, peerTokenPath+"r2") }, func() {
-			f.store.data[peerTokenPath+"r2"] = map[string]interface{}{"token": "t"}
-		}, "r2 has no re-issued handover-peer token"},
+			f.store.data[peerTokenPath+"r2"] = map[string]interface{}{"token": ownTokenFix}
+		}, "r2 has no login of the installation's own in OpenBao"},
+		{"the parent's login accepted again", func() { f.peer.tokens[formerTokenFix] = formerPeer }, func() { delete(f.peer.tokens, formerTokenFix) }, stillAccepted},
+		{"the parent's account left", func() { f.peer.objects[formerObjects[1]] = true }, func() { delete(f.peer.objects, formerObjects[1]) }, "r2 still has " + formerObjects[1]},
+		{"a kubeconfig with another login", func() { f.own.data[peerSecretID][f.peerFile] = peerKubeconfig("other") }, func() {
+			f.own.data[peerSecretID][f.peerFile] = peerKubeconfig(ownTokenFix)
+		}, "r2: the installation's kubeconfig does not carry its own login"},
+		{"the own login refused", func() { delete(f.peer.tokens, ownTokenFix) }, func() { f.peer.tokens[ownTokenFix] = regionPeer }, "r2 refuses the installation's own login"},
 	}
 	for _, c := range cases {
 		c.break_()

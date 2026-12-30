@@ -1465,6 +1465,14 @@ The cutover step *parent-release* renews the key that signs the console's sessio
 - *custody-proof* fails while the API signs with another key than `sessionKey.id`; until the release is complete, the next run renews the key again.
 - The renewal belongs to the release. An installation released before this version keeps its key; its renewal needs a later version. Take a new copy of the API's volume once the cutover is complete, and restore from that one: a copy from before holds the replaced key.
 
+**Each further region gets a login of the installation's own (access-revoke).** The console API and the installation's services and Jobs reach a further region with one kubeconfig each. *access-revoke* makes the ServiceAccount `kube-system/region-peer` in every further region, keeps its login in OpenBao under `catalyst/tofu/region-peer/<region>`, and has the console API put that login into every kubeconfig it keeps and into the Secret `catalyst/cutover-secondary-kubeconfigs`. When every region is reached that way, and only then, it deletes the account `kube-system/handover-peer` of the first boot in each further region and tries its login, which must be refused.
+
+- A region that is not reached with its new login fails the step before any login ends: all regions stay reachable with the present one. Repair what the message names and run the step again; it goes on with the login it has made.
+- "still accepts the login the parent held": the account was made again or is not gone. `kubectl -n kube-system get serviceaccount,secret | grep handover-peer` in that region shows what is left; the next run deletes it and tries again.
+- "does not carry its own login": the installation's kubeconfig of that region was written again with another login. The next run of the step puts the region's own one back.
+- *custody-proof* asks all three once more: the account is gone, its login is refused, and every kubeconfig carries the installation's own login.
+- `region-peer` has the rights of `cluster-admin`, as its users install and remove whole releases in the region. Its login has no end date and is the one way of the installation into that region: never delete the account or its Secret `kube-system/region-peer-token`.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

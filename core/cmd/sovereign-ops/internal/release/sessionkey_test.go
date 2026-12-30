@@ -27,6 +27,10 @@ type fakeAPI struct {
 	answer    string // the renewal's answer instead of its own
 	clock     *time.Time
 	validFor  time.Duration
+
+	f            *fixture
+	refuseLogins int  // the code the call for the regions' logins is answered with
+	keepsLogins  bool // the kubeconfigs stay as they are
 }
 
 func (a *fakeAPI) key() string { return fmt.Sprintf("kid-%d", a.n) }
@@ -45,6 +49,8 @@ func (a *fakeAPI) accepts(session string) bool {
 
 func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.Method + " " + r.URL.Path {
+	case "POST /api/v1/internal/region-logins/renew":
+		a.renewLogins(w, r)
 	case "POST /api/v1/internal/session-key/renew":
 		if r.Header.Get("Authorization") != "Bearer step-token" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -82,7 +88,7 @@ func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newAPI(t *testing.T, f *fixture) {
 	t.Helper()
-	f.api = &fakeAPI{n: 1, sessions: map[string]string{}, log: f.log, clock: f.own.clock, validFor: 10 * time.Minute}
+	f.api = &fakeAPI{n: 1, f: f, sessions: map[string]string{}, log: f.log, clock: f.own.clock, validFor: 10 * time.Minute}
 	srv := httptest.NewServer(f.api)
 	t.Cleanup(srv.Close)
 	f.cfg.apiURL, f.d.saToken = srv.URL, "step-token"

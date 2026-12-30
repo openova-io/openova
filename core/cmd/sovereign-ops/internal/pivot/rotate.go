@@ -99,9 +99,9 @@ func rotateDeps(cfg config, c *apiServer, hc *http.Client, tofu, identity, dir s
 	return d
 }
 
-// peerTokenPath is where the hand-over keeps a peer region's re-issued
-// handover-peer token (parent-release, access-revoke).
-const peerTokenPath = "catalyst/tofu/handover-peer/"
+// peerTokenPath is where the hand-over keeps the installation's own login of a
+// further region (parent-release, access-revoke).
+const peerTokenPath = "catalyst/tofu/region-peer/"
 
 // Get sends a GET of path, which may carry a query.
 func (a *apiServer) Get(ctx context.Context, path string) (int, []byte, error) {

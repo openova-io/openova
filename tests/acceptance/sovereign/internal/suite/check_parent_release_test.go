@@ -125,6 +125,9 @@ func TestParentHoldsNothingCheck(t *testing.T) {
 			"region region-a holds 0 ConfigMaps self-sovereign-cutover-status, not one"}},
 		{"the parent's account is left in a region", func(w *releaseWorld) { w.accounts["region-b"] = "serviceaccount/parent-bootstrap\n" },
 			[]string{"region region-b still holds serviceaccount/parent-bootstrap in kube-system"}},
+		{"both accounts are left in a further region", func(w *releaseWorld) {
+			w.accounts["region-b"] = "serviceaccount/parent-bootstrap\nserviceaccount/handover-peer\n"
+		}, []string{"region region-b still holds serviceaccount/parent-bootstrap, serviceaccount/handover-peer in kube-system"}},
 		{"the parent's address is still listed", func(w *releaseWorld) {
 			w.inputs = unitInputs(`{"admin_cidrs":[],"provisioner_cidrs":["192.0.2.10/32"]}`)
 		}, []string{`the parent's address is still listed: provisioner_cidrs of catalyst-infra/provisioner-access-inputs is ["192.0.2.10/32"], not []`}},
