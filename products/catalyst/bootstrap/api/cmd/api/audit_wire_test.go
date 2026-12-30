@@ -49,20 +49,23 @@ func TestAuditBusWithoutNATSIsInProcess(t *testing.T) {
 	}
 }
 
-// A NATS server that does not answer at start must not be reported as wired.
-func TestAuditBusWithUnreachableNATSIsInProcess(t *testing.T) {
+// A NATS server that does not answer at start is logged as an error, and the
+// events wait for it.
+func TestAuditBusWithUnreachableNATSKeepsTheEvents(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CATALYST_NATS_URL", "nats://"+l.Addr().String())
 	_ = l.Close()
+	t.Setenv("CATALYST_AUDIT_OUTBOX_DIR", t.TempDir())
 	var logged bytes.Buffer
 	bus := newAuditBusFromEnv(slog.New(slog.NewJSONHandler(&logged, nil)))
-	if bus.Transport() != audit.TransportInProcess {
-		t.Errorf("transport %q, want %q", bus.Transport(), audit.TransportInProcess)
+	bus.Publish(context.Background(), audit.Event{AuditType: audit.AuditTypeRBACGrantCreated})
+	if bus.Transport() != audit.TransportJetStream || bus.Waiting() != 1 {
+		t.Errorf("transport %q, %d events wait, want %q and 1", bus.Transport(), bus.Waiting(), audit.TransportJetStream)
 	}
-	if !strings.Contains(logged.String(), "audit: NATS publisher init failed") || !strings.Contains(logged.String(), `"level":"ERROR"`) {
+	if !strings.Contains(logged.String(), "audit: NATS cannot be reached yet") || !strings.Contains(logged.String(), `"level":"ERROR"`) {
 		t.Errorf("the failure is not logged as an error: %s", logged.String())
 	}
 }

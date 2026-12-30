@@ -29,6 +29,7 @@ type accessSim struct {
 	cluster func() dynamic.Interface
 	off     bool // when true a commit is not applied: the route answers 202
 	once    sync.Once
+	watched func() // called when a route starts to wait for the cluster
 }
 
 func (s *accessSim) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Result, error) {
@@ -90,6 +91,9 @@ func (s *accessSim) Get(_, _, _, name string) *unstructured.Unstructured {
 
 // Watch delivers nothing: accessSim applies a commit before Commit returns.
 func (s *accessSim) Watch(string, string) (<-chan intent.CacheEvent, func()) {
+	if s.watched != nil {
+		s.watched()
+	}
 	return make(chan intent.CacheEvent), func() {}
 }
 
