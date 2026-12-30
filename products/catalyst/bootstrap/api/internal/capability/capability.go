@@ -18,6 +18,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 )
 
 // Contract is one version of one capability.
@@ -66,17 +68,15 @@ type Requirement struct {
 	ServiceAccount string `json:"serviceAccount,omitempty" yaml:"serviceAccount,omitempty"`
 }
 
-// The one kind whose binding can belong to one service account: PostgreSQL in the cluster.
-const (
-	accountCapability     = "postgres"
-	accountImplementation = "bp-postgres"
-)
+// accountCapability is the one kind whose binding can belong to one service account, and bp-postgres
+// (instances.IsPostgres), PostgreSQL in the cluster, the one implementation of it that keeps such a binding.
+const accountCapability = "postgres"
 
-// lastWithoutAccounts is the last released chart of accountImplementation that refuses a binding for one service
+// lastWithoutAccounts is the last released chart of bp-postgres that refuses a binding for one service
 // account: every release after it keeps one. An installed Application stays on its version until its own update.
 var lastWithoutAccounts = []int{0, 2, 55}
 
-// KeepsAccountBindings reports whether accountImplementation at this version keeps a binding for one service
+// KeepsAccountBindings reports whether bp-postgres at this version keeps a binding for one service
 // account. A version it cannot read does not.
 func KeepsAccountBindings(version string) bool {
 	core, _, _ := strings.Cut(version, "-")
@@ -108,11 +108,11 @@ func (r Requirement) CheckServiceAccount(implementation string) error {
 	case !serviceAccountName.MatchString(r.ServiceAccount):
 		return fmt.Errorf("serviceAccount %q of %q is not the name of a service account (lower-case letters, digits and '-', at most 63)", r.ServiceAccount, r.Alias)
 	case r.Capability != accountCapability:
-		return fmt.Errorf("%q names the service account %s, and a binding of the capability %s cannot belong to one service account; only %s in the cluster (%s) offers it",
-			r.Alias, r.ServiceAccount, r.Capability, accountCapability, accountImplementation)
-	case implementation != "" && implementation != accountImplementation:
-		return fmt.Errorf("%q names the service account %s, and %s cannot keep a binding for one service account; choose %s",
-			r.Alias, r.ServiceAccount, implementation, accountImplementation)
+		return fmt.Errorf("%q names the service account %s, and a binding of the capability %s cannot belong to one service account; only %s in the cluster (bp-postgres) offers it",
+			r.Alias, r.ServiceAccount, r.Capability, accountCapability)
+	case implementation != "" && !instances.IsPostgres(implementation):
+		return fmt.Errorf("%q names the service account %s, and %s cannot keep a binding for one service account; choose bp-postgres",
+			r.Alias, r.ServiceAccount, implementation)
 	}
 	return nil
 }

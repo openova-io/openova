@@ -231,7 +231,7 @@ type platformScopeSelectors struct {
 var platformScope = platformScopeSelectors{
 	InstanceReleases: []string{"bp-keycloak", "bp-agenity"},
 	ChartNames:       []string{"bp-agenity", "bp-oidc-gate"},
-	Blueprints:       []string{"bp-agenity"},
+	Blueprints:       []string{AgentWorkspaceName},
 	ControlPlaneApp:  "vcluster",
 
 	ExcludeComponents: platformscope.CustomerComponents(),

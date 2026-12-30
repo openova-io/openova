@@ -360,8 +360,8 @@ spec:
                   type: boolean
                   description: |-
                     Lets the Organization's agent Pods reach four names of the
-                    model provider on port 443, by name: api.anthropic.com,
-                    platform.claude.com, claude.ai and claude.com. Absent or
+                    model provider on port 443, by name; the network policy
+                    agent-pod-model-provider lists them. Absent or
                     false: an agent Pod reaches the agent workspace's port and
                     the cluster's DNS and nothing else.
                 owners:
