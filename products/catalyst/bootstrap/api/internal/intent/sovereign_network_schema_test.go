@@ -128,6 +128,15 @@ func TestSovereignKeepsThePublishedNetworkRegistry(t *testing.T) {
 				t.Errorf("an entry without siteTunnel: dropped %v, refused %v", dropped, invalid)
 			}
 
+			// Without any one of its fields the site tunnel is refused.
+			for k := range entry()["siteTunnel"].(map[string]any) {
+				broken := entry()
+				delete(broken["siteTunnel"].(map[string]any), k)
+				if _, invalid := networkErrors(t, s, sovereignWithRegion(broken)); len(invalid) == 0 {
+					t.Errorf("a siteTunnel without %s is accepted", k)
+				}
+			}
+
 			// The next field a pack publishes and the definition lacks is named,
 			// in the entry and inside its objects.
 			next := entry()
