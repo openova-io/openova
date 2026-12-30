@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
@@ -33,6 +34,10 @@ const (
 	// once a minute: a difference counts when it stands over several reports.
 	accessTruthTries = 4
 	accessTruthAgain = 70 * time.Second
+
+	// accessLogMargin is how much of the log before since the API reads too
+	// (parentaccess, logMargin): it shows that the log goes back to since.
+	accessLogMargin = 10 * time.Minute
 )
 
 type accessTruthCheck struct {
@@ -75,8 +80,8 @@ func (c accessTruthCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 			return c.agree(ctx, cc, ev, same)
 		})
 	}
-	each := func(what string, same func(region kube.Region, r *accessRegion, rep *accessReport, ev Evidence) error) {
-		for _, region := range cc.Regions {
+	each := func(what string, regions []kube.Region, same func(region kube.Region, r *accessRegion, rep *accessReport, ev Evidence) error) {
+		for _, region := range regions {
 			step(what+" of region "+region.ID, func(rep *accessReport, ev Evidence) error {
 				r, err := rep.region(region.ID)
 				if err != nil {
@@ -91,18 +96,28 @@ func (c accessTruthCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 		step("the addresses the units of the first boot let in", func(rep *accessReport, ev Evidence) error {
 			return c.addresses(ctx, cc.Regions[0], rep, ev)
 		})
-		each("the account the parent signs in with", func(region kube.Region, r *accessRegion, rep *accessReport, ev Evidence) error {
+		each("the account the parent signs in with", cc.Regions, func(region kube.Region, r *accessRegion, rep *accessReport, ev Evidence) error {
 			name, err := c.holds.bootstrapAccount(ctx, region)
 			if err != nil {
 				return err
 			}
 			return c.same(rep, r.Account, name != "", ev)
 		})
+		each("the first login of the hand-over account", cc.Regions[1:], func(region kube.Region, r *accessRegion, rep *accessReport, ev Evidence) error {
+			there, err := c.handoverLogin(ctx, region)
+			if err != nil {
+				return err
+			}
+			if r.HandoverAccount == nil {
+				return errors.New("the report says nothing about the hand-over account of this region")
+			}
+			return c.same(rep, *r.HandoverAccount, there, ev)
+		})
 	case independenceProofID:
 		step("the length set for the deny-egress hold", func(rep *accessReport, ev Evidence) error {
 			return c.holdLength(ctx, cc.Regions[0], rep, ev)
 		})
-		each("the login of the origin registry in the pull Secret", func(region kube.Region, r *accessRegion, rep *accessReport, ev Evidence) error {
+		each("the login of the origin registry in the pull Secret", cc.Regions, func(region kube.Region, r *accessRegion, rep *accessReport, ev Evidence) error {
 			held, name, _, err := c.proof.originLogin(ctx, region, ev)
 			if err != nil {
 				return err
@@ -121,7 +136,7 @@ func (c accessTruthCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 			return nil
 		})
 	case parentSilentID:
-		each("the requests of the parent at the API", func(region kube.Region, r *accessRegion, rep *accessReport, ev Evidence) error {
+		each("the requests of the parent at the API", cc.Regions, func(region kube.Region, r *accessRegion, rep *accessReport, ev Evidence) error {
 			return c.requests(ctx, cc.Regions[0], region, r.Requests, rep, ev)
 		})
 	}
@@ -176,6 +191,16 @@ func (c accessTruthCheck) same(rep *accessReport, f accessFact, in bool, ev Evid
 		return fmt.Errorf("the report says %q (%s), the cluster says %q", f.State, nonEmpty(f.Why, "no reason given"), want)
 	}
 	return nil
+}
+
+// handoverLogin tells whether region still holds the first login of its
+// hand-over account. It asks for the Secret's name alone.
+func (c accessTruthCheck) handoverLogin(ctx context.Context, region kube.Region) (bool, error) {
+	out, err := c.holds.kubectl(region, ctx, nil, "-n", "kube-system", "get", "secret", "handover-peer-token", "--ignore-not-found", "-o", "name")
+	if err != nil {
+		return false, fmt.Errorf("the hand-over account's Secret cannot be asked for: %w", err)
+	}
+	return strings.TrimSpace(string(out)) != "", nil
 }
 
 func (c accessTruthCheck) addresses(ctx context.Context, first kube.Region, rep *accessReport, ev Evidence) error {
@@ -258,12 +283,15 @@ func (c accessTruthCheck) requests(ctx context.Context, first, region kube.Regio
 	if said, err := time.Parse(time.RFC3339, q.Since); err != nil || !said.Equal(since) || q.Released != released {
 		return fmt.Errorf("the report counts from %q with the parent released: %t; the cutover status says %q and %t", q.Since, q.Released, begin, released)
 	}
+	if q.Proof != nil && !released {
+		return errors.New("the report holds a proof of the parent's silence before the parent was released")
+	}
 	from, err1 := time.Parse(time.RFC3339, q.CoveredFrom)
 	to, err2 := time.Parse(time.RFC3339, q.CoveredTo)
 	if err1 != nil || err2 != nil {
 		return fmt.Errorf("the report does not say what the log held: from %q to %q", q.CoveredFrom, q.CoveredTo)
 	}
-	seen, err := c.silent.accessLog(ctx, region, since)
+	seen, err := c.silent.accessLog(ctx, region, since.Add(-accessLogMargin))
 	if err != nil {
 		return err
 	}
@@ -272,7 +300,7 @@ func (c accessTruthCheck) requests(ctx context.Context, first, region kube.Regio
 	}
 	count, accepted := 0, 0
 	for _, p := range seen.parent {
-		if p.at.Truncate(time.Second).After(to) {
+		if p.at.Before(since) || p.at.Truncate(time.Second).After(to) {
 			continue
 		}
 		count++

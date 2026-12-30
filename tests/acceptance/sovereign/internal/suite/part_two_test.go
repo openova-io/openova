@@ -87,10 +87,20 @@ func TestPartTwoFindsEachFault(t *testing.T) {
 	report := func(change func(w *partTwoWorld, rep map[string]any)) func(*partTwoWorld) {
 		return func(w *partTwoWorld) { w.access = func(rep map[string]any) { change(w, rep) } }
 	}
+	// proof changes keys of the proof of the silence that region rb has on record.
+	proof := func(key string, value any) func(*partTwoWorld) {
+		return report(func(_ *partTwoWorld, rep map[string]any) {
+			// The report has no proof before the silence lasted long enough.
+			if p, ok := rep["regions"].([]any)[1].(map[string]any)["requests"].(map[string]any)["proof"].(map[string]any); ok {
+				p[key] = value
+			}
+		})
+	}
 	const (
 		units    = "no unit of the first boot"
 		accounts = "region rb no longer holds the account"
 		pulls    = "no pull Secret of region rb"
+		handover = "region rb no longer holds the first login of its hand-over account"
 		requests = "no request of the parent reached the API of region rb"
 		length   = "the hold lasted what this installation is set to"
 		speaks   = "speaks of every region"
@@ -110,10 +120,22 @@ func TestPartTwoFindsEachFault(t *testing.T) {
 		{"a request of the parent was taken", requests, Fail, "not out", fact(1, "requests", "state", "in", "count", 1, "accepted", 1)},
 		{"a request of the parent was refused", requests, Fail, "sent 1 request", fact(1, "requests", "count", 1)},
 		{"requests counted from another time", requests, Skip, "not from the end", fact(1, "requests", "since", "2026-01-01T00:00:00Z")},
-		{"requests counted before a release", requests, Skip, "not from the end", fact(1, "requests", "released", false)},
-		{"a log too short", requests, Skip, "less than", report(func(w *partTwoWorld, rep map[string]any) {
-			rep["regions"].([]any)[1].(map[string]any)["requests"].(map[string]any)["coveredFrom"] = at(w.clk.Add(-time.Minute))
+		{"a request of the parent is in the proof", requests, Fail, "sent 2 request", proof("count", 2)},
+		{"no proof of the silence", requests, Skip, "no proof of the silence", fact(1, "requests", "proof", nil)},
+		{"a proof of another release", requests, Skip, "the proof on record goes from", proof("since", "2026-01-01T00:00:00Z")},
+		{"a proof without its count", requests, Skip, "the proof on record goes from", proof("count", nil)},
+		{"a proof that ends in the future", requests, Skip, "the proof on record goes from", proof("until", "2099-01-01T00:00:00Z")},
+		{"the present log was not read", requests, Skip, "what the present log holds", fact(1, "requests", "coveredFrom", "")},
+		{"the hand-over login is still good", handover, Fail, "not out", fact(1, "handoverAccount", "state", "in", "why", "x")},
+		{"the hand-over login was not read", handover, Skip, "not-read", fact(1, "handoverAccount", "state", "not-read", "why", "x")},
+		{"nothing is said about the hand-over login", handover, Skip, "says nothing about the hand-over account", report(func(_ *partTwoWorld, rep map[string]any) {
+			delete(rep["regions"].([]any)[1].(map[string]any), "handoverAccount")
 		})},
+		{"requests counted before a release", requests, Skip, "not from the end", fact(1, "requests", "released", false)},
+		{"a proof too short", requests, Skip, "asked for are 10m0s", func(w *partTwoWorld) {
+			released, _ := time.Parse(time.RFC3339, w.raw["step.parent-release.finishedAt"])
+			proof("until", at(released.Add(9*time.Minute)))(w)
+		}},
 		{"a region not read", accounts, Skip, "no answer of the region", fact(1, "account", "state", "not-read", "why", "no answer of the region")},
 		{"a state nobody knows", accounts, Skip, "gone", fact(1, "account", "state", "gone")},
 		{"no state at all", accounts, Skip, "no reason given", fact(1, "account", "state", "")},
@@ -209,6 +231,33 @@ func TestPartTwoFindsEachFault(t *testing.T) {
 				t.Errorf("the record's result is %s", run.Result)
 			}
 		})
+	}
+}
+
+// The log that is there now begins 30 minutes after the release: the API was
+// replaced. By itself it says nothing about those minutes. With the proof that
+// was written before, it passes, and the time that nobody knows is named.
+func TestPartTwoANewLogIsNotSilence(t *testing.T) {
+	for _, proven := range []bool{false, true} {
+		w := newPartTwoWorld(t)
+		released := w.clk.Add(-45 * time.Minute)
+		w.raw["step.parent-release.finishedAt"] = at(released)
+		w.access = func(rep map[string]any) {
+			q := rep["regions"].([]any)[1].(map[string]any)["requests"].(map[string]any)
+			q["coveredFrom"], q["coveredTo"] = at(released.Add(30*time.Minute)), at(released.Add(42*time.Minute))
+			q["proof"].(map[string]any)["until"] = at(released.Add(12 * time.Minute))
+			if !proven {
+				delete(q, "proof")
+			}
+		}
+		run, _, err := w.run()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := w.step(run, "no request of the parent reached the API of region rb")
+		if gap, _ := s.Evidence["not_known_between"].(string); (s.Status == Pass) != proven || (gap != "") != proven {
+			t.Errorf("proof on record %t: %s %s, %v", proven, s.Status, s.Error, s.Evidence)
+		}
 	}
 }
 

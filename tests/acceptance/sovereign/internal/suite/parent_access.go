@@ -70,14 +70,25 @@ type accessRequests struct {
 	Count       int    `json:"count"`
 	Accepted    int    `json:"accepted"`
 	Last        string `json:"last"`
+	// Proof is what the cutover's record holds of the silence. The API wrote
+	// it once, when its log still went back to the release.
+	Proof *accessProof `json:"proof"`
+}
+
+type accessProof struct {
+	Since string `json:"since"`
+	Until string `json:"until"`
+	Count *int   `json:"count"`
 }
 
 type accessRegion struct {
-	Region      string            `json:"region"`
-	Account     accessFact        `json:"account"`
-	Addresses   *accessAddresses  `json:"addresses"`
-	PullSecrets accessPullSecrets `json:"pullSecrets"`
-	Requests    accessRequests    `json:"requests"`
+	Region  string     `json:"region"`
+	Account accessFact `json:"account"`
+	// HandoverAccount is a fact of each region but the first.
+	HandoverAccount *accessFact       `json:"handoverAccount"`
+	Addresses       *accessAddresses  `json:"addresses"`
+	PullSecrets     accessPullSecrets `json:"pullSecrets"`
+	Requests        accessRequests    `json:"requests"`
 }
 
 type accessReport struct {
@@ -173,6 +184,21 @@ func (a *partTwoAccess) account(id string, ev Evidence) error {
 	return a.released(r.Account, a.now, a.ended, ev)
 }
 
+// handoverAccount judges the first login of the account that a further region
+// made for the first region, and that the parent was given too.
+func (a *partTwoAccess) handoverAccount(id string, ev Evidence) error {
+	r, err := a.region(id)
+	if err != nil {
+		return err
+	}
+	if r.HandoverAccount == nil {
+		return notJudged("the report says nothing about the hand-over account of region " + id)
+	}
+	return a.released(*r.HandoverAccount, a.now, a.ended, ev)
+}
+
+// addresses judges the settings of the units as they were committed; the cloud's
+// firewall itself is not in the report.
 func (a *partTwoAccess) addresses(id string, ev Evidence) error {
 	r, err := a.region(id)
 	if err != nil {
@@ -210,6 +236,10 @@ func (a *partTwoAccess) pullSecrets(id string, ev Evidence) error {
 
 // requests asks for more than the word out, which the installation also gives
 // when it refused what the parent sent: no request at all since the release.
+// It judges two things together: the proof, which was written when the log still
+// went back to the release, and the log that is there now. Without the proof
+// nothing shows the time right after the release. Where the present log begins
+// after the proof's end, the time between the two is named in the evidence.
 func (a *partTwoAccess) requests(id string, ev Evidence) error {
 	r, err := a.region(id)
 	if err != nil {
@@ -229,10 +259,25 @@ func (a *partTwoAccess) requests(id string, ev Evidence) error {
 	if !q.Released || serr != nil || werr != nil || !since.Equal(want) {
 		return notJudged(fmt.Sprintf("the report counts from %q, not from the end of the parent release at %q", q.Since, a.since))
 	}
+	if q.Proof == nil {
+		return notJudged("no proof of the silence is on record: nothing shows that the log went back to the release")
+	}
+	ev["proven_since"], ev["proven_until"] = q.Proof.Since, q.Proof.Until
+	first, err1 := time.Parse(time.RFC3339, q.Proof.Since)
+	until, err2 := time.Parse(time.RFC3339, q.Proof.Until)
+	if err1 != nil || err2 != nil || q.Proof.Count == nil || !first.Equal(want) || until.Sub(first) < parentSilentWindow || until.After(a.now.Add(accessClockSlack)) {
+		return notJudged(fmt.Sprintf("the proof on record goes from %q to %q; asked for are %s from the parent release at %q on", q.Proof.Since, q.Proof.Until, parentSilentWindow, a.since))
+	}
+	ev["proven_count"] = *q.Proof.Count
+	if *q.Proof.Count != 0 {
+		return fmt.Errorf("the parent sent %d request(s) between its release and %s", *q.Proof.Count, q.Proof.Until)
+	}
 	from, err1 := time.Parse(time.RFC3339, q.CoveredFrom)
-	to, err2 := time.Parse(time.RFC3339, q.CoveredTo)
-	if err1 != nil || err2 != nil || to.Sub(from) < parentSilentWindow {
-		return notJudged(fmt.Sprintf("the log that was read goes from %q to %q, less than %s", q.CoveredFrom, q.CoveredTo, parentSilentWindow))
+	if _, err2 := time.Parse(time.RFC3339, q.CoveredTo); err1 != nil || err2 != nil {
+		return notJudged(fmt.Sprintf("the report does not say what the present log holds: from %q to %q", q.CoveredFrom, q.CoveredTo))
+	}
+	if from.After(until) {
+		ev["not_known_between"] = q.Proof.Until + " and " + q.CoveredFrom
 	}
 	return nil
 }
@@ -276,8 +321,11 @@ func (a *partTwoAccess) open(regions []string) error {
 	errs := []error{a.everyRegion(regions, Evidence{}), a.addresses(regions[0], Evidence{})}
 	_, err := a.holdLength(Evidence{})
 	errs = append(errs, err)
-	for _, id := range regions {
+	for i, id := range regions {
 		errs = append(errs, a.account(id, Evidence{}), a.pullSecrets(id, Evidence{}), a.requests(id, Evidence{}))
+		if i > 0 {
+			errs = append(errs, a.handoverAccount(id, Evidence{}))
+		}
 	}
 	for _, err := range errs {
 		var why notJudged

@@ -55,7 +55,7 @@ This record adds to ADR-0017 (order and custody of the hand-over), ADR-0022 (the
 - Checks that need both independence and rights in the cluster, such as the rotation of the cloud key and an upgrade in place, are not measured by such a run.
 - The last two steps of the cutover run on an installation that the suite has used.
 - A gate run takes the hours of the hold longer, and a release needs two installations.
-- At the release everybody who is signed in to the console signs in again, because the signing key is a new one.
+- At the release every session of the console ends, because the signing key is a new one. Who still has a session at the identity server gets a new one without a code; everybody else signs in again.
 - An owner can use the hold too, for example to look at a new Sovereign before the parent can no longer help.
 - After the release an owner has no login to the cluster, although the runbook for the removal of a released Sovereign asks for one. This record does not answer that. Two later rows do: the removal that the Sovereign prepares by itself, and a decision on the owner's cluster access through the Sovereign's own identity provider.
 

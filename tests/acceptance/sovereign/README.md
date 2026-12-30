@@ -144,9 +144,9 @@ not PASS fails the run.
 | D0.26 every region | The console's lists of clusters, HelmReleases and Nodes | Every region of part one is in the answer with its releases, and no further one. Each region shows one Node that is Ready and whose kubelet was heard after `step.parent-release.finishedAt` and at most 15 minutes ago; it is read again for ten minutes. The list keeps the last rows of a region the console lost, so rows without that proof are not taken | |
 | D0.27 the same release | The HelmReleases | Every release that part one recorded is there with the same chart version. One that is gone fails, but in the namespace of an Organization as part one recorded them | |
 | SOV-G02 | The status: `overall`, the six step records, `releaseHold.*`, `retryCalls` | Complete, no repeat by hand, the pause as requested, in time, part one ended before the parent release began | The time of the create call, when part one did not record it |
-| SOV-G05 | The parent's `GET /api/v1/deployments/{id}/custody`; the marks `release.*`, `sessionKey.id`, `custodyHolder`; the JWKS; a session of before; each old login at the API server of its region | The report is whole, later than the release and names no hold; every mark is `done` for every cloud; one session key, the new one; the old session is refused; each old login is refused. In the installation's report: no first-boot unit lists an address of the parent, and no region holds the account it signed in with | The second login the parent had to each further region, the one made for the first region (`kube-system/handover-peer`): it is not given to this gate. A fact of the report as said below. An old login when its API server does not answer, does not prove itself by the login's own authority, or answers something that is neither yes nor no |
-| SOV-G07 | The status: `attempts`, `proof.*`; the installation's report | One attempt, every probe passed inside the hold, the hold covered every region for its floor and for the length this installation is set to; no pull Secret of a region holds a login of the origin registry | A fact of the report as said below |
-| SOV-G08 | The parent's custody report; the installation's report | No standing loop; in each region no request on a route that only the parent calls since `step.parent-release.finishedAt`, a refused one counts too | A fact of the report as said below; a log that covers less than ten minutes after the release |
+| SOV-G05 | The parent's `GET /api/v1/deployments/{id}/custody`; the marks `release.*`, `sessionKey.id`, `custodyHolder`; the JWKS; a session of before; each old login at the API server of its region | The report is whole, later than the release and names no hold; every mark is `done` for every cloud; one session key, the new one; the old session is refused; each old login is refused. In the installation's report: no first-boot unit is still set to let an address of the parent in, no region holds the account it signed in with, and no further region holds the first login of its hand-over account | The second login the parent had to each further region, the one made for the first region (`kube-system/handover-peer`): it is not given to this gate. A fact of the report as said below. An old login when its API server does not answer, does not prove itself by the login's own authority, or answers something that is neither yes nor no |
+| SOV-G07 | The status: `attempts`, `proof.*`; the installation's report | One attempt, every probe passed inside the hold, the hold covered every region for its floor and for the length this installation is set to; the pull Secret of each region holds no login of the origin registry. It is one named Secret per region; others are not looked at | A fact of the report as said below |
+| SOV-G08 | The parent's custody report; the installation's report | No standing loop; in each region no request on a route that only the parent calls since `step.parent-release.finishedAt`, a refused one counts too: the proof on record and the present log, both | A fact of the report as said below; no proof on record, or one of another release or of less than ten minutes; a present log that was not read |
 | FND-G04 | The HelmReleases and Pods of every region | Every release Ready, no crash loop | |
 | FND-G06 | Public HTTPS | Every front door answers with a trusted certificate, and every region serves the console at its own address | |
 | P2.1 to P2.5 | The console's API and the Application's address | An Application is installed, opened and removed | |
@@ -169,6 +169,19 @@ cluster shows, and it is the installation's own word. So it is checked in part o
   a fact that is missing or `not-read`, a state that is not known, a fact read before `cutoverFinishedAt`, and one older
   than five minutes. The installation reads its facts anew at each call that finds them over a minute old, so at
   five minutes it no longer does. Part two reads it again for up to 15 minutes until every fact can be judged.
+
+Three facts of the report say less, or more, than their name:
+
+- **The requests.** The log of a container ends with the container. So the installation writes the silence into the
+  cutover's record once, when it is proven: a log that begins at or before the release and reaches ten minutes past it
+  (`parentSilence.<region>`: from, until, count; only the console's API writes it, and never a second time for one
+  release). SOV-G08 judges the proof and the present log together. Without the proof it is NOT JUDGED, however silent
+  the present log is. A present log that begins after the proof ends leaves a time nobody saw: the step passes on the
+  proof and names that time in its evidence (`not_known_between`).
+- **The addresses** are the ones the settings of the first-boot units name. The cloud's firewall is not read there; the
+  checks from outside (NET-G02) answer for it.
+- **The hand-over account** of a further region (`kube-system/handover-peer`) is `in` while the Secret of its first
+  login exists. The parent had that login too. It is read by name, never its data.
 
 Give the three checks `part: both`. A run without `--part` judges them in the clusters alone, as before.
 

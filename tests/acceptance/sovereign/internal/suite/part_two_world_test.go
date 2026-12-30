@@ -233,9 +233,11 @@ func (w *partTwoWorld) editPartial(change func(map[string]any)) {
 func (w *partTwoWorld) accessReport() map[string]any {
 	read := at(w.clk)
 	since := w.raw["step.parent-release.finishedAt"]
-	requests := map[string]any{"state": "out", "readAt": read, "since": since, "released": true, "coveredFrom": since, "coveredTo": read, "count": 0, "accepted": 0}
+	requests := map[string]any{"state": "out", "readAt": read, "since": since, "released": true, "coveredFrom": since, "coveredTo": read, "count": 0, "accepted": 0,
+		"proof": map[string]any{"since": since, "until": read, "count": 0}}
 	if t, err := time.Parse(time.RFC3339, since); err != nil || w.clk.Sub(t) < parentSilentWindow {
 		requests["state"], requests["why"] = "not-read", "the log is too short"
+		delete(requests, "proof")
 	}
 	regions := []any{}
 	for _, id := range []string{"ra", "rb"} {
@@ -243,6 +245,8 @@ func (w *partTwoWorld) accessReport() map[string]any {
 			"pullSecrets": map[string]any{"state": "out", "readAt": read, "count": 0, "names": []string{}}, "requests": maps.Clone(requests)}
 		if id == "ra" {
 			r["addresses"] = map[string]any{"state": "out", "readAt": read, "units": map[string]int{"provisioner-access": 0}}
+		} else {
+			r["handoverAccount"] = map[string]any{"state": "out", "readAt": read}
 		}
 		regions = append(regions, r)
 	}

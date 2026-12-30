@@ -247,12 +247,17 @@ func (p *partTwo) parentHoldsNothing(ctx context.Context, cc *CheckContext) erro
 	p.judgeAccess(id, "the installation's report about its parent's access speaks of every region", func(a *partTwoAccess, ev Evidence) error {
 		return a.everyRegion(p.one.Regions, ev)
 	})
-	p.judgeAccess(id, "no unit of the first boot still lets the parent's address in", func(a *partTwoAccess, ev Evidence) error {
+	p.judgeAccess(id, "no unit of the first boot is still set to let the parent's address in", func(a *partTwoAccess, ev Evidence) error {
 		return a.addresses(p.one.Regions[0], ev)
 	})
 	for _, region := range p.one.Regions {
 		p.judgeAccess(id, "region "+region+" no longer holds the account the parent signed in with", func(a *partTwoAccess, ev Evidence) error {
 			return a.account(region, ev)
+		})
+	}
+	for _, region := range p.one.Regions[1:] {
+		p.judgeAccess(id, "region "+region+" no longer holds the first login of its hand-over account, which the parent had too", func(a *partTwoAccess, ev Evidence) error {
+			return a.handoverAccount(region, ev)
 		})
 	}
 	return nil

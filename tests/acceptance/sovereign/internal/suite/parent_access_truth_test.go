@@ -3,6 +3,7 @@ package suite
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,7 @@ type truthWorld struct {
 	now      time.Time
 	started  time.Time
 	accounts map[string]string
+	peer     string // the name of the hand-over account's first login, as kubectl gives it
 	inputs   string
 	logs     map[string]string
 	report   map[string]any
@@ -49,6 +51,7 @@ func newTruthWorld() *truthWorld {
 		line(30*time.Minute, parentSilentRoutes[0], "401") + line(time.Minute, "/healthz", "200")
 	w.logs = map[string]string{}
 	w.accounts = map[string]string{}
+	w.peer = "secret/handover-peer-token\n"
 	regions := []any{}
 	for _, r := range fakeRegionIDs() {
 		w.accounts[r], w.logs[r] = "serviceaccount/parent-bootstrap\n", log
@@ -58,6 +61,7 @@ func newTruthWorld() *truthWorld {
 				"coveredFrom": at(now.Add(-50 * time.Minute)), "coveredTo": at(now), "count": 2, "accepted": 1}}
 		regions = append(regions, e)
 	}
+	regions[1].(map[string]any)["handoverAccount"] = map[string]any{"state": "in", "readAt": at(now)}
 	regions[0].(map[string]any)["addresses"] = map[string]any{"state": "in", "readAt": at(now), "units": map[string]int{"provisioner-access": 1}}
 	w.report = map[string]any{"state": "in", "readAt": at(now), "ageSeconds": 5, "notRead": []string{}, "regions": regions,
 		"egressHold": map[string]any{"seconds": 900, "readAt": at(now)}}
@@ -80,6 +84,11 @@ func (w *truthWorld) kubectl(r kube.Region, _ context.Context, _ io.Reader, args
 			"cutoverStartedAt": at(w.started), bootstrapUnitsKey: `["provisioner-access"]`}}}})
 	case strings.Contains(line, "serviceaccount"):
 		return []byte(w.accounts[r.ID]), nil
+	case strings.Contains(line, "secret"):
+		if r.ID != "region-b" || line != "-n kube-system get secret handover-peer-token --ignore-not-found -o name" {
+			return nil, errors.New("another read of a Secret: " + line)
+		}
+		return []byte(w.peer), nil
 	}
 	return []byte(w.logs[r.ID]), nil
 }
@@ -113,7 +122,7 @@ func (w *truthWorld) run(t *testing.T, id, scenario string, console bool) *runne
 // A report that says what the clusters say passes, before the release and with
 // the login of the origin registry still there.
 func TestAccessTruthPassesATrueReport(t *testing.T) {
-	for id, steps := range map[string]int{parentHoldsNothingID: 3, independenceProofID: 3, parentSilentID: 2} {
+	for id, steps := range map[string]int{parentHoldsNothingID: 4, independenceProofID: 3, parentSilentID: 2} {
 		w := newTruthWorld()
 		r := w.run(t, id, truthOut, true)
 		if got := failedSteps(r); len(got) > 0 || len(r.run.Steps) != steps || r.run.Checks[0].Status != Pass || w.sleeps > 0 {
@@ -141,8 +150,14 @@ func TestAccessTruthFindsEachDifference(t *testing.T) {
 		id, scenario, why string
 		change            func(*truthWorld)
 	}{
-		"says out, the account is there":    {parentHoldsNothingID, truthOut, `the report says "out"`, set(1, "account", "state", "out")},
-		"says in, the account is gone":      {parentHoldsNothingID, truthOut, `the cluster says "out"`, func(w *truthWorld) { w.accounts["region-b"] = "" }},
+		"says out, the account is there":         {parentHoldsNothingID, truthOut, `the report says "out"`, set(1, "account", "state", "out")},
+		"says in, the account is gone":           {parentHoldsNothingID, truthOut, `the cluster says "out"`, func(w *truthWorld) { w.accounts["region-b"] = "" }},
+		"says out, the hand-over login is there": {parentHoldsNothingID, truthOut, `the report says "out"`, set(1, "handoverAccount", "state", "out")},
+		"says in, the hand-over login is gone":   {parentHoldsNothingID, truthOut, `the cluster says "out"`, func(w *truthWorld) { w.peer = "" }},
+		"nothing on the hand-over account": {parentHoldsNothingID, truthOut, "says nothing about the hand-over account", func(w *truthWorld) {
+			delete(w.report["regions"].([]any)[1].(map[string]any), "handoverAccount")
+		}},
+		"a proof before the release":        {parentSilentID, truthOut, "before the parent was released", set(1, "requests", "proof", map[string]any{"since": "x", "until": "x", "count": 0})},
 		"says out, the address is there":    {parentHoldsNothingID, truthOut, `the report says "out"`, set(0, "addresses", "state", "out")},
 		"counts other addresses":            {parentHoldsNothingID, truthOut, "counts the addresses", set(0, "addresses", "units", map[string]int{"provisioner-access": 2})},
 		"a region not read":                 {parentHoldsNothingID, truthOut, `the report says "not-read"`, set(1, "account", "state", "not-read")},
