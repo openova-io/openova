@@ -26,3 +26,9 @@ for key in httpRoute.hostnames[0]; do
     echo "  ok    $key=$host is refused"
   done
 done
+
+render --set 'httpRoute.hostnames={}' || { echo "FAIL: one empty entry in httpRoute.hostnames does not render"; cat "$TMP/err"; exit 1; }
+if [ -n "$(yq -N 'select(.kind == "HTTPRoute") | .metadata.name' "$TMP/out.yaml")" ]; then
+  echo "FAIL: one empty entry in httpRoute.hostnames renders a route"; exit 1
+fi
+echo "  ok    one empty entry is no host: no route renders"

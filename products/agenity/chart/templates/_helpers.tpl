@@ -88,7 +88,10 @@ guard so both agree on the host.
 */ -}}
 {{- define "agenity.gateHostname" -}}
 {{- if .Values.httpRoute.hostnames -}}
-{{- include "agenity.ownHost" (dict "host" (index .Values.httpRoute.hostnames 0) "value" "httpRoute.hostnames") -}}
+{{- /* One empty entry is no host. */ -}}
+{{- with index .Values.httpRoute.hostnames 0 -}}
+{{- include "agenity.ownHost" (dict "host" . "value" "httpRoute.hostnames") -}}
+{{- end -}}
 {{- else if .Values.sovereignFqdn -}}
 {{- printf "agenity.%s" .Values.sovereignFqdn -}}
 {{- end -}}

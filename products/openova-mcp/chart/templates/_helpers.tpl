@@ -92,7 +92,10 @@ nothing, Inviolable #4).
 */ -}}
 {{- define "openova-mcp.hostname" -}}
 {{- if .Values.httpRoute.hostnames -}}
-{{- include "openova-mcp.ownHost" (dict "host" (index .Values.httpRoute.hostnames 0) "value" "httpRoute.hostnames") -}}
+{{- /* One empty entry is no host. */ -}}
+{{- with index .Values.httpRoute.hostnames 0 -}}
+{{- include "openova-mcp.ownHost" (dict "host" . "value" "httpRoute.hostnames") -}}
+{{- end -}}
 {{- else if .Values.sovereignFqdn -}}
 {{- printf "mcp.%s" .Values.sovereignFqdn -}}
 {{- end -}}
