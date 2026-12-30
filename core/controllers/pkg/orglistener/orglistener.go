@@ -131,8 +131,11 @@ func RedirectOnlyRoutes() map[string]any {
 }
 
 // AllowedRoutes is the allowedRoutes of the HTTPS listener of the pair, and of
-// the passthrough listeners. Routes are admitted only from two namespaces,
-// selected by NameLabel:
+// the passthrough listeners, which name TLSRoute in its place. The one kind
+// admitted is HTTPRoute: catalyst-api reads the HTTPRoutes of a console host
+// before it sends a browser there, and requires this kind on the listener
+// (package orgconsole). Routes are admitted only from two namespaces, selected
+// by NameLabel:
 //
 //   - orgNamespace, the Organization's host namespace (spec.slug). Its
 //     Applications' routes are synced there out of its vCluster, and its
@@ -146,6 +149,7 @@ func RedirectOnlyRoutes() map[string]any {
 // by position.
 func AllowedRoutes(orgNamespace, consoleRouteNamespace string) map[string]any {
 	return map[string]any{
+		"kinds": []any{map[string]any{"kind": "HTTPRoute"}},
 		"namespaces": map[string]any{
 			"from": "Selector",
 			"selector": map[string]any{

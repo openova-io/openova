@@ -252,6 +252,83 @@ func TestTLSRepeat_AFailedLastStepEndsWithTheHostServed(t *testing.T) {
 	}
 }
 
+// TestTLSRepeat_AndTheWithdrawnRoute holds two rules at once. An Organization that
+// served loses its certificate, whose new issuance fails at the last step, while
+// its console route cannot be read. The first status write of that pass withdraws
+// TLSReady and ConsoleRouteReady together, and from then on neither a repeat nor
+// the return of the route brings back a condition that the other one lacks.
+func TestTLSRepeat_AndTheWithdrawnRoute(t *testing.T) {
+	r, f := repeatFixture(t)
+	r.Scheme().AddKnownTypeWithName(httpRouteGVK, &unstructured.Unstructured{})
+	r.Scheme().AddKnownTypeWithName(httpRouteListGVK, &unstructured.UnstructuredList{})
+	t0 := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
+	now := t0
+	r.Now = func() time.Time { return now }
+	var routeErr error
+	var writes []string // "<TLSReady> <ConsoleRouteReady>" of every status write
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if routeErr != nil && obj.GetObjectKind().GroupVersionKind() == httpRouteGVK {
+				return routeErr
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+		SubResourceUpdate: func(ctx context.Context, cl client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			if org, ok := obj.(*orgapi.Organization); ok {
+				writes = append(writes, servingOf(org))
+			}
+			return cl.SubResource(sub).Update(ctx, obj, opts...)
+		},
+	})
+	// step runs one pass and checks the conditions it leaves and every status it
+	// wrote on the way.
+	step := func(what, serving, readyWant string, asked int) {
+		t.Helper()
+		writes = nil
+		_, tls, ready, org := pass(t, r)
+		if got := servingOf(&org); got != serving || ready.Status != readyWant || f.asked != asked {
+			t.Fatalf("%s: TLSReady and ConsoleRouteReady %q, Ready %+v, asked %d times; want %q, %s, %d\nTLSReady %+v", what, got, ready, f.asked, serving, readyWant, asked, tls)
+		}
+		for _, w := range writes {
+			if w != serving {
+				t.Errorf("%s: a status write said %q, want %q in each of %v", what, w, serving, writes)
+			}
+		}
+	}
+
+	reconcileToStatus(t, r, "acme")
+	f.issue()
+	pass(t, r)
+	step("it serves", "True True", "True", 0)
+
+	if err := f.inner.Delete(context.Background(), secretIn(t, f.inner, f.names.CertName)); err != nil {
+		t.Fatal(err)
+	}
+	f.fail(t0, tlsNotDeliveredIssuing)
+	routeErr = errors.New("the region does not answer")
+	step("the certificate failed, the route is not read", "False False", "False", 0)
+	if len(writes) == 0 {
+		t.Fatal("the pass wrote no status")
+	}
+	now = t0.Add(time.Minute)
+	step("the repeat", "False False", "False", 1)
+	routeErr = nil
+	step("the route is back, the new order runs", "False True", "False", 1)
+	f.issue()
+	step("the certificate arrives", "True True", "True", 1)
+}
+
+// servingOf is the status of TLSReady and of ConsoleRouteReady.
+func servingOf(org *orgapi.Organization) string {
+	var out [2]string
+	for i, typ := range []string{tlsReadyType, consoleRouteReadyType} {
+		if c := conditionOf(org, typ); c != nil {
+			out[i] = c.Status
+		}
+	}
+	return out[0] + " " + out[1]
+}
+
 // hasListener reports a listener of the name whose certificate is the Secret.
 func hasListener(gw *unstructured.Unstructured, name, secret string) bool {
 	listeners, _, _ := unstructured.NestedSlice(gw.Object, "spec", "listeners")
