@@ -19,7 +19,8 @@ tooling is written here, in Go, never as a new Python file (docs/PRINCIPLES.md I
   `cmd/run-all/main.go` tells the fields. A command that does not run there says why in
   `elsewhere`. A guard that is a script has its file there too.
 - A new guard changes no file that another one changes: not the workflow, and it adds no row
-  below. `go run ./cmd/run-all -list` prints every guard with what it holds, and
+  below. The workflow holds the set-up of tools only (`cmd/run-all/workflow.txt`): a step, an
+  argument or a variable of a guard in it stops `run-all`, which names the line. `go run ./cmd/run-all -list` prints every guard with what it holds, and
   `go run ./cmd/run-all -only <name>` runs one with its tests, its environment and what it needs.
 - A baseline of a guard lives in `scripts/baselines/<name>.json` and only falls.
 

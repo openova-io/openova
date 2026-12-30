@@ -27,8 +27,14 @@
 // another one writes names it in after. That is the whole serial part of the round.
 //
 // It builds the commands of the module once and prints a line for each step that ends,
-// then the whole output of each red step, then one line `RED: <guard> | <guard>`. In a
-// workflow it writes that line to the output `verdict`, which names the last step of the job.
+// then the whole output of each red step, then the lines of green steps that begin with
+// `slack` or `warning`, then one line `RED: <guard> | <guard>`. In a workflow it writes that
+// line to the output `verdict`, which names the last step of the job, and the lines of the
+// green steps to the summary of the job.
+//
+// The workflow sets up tools and runs this command, nothing else. It is held against
+// workflow.txt beside this file; only comments, versions and hashes may differ. A step, an
+// argument or a variable of a guard that comes back into it, by a merge say, stops the round.
 //
 // Usage: cd tools/guards && go run ./cmd/run-all [-list] [-only <guard>,...] [-jobs N]
 // Exit codes: 0 every step is green, 1 one is red, 2 a manifest is wrong or nothing runs.
@@ -37,6 +43,7 @@ package main
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -59,14 +66,27 @@ import (
 const (
 	module      = "tools/guards"
 	manifestDir = module + "/manifests"
+	workflow    = ".github/workflows/tree-guards.yaml"
 	// buildName is the guard a command that does not compile is reported under.
 	buildName = "go-build"
 )
+
+// workflowText is the workflow as bare gives it.
+//
+//go:embed workflow.txt
+var workflowText string
 
 var (
 	events       = []string{"pull_request", "merge_group", "push", "workflow_dispatch"}
 	normalEvents = events[:3]
 	nameRe       = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	// markedRe is a line of a green step that is shown: "slack ...", "<guard>: slack ...",
+	// "WARNING: ...", "::warning ...".
+	markedRe = regexp.MustCompile(`(?i)^\s*([a-z0-9-]+: )?(slack |(::)?warn(ing)?\b)`)
+	// requiredRe is a test that skips without its tools unless a variable says "required".
+	requiredRe = regexp.MustCompile(`Getenv\("([A-Z0-9_]+)"\) [!=]= "required"`)
+	versionRe  = regexp.MustCompile(`\b[0-9a-f]{40}([0-9a-f]{24})?\b|\bv?[0-9]+\.[0-9]+(\.[0-9]+)?\b`)
+	commentRe  = regexp.MustCompile(`(^|\s+)#.*$`)
 )
 
 // place is what a step and the tests of a folder share.
@@ -171,6 +191,12 @@ func run(ctx context.Context, args []string, out, errw io.Writer) int {
 		say(errw, "run-all: %v\n", err)
 		return 2
 	}
+	if f := os.Getenv("GITHUB_STEP_SUMMARY"); f != "" && len(r.marked) > 0 {
+		if err := appendLine(f, "Lines of green guards:\n\n```\n"+strings.Join(r.marked, "\n")+"\n```"); err != nil {
+			say(errw, "run-all: %v\n", err)
+			return 2
+		}
+	}
 	verdict := "every guard is green"
 	if len(red) > 0 {
 		verdict = "RED: " + strings.Join(red, " | ")
@@ -203,7 +229,7 @@ func appendLine(file, line string) error {
 // what each guard holds. Every fault of every manifest is in the error.
 func load(root string) ([]*step, map[string]string, error) {
 	var steps []*step
-	var errs []error
+	errs := workflowFaults(root)
 	holds := map[string]string{}
 	add := func(name, dir string, p place, stepName, script string, on []string) {
 		steps = append(steps, &step{place: p, guard: name, name: stepName, dir: dir, script: script, events: on})
@@ -244,6 +270,11 @@ func load(root string) ([]*step, map[string]string, error) {
 				read(name)
 				if t := manifests[name].Test; t != nil {
 					test = *t
+				}
+				for _, v := range requiredVars(filepath.Join(root, folder)) {
+					if _, stated := test.Env[v]; !stated {
+						errs = append(errs, fmt.Errorf(`%s/%s.json: its tests skip without their tools unless %s is "required": state it in the env of test ("" when they may skip)`, manifestDir, name, v))
+					}
 				}
 			}
 			if hasTests(filepath.Join(root, folder)) {
@@ -287,6 +318,71 @@ func load(root string) ([]*step, map[string]string, error) {
 	}
 	errs = append(errs, checkSteps(steps)...)
 	return steps, holds, errors.Join(errs...)
+}
+
+// workflowFaults returns each line of the workflow that workflow.txt does not have, and
+// each one that is missing.
+func workflowFaults(root string) []error {
+	b, err := os.ReadFile(filepath.Join(root, workflow)) // #nosec G304 -- a file of the tree
+	if err != nil {
+		return []error{err}
+	}
+	want := strings.Split(strings.TrimSpace(workflowText), "\n")
+	var have []string
+	var at []int // the line number of each
+	for i, line := range strings.Split(string(b), "\n") {
+		if line = bare(line); line != "" {
+			have, at = append(have, line), append(at, i+1)
+		}
+	}
+	// same[i][j] is how many lines have[i:] and want[j:] share in order.
+	same := make([][]int, len(have)+1)
+	for i := range same {
+		same[i] = make([]int, len(want)+1)
+	}
+	for i := len(have) - 1; i >= 0; i-- {
+		for j := len(want) - 1; j >= 0; j-- {
+			if have[i] == want[j] {
+				same[i][j] = same[i+1][j+1] + 1
+			} else {
+				same[i][j] = max(same[i+1][j], same[i][j+1])
+			}
+		}
+	}
+	var errs []error
+	for i, j := 0, 0; i < len(have) || j < len(want); {
+		switch {
+		case i < len(have) && j < len(want) && have[i] == want[j]:
+			i, j = i+1, j+1
+		case j == len(want) || i < len(have) && same[i+1][j] >= same[i][j+1]:
+			errs = append(errs, fmt.Errorf("%s: line %d is no part of the set-up: %s\n\ta step, an argument or a variable of a guard belongs in %s/<guard>.json; a new tool, here and in %s/cmd/run-all/workflow.txt",
+				workflow, at[i], strings.TrimSpace(have[i]), manifestDir, module))
+			i++
+		default:
+			errs = append(errs, fmt.Errorf("%s: a line of the set-up is missing: %s", workflow, strings.TrimSpace(want[j])))
+			j++
+		}
+	}
+	return errs
+}
+
+// bare is a line of the workflow without its comment, its versions and its hashes.
+func bare(line string) string {
+	return versionRe.ReplaceAllString(strings.TrimRight(commentRe.ReplaceAllString(line, ""), " \t"), "<version>")
+}
+
+// requiredVars returns the variables that make the tests of a folder fail, not skip,
+// when a tool is missing.
+func requiredVars(folder string) []string {
+	files, _ := filepath.Glob(filepath.Join(folder, "*_test.go"))
+	vars := map[string]bool{}
+	for _, f := range files {
+		b, _ := os.ReadFile(f) // #nosec G304 -- a test of the tree
+		for _, m := range requiredRe.FindAllSubmatch(b, -1) {
+			vars[string(m[1])] = true
+		}
+	}
+	return sortedKeys(vars)
 }
 
 // hasTests also sees the tests of a folder below, and not the fixtures of testdata.
@@ -450,6 +546,8 @@ type round struct {
 	bin   string            // the built commands
 	temp  string            // $RUNNER_TEMP of the steps
 	trees map[string]string // each named copy of the checkout
+
+	marked []string // the lines of green steps that are shown
 }
 
 // run builds the commands, copies the trees, runs the steps and returns the names of
@@ -500,10 +598,18 @@ func (r *round) run(ctx context.Context, steps []*step, jobs int) (red []string,
 	for _, s := range steps {
 		sum += s.took
 		if !s.red {
+			for _, line := range strings.Split(s.log, "\n") {
+				if markedRe.MatchString(line) {
+					r.marked = append(r.marked, s.id()+": "+strings.TrimSpace(line))
+				}
+			}
 			continue
 		}
 		names[s.guard] = true
 		say(r.out, "\n==== RED %s (%.1f s)\n%s==== end of %s\n", s.id(), s.took.Seconds(), s.log, s.id())
+	}
+	if len(r.marked) > 0 {
+		say(r.out, "\nLines of green guards:\n%s\n", strings.Join(r.marked, "\n"))
 	}
 	slowest := slices.Clone(steps)
 	sort.SliceStable(slowest, func(i, j int) bool { return slowest[i].took > slowest[j].took })

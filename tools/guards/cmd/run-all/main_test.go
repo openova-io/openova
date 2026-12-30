@@ -20,6 +20,7 @@ func tree(t *testing.T, files map[string]string) string {
 	all := map[string]string{
 		"tools/guards/go.mod":               "module example.test/guards\n\ngo 1.22\n",
 		"tools/guards/cmd/hello/main.go":    "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() { fmt.Println(\"hello\", os.Args[1:]) }\n",
+		workflow:                            workflowText,
 		"tools/guards/manifests/hello.json": `{"holds": "it greets", "steps": [{"name": "check", "run": ["hello world > \"$RUNNER_TEMP/hello\""]}]}`,
 	}
 	for f, text := range files {
@@ -39,6 +40,7 @@ func tree(t *testing.T, files map[string]string) string {
 	}
 	t.Setenv("RUNNER_TEMP", t.TempDir())
 	t.Setenv("GITHUB_OUTPUT", filepath.Join(t.TempDir(), "output"))
+	t.Setenv("GITHUB_STEP_SUMMARY", filepath.Join(t.TempDir(), "summary"))
 	t.Setenv("GITHUB_EVENT_NAME", "")
 	return root
 }
@@ -112,6 +114,52 @@ func TestARedGuardIsNamedWithItsOutputAndHidesNoOther(t *testing.T) {
 	}
 }
 
+// What a green guard says about a baseline, or as a warning, is shown; the rest is not.
+func TestTheMarkedLinesOfAGreenGuardAreShown(t *testing.T) {
+	root := tree(t, map[string]string{
+		"tools/guards/manifests/s.json": script(`{"name": "check", "run": [
+			"echo slack base.json: lines: a.go: at 1, baseline 2, room 1", "echo model: slack base.json: x",
+			"echo ::warning title=t::text", "echo WARNING: late", "echo no slack here", "echo slacken", "echo fine"]}`),
+	})
+	code, out := start(t, root, "-only", "s")
+	const lines = "s | check: slack base.json: lines: a.go: at 1, baseline 2, room 1\ns | check: model: slack base.json: x\n" +
+		"s | check: ::warning title=t::text\ns | check: WARNING: late\n"
+	want(t, code, 0, out, "\nLines of green guards:\n"+lines+"\n")
+	if b, _ := os.ReadFile(os.Getenv("GITHUB_STEP_SUMMARY")); string(b) != "Lines of green guards:\n\n```\n"+lines+"```\n" {
+		t.Errorf("GITHUB_STEP_SUMMARY holds %q", b)
+	}
+}
+
+// The workflow holds the set-up and run-all. What a merge brings back into it is refused
+// with its line and its place; a version, a hash and a comment may change.
+func TestTheWorkflowHoldsNoGuard(t *testing.T) {
+	const guards = "      - name: guards\n"
+	const belongs = "belongs in tools/guards/manifests/<guard>.json"
+	for name, c := range map[string]struct{ old, now, says string }{
+		"a step of a guard":        {guards, "      - name: 'new | check'\n        run: |\n          bash scripts/check-new.sh\n" + guards, "is no part of the set-up: bash scripts/check-new.sh\n\ta step, an argument or a variable of a guard " + belongs},
+		"a step after the verdict": {"= success\n", "= success\n      - run: bash scripts/check-new.sh\n", belongs},
+		"a variable of the step":   {"          PR_BODY:", "          NEW_TOOLS: required\n          PR_BODY:", "is no part of the set-up: NEW_TOOLS: required"},
+		"a variable of the job":    {"    steps:\n", "    env:\n      NEW_TOOLS: required\n    steps:\n", belongs},
+		"a guard in the set-up":    {"pip install --quiet pyyaml", "pip install --quiet pyyaml && bash scripts/check-new.sh", belongs},
+		"an argument of run-all":   {"./cmd/run-all\n", "./cmd/run-all -only hello\n", belongs},
+		"a path filter":            {"  pull_request:\n", "  pull_request:\n    paths: [scripts/**]\n", "is no part of the set-up: paths:"},
+		"a line that left":         {"        continue-on-error: true\n", "", "a line of the set-up is missing: continue-on-error: true"},
+		"the last line that left":  {"          test \"$OUTCOME\" = success\n", "", "a line of the set-up is missing: test"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if n := strings.Count(workflowText, c.old); n != 1 {
+				t.Fatalf("workflow.txt holds %q %d times", c.old, n)
+			}
+			code, out := start(t, tree(t, map[string]string{workflow: strings.Replace(workflowText, c.old, c.now, 1)}))
+			want(t, code, 2, out, workflow+": ", c.says)
+		})
+	}
+	newer := strings.ReplaceAll(workflowText, "@<version>", "@"+strings.Repeat("ab", 20)+" # v9.1.0")
+	newer = "# a comment\n" + strings.ReplaceAll(newer, " version: <version>", " version: v4.0.1")
+	code, out := start(t, tree(t, map[string]string{workflow: newer}), "-list")
+	want(t, code, 0, out, "hello: it greets")
+}
+
 // Steps of one named tree share a copy, in the order of after; the checkout keeps its files.
 func TestAStepThatWritesWorksInACopy(t *testing.T) {
 	root := tree(t, map[string]string{
@@ -166,6 +214,7 @@ func TestAManifestThatIsWrongStopsTheRound(t *testing.T) {
 		"steps and elsewhere":       {"tools/guards/manifests/hello.json", `{"holds": "x", "elsewhere": "y", "steps": [` + ok + `]}`, "exclude each other"},
 		"a script that is no guard": {"tools/guards/manifests/s.json", `{"elsewhere": "y"}`, "belong to a guard with a folder in cmd/"},
 		"a test that is not there":  {"tools/guards/manifests/hello.json", `{"elsewhere": "y", "test": {}}`, "no _test.go file"},
+		"tools that may be absent":  {"tools/guards/cmd/hello/main_test.go", "package main\n\nvar _ = os.Getenv(\"HELLO_TOOLS\") == \"required\"\n", "hello.json: its tests skip without their tools unless HELLO_TOOLS"},
 		"a file of another kind":    {"tools/guards/manifests/s.yaml", "x", "not a .json file"},
 		"a name with a space":       {"tools/guards/manifests/a b.json", script(ok), "is no name of a guard"},
 		"a step twice":              {"tools/guards/manifests/s.json", script(ok + "," + ok), `two steps are named "s | check"`},

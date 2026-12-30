@@ -7,5 +7,10 @@
         "opentofu-runtime"
       ]
     }
-  ]
+  ],
+  "test": {
+    "env": {
+      "OPENTOFU_RUNTIME_TOOLS": ""
+    }
+  }
 }
