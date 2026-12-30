@@ -124,10 +124,14 @@ func (s *sim) step(t *testing.T) {
 
 func (s *sim) status(region string) transition.MemberStatus {
 	db := s.dbs[region]
+	running := transition.False
+	if db.primary {
+		running = transition.True
+	}
 	return transition.MemberStatus{
 		Observed: true, AppliedPrimary: s.fields(region).Primary, ReleaseReady: true,
 		DB: transition.DBStatus{Found: true, Cluster: "wordpress-db-" + region, Primary: db.primary, Ready: true,
-			DemotionToken: db.demTok, LastPromotionToken: db.lastProm, Phase: "Cluster in healthy state"},
+			DemotionToken: db.demTok, LastPromotionToken: db.lastProm, RunningPrimary: running, Phase: "Cluster in healthy state"},
 	}
 }
 

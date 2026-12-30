@@ -473,3 +473,49 @@ func TestHandOver_AnOutdatedRecordNeverMakesTwoPrimaries(t *testing.T) {
 		}
 	}
 }
+
+// The mark is a lease file, so it could carry a record. None is read from it.
+func TestHandOver_ARecordInTheMarkIsNotRead(t *testing.T) {
+	store := newFakeStore()
+	mark := transition.HandOverMark("acme--dr-wp", handOverClock)
+	mark.Transition = oldMove(transition.OutcomeConverged, true, transition.Phases...)
+	store.files[mainLease] = leaseBody(t, mark)
+	c := &Controller{Store: store, Region: regionA}
+	l, err := c.readLease(context.Background(), Repo{}, mainLease)
+	if err != nil || !l.unwritten || l.HandedOver != mark.RenewedAt || l.Transition != nil {
+		t.Fatalf("want no lease and no record under the mark, got %+v (%v)", l, err)
+	}
+}
+
+// A person ended a Blocked group by naming B, its running primary, in every
+// file; B is the target of the old record too. The record is closed in the
+// lease, the lease is released, and no region file is written.
+func TestHandOver_NamingTheRunningPrimaryEndsTheOldMove(t *testing.T) {
+	w := newHandOverWorld(t, false, false, false)
+	mark := transition.HandOverMark("acme--dr-wp", handOverClock.Add(-2*time.Hour))
+	l := held(regionA, handOverClock.Add(-time.Hour), oldMove(transition.OutcomeFailed, false, transition.PhaseTrafficOff))
+	l.HandedOver = mark.RenewedAt
+	w.store.files[mainLease], w.store.files[branchLease] = leaseBody(t, mark), leaseBody(t, l)
+	for _, r := range []string{regionA, regionB} {
+		w.store.files[regionfile.AppPath(r, "wp")] = regionFile(t, r, regionB, regionB)
+	}
+	w.s.dbs[regionA].primary, w.s.dbs[regionB].primary = false, true
+	for i := 0; i < 60; i++ {
+		for _, c := range w.order {
+			if err := c.Reconcile(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.s.step(t)
+		w.clock = w.clock.Add(10 * time.Second)
+	}
+	l, err := transition.ParseLease(w.store.files[branchLease])
+	if err != nil || l.Holder != "" || l.Transition.InFlight() || len(w.store.commits) != 1 || w.commitsOn(branchLease) != 1 {
+		t.Fatalf("want one commit, the lease released with the move closed, got %+v (%v)\n%s", l, err, strings.Join(w.store.commits, "\n"))
+	}
+	for _, c := range w.order {
+		if ready := conditionOf(t, c, "Ready"); ready["status"] != "True" {
+			t.Fatalf("%s: %v", c.Region, ready)
+		}
+	}
+}

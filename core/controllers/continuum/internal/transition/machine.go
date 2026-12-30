@@ -125,6 +125,33 @@ func outdated(g Group, rec *Record, v View) string {
 	return ""
 }
 
+// overtaken reports whether the group is already where rec, a planned move in
+// flight, would take it, but not by that move: every file names the new
+// primary and its databases run as primary there, without the token of rec. A
+// person named the running primary to end a Blocked group, for example. The
+// move writes its token into the new primary's file before that database can
+// promote, so a move that is under way is never overtaken. To follow rec would
+// write its token over the one in the file and wait for a promotion with it
+// that never comes.
+func overtaken(g Group, rec *Record, committed string, v View) bool {
+	if !rec.InFlight() || rec.LossMode || rec.From == rec.To || committed != rec.To {
+		return false
+	}
+	other := false
+	for _, m := range g.Members {
+		if !m.Stateful {
+			continue
+		}
+		db := v.Regions[rec.To].Members[m.Key()].DB
+		if !db.Primary || db.RunningPrimary != True {
+			return false
+		}
+		tok := rec.Tokens[m.Key()]
+		other = other || tok == "" || tok != v.Files[m.Key()][rec.To].Fields.PromotionToken
+	}
+	return other
+}
+
 // Plan evaluates one group. rec is the persisted record of the group's
 // current or last transition (nil when none was ever started).
 func Plan(g Group, rec *Record, v View, p Policy) Result {
@@ -189,10 +216,18 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 	desiredLost, _ := lost(v, desired, p)
 	inFlight := rec.InFlight()
 	switch {
-	case rec != nil && rec.LossMode && desiredLost:
+	case rec != nil && rec.LossMode && desiredLost && rec.To != desired:
 		// A region-loss move away from the declared primary stands while
 		// that region is still lost; when it returns, the declared
-		// placement is converged onto again (a planned move back).
+		// placement is converged onto again (a planned move back). A move
+		// TO the declared primary says nothing about the loss of that one.
+	case committed == desired && overtaken(g, rec, committed, v):
+		rec = paused(rec, v, p).clone()
+		rec.Interruption = nil
+		res.Outcome, res.Record = OutcomeConverged, rec
+		res.Message = fmt.Sprintf("every region file names %s, and its database runs as the primary, but not by the recorded move (%s): that move is closed", desired, rec.ID)
+		rec.settle(res.Outcome, res.Message, v.Now)
+		return res
 	case inFlight && rec.To == desired:
 		// Continue the recorded transition.
 	case committed == desired:

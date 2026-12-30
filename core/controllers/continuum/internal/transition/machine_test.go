@@ -439,6 +439,54 @@ func TestAnOutdatedRecordIsNotFollowed(t *testing.T) {
 	}
 }
 
+// A Blocked group whose running primary, b, a person named in every file. b is
+// also the target of the old record: its token is not written over the one b
+// was promoted with, and the move is closed, for good.
+func TestAPlannedMoveThatIsOvertakenIsClosed(t *testing.T) {
+	m := db("a", "b")
+	g := Group{ID: "g", Members: []Member{m}}
+	for name, tc := range map[string]struct {
+		done  bool // the first step of the old move
+		token string
+	}{"first step done": {true, "tok-new"}, "no token in the file": {true, ""}, "first step not done": {false, "tok-new"}} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, []string{"a", "b"}, []Member{m}, "b")
+			w.live[m.Key()]["b"].DB.RunningPrimary = True
+			w.live[m.Key()]["b"].DB.LastPromotionToken = tc.token
+			f := w.files[m.Key()]["b"]
+			f.Fields.PromotionToken = tc.token
+			w.files[m.Key()]["b"] = f
+			rec := &Record{ID: "a-to-b-1", From: "a", To: "b", Outcome: OutcomeFailed}
+			if tc.done {
+				rec.Tokens = map[string]string{m.Key(): "tok-old"}
+				rec.Activity = []Activity{{ID: step{PhaseTrafficOff, m}.id(), Phase: PhaseTrafficOff, State: StateSucceeded}}
+			}
+			res, rec := w.run(g, rec, policy, 200)
+			if res.Outcome != OutcomeConverged || len(w.commits) != 0 || rec.InFlight() || !strings.Contains(res.Message, "a-to-b-1") {
+				t.Fatalf("want the move closed and nothing committed, got %s (%s) %s", res.Outcome, res.Message, commitsString(w.commits))
+			}
+			// It stays closed when b does not answer.
+			w.down["b"] = w.now
+			if res := Plan(g, rec, w.view(), policy); res.Outcome != OutcomeConverged || res.Commit != nil {
+				t.Fatalf("the closed move was taken up again: %s (%s)", res.Outcome, res.Message)
+			}
+		})
+	}
+}
+
+// b runs no primary: nothing shows that the group is there already.
+func TestAMoveToARegionThatRunsNoPrimaryIsNotClosed(t *testing.T) {
+	m := db("a", "b")
+	w := newWorld(t, []string{"a", "b"}, []Member{m}, "b")
+	w.live[m.Key()]["b"].DB.RunningPrimary = False
+	rec := &Record{ID: "a-to-b-1", From: "a", To: "b", Outcome: OutcomeTransitioning, Tokens: map[string]string{m.Key(): "tok-a"},
+		Activity: []Activity{{ID: step{PhaseTrafficOff, m}.id(), Phase: PhaseTrafficOff, State: StateSucceeded}}}
+	res := Plan(Group{ID: "g", Members: []Member{m}}, rec, w.view(), policy)
+	if !res.Record.InFlight() || res.Commit == nil || res.Commit.Fields.PromotionToken != "tok-a" {
+		t.Fatalf("want the move to go on with its token, got %s (%s) %+v", res.Outcome, res.Message, res.Commit)
+	}
+}
+
 func TestLeaseFile(t *testing.T) {
 	now := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
 	l := LeaseFile{Group: "g", Holder: "a", RenewedAt: ts(now), TTLSeconds: 60}

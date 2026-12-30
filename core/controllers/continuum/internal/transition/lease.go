@@ -24,11 +24,13 @@ package transition
 //     into its own Continuum status.
 //
 // The lease is held, and renewed every third of its TTL, only while a
-// transition runs or stands Failed; an idle group writes nothing. Fencing
-// between a holder that lost the lease and the new holder: both evaluate the
-// same record against the same Git files, so the commits they could make are
-// identical desired-state writes, each itself compare-and-swapped on the
-// region file's SHA.
+// transition runs or stands Failed; an idle group writes nothing. A holder
+// commits a region file only after its lease write won the compare-and-swap. A
+// holder that lost the lease between the two can still make that one commit.
+// It is compare-and-swapped on the blob the holder read: it fails when the file
+// has changed since. When it does land, it is not always the commit the new
+// holder would make, because one that found the record outdated has begun a new
+// move (Plan). The new holder then reads the file as it is at its next tick.
 
 import (
 	"fmt"
