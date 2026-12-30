@@ -4,6 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -36,7 +40,42 @@ const (
 	worldDep      = "dep1"
 	worldOldKey   = "key-before"
 	worldNewKey   = "key-after"
+	worldOtherKey = "key-of-nobody"
 )
+
+// worldKeys are the keys a console of the world signs with, by the key id its
+// key set gives them.
+var worldKeys = sync.OnceValue(func() map[string]*rsa.PrivateKey {
+	keys := map[string]*rsa.PrivateKey{}
+	for _, kid := range []string{worldOldKey, worldNewKey, worldOtherKey} {
+		k, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			panic(err)
+		}
+		keys[kid] = k
+	}
+	return keys
+})
+
+// worldSession is a session as the console's API signs it (SignCustomClaims):
+// its header names no key.
+func worldSession(t *testing.T, kid string, n int) string {
+	t.Helper()
+	b64 := base64.RawURLEncoding.EncodeToString
+	input := b64([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + b64(fmt.Appendf(nil, `{"typ":"session","jti":"%d"}`, n))
+	digest := sha256.Sum256([]byte(input))
+	sig, err := rsa.SignPKCS1v15(nil, worldKeys()[kid], crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return input + "." + b64(sig)
+}
+
+// worldJWK is the entry of the console's key set for kid.
+func worldJWK(kid string) map[string]any {
+	return map[string]any{"kty": "RSA", "use": "sig", "alg": "RS256", "kid": kid, "e": "AQAB",
+		"n": base64.RawURLEncoding.EncodeToString(worldKeys()[kid].N.Bytes())}
+}
 
 type partTwoWorld struct {
 	t      *testing.T
@@ -48,6 +87,9 @@ type partTwoWorld struct {
 	sender map[string]string // code -> host of the console that mailed it; absent: another installation
 	who    map[string]string // session -> host it is good at
 	kid    string
+	signed map[string]string // session -> the key that signed it
+	signs  string            // the key sessions are signed with, "" for kid
+	noKeys bool              // the key set is not served before the chain ended
 	n      int
 
 	raw          map[string]string
@@ -109,7 +151,7 @@ func newPartTwoWorld(t *testing.T) *partTwoWorld {
 		raw[independenceRecord+"region."+r+".holdSeconds"] = run + ":" + strconv.Itoa(independenceHoldFloor)
 		raw[independenceRecord+"region."+r+".policyReadBack"] = run + ":true"
 	}
-	w := &partTwoWorld{t: t, clk: now, open: map[string]bool{}, sender: map[string]string{}, who: map[string]string{}, kid: worldOldKey, raw: raw, readsToEnd: 2,
+	w := &partTwoWorld{t: t, clk: now, open: map[string]bool{}, sender: map[string]string{}, who: map[string]string{}, signed: map[string]string{}, kid: worldOldKey, raw: raw, readsToEnd: 2,
 		person:  map[string]any{"email": worldOwner, "tier": "owner", "deploymentId": worldDep, "sovereignFQDN": worldFQDN, "mode": "sovereign"},
 		regions: []string{"ra", "rb"}, clusters: []string{"home", worldDep + "-rb"}, rows: map[string][]map[string]any{},
 		custody: map[string]any{"deploymentId": worldDep, "state": "released", "cloudAccount": "account-of-the-owner", "nothingHeld": true,
@@ -382,16 +424,15 @@ func (w *partTwoWorld) serve(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		delete(w.open, key)
-		head := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","kid":"` + w.kid + `"}`))
-		session := head + ".session" + strconv.Itoa(w.n) + ".signature"
-		w.who[session] = host
+		session := worldSession(w.t, nonEmpty(w.signs, w.kid), w.n)
+		w.who[session], w.signed[session] = host, w.kid
 		w.secrets = append(w.secrets, session)
 		http.SetCookie(rw, &http.Cookie{Name: "catalyst_session", Value: session})
 		worldAnswer(rw, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
 	k, err := r.Cookie("catalyst_session")
-	if err != nil || w.who[k.Value] != host || !w.lying && host != "console.parent.test" && jwtHeaderKid(k.Value) != w.kid {
+	if err != nil || w.who[k.Value] != host || !w.lying && host != "console.parent.test" && w.signed[k.Value] != w.kid {
 		worldAnswer(rw, http.StatusUnauthorized, map[string]any{"error": "no session"})
 		return
 	}
@@ -418,9 +459,13 @@ func (w *partTwoWorld) serve(rw http.ResponseWriter, r *http.Request) {
 		}
 		worldAnswer(rw, http.StatusOK, map[string]any{"state": "sovereign", "cutoverComplete": true, "raw": w.raw, "parentAccess": w.accessReport()})
 	case path == "/api/v1/auth/signers.jwks":
-		keys := []any{map[string]any{"kid": w.kid}}
+		if w.noKeys && w.reads == 0 {
+			worldAnswer(rw, http.StatusServiceUnavailable, map[string]any{})
+			return
+		}
+		keys := []any{worldJWK(w.kid)}
 		if w.lying {
-			keys = append(keys, map[string]any{"kid": worldOldKey})
+			keys = append(keys, worldJWK(worldOldKey))
 		}
 		worldAnswer(rw, http.StatusOK, map[string]any{"keys": keys})
 	case path == "/api/v1/deployments/"+worldDep:

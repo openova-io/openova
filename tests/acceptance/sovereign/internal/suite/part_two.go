@@ -3,7 +3,6 @@ package suite
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -171,6 +170,8 @@ type partTwo struct {
 	secrets *secretWriter
 
 	before      string // the session of the first sign-in, before the end of the chain
+	beforeKey   string // the id of the key that signed it, read right after it; "": not known
+	beforeWhy   error  // why the keys of that time were not read
 	status      cutoverView
 	custody     *partTwoCustody
 	custodyWhy  error             // why there is no custody report
@@ -383,8 +384,14 @@ func (p *partTwo) signInFirst(ctx context.Context) bool {
 	if !r.step("D0", "D0.22", "the mailed code signs the owner in (POST /api/v1/auth/pin/verify)", func(ev Evidence) error {
 		session, err := p.mail.session(ctx, anonymous, open, p.sleep, ev)
 		p.hold(session)
-		p.before = session
-		return err
+		if p.before = session; err != nil {
+			return err
+		}
+		// Only now: the key is replaced at the end of the chain. Without it the
+		// old session is not judged; the sign-in itself stands.
+		_, p.beforeKey, p.beforeWhy = p.signerOf(ctx, session)
+		ev["kid_of_the_session"] = p.beforeKey
+		return nil
 	}) {
 		return false
 	}
@@ -654,15 +661,23 @@ func (p *partTwo) adapted(checks []Check) []Check {
 	return out
 }
 
-// jwtHeaderKid is the key id a session names in its header, "" without one.
-func jwtHeaderKid(token string) string {
-	head, _, _ := strings.Cut(token, ".")
-	raw, err := base64.RawURLEncoding.DecodeString(head)
-	var h struct {
-		Kid string `json:"kid"`
+// signerOf reads the keys the console serves and returns their ids, and the id
+// of the one that signed session, "" when none of them did. A session of the
+// console names no key in its header, so its signature is tried with each key.
+func (p *partTwo) signerOf(ctx context.Context, session string) (kids []string, signer string, err error) {
+	var set struct {
+		Keys []map[string]any `json:"keys"`
 	}
-	if err != nil || json.Unmarshal(raw, &h) != nil {
-		return ""
+	if _, err := p.get(ctx, "/api/v1/auth/signers.jwks", &set); err != nil {
+		return nil, "", err
 	}
-	return h.Kid
+	kids = []string{}
+	for _, k := range set.Keys {
+		kid, _ := k["kid"].(string)
+		kids = append(kids, kid)
+		if strings.Count(session, ".") == 2 && verifyRS256(session, k) == nil {
+			signer = kid
+		}
+	}
+	return kids, signer, nil
 }

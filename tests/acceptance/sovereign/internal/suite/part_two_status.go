@@ -317,24 +317,16 @@ func (p *partTwo) oneSessionKey(ctx context.Context, ev Evidence) error {
 	if want == p.status.Raw[sessionKeyReplaced] {
 		return errors.New("the key in use is the one that was to be replaced")
 	}
-	var set struct {
-		Keys []struct {
-			Kid string `json:"kid"`
-		} `json:"keys"`
-	}
-	if _, err := p.get(ctx, "/api/v1/auth/signers.jwks", &set); err != nil {
+	kids, signer, err := p.signerOf(ctx, p.r.api.Session)
+	if err != nil {
 		return err
 	}
-	kids := []string{}
-	for _, k := range set.Keys {
-		kids = append(kids, k.Kid)
-	}
-	ev["kids"], ev["kid_of_the_session"] = kids, jwtHeaderKid(p.r.api.Session)
+	ev["kids"], ev["kid_of_the_session"] = kids, signer
 	if len(kids) != 1 || kids[0] != want {
 		return fmt.Errorf("GET /api/v1/auth/signers.jwks serves %v, not only %q", kids, want)
 	}
-	if ev["kid_of_the_session"] != want {
-		return fmt.Errorf("the session of this run is signed with %q, not %q", ev["kid_of_the_session"], want)
+	if signer != want {
+		return fmt.Errorf("the session of this run is not signed with the key %q", want)
 	}
 	return nil
 }
@@ -347,7 +339,13 @@ func (p *partTwo) oldSession(ctx context.Context, region string, ev Evidence) er
 	if replaced == "" {
 		return notJudged("the status record names no " + sessionKeyReplaced)
 	}
-	if jwtHeaderKid(p.before) != replaced {
+	ev["kid_of_the_session"] = p.beforeKey
+	switch {
+	case p.beforeWhy != nil:
+		return notJudged("the key of the first session is not known: " + p.beforeWhy.Error())
+	case p.beforeKey == "":
+		return notJudged("the first session was signed with none of the keys the console served right after it")
+	case p.beforeKey != replaced:
 		return notJudged("the run holds no session of the time before: part two signed in after the key was replaced")
 	}
 	ips := p.r.regionIPs[region]
