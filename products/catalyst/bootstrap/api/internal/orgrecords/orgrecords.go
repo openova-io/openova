@@ -23,8 +23,9 @@
 // No silent success: Organizations that cannot be read, and a record set whose
 // deletion is refused, are named in the Report and in its Errors. Only names
 // computed from the Organizations of the deployment being wiped are deleted —
-// never a pattern over the zone. A deployment without Organizations makes no
-// DNS call.
+// never a pattern over the zone. A zone that no longer exists holds none of
+// them: they count as released, so a repeated wipe ends well (SOV-632). A
+// deployment without Organizations makes no DNS call.
 package orgrecords
 
 import (
@@ -74,7 +75,7 @@ type Left struct {
 // Report is what the wipe result says about the record sets of the
 // Sovereign's Organizations.
 type Report struct {
-	// Released names every record set deleted.
+	// Released names every record set deleted, or gone with its zone.
 	Released []string `json:"released"`
 	// Left names every record set whose deletion was refused.
 	Left []Left `json:"left,omitempty"`
@@ -148,7 +149,8 @@ func read(clients Clients, id string) Set {
 // writer put them in (the first of orgdns.Parent's zones the server holds),
 // one record set per request so a refusal names exactly one, and reports each
 // on emit (the wipe's event stream). When s could not be read it deletes
-// nothing and the Report says so.
+// nothing and the Report says so. A record set whose zone is gone is released;
+// one whose zone exists or could not be read is left, with the reason.
 func (s Set) Release(zones Zones, emit func(phase, level, msg string)) *Report {
 	report := &Report{Released: []string{}}
 	if s.Err != nil {
@@ -167,7 +169,12 @@ func (s Set) Release(zones Zones, emit func(phase, level, msg string)) *Report {
 		for _, n := range names {
 			err := zoneErr
 			if err == nil {
-				err = zones.PatchRRSets(ctx, zone, []powerdns.RRSet{{Name: n, Type: "A", ChangeType: "DELETE"}})
+				err = powerdns.DeleteRRSets(ctx, zones, zone, []powerdns.RRSet{{Name: n, Type: "A", ChangeType: "DELETE"}})
+			}
+			if errors.Is(err, powerdns.ErrZoneGone) {
+				report.Released = append(report.Released, n)
+				emit("wipe", "info", "organization record set released: "+n+" (its zone "+zone+" is gone)")
+				continue
 			}
 			if err != nil {
 				report.Left = append(report.Left, Left{Name: n, Reason: err.Error()})
