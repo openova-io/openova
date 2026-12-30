@@ -38,7 +38,12 @@
   //                      host has not answered yet) and this page goes on
   //                      asking behind it.
   //   forwarding         nothing: it happens by itself.
-  //   failed             "Try again" and "Back to checkout".
+  //   failed             "Check again" alone. The order is paid, and only
+  //                      support can start its setup again: the button reads the
+  //                      status anew and goes on waiting once that has happened.
+  //                      No way back to checkout, where a second order under
+  //                      another address would be paid a second time.
+  //   no console address "Back to checkout".
   //
   // #5205 — the readiness probe used to `fetch(console.<slug>.<sov>/healthz,
   // {mode:'no-cors'})` DIRECTLY from the browser. A no-cors cross-origin
