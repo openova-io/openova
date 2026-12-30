@@ -1,10 +1,18 @@
 # Contract C9: the mutating-route table. One entry per route or tool that changes state.
-# The rules, and the meaning of every field, are at the head of scripts/generators/mutating-routes.py.
-# Edit an entry, then run: python3 scripts/generators/mutating-routes.py (it sorts and formats).
+# The rules, and the meaning of every field, are at the head of tools/guards/cmd/mutating-routes/main.go.
+# Edit an entry, then run: cd tools/guards && go run ./cmd/mutating-routes (it sorts and formats).
 schema: openova.io/mutating-routes/v1
 operations: [restart, exec, job-retry, reconcile, machine-run]
 routes:
+  - {component: access-controller, method: POST, path: "/api/v1/sessions", today: C, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: access-controller, method: POST, path: "/api/v1/sessions/{namespace}/{name}/end", today: C, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: access-controller, method: POST, path: "/internal/v1/sessions/{namespace}/{name}/findings/{id}/disposition", today: C, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: access-controller, method: POST, path: "/internal/v1/sessions/{uid}/closed", today: C, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: access-controller, method: POST, path: "/internal/v1/sessions/{uid}/ready", today: C, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: access-controller, method: PUT, path: "/internal/v1/sessions/{uid}/streams/{stream}/chunks/{seq}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: access-controller, method: POST, path: "/mcp", today: C, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: alert-relay, method: POST, path: "/webhook", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: application-controller, method: POST, path: "/validate-placement", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: auth, method: POST, path: "/auth/google/callback", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: auth, method: POST, path: "/auth/login", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: auth, method: POST, path: "/auth/logout", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
@@ -342,10 +350,57 @@ routes:
   - {component: chargeback, method: POST, path: "/v1/render", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: continuum-worker, method: DELETE, path: "/lease/{slot}", today: X, writeClass: none, operation: "", disposition: delete, batch: "-", package: FND-170, done: false}
   - {component: continuum-worker, method: PUT, path: "/lease/{slot}", today: X, writeClass: none, operation: "", disposition: delete, batch: "-", package: FND-170, done: false}
+  - {component: cortex, method: POST, path: "/internal/v1/fetch-results", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: cortex, method: POST, path: "/internal/v1/sources/{id}/sync", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: cortex, method: POST, path: "/mcp", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: cortex, method: POST, path: "/v1/chat/completions", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: cortex, method: DELETE, path: "/v1/documents/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: cortex, method: POST, path: "/v1/search", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: cortex, method: POST, path: "/v1/sources/{id}/documents", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: cortex, method: POST, path: "/v1/sources/{id}/sync", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: domain, method: POST, path: "/domain/byod", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: domain, method: DELETE, path: "/domain/domains/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: domain, method: POST, path: "/domain/subdomains", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: domain, method: POST, path: "/domain/verify/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/account-access-consents", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: DELETE, path: "/account-access-consents/{ConsentId}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/domestic-payment-consents", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/domestic-payments", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/domestic-scheduled-payment-consents", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/domestic-scheduled-payments", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/domestic-standing-order-consents", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/domestic-standing-orders", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/domestic-vrp-consents", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: DELETE, path: "/domestic-vrp-consents/{ConsentId}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: PATCH, path: "/domestic-vrp-consents/{ConsentId}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: PUT, path: "/domestic-vrp-consents/{ConsentId}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/domestic-vrp-consents/{ConsentId}/funds-confirmation", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/domestic-vrps", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/event-subscriptions", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: DELETE, path: "/event-subscriptions/{EventSubscriptionId}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: PUT, path: "/event-subscriptions/{EventSubscriptionId}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/events", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/file-payment-consents", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/file-payment-consents/{ConsentId}/file", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/file-payments", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/funds-confirmation-consents", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: DELETE, path: "/funds-confirmation-consents/{ConsentId}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/funds-confirmations", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/internal/v1/authorisations/{consentId}/customer", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/international-payment-consents", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/international-payments", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/international-scheduled-payment-consents", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/international-scheduled-payments", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/international-standing-order-consents", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/international-standing-orders", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: PUT, path: "/portal/v1/admin/application", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/portal/v1/admin/deliveries/{id}/replay", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/portal/v1/admin/requests/{id}/decision", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: fingate, method: POST, path: "/portal/v1/requests", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: frame-renderer, method: POST, path: "/v1/frame", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: frame-renderer, method: POST, path: "/v1/index", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: k8s-ws-proxy, method: POST, path: "/api/v1/namespaces/", today: N, writeClass: none, operation: exec, disposition: keep, batch: "-", package: "-", done: true}
+  - {component: k8s-ws-proxy, method: POST, path: "/proxy/exec/", today: N, writeClass: none, operation: exec, disposition: keep, batch: "-", package: "-", done: true}
   - {component: model-meter, method: POST, path: "/v1/", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: POST, path: "/notification/send", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: PUT, path: "/v1/caller/keys", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
@@ -355,6 +410,16 @@ routes:
   - {component: openova-mcp, method: TOOL, path: "create_application", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
   - {component: openova-mcp, method: TOOL, path: "propose_change", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: openova-mcp, method: TOOL, path: "request_machine_test", today: C, writeClass: none, operation: machine-run, disposition: keep, batch: "-", package: "-", done: true}
+  - {component: ops-records, method: POST, path: "/api/v1/ops/incidents/{id}/actions", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: ops-records, method: POST, path: "/mcp", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: pool-domain-manager, method: POST, path: "/api/v1/force-release", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: pool-domain-manager, method: POST, path: "/api/v1/pool/{domain}/commit", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: pool-domain-manager, method: DELETE, path: "/api/v1/pool/{domain}/release", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: pool-domain-manager, method: POST, path: "/api/v1/pool/{domain}/reserve", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: pool-domain-manager, method: POST, path: "/api/v1/registrar/{registrar}/set-dns", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: pool-domain-manager, method: POST, path: "/api/v1/registrar/{registrar}/set-ns", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: pool-domain-manager, method: POST, path: "/api/v1/registrar/{registrar}/validate", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: pool-domain-manager, method: POST, path: "/api/v1/release", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: provisioning, method: POST, path: "/provisioning/apps/install", today: X, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: provisioning, method: POST, path: "/provisioning/apps/uninstall", today: X, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: provisioning, method: POST, path: "/provisioning/start", today: X, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
