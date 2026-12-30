@@ -70279,27 +70279,58 @@ packages:
   - .github/workflows/release-flight.yaml
   - .github/workflows/release-gate.yaml
   - docs/RUNBOOKS.md
-  - docs/ledger/gates.yaml
   - scripts/acceptance-gate.py
-  - scripts/ci-runner/**
+  - scripts/ci-runner/README.md
+  - scripts/ci-runner/host-jobs.txt
+  - scripts/ci-runner/ownci/flight.go
+  - scripts/ci-runner/ownci/flight_lists_test.go
+  - scripts/ci-runner/ownci/flight_test.go
+  - scripts/ci-runner/ownci/main.go
+  - scripts/ci-runner/ownci/publish.go
+  - scripts/ci-runner/ownci/secrets.go
+  - scripts/ci-runner/ownci/secrets_test.go
+  - scripts/ci-runner/poll.sh
+  - scripts/ci-runner/push-run.txt
+  - scripts/ci-runner/push-secrets.txt
+  - scripts/ci-runner/run-workflow.sh
   - scripts/gate-parent-job.sh
   - scripts/sovereign-lifecycle.sh
   - tests/acceptance/sovereign/README.md
-  - tests/acceptance/sovereign/internal/suite/check_crossplane*.go
-  - tests/acceptance/sovereign/internal/suite/check_zero_touch_handover*.go
-  - tests/acceptance/sovereign/internal/suite/registry*.go
+  - tests/acceptance/sovereign/cmd/sovereign-acceptance/main.go
+  - tests/acceptance/sovereign/internal/suite/check_crossplane.go
+  - tests/acceptance/sovereign/internal/suite/check_crossplane_test.go
+  - tests/acceptance/sovereign/internal/suite/check_zero_touch_handover.go
+  - tests/acceptance/sovereign/internal/suite/check_zero_touch_handover_test.go
+  - tests/acceptance/sovereign/internal/suite/config.go
+  - tests/acceptance/sovereign/internal/suite/registry.go
+  - tests/acceptance/sovereign/internal/suite/registry_test.go
+  - tests/acceptance/sovereign/internal/suite/runner.go
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c part_one_began .github/workflows/foundation-gate.yaml"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "python3 scripts/acceptance-gate.py --self-test"
+  - id: A2
+    run: "bash scripts/gate-parent-job.sh --self-test"
+  - id: A3
+    run: "bash scripts/sovereign-lifecycle.sh --self-test"
+  - id: A4
+    run: "out=\"$(cd scripts/ci-runner/ownci && go test -count=1 -v ./...)\" && test \"$(grep -c -E '^--- PASS: (TestPartTwoOfTheGateNeedsNoLoginOfTheParent|TestTheFlightIsHandedTheAddressOfTheMailboxAlone|TestExpireShredsTheLoginsNobodyEnded|TestEveryWorkflowEndsOldLoginsFirst|TestEveryPollEndsOldLoginsFirst|TestTheMarkOfPartTwoIsRefusedOffTheGatesLines) ' <<<\"$out\")\" = 6"
+  - id: A5
+    run: "out=\"$(cd tests/acceptance/sovereign && go test -count=1 -v ./...)\" && test \"$(grep -c -E '^--- PASS: (TestCrossplaneCLIConfigLocalOnceTheFlipSucceeded|TestZeroTouchHandoverPause|TestZeroTouchHoldAsRequested|TestSelectPart) ' <<<\"$out\")\" = 4"
+  - id: A6
+    run: "grep -q part_one_began .github/workflows/foundation-gate.yaml"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
   delivers: "An installation that became independent by itself can be judged. Before, found at the first install of two regions that came this far: the gate read the clusters with the parent's access, the cutover deletes that access one step before it writes that it is complete, and the gate keeps a record only of a complete cutover, so no such installation could ever have one. Now the gate judges what needs the clusters, and the plan in the parent's working directory, while the cutover pauses before the release, and keeps that result sealed and uncounted. After the end the second part is added. One record is written, only when the cutover is complete and candidate, installation and release versions are the same in both; a check judged twice passes only when it passed twice. The first part must end three hours before the release, so that no session of it outlives the parent's access; if it does not, no record is written. The check of the zero-touch hand-over keeps its four hours and leaves out only the pause that was asked for. The check of the provider mirror asks for the Sovereign's own registry as soon as the switch to it has succeeded. A check that neither part can judge is written down as not measured, with the reason, and never as passed. The manifest says which part judges a check; the field is read by this row's code, and its values, like any changed words of a check, come in by a plan change. The names are fixed here, so that this row, SOV-718 and FND-657 can be built side by side: the request field releaseAfterHours (0 to 24, absent means 0), the status keys releaseHold.startedAt, releaseHold.until and releaseHold.requestedHours, and the chain state held. Until SOV-718 has merged, the tests use a recorded status with these keys; the run on an installation needs SOV-718. Proof, red before: tests of the join with a changed candidate, installation, release version and digest, each refused; with a cutover that failed after the pause, nothing written; with a first part that ended late, nothing written; the zero-touch check red for a pause longer than the one asked for; the mirror check red for the origin's mirror after the switch. A run of the first part on an installation that stands in the pause names no required check that is red only because the cutover has not ended. The last part needs an installation. A second reader reads the change before it merges."
 - id: FND-657
@@ -70753,6 +70784,37 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A customer's first page, the storefront and the sign-up, can stand behind the same firewall as the other public hosts. Before, seen at an install of two regions: the console, its API, the storefront and the consoles of the Organizations are served by a gateway of their own on their own ports, and the firewall object has a front for the shared gateway only, so gate check NET-G15 cannot measure the console's host. When done a firewall object may name the console's gateway too: its front takes that gateway's public ports, the listeners move to inner ports, the consoles of Organizations follow them, a page that holds a connection open for a long time keeps it, and two firewalls for two gateways are both ready because they claim different ports. An installation without a firewall object serves exactly as before. No check of the gate is narrowed. Proof: the render without the object is unchanged; in a real proxy with the released filter a server-sent event stream and a WebSocket stay open through the front in both modes; on an installation with the object NET-G15 measures the console's host."
+- id: NET-635
+  title: "One Kustomization owns the installation's Gateway: its listeners no longer flip"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - clusters/_template/bootstrap-kit/01-cilium.yaml
+  - clusters/_template/providers/*/sovereign-tls/**
+  - clusters/_template/sovereign-tls/**
+  - platform/sovereign-tls-vars/chart/**
+  - scripts/check-network-guards.py
+  - tests/e2e/bootstrap-kit/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A host of the shared Gateway stays reachable and a held connection stays open. Before, measured on a running installation: the bootstrap kit's network slot and the provider overlay's folder sovereign-tls both applied the Gateway kube-system/cilium-gateway every five minutes, under the same field manager and with different lists of listeners. Its generation passed 3,400 in seven days, a route that names a listener of only one list was away for minutes at a time, and every rewrite closed the held connections of every host on that Gateway. Read in the code: the same holds in both regions of a pair. When done, after the first boot exactly one Flux Kustomization writes that Gateway, on every provider overlay, on a single site and in both regions of a pair; the other copy, if it stays, carries the create-only mark (kustomize.toolkit.fluxcd.io/ssa: IfNotPresent) and only creates the Gateway when it is absent. The owner renders every listener that either copy rendered before and that a route, a Certificate or a test relies on. scripts/check-network-guards.py does not grow. Proof, red before: a test builds the kit and each provider's sovereign-tls folder and fails when an object stands in both without the create-only mark in exactly one of them; with the kit's copy as the one that only creates, its Gateway in 01-cilium.yaml carries that mark once, where today it carries none. On an installation the Gateway's generation stands still over fifteen minutes."
 - id: FND-660
   title: "A check that needs more age than the pause before the release is judged in the gate's second part, at that age"
   area: FND
@@ -70938,7 +71000,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A move that began because a region was lost never promotes the other region beside a primary that answers. Before, shown by tests of the move's state machine on the present code while its last repair was read: such a move promotes the new region without a demotion token, also when the lost region answers again before the promotion. When done Continuum checks before each promotion without a token that the old primary's region still does not answer; if it answers, the move goes on as a planned one, with its token, and the old primary is demoted first. Proof: the state machine's tests with a region that returns at each step of a loss move, and a random run over many orders of loss and return for two and three regions in which no promotion without a token happens beside a primary that answers."
+  delivers: "A move that began because a region was lost, and a planned move that replaces such a move, never promotes the other region beside a primary that answers. Before, shown by tests of the move's state machine on the present code while its last repair was read: such a move promotes the new region without a demotion token, also when the lost region answers again before the promotion. The same happens in a planned move that replaces it once the lost region is back (read by the fifth reader of CTL-624, also on the code before it): sent on to a third region, the move commits a database's promotion there while the returned region still runs a primary, as its data step does not ask whether another region runs one; called back, it promotes a member that the loss move had left unpromoted without the token of the returned region's demotion. In 2,000 random orders of two regions the code of that reading promoted without a token 21 times (4 before CTL-624), where 39 orders had ended without a writer before and none then: a returned region's last writes can be lost. When done Continuum checks before each promotion without a token, also in a planned move, that the old primary's region still does not answer; if it answers, the move goes on as a planned one, with its token, and the old primary is demoted first. Proof: the state machine's tests with a region that returns at each step of a loss move, and of a planned move that replaces one, and a random run over many orders of loss, return and change of the primary for two and three regions in which no promotion without a token happens beside a primary that answers."
 - id: ACC-660
   title: "A person's access session starts also on an installation that uses its own registry"
   area: ACC
@@ -71323,21 +71385,32 @@ packages:
   depends_on: []
   after: []
   touches:
-  - docs/ledger/**
+  - docs/PROTOCOL.md
+  - docs/ledger/plan/unbooked.yaml
   - scripts/plan.py
-  - tools/guards/**
+  - tools/guards/internal/planbooking/booking_test.go
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -F 'unbooked' scripts/plan.py"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "out=\"$(cd tools/guards && go test -count=1 -v ./internal/planbooking)\" && test \"$(grep -c -E '^--- PASS: (TestTheMergeBooksItsTasks|TestTheDateIsTheMergesInUTC|TestWhatIsNotBookedIsNamed|TestAMergeOfATaskThatHasItsMarkerChangesNothing|TestARevertUnbooks|TestAMergeThatDidNotFinishItsTask|TestAnUnreadableListOfUnfinishedMergesStops|TestAShallowCheckoutIsRefused|TestCheckPR) ' <<<\"$out\")\" = 9"
+  - id: A2
+    run: "python3 scripts/plan.py --self-test"
+  - id: A3
+    run: "python3 scripts/plan.py validate --no-fetch"
+  - id: A4
+    run: "grep -q -F -- '- **The merge books the repair.**' docs/PROTOCOL.md && test -s docs/ledger/plan/unbooked.yaml"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
   delivers: "The line `Work-Package:` or `Repair-Task:` of the merge commit books the task: with the merge its row is done, on the day of the merge. No pull request for a marker is needed any more. Before, 33 of the 83 pull requests merged in 48 hours only booked work."
 - id: FND-666
@@ -71403,6 +71476,8 @@ packages:
   depends_on: []
   after: [FND-665]
   touches:
+  - .github/ISSUE_TEMPLATE/task.md
+  - docs/PROTOCOL.md
   - docs/ledger/**
   - scripts/plan.py
   - tools/guards/**
@@ -71410,14 +71485,24 @@ packages:
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "test -e tools/guards/internal/planissue; echo $?"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "out=\"$(cd tools/guards && go test -count=1 -v ./internal/planissue)\" && test \"$(grep -c -E '^--- PASS: (TestTwoIssuesAtTheSameTimeGetTwoIDs|TestARepeatedRunMakesNoSecondRow|TestAFaultyIssueIsAnsweredAndMakesNoRow|TestStandingRowsKeepIDPointsAndState) ' <<<\"$out\")\" = 4"
+  - id: A2
+    run: "python3 scripts/plan.py --self-test"
+  - id: A3
+    run: "python3 scripts/plan.py validate --no-fetch"
+  - id: A4
+    run: "test \"$(grep -c -E '^## (Title|Size|Waits for|Delivers)$' .github/ISSUE_TEMPLATE/task.md)\" = 4"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
   delivers: "Whoever finds work opens an issue, and a program makes the plan row: id, points and order come from the issue. No row is written by hand or by a pull request. The rows that stand already are not moved. Before, each new row needed a plan change with a check round of its own."
 - id: FND-669
