@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -525,7 +526,11 @@ func TestAMissingRobotLoginRefusesTheWarmUpByName(t *testing.T) {
 	refused("no robot file")
 	writeFile(t, robot, "")
 	refused("an empty robot file")
-	writeFile(t, robot, "t")
+	for _, blank := range []string{"\n", "\r\n", " \t\n"} {
+		writeFile(t, robot, blank)
+		refused(fmt.Sprintf("a robot file that holds only %q", blank))
+	}
+	writeFile(t, robot, "t\n")
 	for _, wf := range append([]string{warmUp}, callers...) {
 		var out, errOut bytes.Buffer
 		if rc := runSecrets([]string{"-file", list, "-workflow", wf}, &out, &errOut); rc != 0 || !strings.Contains(out.String(), "BASTION_HARBOR_ROBOT_TOKEN "+robot+"\n") {

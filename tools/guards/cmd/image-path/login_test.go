@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -138,12 +142,14 @@ func TestLoginGoesToTheOrigin(t *testing.T) {
 }
 
 func TestMayLogin(t *testing.T) {
-	c := &client{logins: map[string]bool{"parent.example": true, "cache.example:8080": true}}
+	c := &client{logins: map[string]bool{"parent.example": true, "http://cache.example:8080": true}}
 	for u, ok := range map[string]bool{
 		"https://parent.example/v2/":       true,
 		"https://PARENT.example:443/token": true,
-		"http://parent.example:80/token":   true,
-		"http://cache.example:8080/v2/":    true,
+		"http://parent.example:80/token":   false, // known by https: never in the clear
+		"http://parent.example/token":      false,
+		"http://cache.example:8080/v2/":    true, // the cache itself is read over http
+		"https://cache.example:8080/v2/":   true,
 		"http://cache.example/v2/":         false,
 		"https://parent.example:8443/":     false,
 		"https://parent.example.evil/":     false,
@@ -153,6 +159,9 @@ func TestMayLogin(t *testing.T) {
 		if got := c.mayLogin(u); got != ok {
 			t.Errorf("mayLogin(%q) = %v, want %v", u, got, ok)
 		}
+	}
+	if got := parentHosts(map[string]mirror{"ghcr.io": {Endpoint: []string{"http://cache.example:8080"}, Rewrite: map[string]string{"a": "b"}}}, "https://parent.example"); len(got) != 2 || !got["http://cache.example:8080"] || !got["parent.example"] {
+		t.Errorf("parentHosts = %v", got)
 	}
 	if !(&client{}).mayLogin("https://any.example/") {
 		t.Error("a client without a list (origin-has, origin-copy) sends its login to the registry it is given")
@@ -221,4 +230,129 @@ func TestReadAgainWaitsForTheFill(t *testing.T) {
 	rc, out := runWith(t, probeEnv(withOther(t, f.url, "https://registry.example"), robot, "node-token"), "ghcr.io/healthy/app:1\n",
 		"probe", "-timeout", "300ms", "-fill-wait", "5s", "-fill-every", "100ms")
 	want(t, "the request after a 404 is held as long as the fill may take", rc, 0, out, `(?m)^PASS ghcr.io/healthy/app:1 .*was not cached yet: filled after`)
+}
+
+// wire stands in for the network: it sees every request, also those of an
+// https address, and answers it.
+type wire func(*http.Request) (*http.Response, error)
+
+func (f wire) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// answer is a reply of wire with the one header k: v.
+func answer(status int, k, v, body string) (*http.Response, error) {
+	h := http.Header{}
+	if k != "" {
+		h.Set(k, v)
+	}
+	return &http.Response{StatusCode: status, Header: h, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+// The login and a token bought with it never go over http when the registry is
+// read over https, also when the host name stays the same; the parent whose
+// own address is http is still asked with the login.
+func TestTheLoginNeverGoesFromHTTPSToHTTP(t *testing.T) {
+	const bearer = `Bearer realm="https://parent.example/token",service="s",scope="x"` //nolint:gosec // G101: a challenge, no credential
+	for _, c := range []struct {
+		name, base, challenge, down string // down: what the http address asks for
+		redirect                    bool
+		err                         string
+		clear                       int // credentials that may go over http
+	}{
+		{"a redirect after a token", "https://parent.example", bearer, "", true, "", 0},
+		{"a redirect after a Basic login", "https://parent.example", `Basic realm="x"`, "", true, "", 0},
+		{"a redirect to an address that asks for a Basic login", "https://parent.example", "", `Basic realm="x"`, true, "", 0},
+		{"a redirect to an address that names the token service", "https://parent.example", "", bearer, true, "", 0},
+		{"a token service over http", "https://parent.example", `Bearer realm="http://parent.example/token",service="s"`, "", false, "over http: the login is not sent without encryption", 0},
+		{"a parent read over http", "http://parent.example", `Bearer realm="http://parent.example/token",service="s"`, "", false, "", 2},
+	} {
+		for _, known := range []bool{true, false} { // the probe's client knows its parent, origin-has and origin-copy have none
+			clear, asked := 0, 0
+			cl := newClient(context.Background(), time.Second, "robot", "node-token")
+			if known {
+				cl.logins = parentHosts(nil, c.base)
+			}
+			cl.http.Transport = wire(func(r *http.Request) (*http.Response, error) {
+				auth := r.Header.Get("Authorization")
+				if r.URL.Scheme == "http" {
+					asked++
+					if auth != "" {
+						clear++
+					}
+				}
+				switch {
+				case r.URL.Path == "/token" && strings.HasPrefix(auth, "Basic "):
+					return answer(http.StatusOK, "", "", `{"token":"bought"}`)
+				case r.URL.Path == "/token":
+					return answer(http.StatusOK, "", "", `{"token":"anybody"}`)
+				case r.URL.Path == "/down" && c.down != "" && auth == "":
+					return answer(http.StatusUnauthorized, "WWW-Authenticate", c.down, "")
+				case r.URL.Path == "/v2/x" && c.challenge != "" && auth == "":
+					return answer(http.StatusUnauthorized, "WWW-Authenticate", c.challenge, "")
+				case r.URL.Path == "/v2/x" && c.redirect:
+					return answer(http.StatusTemporaryRedirect, "Location", "http://parent.example/down", "")
+				}
+				return answer(http.StatusOK, "", "", "")
+			})
+			r := cl.do(http.MethodGet, c.base+"/v2/x", nil)
+			if c.err == "" && r.err != nil || c.err != "" && (r.err == nil || !strings.Contains(r.err.Error(), c.err)) {
+				t.Errorf("%s (known %v): err = %v, want %q", c.name, known, r.err, c.err)
+			}
+			// A token anybody gets may travel to the address that asked for it.
+			if c.down == bearer {
+				clear--
+			}
+			if clear != c.clear {
+				t.Errorf("%s (known %v): %d credential(s) went over http, want %d", c.name, known, clear, c.clear)
+			}
+			if c.redirect && asked == 0 {
+				t.Errorf("%s (known %v): the redirect was not followed", c.name, known)
+			}
+		}
+	}
+}
+
+// A redirect that fails is named by its host and path: its query is a
+// signature that is good for a read. What the caller asks of the error stays.
+func TestAFailedRedirectPrintsNoSignature(t *testing.T) {
+	broken := errors.New("connection refused")
+	cl := newClient(context.Background(), time.Second, "", "").patient(0)
+	cl.http.Transport = wire(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "store.example" {
+			return nil, broken
+		}
+		return answer(http.StatusTemporaryRedirect, "Location", "https://store.example/blobs/one?X-Signature=secret&X-Expires=600", "")
+	})
+	_, err := cl.heads("https://parent.example", "x", []string{stubConfig})
+	var u *url.Error
+	if err == nil || !errors.Is(err, broken) || !errors.As(err, &u) {
+		t.Fatalf("err = %v, want the refused connection", err)
+	}
+	if s := err.Error(); !strings.Contains(s, "store.example/blobs/one") || strings.Contains(s, "?") || strings.Contains(s, "ignature") {
+		t.Errorf("the message is %q, want the host and the path alone", s)
+	}
+	if r := cl.once(http.MethodGet, "https://store.example/%zz?X-Signature=secret", nil, maxBody); r.err == nil || strings.Contains(r.err.Error(), "ignature") {
+		t.Errorf("an address that cannot be read: %v", r.err)
+	}
+}
+
+// The read after a 404 has one wait for all blobs of an image, not one each.
+func TestReadAgainHasOneWaitForAllBlobs(t *testing.T) {
+	const wait, slow = time.Second, 700 * time.Millisecond
+	cl := newClient(context.Background(), 200*time.Millisecond, "", "")
+	cl.http.Transport = wire(func(r *http.Request) (*http.Response, error) {
+		select {
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		case <-time.After(slow):
+			return answer(http.StatusOK, "", "", "")
+		}
+	})
+	since := time.Now()
+	_, _, err := cl.reread("https://parent.example", "x", []string{stubConfig, stubLayer1, stubConfig, stubLayer1}, since, wait, time.Millisecond, true)
+	if err == nil || !unanswered(err) {
+		t.Errorf("err = %v, want no answer within the wait", err)
+	}
+	if took := time.Since(since); took > 2*slow {
+		t.Errorf("the read took %s, want about the wait of %s", took, wait)
+	}
 }

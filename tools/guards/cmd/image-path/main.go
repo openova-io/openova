@@ -302,7 +302,7 @@ type client struct {
 	tries  int           // how often one request is sent when it fails in passing (0: once)
 	pause  time.Duration // the pause before the second try, doubled before each further one
 	limit  time.Duration // the time this client has, for the sentence that says it is over
-	// logins holds the hosts (hostKey) the login may be sent to; nil: the
+	// logins holds the addresses (hostKey) the login may be sent to; nil: the
 	// registry this client is given is the only one it reads (origin-has,
 	// origin-copy).
 	logins map[string]bool
@@ -368,12 +368,41 @@ func (c *client) rest(d time.Duration) error {
 	}
 }
 
-// mayLogin says whether the login may be sent to the host of u.
+// mayLogin says whether the login may be sent to the address u. An address the
+// login is for over http may be asked over https too, never the other way
+// round: the login of a parent known by https is not sent in the clear.
 func (c *client) mayLogin(u string) bool {
-	return c.logins == nil || c.logins[hostKey(u)]
+	k := hostKey(u)
+	return c.logins == nil || c.logins[k] || (k != "" && !plain(u) && c.logins["http://"+k])
 }
 
-// hostKey is the host of u in lower case, without the port its scheme implies.
+// plain says whether u is read without encryption.
+func plain(u string) bool {
+	p, err := url.Parse(u)
+	return err == nil && p.Scheme == "http"
+}
+
+// hostPath is the host and the path of u, for a message: the query of a
+// redirect to a store of blobs can hold a signature that is good for a read.
+func hostPath(u string) string {
+	p, err := url.Parse(u)
+	if err != nil {
+		return "an address that cannot be read"
+	}
+	return p.Host + p.EscapedPath()
+}
+
+// withoutQuery is err with its address cut to host and path (hostPath).
+func withoutQuery(err error) error {
+	var e *url.Error
+	if !errors.As(err, &e) {
+		return err
+	}
+	return &url.Error{Op: e.Op, URL: hostPath(e.URL), Err: e.Err}
+}
+
+// hostKey is the host of u in lower case, without the port its scheme implies;
+// that of an http address begins with http://.
 func hostKey(u string) string {
 	p, err := url.Parse(u)
 	if err != nil || p.Host == "" {
@@ -384,7 +413,7 @@ func hostKey(u string) string {
 	case "https":
 		return strings.TrimSuffix(host, ":443")
 	case "http":
-		return strings.TrimSuffix(host, ":80")
+		return "http://" + strings.TrimSuffix(host, ":80")
 	}
 	return host
 }
@@ -503,12 +532,12 @@ func (c *client) setSilent(host string, silent bool) {
 func (c *client) once(method, u string, header http.Header, limit int64) reply {
 	req, err := http.NewRequestWithContext(c.ctx, method, u, nil)
 	if err != nil {
-		return reply{err: err}
+		return reply{err: withoutQuery(err)}
 	}
 	req.Header = header.Clone()
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return reply{err: err}
+		return reply{err: withoutQuery(err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if limit == unkept {
@@ -528,8 +557,9 @@ var challengeParam = regexp.MustCompile(`(\w+)="([^"]*)"`)
 // read (its err is set), or empty when the realm answered and gave none.
 //
 // The login is sent only when both the registry and the realm it names are
-// hosts the login is for: a token bought with it goes to the registry that
-// asked.
+// addresses the login is for: a token bought with it goes to the registry that
+// asked. The realm of a registry read over https is never asked over http with
+// the login.
 func (c *client) bearer(asked, challenge, refused string) (tok string, cached bool, bad reply) {
 	params := map[string]string{}
 	for _, m := range challengeParam.FindAllStringSubmatch(challenge, -1) {
@@ -550,6 +580,9 @@ func (c *client) bearer(asked, challenge, refused string) (tok string, cached bo
 		u += "?" + q.Encode()
 	}
 	login := c.pass != "" && c.mayLogin(asked)
+	if login && plain(realm) && !plain(asked) {
+		return "", false, reply{err: fmt.Errorf("%s names the token service %s over http: the login is not sent without encryption", hostOf(asked), hostOf(realm))}
+	}
 	if login && !c.mayLogin(realm) {
 		return "", false, reply{err: fmt.Errorf("%s names the token service %s, which is not an address of the parent: the login is not sent there", hostOf(asked), hostOf(realm))}
 	}
@@ -594,7 +627,9 @@ func (c *client) bearer(asked, challenge, refused string) (tok string, cached bo
 }
 
 // do sends a request, answers one 401 challenge (a second one when the token
-// was a cached one: it can have expired) and follows up to three redirects. A credential never goes to a host other than the one asked.
+// was a cached one: it can have expired) and follows up to three redirects. A credential
+// never goes to a host other than the one asked, and never from https to http:
+// from such a step on the request goes without the login, also on the same host.
 func (c *client) do(method, u string, header http.Header) reply {
 	return c.doLimit(method, u, header, maxBody)
 }
@@ -643,6 +678,10 @@ func (c *client) doLimit(method, u string, header http.Header, limit int64) repl
 			loc, err := next.Parse(r.header.Get("Location"))
 			if err != nil {
 				return r
+			}
+			if plain(loc.String()) && !plain(u) {
+				header.Del("Authorization")
+				c = c.anonymous()
 			}
 			u = loc.String()
 			if hostOf(u) != host {
@@ -901,7 +940,9 @@ func (c *client) held(base, repo string, blobs []string, bound time.Duration) ho
 
 // reread reads the missing blobs through the node path again, at once when
 // now is set and then every `every`, until none is missing or `bound` has
-// passed since `since`. It returns the blobs still missing and, for each
+// passed since `since`. A request is held open for what is left of `bound`, and
+// at least for the client's own timeout, so that many slow blobs do not take
+// `bound` each. It returns the blobs still missing and, for each
 // blob that became readable, how long after `since` it was first read. This is
 // a poll, bounded by `bound`: the origin fills such a blob by itself, and a
 // registry offers no watch.
@@ -914,18 +955,16 @@ func (c *client) reread(base, repo string, missing []string, since time.Time, bo
 			}
 		}
 		now = false
-		still, err := c.heads(base, repo, missing)
-		if err != nil {
-			return nil, nil, err
-		}
-		left := map[string]bool{}
-		for _, b := range still {
-			left[b] = true
-		}
+		var still []string
 		for _, b := range missing {
-			if !left[b] {
+			absent, err := c.allowing(max(bound-time.Since(since), c.http.Timeout)).heads(base, repo, []string{b})
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(absent) == 0 {
 				after[b] = time.Since(since)
 			}
+			still = append(still, absent...)
 		}
 		missing = still
 	}
@@ -1248,8 +1287,7 @@ func probe(c *client, cfg probeConfig, ref string) string {
 		o = cfg.fill.fill(res.repo, missing, w.sizes)
 	}
 	asked := missing
-	patient := c.allowing(max(hold, c.http.Timeout))
-	missing, after, err := patient.reread(res.base, res.repo, missing, since, cfg.fillWait, cfg.fillEvery, o.fetched > 0)
+	missing, after, err := c.reread(res.base, res.repo, missing, since, cfg.fillWait, cfg.fillEvery, o.fetched > 0)
 	if err != nil && unanswered(err) {
 		cfg.unfilled.Store(true)
 		return stillFilling(ref, where, time.Since(since), "read again after a 404", asked, err)
