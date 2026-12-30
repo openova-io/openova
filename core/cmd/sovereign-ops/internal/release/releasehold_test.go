@@ -39,6 +39,7 @@ func TestReleaseRefusesWhileTheHoldStands(t *testing.T) {
 		{name: "a start ahead of the clock and no pivot's end", asked: "6", status: hold(at(3), at(9), "6"), refused: "cannot be read"},
 		{name: "a lost start counts from the pivot", asked: "6", status: map[string]string{holdkeys.Started: "x", holdkeys.Until: "x", holdkeys.Hours: "6", holdkeys.PivotEnded: at(-1)}, refused: "stands until " + at(5), transient: true},
 		{name: "a damaged end of the pivot does not end a healthy hold", asked: "6", status: map[string]string{holdkeys.Started: at(-1), holdkeys.Until: at(5), holdkeys.Hours: "6", holdkeys.PivotEnded: "2020-01-01T00:00:00Z"}, refused: "stands until", transient: true},
+		{name: "a start damaged into the far past does not end the hold", asked: "6", status: map[string]string{holdkeys.Started: "2020-01-01T00:00:00Z", holdkeys.Until: at(5), holdkeys.Hours: "6", holdkeys.PivotEnded: at(-1)}, refused: "stands until " + at(5), transient: true},
 		{name: "a lost end without hours is the longest", asked: "6", status: hold(at(-23), "x", "x"), refused: "stands until " + at(1), transient: true},
 		{name: "an end beyond the longest hold is cut, as the engine cuts it", asked: "6", status: hold(at(-24), at(900), "6")},
 	} {
