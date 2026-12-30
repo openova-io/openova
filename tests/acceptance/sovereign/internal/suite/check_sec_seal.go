@@ -32,7 +32,8 @@ import (
 // region: none of the four Secrets of the old init flow (secSealSecrets:
 // unseal keys, root token, init trace, recovery seed) and no Job exists in namespace
 // openbao but those of the CronJobs openbao-backup, openbao-restore-drill and
-// openbao-listener-ca and the install hook openbao-listener-ca; `bao status`
+// openbao-listener-ca, the install hook openbao-listener-ca and the function
+// tests of bp-openbao and bp-secrets-store-csi (secFunctionTests); `bao status`
 // in openbao-0 reports initialised, unsealed and a seal type other than shamir; a
 // token-free PUT of the root-generation attempt from inside the cluster is refused with a 4xx answer; and after `delete pod
 // openbao-0` the new pod is Ready and unsealed within 60 seconds. The
@@ -75,6 +76,17 @@ var (
 	// <CronJob>-<digits>, and its post-install and post-upgrade hook Job, named
 	// openbao-listener-ca, are no leftover of the old init flow.
 	secSealChartJob = regexp.MustCompile(`^job\.batch/((openbao-backup|openbao-restore-drill|openbao-listener-ca)-[0-9]+|openbao-listener-ca)$`)
+	// The function-test Jobs that stay in the namespace after they ran, by
+	// name, each with the service account its chart gives it
+	// (platform/{openbao,secrets-store-csi}/chart/templates/tests/function-test.yaml).
+	// Whoever makes a Job chooses its label, so the label functionTestLabel
+	// alone admits none: name, label and account must all be the chart's. The
+	// image is not compared: its registry changes at the cutover, while the Job
+	// stays as it was until the next upgrade.
+	secFunctionTests = map[string]string{
+		"openbao-function-test":           "openbao-function-test-account",
+		"secrets-store-csi-function-test": "eso-reader",
+	}
 )
 
 // secSealPod is the probe Pod of SEC-G03: the OpenBao user and group, no
@@ -197,19 +209,30 @@ func (c secSealCheck) noLeftovers(ctx context.Context, region kube.Region, ev Ev
 	if err != nil {
 		return err
 	}
-	jobs, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "get", "jobs", "-o", "name")
+	list, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "get", "jobs", "-o", "json")
 	if err != nil {
 		return err
 	}
-	secrets, found, scheduled := strings.Fields(string(out)), []string{}, []string{}
-	for _, j := range strings.Fields(string(jobs)) {
-		if secSealChartJob.MatchString(j) {
+	var jobs kube.List
+	if err := json.Unmarshal(list, &jobs); err != nil {
+		return fmt.Errorf("decode the Jobs of namespace %s: %w", secBaoNS, err)
+	}
+	if jobs.Items == nil {
+		return fmt.Errorf("the answer for the Jobs of namespace %s holds no list", secBaoNS)
+	}
+	secrets, found, scheduled, tests := strings.Fields(string(out)), []string{}, []string{}, []string{}
+	for _, job := range jobs.Items {
+		j := "job.batch/" + job.Name()
+		switch {
+		case secSealChartJob.MatchString(j):
 			scheduled = append(scheduled, j)
-		} else {
+		case secIsFunctionTest(job):
+			tests = append(tests, j)
+		default:
 			found = append(found, j)
 		}
 	}
-	ev["secrets"], ev["jobs"], ev["scheduled_jobs"] = secrets, found, scheduled
+	ev["secrets"], ev["jobs"], ev["scheduled_jobs"], ev["function_tests"] = secrets, found, scheduled, tests
 	faults := []string{}
 	if len(secrets) > 0 {
 		faults = append(faults, "Secrets exist: "+strings.Join(secrets, ", "))
@@ -221,6 +244,14 @@ func (c secSealCheck) noLeftovers(ctx context.Context, region kube.Region, ev Ev
 		return errors.New(strings.Join(faults, "; "))
 	}
 	return nil
+}
+
+// secIsFunctionTest says whether job is one of secFunctionTests as its chart
+// renders it: the name, the function-test label and the service account.
+func secIsFunctionTest(job kube.Object) bool {
+	account, known := secFunctionTests[job.Name()]
+	return known && job.Str("metadata", "labels", functionTestLabel) == "true" &&
+		job.Str("spec", "template", "spec", "serviceAccountName") == account
 }
 
 // baoStatus is what `bao status -format=json` prints, the fields the checks read.

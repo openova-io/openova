@@ -18,11 +18,12 @@ import (
 // region does; a test changes one answer to make one fault.
 type sealFake struct {
 	t                         *testing.T
-	probe                     string // what the seal probe prints on a node
-	secrets, jobs             string // names of `get secret ... -o name` and `get jobs -o name`
-	status, restarted         string // bao status before and after the restart
-	genRoot, read, waitErr    error  // errors of bao write, bao read and kubectl wait
-	hcl, args, logs           string // audit.hcl, the server args, the container log
+	probe                     string   // what the seal probe prints on a node
+	secrets, jobs             string   // names of `get secret ... -o name` and of the Jobs
+	jobObjects                []string // Jobs with more than a name, as JSON
+	status, restarted         string   // bao status before and after the restart
+	genRoot, read, waitErr    error    // errors of bao write, bao read and kubectl wait
+	hcl, args, logs           string   // audit.hcl, the server args, the container log
 	created, deleted, deletes []string
 	restartedPod              bool
 }
@@ -44,6 +45,32 @@ func newSealFake(t *testing.T) *sealFake {
 // auditOf is an audit response line of path, as the stdout device writes it.
 func auditOf(path, id string) string {
 	return fmt.Sprintf(`{"time":"2026-11-20T03:24:25Z","type":"response","auth":{},"request":{"id":%q,"operation":"read","path":%q},"error":"1 error occurred:\n\t* permission denied\n\n"}`, id, path)
+}
+
+// functionJob is a function-test Job as the charts render it, the fields a
+// rule could read.
+func functionJob(name, chart, release, account string) string {
+	return fmt.Sprintf(`{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":%q,"namespace":"openbao",
+  "labels":{"app.kubernetes.io/name":%q,"app.kubernetes.io/instance":%q,"catalyst.openova.io/function-test":"true"},
+  "annotations":{"helm.sh/hook":"test","helm.sh/hook-delete-policy":"before-hook-creation"}},
+  "spec":{"template":{"spec":{"serviceAccountName":%q,"containers":[{"name":"function-test","image":"registry.example/proxy-dockerhub/alpine/k8s:1.31.4"}]}}}}`,
+		name, chart, release, account)
+}
+
+// The two function-test Jobs of a correct installation.
+var (
+	storeTestJob  = functionJob("openbao-function-test", "bp-openbao", "openbao", "openbao-function-test-account")
+	driverTestJob = functionJob("secrets-store-csi-function-test", "bp-secrets-store-csi", "secrets-store-csi", "eso-reader")
+)
+
+// jobList is the answer of `get jobs -o json`: a bare Job per name in f.jobs
+// and the Jobs of f.jobObjects.
+func (f *sealFake) jobList() string {
+	items := append([]string{}, f.jobObjects...)
+	for _, j := range strings.Fields(f.jobs) {
+		items = append(items, fmt.Sprintf(`{"metadata":{"name":%q}}`, strings.TrimPrefix(j, "job.batch/")))
+	}
+	return `{"apiVersion":"v1","kind":"List","items":[` + strings.Join(items, ",") + `]}`
 }
 
 func (f *sealFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
@@ -73,8 +100,8 @@ func (f *sealFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, ar
 		f.deleted = append(f.deleted, args[2])
 	case strings.Contains(line, " get secret "+strings.Join(secSealSecrets, " ")+" --ignore-not-found -o name"):
 		return []byte(f.secrets), nil
-	case strings.HasSuffix(line, " get jobs -o name"):
-		return []byte(f.jobs), nil
+	case strings.HasSuffix(line, " get jobs -o json"):
+		return []byte(f.jobList()), nil
 	case strings.HasSuffix(line, " bao status -address=https://127.0.0.1:8202 -format=json"):
 		s := f.status
 		if f.restartedPod {
@@ -128,6 +155,8 @@ func TestSecSealPasses(t *testing.T) {
 	f := newSealFake(t)
 	// The Jobs of the chart: the children of its three CronJobs and the listener CA hook.
 	f.jobs = "job.batch/openbao-backup-29405057\njob.batch/openbao-restore-drill-29405052\njob.batch/openbao-listener-ca-29405055\njob.batch/openbao-listener-ca\n"
+	// The function tests of the store and of the secrets driver, which stay after they ran.
+	f.jobObjects = []string{storeTestJob, driverTestJob}
 	r := sealRun(t, secSealCheck{kubectl: f.kubectl}, f, "")
 	if len(r.run.Steps) != 14 || len(f.created) != 2 || len(f.deletes) != 2 {
 		t.Errorf("want 14 steps, two probe namespaces and one pod delete per region; got %d steps, %v, %v", len(r.run.Steps), f.created, f.deletes)
@@ -162,8 +191,26 @@ func TestSecSealFails(t *testing.T) {
 		"a longer CA name":  {func(f *sealFake) { f.jobs = "job.batch/openbao-listener-ca-peer-29405055\n" }, "Jobs exist in namespace openbao: job.batch/openbao-listener-ca-peer-29405055"},
 		"prefixed CA name":  {func(f *sealFake) { f.jobs = "job.batch/x-openbao-listener-ca\n" }, "Jobs exist in namespace openbao: job.batch/x-openbao-listener-ca"},
 		"a bare backup Job": {func(f *sealFake) { f.jobs = "job.batch/openbao-listener-ca\njob.batch/openbao-backup\n" }, "Jobs exist in namespace openbao: job.batch/openbao-backup"},
-		"shamir":            {func(f *sealFake) { f.status = strings.Replace(sealStatusOK, "static", "shamir", 1) }, `the seal type is "shamir"`},
-		"sealed":            {func(f *sealFake) { f.status = strings.Replace(sealStatusOK, `"sealed":false`, `"sealed":true`, 1) }, "OpenBao is sealed"},
+		"function test without its label": {func(f *sealFake) {
+			f.jobObjects = []string{driverTestJob, strings.Replace(storeTestJob, `,"catalyst.openova.io/function-test":"true"`, "", 1)}
+		}, "Jobs exist in namespace openbao: job.batch/openbao-function-test"},
+		"function-test label false": {func(f *sealFake) {
+			f.jobObjects = []string{strings.Replace(storeTestJob, `function-test":"true"`, `function-test":"false"`, 1)}
+		}, "Jobs exist in namespace openbao: job.batch/openbao-function-test"},
+		"the label on an unknown Job": {func(f *sealFake) {
+			f.jobObjects = []string{storeTestJob, functionJob("openbao-init", "bp-openbao", "openbao", "openbao-function-test-account")}
+		}, "Jobs exist in namespace openbao: job.batch/openbao-init"},
+		"another release's function test": {func(f *sealFake) {
+			f.jobObjects = []string{functionJob("x-function-test", "bp-x", "x", "eso-reader")}
+		}, "Jobs exist in namespace openbao: job.batch/x-function-test"},
+		"function test as the store's account": {func(f *sealFake) {
+			f.jobObjects = []string{functionJob("openbao-function-test", "bp-openbao", "openbao", "openbao")}
+		}, "Jobs exist in namespace openbao: job.batch/openbao-function-test"},
+		"function test as the other's account": {func(f *sealFake) {
+			f.jobObjects = []string{functionJob("secrets-store-csi-function-test", "bp-secrets-store-csi", "secrets-store-csi", "openbao-function-test-account")}
+		}, "Jobs exist in namespace openbao: job.batch/secrets-store-csi-function-test"},
+		"shamir": {func(f *sealFake) { f.status = strings.Replace(sealStatusOK, "static", "shamir", 1) }, `the seal type is "shamir"`},
+		"sealed": {func(f *sealFake) { f.status = strings.Replace(sealStatusOK, `"sealed":false`, `"sealed":true`, 1) }, "OpenBao is sealed"},
 		"not initialised": {func(f *sealFake) {
 			f.status = strings.Replace(sealStatusOK, `"initialized":true`, `"initialized":false`, 1)
 		}, "OpenBao is not initialised"},
