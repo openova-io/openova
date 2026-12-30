@@ -8,7 +8,8 @@
 # this place; a run writes one result file per check, PASS for the check whose tests all pass and FAIL (with the
 # error of the failed test, a skipped test as SKIP) for the other; the run's user, a named identity and a further
 # context are signed in; a second host opens without the console session; keys reach a canvas; regionKubectl runs
-# kubectl with each region's kubeconfig; a named check that the harness cannot run stops the run.
+# kubectl with each region's kubeconfig; in a folder of several checks each test runs once and counts for the checks
+# its title names, so that a failing test of one check leaves the check beside it PASS (FND-658); a named check that the harness cannot run stops the run.
 set -euo pipefail
 export KUBECONFIG=/dev/null
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -18,8 +19,8 @@ trap 'rm -rf "$work"' EXIT
 fail() { echo "SELF-TEST FAILED: $1"; exit 1; }
 
 listed="$(node --experimental-strip-types e2e/gate/checks.ts e2e/gate/self-test/manifest.json cloud 2>/dev/null | tr '\n' ' ')"
-[ "$listed" = "SELF-G01 SELF-G02 " ] || fail "checks.ts lists '$listed', not 'SELF-G01 SELF-G02 '"
-echo "  PASS  the selector lists the two checks the harness runs, and none of the five it does not"
+[ "$listed" = "SELF-G01 SELF-G02 SELF-G08 SELF-G09 " ] || fail "checks.ts lists '$listed', not 'SELF-G01 SELF-G02 SELF-G08 SELF-G09 '"
+echo "  PASS  the selector lists the four checks the harness runs, and none of the six it does not"
 
 for who in run second viewer; do printf 'session-of-%s\n' "$who" > "$work/$who"; done
 export GATE_SELF_TEST=1 GATE_FQDN=self-test.invalid GATE_SCHEME=http GATE_PORT="${GATE_PORT:-47961}" GATE_RUN_IN=cloud
@@ -32,8 +33,8 @@ bash e2e/gate/run.sh > "$work/log" 2>&1
 rc=$?
 set -e
 sed 's/^/    | /' "$work/log"
-[ "$rc" = 1 ] || fail "the run exited $rc, not 1 (SELF-G02 fails on purpose)"
-[ "$(cd "$work/results" && ls | tr '\n' ' ')" = "SELF-G01.json SELF-G02.json " ] || fail "the results are not exactly SELF-G01.json and SELF-G02.json"
+[ "$rc" = 1 ] || fail "the run exited $rc, not 1 (SELF-G02 and SELF-G09 fail on purpose)"
+[ "$(cd "$work/results" && ls | tr '\n' ' ')" = "SELF-G01.json SELF-G02.json SELF-G08.json SELF-G09.json " ] || fail "the results are not exactly those of SELF-G01, SELF-G02, SELF-G08 and SELF-G09"
 node -e '
   const fs = require("fs"), dir = process.argv[1];
   const r1 = JSON.parse(fs.readFileSync(dir + "/SELF-G01.json", "utf8"));
@@ -54,6 +55,19 @@ node -e '
 ' "$work/results"
 echo "  PASS  one result file per check: SELF-G01 PASS with its six steps, SELF-G02 FAIL with the error of S7 and S8 as SKIP"
 
+started="$(sed -n 's/^.*shared test started: \([^ ]*\).*$/\1/p' "$work/log" | sort | tr '\n' ' ')"
+[ "$started" = "S10 S9 SELF-G08 SELF-G09 " ] || fail "the tests of the shared folder started: '$started', not each once and SELF-G10 never"
+node -e '
+  const fs = require("fs"), dir = process.argv[1];
+  const said = (id) => { const r = JSON.parse(fs.readFileSync(dir + "/" + id + ".json", "utf8")); return r.status + ": " + r.steps.map((s) => s.journey + "/" + s.id + " " + s.status).sort().join(", "); };
+  const want = {
+    "SELF-G08": "PASS: SELF-G08/S10 PASS, SELF-G08/S9 PASS, SELF-G08/SELF-G08 PASS",
+    "SELF-G09": "FAIL: SELF-G09/S10 PASS, SELF-G09/S9 PASS, SELF-G09/SELF-G09 FAIL",
+  };
+  for (const id of Object.keys(want)) if (said(id) !== want[id]) { console.error("SELF-TEST FAILED: " + id + " is " + said(id) + ", not " + want[id]); process.exit(1); }
+' "$work/results"
+echo "  PASS  in a folder of several checks each test runs once: the failing test of SELF-G09 leaves SELF-G08 PASS, a test of both counts for both"
+
 rm -rf "$work/results"
 set +e
 bash e2e/gate/run.sh SELF-G01 > "$work/log" 2>&1
@@ -62,6 +76,11 @@ set -e
 [ "$rc" = 0 ] || { sed 's/^/    | /' "$work/log"; fail "the run of SELF-G01 alone exited $rc, not 0"; }
 [ "$(cd "$work/results" && ls | tr '\n' ' ')" = "SELF-G01.json " ] || fail "the run of SELF-G01 alone wrote another result than SELF-G01.json"
 echo "  PASS  a check named on the command line runs alone"
+
+rm -rf "$work/results"
+bash e2e/gate/run.sh SELF-G08 > "$work/log" 2>&1 || { sed 's/^/    | /' "$work/log"; fail "the run of SELF-G08 alone failed (the failing test beside it is SELF-G09's)"; }
+[ "$(cd "$work/results" && ls | tr '\n' ' ')" = "SELF-G08.json " ] || fail "the run of SELF-G08 alone wrote another result than SELF-G08.json"
+echo "  PASS  a check of a shared folder named on the command line runs its own tests only"
 
 set +e
 bash e2e/gate/run.sh SELF-G03 > "$work/log" 2>&1

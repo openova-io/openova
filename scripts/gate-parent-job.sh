@@ -1388,7 +1388,8 @@ browser_prepare() { # the three users of the run and their sessions; on a failur
     have="$(kc get "users/$uid/groups" -r sovereign --fields name --format csv --noquotes < /dev/null | sort | tr '\n' ' ')" || return 1
     [ "$have" = "$want " ] || return 1
     BROWSER_WHY="no session could be made for the user gate-$GATE_RUN-$role"
-    ( umask 077; mint "$user" 3h > "$SHARED/sessions/$role" ) < /dev/null || return 1
+    # A session lives as long as browser_wait waits for the harness, and ten minutes for what lies before and after.
+    ( umask 077; mint "$user" "$((${GATE_BROWSER_MINUTES:-150} + 10))m" > "$SHARED/sessions/$role" ) < /dev/null || return 1
     [ -s "$SHARED/sessions/$role" ] || return 1
   done
   BROWSER_WHY=""
@@ -2396,7 +2397,7 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
     ( set +e
       SHARED="$B/shared" SCRATCH="$B/scratch" SECRET_DIR="$B" ENV_LABEL=envone GATE_RUN=74 GATE_BROWSER_CHECKS="$CHECKS"
       GATE_BROWSER_START_SECONDS=0
-      mint() { [ "$2" = 3h ] && echo "session of $1"; }
+      mint() { [ "$2" = 160m ] && echo "session of $1"; }
       kc() {
         local a="$*" id f
         echo "$a" >> "$B/log/kc"

@@ -7,6 +7,9 @@
     {"id": "SELF-G04", "state": "required", "runs_in": ["local"], "implementation": "products/catalyst/bootstrap/ui/e2e/gate/self-test/pass"},
     {"id": "SELF-G05", "state": "required", "runs_in": ["cloud"], "implementation": "tests/acceptance/sovereign/internal/suite/journeys.go"},
     {"id": "SELF-G06", "state": "required", "runs_in": ["cloud"], "implementation": "products/catalyst/bootstrap/ui/e2e/gate/"},
-    {"id": "SELF-G07", "state": "required", "runs_in": ["cloud"]}
+    {"id": "SELF-G07", "state": "required", "runs_in": ["cloud"]},
+    {"id": "SELF-G08", "state": "required", "runs_in": ["cloud"], "implementation": "products/catalyst/bootstrap/ui/e2e/gate/self-test/shared"},
+    {"id": "SELF-G09", "state": "expected-fail", "runs_in": ["cloud"], "implementation": "products/catalyst/bootstrap/ui/e2e/gate/self-test/shared"},
+    {"id": "SELF-G10", "state": "not-built", "runs_in": ["cloud"], "implementation": "products/catalyst/bootstrap/ui/e2e/gate/self-test/shared/"}
   ]
 }

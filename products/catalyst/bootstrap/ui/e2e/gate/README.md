@@ -7,15 +7,18 @@ candidate Sovereign; no Sovereign runs it.
 ## A check is a folder
 
 - A gate check whose `implementation` in `docs/ledger/gates.yaml` is a folder under
-  `products/catalyst/bootstrap/ui/e2e/gate/` or `core/marketplace/e2e/gate/` is one Playwright project, named
-  by the check id, that runs every `*.spec.ts` of the folder (`checks.ts`). It runs when the check is
+  `products/catalyst/bootstrap/ui/e2e/gate/` or `core/marketplace/e2e/gate/` is a check of this harness
+  (`checks.ts`), and its folder is one Playwright project. It runs when the check is
   `expected-fail` or `required` and lists `cloud` in `runs_in`. A new check is a new folder and a manifest
   entry; the workflow is not edited for it, and no suite file registers it (rule 3 of
   `scripts/acceptance-gate.py`).
+- A folder may hold several checks (`access/`, `posture/`). Each test still runs once. The first words of its
+  title say whose it is: `ACC-G07 ...` counts for that check, `ACC-G07 ACC-G08 ...` for both, and a title that
+  begins with no check of the folder counts for every check of the folder.
 - The harness writes one result file per check (`reporter.ts`), which `acceptance-gate.py merge-check` adds
-  to the gate record. The check passes only when every one of its tests ran and passed: a skipped test, a
-  test marked to fail and a folder without a test are FAIL.
-- A test's title starts with its ledger row id and a space: `test('13 Catalog grid renders the Blueprint
+  to the gate record. The check passes only when every one of its own tests ran and passed: a skipped test, a
+  test marked to fail and a check without a test are FAIL.
+- In a folder of one check a test's title starts with its ledger row id and a space: `test('13 Catalog grid renders the Blueprint
   cards', ...)`. The row map `docs/ledger/uat-row-map.csv` names the file of each converted row, and
   `cd tools/guards && go run ./cmd/check-uat-row-map` holds it.
 

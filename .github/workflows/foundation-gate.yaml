@@ -1082,13 +1082,14 @@ jobs:
             kc get "users/$uid/groups" -r sovereign --fields name --format csv --noquotes > "$d/member-$role.csv" \
               || stop "the groups of the user $user could not be read"
             [ "$(sort "$d/member-$role.csv" | tr '\n' ' ')" = "$want " ] || stop "the user $user is not in exactly the groups $want"
-            # 3. Its console session, minted with the Sovereign's own signer as for FND-G07.
+            # 3. Its console session, minted with the Sovereign's own signer as for FND-G07. It lives as long as the
+            # harness may run (the time limit in 4), and twenty minutes for the two installs before it.
             ( umask 077; kubectl --kubeconfig "$KA" -n catalyst-system exec deploy/catalyst-api -- cat "$signer" \
-                | "$bin" mint-session --key - --issuer "$issuer" --email "$user" --ttl 3h > "$d/sessions/$role" ) \
+                | "$bin" mint-session --key - --issuer "$issuer" --email "$user" --ttl "$((${GATE_HARNESS_MINUTES:-140} + 20))m" > "$d/sessions/$role" ) \
               || stop "the session of $user could not be minted"
             [ -s "$d/sessions/$role" ] || stop "the session of $user is empty"
           done
-          # 4. The harness of the candidate: one project per check, one result file per check.
+          # 4. The harness of the candidate: each test once, one result file per check.
           command -v node > /dev/null || stop "node is not on the PATH"
           npm ci --no-audit --no-fund || stop "the packages of the console could not be installed"
           bash "$GITHUB_WORKSPACE/scripts/playwright-chromium-install.sh" || stop "Chromium could not be installed"
@@ -1097,8 +1098,10 @@ jobs:
             GATE_RESULTS="$d/results" GATE_OUTPUT="$d/test-results" \
             GATE_SESSION_RUN="$d/sessions/run" GATE_SESSION_SECOND="$d/sessions/second" GATE_SESSION_VIEWER="$d/sessions/viewer" \
             GATE_KUBECONFIG_A="$KA" GATE_KUBECONFIG_B="$KB" \
-            bash e2e/gate/run.sh "${checks[@]}" > "$d/harness.log" 2>&1
+            timeout -k 60 "${GATE_HARNESS_MINUTES:-140}m" bash e2e/gate/run.sh "${checks[@]}" > "$d/harness.log" 2>&1
           rc=$?
+          # A harness cut by its time limit may leave result files of checks whose tests never ran, so none is taken.
+          case "$rc" in 124 | 137) rm -rf "$d/results"; echo "the browser harness was stopped by its time limit" > "$d/not-run" ;; esac
           # On a refused request Playwright prints the session cookie of the request, so what leaves this machine is
           # filtered (gate-parent-job.sh redact): the end of the output here, the result files for the record and the upload.
           redact() { bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" redact "$@"; }
