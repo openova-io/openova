@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T12:45:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-30T14:30:12Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,9 +307,15 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-30T14:23 | [#11838](https://github.com/openova-io/openova/pull/11838) | #7087 | docs(plan): a row for the Gateway that two Kustomizations re |
+| 2026-12-30T13:41 | [#11833](https://github.com/openova-io/openova/pull/11833) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
+| 2026-12-30T13:22 | [#11831](https://github.com/openova-io/openova/pull/11831) | #7087 | docs(plan): the tickets of FND-656, FND-665 and FND-668 |
+| 2026-12-30T13:02 | [#11826](https://github.com/openova-io/openova/pull/11826) | #7087 | docs(plan): CTL-639 also covers a planned move that replaces |
+| 2026-12-30T12:51 | [#11825](https://github.com/openova-io/openova/pull/11825) | #7087 | docs(protocol): the summary of the delivery process is its o |
 | 2026-12-30T12:20 | [#11821](https://github.com/openova-io/openova/pull/11821) | #7087 | docs(protocol): the delivery process in one page, at the hea |
 | 2026-12-30T12:01 | [#11813](https://github.com/openova-io/openova/pull/11813) | #7087 | docs(protocol): how a task is delivered, from an issue to a  |
 | 2026-12-30T11:49 | [#11811](https://github.com/openova-io/openova/pull/11811) | #7087 | docs(plan): rows for the repair of the check and delivery pi |
+| 2026-12-30T13:14 | [#11810](https://github.com/openova-io/openova/pull/11810) | #7087 | fix(ci-runner): the mesh test and the registry drain are ins |
 | 2026-12-30T11:27 | [#11807](https://github.com/openova-io/openova/pull/11807) | #7087 | docs(plan): drop 17 not-started rows that no user would noti |
 | 2026-12-30T10:39 | [#11806](https://github.com/openova-io/openova/pull/11806) | #7087 | fix(guards): the wait of an Organization's change for the ch |
 | 2026-12-30T11:26 | [#11805](https://github.com/openova-io/openova/pull/11805) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
@@ -331,12 +337,6 @@ flowchart LR
 | 2026-12-30T05:18 | [#11783](https://github.com/openova-io/openova/pull/11783) | #7087 | fix(acceptance): the check of the secret store's seal accept |
 | 2026-12-30T04:01 | [#11782](https://github.com/openova-io/openova/pull/11782) | #7087 | docs(plan): rows for an Organization's address that is set o |
 | 2026-12-30T05:17 | [#11781](https://github.com/openova-io/openova/pull/11781) | #7087 | fix(continuum,sso): a move of the Primary starts at once, an |
-| 2026-12-30T09:40 | [#11780](https://github.com/openova-io/openova/pull/11780) | #7087 | fix(services): a customer who pays is charged once and gets  |
-| 2026-12-30T04:45 | [#11779](https://github.com/openova-io/openova/pull/11779) | #7087 | fix(sign-in): a member of an Organization opens the agent wo |
-| 2026-12-30T03:01 | [#11778](https://github.com/openova-io/openova/pull/11778) | #7087 | docs(plan): rows for the firewall's front before it is switc |
-| 2026-12-30T05:23 | [#11777](https://github.com/openova-io/openova/pull/11777) | #7087 | fix(continuum): the leases of a move have a branch of their  |
-| 2026-12-30T02:11 | [#11776](https://github.com/openova-io/openova/pull/11776) | #7087 | docs(plan): rows for six faults that the acceptance suite's  |
-| 2026-12-30T03:49 | [#11775](https://github.com/openova-io/openova/pull/11775) | #7087 | fix(sovereign): Applications, compliance pages and a new Org |
 
 ---
 
