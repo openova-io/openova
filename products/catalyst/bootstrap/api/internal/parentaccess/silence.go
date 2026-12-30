@@ -19,9 +19,12 @@ import (
 //   - a call, in the first reading that sees one. Without it a call that was
 //     seen would be forgotten with the log.
 //
+// A call is the parent's only when it carried the parent's valid signature. What
+// anybody else sends to the same routes leaves nothing here.
+//
 // They are written by the console API alone, with the right it already has on
 // that record, and once: an entry that counts is never written over, but by the
-// first call that was let in after calls that were all refused. An entry that is
+// first call that was let in after calls that were not. An entry that is
 // not whole, or is of another release, counts for nothing. A reading that does
 // not itself show the silence writes none, so Out is never made of what is not
 // known. A call that no reading saw before its log was gone is not known either.
@@ -42,7 +45,7 @@ const settleLimit = 6 * time.Hour
 type Silence struct {
 	Since string `json:"since"`
 	Until string `json:"until"`
-	// Count is how many calls it refused in that time.
+	// Count is how many calls it refused or could not serve in that time.
 	Count int `json:"count"`
 }
 
@@ -73,7 +76,7 @@ type Called struct {
 	// Last is the time of the last call seen then.
 	Last  string `json:"last"`
 	Count int    `json:"count"`
-	// Accepted are those of Count that the API did not refuse.
+	// Accepted are those of Count that the API answered with success.
 	Accepted int `json:"accepted"`
 }
 

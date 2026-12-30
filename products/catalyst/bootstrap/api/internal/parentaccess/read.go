@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"slices"
 	"strconv"
 	"time"
 
@@ -19,6 +18,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
 )
 
 const (
@@ -61,19 +62,11 @@ const (
 // addresses the parent reaches the installation's cloud from.
 var unitInputs = map[string]string{"provisioner-access": "provisioner_cidrs"}
 
-// Routes are the routes of the API that only the parent calls (parentcall). The
-// hand-over sign-in is not one of them: a person's browser opens it with a
-// token that the parent signed, and from the release on it answers 401.
-var Routes = []string{
-	"/api/v1/internal/deployments/import",
-	"/api/v1/internal/jobs/import",
-	"/api/v1/handover/tofu-archive",
-	"/api/v1/sovereign/secondary-kubeconfig",
-}
-
 // accessLine is a line of the API's access log (cmd/api, pathOnlyLogEntry) as
-// the kubelet gives it with timestamps.
-var accessLine = regexp.MustCompile(`^(\S+) .*\bINFO http method=\S+ path=(\S+) .*\bstatus=(\d+)`)
+// the kubelet gives it with timestamps. It says how long the log covers and
+// nothing about the parent: the routes that the parent calls stand on a public
+// address, and their access lines may be anybody's.
+var accessLine = regexp.MustCompile(`^(\S+) .*\bINFO http method=\S+ path=\S+ .*\bstatus=\d+`)
 
 // record is the part of the cutover's record that the facts rest on.
 type record struct {
@@ -344,14 +337,15 @@ func (r reader) rows(ctx context.Context) Rows {
 	return out
 }
 
-// requests counts the parent's calls in the log. Where the log goes back to the
+// requests counts the parent's calls in the log: the calls that carried its
+// signature (parentcall.ReadLine), and no others. Where the log goes back to the
 // release and shows its silence for Window, it also gives that silence.
 func (r reader) requests(ctx context.Context) (Requests, *Silence) {
 	if r.rec.since.IsZero() {
 		return Requests{Fact: r.fact(NotRead, "the cutover's record does not say when it began")}, nil
 	}
 	out := Requests{Since: stamp(r.rec.since), Released: r.rec.released}
-	const what = "the access log of the API"
+	const what = "the log of the API"
 	pods, err := r.core.CoreV1().Pods(apiNS).List(ctx, metav1.ListOptions{LabelSelector: apiSelector})
 	if err != nil {
 		out.Fact = r.notRead(what, err)
@@ -388,7 +382,7 @@ func (r reader) requests(ctx context.Context) (Requests, *Silence) {
 	}
 	switch covered := log.last.Sub(r.rec.since); {
 	case out.Accepted > 0:
-		out.Fact = r.fact(In, fmt.Sprintf("the parent called %d time(s), last at %s", out.Accepted, out.Last))
+		out.Fact = r.fact(In, fmt.Sprintf("the parent was let in %d time(s), its last call was at %s", out.Accepted, out.Last))
 	case !r.rec.released:
 		out.Fact = r.fact(In, "the parent has not been released yet")
 	case log.first.IsZero():
@@ -456,7 +450,7 @@ func (r reader) log(ctx context.Context, pod string, previous bool) (span, error
 }
 
 // count reads the log line by line; it never holds the whole of it. The parent's
-// requests count from since on; the times are of the whole of what was read.
+// signed calls count from since on; the times are of the whole of what was read.
 func count(log io.Reader, since time.Time) (span, error) {
 	var s span
 	in := bufio.NewReaderSize(log, 64*1024)
@@ -471,6 +465,13 @@ func count(log io.Reader, since time.Time) (span, error) {
 		if s.began.IsZero() {
 			word, _, _ := bytes.Cut(line, []byte(" "))
 			s.began, _ = time.Parse(time.RFC3339Nano, string(word))
+		}
+		if c, ok := parentcall.ReadLine(line); ok && !long && !c.At.Before(since) {
+			s.calls++
+			s.lastCall = c.At
+			if c.Outcome == parentcall.LetIn {
+				s.accepted++
+			}
 		}
 		m := accessLine.FindSubmatch(line)
 		for long && err == nil { // the rest of a line longer than the buffer
@@ -487,13 +488,5 @@ func count(log io.Reader, since time.Time) (span, error) {
 			s.first = at
 		}
 		s.last = at
-		if at.Before(since) || !slices.Contains(Routes, string(m[2])) {
-			continue
-		}
-		s.calls++
-		s.lastCall = at
-		if code := string(m[3]); code != "401" && code != "403" {
-			s.accepted++
-		}
 	}
 }

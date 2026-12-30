@@ -80,8 +80,9 @@ type PullSecrets struct {
 	Names  []string `json:"names"`
 }
 
-// Requests counts the requests on the routes that only the parent calls, in
-// the access log of the region's API. The log begins with the API's container
+// Requests counts the calls that carried the parent's valid signature, in the
+// log of the region's API (parentcall.ReadLine). A call without it is nobody's
+// call and is not counted. The log begins with the API's container
 // and is cut when it grows long: CoveredFrom and CoveredTo say what it held.
 // Where the container was started again after the release, the log of the one
 // before it is read too, while the kubelet has it.
@@ -97,7 +98,8 @@ type Requests struct {
 	CoveredFrom string `json:"coveredFrom,omitempty"`
 	CoveredTo   string `json:"coveredTo,omitempty"`
 	Count       int    `json:"count"`
-	// Accepted are those of Count that the API did not refuse.
+	// Accepted are those of Count that the API answered with success. The
+	// others were refused, or not served because of a fault of the API.
 	Accepted int    `json:"accepted"`
 	Last     string `json:"last,omitempty"`
 	// Called is the first call seen after the release, as the cutover's record

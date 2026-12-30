@@ -86,11 +86,11 @@ describe('ParentAccessPanel', () => {
     show(report({ regions: [region('first', true), region('second', false, { requests })] }))
     expect(stateWord()).toBe('Out')
     const said = screen.getByTestId('parent-access-region-second').textContent
-    expect(said).toMatch(/no call was let in from .+, proven until .+ \(2 refused\); since then: /)
+    expect(said).toMatch(/no call was let in from .+, proven until .+ \(2 refused or not served\); since then: /)
     expect(said).toContain(words)
   })
 
-  it('says that a call on record keeps the parent in, and tells of a refused one', () => {
+  it('says that a call on record keeps the parent in, and tells of one that was not let in', () => {
     const called = (accepted: number) => ({ since: T, last: '2030-01-01T10:20:00Z', count: 1, accepted })
     const second = (requests: object) => report({ regions: [region('first', true), region('second', false, { requests: { ...region('x', false).requests, ...requests } })] })
     show(second({ state: 'in', why: 'the parent called and was let in 1 time(s)', called: called(1) }))
@@ -99,7 +99,7 @@ describe('ParentAccessPanel', () => {
     cleanup()
     show(second({ called: called(0) }))
     expect(stateWord()).toBe('Out')
-    expect(screen.getByTestId('parent-access-region-second').textContent).toMatch(/; the cutover's record keeps 1 refused call\(s\) of the parent, the last on .+2030/)
+    expect(screen.getByTestId('parent-access-region-second').textContent).toMatch(/; the cutover's record keeps 1 call\(s\) of the parent that were refused or not served, the last on .+2030/)
     cleanup()
     show(second({ called: called(1) }))
     expect(stateWord()).toBe('In')

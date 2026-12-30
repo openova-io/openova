@@ -24,7 +24,7 @@ func calls(since, last time.Time, count, accepted int) string {
 // and holds after the log is gone.
 func TestTheSilenceIsWrittenOnceAndHolds(t *testing.T) {
 	w := newWorld(t)
-	w.b.log += call(ago(1), Routes[2], 401)
+	w.b.log += call(ago(1), routes[2], 401)
 	rep := w.report(t)
 	want := entry(stamp(ago(30)), stamp(ago(1)), 1)
 	if w.writes != 3 || w.status[silenceKey+"rb"] != want || w.status[silenceKey+"ra"] == "" {
@@ -46,7 +46,7 @@ func TestTheSilenceIsWrittenOnceAndHolds(t *testing.T) {
 		t.Errorf("what came after the proof is not known, and the report says %+v", q.SinceThen)
 	}
 	// The proof does not outweigh a call that was let in.
-	w.b.log += call(ago(0).Add(40*time.Second), Routes[0], 201)
+	w.b.log += call(ago(0).Add(40*time.Second), routes[0], 201)
 	if q := w.report(t).Regions[1].Requests; q.State != In || q.SinceThen.State != In {
 		t.Errorf("a call after the proof: %+v", q)
 	}

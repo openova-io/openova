@@ -35,7 +35,7 @@ function sentence(fact: AccessFact, out: string, inside: string): string {
   return fact.why ?? (fact.state === 'in' ? inside : 'it was not read')
 }
 
-const refused = (n: number): string => (n > 0 ? ` (${n} refused)` : '')
+const refused = (n: number): string => (n > 0 ? ` (${n} refused or not served)` : '')
 
 /** What stands behind "out" for the calls: the present log, or the proof on record and the time after it. */
 function silence(q: RequestsFact): string {
@@ -44,10 +44,10 @@ function silence(q: RequestsFact): string {
   return `no call was let in from ${when(q.since)}, proven until ${when(q.proof.until)}${refused(q.proof.count)}; since then: ${then}`
 }
 
-/** A refused call on record that the present log and the proof no longer show. */
+/** A call on record that was not let in and that the present log and the proof no longer show. */
 function recorded(q: RequestsFact): string {
   if (!q.called || q.state === 'in' || q.count > 0) return ''
-  return `; the cutover's record keeps ${q.called.count} refused call(s) of the parent, the last on ${when(q.called.last)}`
+  return `; the cutover's record keeps ${q.called.count} call(s) of the parent that were refused or not served, the last on ${when(q.called.last)}`
 }
 
 function Row({ name, fact, children }: { name: string; fact: AccessFact; children: string }) {

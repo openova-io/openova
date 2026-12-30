@@ -11,7 +11,8 @@
 // route answers 401 to everything else before a byte of the body is read. After
 // the release of the Sovereign the parent's token opens none of them
 // (internal/released): that gate is asked before the body is read and again
-// after it, and only then does the handler see the request.
+// after it, and only then does the handler see the request. Each call with a
+// valid token leaves one line in the API's log, whatever its answer (line.go).
 package parentcall
 
 import (
@@ -141,26 +142,32 @@ func (v Verifier) Only(purpose Purpose) func(http.Handler) http.Handler {
 					"the token is not a valid token of the parent for this route", err)
 				return
 			}
-			if !v.open(w, r, purpose) {
-				return
-			}
-			body, err := readBody(w, r)
-			if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
-				v.refuse(w, r, purpose, http.StatusRequestEntityTooLarge, "body-too-large",
-					fmt.Sprintf("the body of this call may hold %d bytes", tooLarge.Limit), err)
-				return
-			} else if err != nil {
-				v.refuse(w, r, purpose, http.StatusRequestTimeout, "body-incomplete",
-					"the body did not arrive in time: repeat the call", err)
-				return
-			}
-			if !v.open(w, r, purpose) {
-				return
-			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			next.ServeHTTP(w, r)
+			v.signed(w, r, func(w http.ResponseWriter) { v.pass(w, r, purpose, next) })
 		})
 	}
+}
+
+// pass gives a call of the parent to next while the parent may still act here:
+// before its body is read and after it.
+func (v Verifier) pass(w http.ResponseWriter, r *http.Request, purpose Purpose, next http.Handler) {
+	if !v.open(w, r, purpose) {
+		return
+	}
+	body, err := readBody(w, r)
+	if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
+		v.refuse(w, r, purpose, http.StatusRequestEntityTooLarge, "body-too-large",
+			fmt.Sprintf("the body of this call may hold %d bytes", tooLarge.Limit), err)
+		return
+	} else if err != nil {
+		v.refuse(w, r, purpose, http.StatusRequestTimeout, "body-incomplete",
+			"the body did not arrive in time: repeat the call", err)
+		return
+	}
+	if !v.open(w, r, purpose) {
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	next.ServeHTTP(w, r)
 }
 
 // open asks whether the parent may still act here and refuses the call when it

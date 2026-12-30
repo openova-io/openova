@@ -47,8 +47,13 @@ func newTruthWorld() *truthWorld {
 	line := func(ago time.Duration, path, status string) string {
 		return now.Add(-ago).Format(time.RFC3339Nano) + " x INFO http method=GET path=" + path + " proto=HTTP/1.1 status=" + status + " bytes=2\n"
 	}
-	log := line(50*time.Minute, "/healthz", "200") + line(40*time.Minute, parentSilentRoutes[0], "200") +
-		line(30*time.Minute, parentSilentRoutes[0], "401") + line(time.Minute, "/healthz", "200")
+	signed := func(ago time.Duration, status int, outcome string) string {
+		return now.Add(-ago).Format(time.RFC3339Nano) + " " + signedLine(parentRoute, status, outcome) + "\n"
+	}
+	// Of the parent are the two signed calls; the 405, the 201 and the 503 in the
+	// access lines are anybody's.
+	log := line(50*time.Minute, "/healthz", "200") + line(45*time.Minute, parentRoute, "405") + line(44*time.Minute, parentRoute, "201") + line(43*time.Minute, parentRoute, "503") +
+		signed(40*time.Minute, 200, "let-in") + signed(30*time.Minute, 503, "not-served") + line(time.Minute, "/healthz", "200")
 	w.logs = map[string]string{}
 	w.accounts = map[string]string{}
 	w.peer = "secret/handover-peer-token\n"

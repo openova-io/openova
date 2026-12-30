@@ -83,6 +83,7 @@ func newParentThatIsASovereign(t *testing.T, parentJWK []byte, mode string) (s *
 		}
 	}
 	d := goldenDeps()
+	d.log = s.log.logger()
 	clusters, err := k8scache.NewFactory(k8scache.Config{Logger: d.log, Registry: kinds})
 	if err != nil {
 		t.Fatal(err)

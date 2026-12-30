@@ -2,6 +2,7 @@ package parentaccess
 
 import (
 	"maps"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -17,12 +18,13 @@ func TestASeenCallOutlivesTheLog(t *testing.T) {
 		state    string
 		accepted int
 	}{
-		"let in":                   {[]string{call(ago(2), Routes[0], 201)}, calls(ago(30), ago(2), 1, 1), In, 1},
-		"failed inside":            {[]string{call(ago(2), Routes[0], 500)}, calls(ago(30), ago(2), 1, 1), In, 1},
-		"refused":                  {[]string{call(ago(2), Routes[3], 401)}, calls(ago(30), ago(2), 1, 0), Out, 0},
-		"refused, then let in":     {[]string{call(ago(3), Routes[3], 401), call(ago(2), Routes[0], 201)}, calls(ago(30), ago(2), 2, 1), In, 1},
-		"let in, then refused":     {[]string{call(ago(3), Routes[0], 201), call(ago(2), Routes[3], 401)}, calls(ago(30), ago(3), 1, 1), In, 1},
-		"let in, then let in more": {[]string{call(ago(3), Routes[0], 201), call(ago(2), Routes[0], 201)}, calls(ago(30), ago(3), 1, 1), In, 1},
+		"let in":                   {[]string{call(ago(2), routes[0], 201)}, calls(ago(30), ago(2), 1, 1), In, 1},
+		"failed inside":            {[]string{call(ago(2), routes[0], 500)}, calls(ago(30), ago(2), 1, 0), Out, 0},
+		"not served, then let in":  {[]string{call(ago(3), routes[0], 503), call(ago(2), routes[0], 201)}, calls(ago(30), ago(2), 2, 1), In, 1},
+		"refused":                  {[]string{call(ago(2), routes[3], 401)}, calls(ago(30), ago(2), 1, 0), Out, 0},
+		"refused, then let in":     {[]string{call(ago(3), routes[3], 401), call(ago(2), routes[0], 201)}, calls(ago(30), ago(2), 2, 1), In, 1},
+		"let in, then refused":     {[]string{call(ago(3), routes[0], 201), call(ago(2), routes[3], 401)}, calls(ago(30), ago(3), 1, 1), In, 1},
+		"let in, then let in more": {[]string{call(ago(3), routes[0], 201), call(ago(2), routes[0], 201)}, calls(ago(30), ago(3), 1, 1), In, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
@@ -46,6 +48,36 @@ func TestASeenCallOutlivesTheLog(t *testing.T) {
 			}
 			if w.writes != writes {
 				t.Errorf("%d writes by a reading that saw nothing new", w.writes-writes)
+			}
+		})
+	}
+}
+
+// The parent's routes stand on a public address. What anybody sends there leaves
+// no record and changes no headline, also when the API is replaced afterwards;
+// so does the call of a child's region on an installation that is itself a
+// parent, which the same route answers with 201.
+func TestAStrangersRequestLeavesNothing(t *testing.T) {
+	for name, line := range map[string]string{
+		"GET answered 405":                        anybody(ago(2), http.MethodGet, routes[0], 405),
+		"POST without a login, 401":               anybody(ago(2), http.MethodPost, routes[0], 401),
+		"the parent's key could not be read, 503": anybody(ago(2), http.MethodPost, routes[0], 503),
+		"a child's region, 201":                   anybody(ago(2), http.MethodPost, routes[3], 201),
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.report(t) // the silence is on record before it
+			kept := maps.Clone(w.status)
+			w.b.log += line
+			for range 2 {
+				rep := w.report(t)
+				if q := rep.Regions[1].Requests; rep.State != Out || q.State != Out || q.Count != 0 || q.Called != nil {
+					t.Errorf("headline %s; %+v", rep.State, q)
+				}
+				w.b.log = quietLog(ago(0), 0) // the API is replaced
+			}
+			if !maps.Equal(kept, w.status) {
+				t.Errorf("on record %v, before %v", w.status, kept)
 			}
 		})
 	}
@@ -84,7 +116,7 @@ func TestWhatIsNoRecordedCall(t *testing.T) {
 	t.Run("before the release", func(t *testing.T) {
 		w := newWorld(t)
 		delete(w.status, releaseStep+"result")
-		w.b.log += call(ago(1), Routes[0], 201)
+		w.b.log += call(ago(1), routes[0], 201)
 		if q := w.report(t).Regions[1].Requests; q.Count != 1 || q.Called != nil || w.writes != 0 {
 			t.Errorf("%+v, %d writes", q, w.writes)
 		}
@@ -92,7 +124,7 @@ func TestWhatIsNoRecordedCall(t *testing.T) {
 	t.Run("the record takes no write", func(t *testing.T) {
 		w := newWorld(t)
 		w.refuse = true
-		w.b.log += call(ago(1), Routes[0], 201)
+		w.b.log += call(ago(1), routes[0], 201)
 		if q := w.report(t).Regions[1].Requests; q.State != In || q.Called != nil {
 			t.Errorf("%+v", q)
 		}
@@ -117,7 +149,7 @@ func TestTwoRegionsWithOneNameShareNoProof(t *testing.T) {
 	if q := w.report(t).Regions[1].Requests; q.State != NotRead || q.Proof != nil || !maps.Equal(kept, w.status) {
 		t.Errorf("%+v, on record %v", q, w.status)
 	}
-	w.b.log += call(ago(1), Routes[0], 201)
+	w.b.log += call(ago(1), routes[0], 201)
 	w.report(t)
 	w.b.log = quietLog(ago(0), 0)
 	if rep := w.report(t); rep.State != In || rep.Regions[1].Requests.State != In {
@@ -143,10 +175,10 @@ func TestTheLogOfTheContainerBefore(t *testing.T) {
 		"the kubelet has none":                   {"", after, NotRead, start.Add(5 * time.Second), 0},
 		"the one before began after it too":      {quietLog(ago(28), 3), after, NotRead, ago(28), 0},
 		"the present one was cut":                {before, quietLog(ago(20), 19), NotRead, ago(20), 0},
-		"a call in the one before":               {before + call(ago(26), Routes[0], 201), after, In, ago(31), 1},
-		"a refused call in the one before":       {before + call(ago(26), Routes[0], 401), after, Out, ago(31), 1},
-		"a call before, and the present was cut": {before + call(ago(26), Routes[0], 201), quietLog(ago(20), 19), In, ago(20), 1},
-		"calls in both":                          {before + call(ago(26), Routes[0], 401), after + call(ago(0), Routes[0], 401), Out, ago(31), 2},
+		"a call in the one before":               {before + call(ago(26), routes[0], 201), after, In, ago(31), 1},
+		"a refused call in the one before":       {before + call(ago(26), routes[0], 401), after, Out, ago(31), 1},
+		"a call before, and the present was cut": {before + call(ago(26), routes[0], 201), quietLog(ago(20), 19), In, ago(20), 1},
+		"calls in both":                          {before + call(ago(26), routes[0], 401), after + call(ago(0), routes[0], 401), Out, ago(31), 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
@@ -159,7 +191,7 @@ func TestTheLogOfTheContainerBefore(t *testing.T) {
 	}
 	// Started again before the release: the present log goes back to it alone.
 	w := newWorld(t)
-	w.b.started, w.b.before = ago(31), call(ago(20), Routes[0], 201)
+	w.b.started, w.b.before = ago(31), call(ago(20), routes[0], 201)
 	if q := w.report(t).Regions[1].Requests; q.State != Out || q.Count != 0 {
 		t.Errorf("%+v", q)
 	}

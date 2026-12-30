@@ -19,7 +19,7 @@ export interface RequestsFact extends AccessFact {
   since?: string
   coveredFrom?: string
   coveredTo?: string
-  count: number // refused ones too
+  count: number // the parent's signed calls, also those refused or not served
   last?: string
   called?: { last?: string; count: number; accepted: number } // the first call on record; it outlives the log
   proof?: { until: string; count: number } // the silence as it is on record

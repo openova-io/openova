@@ -307,7 +307,7 @@ func (c accessTruthCheck) requests(ctx context.Context, first, region kube.Regio
 			continue
 		}
 		count++
-		if p.status != "401" && p.status != "403" {
+		if p.letIn {
 			accepted++
 		}
 	}

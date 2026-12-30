@@ -25,10 +25,12 @@ import (
 //     standing loops for it (holds.standingLoops, read from the parent's one
 //     list of them) as 0. A report without the count fails: a count that was
 //     not made is no zero.
-//  2. In every region, the access log of catalyst-api holds no request on a
-//     route that only the parent calls (parentSilentRoutes) from the end of
-//     the hand-over exports (parentSilentSettle after the hand-over) on, and
-//     that log covers at least parentSilentWindow there. A log that covers
+//  2. In every region, the log of catalyst-api holds no call that carried the
+//     parent's valid signature (signedParentCall) from the end of the
+//     hand-over exports (parentSilentSettle after the hand-over) on, whatever
+//     its answer was. What anybody else sends to the same public routes is
+//     not the parent's and is not judged. The access lines of that log cover
+//     at least parentSilentWindow there. A log that covers
 //     less, or holds no access-log line at all, fails: silence that was not
 //     observed is no silence.
 //
@@ -48,21 +50,9 @@ const (
 	parentSilentWindow = 10 * time.Minute
 )
 
-// parentSilentRoutes are the routes of a Sovereign's catalyst-api that only
-// the parent calls: the deployment record, the jobs, the tofu archive and
-// the kubeconfigs of the other regions (deployment_handover_export.go,
-// jobs_handover_export.go, tofu_archive_handover_export.go, handover.go,
-// retrycall.go).
-var parentSilentRoutes = []string{
-	"/api/v1/internal/deployments/import",
-	"/api/v1/internal/jobs/import",
-	"/api/v1/handover/tofu-archive",
-	"/api/v1/sovereign/secondary-kubeconfig",
-}
-
 // parentSilentAccess is an access-log line of catalyst-api (cmd/api/main.go,
 // pathOnlyLogEntry.Write) as kubectl logs --timestamps prints it.
-var parentSilentAccess = regexp.MustCompile(`^(\S+) .*\bINFO http method=(\S+) path=(\S+) .*\bstatus=(\d+)`)
+var parentSilentAccess = regexp.MustCompile(`^(\S+) .*\bINFO http method=\S+ path=\S+ .*\bstatus=\d+`)
 
 // ParentCustody is what the check reads of the parent's custody report.
 type ParentCustody struct {
@@ -191,20 +181,42 @@ func (c parentSilentCheck) silent(ctx context.Context, region kube.Region, hande
 	return nil
 }
 
-// parentRequest is a request on a route that only the parent calls.
+// parentRequest is a call that carried the parent's valid signature.
 type parentRequest struct {
-	at           time.Time
-	status, line string
+	at    time.Time
+	letIn bool
+	line  string // time, route, status and outcome
 }
 
-// accessLogView is what the access log of catalyst-api holds.
+// signedParentCall reads the one line that catalyst-api writes for a call of
+// the parent (internal/parentcall/line.go; that package cannot be imported
+// from here). Both readers are held to the same lines, that package's
+// testdata/signed-call-lines.json. Every other line is no call of the parent.
+func signedParentCall(line []byte) (parentRequest, bool) {
+	stamp, rest, _ := bytes.Cut(line, []byte(" "))
+	if !bytes.HasPrefix(rest, []byte("{")) {
+		return parentRequest{}, false
+	}
+	var l struct {
+		Msg, Caller, Route, Outcome string
+		Status                      int
+	}
+	if json.Unmarshal(rest, &l) != nil || l.Msg != "signed call of the parent" || l.Caller != "parent" {
+		return parentRequest{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, string(stamp))
+	return parentRequest{at: at, letIn: l.Outcome == "let-in", line: fmt.Sprintf("%s %s %d %s", stamp, l.Route, l.Status, l.Outcome)}, err == nil
+}
+
+// accessLogView is what the log of catalyst-api holds: how long its access
+// lines cover, and the parent's calls.
 type accessLogView struct {
 	first, last time.Time
 	lines       int
 	parent      []parentRequest
 }
 
-// accessLog reads the access log of catalyst-api in region from from on.
+// accessLog reads the log of catalyst-api in region from from on.
 func (c parentSilentCheck) accessLog(ctx context.Context, region kube.Region, from time.Time) (accessLogView, error) {
 	var v accessLogView
 	out, err := c.kubectl(region, ctx, nil, "-n", parentSilentNS, "logs", "deploy/catalyst-api", "-c", parentSilentContainer,
@@ -215,6 +227,10 @@ func (c parentSilentCheck) accessLog(ctx context.Context, region kube.Region, fr
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
+		if p, ok := signedParentCall(sc.Bytes()); ok && !p.at.Before(from) {
+			v.parent = append(v.parent, p)
+			continue
+		}
 		m := parentSilentAccess.FindStringSubmatch(sc.Text())
 		if m == nil {
 			continue
@@ -227,11 +243,6 @@ func (c parentSilentCheck) accessLog(ctx context.Context, region kube.Region, fr
 			v.first = at
 		}
 		v.last, v.lines = at, v.lines+1
-		for _, route := range parentSilentRoutes {
-			if m[3] == route {
-				v.parent = append(v.parent, parentRequest{at: at, status: m[4], line: fmt.Sprintf("%s %s %s %s", m[1], m[2], m[3], m[4])})
-			}
-		}
 	}
 	if err := sc.Err(); err != nil {
 		return v, fmt.Errorf("the access log of catalyst-api cannot be read: %w", err)

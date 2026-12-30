@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -52,8 +51,25 @@ func quietLog(from time.Time, minutes int, extra ...string) string {
 	return b.String() + strings.Join(extra, "")
 }
 
+// routes are the four that the parent calls at the hand-over.
+var routes = []string{
+	"/api/v1/internal/deployments/import",
+	"/api/v1/internal/jobs/import",
+	"/api/v1/handover/tofu-archive",
+	"/api/v1/sovereign/secondary-kubeconfig",
+}
+
+// call is what the API writes for a call with the parent's signature: its access
+// line and the signed one.
 func call(at time.Time, path string, status int) string {
-	return fmt.Sprintf("%s %s INFO http method=POST path=%s proto=HTTP/1.1 status=%d bytes=30\n", at.Format(time.RFC3339Nano), at.Format("2006/01/02 15:04:05"), path, status)
+	outcome := map[int]parentcall.Outcome{2: parentcall.LetIn, 4: parentcall.Refused, 5: parentcall.NotServed}[status/100]
+	return fmt.Sprintf(`%s {"level":"INFO","msg":%q,"caller":"parent","route":%q,"status":%d,"outcome":%q}`+"\n", at.Format(time.RFC3339Nano), parentcall.LineMessage, path, status, outcome) +
+		anybody(at, http.MethodPost, path, status)
+}
+
+// anybody is the access line of a request that carried no signature of the parent.
+func anybody(at time.Time, method, path string, status int) string {
+	return fmt.Sprintf("%s %s INFO http method=%s path=%s proto=HTTP/1.1 status=%d bytes=30\n", at.Format(time.RFC3339Nano), at.Format("2006/01/02 15:04:05"), method, path, status)
 }
 
 func dropped(at, written time.Time) map[string]any {
@@ -255,15 +271,26 @@ func TestReport(t *testing.T) {
 			w.b.vars["ORIGIN_REGISTRY_HOST"], w.b.vars["SOVEREIGN_CONSUME"], w.b.secret = "", "local", map[string]any{"name": "pull"}
 		}, Out, nil},
 		{"nothing names the origin", func(w *world) { delete(w.b.vars, "ORIGIN_REGISTRY_HOST") }, NotRead, nil},
-		{"the parent called after the release", func(w *world) { w.b.log += call(at(-1), Routes[1], 201) }, In, func(r *Report) (any, any) {
+		{"the parent called after the release", func(w *world) { w.b.log += call(at(-1), routes[1], 201) }, In, func(r *Report) (any, any) {
 			q := r.Regions[1].Requests
 			return fmt.Sprint(q.Count, q.Accepted, " ", q.Last, " ", q.Released), "1 1 2026-12-06T12:59:00Z true"
 		}},
-		{"a failed call of the parent is a call", func(w *world) { w.b.log += call(at(-1), Routes[0], 500) }, In, nil},
-		{"a refused call is counted and lets nobody in", func(w *world) { w.b.log += call(at(-1), Routes[3], 401) }, Out, func(r *Report) (any, any) {
+		{"a call that failed inside is counted and lets nobody in", func(w *world) {
+			w.b.log += call(at(-1), routes[0], 500) + call(at(-1), routes[0], 503)
+		}, Out, func(r *Report) (any, any) {
+			return fmt.Sprint(r.Regions[1].Requests.Count, r.Regions[1].Requests.Accepted), "2 0"
+		}},
+		{"what anybody sends to the parent's routes is no call of the parent", func(w *world) {
+			for _, route := range routes {
+				w.b.log += anybody(at(-1), http.MethodGet, route, 405) + anybody(at(-1), http.MethodPost, route, 401) + anybody(at(-1), http.MethodPost, route, 503)
+			}
+		}, Out, func(r *Report) (any, any) {
+			return fmt.Sprint(r.Regions[1].Requests.Count, " ", r.Regions[1].Requests.Last), "0 "
+		}},
+		{"a refused call is counted and lets nobody in", func(w *world) { w.b.log += call(at(-1), routes[3], 401) }, Out, func(r *Report) (any, any) {
 			return fmt.Sprint(r.Regions[1].Requests.Count, r.Regions[1].Requests.Accepted), "1 0"
 		}},
-		{"a call before the release is not counted", func(w *world) { w.b.log = call(at(-31), Routes[0], 201) + w.b.log }, Out, nil},
+		{"a call before the release is not counted", func(w *world) { w.b.log = call(at(-31), routes[0], 201) + w.b.log }, Out, nil},
 		{"a line longer than the buffer is passed over", func(w *world) { w.b.log = strings.Repeat("x", 200_000) + "\n" + w.b.log }, Out, nil},
 		{"the log covers too little", func(w *world) {
 			w.status[releaseStep+"finishedAt"] = stamp(at(-9))
@@ -271,7 +298,7 @@ func TestReport(t *testing.T) {
 			return r.Regions[1].Requests.Why, "the log covers 8m0s since the release, less than 10m0s"
 		}},
 		{"the log begins after the release", func(w *world) { w.b.log = quietLog(at(-12), 11) }, NotRead, func(r *Report) (any, any) {
-			return r.Regions[1].Requests.Why, "the access log of the API begins at 2026-12-06T12:48:00Z, after the release at 2026-12-06T12:30:00Z: what came between is not known"
+			return r.Regions[1].Requests.Why, "the log of the API begins at 2026-12-06T12:48:00Z, after the release at 2026-12-06T12:30:00Z: what came between is not known"
 		}},
 		{"the log ends before the release", func(w *world) { w.b.log = quietLog(at(-45), 5) }, NotRead, nil},
 		{"the log is empty", func(w *world) { w.b.log = "" }, NotRead, nil},
@@ -388,20 +415,5 @@ func TestAHangingRegionIsNotRead(t *testing.T) {
 	close(a.hang)
 	if rep.State != NotRead || len(rep.NotRead) != 1 || rep.EgressHold.NotRead == "" {
 		t.Errorf("a reading that has not ended says %+v", rep)
-	}
-}
-
-// The routes of the report are the ones that parentcall guards.
-func TestRoutesAreTheParentsCalls(t *testing.T) {
-	for _, p := range []parentcall.Purpose{parentcall.TofuArchive, parentcall.DeploymentsImport, parentcall.JobsImport, parentcall.SecondaryKubeconfig} {
-		words := strings.Split(strings.TrimPrefix(string(p), "handover-"), "-")
-		if !slices.ContainsFunc(Routes, func(route string) bool {
-			return strings.Contains(route, words[0]) && strings.Contains(route, words[1])
-		}) {
-			t.Errorf("no route of the report is the parent's call %s", p)
-		}
-	}
-	if len(Routes) != 4 {
-		t.Errorf("%d routes for 4 calls", len(Routes))
 	}
 }

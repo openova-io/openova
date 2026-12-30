@@ -2,6 +2,7 @@ package suite
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -78,8 +79,49 @@ func (w *parentSilentWorld) run(t *testing.T) *runner {
 	return r
 }
 
+const parentRoute = "/api/v1/sovereign/secondary-kubeconfig"
+
+// signedLine is what catalyst-api writes for a signed call of the parent.
+func signedLine(route string, status int, outcome string) string {
+	return fmt.Sprintf(`{"time":"2026-12-06T12:40:01Z","level":"INFO","msg":"signed call of the parent","caller":"parent","route":%q,"status":%d,"outcome":%q}`, route, status, outcome)
+}
+
+// TestSignedParentCallReadsTheLinesOfTheAPI: this module cannot import the
+// API's reader, so both are held to one file of lines, and the API's writer too.
+func TestSignedParentCallReadsTheLinesOfTheAPI(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../products/catalyst/bootstrap/api/internal/parentcall/testdata/signed-call-lines.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines struct {
+		Calls []struct {
+			Name, Line, Route, Outcome string
+			At                         time.Time
+			Status                     int
+		}
+		NoCalls []struct{ Name, Line string } `json:"no_calls"`
+	}
+	if err := json.Unmarshal(raw, &lines); err != nil || len(lines.Calls) < 3 || len(lines.NoCalls) < 8 {
+		t.Fatalf("%v; %d calls and %d other lines", err, len(lines.Calls), len(lines.NoCalls))
+	}
+	for _, l := range lines.Calls {
+		p, ok := signedParentCall([]byte(l.Line))
+		if !ok || !p.at.Equal(l.At) || p.letIn != (l.Outcome == "let-in") || !strings.HasSuffix(p.line, fmt.Sprintf(" %s %d %s", l.Route, l.Status, l.Outcome)) {
+			t.Errorf("%s: %+v %t", l.Name, p, ok)
+		}
+	}
+	for _, l := range lines.NoCalls {
+		if p, ok := signedParentCall([]byte(l.Line)); ok {
+			t.Errorf("%s is taken for a call of the parent: %+v", l.Name, p)
+		}
+	}
+}
+
 func TestParentSilentCheck(t *testing.T) {
-	const kubeconfigPost = "2026/12/06 12:40:01 INFO http method=POST path=/api/v1/sovereign/secondary-kubeconfig proto=HTTP/1.1 status=201 bytes=30 elapsedMs=12 remote=198.51.100.7:4431"
+	letIn := signedLine(parentRoute, 201, "let-in")
+	access := func(method string, status int) string {
+		return fmt.Sprintf("2026/12/06 12:40:01 INFO http method=%s path=%s proto=HTTP/1.1 status=%d bytes=30 elapsedMs=12 remote=198.51.100.7:4431", method, parentRoute, status)
+	}
 	for _, c := range []struct {
 		name   string
 		change func(w *parentSilentWorld)
@@ -87,7 +129,7 @@ func TestParentSilentCheck(t *testing.T) {
 	}{
 		{"the parent is silent", func(*parentSilentWorld) {}, nil},
 		{"an export of the hand-over itself is not judged", func(w *parentSilentWorld) {
-			w.logs["region-a"] = parentSilentLog(0, 45, map[int]string{2: strings.Replace(kubeconfigPost, "12:40", "12:02", 1)})
+			w.logs["region-a"] = parentSilentLog(0, 45, map[int]string{2: letIn})
 		}, nil},
 		{"the run was not given the report", func(w *parentSilentWorld) { w.custody = nil }, []string{
 			"the run was not given the parent's custody report (--parent-custody)",
@@ -112,15 +154,14 @@ func TestParentSilentCheck(t *testing.T) {
 			"the hand-over was at 2026-12-06T12:00:00Z: the parent's silence can be observed from 2026-12-06T12:40:00Z on",
 			"the hand-over was at 2026-12-06T12:00:00Z: the parent's silence can be observed from 2026-12-06T12:40:00Z on"}},
 		{"a request of the parent after the hand-over", func(w *parentSilentWorld) {
-			w.logs["region-b"] = parentSilentLog(30, 45, map[int]string{40: kubeconfigPost})
-		}, []string{"1 request(s) of the parent reached the Sovereign after its hand-over, the first: 2026-12-06T12:40:01Z POST /api/v1/sovereign/secondary-kubeconfig 201"}},
-		{"every route of the parent is judged", func(w *parentSilentWorld) {
-			extra := map[int]string{}
-			for i, route := range parentSilentRoutes {
-				extra[31+i] = strings.Replace(kubeconfigPost, "/api/v1/sovereign/secondary-kubeconfig", route, 1)
-			}
-			w.logs["region-a"] = parentSilentLog(30, 45, extra)
-		}, []string{"4 request(s) of the parent reached the Sovereign after its hand-over, the first: 2026-12-06T12:31:01Z POST /api/v1/internal/deployments/import 201"}},
+			w.logs["region-b"] = parentSilentLog(30, 45, map[int]string{40: letIn})
+		}, []string{"1 request(s) of the parent reached the Sovereign after its hand-over, the first: 2026-12-06T12:40:01Z /api/v1/sovereign/secondary-kubeconfig 201 let-in"}},
+		{"a refused call and one that was not served are calls too", func(w *parentSilentWorld) {
+			w.logs["region-a"] = parentSilentLog(30, 45, map[int]string{31: signedLine(parentRoute, 401, "refused"), 32: signedLine(parentRoute, 503, "not-served")})
+		}, []string{"2 request(s) of the parent reached the Sovereign after its hand-over, the first: 2026-12-06T12:31:01Z /api/v1/sovereign/secondary-kubeconfig 401 refused"}},
+		{"what others send to the parent's routes is not the parent's", func(w *parentSilentWorld) {
+			w.logs["region-a"] = parentSilentLog(30, 45, map[int]string{31: access("GET", 405), 32: access("POST", 401), 33: access("POST", 503), 34: access("POST", 201)})
+		}, nil},
 		{"the log cannot be read", func(w *parentSilentWorld) {
 			w.fail = map[string]error{"region-b": errors.New("deployments.apps \"catalyst-api\" not found")}
 		}, []string{

@@ -52,6 +52,7 @@ type sovereign struct {
 	// status is the status document of the cutover, which the release writes.
 	status *corev1.ConfigMap
 	down   atomic.Bool // the cluster does not answer
+	log    logLines    // what the process writes
 	start  func()      // starts the process again on the same stores
 }
 
@@ -86,6 +87,7 @@ func newSovereign(t *testing.T, parentJWK []byte) *sovereign {
 
 	s.start = func() {
 		d := goldenDeps()
+		d.log = s.log.logger()
 		d.h = handler.New(d.log)
 		d.h.SetOpenBao(c)
 		d.parentGate = released.From(func() (kubernetes.Interface, error) {

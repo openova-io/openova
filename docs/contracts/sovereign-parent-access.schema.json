@@ -275,7 +275,7 @@
         "requests": {
           "type": "object",
           "additionalProperties": false,
-          "description": "From the access log of the region's API. After the release: in when the log or called holds a call that was let in; out only when the log goes back to the release and shows ten minutes or more without such a call, or when proof says so and neither the present log nor called holds one; else not-read.",
+          "description": "From the log of the region's API. A call of the parent is a request on one of the parent's routes that carried the parent's valid signature; the API writes one line for each, and what anybody else sends to these public routes is not counted. After the release: in when the log or called holds a call that was let in; out only when the log goes back to the release and shows ten minutes or more without such a call, or when proof says so and neither the present log nor called holds one; else not-read.",
           "required": [
             "state",
             "readAt",
@@ -321,12 +321,12 @@
             "count": {
               "type": "integer",
               "minimum": 0,
-              "description": "Requests since then on the routes that only the parent calls."
+              "description": "The parent's calls since then: let in, refused (4xx) or not served (5xx)."
             },
             "accepted": {
               "type": "integer",
               "minimum": 0,
-              "description": "Those of count that the API did not refuse."
+              "description": "Those of count that were let in: the route's handler answered with success."
             },
             "last": {
               "type": "string",
@@ -336,7 +336,7 @@
             "called": {
               "type": "object",
               "additionalProperties": false,
-              "description": "A call of the parent after its release as the cutover's record holds it; it outlives the log. The console's API writes it once per region, in the reading that first sees a call, and writes over it only when a call was let in after calls that were all refused.",
+              "description": "A call of the parent after its release as the cutover's record holds it; it outlives the log. The console's API writes it once per region, in the reading that first sees a call, and writes over it only when a call was let in after calls that were all refused or not served.",
               "required": [
                 "since",
                 "last",
@@ -362,7 +362,7 @@
                 "accepted": {
                   "type": "integer",
                   "minimum": 0,
-                  "description": "Those of count that the API did not refuse. Above 0 the state is in."
+                  "description": "Those of count that were let in. Above 0 the state is in."
                 }
               }
             },
@@ -389,7 +389,7 @@
                 "count": {
                   "type": "integer",
                   "minimum": 0,
-                  "description": "The parent's requests in that time. Each of them was refused."
+                  "description": "The parent's calls in that time. Each of them was refused or not served."
                 }
               }
             },
