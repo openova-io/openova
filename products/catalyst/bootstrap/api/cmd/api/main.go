@@ -8,10 +8,12 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -956,6 +958,13 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 		log.Warn("handoverjwt: clientset build failed; skipping pubkey publish (#4114)", "err", err)
 		return
 	}
+	writeHandoverPubkey(ctx, log, cs, pubJWK)
+}
+
+// writeHandoverPubkey reads the Secret and sets the entries that are not
+// current, all with one write.
+func writeHandoverPubkey(ctx context.Context, log *slog.Logger, cs kubernetes.Interface, pubJWK []byte) {
+	entries := map[string][]byte{}
 	ns := handoverPubkeyNamespace()
 	name := env("CATALYST_HANDOVER_PUBKEY_SECRET_NAME", "catalyst-handover-jwt-public")
 	key := env("CATALYST_HANDOVER_PUBKEY_SECRET_KEY", "public.jwk")
@@ -993,21 +1002,13 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 		log.Warn("handoverjwt: could not build the published signer set; off-pod verifiers keep the single-key view (#5175)",
 			"secret", ns+"/"+name, "err", mErr)
 	} else if changed || !bytes.Equal(base, currentJWKS) {
-		patch := fmt.Sprintf(`{"stringData":{%q:%q}}`, handoverSignersJWKSKey, string(merged))
-		if _, pErr := cs.CoreV1().Secrets(ns).Patch(ctx, name, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}); pErr != nil {
-			log.Warn("handoverjwt: publish signer-set PATCH failed; off-pod verifiers may refuse bearers this Pod signs (#5175)",
-				"secret", ns+"/"+name+"#"+handoverSignersJWKSKey, "err", pErr)
-		} else {
-			log.Info("handoverjwt: published this signer into the off-pod verify set (#5175)",
-				"secret", ns+"/"+name+"#"+handoverSignersJWKSKey)
-		}
+		entries[handoverSignersJWKSKey] = merged
 	}
 
 	switch decidePubkeyPublish(pubJWK, current, isSovereign) {
 	case pubkeyPublishAlreadyCurrent:
 		// Skip the write — avoids a needless write + Reloader bounce on every restart.
 		log.Info("handoverjwt: published pubkey already current (#4114)", "secret", ns+"/"+name)
-		return
 	case pubkeyPublishPreserveInjected:
 		// #4450: preserve the mothership-injected inbound-handover key on a
 		// Sovereign — overwriting it 401's every owner-handover JWT. The local
@@ -1015,17 +1016,31 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 		// this Secret, so no consumer is regressed.
 		log.Info("handoverjwt: preserving mothership-injected handover pubkey; not publishing local signer key (#4450)",
 			"secret", ns+"/"+name)
-		return
+	default:
+		entries[key] = pubJWK
 	}
 
-	// strategic-merge patch on the stringData field — server base64-encodes it.
-	patch := fmt.Sprintf(`{"stringData":{%q:%q}}`, key, string(pubJWK))
-	if _, pErr := cs.CoreV1().Secrets(ns).Patch(ctx, name, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}); pErr != nil {
-		log.Warn("handoverjwt: publish pubkey PATCH failed; consumers may verify against a stale key (#4114)",
-			"secret", ns+"/"+name, "err", pErr)
+	if len(entries) == 0 {
 		return
 	}
-	log.Info("handoverjwt: published runtime signer pubkey to Secret (#4114)", "secret", ns+"/"+name)
+	names := slices.Sorted(maps.Keys(entries))
+	if pErr := patchPublicKeys(ctx, cs, ns, name, entries); pErr != nil {
+		log.Warn("handoverjwt: publish PATCH failed; off-pod consumers may verify against a stale key (#4114, #5175)",
+			"secret", ns+"/"+name, "entries", names, "err", pErr)
+		return
+	}
+	log.Info("handoverjwt: published this signer's public key (#4114, #5175)", "secret", ns+"/"+name, "entries", names)
+}
+
+// patchPublicKeys is the one write of this API to its Secret of public keys:
+// it sets the given entries and leaves every other entry as it is.
+func patchPublicKeys(ctx context.Context, cs kubernetes.Interface, ns, name string, entries map[string][]byte) error {
+	patch, err := json.Marshal(map[string]any{"data": entries})
+	if err != nil {
+		return err
+	}
+	_, err = cs.CoreV1().Secrets(ns).Patch(ctx, name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
+	return err
 }
 
 // startProcess is main's first action: configureProcess, then the reader of

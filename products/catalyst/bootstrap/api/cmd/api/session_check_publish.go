@@ -10,7 +10,6 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/openova-io/openova/core/services/shared/sessions"
@@ -57,21 +56,16 @@ func writeSessionCheck(ctx context.Context, document []byte, client func() (kube
 	if err != nil {
 		return err
 	}
-	secrets := cs.CoreV1().Secrets(handoverPubkeyNamespace())
+	ns := handoverPubkeyNamespace()
 	name := env("CATALYST_HANDOVER_PUBKEY_SECRET_NAME", "catalyst-handover-jwt-public")
-	published, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	published, err := cs.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return err
 	}
 	if bytes.Equal(published.Data[sessions.DocumentKey], document) {
 		return nil
 	}
-	patch, err := json.Marshal(map[string]any{"data": map[string][]byte{sessions.DocumentKey: document}})
-	if err != nil {
-		return err
-	}
-	_, err = secrets.Patch(ctx, name, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
-	return err
+	return patchPublicKeys(ctx, cs, ns, name, map[string][]byte{sessions.DocumentKey: document})
 }
 
 // handoverPubkeyNamespace is the namespace of the Secret of public keys: the

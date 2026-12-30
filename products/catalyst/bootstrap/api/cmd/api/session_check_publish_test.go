@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -75,4 +77,51 @@ func TestPublishSessionCheckStopsWithTheProcess(t *testing.T) {
 	cancel()
 	publishSessionCheck(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), sessions.Verifier{},
 		func() (kubernetes.Interface, error) { return nil, errors.New("no cluster") })
+}
+
+// The key of this API and the set of signers go into the Secret with one write
+// that leaves the other entries; the key a Sovereign received from its parent
+// stays; a second start writes nothing.
+func TestTheSignersKeyIsPublishedWithOneWrite(t *testing.T) {
+	t.Setenv("CATALYST_HANDOVER_PUBKEY_SECRET_NAMESPACE", "catalyst-system")
+	const own, parent = `{"kty":"RSA","n":"b3du","e":"AQAB"}`, `{"kty":"RSA","n":"cGFyZW50","e":"AQAB"}`
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, c := range []struct{ name, fqdn, before, after string }{
+		{"a Sovereign keeps the parent's key", "site.example", parent, parent},
+		{"a Sovereign without a key takes its own", "site.example", "", own},
+		{"the parent replaces an old key", "", parent, own},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("SOVEREIGN_FQDN", c.fqdn)
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "catalyst-handover-jwt-public", Namespace: "catalyst-system"},
+				Data:       map[string][]byte{sessions.DocumentKey: []byte("check")},
+			}
+			if c.before != "" {
+				secret.Data["public.jwk"] = []byte(c.before)
+			}
+			cluster := fake.NewSimpleClientset(secret)
+			for range 2 {
+				writeHandoverPubkey(t.Context(), log, cluster, []byte(own))
+			}
+			var verbs []string
+			for _, a := range cluster.Actions() {
+				verbs = append(verbs, a.GetVerb())
+			}
+			if !slices.Equal(verbs, []string{"get", "patch", "get"}) {
+				t.Errorf("two starts did %v; want one write", verbs)
+			}
+			got, err := cluster.CoreV1().Secrets("catalyst-system").Get(t.Context(), "catalyst-handover-jwt-public", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got.Data["public.jwk"]) != c.after || string(got.Data[sessions.DocumentKey]) != "check" {
+				t.Errorf("public.jwk = %q, the session check = %q", got.Data["public.jwk"], got.Data[sessions.DocumentKey])
+			}
+			signers := string(got.Data["signers.jwks"])
+			if !strings.Contains(signers, "b3du") || strings.Contains(signers, "cGFyZW50") != (c.before != "") {
+				t.Errorf("signers.jwks = %s; want this API's key and the one that was there", signers)
+			}
+		})
+	}
 }
