@@ -553,6 +553,12 @@ Every ticket carries these lines at its head, word for word.
 
 ## 12. How a task is delivered: from an issue to a validated installation
 
+### 12.0 The process in one page
+
+The summary for a person is its own page, with diagrams: [`PROTOCOL-SUMMARY.md`](PROTOCOL-SUMMARY.md). It holds the point, the circle the old way was in, the line a change travels now, when a second reader looks, what was stopped and what stays strict, the three numbers the process is judged by, and where each step stands.
+
+Everything below this line is the detail for the sessions that do the work.
+
 Agreed on 30 December 2026 between the session that runs this repository's pipeline and a second session that measured it from outside and read how others build with many agents. The founder ordered both: "this is our factory pipeline". This section is for every repository of the portfolio, not only this one; section 12.7 says what another repository takes from it. Where this section and section 11 differ, this section holds: the marker file of 11.3 step 6 is replaced by 12.2 step 6, and the merge of 11.3 step 8 by 12.2 step 4.
 
 ### 12.1 What was measured
