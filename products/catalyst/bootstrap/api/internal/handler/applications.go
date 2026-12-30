@@ -516,6 +516,11 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 	// with the Sovereign host, 201 the moment the env was set to the Org
 	// host). Empty (mothership / no registry row) ⇒ no stamp, fail-closed.
 	orgConsoleHost := h.orgConsoleHostFor(body.OrganizationRef)
+	// SEC-648 — the hosts the caller typed, before the platform stamps its own.
+	if msg := routeHostRefusal(body.Parameters, orgConsoleHost); msg != "" {
+		writeApplicationInstallSoftError(w, codeConsoleHostReserved, http.StatusBadRequest, msg)
+		return
+	}
 	obj := newApplicationUnstructured(body, sovereignFQDN, orgConsoleHost)
 	// CTL-162 — the Application is committed to the Organization's
 	// repository and Flux applies it; nothing is written to the cluster here.

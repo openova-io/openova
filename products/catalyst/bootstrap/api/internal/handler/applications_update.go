@@ -580,6 +580,11 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 
 	// CTL-162 — the edit is committed to the Application's file (a live one with none is adopted first); Flux applies it.
 	if !intent.PlatformOwned(cur) {
+		// SEC-648 — the hosts of the edit, before anything is written.
+		if msg := routeHostRefusal(body.Parameters, h.orgConsoleHostFor(cur.GetNamespace())); msg != "" {
+			writeApplicationInstallSoftError(w, codeConsoleHostReserved, http.StatusBadRequest, msg)
+			return
+		}
 		d, err := intent.Ready(r.Context(), h.appIntent, cur.GetNamespace(), cur)
 		var out intent.Outcome
 		var committed *unstructured.Unstructured // the file as committed: both answers carry its parameters

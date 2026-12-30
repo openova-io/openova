@@ -639,6 +639,10 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		return nil, "", &refError{Status: rej.Status, Code: rej.Code, Field: "blueprint", Message: rej.Message}
 	}
 
+	if rerr := routeHostRefError(body.Values, h.orgConsoleHostFor(body.Org)); rerr != nil { // SEC-648
+		return nil, "", rerr
+	}
+
 	// Topology gating per locked decision #1+#7.
 	// G117.3d #2780: multi-region detection MUST consult
 	// Sovereign.spec.regions, not the SOVEREIGN_REGIONS env var.

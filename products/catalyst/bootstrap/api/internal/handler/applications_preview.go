@@ -311,6 +311,10 @@ func (h *Handler) HandleApplicationPreview(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
+	if msg := routeHostRefusal(body.Parameters, h.orgConsoleHostFor(body.OrganizationRef)); msg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": codeConsoleHostReserved, "detail": msg})
+		return
+	}
 
 	// Render manifests for each region. Standby flag follows the
 	// active-hotstandby pattern: regions[0] is primary, the rest are
@@ -428,6 +432,9 @@ func (h *Handler) renderApplicationPreview(
 			"error":  "invalid-parameters",
 			"detail": "parameters do not satisfy Blueprint.spec.configSchema",
 		}
+	}
+	if msg := routeHostRefusal(body.Parameters, h.orgConsoleHostFor(body.OrganizationRef)); msg != "" {
+		return applicationPreviewResponse{}, http.StatusBadRequest, map[string]string{"error": codeConsoleHostReserved, "detail": msg}
 	}
 
 	appName := strings.TrimSpace(body.Name)
