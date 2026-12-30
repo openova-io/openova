@@ -40,7 +40,7 @@ func gateAccount(t *testing.T) *owCloud {
 }
 
 // gateServe serves the account; hook answers a call first and reports whether
-// it did. The account holds no volume. The purge passes run without the pause.
+// it did. The account holds no volume. The purge passes run without their pauses.
 func gateServe(t *testing.T, cloud *owCloud, hook func(w http.ResponseWriter, r *http.Request) bool) {
 	t.Helper()
 	owServeBucket(t, cloud, &obsFakeS3{bucket: owPA, exists: true, listed: true})
@@ -55,10 +55,10 @@ func gateServe(t *testing.T, cloud *owCloud, hook func(w http.ResponseWriter, r 
 		cloud.ServeHTTP(w, r)
 	}))
 	endpointFor = func(string, string, string) string { return srv.URL } // owServeBucket restores it
-	settle, destroy := purgeSettle, tofuDestroy
-	purgeSettle = func(int) time.Duration { return 0 }
+	settle, ports, destroy := purgeSettle, computePortsSettle, tofuDestroy
+	purgeSettle, computePortsSettle = func(int) time.Duration { return 0 }, 0
 	tofuDestroy = func(context.Context, provisioner.Request, chan<- provisioner.Event) error { return nil }
-	t.Cleanup(func() { purgeSettle, tofuDestroy = settle, destroy; srv.Close() })
+	t.Cleanup(func() { purgeSettle, computePortsSettle, tofuDestroy = settle, ports, destroy; srv.Close() })
 }
 
 func gateCreds() providers.ProviderCreds {

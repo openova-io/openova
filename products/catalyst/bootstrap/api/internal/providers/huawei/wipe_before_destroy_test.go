@@ -233,6 +233,8 @@ func (c *bdCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		x.deleted = true
 		bdAnswer(w, 204, nil)
+	case m == http.MethodGet && (strings.HasSuffix(p, "/cloudservers/detail") || strings.HasSuffix(p, "/publicips")): // the account holds none
+		bdAnswer(w, 200, map[string]any{})
 	case m == http.MethodGet || m == http.MethodDelete && strings.Contains(p, "/elb/listeners/"):
 		bdAnswer(w, 404, nil)
 	case m == http.MethodPost && strings.HasSuffix(p, "/resource_instances/action"): // the purge's server listing by tag

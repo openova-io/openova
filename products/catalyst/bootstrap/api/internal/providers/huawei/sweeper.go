@@ -118,8 +118,8 @@ func (p *Provider) HasLiveInfrastructure(ctx context.Context, deploymentID, sove
 // protected. The wiped deployment's own prefix is removed from that set. A
 // volume that is attached, or not named `pvc-*`, is never deleted
 // (isReclaimableOrphanEVS). A nil spec.ProtectedIDs reaps nothing. A volume it
-// could not delete, one that still detaches and a list that failed are the
-// DisksLeft of out, named in its Errors. It runs once in a wipe: our own driver
+// could not delete, one that still detaches and a list that failed set the
+// DisksLeft of out, named in its Errors; nothing here clears it. It runs once in a wipe: our own driver
 // writes no deployment id on a volume, so the protection by prefix does not see
 // another installation's volume that is free while its Pod moves.
 func (p *Provider) reapDetachedVolumes(ctx context.Context, spec providers.WipeSpec, hw hwCreds, region string, progress func(msg string), out *providers.WipeResult) int {

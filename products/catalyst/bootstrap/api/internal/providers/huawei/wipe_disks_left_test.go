@@ -101,3 +101,60 @@ func TestWipe_LeavesAForeignDiskThatIsFreeWhileThePurgeRepeats(t *testing.T) {
 		t.Errorf("%d lists of servers, %d disk deletes, DisksLeft %v, VerifiedZeroOrphans %v, errors %q; want 6 (three passes), 0, false, true", lists, deletes, out.DisksLeft, out.VerifiedZeroOrphans, out.Errors)
 	}
 }
+
+// A server of the deployment that still stands after the last pass keeps its
+// disks, and servers that could not be listed may: the disk is attached, so the
+// disk sweep cannot see it. The wipe names it and is not verified. A list of
+// another kind that failed is not a verified wipe either, but holds no disk. A
+// fault that ends gets the later passes; a cloud that answers nothing gets one.
+func TestWipe_AnOwnServerLeftOrNotListedIsADiskLeft(t *testing.T) {
+	always := func(int) bool { return true }
+	first := func(pass int) bool { return pass == 1 }
+	for name, tc := range map[string]struct {
+		path        string // the calls that fail; empty: all of them
+		fails       func(pass int) bool
+		passes      int
+		disk, clean bool
+		named       string
+	}{
+		"the list of servers answers 503":             {"/cloudservers/detail", always, 6, true, false, "servers could not be listed"},
+		"the list of servers answers 503 in one pass": {"/cloudservers/detail", first, 2, false, true, ""},
+		"the server's delete fails in every pass":     {"/cloudservers/delete", always, 6, true, false, "servers still stand, with their disks: "},
+		"the server's delete fails in one pass":       {"/cloudservers/delete", first, 2, false, true, ""},
+		"the list of key pairs answers 503":           {"/os-keypairs", always, 6, false, false, "key pairs could not be listed"},
+		"the cloud answers nothing":                   {"", always, 1, true, false, "servers could not be listed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			neutralizeEVSThrottle(t)
+			pass, deletes := 1, 0
+			gateServe(t, gateAccount(t), func(w http.ResponseWriter, r *http.Request) bool {
+				switch {
+				case strings.Contains(r.URL.Path, tc.path) && tc.fails(pass):
+					bdAnswer(w, 503, nil)
+				case !strings.Contains(r.URL.Path, "/cloudvolumes"):
+					return false
+				case r.Method == http.MethodDelete:
+					deletes++
+					bdAnswer(w, 204, nil)
+				default:
+					bdAnswer(w, 200, map[string]any{"volumes": []any{map[string]any{"id": "v1", "name": "pvc-1", "status": "in-use", "attachments": []any{map[string]any{"server_id": "A-cp"}}}}})
+				}
+				return true
+			})
+			out, err := New().Wipe(context.Background(), providers.WipeSpec{DeploymentID: owA, SovereignFQDN: owFQDN, Creds: gateCreds(), ProtectedIDs: map[string]struct{}{owA[:8]: {}}}, func(msg string) {
+				if strings.Contains(msg, "re-purging pass ") {
+					pass++
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pass != tc.passes || deletes != 0 || out.DisksLeft != tc.disk || out.VerifiedZeroOrphans != tc.clean {
+				t.Errorf("%d passes, %d disk deletes, DisksLeft %v, VerifiedZeroOrphans %v, errors %q; want %d, 0, %v, %v", pass, deletes, out.DisksLeft, out.VerifiedZeroOrphans, out.Errors, tc.passes, tc.disk, tc.clean)
+			}
+			if !slices.ContainsFunc(out.Errors, func(e string) bool { return strings.Contains(e, tc.named) }) && tc.named != "" {
+				t.Errorf("errors %q, want one with %q", out.Errors, tc.named)
+			}
+		})
+	}
+}
