@@ -90,7 +90,9 @@ func nameRefusal(ctx context.Context, d intent.Deps, org, project, create, name 
 		return "", "", err
 	}
 	if create != "" && apps[name] != nil {
-		return "", "", nil // the route answers it: 409 application-exists
+		// Not left to the route: it reads again, and one that is being removed
+		// can be gone by then, with none of the checks below made.
+		return "", "", fmt.Errorf("%w: Application %s/%s", intent.ErrExists, org, name)
 	}
 	unread := func(what, why string) (string, string, error) {
 		return refused, fmt.Sprintf("the names of the objects of %s cannot be told now (%s), so each name counts as taken; ask again once it is installed, or ask a person", what, why), nil

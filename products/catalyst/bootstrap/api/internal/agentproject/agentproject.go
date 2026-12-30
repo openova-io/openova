@@ -45,6 +45,8 @@
 //	                          the Organization: its objects would be the same
 //	400 invalid-body          a body of other fields than those named here
 //	404 application-not-found no such Application runs in the Organization
+//	409 application-exists    the name of a new Application is that of one
+//	                          that stands, in Git or live
 //	409 conflict              the file moved since the caller read it
 //	503 intent-not-ready      the cache cannot say what runs beside it
 //	503 audit-unavailable     the change could not be recorded
@@ -185,9 +187,7 @@ type updateBody struct {
 	Parameters map[string]any `json:"parameters,omitzero"`
 }
 
-// Create wraps the install route. An install under the name of an Application
-// that stands is refused by the route itself, 409 application-exists, and
-// changes nothing.
+// Create wraps the install route.
 func (g *Gate) Create(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		claims, limited := limitedAgent(r.Context())

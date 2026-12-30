@@ -40,7 +40,9 @@ func TestNamesOfANewApplication(t *testing.T) {
 		"wikipedia":  "",
 		"wi":         "",
 		long[:40]:    "",
-		"wiki":       "", // the route answers it: 409 application-exists
+		"wiki":       "409",
+		"livesite":   "409", // live alone, as one that is being removed
+		"drafted":    "409", // in Git alone
 		"wiki-rtz-a": "wiki", "wiki-mgmt-a": "wiki", "wiki-dmz-z": "wiki",
 		"orders":       "orders", // the server a person gave the unmarked plain
 		"orders-rw":    "orders",
@@ -83,6 +85,10 @@ func TestNamesOfANewApplication(t *testing.T) {
 		case want == "":
 			if code != http.StatusOK || r.calls != 1 {
 				t.Errorf("%q: %d %v, want it to reach the route", name, code, out)
+			}
+		case want == "409":
+			if code != http.StatusConflict || out["error"] != "application-exists" || r.calls != 0 {
+				t.Errorf("%q: %d %v, the route ran %d times; want 409 application-exists from the gate", name, code, out, r.calls)
 			}
 		case code != http.StatusForbidden || out["error"] != "name-refused" || !strings.Contains(out["detail"], want) || r.calls != 0:
 			t.Errorf("%q: %d %v, the route ran %d times; want 403 name-refused for %s", name, code, out, r.calls, want)
