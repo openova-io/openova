@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 
@@ -54,6 +55,30 @@ func TestCheckout_StopsBeforeThePaymentWhenTheAddressCannotBeMade(t *testing.T) 
 			wantText:   []string{"This order is already paid. Nothing was charged now."},
 		},
 		{
+			// Deleted in another tab since this one found it.
+			name:       "the Organization does not exist any more",
+			answer:     func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) },
+			wantStatus: http.StatusConflict,
+			wantText:   []string{"This Organization does not exist any more. Nothing was charged."},
+		},
+		{
+			name:       "the tenant service hangs up",
+			answer:     func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
+			wantStatus: http.StatusServiceUnavailable,
+			wantText:   []string{"could not be confirmed", "Nothing was charged."},
+		},
+		{
+			name: "the tenant service answers too late",
+			answer: func(_ http.ResponseWriter, r *http.Request) {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(10 * time.Second):
+				}
+			},
+			wantStatus: http.StatusServiceUnavailable,
+			wantText:   []string{"could not be confirmed", "Nothing was charged."},
+		},
+		{
 			name:       "the tenant service does not answer",
 			answer:     func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) },
 			wantStatus: http.StatusServiceUnavailable,
@@ -61,12 +86,13 @@ func TestCheckout_StopsBeforeThePaymentWhenTheAddressCannotBeMade(t *testing.T) 
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			user := "user of: " + tc.name // of his own: the checkout counts the calls of a customer
 			db, mock, err := sqlmock.New()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _ = db.Close() }()
-			tenant := httptest.NewServer(ownedBy("user-a", tc.answer))
+			tenant := httptest.NewServer(ownedBy(user, tc.answer))
 			defer tenant.Close()
 			bss := growBSS(t)
 			defer bss.Close()
@@ -75,7 +101,7 @@ func TestCheckout_StopsBeforeThePaymentWhenTheAddressCannotBeMade(t *testing.T) 
 
 			// No expectation is set: any statement to the store fails the request
 			// with another status than the one wanted.
-			rec := postCheckout(t, h, checkoutRequest{PlanID: "m", PackageSKU: "plan.m", TenantID: "org-a"}, "user-a")
+			rec := postCheckout(t, h, checkoutRequest{PlanID: "m", PackageSKU: "plan.m", TenantID: "org-a"}, user)
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status %d, want %d; body %s", rec.Code, tc.wantStatus, rec.Body.String())
 			}
@@ -91,24 +117,16 @@ func TestCheckout_StopsBeforeThePaymentWhenTheAddressCannotBeMade(t *testing.T) 
 	}
 }
 
-// TestMayBePaid_Passes: a served address and an Organization that was
-// not ordered in the storefront go on to the payment.
+// TestMayBePaid_Passes: an order that waits for its payment, under a served
+// address, goes on to the payment.
 func TestMayBePaid_Passes(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		answer http.HandlerFunc
-	}{
-		{"a served address", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"subdomain":"acme"}`)) }},
-		{"an Organization the tenant service does not hold", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tenant := httptest.NewServer(tc.answer)
-			defer tenant.Close()
-			rec := httptest.NewRecorder()
-			h := &Handler{TenantURL: tenant.URL}
-			if !h.mayBePaid(rec, httptest.NewRequest(http.MethodPost, "/billing/checkout", nil), "org-a") {
-				t.Fatalf("the checkout was stopped: %d %s", rec.Code, rec.Body.String())
-			}
-		})
+	tenant := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"subdomain":"acme"}`))
+	}))
+	defer tenant.Close()
+	rec := httptest.NewRecorder()
+	h := &Handler{TenantURL: tenant.URL}
+	if !h.mayBePaid(rec, httptest.NewRequest(http.MethodPost, "/billing/checkout", nil), "org-a") {
+		t.Fatalf("the checkout was stopped: %d %s", rec.Code, rec.Body.String())
 	}
 }

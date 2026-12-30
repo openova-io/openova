@@ -1537,6 +1537,10 @@ const (
 	nothingChargedNow = " Nothing was charged now."
 )
 
+// organizationGone is the answer to a payment for an Organization that the
+// tenant service does not hold.
+const organizationGone = "This Organization does not exist any more. Nothing was charged."
+
 // errTenantUnknown: the tenant service holds no Organization of that id.
 var errTenantUnknown = errors.New("the tenant service does not know this Organization")
 
@@ -1584,10 +1588,11 @@ func (h *Handler) lookupTenantSubdomain(tenantID string) string {
 
 // mayBePaid answers the checkout's last question before money moves: does the
 // order wait for a payment, and can the installation make the address it sells?
-// It writes the refusal itself and returns false when the checkout must stop.
-// An Organization the tenant service does not hold (one that was not ordered in
-// the storefront) has no address on sale there and passes. Two payments at the
-// same moment both pass here; CreditOnlyCheckout lets one of them through.
+// It writes the refusal itself and returns false when the checkout must stop:
+// also when the tenant service holds no such Organization (it was deleted in
+// another tab meanwhile, and nothing could launch it), and when that service
+// does not answer. Two payments at the same moment both pass here;
+// CreditOnlyCheckout lets one of them through.
 func (h *Handler) mayBePaid(w http.ResponseWriter, r *http.Request, tenantID string) bool {
 	if h.TenantURL == "" {
 		return true
@@ -1595,7 +1600,9 @@ func (h *Handler) mayBePaid(w http.ResponseWriter, r *http.Request, tenantID str
 	address, err := h.fetchTenantAddress(r.Context(), tenantID)
 	switch {
 	case errors.Is(err, errTenantUnknown):
-		return true
+		slog.Warn("checkout: refused, there is no such Organization — nothing charged", "tenant_id", tenantID)
+		respond.Error(w, http.StatusConflict, organizationGone)
+		return false
 	case err != nil:
 		slog.Error("checkout: address not confirmed — nothing charged", "tenant_id", tenantID, "error", err)
 		respond.Error(w, http.StatusServiceUnavailable,
