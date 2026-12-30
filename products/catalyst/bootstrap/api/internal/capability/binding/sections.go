@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -25,6 +26,17 @@ const ModeShared = "shared"
 
 // ChartVersion answers the catalogue's chart version of blueprint; an error or an empty version is a failure.
 type ChartVersion func(ctx context.Context, blueprint string) (string, error)
+
+// VersionOf is the ChartVersion of a catalogue whose entry of a Blueprint meta reads, without a caller's session.
+func VersionOf[M any](meta func(ctx context.Context, blueprint, session string) (*M, error), version func(*M) string) ChartVersion {
+	return func(ctx context.Context, blueprint string) (string, error) {
+		m, err := meta(ctx, blueprint, "")
+		if m == nil {
+			return "", err
+		}
+		return version(m), err
+	}
+}
 
 // Attach adds the binding of one resolved element of the backing list to bindings, after the chart's own rules
 // (CheckBeforeCommit): one render serves every Context of a shared section, so a Context its chart refuses would
@@ -289,6 +301,24 @@ func RewriteSections(ctx context.Context, deps intent.DepsFunc, idx capability.I
 		return &Refusal{Status: http.StatusInternalServerError, Code: "capability-index-invalid", Message: err.Error()}
 	}
 	return WriteSections(ctx, d, org, placements, version, "", author)
+}
+
+// RestoreSections is RewriteSections for an Organization that is created. The delete of an Organization removes its
+// sections and keeps its repository, so one created again under the same name gets its earlier Applications back
+// from their files at once, and each would wait for a binding that nobody writes. An Organization whose files bind
+// no shared implementation, and a section that is in place, commit nothing. A failure that a repeat can heal is the
+// error, so the caller repeats the pass; a refusal for good (no room, the Organization is deleted) is logged and
+// holds nothing: the catalogue's read route shows it.
+func RestoreSections(ctx context.Context, deps intent.DepsFunc, idx capability.Index, org string, version ChartVersion, author gitwrite.Identity, log *slog.Logger) error {
+	ref := RewriteSections(ctx, deps, idx, org, version, author)
+	if ref == nil {
+		return nil
+	}
+	if ref.Status < http.StatusInternalServerError {
+		log.Warn("a shared section of the Organization is refused", "slug", org, "code", ref.Code, "reason", ref.Message)
+		return nil
+	}
+	return fmt.Errorf("%s: %s", ref.Code, ref.Message)
 }
 
 // StampVersion sets spec.blueprintRef.version of obj, which the CRD requires as an exact semver: the Blueprint

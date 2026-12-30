@@ -683,6 +683,7 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		admission.BlueprintMultiInstance{Enabled: mi.Enabled, MaxPerOrg: mi.MaxPerOrg},
 		existing,
 	)
+	chartVersion := binding.VersionOf(h.resolveBlueprintMeta, func(m *blueprintMeta) string { return m.Version })
 	// A name in use goes on to binding.Add: the same request again answers as the first call, other content 409.
 	rejection := instances.MapDecision(decision)
 	if rejection != nil && rejection.Code != admission.CodeNameCollision {
@@ -731,7 +732,7 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	}
 	// The passthrough hosts in the Organization's file first, then the dry check, the one commit of the consumer, its new backing Applications and the Context of each reused instance (CTL-162) on exactly the mark the check read, then the shared sections (binding.AddConsumer).
 	o, err := passthrough.Install(ctx, h.orgIntent, refs.Org, bpDoc.Endpoints, intentAuthor(ctx), func() (intent.Outcome, error) {
-		return binding.AddConsumer(ctx, h.appIntent, d, h.endpointDeps.CapabilityIndex, refs.Namespace, append([]*unstructured.Unstructured{obj}, backing...), edits, rejection != nil, h.chartVersion, intentAuthor(ctx), gitwrite.ViaAPI)
+		return binding.AddConsumer(ctx, h.appIntent, d, h.endpointDeps.CapabilityIndex, refs.Namespace, append([]*unstructured.Unstructured{obj}, backing...), edits, rejection != nil, chartVersion, intentAuthor(ctx), gitwrite.ViaAPI)
 	})
 	if r := (*binding.Refusal)(nil); errors.As(err, &r) {
 		return nil, "", &refError{Status: r.Status, Code: r.Code, Message: r.Message}
@@ -741,15 +742,6 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	}
 	*out = o
 	return intent.Object(d, o), refs.Mode, nil
-}
-
-// chartVersion is the binding.ChartVersion of the catalogue: the version of the chart of Blueprint bp.
-func (h *Handler) chartVersion(ctx context.Context, bp string) (string, error) {
-	doc, err := h.resolveBlueprintMeta(ctx, bp, "")
-	if doc == nil {
-		return "", err
-	}
-	return doc.Version, err
 }
 
 // backingError is the structured error wireBackingServices maps to the

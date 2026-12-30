@@ -126,7 +126,7 @@ var errNoInitialApplicationRenderer = errors.New("the GitOps writer renders no o
 // console's create function, the overlay templates' Helm values as parameters. A
 // file there is Present; one not committed yet is Waiting with the reason.
 // Once none waits it writes the Organization's sections of the shared
-// implementations from its Application files (writeKeptSections).
+// implementations from its Application files (binding.RestoreSections).
 func (h *Handler) InstallInitialApplications(ctx context.Context, rec store.OrganizationProvisionRecord, list func(plan string) ([]string, error)) (orgintake.Applications, error) {
 	out := orgintake.Applications{Committed: []string{}, Present: []string{}, Waiting: []orgintake.Waiting{}, Refused: []orgintake.Waiting{}}
 	names, err := list(rec.PlanSlug)
@@ -193,26 +193,5 @@ func (h *Handler) InstallInitialApplications(ctx context.Context, rec store.Orga
 	if !out.Complete() {
 		return out, nil
 	}
-	return out, h.writeKeptSections(ctx, org)
-}
-
-// writeKeptSections writes the sections of the shared implementations that
-// the Application files of org bind (binding.RewriteSections). The delete of an
-// Organization removes its sections and keeps its repository, so one created
-// again under the same name gets its earlier Applications back from their files
-// at once, and each would wait for a binding that nobody writes. An Organization
-// whose files bind no shared implementation, and a section that is in place,
-// commit nothing. A failure that a repeat can heal is the error, so the caller
-// repeats the pass; a refusal for good (no room, the Organization is deleted) is
-// logged and holds nothing: the catalogue's read route shows it.
-func (h *Handler) writeKeptSections(ctx context.Context, org string) error {
-	ref := binding.RewriteSections(ctx, h.appIntent, h.endpointDeps.CapabilityIndex, org, h.chartVersion, intentAuthor(ctx))
-	if ref == nil {
-		return nil
-	}
-	if ref.Status < http.StatusInternalServerError {
-		h.log.Warn("org-tenant: a shared section of the Organization is refused", "slug", org, "code", ref.Code, "reason", ref.Message)
-		return nil
-	}
-	return fmt.Errorf("%s: %s", ref.Code, ref.Message)
+	return out, binding.RestoreSections(ctx, h.appIntent, h.endpointDeps.CapabilityIndex, org, binding.VersionOf(h.resolveBlueprintMeta, func(m *blueprintMeta) string { return m.Version }), intentAuthor(ctx), h.log)
 }
