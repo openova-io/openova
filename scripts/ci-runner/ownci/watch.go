@@ -26,6 +26,8 @@ type selJob struct {
 	File, ID, Mode, Name string
 	MatrixKeys           []string
 	Needs                []string
+	// calls is the local reusable workflow the job calls (called.go); nil for a job with steps.
+	calls *workflowCall
 }
 
 func readSelection(path string) ([]selJob, error) {
@@ -54,6 +56,7 @@ func readSelection(path string) ([]selJob, error) {
 // actLine is one line of `act --json`.
 type actLine struct {
 	JobID     string         `json:"jobID"`
+	Job       string         `json:"job"` // "<workflow>/<job>", of a called job "<caller>/<workflow>/<job>"
 	Matrix    map[string]any `json:"matrix"`
 	Msg       string         `json:"msg"`
 	Raw       bool           `json:"raw_output"`
@@ -63,24 +66,49 @@ type actLine struct {
 	Step      string         `json:"step"`
 }
 
-// entry is one run of a job: the job, or one combination of its matrix.
-type entry struct {
-	job        *selJob
-	context    string
-	log        *os.File
-	logPath    string
-	start      time.Time
+// progress is what act's lines have said of one run.
+type progress struct {
 	result     string // success, failure, cancelled, skipped, timedout, ended; "" while it runs
 	failedStep string
-	seconds    int
 	// started: act printed this run's "⭐ Run Set up job"; errLine: act logged an error of
 	// this run (level error with its job and matrix: the error that fails it, setJobError).
 	started     bool
 	errLine     bool
 	softFailure bool // act printed "Failed but continue next step": its next Failure line is that step's
+}
+
+// entry is one run of a job: the job, or one combination of its matrix.
+type entry struct {
+	progress
+	job     *selJob
+	context string
+	log     *os.File
+	logPath string
+	start   time.Time
+	seconds int
+	// called holds the runs of the jobs a caller calls, calledOrder their names as they came,
+	// ended the end of the last one once all have ended (settle in called.go).
+	called      map[string]*calledRun
+	calledOrder []string
+	ended       time.Time
 	// needsFailed names the jobs it needs that failed, when that is why it did not run.
 	needsFailed string
+	// unexpanded: a matrix job judged as a whole, before act made its combinations; its context
+	// is the template of a name.
+	unexpanded bool
 }
+
+// row is the context the entry's line of results.tsv carries: none for a matrix job that was
+// never expanded. The template of a name is no job a later try could judge (readResults).
+func (e *entry) row() string {
+	if e.unexpanded {
+		return ""
+	}
+	return e.context
+}
+
+// matrix is true for a job that act expands into combinations.
+func (j *selJob) matrix() bool { return len(j.MatrixKeys) > 0 || matrixExpr.MatchString(j.Name) }
 
 type watcher struct {
 	p        *poster
@@ -114,6 +142,8 @@ type watcher struct {
 	try int
 	// began is when this try started (Unix milliseconds): the ledger's order of the results.
 	began int64
+	// alone: a report of this try did not reach the ledger (reportedAlone).
+	alone bool
 	// minFree (GB) and free: a job that ends unsuccessfully while the machine's disk has less
 	// than minFree GB left is no failure of the story ("no space left on device" on ci-runner-1,
 	// 3 December): its status is error "runner disk full" and the workflow is queued again.
@@ -227,6 +257,7 @@ func runWatch(args []string) error {
 	runner := fs.String("runner", machineName(), "name of this machine in the descriptions")
 	dry := fs.Bool("dry", false, "print the statuses, do not post them")
 	timeouts := fs.String("timeouts", "", "file of lines '<job id> <timeout-minutes>' (missing or not a number: 90)")
+	called := fs.String("called", "", "file of the jobs the workflow's callers call, lines '<caller id>\t<called workflow's name>\t<job id>\t<timeout-minutes>'")
 	attempt := fs.Int("attempt", 2, "1 for a first run that may be run again (run-workflow.sh); 2 (default) writes every failure")
 	try := fs.Int("try", 0, "the number of this run of the workflow in the run folder, higher for each later one (default: -attempt)")
 	minFree := fs.Float64("min-free-gb", 5, "a job that ends unsuccessfully with less free space on / is written error 'runner disk full' and the workflow is queued again (exit 76)")
@@ -239,6 +270,10 @@ func runWatch(args []string) error {
 		return fmt.Errorf("usage: ownci watch -select F -workflow W -logdir D -sha S -- <act command>")
 	}
 	all, err := readSelection(*selPath)
+	if err != nil {
+		return err
+	}
+	calls, err := readCalled(*called)
 	if err != nil {
 		return err
 	}
@@ -260,6 +295,7 @@ func runWatch(args []string) error {
 		files[j.Name][j.File] = true
 		if j.File == *wfFile {
 			w.jobs[j.ID] = j
+			j.calls = calls[j.ID]
 		}
 	}
 	for n, fs := range files {
@@ -388,16 +424,16 @@ func (w *watcher) checkLimits(stop chan struct{}) {
 		}
 		w.em.Lock()
 		var late *entry
+		var limit time.Duration
 		for _, k := range w.order {
-			e := w.entries[k]
-			if e.result == "" && time.Since(e.start) > w.limit(e.job.ID) {
-				late = e
+			if d, is := w.late(w.entries[k]); is {
+				late, limit = w.entries[k], d
 				break
 			}
 		}
 		if late != nil && w.timedOut == "" {
 			w.timedOut = late.context
-			w.complete(late, "timedout", fmt.Sprintf(" (its limit is %s: timeout-minutes, or 90 min when none is set)", w.limit(late.job.ID)))
+			w.complete(late, "timedout", fmt.Sprintf(" (its limit is %s: timeout-minutes, or 90 min when none is set)", limit))
 		}
 		w.em.Unlock()
 		if late != nil {
@@ -439,8 +475,13 @@ func (w *watcher) keep(b []byte) bool {
 }
 
 // inRetry is true when one of the jobs named has a run (a combination) that failed in a setup
-// step and waits for the run again.
+// step and waits for the run again, or waits itself for such a job (needs form no circle).
 func (w *watcher) inRetry(ids []string) bool {
+	for _, id := range ids {
+		if w.inRetry(w.failedNeeds(w.jobs[id])) {
+			return true
+		}
+	}
 	for _, k := range w.order {
 		e := w.entries[k]
 		for _, id := range ids {
@@ -495,7 +536,7 @@ func (w *watcher) entryOf(j *selJob, matrix map[string]any, announce bool) *entr
 		return e
 	}
 	ctx := contextName(j.Name, j.MatrixKeys, matrix)
-	e := &entry{job: j, context: ctx, start: time.Now()}
+	e := &entry{job: j, context: ctx, start: time.Now(), unexpanded: len(matrix) == 0 && j.matrix()}
 	name := fileName(ctx)
 	if w.dupNames[j.Name] {
 		name += "--" + fileName(stem(w.workflow))
@@ -520,10 +561,15 @@ func (w *watcher) handle(b []byte) {
 	}
 	w.em.Lock()
 	defer w.em.Unlock()
+	if caller, run := w.callerOf(l.Job); caller != nil {
+		w.handleCalled(caller, run, &l)
+		return
+	}
 	j := w.jobs[l.JobID]
 	if j == nil {
 		return
 	}
+	w.settle(j.Needs)
 	// act's own decision that it skipped the job: the one evidence on which a job is written
 	// skipped. act skips a job whose needed job failed the same way (its implicit if success()
 	// is false): such a job is written error "not run, needs X which failed", never success.
@@ -558,50 +604,57 @@ func (w *watcher) handle(b []byte) {
 		}
 		_, _ = e.log.WriteString(msg)
 	}
-	// An annotation (::error:: prints an error-level line "❗  ::error::...") fails nothing, and
-	// neither does a step allowed to fail (continue-on-error: act prints "Failed but continue
-	// next step", then the step's "❌  Failure - " line).
-	if !l.Raw && (l.Level == "error" || l.Level == "fatal") && !strings.HasPrefix(strings.TrimSpace(l.Msg), "❗") {
-		e.errLine = true
-	}
-	if !l.Raw && strings.Contains(l.Msg, "Failed but continue next step") {
-		e.softFailure = true
-	}
-	if !l.Raw && strings.Contains(l.Msg, "⭐ Run Set up job") {
-		e.started = true
-	}
-	if !l.Raw && strings.Contains(l.Msg, "❌  Failure - ") && e.softFailure {
-		e.softFailure = false
-	} else if !l.Raw && strings.Contains(l.Msg, "❌  Failure - ") && e.failedStep == "" {
-		s := strings.TrimSpace(l.Msg[strings.Index(l.Msg, "❌  Failure - ")+len("❌  Failure - "):])
-		if i := strings.LastIndex(s, " ["); i > 0 {
-			s = s[:i]
-		}
-		e.failedStep = strings.TrimPrefix(s, "Main ")
-	}
-	// act fetches an action before its step runs (stage "Pre"); a failed fetch prints an error
-	// line of that step and no "❌  Failure - " line (pull request 11003: "failed to fetch
-	// \"https://github.com/actions/setup-go\" version \"v5\": ... status code: 503").
-	if !l.Raw && l.Level == "error" && l.Stage == "Pre" && strings.HasPrefix(l.Msg, "failed to fetch ") && e.failedStep == "" {
-		e.failedStep = "fetch " + l.Step
-	}
-	if l.JobResult != "" && e.result == "" {
-		res := l.JobResult
-		// act keeps one result for all combinations of a matrix, and its end message follows
-		// it: a combination that passed after another failed ends "🏁  Job failed" too. What
-		// fails a combination is logged as an error of that combination (setJobError), or as a
-		// "❌  Failure - " step. A combination with neither, whose own start ("⭐ Run Set up
-		// job") and end act printed, passed; any other is a failure.
-		if len(l.Matrix) > 0 && res == "failure" && e.failedStep == "" && !e.errLine && e.started {
-			res = "success"
-		}
+	if res := e.read(&l); res != "" && e.result == "" {
 		w.complete(e, res, "")
 	}
 }
 
+// read takes what a line of the run says into p, and is the run's result when the line is its end.
+func (p *progress) read(l *actLine) string {
+	// An annotation (::error:: prints an error-level line "❗  ::error::...") fails nothing, and
+	// neither does a step allowed to fail (continue-on-error: act prints "Failed but continue
+	// next step", then the step's "❌  Failure - " line).
+	if !l.Raw && (l.Level == "error" || l.Level == "fatal") && !strings.HasPrefix(strings.TrimSpace(l.Msg), "❗") {
+		p.errLine = true
+	}
+	if !l.Raw && strings.Contains(l.Msg, "Failed but continue next step") {
+		p.softFailure = true
+	}
+	if !l.Raw && strings.Contains(l.Msg, "⭐ Run Set up job") {
+		p.started = true
+	}
+	if !l.Raw && strings.Contains(l.Msg, "❌  Failure - ") && p.softFailure {
+		p.softFailure = false
+	} else if !l.Raw && strings.Contains(l.Msg, "❌  Failure - ") && p.failedStep == "" {
+		s := strings.TrimSpace(l.Msg[strings.Index(l.Msg, "❌  Failure - ")+len("❌  Failure - "):])
+		if i := strings.LastIndex(s, " ["); i > 0 {
+			s = s[:i]
+		}
+		p.failedStep = strings.TrimPrefix(s, "Main ")
+	}
+	// act fetches an action before its step runs (stage "Pre"); a failed fetch prints an error
+	// line of that step and no "❌  Failure - " line (pull request 11003: "failed to fetch
+	// \"https://github.com/actions/setup-go\" version \"v5\": ... status code: 503").
+	if !l.Raw && l.Level == "error" && l.Stage == "Pre" && strings.HasPrefix(l.Msg, "failed to fetch ") && p.failedStep == "" {
+		p.failedStep = "fetch " + l.Step
+	}
+	// act keeps one result for all combinations of a matrix, and its end message follows
+	// it: a combination that passed after another failed ends "🏁  Job failed" too. What
+	// fails a combination is logged as an error of that combination (setJobError), or as a
+	// "❌  Failure - " step. A combination with neither, whose own start ("⭐ Run Set up
+	// job") and end act printed, passed; any other is a failure.
+	if len(l.Matrix) > 0 && l.JobResult == "failure" && p.failedStep == "" && !p.errLine && p.started {
+		return "success"
+	}
+	return l.JobResult
+}
+
 func (w *watcher) complete(e *entry, res, note string) {
 	e.result = res
-	e.seconds = int(time.Since(e.start).Seconds())
+	if e.ended.IsZero() {
+		e.ended = time.Now()
+	}
+	e.seconds = int(e.ended.Sub(e.start).Seconds())
 	if res != "success" && res != "skipped" && w.free != nil {
 		if gb := w.free(); gb >= 0 && gb < w.minFree {
 			if e.log != nil {
@@ -610,7 +663,10 @@ func (w *watcher) complete(e *entry, res, note string) {
 				e.log = nil
 			}
 			w.diskFull = append(w.diskFull, e.context)
-			w.result(e.job.ID, e.context, "error", e.seconds, e.logPath)
+			w.result(e.job.ID, e.row(), "error", e.seconds, e.logPath)
+			if e.unexpanded {
+				return // the run again posts under the names of the combinations, never this one
+			}
 			w.report(e, "error", fmt.Sprintf("runner disk full: %.1f GB free on %s when the job ended; queued again; log %s", gb, w.runner, filepath.Base(e.logPath)))
 			return
 		}
@@ -624,7 +680,7 @@ func (w *watcher) complete(e *entry, res, note string) {
 				e.log = nil
 			}
 			w.retry = append(w.retry, e.context)
-			w.result(e.job.ID, e.context, "pending", e.seconds, e.logPath)
+			w.result(e.job.ID, e.row(), "pending", e.seconds, e.logPath)
 			w.report(e, "pending", fmt.Sprintf("failed in the setup step %s: runs once more on %s", e.failedStep, w.runner))
 			return
 		}
@@ -667,7 +723,7 @@ func (w *watcher) complete(e *entry, res, note string) {
 	// The log by its name in the head folder (/var/lib/ci/<pr>/<sha>/, known from the pull
 	// request and the head): the whole path cut the name off at GitHub's 140 characters.
 	d += "; log " + filepath.Base(e.logPath)
-	w.result(e.job.ID, e.context, state, e.seconds, e.logPath)
+	w.result(e.job.ID, e.row(), state, e.seconds, e.logPath)
 	w.report(e, state, d)
 }
 
@@ -680,13 +736,21 @@ func (w *watcher) complete(e *entry, res, note string) {
 func (w *watcher) finish(code int, rawPath string) error {
 	w.em.Lock()
 	defer w.em.Unlock()
+	ids := make([]string, 0, len(w.jobs))
+	for id := range w.jobs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	w.settle(ids)
 	if len(w.diskFull) > 0 {
 		fmt.Fprintf(os.Stderr, "ownci: %s: %s ended while the runner's disk was full: the workflow is queued again\n", w.workflow, strings.Join(w.diskFull, ", "))
+		w.giveUp()
 		return errDiskFull
 	}
 	if w.attempt < 2 && len(w.retry) > 0 {
 		// The jobs that did not end, or never ran, are judged by the run again.
 		fmt.Fprintf(os.Stderr, "ownci: %s failed in a setup step (%s): the workflow runs once more\n", w.workflow, strings.Join(w.retry, ", "))
+		w.giveUp()
 		return errRunAgain
 	}
 	// done: the outcome of each job act started or skipped: failure when a run of it (a
@@ -711,20 +775,20 @@ func (w *watcher) finish(code int, rawPath string) error {
 			done[id] = "skipped"
 		}
 	}
-	ids := make([]string, 0, len(w.jobs))
-	for id := range w.jobs {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
 	var unknown []string
 	for _, id := range ids {
-		if !seen[id] && w.outcome(id, done, seen, map[string]bool{}, code) == "unknown" {
+		if seen[id] {
+			if e := w.entries[id]; e != nil {
+				unknown = append(unknown, e.uncalled()...)
+			}
+		} else if w.outcome(id, done, seen, map[string]bool{}, code) == "unknown" {
 			unknown = append(unknown, id)
 		}
 	}
 	if len(unknown) > 0 && w.attempt < 2 && w.timedOut == "" {
 		fmt.Fprintf(os.Stderr, "ownci: %s: act neither started nor skipped %s (exit code %d%s): the workflow runs once more\n",
 			w.workflow, strings.Join(unknown, ", "), code, w.errNote())
+		w.giveUp()
 		return errRunAgain
 	}
 	failed := false
@@ -733,6 +797,8 @@ func (w *watcher) finish(code int, rawPath string) error {
 		if e.result == "" {
 			if w.timedOut != "" {
 				w.complete(e, "ended", " (the run was ended: "+w.timedOut+" timed out on the runner)")
+			} else if missing := e.uncalled(); len(missing) > 0 {
+				w.complete(e, "notrun", fmt.Sprintf(" (act exit code %d; act neither started nor skipped %s%s)", code, strings.Join(missing, ", "), w.errNote()))
 			} else {
 				w.complete(e, "failure", fmt.Sprintf(" (act ended with exit code %d before the job ended%s)", code, w.errNote()))
 			}
@@ -746,8 +812,9 @@ func (w *watcher) finish(code int, rawPath string) error {
 			continue
 		}
 		j := w.jobs[id]
-		// A matrix job that never ran keeps the expression in its name, as GitHub shows it.
-		e := &entry{job: j, context: j.Name, start: time.Now(), logPath: rawPath}
+		// The status of a matrix job that never ran keeps the expression in its name, as GitHub
+		// shows it; results.tsv gets no such name (row).
+		e := &entry{job: j, context: j.Name, start: time.Now(), logPath: rawPath, unexpanded: j.matrix()}
 		var bad []string
 		for _, n := range j.Needs {
 			if w.outcome(n, done, seen, map[string]bool{}, code) == "failure" {
@@ -771,12 +838,30 @@ func (w *watcher) finish(code int, rawPath string) error {
 	}
 	if len(w.diskFull) > 0 {
 		fmt.Fprintf(os.Stderr, "ownci: %s: %s ended while the runner's disk was full: the workflow is queued again\n", w.workflow, strings.Join(w.diskFull, ", "))
+		w.giveUp()
 		return errDiskFull
 	}
 	if failed || code != 0 {
 		return fmt.Errorf("%s: a job failed or did not run (act exit code %d)", w.workflow, code)
 	}
+	// The evidence that this try judged every job and all passed: a matrix may be smaller in it
+	// than in the try before, and only this line makes that try's combinations history.
+	if !w.p.cancelled.Load() {
+		w.result("", "", "end", 0, rawPath)
+	}
 	return nil
+}
+
+// giveUp writes the result error, and posts nothing, for every job and combination that started and
+// has no end, before the workflow runs again. The run again judges it (a later try's result takes
+// the place of this one), but its matrix may leave the combination out, because this try did part
+// of its work: then nobody would say that it never ended.
+func (w *watcher) giveUp() {
+	for _, k := range w.order {
+		if e := w.entries[k]; e.started && e.result == "" {
+			w.result(e.job.ID, e.row(), "error", int(time.Since(e.start).Seconds()), e.logPath)
+		}
+	}
 }
 
 // errNote is act's last error for a description, or "".
@@ -803,11 +888,15 @@ func (w *watcher) report(e *entry, state, desc string) {
 		defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); _ = lock.Close() }()
 	}
 	base := fileName(e.context)
+	if state == "pending" {
+		desc = withTry(desc, w.began)
+	}
 	w.keepState(e.context, state, desc)
 	mine := []share{{e.context, w.workflow, w.began, state, desc}}
 	if w.p.postNewest(mine, w.localParts, nil) {
 		return
 	}
+	w.reportedAlone()
 	matches, _ := filepath.Glob(filepath.Join(dir, base+"@*"))
 	agg, others := state, []string{}
 	// A part this machine has no state of (its workflow ran on another machine) is pending here:
@@ -828,9 +917,13 @@ func (w *watcher) report(e *entry, state, desc string) {
 	if len(matches) > 1 || len(missing) > 0 {
 		rank := map[string]int{"success": 0, "pending": 1, "failure": 2, "error": 2}
 		agg = "success"
+		try := int64(0)
 		for _, m := range matches {
 			b, _ := os.ReadFile(m) //nolint:gosec // G304: a state file of this head's own log folder
-			s := strings.SplitN(strings.TrimSpace(string(b)), "\t", 2)[0]
+			s, d, _ := strings.Cut(strings.TrimSpace(string(b)), "\t")
+			if s == "pending" {
+				try = max(try, tryIn(d))
+			}
 			if rank[s] > rank[agg] {
 				agg = s
 			}
@@ -843,6 +936,9 @@ func (w *watcher) report(e *entry, state, desc string) {
 			others = append(others, s+" pending")
 		}
 		desc = fmt.Sprintf("%s (%s); %s", agg, strings.Join(others, ", "), desc)
+		if agg == "pending" {
+			desc = waitsFor(desc, try)
+		}
 	}
 	if err := w.p.post(e.context, agg, desc, ""); err != nil {
 		fmt.Fprintln(os.Stderr, "ownci:", err)
@@ -906,6 +1002,7 @@ func queueAll(p *poster, all []selJob, logdir, runner string, began int64) {
 	now := time.Now().UTC()
 	var ws []*watcher
 	var parts []share
+	var texts []string
 	for i := range all {
 		j := &all[i]
 		if len(j.MatrixKeys) > 0 || strings.Contains(j.Name, "${{") {
@@ -913,20 +1010,23 @@ func queueAll(p *poster, all []selJob, logdir, runner string, began int64) {
 		}
 		w := &watcher{p: p, logdir: logdir, workflow: j.File, runner: runner, began: began}
 		e := share{j.Name, j.File, w.began, "pending", fmt.Sprintf("queued on %s since %s UTC (%s)", runner, now.Format("15:04"), j.File)}
+		ws, texts = append(ws, w), append(texts, e.Desc)
+		e.Desc = withTry(e.Desc, w.began)
 		w.keepState(e.Context, e.State, e.Desc)
-		ws, parts = append(ws, w), append(parts, e)
+		parts = append(parts, e)
 	}
 	if p.postNewest(parts, (&watcher{logdir: logdir}).localParts, nil) {
 		return
 	}
 	for i, w := range ws {
-		w.report(&entry{context: parts[i].Context}, parts[i].State, parts[i].Desc)
+		w.report(&entry{context: parts[i].Context}, parts[i].State, texts[i])
 	}
 }
 
 // result appends one line to results.tsv: workflow, context, state, seconds, log, try and the
-// job's id (a matrix combination's line names the id of its job; the start line has none), and
-// when the try started.
+// job's id (a matrix combination's line names the id of its job; the start line and the end
+// line have none; a matrix job that was never expanded has its id and no context), and when the
+// try started.
 func (w *watcher) result(job, ctx, state string, secs int, logPath string) {
 	f, err := os.OpenFile(w.results, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // G304: the results file the caller names
 	if err != nil {
