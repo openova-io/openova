@@ -88,6 +88,13 @@ grep -q '\\"name\\":\\"https\\"' "$TMP/single.yaml" || {
   cat "$TMP/single.yaml" >&2
   exit 1
 }
+# NET-635: the bare host has its own listener; no wildcard matches it.
+APEX='\\"hostname\\":\\"t99\.omani\.works\\",\\"name\\":\\"apex-https\\"'
+grep -q "PARENT_DOMAINS_LISTENERS_YAML:.*$APEX" "$TMP/single.yaml" || {
+  echo "FAIL: PARENT_DOMAINS_LISTENERS_YAML has no listener apex-https for the bare host t99.omani.works." >&2
+  cat "$TMP/single.yaml" >&2
+  exit 1
+}
 # CONSOLE_LISTENERS_YAML (#5341) — the dedicated console gateway MUST hostname
 # each listener to the SPECIFIC operator endpoint it serves (console./api./
 # marketplace.<fqdn>), NEVER the apex wildcard `*.<fqdn>`. A wildcard here made
@@ -194,10 +201,11 @@ helm template smoke-sovereign-tls-vars . \
   cat "$TMP/shareddefault.err" >&2
   exit 1
 }
-want_default=$(printf '3 \\"port\\":443\n3 \\"port\\":80')
+# Three pairs, and apex-https for the bare host.
+want_default=$(printf '4 \\"port\\":443\n3 \\"port\\":80')
 got=$(shared_ports "$TMP/shareddefault.yaml")
 [ "$got" = "$want_default" ] || {
-  echo "FAIL: default shared listener ports: want 3 x 443 and 3 x 80, got:" >&2
+  echo "FAIL: default shared listener ports: want 4 x 443 and 3 x 80, got:" >&2
   echo "$got" >&2
   exit 1
 }
@@ -214,10 +222,10 @@ helm template smoke-sovereign-tls-vars . \
   cat "$TMP/sharedport.err" >&2
   exit 1
 }
-want_moved=$(printf '3 \\"port\\":8081\n3 \\"port\\":8444')
+want_moved=$(printf '3 \\"port\\":8081\n4 \\"port\\":8444')
 got=$(shared_ports "$TMP/sharedport.yaml")
 [ "$got" = "$want_moved" ] || {
-  echo "FAIL: moved shared listener ports: want 3 x 8444 and 3 x 8081 and no other port, got:" >&2
+  echo "FAIL: moved shared listener ports: want 4 x 8444 and 3 x 8081 and no other port, got:" >&2
   echo "$got" >&2
   exit 1
 }
@@ -231,8 +239,8 @@ shared_admission() {
 }
 for want in "shareddefault 80" "sharedport 8081"; do
   got=$(shared_admission "$TMP/${want% *}.yaml")
-  [ "$got" = "$(printf '3 Same HTTP\n3 Selector HTTPS\n  SHARED_GATEWAY_HTTP_PORT: "%s"' "${want#* }")" ] || {
-    echo "FAIL: ${want% *}: want 3 plain listeners for the Gateway's own namespace, 3 https ones for the route namespaces and the plain port ${want#* }, got:" >&2
+  [ "$got" = "$(printf '3 Same HTTP\n4 Selector HTTPS\n  SHARED_GATEWAY_HTTP_PORT: "%s"' "${want#* }")" ] || {
+    echo "FAIL: ${want% *}: want 3 plain listeners for the Gateway's own namespace, 4 https ones for the route namespaces and the plain port ${want#* }, got:" >&2
     echo "$got" >&2
     exit 1
   }

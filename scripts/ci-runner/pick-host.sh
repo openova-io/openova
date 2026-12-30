@@ -6,7 +6,7 @@
 # (host-jobs.txt) starts soonest. A machine is judged by, in this order: the host workflows that
 # run and wait there (one runs at a time; a release chain that runs there, run-push.sh, counts as
 # one more), memory under the floor of the queue, light workflows
-# that wait there (they go first until the head's host work has waited OWNCI_HOST_MAX_WAIT,
+# that wait there or for it (they go first until the head's host work has waited OWNCI_HOST_MAX_WAIT,
 # queue.sh), and the load. This machine wins when no other is better by more than its load, and is
 # the answer when no other answers within 5 seconds. A machine whose third word is "light", one that
 # is kept free (queue/drain), one that is not installed, one with less than OWNCI_MIN_DISK_GB (40,
@@ -63,7 +63,9 @@ if [ "${1:-}" = -probe ]; then
   class=$((hosts * 4))
   free_kb="$(awk '$1 == "MemAvailable:" {print $2}' /proc/meminfo)"
   [ "$free_kb" -gt $((${OWNCI_MIN_FREE_GB:-16} * 1024 * 1024)) ] || class=$((class + 2))
-  if [ -n "$(ls "$QD/light" 2> /dev/null)" ] && [ "$age" -lt "${OWNCI_HOST_MAX_WAIT:-1200}" ]; then class=$((class + 1)); fi
+  if [ -n "$(ls "$QD/light" 2> /dev/null)" ] || [ -n "$(find "$QD/light.waits" -newermt '30 seconds ago' 2> /dev/null)" ]; then
+    [ "$age" -ge "${OWNCI_HOST_MAX_WAIT:-1200}" ] || class=$((class + 1))
+  fi
   echo "$class $(awk -v c="$(nproc)" '{print int($1 * 100 / c)}' /proc/loadavg)"
   exit 0
 fi
