@@ -11,10 +11,10 @@ import (
 //
 // The per-Organization console derives its INSTALLED badge and its Open button
 // from the Organization record's Apps list. That list records what the customer
-// *purchased* — it says nothing about whether the workload actually serves. On
-// hw290 four applications (listmonk, umami, uptime-kuma, vaultwarden) were
-// badged INSTALLED with live Open buttons while every one of them returned 503
-// with zero Service endpoints.
+// *purchased* — it says nothing about whether the workload actually serves. Four
+// applications (listmonk, umami, uptime-kuma, vaultwarden) were once badged
+// INSTALLED with live Open buttons while every one of them returned 503 with
+// zero Service endpoints.
 //
 // That failure mode is worse than an outage: every other defect on that
 // environment was recoverable once seen, and this one is what prevented it
@@ -90,7 +90,7 @@ func (h *Handler) ListAppStatuses(w http.ResponseWriter, r *http.Request) {
 	for _, a := range installed {
 		slugs = append(slugs, a.Slug)
 	}
-	statuses := h.fetchPodStatuses(r.Context(), org.Subdomain, slugs)
+	statuses := h.fetchPodStatuses(r.Context(), org.Slug, slugs)
 
 	respond.OK(w, map[string]any{"apps": buildAppStatusRows(installed, statuses)})
 }

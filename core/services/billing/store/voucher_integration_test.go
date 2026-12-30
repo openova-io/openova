@@ -648,7 +648,7 @@ func TestCreditOnlyCheckout_TwoCheckoutsOneBalance_SecondShortUnderTheLock(t *te
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, errs[i] = s.CreditOnlyCheckout(ctx, &Order{CustomerID: cust.ID, TenantID: cust.TenantID,
+			_, errs[i] = s.CreditOnlyCheckout(ctx, &Order{CustomerID: cust.ID, TenantID: fmt.Sprintf("tenant-kappa-%d", i),
 				PlanID: "xl", AmountBaisa: 13990, Status: "completed", PriceSource: "offer:0"})
 		}(i)
 	}

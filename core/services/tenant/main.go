@@ -17,6 +17,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/handlers"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -38,14 +39,9 @@ func main() {
 	// (GET /billing/offer), whose plan packages cap a day-2 install.
 	billingURL := getEnv("BILLING_URL", "http://billing.org-services.svc.cluster.local:8085")
 	provisioningURL := getEnv("PROVISIONING_URL", "http://provisioning.org-services.svc.cluster.local:8084")
-	// TENANT_PARENT_DOMAIN — the Sovereign's EFFECTIVE org-pool apps zone
-	// (e.g. "omani.homes"), the SAME env the provisioning service reads. #4821
-	// Finding-2: CreateOrg resolves the server-authoritative console_host
-	// (`console.<slug>.<parentDomain>`) against THIS value (apps pool wins over
-	// the funnel-selected TLD) so the returned/persisted/emitted host matches the
-	// pool the org-controller actually provisions the per-Org DNS/TLS/HTTPRoute
-	// under. Empty preserves the legacy behaviour (honour the funnel pick).
-	appsParentDomain := getEnv("TENANT_PARENT_DOMAIN", "")
+	// The installation's domain pool: what the storefront offers and what
+	// CreateOrg accepts. The provisioning and domain services read the same.
+	pool := orgpool.FromEnv()
 	port := getEnv("PORT", "8083")
 
 	// Connect to MongoDB (FerretDB).
@@ -92,24 +88,19 @@ func main() {
 	tenantStore := store.New(client, mongoDBName)
 	catalogClient := catalog.New(catalogURL)
 	h := &handlers.Handler{
-		Store:            tenantStore,
-		Producer:         producer,
-		Catalog:          catalogClient,
-		Offer:            catalog.NewOffer(billingURL),
-		ProvisioningURL:  provisioningURL,
-		AppsParentDomain: appsParentDomain,
-		// #4999: served org-pool TLD set (env TENANT_POOL_DOMAINS; nil → the
-		// apps pool only, SOV-330) so CreateOrg can HONOR the funnel's
-		// chosen pool TLD instead of dropping it to AppsParentDomain.
-		PoolDomains: handlers.PoolDomainsFromEnv(),
+		Store:           tenantStore,
+		Producer:        producer,
+		Catalog:         catalogClient,
+		Offer:           catalog.NewOffer(billingURL),
+		ProvisioningURL: provisioningURL,
+		BillingURL:      billingURL,
+		Pool:            pool,
 		// SEC-648: the Sovereign's own name is no Organization's zone.
 		SovereignFQDN: getEnv("SOVEREIGN_FQDN", ""),
-		DayTwoLocks:   handlers.NewTenantLocks(),
 	}
 	slog.Info("catalog client configured", "url", catalogURL)
 	slog.Info("provisioning URL configured", "url", provisioningURL)
-	slog.Info("apps parent domain configured (console_host pool)",
-		"tenant_parent_domain", appsParentDomain, "enabled", appsParentDomain != "")
+	slog.Info("domain pool configured", "domains", pool)
 
 	// Serve first, so the probes reach /healthz while the service waits for
 	// the Organization stream, then bind both subscribers (start).
@@ -138,6 +129,7 @@ func main() {
 		"nats_subjects", []string{
 			"catalyst.provision.completed",
 			"catalyst.provision.failed",
+			"catalyst.provision.org_create_failed",
 			"catalyst.provision.app_ready",
 			"catalyst.provision.app_removed",
 			"catalyst.provision.app_failed",
@@ -230,8 +222,8 @@ func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *
 	go func() { served <- s.server.Serve(ln) }()
 
 	// Provision-events consumer drives the tenant state machine when
-	// provisioning publishes provision.completed / .failed / .app_ready
-	// / .app_removed / .app_failed / .tenant_removed. Listens on the
+	// provisioning publishes provision.completed / .failed / .org_create_failed
+	// / .app_ready / .app_removed / .app_failed / .tenant_removed. Listens on the
 	// canonical NATS subjects `catalyst.provision.*`.
 	var err error
 	s.prov, err = events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
@@ -240,6 +232,7 @@ func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *
 		EventTypes: []string{
 			"provision.completed",
 			"provision.failed",
+			"provision.org_create_failed",
 			"provision.app_ready",
 			"provision.app_removed",
 			"provision.app_failed",

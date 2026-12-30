@@ -29,8 +29,9 @@ sovereign-ops closure-copy reads in harbor-prewarm and the release, and
 pack-push until the cutover,
 closureCopy.originHost (ghcr.io), and the host its blobs
 redirect to, pkg-containers.githubusercontent.com; for harbor-prewarm and the
-release also the registries that copy reads the artifacts of other registries
-at (network-policies.closureEgress); github.com for the release
+release also the public registries that copy reads the artifacts of other
+registries at, and the registry of a candidate's kit
+(network-policies.closureEgress); github.com for the release
 alone, whose release-region.sh fetches the upstream (upstream.repoURL);
 console.<sovereignFQDN>, the front-door samples of egress-block-test
 (egressTest.frontDoor.hosts of the cutover's values). On 6443, the API server

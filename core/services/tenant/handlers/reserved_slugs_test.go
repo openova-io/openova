@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/shared/orgslug"
 )
 
@@ -17,10 +18,16 @@ import (
 // test that passes proves the refusal comes before the store is asked.
 func createOrgAs(t *testing.T, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	return createOrgWith(t, &Handler{}, body)
+}
+
+// createOrgWith does the same on the given Handler.
+func createOrgWith(t *testing.T, h *Handler, body string) *httptest.ResponseRecorder {
+	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/tenant/orgs", strings.NewReader(body))
 	req = req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": "u-1"}))
 	rec := httptest.NewRecorder()
-	(&Handler{}).CreateOrg(rec, req)
+	h.CreateOrg(rec, req)
 	return rec
 }
 
@@ -79,8 +86,8 @@ func TestValidTenantSlug_RefusesReserved(t *testing.T) {
 // on the apps pool and on a pool domain the person picked.
 func TestCreateOrg_RefusesTheNameOfTheSovereign(t *testing.T) {
 	for _, h := range []*Handler{
-		{AppsParentDomain: "orgs.example", SovereignFQDN: "north.orgs.example"},
-		{AppsParentDomain: "apps.example", PoolDomains: []string{"orgs.example"}, SovereignFQDN: "north.orgs.example"},
+		{Pool: orgpool.New("orgs.example"), SovereignFQDN: "north.orgs.example"},
+		{Pool: orgpool.New("apps.example", "orgs.example"), SovereignFQDN: "north.orgs.example"},
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/tenant/orgs", strings.NewReader(`{"slug":"north","name":"North","parent_domain":".orgs.example"}`))
 		req = req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": "u-1"}))
@@ -94,7 +101,7 @@ func TestCreateOrg_RefusesTheNameOfTheSovereign(t *testing.T) {
 // another domain the Sovereign serves is refused by both doors, also where the
 // service knows no name of the Sovereign.
 func TestCreateOrg_RefusesTheNameOfAnotherPoolDomain(t *testing.T) {
-	h := &Handler{AppsParentDomain: "orgs.example", PoolDomains: []string{"orgs.example", "eu.west.orgs.example"}}
+	h := &Handler{Pool: orgpool.New("orgs.example", "eu.west.orgs.example")}
 	req := httptest.NewRequest(http.MethodPost, "/tenant/orgs", strings.NewReader(`{"slug":"west","name":"West"}`))
 	req = req.WithContext(middleware.WithClaims(context.Background(), map[string]any{"sub": "u-1"}))
 	rec := httptest.NewRecorder()
@@ -112,7 +119,7 @@ func TestCreateOrg_RefusesTheNameOfAnotherPoolDomain(t *testing.T) {
 // TestCheckSlug_SaysAReservedSlugIsNotAvailable: the sign-up form learns it
 // before it is sent; the store is not asked.
 func TestCheckSlug_SaysAReservedSlugIsNotAvailable(t *testing.T) {
-	h := &Handler{AppsParentDomain: "orgs.example", SovereignFQDN: "north.orgs.example"}
+	h := &Handler{Pool: orgpool.New("orgs.example"), SovereignFQDN: "north.orgs.example"}
 	for _, slug := range []string{"registry", "keycloak", "north"} {
 		req := httptest.NewRequest(http.MethodGet, "/tenant/check-slug/"+slug, nil)
 		req.SetPathValue("slug", slug)
