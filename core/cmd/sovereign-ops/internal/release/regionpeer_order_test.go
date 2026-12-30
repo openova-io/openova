@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openova-io/openova/core/controllers/pkg/upstream"
 )
 
 // onSleep calls hook before each wait of the step.
@@ -96,6 +98,19 @@ func TestAFirstLoginIssuedAgainIsNoSecondOne(t *testing.T) {
 	_, _, err := f.releaser(t).accessRevoke(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "issued the first login again") || f.peer.tokens[firstTokenFix] == "" {
 		t.Fatalf("the first login came back as the second one: %v, the region accepts %v", err, f.peer.tokens)
+	}
+}
+
+// TestAReleasedInstallationIsNotAskedForItsHold: the hours before the parent
+// lets go count for a release that is still to come. An installation that has
+// it behind it may hold no record of them.
+func TestAReleasedInstallationIsNotAskedForItsHold(t *testing.T) {
+	f := newFixture(t, "minted")
+	f.own.cms["flux-system/sovereign-variables"][upstream.ParentReleaseAfterHoursKey] = "6"
+	st := f.status()
+	st["custodyHolder"], st[subKey("custody-proof")], st[accessRevokeKey] = "self", "done", "done"
+	if _, err := run(context.Background(), f.cfg, f.d); err != nil || f.calls != 0 || f.peer.tokens[formerTokenFix] != "" {
+		t.Fatalf("err %v, parent calls %d, the region accepts %v", err, f.calls, f.peer.tokens)
 	}
 }
 
