@@ -24,8 +24,9 @@
 // body built first, an option of another program) is not seen.
 //
 // The places that stood when the rule came are counted per file and rule in
-// scripts/baselines/secret-arguments.json. A count may only shrink: one more
-// line is refused, and so is a count above what the tree has.
+// scripts/baselines/secret-arguments.json. A count is a ceiling that only
+// falls: one more line is refused; a count above what the tree has passes with
+// one line that says by how much, and cmd/ratchet-slack keeps that room short.
 //
 // Exit codes: 0 the rule holds; 1 findings; 2 the guard could not read its input.
 package main
@@ -83,7 +84,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "secret-arguments:", err)
 		os.Exit(2)
 	}
-	problems := judge(found, allowed)
+	problems, slack := judge(found, allowed)
+	for _, s := range slack {
+		fmt.Println(s)
+	}
 	for _, p := range problems {
 		fmt.Println("FAIL", p)
 	}
@@ -182,13 +186,13 @@ func readBaseline(path string) ([]allowance, error) {
 	return doc.Allow, nil
 }
 
-// judge compares the tree with the baseline: neither may be above the other.
-func judge(found map[key][]int, allowed []allowance) []string {
+// judge compares the tree with the baseline: the places above it, and one line
+// for each entry that is above the tree.
+func judge(found map[key][]int, allowed []allowance) (out, slack []string) {
 	limit := map[key]int{}
 	for _, a := range allowed {
 		limit[key{a.Path, a.Rule}] = a.Count
 	}
-	var out []string
 	for k, lines := range found {
 		if len(lines) > limit[k] {
 			out = append(out, fmt.Sprintf("%s: a secret value is an argument of a program (rule %s) on lines %v, the baseline allows %d", k.Path, k.Rule, lines, limit[k]))
@@ -196,9 +200,10 @@ func judge(found map[key][]int, allowed []allowance) []string {
 	}
 	for k, n := range limit {
 		if have := len(found[k]); have < n {
-			out = append(out, fmt.Sprintf("%s: rule %s has %d places and the baseline says %d: lower it in %s", k.Path, k.Rule, have, n, baselinePath))
+			slack = append(slack, fmt.Sprintf("secret-arguments: slack %s: %s %s: at %d, baseline %d, room %d", baselinePath, k.Path, k.Rule, have, n, n-have))
 		}
 	}
 	sort.Strings(out)
-	return out
+	sort.Strings(slack)
+	return out, slack
 }

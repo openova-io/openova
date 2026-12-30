@@ -1,6 +1,6 @@
 # The baseline of the installation-literal check (tools/guards/cmd/installation-literals):
 # for each document and test, the number of its lines that hold a literal of one installation.
-# The number only falls: lower it when a change removes a literal; no file is added.
+# The number is a ceiling that only falls (cmd/ratchet-slack lowers it); no file is added.
 # Paths are written as in register.yaml (the first letter or digit of every word escaped).
 ".\u0063laude/\u0074emplates/\u0047117-\u0061gent-\u0062rief.\u006dd": 2
 "\u0052EADME.\u006dd": 1

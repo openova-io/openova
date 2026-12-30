@@ -7,7 +7,8 @@ name: check — Git writers only become fewer (guard G3)
 # non-test Go outside those two folders (gitea_calls), the Go programs outside
 # tools/ that run git (git_exec), and the chart templates that run git push
 # (git_push_templates), against scripts/baselines/git-writers.json. A count may
-# only fall, and a fall lowers the baseline in the same change.
+# only fall; one below its entry passes, and tools/guards/cmd/ratchet-slack
+# keeps the room between the two short.
 #
 # Its own workflow, not a step of tree-guards.yaml (the precedent of SOV-342):
 # the path filter keeps it off a pull request that changes none of the files it

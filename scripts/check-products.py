@@ -44,7 +44,7 @@ The counts are compared with scripts/baselines/products.json:
 The rule, for every rule and every file:
 
   the count is above its entry                 exit 1
-  the entry is above the count                 exit 1  (lower the baseline in the same change)
+  the entry is above the count                 exit 0  (one line "slack ..." says by how much)
   a hard-zero rule has a baseline entry        exit 1
   the allow list is not empty                  exit 1
 
@@ -56,7 +56,7 @@ A rule over folders that do not exist cannot fail. So a scanned folder that is m
 that holds no file, is never a pass: nothing is judged and the exit code is 2.
 
 Usage: python3 scripts/check-products.py [--write-baseline | --self-test] [--root <dir>]; see --help.
-Exit codes: 0 no count rose and the baseline is exact; 1 a rule is broken;
+Exit codes: 0 no count rose; 1 a rule is broken;
 2 a scanned folder or the baseline cannot be read, so nothing was judged.
 """
 import argparse
@@ -369,8 +369,8 @@ def compare(have, counts):
                 out.append((True, "%s: %s has %d, the baseline allows %d (match lines: %s); %s"
                             % (r.name, path, now, entry, at, r.why)))
             elif now < entry:
-                out.append((False, "%s: %s has %d, the baseline still says %d; lower the baseline in the same change"
-                            % (r.name, path, now, entry)))
+                out.append((False, "slack %s: %s: %s: at %d, baseline %d, room %d"
+                            % (BASELINE, r.name, path, now, entry, entry - now)))
     return out
 
 
@@ -402,14 +402,13 @@ def run(root, write=False, say=print):
     except Unreadable as e:
         say("%s: cannot judge: %s" % (ME, e))
         return 2
-    fails += [line for _, line in compare(have, counts)]
+    fails += [line for rose, line in compare(have, counts) if rose]
     for name in NAMES:
         say("%s=%d" % (name, sum(len(n) for n in have[name].values())))
-    for line in fails:
-        say("%s: FAIL %s" % (ME, line))
+    for line in ["FAIL " + f for f in fails] + [line for rose, line in compare(have, counts) if not rose]:
+        say("%s: %s" % (ME, line))
     if fails:
-        say("%s: %d failure(s). To lower the baseline after a line left: python3 scripts/%s.py --write-baseline"
-            % (ME, len(fails), ME))
+        say("%s: %d failure(s)" % (ME, len(fails)))
     return 1 if fails else 0
 
 
@@ -454,8 +453,8 @@ def self_test():
             cases.append(("%s passes: %s" % (r.name, what), files(mapping), False, 0, "%s=" % r.name))
     cases += [
         ("one more line in a counted file fails", files({p3: three}), False, 1, "FAIL G-P3: %s has 3, the baseline allows 2" % p3),
-        ("a line that left without a lower baseline fails", files({p3: one}), False, 1, "FAIL G-P3: %s has 1, the baseline still says 2" % p3),
-        ("a file whose last line left fails until it leaves the baseline", gone(p3), False, 1, "FAIL G-P3: %s has 0, the baseline still says 2" % p3),
+        ("a line that left without a lower baseline passes, and the slack is printed", files({p3: one}), False, 0, "slack %s: G-P3: %s: at 1, baseline 2, room 1" % (BASELINE, p3)),
+        ("a file whose last line left passes with its entry", gone(p3), False, 0, "G-P3: %s: at 0, baseline 2, room 2" % p3),
         ("--write-baseline lowers the baseline after a line left", files({p3: one}), True, 0, "G-P3=1"),
         ("--write-baseline refuses to raise an entry", files({p3: three}), True, 1, "the baseline was not written"),
         ("--write-baseline refuses to add a file", files({G_P3.folders[-1] + "/new.yaml": "secretKeyRef:\n"}), True, 1, "the baseline was not written"),
