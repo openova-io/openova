@@ -387,6 +387,158 @@ func TestStatelessMember_WaitsOnAppliedHelmRelease(t *testing.T) {
 	}
 }
 
+// Every file named one primary when the last move finished. Files that
+// disagree now are not explained by its record: its From is not the writer.
+func TestFilesDisagreeAfterAFinishedMove_Blocked(t *testing.T) {
+	m := db("a", "b")
+	w := newWorld(t, []string{"a", "b"}, []Member{m}, "a")
+	w.setDesired("b")
+	w.commit(Commit{Member: m.Key(), App: m.App, Region: "a", Fields: regionfile.TransitionFields{Primary: "b"}})
+	last := &Record{ID: "b-to-a-1", From: "b", To: "a", Outcome: OutcomeConverged}
+	res := Plan(Group{ID: "g", Members: []Member{m}}, last, w.view(), policy)
+	if res.Outcome != OutcomeBlocked || res.Commit != nil || res.Record != last || !strings.Contains(res.Message, "name it in every region file") {
+		t.Fatalf("want Blocked, nothing committed and what to do, got %+v", res)
+	}
+}
+
+// The first step of the recorded move is done, but a file names its own region
+// again. When the files agree the move starts anew from there; when they do not,
+// nothing is committed and the message says what ends it.
+func TestAnOutdatedRecordIsNotFollowed(t *testing.T) {
+	m := db("a", "b", "c")
+	for name, tc := range map[string]struct{ a, b, c, outcome string }{
+		"the files agree":                        {"a", "a", "a", OutcomeTransitioning},
+		"both name themselves":                   {"a", "b", "a", OutcomeBlocked},
+		"a third region names itself":            {"b", "a", "c", OutcomeBlocked},
+		"the old primary's file names the third": {"c", "a", "a", OutcomeBlocked},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, []string{"a", "b", "c"}, []Member{m}, "a")
+			w.setDesired("b")
+			for r, p := range map[string]string{"a": tc.a, "b": tc.b, "c": tc.c} {
+				f := w.files[m.Key()][r]
+				f.Fields.Primary = p
+				w.files[m.Key()][r] = f
+			}
+			old := &Record{ID: "a-to-b-1", From: "a", To: "b", Outcome: OutcomeTransitioning, Tokens: map[string]string{m.Key(): "old"},
+				Activity: []Activity{{ID: step{PhaseTrafficOff, m}.id(), Phase: PhaseTrafficOff, State: StateSucceeded}}}
+			res := Plan(Group{ID: "g", Members: []Member{m}}, old, w.view(), policy)
+			if res.Outcome != tc.outcome {
+				t.Fatalf("outcome %s (%s), want %s", res.Outcome, res.Message, tc.outcome)
+			}
+			if tc.outcome == OutcomeBlocked {
+				if res.Commit != nil || !strings.Contains(res.Message, "a-to-b-1") || !strings.Contains(res.Message, "name it in every region file") {
+					t.Fatalf("want nothing committed, the record named and what to do, got %+v", res)
+				}
+				return
+			}
+			if res.Record.ID == old.ID || len(res.Record.Tokens) != 0 || res.Commit == nil || res.Commit.Region != "a" || res.Commit.Fields.Primary != "b" {
+				t.Fatalf("want a new move that first demotes a, got %+v", res)
+			}
+		})
+	}
+}
+
+// A Blocked group whose running primary, b, a person named in every file. b is
+// also the target of the old record: its token is not written over the one b
+// was promoted with, and the move is closed, for good.
+func TestAPlannedMoveThatIsOvertakenIsClosed(t *testing.T) {
+	m := db("a", "b")
+	g := Group{ID: "g", Members: []Member{m}}
+	for name, tc := range map[string]struct {
+		done  bool // the first step of the old move
+		token string
+	}{"first step done": {true, "tok-new"}, "no token in the file": {true, ""}, "first step not done": {false, "tok-new"}} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, []string{"a", "b"}, []Member{m}, "b")
+			w.live[m.Key()]["a"].DB.RunningPrimary = False
+			w.live[m.Key()]["b"].DB.RunningPrimary = True
+			w.live[m.Key()]["b"].DB.LastPromotionToken = tc.token
+			f := w.files[m.Key()]["b"]
+			f.Fields.PromotionToken = tc.token
+			w.files[m.Key()]["b"] = f
+			rec := &Record{ID: "a-to-b-1", From: "a", To: "b", Outcome: OutcomeFailed}
+			if tc.done {
+				rec.Tokens = map[string]string{m.Key(): "tok-old"}
+				rec.Activity = []Activity{{ID: step{PhaseTrafficOff, m}.id(), Phase: PhaseTrafficOff, State: StateSucceeded, Message: "demoted"},
+					{ID: step{PhaseDataPrimary, m}.id(), Phase: PhaseDataPrimary, State: StateFailed, StartedAt: ts(w.now), Message: "not reached"},
+					{ID: step{PhaseTrafficOn, m}.id(), Phase: PhaseTrafficOn, State: StatePending}}
+			}
+			res, rec := w.run(g, rec, policy, 200)
+			for i, a := range rec.Activity {
+				if a.State != StateSucceeded || i > 0 && (a.StartedAt == "" || a.FinishedAt == "" || !strings.Contains(a.Message, "not done by this move")) || i == 0 && a.Message != "demoted" {
+					t.Fatalf("a step of the closed move stays open, or a done one was changed: %+v", a)
+				}
+			}
+			if res.Outcome != OutcomeConverged || len(w.commits) != 0 || rec.InFlight() || !strings.Contains(res.Message, "a-to-b-1") {
+				t.Fatalf("want the move closed and nothing committed, got %s (%s) %s", res.Outcome, res.Message, commitsString(w.commits))
+			}
+			// It stays closed when b does not answer.
+			w.down["b"] = w.now
+			if res := Plan(g, rec, w.view(), policy); res.Outcome != OutcomeConverged || res.Commit != nil {
+				t.Fatalf("the closed move was taken up again: %s (%s)", res.Outcome, res.Message)
+			}
+		})
+	}
+}
+
+// The same group, but the database of another region runs as a primary, or does
+// not say: that is Blocked, the move stays open and nothing is committed. Once
+// every other region answers and runs none, the move is closed.
+func TestAnOvertakenMoveStaysOpenBesideASecondPrimary(t *testing.T) {
+	m := db("a", "b", "c")
+	g := Group{ID: "g", Members: []Member{m}}
+	for name, tc := range map[string]struct {
+		set  func(w *world, r string)
+		says string
+	}{
+		"runs as a primary":       {func(w *world, r string) { w.live[m.Key()][r].DB.RunningPrimary = True }, "runs as a primary too"},
+		"reports no instance":     {func(w *world, r string) { w.live[m.Key()][r].DB.RunningPrimary = Unknown }, "does not show whether"},
+		"the region is not there": {func(w *world, r string) { w.down[r] = w.now }, "does not show whether"},
+	} {
+		for _, r := range []string{"a", "c"} {
+			for _, done := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s: %s, first step done %v", r, name, done), func(t *testing.T) {
+					w := newWorld(t, m.Regions, []Member{m}, "b")
+					for _, x := range m.Regions {
+						w.live[m.Key()][x].DB.RunningPrimary = False
+					}
+					w.live[m.Key()]["b"].DB.RunningPrimary = True
+					rec := &Record{ID: "a-to-b-1", From: "a", To: "b", Outcome: OutcomeFailed}
+					if done {
+						rec.Tokens = map[string]string{m.Key(): "tok-old"}
+						rec.Activity = []Activity{{ID: step{PhaseTrafficOff, m}.id(), Phase: PhaseTrafficOff, State: StateSucceeded}}
+					}
+					tc.set(w, r)
+					res := Plan(g, rec, w.view(), policy)
+					if res.Outcome != OutcomeBlocked || res.Commit != nil || !res.Record.InFlight() ||
+						!strings.Contains(res.Message, "two databases may run as the primary") || !strings.Contains(res.Message, " in "+r+" "+tc.says) {
+						t.Fatalf("want Blocked, got %s (%s) %+v", res.Outcome, res.Message, res.Commit)
+					}
+					delete(w.down, r)
+					w.live[m.Key()][r].DB.RunningPrimary = False
+					if res = Plan(g, res.Record, w.view(), policy); res.Outcome != OutcomeConverged || res.Record.InFlight() || res.Commit != nil {
+						t.Fatalf("want the move closed, got %s (%s)", res.Outcome, res.Message)
+					}
+				})
+			}
+		}
+	}
+}
+
+// b runs no primary: nothing shows that the group is there already.
+func TestAMoveToARegionThatRunsNoPrimaryIsNotClosed(t *testing.T) {
+	m := db("a", "b")
+	w := newWorld(t, []string{"a", "b"}, []Member{m}, "b")
+	w.live[m.Key()]["b"].DB.RunningPrimary = False
+	rec := &Record{ID: "a-to-b-1", From: "a", To: "b", Outcome: OutcomeTransitioning, Tokens: map[string]string{m.Key(): "tok-a"},
+		Activity: []Activity{{ID: step{PhaseTrafficOff, m}.id(), Phase: PhaseTrafficOff, State: StateSucceeded}}}
+	res := Plan(Group{ID: "g", Members: []Member{m}}, rec, w.view(), policy)
+	if !res.Record.InFlight() || res.Commit == nil || res.Commit.Fields.PromotionToken != "tok-a" {
+		t.Fatalf("want the move to go on with its token, got %s (%s) %+v", res.Outcome, res.Message, res.Commit)
+	}
+}
+
 func TestLeaseFile(t *testing.T) {
 	now := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
 	l := LeaseFile{Group: "g", Holder: "a", RenewedAt: ts(now), TTLSeconds: 60}
