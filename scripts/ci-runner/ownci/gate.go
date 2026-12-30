@@ -17,6 +17,8 @@ type commitStatus struct {
 	Context     string `json:"context"`
 	State       string `json:"state"`
 	Description string `json:"description"`
+	// Updated is when it was posted (RFC 3339, whole seconds).
+	Updated string `json:"updated_at"`
 }
 
 // latest reads the combined status of the poster's commit, every page: the newest status of

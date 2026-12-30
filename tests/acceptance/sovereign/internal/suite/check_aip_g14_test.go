@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,7 +47,11 @@ type aipG14Sig struct {
 // the seed writes, and kubectl of the ops-records namespace: the policy, the
 // primary and psql in it. A route answers codes[key] with bodies[key] when the
 // key has a code, bodies[key] with 200 when it has only a body, else the model.
+// mu orders a request and a kubectl call: a stopped run cleans up while the
+// request it was stopped in is still being answered.
 type aipG14Fake struct {
+	mu sync.Mutex
+
 	codes  map[string]int
 	bodies map[string]string
 	alter  func(key string, v *aipG14View) // changes the model's answer of key
@@ -132,6 +137,8 @@ func (f *aipG14Fake) server(t *testing.T) *httptest.Server {
 		if c, err := req.Cookie("catalyst_session"); err == nil {
 			session = c.Value
 		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
 		f.calls = append(f.calls, strings.Join([]string{req.Method, req.URL.RequestURI(), string(b), session}, " "))
 		key := aipG14Key(req, string(b))
 		if key != "" && key == f.cancelAt && f.cancel != nil {
@@ -197,6 +204,8 @@ func (f *aipG14Fake) server(t *testing.T) *httptest.Server {
 const aipG14Exec = "-n ops-records exec -i ops-records-pg-1 -c postgres -- psql -X -q -tA -v ON_ERROR_STOP=1 -d ops_records"
 
 func (f *aipG14Fake) kubectl(r kube.Region, ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.regions = append(f.regions, r.ID)
 	if err := ctx.Err(); err != nil {
 		return nil, err // kubectl is never started under a cancelled context
