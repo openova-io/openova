@@ -71,7 +71,7 @@ yq -e "$DEP | .volumes[] | select(.name == \"git-token\" and .secret.secretName 
 echo "[function-test] Case 7: the writer region reads its own token, every other region the copy of the writer's, also after they change roles"
 # The platform chart keeps any catalyst-gitea-token it finds and mints only without one,
 # and a Git server refuses another region's token: the two must never share a name.
-A=hw-me-east-215-a-rtz-prod B=hw-me-east-215-b-rtz-prod
+A=xx-one-rtz-prod B=xx-two-rtz-prod
 for c in "$A $A catalyst-gitea-token" "$A $B continuum-writer-gitea-token" "$B $B catalyst-gitea-token" "$B $A continuum-writer-gitea-token"; do
   read -r writer own want <<< "$c"
   helm template continuum . --namespace catalyst-system --set continuum.enabled=true --set "continuum.region=$own" --set "continuum.git.writerRegionID=$writer" > "$TMP/role.yaml"
