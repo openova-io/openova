@@ -67,6 +67,7 @@ want "token of the Pod" "$P | .automountServiceAccountToken" 'false'
 echo "  PASS"
 
 echo "every container is restricted and has requests equal to its limits"
+want "user of the Pod" "$P | .securityContext | [.runAsNonRoot, .runAsUser, .runAsGroup]" '[true,1000,1000]'
 C="$P | (.initContainers[], .containers[])"
 want "root filesystem" "[$C | .securityContext.readOnlyRootFilesystem]" '[true,true]'
 want "capabilities" "[$C | .securityContext.capabilities.drop[0]]" '["ALL","ALL"]'
