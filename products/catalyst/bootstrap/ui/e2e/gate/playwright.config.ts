@@ -33,13 +33,16 @@ const manifest = readManifest(manifestFile)
 const checks = selectChecks(browserChecks(manifest, process.env.GATE_RUN_IN || 'cloud'), named)
 if (checks.length === 0) throw new Error(`no check of ${manifestFile} is a folder of the harness that is expected-fail or required here`)
 const runs = folderRuns(manifest, checks)
+// The self-test's run of the Organizations: it has a kubectl that the sweep can ask, and the usual time of a test is
+// shorter there than a removal takes, so that only a removal with a time limit of its own comes to its end.
+const removals = selfTest && Boolean(process.env.GATE_REMOVAL_SECONDS)
 
 export default defineConfig({
   // The top level matches no file: only the projects of the folders run.
   testDir: here,
   testMatch: /^$/,
   outputDir: process.env.GATE_OUTPUT || join(here, 'test-results'),
-  timeout: 120_000,
+  timeout: removals ? 5_000 : 120_000,
   expect: { timeout: 15_000 },
   // A gate check is judged on one attempt, one test at a time: specifications may share the Sovereign's state.
   retries: 0,
@@ -50,8 +53,7 @@ export default defineConfig({
     ['list'],
     ['./reporter.ts', { outputDir: process.env.GATE_RESULTS || join(here, 'results'), repoRoot, runs }],
   ],
-  // The self-test has a kubectl that the sweep can ask only in its run of the Organizations.
-  globalSetup: [...(selfTest ? ['./self-test/server.ts'] : []), ...(!selfTest || process.env.GATE_REMOVAL_SECONDS ? ['./sweep.ts'] : [])],
+  globalSetup: [...(selfTest ? ['./self-test/server.ts'] : []), ...(!selfTest || removals ? ['./sweep.ts'] : [])],
   use: {
     baseURL: consoleURL('/'),
     headless: true,
