@@ -98,10 +98,12 @@ spec:
         variables.hosts.filter(h, variables.gateways.exists(g, g.spec.?listeners.orValue([]).exists(l,
         l.?hostname.orValue('') == '' || l.hostname == h ||
         (l.hostname.startsWith('*.') && ('.' + h).endsWith(l.hostname.substring(1))))))
-    # The hosts <label>.<namespace>.<parent> whose zone no listener names yet.
+    # The hosts <label>.<namespace>.<parent> whose zone no listener names yet;
+    # the platform's own listeners carry *.<parent>.
     - name: comingHosts
       expression: >-
         variables.hosts.filter(h, h.split('.').size() > 2 && h.split('.')[1] == variables.ns &&
+        variables.platformHosts.exists(hosts, ('*' + h.substring(h.indexOf('.') + 1 + size(variables.ns))) in hosts) &&
         !(h in variables.organizationHosts) &&
         !variables.gateways.exists(g, g.spec.?listeners.orValue([]).exists(l,
         ('.' + l.?hostname.orValue('')).endsWith(h.substring(h.indexOf('.'))))))

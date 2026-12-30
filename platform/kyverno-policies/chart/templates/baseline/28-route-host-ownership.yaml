@@ -43,9 +43,10 @@ render what they can tell without the zones; tests/route-host-ownership/hosts.ts
 is the one table of cases that the three are tested with.
 A host that no listener carries is admitted: it is served by nothing (the
 Application hosts of an Organization that brings its own domain are such
-hosts). So is a host directly under <namespace>.<parent> while the listener of
-that zone is not written yet, so an Application installed together with its
-Organization does not fail on the order of the two.
+hosts). So is a host <name>.<namespace>.<parent>, where a listener of the
+platform carries *.<parent>, while the listener of that zone is not written yet,
+so an Application installed together with its Organization does not fail on the
+order of the two.
 Without any Gateway to read the policy refuses: it cannot tell an owner.
 
 A ROUTE OF THE PLATFORM'S NAMESPACES names at least one host. Under the zone of
@@ -82,10 +83,18 @@ other; platformNamespaces equals routeNamespaces of platform/sovereign-tls-vars
 (tests/route-host-ownership-namespaces.sh).
 
 A ROUTE THAT STANDS ALREADY is not removed. The background scan reports it as a
-failed result of this policy, and its next change is refused, also one of a
-label alone: docs/RUNBOOKS.md, "Before an upgrade that brings route-host-ownership",
-finds such routes first. An object that is
-being deleted is not judged, so its finalizers can go.
+failed result of this policy, and every further create or update is refused, also
+a dry run and one that changes nothing. Flux sends each object of a Kustomization
+as a dry run on every pass, so a Kustomization that holds such a route is not
+Ready within one interval and none of its objects is updated until the route is
+corrected; a HelmRelease meets the rule at its next upgrade. The reads of
+docs/RUNBOOKS.md, "Before an upgrade that brings route-host-ownership", find such
+routes, and the upgrade waits for them. An object that is being deleted is not
+judged, so its finalizers can go.
+
+WHAT THE ENGINE NEVER SEES: the namespaces and the one label its webhooks leave
+out (platform/kyverno/chart/values.yaml). The label is locked to the network
+agent's installation by webhook-exemption-label.yaml of that chart.
 
 tests/route-host-ownership holds the suite, and
 tests/route-host-ownership-sovereign-name the one of an Organization named like
@@ -194,10 +203,12 @@ spec:
         variables.hosts.filter(h, variables.gateways.exists(g, g.spec.?listeners.orValue([]).exists(l,
         l.?hostname.orValue('') == '' || l.hostname == h ||
         (l.hostname.startsWith('*.') && ('.' + h).endsWith(l.hostname.substring(1))))))
-    # The hosts <label>.<namespace>.<parent> whose zone no listener names yet.
+    # The hosts <label>.<namespace>.<parent> whose zone no listener names yet;
+    # the platform's own listeners carry *.<parent>.
     - name: comingHosts
       expression: >-
         variables.hosts.filter(h, h.split('.').size() > 2 && h.split('.')[1] == variables.ns &&
+        variables.platformHosts.exists(hosts, ('*' + h.substring(h.indexOf('.') + 1 + size(variables.ns))) in hosts) &&
         !(h in variables.organizationHosts) &&
         !variables.gateways.exists(g, g.spec.?listeners.orValue([]).exists(l,
         ('.' + l.?hostname.orValue('')).endsWith(h.substring(h.indexOf('.'))))))

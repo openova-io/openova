@@ -31,6 +31,8 @@ blog.shop.orgs.example	refuse	admit	another Organization
 acme.orgs.example	refuse	admit	platform
 other.orgs.example	refuse	admit	platform
 blog.fresh.orgs.example	refuse	admit	platform
+blog.acme.fresh.orgs.example	refuse	admit	platform
+blog.acme.eu.cloud.example	refuse	admit	platform
 auth.cloud.example	refuse	admit	platform
 acme.cloud.example	refuse	admit	platform
 cloud.example	refuse	admit	platform
