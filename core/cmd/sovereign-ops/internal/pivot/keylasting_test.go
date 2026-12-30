@@ -869,7 +869,9 @@ func (c *ckWorld) overtake() {
 func TestAMarkOfAnotherKeySaysNothing(t *testing.T) {
 	c, kept := newCkWorld(t), false
 	c.kv[c.ownPath()]["fingerprint"] = fpOf(key3Fix)
-	c.cms["flux-system/sovereign-variables"]["CLOUD_CREDENTIAL_SHARED"] = "maybe" // no finding, so nothing goes on the list
+	c.cms["flux-system/sovereign-variables"]["CLOUD_CREDENTIAL_SHARED"] = ""
+	// A mark nobody can read is no finding, so nothing goes on the lasting list.
+	c.kv[c.ownPath()+"-previous"] = map[string]interface{}{"shared": "maybe", "fingerprint": fpOf(ownKeyFix)}
 	c.onPut = func(path string, data map[string]interface{}) {
 		if data["fingerprint"] != fpOf(ownKeyFix) || data["credentials"] == nil {
 			return
