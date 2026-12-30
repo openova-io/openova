@@ -131,6 +131,17 @@ printf 'testOrganization: {}\n' > "$work/absent.yaml"
 [ "$(person_of "$work/admin.yaml")" = admin@acme.example ] || fail "with no owner, the admin is not the acting person"
 [ "$(person_of "$work/none.yaml")" = "" ] || fail "a developer became the acting person"
 [ "$(person_of "$work/absent.yaml")" = "" ] || fail "an absent Organization named an acting person"
+export READS='{"agent":"agenity","organization":"acme","tier":"viewer","ttlSeconds":3600}'
+reads="$READS"
+printf 'toolIdentity: {readOnly: true}\n' > "$work/reads.yaml"
+only="$("$helm" template agenity "$work/chart" --namespace acme --api-versions orgs.openova.io/v1/Organization -f "$work/owner.yaml" -f "$work/reads.yaml" 2>/dev/null)"
+[ "$(body_of "$only")" = "$reads" ] || fail "with readOnly the owner still gives the tools a write: $(body_of "$only")"
+[ "$(body_of "$(render --set toolIdentity.readOnly=true --set toolIdentity.tier=developer --set toolIdentity.actingPerson=owner@acme.example)")" = "$reads" ] || fail "readOnly does not win over tier and actingPerson"
+n="$(yq 'select(.kind == "StatefulSet")' <<<"$only" | yq '[(.spec.template.spec.initContainers[], .spec.template.spec.containers[]) | .env[]? | select(.name == "AGENITY_TOOL_REQUEST" and .value == strenv(READS))] | length')"
+[ "$n" = 2 ] || fail "with readOnly $n of 2 tool-identity containers ask for the token that only reads"
+for wrong in yes null; do
+  if render --set-string toolIdentity.readOnly=$wrong >/dev/null; then fail "readOnly=$wrong rendered"; fi
+done
 off="$("$helm" template agenity "$work/chart" --namespace acme -f "$work/owner.yaml" 2>/dev/null)"
 [ "$(body_of "$off")" = '{"agent":"agenity","organization":"acme","tier":"developer","ttlSeconds":3600}' ] || fail "the Organization was read on a cluster without its kind"
 

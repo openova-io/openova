@@ -227,6 +227,9 @@ var variableClasses = map[string]varClass{
 	// (docs/RUNBOOKS.md, the OpenBao listener walk). A region that left it out
 	// would come up at the kit's both-clients-plain while its Sovereign runs tls.
 	"OPENBAO_LISTENER_STAGE": classCopied,
+	// The API's processor request (SVC-620): no module line writes it; the
+	// sovereign-admin sets one for the Sovereign, whose API may move to a new region.
+	"CATALYST_API_CPU_REQUEST": classCopied,
 	// Another region's name, the same in every region and in no module line
 	// that counts or indexes the regions (crossRegionKeys).
 	"SOVEREIGN_WRITER_REGION_ID": classCopied, "QA_PRIMARY_REGION": classCopied,

@@ -17,8 +17,8 @@ import (
 const notReachedFromInside = "the check could not reach the gateway from inside: "
 
 const (
-	// probeBudget bounds one route's probe over all of the gateway's addresses:
-	// a peer region's observer is asked with a client timeout of that order.
+	// probeBudget bounds one route's probe over all of the gateway's addresses.
+	// It fits into AnswerBudget, the limit of a whole answer to another region.
 	probeBudget = 5 * time.Second
 	// dialBudget bounds the connection to one address, so that one edge node
 	// that is down leaves time for the next one.

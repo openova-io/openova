@@ -283,7 +283,10 @@ spec:
             # Silent zero-click: the realm IDR defaultProvider plus the
             # explicit kc_idp_hint cover both realm-config drift directions
             # (G113 #2725 / G117.5 #2744).
-            - --login-url={{ $issuer }}/protocol/openid-connect/auth?kc_idp_hint=catalyst-pin
+            # openova_console names the console of this Organization: a member's
+            # session is a cookie of that host alone, and Keycloak hands the
+            # name on to the sign-in bridge, which asks that host first.
+            - --login-url={{ $issuer }}/protocol/openid-connect/auth?kc_idp_hint=catalyst-pin{{ with include "agenity.mcpTenantHost" . }}&openova_console={{ . | urlquery }}{{ end }}
             - --cookie-secure=true
             - --cookie-name=_oidc_gate_{{ $cid | replace "-" "_" }}
             - --skip-provider-button=true

@@ -47,6 +47,8 @@ spec:
         {{- end }}
       annotations:
         checksum/review-rules: {{ .Files.Get "files/review-rules.yaml" | sha256sum | quote }}
+        # The store path of the mounted recordings binding: raising its epoch rolls the Pod.
+        secrets.openova.io/recordings-binding: {{ include "bp-guacamole.recordingsBindingPath" . | quote }}
     spec:
       serviceAccountName: access-controller
       {{- with $a.controller.imagePullSecrets }}

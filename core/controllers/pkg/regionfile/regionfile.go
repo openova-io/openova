@@ -399,9 +399,9 @@ func DeclarePromotionMechanism(objs []*unstructured.Unstructured, mechanism stri
 // UNINSTALL: for a two-region database app it deletes the first region's CNPG
 // Cluster while the other region's standby — already cloned from it — keeps
 // the old system identifier and can never stream again ("database system
-// identifier differs"), so the pair is permanently split (live hw307
-// 2026-11-11, Refs #7067). A failed first install now stays failed and
-// visible; upgrades keep their rollback remediation (non-destructive).
+// identifier differs"), so the pair is permanently split (measured
+// on a live install, 2026-11-11, Refs #7067). A failed first install now stays
+// failed and visible. RetryUpgradesWithoutRollback is the same rule for an upgrade.
 // Returns the number of carriers changed.
 func DisableDestructiveInstallRemediation(objs []*unstructured.Unstructured) (int, error) {
 	changed := 0
@@ -423,6 +423,49 @@ func DisableDestructiveInstallRemediation(objs []*unstructured.Unstructured) (in
 			continue
 		}
 		if err := unstructured.SetNestedMap(o.Object, want, "spec", "install", "remediation"); err != nil {
+			return changed, err
+		}
+		changed++
+	}
+	return changed, nil
+}
+
+// upgradeRetryInterval is the pause between two tries of a failed upgrade.
+const upgradeRetryInterval = "1m"
+
+// RetryUpgradesWithoutRollback sets, on every multi-region HelmRelease carrier
+// of objs, `spec.upgrade.strategy = {name: RetryOnFailure, retryInterval}`.
+// The role of a region (openova.topology.primary) is a value of its release, so
+// the upgrade that makes a region the Primary moves its database out of
+// recovery. Upgrade remediation in helm-controller is a ROLLBACK to the values
+// before: it makes the promoted database a replica again while the other
+// region is demoted already, so no region serves, and the next try promotes it
+// once more. A failed upgrade is therefore tried again on the state it
+// reached. Who is Primary changes by a new desired state only.
+// Its one caller hands it the region files of an Application that a Continuum
+// governs (active-hot-standby or active-passive with a standby region); an
+// active-active Application, whose Primary never moves, keeps the rollback.
+// Returns the number of carriers changed.
+func RetryUpgradesWithoutRollback(objs []*unstructured.Unstructured) (int, error) {
+	changed := 0
+	for _, o := range objs {
+		if !isHelmRelease(o) {
+			continue
+		}
+		v, _, err := carrierValues(o)
+		if err != nil {
+			return changed, err
+		}
+		mode, _, _ := unstructured.NestedString(v, "openova", "topology", "mode")
+		if mode == "" || mode == "singleton" {
+			continue
+		}
+		want := map[string]interface{}{"name": "RetryOnFailure", "retryInterval": upgradeRetryInterval}
+		cur, _, _ := unstructured.NestedMap(o.Object, "spec", "upgrade", "strategy")
+		if cur != nil && cur["name"] == want["name"] && cur["retryInterval"] == want["retryInterval"] {
+			continue
+		}
+		if err := unstructured.SetNestedMap(o.Object, want, "spec", "upgrade", "strategy"); err != nil {
 			return changed, err
 		}
 		changed++

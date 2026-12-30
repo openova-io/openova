@@ -81,6 +81,18 @@ func chunkPath(stream, seq string) string {
 	return "/internal/v1/sessions/" + uid + "/streams/" + stream + "/chunks/" + seq
 }
 
+// TestChunk_Skipped: a chunk skipped in a stream the controller has taken a
+// chunk of itself is the sender's fault, and no list is asked about it.
+func TestChunk_Skipped(t *testing.T) {
+	g := newChunkRig(t, &accessv1.RecordingStatus{State: accessv1.RecordingStreaming, Prefix: prefix})
+	if res := g.put("PUT", chunkPath("typescript-0", "2"), "10.0.0.7", digestOf("world"), "world"); res.Code != 204 {
+		t.Fatalf("chunk 2: %d %s", res.Code, res.Body)
+	}
+	if res := g.put("PUT", chunkPath("typescript-0", "4"), "10.0.0.7", digestOf("!"), "!"); res.Code != 409 || !strings.Contains(res.Body.String(), "takes chunk 3 next, not 4") {
+		t.Errorf("chunk 4 after 2: %d %s, want 409", res.Code, res.Body)
+	}
+}
+
 // TestChunk_Routes: every input of a put against the answer and what is stored.
 func TestChunk_Routes(t *testing.T) {
 	streaming := &accessv1.RecordingStatus{State: accessv1.RecordingStreaming, Prefix: prefix}
@@ -97,9 +109,9 @@ func TestChunk_Routes(t *testing.T) {
 		{"the next chunk", "PUT", "typescript-0", "2", "10.0.0.7", digestOf("world"), "world", streaming, false, false, 204, "", 1},
 		{"the chunk stored last, again", "PUT", "typescript-0", "1", "10.0.0.7", digestOf("hello "), "hello ", streaming, false, false, 204, "", 0},
 		{"chunk 1 again with other bytes", "PUT", "typescript-0", "1", "10.0.0.7", digestOf("HELLO "), "HELLO ", streaming, false, false, 409, "out-of-order", 0},
-		{"a chunk skipped", "PUT", "typescript-0", "3", "10.0.0.7", digestOf("world"), "world", streaming, false, false, 409, "out-of-order", 0},
+		{"a chunk skipped, the list just read", "PUT", "typescript-0", "3", "10.0.0.7", digestOf("world"), "world", streaming, false, false, 503, "store-unavailable", 0},
 		{"the first chunk of a new stream", "PUT", "screen-0", "1", "10.0.0.7", digestOf("4.size;"), "4.size;", streaming, false, false, 204, "", 1},
-		{"a new stream from chunk 2", "PUT", "screen-0", "2", "10.0.0.7", digestOf("4.size;"), "4.size;", streaming, false, false, 409, "out-of-order", 0},
+		{"a new stream from chunk 2, the list just read", "PUT", "screen-0", "2", "10.0.0.7", digestOf("4.size;"), "4.size;", streaming, false, false, 503, "store-unavailable", 0},
 		{"bytes that are not the digest", "PUT", "typescript-0", "2", "10.0.0.7", digestOf("world"), "w0rld", streaming, false, false, 409, "digest-mismatch", 0},
 		{"no digest", "PUT", "typescript-0", "2", "10.0.0.7", "", "world", streaming, false, false, 400, "bad-digest", 0},
 		{"an upper-case digest", "PUT", "typescript-0", "2", "10.0.0.7", strings.ToUpper(digestOf("world")), "world", streaming, false, false, 400, "bad-digest", 0},

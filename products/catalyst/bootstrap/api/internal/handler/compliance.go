@@ -558,9 +558,9 @@ func (c *ComplianceHandler) runWatch(ctx context.Context) {
 		kinds[k8scache.CanonicalKindName(k)] = struct{}{}
 	}
 	kinds["namespace"] = struct{}{} // a deleted namespace closes its runtime findings (CMP-101); an Organization namespace is judged on its pod security level (CMP-068)
-	ch, unsub := c.k8sCache.Subscribe(compliance.AggregatorSubscriber, kinds)
+	ch, unsub := c.k8sCache.SubscribeLatest(compliance.AggregatorSubscriber, kinds) // no subject is dropped: the read model learns of each from its events alone
 	defer unsub()
-	reread := compliance.StartNamespaceReread(c.k8sCache, c.model, adapters.PodSecurity{}, adapters.CheckNamespacePodSecurityEnforced, c.resolver.Now, func(cl, kind string, cur, gone []compliance.Subject) { c.publishChanges(ctx, cl, kind, cur, gone) }) // the namespaces no event will show (CMP-068)
+	compliance.SweepNamespaces(c.k8sCache, c.model, adapters.PodSecurity{}, adapters.CheckNamespacePodSecurityEnforced, c.resolver.Now, func(cl, kind string, cur, gone []compliance.Subject) { c.publishChanges(ctx, cl, kind, cur, gone) }) // the namespaces no event will show (CMP-068)
 
 	// Signal readiness — tests block on WaitReady so a Publish
 	// injected immediately after Start can't race the Subscribe.
@@ -580,7 +580,6 @@ func (c *ComplianceHandler) runWatch(ctx context.Context) {
 				return
 			}
 			c.onEvent(ctx, ev)
-			reread.Observe(len(ch)) // a dropped event makes a re-read owed, run when the loop is idle (CMP-068)
 			expiry.Observe(ev.Kind) // a waiver or a model can move the nearest end of a waiver (CMP-081)
 			if ev.Kind == k8scache.KindComplianceModel {
 				c.runtime.Arm() // openDays of the model sets the deadlines of rule R (CMP-101)

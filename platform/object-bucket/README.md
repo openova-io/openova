@@ -22,7 +22,13 @@ For each entry of `buckets` the chart runs one Job (`chart/files/context.sh`) in
    after a pause and writes it again, up to 5 times, until the filer holds it. SeaweedFS takes a
    time to live of 1 to 255 days, so the render refuses a `retentionDays` above 255.
 2. It enables versioning when `versioning` is true, and suspends it when it is false on a bucket
-   that has it.
+   that has it. With `objectLock: true` (needs `versioning: true`) it makes the bucket with S3 Object
+   Lock and reads the lock back; a bucket without the lock fails the Job. A lock is given only when a
+   bucket is made, so a locked bucket has its own name (the digest is of
+   `namespace/name/alias/locked`): a Context that asks for the lock later gets a new bucket, and
+   the old bucket is kept without a key. Raise the epoch `e<N>` of its `binding.path` in the same
+   change, here and at the consumer: the consumer's Pods then roll to the new bucket's binding. At
+   the same path they would read the old one until the Secrets Store driver's next hourly read.
 3. It makes a SeaweedFS identity of the bucket's name with `Read`, `Write`, `List` and `Tagging` on
    that bucket only, with a fresh key, and writes the nine keys of the contract to the entry's
    `binding.path` in OpenBao, as the producer `binding` of bp-openbao, which may write and never read.
@@ -53,13 +59,16 @@ bucket. The keys never become a Secret object; the platform's own administrator 
 - **Regions.** A bucket lives in the SeaweedFS of the region its Job ran in; the contract does not
   replicate a bucket to another region.
 - **Uninstall.** Uninstalling the release removes no key and no binding; remove the entries first.
-- **A failed Job.** A Job's name is a digest of its Context, the settings and the script, so a
-  reconcile with the same values does not run a Job again after it used up its 3 retries (OpenBao
-  sealed, for example). Its last log line `OBJECT-BUCKET fail <context> <what>` names the cause.
-  After the cause is fixed, delete the Job (`kubectl -n seaweedfs delete job <name>`) and run the
-  upgrade once more (`flux reconcile helmrelease <release> -n <its namespace> --force`): Helm
-  creates the missing Job again under the same name, and the script keeps the bucket, the rule and
-  a key whose binding exists.
+- **A Job that does not succeed.** It never gives up: the kubelet runs the script again after 10
+  seconds, then later and later, 5 minutes at most, and each run may follow any other. So when the
+  cause goes away (OpenBao was sealed, the filer restarted), the Job heals by itself. Its Pod's
+  status and log hold the last line `OBJECT-BUCKET fail <context> <what>`, which names the cause. A
+  changed Context, setting or script has a new Job name: Flux's upgrade makes the new Job and
+  deletes the old one. The Job that removes an entry is a Helm hook and has 4 tries; when they
+  fail, slot 63 tries the whole upgrade again without an end, 15 minutes apart at most.
+- **Moving a consumer to another bucket.** The removal deletes the old key before the new binding is
+  written. For the recordings bucket, end the open access sessions first: a session with stored
+  chunks cannot be sealed in another bucket and closes with its recording `failed`.
 - **Not yet enforced.** Until NET-163 enforces the SeaweedFS NetworkPolicy, any pod can reach the
   filer; when it does, its rules must keep this release's egress to OpenBao.
 - Tests: `chart/tests/render.sh` (the render, and the script against stubs of `weed` and `curl`).

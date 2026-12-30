@@ -12,6 +12,8 @@
 #      the groups the install passes, no more and no fewer.
 #   2. A gate without a group, or with an empty one, does not render at all.
 #   3. An install without a gate needs no group.
+#   4. The gate names the console of its Organization to the sign-in, where a
+#      member's session is; that name admits nobody, the groups still do.
 
 set -euo pipefail
 
@@ -62,5 +64,18 @@ grep -q 'oidcGate.allowedGroups' <<<"$out" || fail "the refusal does not name oi
 echo "[gate-admits-members-only] Case 3: an install without a gate needs no group"
 off="$(render --set "oidcGate.enabled=false")" || fail "an install without a gate does not render: $off"
 [ -z "$(groups_of "$off")" ] || fail "an install without a gate carries a group argument"
+
+echo "[gate-admits-members-only] Case 4: the sign-in is told the console of the Organization"
+login_of() {
+  grep -E '^ +- --login-url=' <<<"$1" | sed -E 's/^ +- --login-url=//' || true
+}
+base='https://auth.sovereign.example.com/realms/sovereign/protocol/openid-connect/auth?kc_idp_hint=catalyst-pin'
+[ "$(login_of "$one")" = "$base&openova_console=console.acme.example.com" ] \
+  || fail "the gate of acme does not name the console of acme: '$(login_of "$one")'"
+named="$(render --set "oidcGate.allowedGroups[0]=acme" --set "openovaMCP.tenantHost=console.other.example.com")" \
+  || fail "a gate with a named console does not render: $named"
+[ "$(login_of "$named")" = "$base&openova_console=console.other.example.com" ] \
+  || fail "the console the install names is not the one the sign-in is told: '$(login_of "$named")'"
+[ "$(groups_of "$named")" = "--allowed-group=acme" ] || fail "the named console changed who is admitted"
 
 echo "[gate-admits-members-only] PASS"
