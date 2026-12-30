@@ -13,6 +13,13 @@ Cilium Gateway's and console Gateway's listener arrays
 listeners. Those listeners admit only routes of the Gateway's own
 namespace: the redirect to https for every host.
 
+`sovereign-tls` owns the shared Gateway: `PARENT_DOMAINS_LISTENERS_YAML` is
+its whole listener list, one https/http pair per zone, the pair of
+`*.<sovereignFQDN>` when no zone is that name, and `apex-https` for the bare
+host. The Gateway in bootstrap-kit slot 01 is a create-only first-boot copy;
+every host it serves must be in this list
+(`tests/e2e/bootstrap-kit/gateway_one_owner_net635_test.go`).
+
 ## Its role in Catalyst
 
 Control plane — foundation infrastructure, installed by the bootstrap
