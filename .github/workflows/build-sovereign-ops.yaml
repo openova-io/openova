@@ -24,7 +24,9 @@ on:
       - 'core/controllers/pkg/custodybundle/**'
       - 'core/controllers/pkg/gitea/**'
       - 'core/controllers/pkg/gitwrite/**'
+      - 'core/controllers/pkg/imageorigin/**'
       - 'core/controllers/pkg/noderoll/**'
+      - 'core/controllers/pkg/release/**'
       - 'core/controllers/pkg/upstream/**'
       # provider-identity, which the image carries (SOV-420), and the
       # packages of its module it builds from (the module's internal tree,
@@ -47,7 +49,9 @@ on:
       - 'core/controllers/pkg/custodybundle/**'
       - 'core/controllers/pkg/gitea/**'
       - 'core/controllers/pkg/gitwrite/**'
+      - 'core/controllers/pkg/imageorigin/**'
       - 'core/controllers/pkg/noderoll/**'
+      - 'core/controllers/pkg/release/**'
       - 'core/controllers/pkg/upstream/**'
       - 'platform/harbor/chart/templates/release-sync-login-job.yaml'
       - 'core/services/shared/go.mod'
@@ -71,8 +75,11 @@ on:
       - 'products/*/blueprint.yaml'
       # read by the releasebuild package's test of the images a controller
       # starts (handed_test.go).
+      - 'platform/capability-probe/chart/**'
       - 'platform/guacamole/chart/**'
+      - 'platform/knative/chart/**'
       - 'platform/machine-operations/chart/**'
+      - 'platform/system-upgrade-controller/chart/**'
       - 'platform/_capabilities/object-storage.yaml'
       - 'platform/openbao/chart/values.yaml'
       - 'platform/kagent/chart/values.yaml'

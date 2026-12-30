@@ -265,6 +265,7 @@ func lightRemote(t *testing.T, dir, run, here string) (bin, units, script string
 	put(t, filepath.Join(dir, "installed"), "", 0o600)
 	put(t, filepath.Join(units, ".keep"), "", 0o600)
 	put(t, filepath.Join(run, "head.env"), "PR=1\nHEAD_SHA=0123456789abcdef\n", 0o600)
+	put(t, filepath.Join(run, "src", ".keep"), "", 0o600)
 	put(t, filepath.Join(dir, "opt", "run-workflow.sh"), here, 0o600)
 	text := slurp(t, "../light-remote.sh")
 	for from, to := range map[string]string{
@@ -437,15 +438,14 @@ func TestTheRoundSaysThatALightWorkflowDidNotRun(t *testing.T) {
 			put(t, filepath.Join(run, "light-workflows.txt"), "w.yaml\n", 0o600)
 			put(t, filepath.Join(dir, "output"), c.output, 0o600)
 			put(t, filepath.Join(dir, "results"), c.results, 0o600)
-			put(t, filepath.Join(here, "pick-light.sh"), "", 0o600)
-			put(t, filepath.Join(here, "run-workflow.sh"), "cat '"+dir+"/output'\ncat '"+dir+"/results' >> \"$1/results.tsv\"\n", 0o600)
+			put(t, filepath.Join(here, "light-run.sh"), "cat '"+dir+"/output'\ncat '"+dir+"/results' >> \"$1/results.tsv\"\n", 0o600)
 			// The tool itself, which here posts nothing (-dry).
 			build := exec.Command("go", "build", "-o", filepath.Join(dir, "ownci"), ".") // #nosec G204 -- this package
 			if b, err := build.CombinedOutput(); err != nil {
 				t.Fatalf("%v: %s", err, b)
 			}
 			put(t, filepath.Join(bin, "ownci"), "#!/bin/sh\nexec '"+dir+"/ownci' \"$@\" -dry\n", 0o700)
-			out, code := runScript("set -eu\n"+block, bin, "run="+run, "here="+here, "REPO=o/r", "head_sha=0", "PARALLEL=2")
+			out, code := runScript("set -eu\n"+block, bin, "run="+run, "here="+here, "CI="+dir, "REPO=o/r", "head_sha=0", "PARALLEL=2")
 			if code != 0 || !strings.Contains(out, "end   "+c.end) {
 				t.Errorf("exit %d, the round's log:\n%s", code, out)
 			}

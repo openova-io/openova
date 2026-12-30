@@ -1,0 +1,9 @@
+docker.io/kserve/huggingfaceserver	6478	model server
+docker.io/kserve/xgbserver	664	model server
+docker.io/michaelf34/infinity	743	embedding server
+docker.io/pytorch/torchserve-kfs	1040	model server
+docker.io/seldonio/mlserver	4475	model server
+docker.io/vllm/vllm-openai	5120	model server, more than this size, not measured
+ghcr.io/librechat-ai/librechat	943	chat front end
+ghcr.io/speaches-ai/speaches	813	speech server
+nvcr.io/nvidia/tritonserver	6620	model server
