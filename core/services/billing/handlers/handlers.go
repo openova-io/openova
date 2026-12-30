@@ -1547,8 +1547,8 @@ const organizationGone = "This Organization does not exist any more. Nothing was
 // errTenantUnknown: the tenant service holds no Organization of that id.
 var errTenantUnknown = errors.New("the tenant service does not know this Organization")
 
-// fetchTenantAddress asks the tenant service for the address. Short timeout so
-// we don't block the checkout's answer.
+// fetchTenantAddress asks the tenant service for the address, with billing's
+// token (callTenant). Short timeout so we don't block the checkout's answer.
 func (h *Handler) fetchTenantAddress(ctx context.Context, tenantID string) (tenantAddress, error) {
 	var address tenantAddress
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -1558,7 +1558,7 @@ func (h *Handler) fetchTenantAddress(ctx context.Context, tenantID string) (tena
 	if err != nil {
 		return address, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := h.callTenant(req)
 	if err != nil {
 		return address, err
 	}
