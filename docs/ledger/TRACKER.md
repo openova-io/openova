@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T14:30:12Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
+| Last refreshed | `2026-12-30T14:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -310,6 +310,7 @@ flowchart LR
 | 2026-12-30T14:23 | [#11838](https://github.com/openova-io/openova/pull/11838) | #7087 | docs(plan): a row for the Gateway that two Kustomizations re |
 | 2026-12-30T13:41 | [#11833](https://github.com/openova-io/openova/pull/11833) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 | 2026-12-30T13:22 | [#11831](https://github.com/openova-io/openova/pull/11831) | #7087 | docs(plan): the tickets of FND-656, FND-665 and FND-668 |
+| 2026-12-30T14:40 | [#11829](https://github.com/openova-io/openova/pull/11829) | #7087 | fix(ci-runner): a job that calls a reusable workflow is judg |
 | 2026-12-30T13:02 | [#11826](https://github.com/openova-io/openova/pull/11826) | #7087 | docs(plan): CTL-639 also covers a planned move that replaces |
 | 2026-12-30T12:51 | [#11825](https://github.com/openova-io/openova/pull/11825) | #7087 | docs(protocol): the summary of the delivery process is its o |
 | 2026-12-30T12:20 | [#11821](https://github.com/openova-io/openova/pull/11821) | #7087 | docs(protocol): the delivery process in one page, at the hea |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-30T05:13 | [#11784](https://github.com/openova-io/openova/pull/11784) | #7087 | fix(gate): the browser tests run once, stay signed in and ju |
 | 2026-12-30T05:18 | [#11783](https://github.com/openova-io/openova/pull/11783) | #7087 | fix(acceptance): the check of the secret store's seal accept |
 | 2026-12-30T04:01 | [#11782](https://github.com/openova-io/openova/pull/11782) | #7087 | docs(plan): rows for an Organization's address that is set o |
-| 2026-12-30T05:17 | [#11781](https://github.com/openova-io/openova/pull/11781) | #7087 | fix(continuum,sso): a move of the Primary starts at once, an |
 
 ---
 
