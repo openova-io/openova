@@ -6,9 +6,11 @@ regions' Continuum over ClusterMesh — read-only native status, so the port is
 open to any peer; the source is a pod in another cluster of the mesh, which a
 namespace/pod selector does not reliably match across clusters).
 Egress: Kubernetes API, DNS, the writer Gitea (local gitea-http, or
-gitea-<writer-id> over ClusterMesh), peers' observations port, and this region's
-gateway on 443 and 8443 (does an application serve?). Nothing else:
-Continuum calls no PowerDNS, CNPG or NATS endpoint. With the writer lease on,
+gitea-<writer-id> over ClusterMesh), peers' observations port, this region's
+gateway on 443 and 8443 (does an application serve?), and the metrics port of
+the CNPG instances (does the other region's member stream from the writer?).
+Nothing else: Continuum calls no PowerDNS or NATS endpoint and opens no
+database session. With the writer lease on,
 the witness is reached on HTTPS (443, already open for the API server) and each
 region's Gitea on 3000 (already open).
 */ -}}
@@ -70,5 +72,15 @@ spec:
     # Peer regions' observations (continuum-<region-id> over ClusterMesh).
     - ports:
         - port: {{ .Values.continuum.observations.port }}
+          protocol: TCP
+    # The metrics exporter of a CNPG instance, in the namespace of any member:
+    # pg_stat_replication of the present primary.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              cnpg.io/podRole: instance
+      ports:
+        - port: 9187
           protocol: TCP
 {{- end }}

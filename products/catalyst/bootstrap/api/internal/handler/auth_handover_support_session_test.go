@@ -21,6 +21,7 @@
 package handler
 
 import (
+	"context"
 	"crypto/rsa"
 	"io"
 	"log/slog"
@@ -71,6 +72,7 @@ func supportSessionSetup(t *testing.T) (h *Handler, localSigner *handoverjwt.Sig
 	h = &Handler{
 		log:                       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		handoverJWTPublicKeyPath:  keyPath, // mothership key mounted
+		parentGate:                func(context.Context) error { return nil },
 		handoverSigner:            localSigner,
 		authHandoverSovereignFQDN: "omantel.biz",
 		authHandoverRedirect:      "/dashboard",

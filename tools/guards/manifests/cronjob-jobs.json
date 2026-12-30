@@ -1,0 +1,14 @@
+{
+  "holds": "Every CronJob of the kit creates Jobs that the ValidatingPolicy flux-managed admits",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "cronjob-jobs -render \"$RUNNER_TEMP/kit-render\""
+      ],
+      "after": [
+        "kit-render | the kit at its value sets"
+      ]
+    }
+  ]
+}

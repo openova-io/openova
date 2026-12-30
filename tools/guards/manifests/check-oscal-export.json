@@ -1,0 +1,11 @@
+{
+  "holds": "The OSCAL documents of the compliance export validate against the pinned NIST OSCAL 1.1.2 schemas",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "check-oscal-export"
+      ]
+    }
+  ]
+}

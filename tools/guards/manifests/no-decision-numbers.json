@@ -1,0 +1,11 @@
+{
+  "holds": "No text file of the tree cites a decision of the architect by its number (the word ruling with a number after it): it names the rule and where it is written",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "no-decision-numbers"
+      ]
+    }
+  ]
+}

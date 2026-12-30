@@ -654,7 +654,7 @@ spec:
             # network-policies/baseline-catalyst-system.yaml, and the
             # catalyst-api pods rule of bp-network-policies'
             # allow/catalyst-system.yaml once that namespace is enforced.
-            # The Kustomize twin sets it by the same expression.
+            # The Kustomize twin sets this default as a literal.
             - name: CATALYST_ACCESS_BROKER_URL
               value: '{{ .Values.catalystApi.accessBrokerURL | default "http://access-controller.guacamole.svc.cluster.local:8081" }}'
             # CLOUD_PROVIDER / CLOUD_INSTALLATION — the provider pack and the
@@ -1145,6 +1145,11 @@ spec:
             # Sovereign-only; empty on the mothership (never a cutover subject).
             - name: CATALYST_CUTOVER_ACK_TOLERANCE
               value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.cutoverAckTolerance }}{{ end }}'
+            # How many hours this Sovereign stands complete before its parent lets
+            # go (ADR-0061). Sovereign-only; empty on the parent. Read by
+            # package releasehold.
+            - name: CATALYST_CUTOVER_RELEASE_AFTER_HOURS
+              value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.cutoverReleaseAfterHours }}{{ end }}'
             # CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES (orgintake.CallersEnv) —
             # the ServiceAccounts, besides the provisioning service, that the
             # internal Organization routes admit (create, delete, applications;

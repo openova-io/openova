@@ -33,9 +33,11 @@ type groupLease struct {
 	transition.LeaseFile
 	repo Repo
 	sha  string
-	// unwritten: the lease was handed over and the lease branch holds none
+	// unwritten: the lease was handed over and the lease branch holds no move
 	// written since. It is so right after the hand-over, and also when the
-	// branch was lost, made again or put back to an older state.
+	// branch was lost, made again or put back to an older state. A lease that
+	// holds only what a standby lacks (Gaps, Promotions, a release without a
+	// move) says nothing about a lost record, so it does not end this.
 	unwritten bool
 }
 
@@ -61,9 +63,10 @@ func (c *Controller) readLease(ctx context.Context, repo Repo, path string) (gro
 		return groupLease{}, err
 	}
 	if lease.HandedOver == mark.RenewedAt {
+		lease.unwritten = lease.Transition == nil
 		return lease, nil
 	}
-	lease.LeaseFile = transition.LeaseFile{Group: mark.Group, HandedOver: mark.RenewedAt}
+	lease.LeaseFile = transition.LeaseFile{Group: mark.Group, HandedOver: mark.RenewedAt, Gaps: mark.Gaps, Promotions: mark.Promotions}
 	lease.unwritten = true
 	return lease, nil
 }
@@ -71,6 +74,9 @@ func (c *Controller) readLease(ctx context.Context, repo Repo, path string) (gro
 // handOver writes the mark. The move starts in the tick that reads it back.
 func (c *Controller) handOver(ctx context.Context, members []member, st groupStatus, held groupLease, path string) error {
 	mark := transition.HandOverMark(st.group, c.now())
+	// What the peer of a writer may lack, and what a promotion may have lost, is
+	// no record of a move: it goes with the lease. An earlier version ignores it.
+	mark.Gaps, mark.Promotions = held.Gaps, held.Promotions
 	body, err := mark.Marshal()
 	if err != nil {
 		return err
@@ -95,14 +101,18 @@ func (c *Controller) handOver(ctx context.Context, members []member, st groupSta
 // they agree, a move starts from the primary they name, with its demotion
 // token; but not towards a region that does not answer, because the lost
 // record may be the one of a move away from that region.
-func (c *Controller) withoutLease(group string, held groupLease, view transition.View, res transition.Result) transition.Result {
+func (c *Controller) withoutLease(g transition.Group, held groupLease, view transition.View, policy transition.Policy, res transition.Result) transition.Result {
+	group := g.ID
 	if r := res.Record; held.unwritten && r.InFlight() && !view.Regions[r.To].Reachable {
-		res = transition.Result{Outcome: transition.OutcomeBlocked, Desired: res.Desired, Committed: res.Committed, Record: held.Transition,
-			Message: fmt.Sprintf("a move from %s to %s would start, but %s does not answer", r.From, r.To, r.To)}
+		// Blocked, but the writers' standbys are judged as always.
+		desired, committed := res.Desired, res.Committed
+		res = transition.PlanBlocked(g, held.Transition, view, policy,
+			fmt.Sprintf("a move from %s to %s would start, but %s does not answer", r.From, r.To, r.To))
+		res.Desired, res.Committed = desired, committed
 	}
 	why := ""
 	if held.unwritten && res.Outcome == transition.OutcomeBlocked {
-		res.Message += fmt.Sprintf(" (the branch %s holds no lease of this group written since it was handed over at %s: no move began there yet, or the branch was lost, made again or put back)", regionfile.LeaseBranch, held.HandedOver)
+		res.Message += fmt.Sprintf(" (the branch %s holds no move of this group written since its lease was handed over at %s: no move began there yet, or the branch was lost, made again or put back)", regionfile.LeaseBranch, held.HandedOver)
 		why = res.Message
 	}
 	c.mu.Lock()

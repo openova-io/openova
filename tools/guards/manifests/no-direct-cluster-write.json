@@ -1,0 +1,25 @@
+{
+  "holds": "No new direct cluster write",
+  "steps": [
+    {
+      "name": "self-test",
+      "run": [
+        "python3 scripts/check-no-direct-cluster-write.py --self-test"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    },
+    {
+      "name": "check",
+      "run": [
+        "python3 scripts/check-no-direct-cluster-write.py"
+      ],
+      "events": [
+        "pull_request",
+        "merge_group"
+      ]
+    }
+  ]
+}

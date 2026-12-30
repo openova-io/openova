@@ -1,0 +1,11 @@
+{
+  "holds": "Every step that uses actions/setup-go sets cache false, so no job archives the Go caches of its runner at its end",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "setup-go-no-cache"
+      ]
+    }
+  ]
+}

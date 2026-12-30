@@ -18,6 +18,10 @@
 //      /billing/checkout — that's where actual redemption happens, inside
 //      the same transaction as the Order + credit_ledger writes.
 //
+// A visitor who is signed in and already has an Organization takes the same
+// way with a voucher link; without a code the page hands them to their
+// console (src/lib/redeemDestination.ts, src/lib/voucherVisit.ts).
+//
 // We deliberately do NOT call /billing/checkout from this page. Redemption
 // is transactional with the Order — splitting it out would risk a
 // partially-redeemed code with no order to show for it. See the comment
@@ -151,6 +155,10 @@ import Layout from '../layouts/Layout.astro';
     // 'consult-server' still funnels a cookie-borne owner, because the
     // Organization mesh cannot authenticate that probe (see the module doc).
     import { resolveRedeemDestination } from '../lib/redeemDestination';
+    // The storage key is shared with CheckoutStep, which pre-fills the
+    // promo_code field from it. While it is set, the order steps do not hand a
+    // signed-in owner to the console.
+    import { PENDING_VOUCHER_KEY, voucherCodeFromSearch } from '../lib/voucherVisit';
     // #5940 (UAT row 3): the readable signal that makes the owner bounce
     // possible at all. `catalyst_session` is HttpOnly and stays that way, so
     // this page reads the non-HttpOnly `catalyst_session_hint` companion
@@ -169,10 +177,6 @@ import Layout from '../layouts/Layout.astro';
       showRedeemPanel,
       type RedeemPanelId,
     } from '../lib/redeemPreview';
-
-    // Storage key shared with CheckoutStep: when a pending voucher is set,
-    // the checkout step will pre-fill the promo_code field.
-    const PENDING_VOUCHER_KEY = 'org-pending-voucher';
 
     function show(id: RedeemPanelId) {
       showRedeemPanel(document, id);
@@ -239,7 +243,9 @@ import Layout from '../layouts/Layout.astro';
       }
     }
 
-    // #4546 (UAT row 3, Refs #3687): owner-redirect contract. An authenticated
+    // #4546 (UAT row 3, Refs #3687): owner-redirect contract for `/redeem`
+    // opened WITHOUT a code. With a code everybody stays: the voucher is spent
+    // by ordering here, and the hand-off would lose it. An authenticated
     // OWNER — a returning marketplace customer who ALREADY owns a live
     // Organization — must be bounced to their console dashboard and must NEVER
     // see the public redeem funnel chrome ("No voucher code" / "Voucher not
@@ -261,6 +267,7 @@ import Layout from '../layouts/Layout.astro';
     // marketplace-origin localStorage token — an owner authenticates on the
     // console origin, so that token is legitimately absent here. Personas:
     //   - skipConsoleRedirect tenant   → funnel (demo/partner opt-out, unchanged)
+    //   - a voucher link (?code=)      → funnel, for an owner too
     //   - session with >=1 live Org     → OWNER → hand off to console, NEVER funnel
     //   - session with 0 live Orgs      → signed-in mid-signup (no workspace yet)
     //                                     → funnel, so they can still redeem
@@ -293,6 +300,7 @@ import Layout from '../layouts/Layout.astro';
       // #5940 — plus the readable hint, which is checked BEFORE the probe.
       const outcome = await resolveRedeemDestination({
         skipConsoleRedirect: skipConsoleRedirect,
+        voucherCode: voucherCodeFromSearch(window.location.search),
         token: token,
         activeOrgId: activeId,
         fetchOrgs: getMyOrgs,
@@ -304,7 +312,8 @@ import Layout from '../layouts/Layout.astro';
       });
 
       if (outcome.destination === 'funnel') {
-        // Every non-owner path lands here: the demo/partner opt-out, a visitor
+        // A voucher link lands here for everybody (`reason === 'voucher-link'`).
+        // Every non-owner path does too: the demo/partner opt-out, a visitor
         // with no live Organization, and a visitor whose probe the Organization
         // mesh could not authenticate AND who carried no session hint
         // (`reason === 'probe-unauthenticated'` — a genuinely anonymous
@@ -352,8 +361,7 @@ import Layout from '../layouts/Layout.astro';
     }
 
     function runFunnel() {
-      const params = new URLSearchParams(window.location.search);
-      const code = (params.get('code') || '').trim().toUpperCase();
+      const code = voucherCodeFromSearch(window.location.search);
       if (!code) {
         show('redeem-missing');
         const form = document.getElementById('redeem-manual-form') as HTMLFormElement | null;
@@ -376,9 +384,9 @@ import Layout from '../layouts/Layout.astro';
       validate(code);
     }
 
-    // Layout.astro's returning-user redirect (a shared head script) may fire
-    // first and navigate away before this runs — that's fine, it lands the owner
-    // in the same place. If it hasn't (cache miss / slow or errored fetch), init
+    // Without a code, Layout.astro's returning-user redirect (a shared head
+    // script) may fire first and navigate away before this runs — that's fine,
+    // it lands the owner in the same place. If it hasn't (cache miss / slow or errored fetch), init
     // makes the ownership call authoritatively here so an owner is never left on
     // the funnel. `init` is async; we intentionally do not await it.
     if (document.readyState === 'loading') {

@@ -2420,6 +2420,14 @@ PYEOF
 #     both members in externalClusters), promotionToken only on the member
 #     being promoted, the sync fence / managed roles / managed write aliases
 #     only on the writer;
+#   - without the mark peerStandby the fence is the one from before the rule:
+#     only a Continuum that can take the mark back sets it;
+#   - with it the fence names the OTHER region's member first and leaves exactly
+#     one more name to CNPG, a local instance, and both must confirm: a confirmed
+#     write survives the loss of either region and of the primary's node. One
+#     instance per region: the other member alone, and no fence without the mark;
+#     two instances, numSync 2 and mode=async declare no rule and ignore the mark;
+#     without the contract, and on one region, the render keeps its shape;
 #   - the consumer aliases `shared-pg-mesh` / `-mesh-rw` follow the primary:
 #     the non-writer region publishes a zero-local-backend stub selecting the
 #     writer's member, so consumer writes and DNS move with the render;
@@ -2449,11 +2457,12 @@ databases:
   - {name: registry, owner: harbor, consumer: {blueprint: bp-harbor, mode: shared}}
   - {name: gitea, owner: gitea, consumer: {blueprint: bp-gitea, mode: shared}}
 YAML
-render23() { # $1=out $2=self $3=primary [$4=token]
+render23() { # $1=out $2=self $3=primary [$4=token] [$5=one more --set]
   local out="$1" self="$2" prim="$3" tok="${4:-}" peer="$A23"
   [ "$self" = "$A23" ] && peer="$B23"
   local extra=()
   [ -n "$tok" ] && extra=(--set "database.topology.promotionToken=$tok")
+  [ -n "${5:-}" ] && extra+=(--set "$5")
   helm template shared-pg . --namespace shared-data -f "$TMP/c23-slot.yaml" \
     --api-versions postgresql.cnpg.io/v1 --api-versions dr.openova.io/v1 --api-versions apps.openova.io/v1 \
     --set openova.topology.mode=active-hot-standby --set "openova.topology.self=$self" \
@@ -2465,6 +2474,34 @@ render23 c23-b-standby  "$B23" "$A23"
 render23 c23-a-demoting "$A23" "$B23"
 render23 c23-b-promote  "$B23" "$B23" TOK-A
 render23 c23-a-back     "$A23" "$A23" TOK-B
+PS23=database.topology.peerStandby=true
+render23 c23-a-pinned   "$A23" "$A23" "" "$PS23"
+render23 c23-b-pinned   "$B23" "$B23" "" "$PS23"
+render23 c23-b-notprim  "$B23" "$A23" "" "$PS23"
+# A promotion delivers the demotion token and the mark in one commit.
+render23 c23-a-tokpin   "$A23" "$A23" TOK-B "$PS23"
+render23 c23-b-tokpin   "$B23" "$B23" TOK-A "$PS23"
+render23 c23-a-unpinned "$A23" "$A23" "" database.topology.peerStandby=false
+render23 c23-a-one      "$A23" "$A23" "" topology.haInstances=1
+render23 c23-b-one      "$B23" "$B23" "" topology.haInstances=1
+render23 c23-a-onepin   "$A23" "$A23" "" "$PS23,topology.haInstances=1"
+render23 c23-b-onepin   "$B23" "$B23" "" "$PS23,topology.haInstances=1"
+# The shapes that declare no rule: with the mark they render as without it.
+for shape in "async topology.replication.mode=async" "pairof2 topology.haInstances=2" "two topology.replication.sync.numSync=2"; do
+  render23 "c23-a-${shape%% *}"     "$A23" "$A23" "" "${shape#* }"
+  render23 "c23-a-${shape%% *}-pin" "$A23" "$A23" "" "${shape#* },$PS23"
+  cmp -s "$TMP/c23-a-${shape%% *}.yaml" "$TMP/c23-a-${shape%% *}-pin.yaml" || { echo "FAIL: Case 23 ${shape#* }: the mark changed a render that declares no rule." >&2; exit 1; }
+  if grep -q 'peer-standby-rule' "$TMP/c23-a-${shape%% *}-pin.yaml"; then echo "FAIL: Case 23 ${shape#* } declares the rule." >&2; exit 1; fi
+done
+render23 c23-b-async    "$B23" "$B23" "" topology.replication.mode=async
+# One region: the slot values as a single-region Sovereign renders them. The
+# mark must not change a render that has no contract.
+helm template shared-pg . --namespace shared-data -f "$TMP/c23-slot.yaml" --set topology.demoted=false --set topology.crossRegion=false \
+  --api-versions postgresql.cnpg.io/v1 > "$TMP/c23-one.yaml"
+helm template shared-pg . --namespace shared-data -f "$TMP/c23-slot.yaml" --set topology.demoted=false --set topology.crossRegion=false \
+  --set "$PS23" --api-versions postgresql.cnpg.io/v1 > "$TMP/c23-one-pin.yaml"
+cmp -s "$TMP/c23-one.yaml" "$TMP/c23-one-pin.yaml" || { echo "FAIL: Case 23 the mark changed a one-region render." >&2; exit 1; }
+if grep -q 'peer-standby-rule' "$TMP/c23-one.yaml"; then echo "FAIL: Case 23 a one-region render declares the rule." >&2; exit 1; fi
 # Control: the same slot values WITHOUT the contract render the legacy chart
 # (incl. its own Continuum) — so "no Continuum" below is not vacuous.
 helm template shared-pg . --namespace shared-data -f "$TMP/c23-slot.yaml" --set topology.demoted=false \
@@ -2494,7 +2531,7 @@ assert any(d.get('kind') == 'Continuum' for d in docs('c23-legacy')), 'control: 
 def check(n, name, replica, writer, applied, alias_to):
     c = cluster(n)
     assert c['metadata']['name'] == name, (n, 'member name must stay pinned', c['metadata']['name'])
-    assert (c['metadata'].get('annotations') or {}).get('openova.io/topology-primary') == applied, (n, c['metadata'].get('annotations'))
+    assert [(c['metadata'].get('annotations') or {}).get('openova.io/' + a) for a in ('topology-primary', 'peer-standby-rule')] == [applied, 'true'], (n, c['metadata'].get('annotations'))
     s = c['spec']
     assert s['replica'] == replica, (n, s['replica'], replica)
     assert [e['name'] for e in s['externalClusters']] == [P, R], (n, [e['name'] for e in s['externalClusters']])
@@ -2526,6 +2563,73 @@ check('c23-b-promote',  R, {'self': R, 'primary': R, 'source': P, 'promotionToke
 check('c23-a-back',     P, {'self': P, 'primary': P, 'source': R, 'promotionToken': 'TOK-B'}, True, A, P)
 print("  PASS (pinned members · distributed topology both halves · token only on the promoted member · fence/roles/write alias on the writer only · consumer aliases follow the primary · applied annotation · no actors, no chart Continuum, no demoted re-clone · no pins = no change)")
 PYEOF
+# The standbys a confirmed write waits for, per render. <who>: `both <name>` = the
+# other region's member AND the one local instance CNPG names; `peer <name>` = the
+# other member alone; `before` = the fence from before the rule: one of the
+# writer's own instances, after its replay; `none` = no fence.
+fence23() { # <render> <member name> <more than one instance: true|false> <who> [peer name]
+  local n="$1" want got sync='null' commit='null'
+  case "$4" in
+    both)  sync='{"dataDurability":"required","failoverQuorum":true,"maxStandbyNamesFromCluster":1,"method":"first","number":2,"standbyNamesPre":["'"$5"'"]}'; commit='"on"' ;;
+    peer)  sync='{"dataDurability":"required","maxStandbyNamesFromCluster":0,"method":"first","number":1,"standbyNamesPre":["'"$5"'"]}'; commit='"on"' ;;
+    before) sync='{"dataDurability":"required","method":"first","number":1}'; commit='"remote_apply"' ;;
+  esac
+  want="[\"$2\",true,$3,$sync,$commit]"
+  got="$(yq -o=json 'select(.kind == "Cluster")' "$TMP/$n.yaml" | jq -Sc '[.metadata.name,
+    ((.spec.replica.primary // .metadata.name) == .metadata.name), (.spec.instances > 1),
+    .spec.postgresql.synchronous, .spec.postgresql.parameters.synchronous_commit]')"
+  [ "$got" = "$want" ] || { printf 'FAIL: Case 23 %s: [member, writes, several instances, synchronous, synchronous_commit]\n  want %s\n  got  %s\n' "$n" "$want" "$got" >&2; exit 1; }
+}
+# This chart under a Continuum that does not know the mark: as before the rule.
+fence23 c23-a-primary  shared-pg         true  before
+fence23 c23-b-promote  shared-pg-replica true  before
+fence23 c23-a-back     shared-pg         true  before
+# The mark: the other region's member and one local instance.
+fence23 c23-a-pinned   shared-pg         true  both shared-pg-replica
+fence23 c23-b-pinned   shared-pg-replica true  both shared-pg
+# The token and the mark together: the render with the token alone, but for the
+# fence; and the render with the mark alone, but for the token.
+fence23 c23-a-tokpin   shared-pg         true  both shared-pg-replica
+fence23 c23-b-tokpin   shared-pg-replica true  both shared-pg
+same23() { # <render> <render> <yq path that may differ>...
+  local x="$1" y="$2" p; shift 2
+  local del='.'
+  for p in "$@"; do del="$del | del($p)"; done
+  yq "$del" "$TMP/$x.yaml" > "$TMP/same-x.yaml"; yq "$del" "$TMP/$y.yaml" > "$TMP/same-y.yaml"
+  cmp -s "$TMP/$x.yaml" "$TMP/$y.yaml" && { echo "FAIL: Case 23 $x and $y are the same render." >&2; exit 1; }
+  diff "$TMP/same-x.yaml" "$TMP/same-y.yaml" >&2 || { echo "FAIL: Case 23 $x and $y differ in more than $*." >&2; exit 1; }
+}
+for pair in "a back" "b promote"; do
+  m="${pair% *}"
+  same23 "c23-$m-tokpin" "c23-$m-${pair#* }" .spec.postgresql.synchronous .spec.postgresql.parameters.synchronous_commit
+  same23 "c23-$m-tokpin" "c23-$m-pinned" .spec.replica.promotionToken
+done
+# One instance per region: the other member alone, or no fence.
+fence23 c23-a-onepin   shared-pg         false peer shared-pg-replica
+fence23 c23-b-onepin   shared-pg-replica false peer shared-pg
+fence23 c23-a-one      shared-pg         false none
+fence23 c23-b-one      shared-pg-replica false none
+fence23 c23-a-async    shared-pg         true  none
+fence23 c23-b-async    shared-pg-replica true  none
+fence23 c23-a-pairof2  shared-pg         true  before
+# No contract: nobody could take the mark back, so there is none.
+fence23 c23-legacy     shared-pg         true  before
+fence23 c23-one        shared-pg         false none
+cmp -s "$TMP/c23-a-primary.yaml" "$TMP/c23-a-unpinned.yaml" || { echo "FAIL: Case 23 peerStandby=false differs from the mark's absence." >&2; exit 1; }
+cmp -s "$TMP/c23-b-standby.yaml" "$TMP/c23-b-notprim.yaml" || { echo "FAIL: Case 23 the mark changed a member that does not write." >&2; exit 1; }
+echo "  PASS (without the mark the fence from before the rule; with it the other region's member and one local instance, or that member alone with one instance per region; no effect on async, two instances, numSync 2, one region or a member that does not write)"
+
+# Continuum reads the writer's own view of that standby on the metrics port, so
+# either member admits its controller pods there: each can be the writer.
+echo "[render] Case 23c: both members admit Continuum to the metrics port and to nothing else"
+for n in c23-a-primary c23-b-standby c23-b-promote; do
+  got="$(yq -o=json "$TMP/$n.yaml" | jq -Sc 'select(.kind == "NetworkPolicy") | .spec.podSelector.matchLabels["cnpg.io/cluster"] as $c
+    | .spec.ingress[] | select(any(.from[]?; .podSelector.matchLabels["app.kubernetes.io/name"] == "continuum-controller")) | [$c, .from, .ports]')"
+  case "$n" in c23-a-*) member=shared-pg ;; *) member=shared-pg-replica ;; esac
+  want='["'"$member"'",[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"catalyst-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"continuum-controller"}}}],[{"port":9187,"protocol":"TCP"}]]'
+  [ "$got" = "$want" ] || { printf 'FAIL: Case 23c %s\n  want %s\n  got  %s\n' "$n" "$want" "$got" >&2; exit 1; }
+done
+echo "  PASS (each member's policy opens 9187 to the continuum controller)"
 
 # ── Case 23b: CTL-810 — no DR actor under the openova.topology contract ──────
 # The contract is the production shape of slots 16a/16c/16d (valuesFrom of the

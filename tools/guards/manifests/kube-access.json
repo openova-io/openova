@@ -1,0 +1,11 @@
+{
+  "holds": "Every test hook that runs kubectl reaches the API server through kube-access-lib",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "kube-access"
+      ]
+    }
+  ]
+}

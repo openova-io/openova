@@ -1,0 +1,11 @@
+{
+  "holds": "Every file a pin test reads runs the workflow of that test when it changes",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "pinned-sources"
+      ]
+    }
+  ]
+}

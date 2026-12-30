@@ -71644,6 +71644,32 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "Two changes that each add a guard no longer touch a common line. The guards run at the same time, and the one that is red is named. Before, every guard was a step at the end of one file, and the steps ran one after another: 26 minutes for every change."
+- id: FND-696
+  title: "A check that waits for a lock of its machine holds no place, and only a check that serves the browser port locks it"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches:
+  - scripts/ci-runner/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A check that waits for a lock of its check machine (the service containers, a port, kind) gives its place back while it waits, and the waiters of one lock get it in the order of the queue. The lock of the browser port goes only to a workflow that serves that port, no longer to every workflow file that holds the word playwright or vite. Before, on 30 December, one gate run of half an hour held three other workflows of other pull requests for over an hour, and the sleepers held every light place of a machine that stood idle."
 - id: SEC-652
   title: "The Git server moves to 1.27.3 and an account is made by single sign-on only"
   area: SEC

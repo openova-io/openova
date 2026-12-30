@@ -34,6 +34,7 @@ import {
   type PhaseStatus,
   findPhase,
 } from '@/shared/constants/bootstrap-phases'
+import { openEventSource } from '@/shared/lib/sessionEnded'
 
 /** Event level — matches catalyst-api's provisioner.Event.Level field. */
 export type EventLevel = 'info' | 'warn' | 'error'
@@ -316,7 +317,7 @@ export function useProvisioningStream(streamURL: string | null): ProvisioningStr
     // to hit Traefik's strip-sovereign middleware. apiUrl re-roots the
     // path under the active BASE_URL while leaving cross-origin
     // (http/https) URLs untouched. See issue #494.
-    const es = new EventSource(apiUrl(streamURL))
+    const es = openEventSource(apiUrl(streamURL))
 
     es.onopen = () => setConnection('streaming')
 

@@ -36,7 +36,9 @@ where the s3-endpoint names it (the object store of the local provider,
 infra/providers/local/main.tf).
 In as well: the collector of namespace opentelemetry reads the metrics of each
 database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
-of a database that does not archive stand.
+of a database that does not archive stand; the continuum controller of this
+region (namespace catalyst-system) reads there, of the instance pods alone,
+whether the peer region's member streams from the writer.
 */ -}}
 {{- define "allow.shared-data.rules" }}
 ingress:
@@ -60,6 +62,8 @@ pods:
     ingress:
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}}]
         toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: continuum-controller}}]
+        toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
     egress:
       {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 6 }}
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
