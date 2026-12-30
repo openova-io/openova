@@ -2,8 +2,10 @@ package pivot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,6 +70,10 @@ const (
 	ckListShared   = "fingerprints"
 	ckListReplaced = "replaced"
 	ckListUnused   = "unused" // the owner says that nothing else uses the key
+
+	// ckNotesLeft are the notes of the keys left to their owner, in the same
+	// record: no step removes it, so they outlive the record of a replacement.
+	ckNotesLeft = "left"
 )
 
 // ckMark is what the marks of a key say. Only ckAlone lets the product end it.
@@ -223,29 +229,72 @@ func (c *ckRun) isListed(ctx context.Context, name, fp string) (bool, error) {
 	return fp != "" && holds(l, fp), err
 }
 
-// addTo adds fp to one list of the record at sharedPath and leaves everything
-// else there. A writer in between makes it read and add again.
+// addTo adds fp to one list of the record at sharedPath.
 func (c *ckRun) addTo(ctx context.Context, name, fp string) error {
 	if fp == "" {
 		return errors.New("a key without a fingerprint cannot be listed")
 	}
+	return c.changeShared(ctx, name, func(rec map[string]interface{}) (interface{}, error) {
+		cur, err := list(rec, name)
+		if err != nil || holds(cur, fp) {
+			return nil, err
+		}
+		return append(append([]string{}, cur...), fp), nil
+	})
+}
+
+// keepLeft writes the notes of the keys left to their owner beside the lists.
+func (c *ckRun) keepLeft(ctx context.Context) error {
+	return c.changeShared(ctx, ckNotesLeft, func(rec map[string]interface{}) (interface{}, error) {
+		if cur, err := leftIn(rec); err != nil || slices.Equal(cur, c.left) {
+			return nil, err
+		}
+		return leftNotes(c.left), nil
+	})
+}
+
+func leftNotes(left []ckLeft) []interface{} {
+	notes := []interface{}{}
+	for _, l := range left {
+		notes = append(notes, map[string]interface{}{"reason": l.Reason, "keyIdEnd": l.KeyIDEnd, "since": l.Since, "fingerprint": l.Fingerprint})
+	}
+	return notes
+}
+
+// leftIn reads the notes that keepLeft wrote.
+func leftIn(rec map[string]interface{}) ([]ckLeft, error) {
+	raw, err := json.Marshal(rec[ckNotesLeft])
+	if err != nil {
+		return nil, err
+	}
+	var left []ckLeft
+	if err := json.Unmarshal(raw, &left); err != nil {
+		return nil, fmt.Errorf("%s holds no notes of keys: %w", ckNotesLeft, err)
+	}
+	return left, nil
+}
+
+// changeShared writes one field of the record at sharedPath and leaves everything
+// else there. A writer in between makes it read and change again; a nil value of
+// change leaves the record as it is.
+func (c *ckRun) changeShared(ctx context.Context, name string, change func(map[string]interface{}) (interface{}, error)) error {
 	for try := 0; try < 8; try++ {
 		rec, version, err := c.vs().getVersion(ctx, c.sharedPath())
 		if err != nil {
 			return fmt.Errorf("read %s/%s: %w", kvMount, c.sharedPath(), err)
 		}
-		cur, err := list(rec, name)
+		value, err := change(rec)
 		if err != nil {
 			return fmt.Errorf("read %s/%s: %w", kvMount, c.sharedPath(), err)
 		}
-		if holds(cur, fp) {
+		if value == nil {
 			return nil
 		}
 		next := map[string]interface{}{}
 		for k, v := range rec {
 			next[k] = v
 		}
-		next[name] = append(append([]string{}, cur...), fp)
+		next[name] = value
 		err = c.vs().putVersion(ctx, c.sharedPath(), next, version)
 		if err == nil {
 			return nil

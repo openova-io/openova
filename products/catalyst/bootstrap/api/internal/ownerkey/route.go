@@ -411,18 +411,20 @@ func (rt *Route) store(r *http.Request) (done, *refusal) {
 	// A key without a fingerprint cannot be told apart: its mark says nothing,
 	// and every reader of it takes the key as shared.
 	print, known := cloudkey.Fingerprint(a.provider, creds), printsOf(status)
+	said := print != "" && word != nil && *word // the owner says that something else uses it
 	shared := word == nil || *word
+	if said {
+		// First of all: a key that is not taken below, whatever the reason, may
+		// still be in use, and what its owner says of it stands.
+		if no := rt.keepShared(ctx, store, a.provider, print); no != nil {
+			return did, no
+		}
+	}
 	if print != "" {
-		if print == known.Current || print == known.Old {
-			// The key is not taken; what the owner says of it is.
-			if word != nil && *word {
-				if no := rt.keepShared(ctx, store, a.provider, print); no != nil {
-					return did, no
-				}
-			}
-			if print == known.Current {
-				return did, &refuseCurrent
-			}
+		switch print {
+		case known.Current:
+			return did, &refuseCurrent
+		case known.Old:
 			return did, &refuseOld
 		}
 		// A replaced key does not come back, whatever the owner's answer to it is.
@@ -444,7 +446,7 @@ func (rt *Route) store(r *http.Request) (done, *refusal) {
 		return did, &refuseSame
 	}
 	switch {
-	case print == "":
+	case print == "", said:
 	case shared:
 		if no := rt.keepShared(ctx, store, a.provider, print); no != nil {
 			return did, no

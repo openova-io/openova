@@ -902,6 +902,120 @@ func TestSharedOnceStaysProtected(t *testing.T) {
 	}
 }
 
+// TestSharedKeyRefusedInAReplacement: a key that something else uses waits while
+// a replacement runs, no route listed it, and the cloud refuses it. It is listed.
+func TestSharedKeyRefusedInAReplacement(t *testing.T) {
+	t.Parallel()
+	c := newCkWorld(t)
+	c.upTo(7)
+	c.enter(key3Fix, true) // The cloud does not know it.
+	c.slots(1, 10*time.Minute)
+	if c.kv[c.ownPath()+"-next"] != nil || !strings.Contains(c.listed(ckListShared), fpOf(key3Fix)) {
+		t.Errorf("next %v, listed %q", c.kv[c.ownPath()+"-next"] != nil, c.listed(ckListShared))
+	}
+}
+
+// TestCopyOfAKeyMarkedLate: the copy of the first key that the move keeps holds
+// a mark that came after the record of that key was written.
+func TestCopyOfAKeyMarkedLate(t *testing.T) {
+	t.Parallel()
+	c, copies := newCkWorld(t), 0
+	c.knows(key3Fix, "entered", "u")
+	c.enter(key3Fix, false)
+	c.onPut = func(path string, data map[string]interface{}) {
+		if data["moving"] == true && c.listed(ckListShared) == "" {
+			c.say(ckListShared, ownKeyFix)
+		}
+		if path == c.ownPath()+"-previous" && data["fingerprint"] == fpOf(ownKeyFix) {
+			if copies++; data["shared"] != true {
+				t.Errorf("the copy says shared %v", data["shared"])
+			}
+		}
+	}
+	c.until(hour, day, "in use", func() bool { return c.inUse() == key3Fix["access_key"] })
+	if copies == 0 {
+		t.Error("no copy was written")
+	}
+}
+
+// TestAdoptedKeyMarkedShared: the key that the cutover was handed is on the
+// lasting list, its own record says otherwise. The replacement that goes on with
+// it holds the mark.
+func TestAdoptedKeyMarkedShared(t *testing.T) {
+	t.Parallel()
+	c, begun := newCkWorld(t), false
+	c.knows(bootKey, "boot", "u")
+	c.kv[BootRecordPath("huawei")] = map[string]interface{}{"credentials": ckJSON(bootKey)}
+	c.mark(bootKey, "false")
+	c.status()[ckKeyState] = ckReplacing
+	c.say(ckListShared, ownKeyFix)
+	c.onPut = func(path string, data map[string]interface{}) {
+		if path == c.ownPath()+"-minted" && !begun {
+			if begun = true; data["shared"] != true || data["keyId"] != firstAK {
+				t.Errorf("the record begins with shared %v", data["shared"])
+			}
+		}
+	}
+	c.until(hour, day, "begun", func() bool { return begun })
+}
+
+// TestNotesOutliveTheirRecord: a run ends after any effect between the last write
+// of a record and the first one of the next. The key that was left before is
+// still noted, and the record of the replacement is gone with all its versions.
+func TestNotesOutliveTheirRecord(t *testing.T) {
+	t.Parallel()
+	minted := ""
+	noted := func(c *ckWorld) bool {
+		for _, l := range c.saga().Left {
+			if l.Fingerprint == fpOf(ownKeyFix) && l.Reason == whyStillValid {
+				return true
+			}
+		}
+		return false
+	}
+	for _, stop := range []string{"the notes are kept", "the record is removed", "the notes are written anew"} {
+		t.Run(stop, func(t *testing.T) {
+			c := newCkWorld(t)
+			minted = c.ownPath() + "-minted"
+			c.api("none")
+			c.knows(newKeyFix, "new", "u")
+			c.enter(newKeyFix, false)
+			c.until(hour, day, "asked", func() bool { return c.notice() == whyStillValid })
+			// The next key is refused later on, so its replacement leaves nothing.
+			c.knows(key3Fix, "entered", "u")
+			c.enter(key3Fix, false)
+			died := false
+			c.each = func(what string) {
+				if died {
+					return
+				}
+				switch stop {
+				case "the notes are kept":
+					died = what == "store "+c.ownPath()+"-shared" && c.kv[c.ownPath()+"-shared"][ckNotesLeft] != nil
+				case "the record is removed":
+					died = what == "remove "+minted
+				default:
+					died = what == "store "+minted && c.kv[minted]["state"] == ckUndone
+				}
+				if died {
+					c.die = c.effects
+				}
+			}
+			c.slots(1, hour)
+			if !died {
+				t.Fatalf("the run did not end there: %v", tail(c.cloud.log, 5))
+			}
+			if stop == "the record is removed" && c.kv[minted] != nil {
+				t.Fatalf("the record is there: %v", c.kv[minted]["state"])
+			}
+			c.until(hour, day, "on the third key", func() bool { return c.inUse() == key3Fix["access_key"] && c.saga().Step >= 7 })
+			if !noted(c) {
+				t.Errorf("the note of the first key is gone: %v", c.saga().Left)
+			}
+		})
+	}
+}
+
 // overtake enters a third key and waits until it is the one in use.
 func (c *ckWorld) overtake() {
 	c.t.Helper()

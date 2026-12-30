@@ -61,6 +61,30 @@ func TestAKeyOnceSharedStaysShared(t *testing.T) {
 	}
 }
 
+// TestTheKeyOfTheBringUpIsMarked: the key of the bring-up is refused at the form
+// while the status names no key yet, because the pivot's first adoption failed.
+// "Something else uses it" stays said, and so it does when the comparison with
+// that key fails.
+func TestTheKeyOfTheBringUpIsMarked(t *testing.T) {
+	body := `{"credentials":{"access_key":"` + bootID + `","secret_key":"` + bootSecret + `"}`
+	for answer, writes := range map[string]int{asShared: 1, notShared: 0, "}": 0} {
+		r := newRig()
+		w := r.put(owner, js, body+answer)
+		if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), `"bootstrap-key"`) || len(r.store.writes) != writes {
+			t.Errorf("%s: %d %s, %+v", answer, w.Code, w.Body, r.store.writes)
+		}
+		if writes == 1 && len(r.store.writes) == 1 && r.store.writes[0].path != sharedList {
+			t.Errorf("written to %s", r.store.writes[0].path)
+		}
+		r.noKey(t, w)
+	}
+	r := newRig()
+	r.store.fail = sharedList
+	if w := r.put(owner, js, body+asShared); !strings.Contains(w.Body.String(), `"store-failed"`) {
+		t.Errorf("a mark that is not stored: %d %s", w.Code, w.Body)
+	}
+}
+
 // TestAKeyThatIsNotTakenIsMarked: the key in use and the old one are refused at
 // the form, and "something else uses it" stays said.
 func TestAKeyThatIsNotTakenIsMarked(t *testing.T) {

@@ -258,6 +258,14 @@ func (c *ckRun) load(ctx context.Context) error {
 			c.saga = s
 			c.red.add(values(s.Credentials)...)
 		}
+	} else {
+		shared, err := c.kv.get(ctx, c.sharedPath())
+		if err == nil {
+			c.left, err = leftIn(shared)
+		}
+		if err != nil {
+			return fmt.Errorf("read %s/%s: %w", kvMount, c.sharedPath(), err)
+		}
 	}
 	next, err := c.readKey(ctx, c.nextPath())
 	if err != nil {
@@ -297,10 +305,16 @@ func (c *ckRun) write(ctx context.Context, rec map[string]interface{}) error {
 	return nil
 }
 
-// drop ends the record. The keys left to their owner outlive it. The write
-// before the removal, which has no version, stops a run that another one overtook.
+// drop ends the record with all its versions, because they hold a key. The notes
+// of the keys left to their owner outlive it: they are kept beside the lasting
+// lists before the removal, where load finds them when the run ends right after.
+// The write before the removal, which has no version, stops a run that another
+// one overtook.
 func (c *ckRun) drop(ctx context.Context) error {
 	if err := c.save(ctx); err != nil {
+		return err
+	}
+	if err := c.keepLeft(ctx); err != nil {
 		return err
 	}
 	if err := c.vs().remove(ctx, c.mintedPath()); err != nil {
@@ -310,11 +324,7 @@ func (c *ckRun) drop(ctx context.Context) error {
 	if len(c.left) == 0 {
 		return nil
 	}
-	left := []interface{}{}
-	for _, l := range c.left {
-		left = append(left, map[string]interface{}{"reason": l.Reason, "keyIdEnd": l.KeyIDEnd, "since": l.Since, "fingerprint": l.Fingerprint})
-	}
-	return c.write(ctx, map[string]interface{}{"state": ckUndone, "left": left})
+	return c.write(ctx, map[string]interface{}{"state": ckUndone, "left": leftNotes(c.left)})
 }
 
 // early tells why a scheduled run has nothing to do now, "" when it has.
