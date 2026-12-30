@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -43,13 +44,48 @@ type scanMachine struct {
 	hasOscap   bool
 	rmFails    bool
 	removed    bool
+	writers    int           // the commands now running that write into the work folder
+	overtaken  bool          // the removal ran while one of them still did
+	removing   chan struct{} // closed at the first removal
 }
 
 func newScanMachine() *scanMachine {
-	return &scanMachine{files: map[string][]byte{}, executable: map[string]bool{}, oscapExit: 2}
+	return &scanMachine{files: map[string][]byte{}, executable: map[string]bool{}, oscapExit: 2, removing: make(chan struct{})}
+}
+
+// inner is the command that stopScript or finishScript runs as root, or command itself.
+func inner(command string) string {
+	for _, wrapper := range []string{stoppable(""), unstopped(scanDir, "")} {
+		if line, ok := strings.CutPrefix(command, wrapper); ok {
+			return "sudo -n " + line
+		}
+	}
+	return command
+}
+
+// runsUntilStopped is a command that writes into the work folder and is at work when the
+// cancel comes. As on a real machine, the end of the session does not end it: under
+// stopScript it ends after its standard input did, and without it only later. It holds on
+// until the removal has started, or, under stopScript, for a moment in which a runner that
+// does not wait would start it. It then gives write its turn.
+func (s *scanMachine) runsUntilStopped(command string, cancel func(), stdin io.Reader, write func() uint32) uint32 {
+	s.set(func(s *scanMachine) { s.writers++ })
+	defer s.set(func(s *scanMachine) { s.writers-- })
+	cancel()
+	if inner(command) == command && !strings.HasPrefix(command, "umask ") {
+		<-s.removing
+		return write()
+	}
+	_, _ = io.Copy(io.Discard, stdin)
+	select {
+	case <-s.removing:
+	case <-time.After(100 * time.Millisecond):
+	}
+	return write()
 }
 
 func (s *scanMachine) exec(command string, stdin io.Reader, stdout io.Writer) uint32 {
+	command = inner(command)
 	switch {
 	case command == scanDirCommand:
 		s.mu.Lock()
@@ -75,6 +111,9 @@ func (s *scanMachine) exec(command string, stdin io.Reader, stdout io.Writer) ui
 		s.trivy = words
 		if !s.executable[scanDir+"/trivy"] {
 			return 126
+		}
+		if !s.dir {
+			return 1
 		}
 		if s.trivyExit == 0 {
 			s.files[after(words, "--output")] = []byte(`{"bomFormat":"CycloneDX","specVersion":"1.5"}`)
@@ -121,6 +160,10 @@ func (s *scanMachine) exec(command string, stdin io.Reader, stdout io.Writer) ui
 	case strings.HasPrefix(command, "sudo -n rm -rf -- "):
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if !s.removed {
+			close(s.removing)
+		}
+		s.overtaken = s.overtaken || s.writers > 0
 		if s.rmFails {
 			return 1
 		}
@@ -139,13 +182,13 @@ func (s *scanMachine) exec(command string, stdin io.Reader, stdout io.Writer) ui
 type scanRecord struct {
 	made                   int
 	trivy, oscap, installs []string
-	removed                bool
+	removed, overtaken     bool
 }
 
 func (s *scanMachine) record() scanRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return scanRecord{made: s.made, trivy: s.trivy, oscap: s.oscap, installs: s.installs, removed: s.removed}
+	return scanRecord{made: s.made, trivy: s.trivy, oscap: s.oscap, installs: s.installs, removed: s.removed, overtaken: s.overtaken}
 }
 
 // set changes the behaviour of the machine before a run.
@@ -351,24 +394,85 @@ func TestInventoryOverSSHEndsAndCleansOnEveryFailure(t *testing.T) {
 	}
 }
 
-// A run cancelled while trivy works ends Cancelled, and the work folder is still removed
-// from the machine: the removal does not inherit the cancel.
-func TestInventoryOverSSHRemovesTheFolderAfterACancel(t *testing.T) {
+// A run cancelled while a command writes into the work folder ends Cancelled, and the folder
+// is still removed from the machine: the removal does not inherit the cancel, and it starts
+// only when that command has ended, so that nothing is written after it.
+func TestAScanOverSSHRemovesTheFolderAfterACancel(t *testing.T) {
+	cases := []struct{ name, task, prefix, message string }{
+		{"the copy of trivy", TaskInventory, "umask 077 && cat > ", "cancelled during the copy of trivy"},
+		{"trivy", TaskInventory, "sudo -n env ", "cancelled during trivy"},
+		{"oscap", TaskHardening, "sudo -n 'timeout'", "cancelled during oscap"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg, env, _, _, m, sm := scanSetup(t, c.task)
+			sm.set(func(s *scanMachine) { s.hasOscap = true })
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			m.handle(func(command string, stdin io.Reader, stdout io.Writer) uint32 {
+				if !strings.HasPrefix(inner(command), c.prefix) {
+					return sm.exec(command, stdin, stdout)
+				}
+				return sm.runsUntilStopped(command, cancel, stdin, func() uint32 { return sm.exec(command, stdin, stdout) })
+			})
+			doc := Run(ctx, cfg, env)
+			if doc.Outcome != runresult.Cancelled || doc.Message != c.message {
+				t.Errorf("outcome %s %q, want Cancelled %q", doc.Outcome, doc.Message, c.message)
+			}
+			rec := sm.record()
+			if rec.overtaken {
+				t.Errorf("the work folder was removed while %s could still write into it", c.name)
+			}
+			if !rec.removed || len(sm.left()) != 0 {
+				t.Errorf("after the cancel the work folder stayed: %q, removed %v", sm.left(), rec.removed)
+			}
+		})
+	}
+}
+
+// A run cancelled while the machine makes the work folder removes the folder it made.
+func TestAScanOverSSHRemovesAFolderMadeDuringTheCancel(t *testing.T) {
 	cfg, env, _, _, m, sm := scanSetup(t, TaskInventory)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m.handle(func(command string, stdin io.Reader, stdout io.Writer) uint32 {
-		if strings.HasPrefix(command, "sudo -n env ") {
+		if command == scanDirCommand {
 			cancel()
 		}
 		return sm.exec(command, stdin, stdout)
 	})
 	doc := Run(ctx, cfg, env)
-	if doc.Outcome != runresult.Cancelled || !strings.Contains(doc.Message, "cancelled during trivy") {
-		t.Errorf("outcome %s %q, want Cancelled during trivy", doc.Outcome, doc.Message)
+	if doc.Outcome != runresult.Cancelled || doc.Message != "cancelled while the work folder was made" {
+		t.Errorf("outcome %s %q, want Cancelled while the work folder was made", doc.Outcome, doc.Message)
 	}
-	if strings.Contains(doc.Message, "was not removed") || !sm.record().removed || len(sm.left()) != 0 {
-		t.Errorf("after the cancel the work folder stayed: %q, message %q", sm.left(), doc.Message)
+	if rec := sm.record(); rec.made != 1 || !rec.removed {
+		t.Errorf("made %d folders, removed %v", rec.made, rec.removed)
+	}
+}
+
+// A command that does not end after the cancel does not hold the run for ever: the removal
+// is still tried, and the message says that the folder may be left.
+func TestAScanOverSSHNamesACommandThatDoesNotEndAfterACancel(t *testing.T) {
+	old := stopBudget
+	stopBudget = 50 * time.Millisecond
+	t.Cleanup(func() { stopBudget = old })
+	cfg, env, _, _, m, sm := scanSetup(t, TaskInventory)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.handle(func(command string, stdin io.Reader, stdout io.Writer) uint32 {
+		if strings.HasPrefix(inner(command), "sudo -n env ") {
+			cancel()
+			<-sm.removing
+		}
+		return sm.exec(command, stdin, stdout)
+	})
+	doc := Run(ctx, cfg, env)
+	want := "cancelled during trivy; it had not ended on the machine 50ms later and may still write into the work folder " + scanDir
+	if doc.Outcome != runresult.Cancelled || doc.Message != want {
+		t.Errorf("outcome %s %q, want Cancelled %q", doc.Outcome, doc.Message, want)
+	}
+	if !sm.record().removed {
+		t.Error("the removal was not tried")
 	}
 }
 
@@ -443,7 +547,7 @@ func TestHardeningOverSSHTailorsWithTheCopiedDataStream(t *testing.T) {
 	var tailoring []byte
 	m.handle(func(command string, stdin io.Reader, stdout io.Writer) uint32 {
 		status := sm.exec(command, stdin, stdout)
-		if strings.HasPrefix(command, "sudo -n 'timeout'") {
+		if strings.HasPrefix(inner(command), "sudo -n 'timeout'") {
 			sm.mu.Lock()
 			tailoring = sm.files[scanDir+"/"+fileTailoring]
 			sm.mu.Unlock()
@@ -762,6 +866,118 @@ func TestHardenOverSSHRemediatesWithTheTailoring(t *testing.T) {
 	want := append([]string{"sudo", "-n"}, oscapArgs(hardenEval, scanDir, scanBudgetSeconds, "ssg-ubuntu2404-ds.xml", TailoredProfileID(cfg.ProfileID), true)...)
 	if !reflect.DeepEqual(rec.oscap, want) || !slices.Contains(rec.oscap, "--remediate") || !slices.Contains(rec.oscap, scanDir+"/"+fileTailoring) {
 		t.Errorf("oscap ran as %q, want %q", rec.oscap, want)
+	}
+}
+
+// A remediation that is at work when the run is cancelled, or when the connection is lost,
+// is not stopped, because a fix cut halfway can break the machine. Its work folder stays,
+// because oscap still uses it, and the message says both.
+func TestHardenOverSSHIsNotStopped(t *testing.T) {
+	const goesOn = "; oscap changes the machine, so it was not stopped: it may go on there for up to 20m0s, " +
+		"and its work folder " + scanDir + " is left on the machine"
+	for _, tailored := range []bool{false, true} {
+		for _, c := range []struct {
+			name, message string
+			outcome       runresult.Outcome
+			lost, signal  bool
+		}{
+			{name: "cancel", outcome: runresult.Cancelled, message: "cancelled during oscap" + goesOn},
+			{name: "lost connection", outcome: runresult.Incomplete, message: "oscap did not finish: ", lost: true},
+			{name: "the shell around it killed", outcome: runresult.Incomplete, message: "oscap did not finish: stopped by the signal KILL", signal: true},
+		} {
+			t.Run(fmt.Sprintf("%s, tailored %v", c.name, tailored), func(t *testing.T) {
+				cfg, env, _, _, m, sm := scanSetup(t, TaskHarden)
+				if tailored {
+					cfg.DisabledRules = []string{"xccdf_org.ssgproject.content_rule_a"}
+				}
+				sm.set(func(s *scanMachine) { s.hasOscap = true })
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				over, ended := make(chan struct{}), make(chan uint32, 1)
+				var command string
+				m.handle(func(line string, stdin io.Reader, stdout io.Writer) uint32 {
+					if !strings.HasPrefix(inner(line), "sudo -n 'timeout'") {
+						return sm.exec(line, stdin, stdout)
+					}
+					command = line
+					sm.set(func(s *scanMachine) { s.writers++ })
+					// The remediation is still at work when the run is over, and then ends.
+					remediate := func() uint32 {
+						select {
+						case <-over:
+						case <-sm.removing:
+						}
+						code := sm.exec(line, stdin, stdout)
+						sm.set(func(s *scanMachine) { s.writers-- })
+						ended <- code
+						return code
+					}
+					switch {
+					case c.signal:
+						go remediate()
+						return killed
+					case c.lost:
+						_ = stdout.(io.Closer).Close()
+					default:
+						cancel()
+					}
+					return remediate()
+				})
+				doc := Run(ctx, cfg, env)
+				close(over)
+				if code := <-ended; code != 2 {
+					t.Errorf("the remediation ended with %d on the machine, want 2: it lost its work folder", code)
+				}
+				if strings.HasPrefix(command, stoppable("")) || !strings.HasPrefix(command, unstopped(scanDir, "")) {
+					t.Errorf("the remediation ran as %q, want it under finishScript", command)
+				}
+				if doc.Outcome != c.outcome || !strings.HasPrefix(doc.Message, c.message) || !strings.HasSuffix(doc.Message, goesOn) {
+					t.Errorf("outcome %s %q, want %s %q and that oscap goes on", doc.Outcome, doc.Message, c.outcome, c.message)
+				}
+				if rec := sm.record(); rec.removed || rec.overtaken || doc.Completed || markerExists(env, TaskHarden) {
+					t.Errorf("folder removed %v under the running oscap %v, completed %v", rec.removed, rec.overtaken, doc.Completed)
+				}
+			})
+		}
+	}
+}
+
+// A harden run cancelled before oscap starts changes nothing and leaves nothing, and one
+// whose oscap has ended, in whatever way, removes its folder.
+func TestHardenOverSSHRemovesTheFolderWhenOscapDoesNotRun(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		cancel  bool
+		exit    uint32
+		outcome runresult.Outcome
+		message string
+	}{
+		{name: "cancelled during the copy", cancel: true, outcome: runresult.Cancelled,
+			message: "cancelled during the copy of ssg-ubuntu2404-ds.xml"},
+		{name: "oscap was killed", exit: 137, outcome: runresult.Failed, message: "oscap exited 137"},
+		{name: "oscap failed", exit: 1, outcome: runresult.Failed, message: "oscap exited 1"},
+		{name: "oscap ran out of its budget", exit: 124, outcome: runresult.Timeout, message: "oscap ran out of its budget of 20m0s"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg, env, _, _, m, sm := scanSetup(t, TaskHarden)
+			sm.set(func(s *scanMachine) { s.hasOscap, s.oscapExit = true, c.exit })
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			m.handle(func(command string, stdin io.Reader, stdout io.Writer) uint32 {
+				if c.cancel && strings.HasPrefix(command, "umask 077 && cat > ") {
+					return sm.runsUntilStopped(command, cancel, stdin, func() uint32 { return sm.exec(command, stdin, stdout) })
+				}
+				return sm.exec(command, stdin, stdout)
+			})
+			doc := Run(ctx, cfg, env)
+			if doc.Outcome != c.outcome || doc.Message != c.message {
+				t.Errorf("outcome %s %q, want %s %q", doc.Outcome, doc.Message, c.outcome, c.message)
+			}
+			rec := sm.record()
+			if !rec.removed || len(sm.left()) != 0 || c.cancel && rec.oscap != nil {
+				t.Errorf("removed %v, left %q, oscap ran as %q", rec.removed, sm.left(), rec.oscap)
+			}
+		})
 	}
 }
 

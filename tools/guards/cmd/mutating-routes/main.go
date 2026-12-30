@@ -79,9 +79,9 @@
 // language than Go.
 //
 // Rule 5, ratchet: open_cluster_writers, the entries with today C or K and done false, less the
-// allow entries, equals its count in the baseline (form openova.io/guard-baseline/v1, metric
+// allow entries, is at most its count in the baseline (form openova.io/guard-baseline/v1, metric
 // open_cluster_writers, path docs/contracts/C9-mutating-routes.yaml). Above it: exit 1. Below it:
-// exit 1 too, lower the baseline in the same change.
+// exit 0, and one line "slack ..." says by how much (cmd/ratchet-slack keeps that room short).
 //
 // Rule 6, every server is known: a folder under serverTrees whose Go code starts an HTTP server or
 // makes a router belongs to a component of folders or is named in otherServers with the reason why
@@ -200,10 +200,10 @@ func judge(root string, check bool) (failures, counts []string, err error) {
 	if counted := open - allowance; counted > allowed {
 		failures = append(failures, fmt.Sprintf("FAIL rule 5: %s=%d is above the baseline %d of %s", metric, counted, allowed, baseline))
 	} else if counted < allowed {
-		failures = append(failures, fmt.Sprintf("FAIL rule 5: %s=%d is below the baseline %d of %s; lower the baseline in the same change",
-			metric, counted, allowed, baseline))
+		counts = append(counts, fmt.Sprintf("mutating-routes: slack %s: %s: %s: at %d, baseline %d, room %d",
+			baseline, metric, table, counted, allowed, allowed-counted))
 	}
-	return failures, []string{fmt.Sprintf("routes=%d", len(t.routes)), fmt.Sprintf("%s=%d", metric, open)}, nil
+	return failures, append(counts, fmt.Sprintf("routes=%d", len(t.routes)), fmt.Sprintf("%s=%d", metric, open)), nil
 }
 
 // whole is a JSON number that is an integer of 1 or more, or 0.
