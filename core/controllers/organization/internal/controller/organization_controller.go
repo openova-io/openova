@@ -713,8 +713,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// listeners, in every region. Every status this pass writes carries its
 	// outcome, TLSReady, read from the Certificate's own conditions.
 	tlsCond, tlsDegraded := r.tlsStep(ctx, &org)
-	// An issuance that failed on the authority's 404 is asked for again
-	// (NET-632); the time until it is due bounds the requeue of this pass.
+	// A failed issuance is asked for again within minutes (NET-632); the time
+	// until it is due bounds the requeue of this pass.
 	tlsCond, tlsRepeatIn := r.repeatFailedIssuance(ctx, &org, tlsCond)
 	fail := func(reason, message string) (ctrl.Result, error) {
 		res, err := r.fail(ctx, &org, reason, message, dnsCond, idCond, tlsCond)

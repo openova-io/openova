@@ -1,9 +1,8 @@
 package controller
 
-// tenant_tls_repeat_test.go — NET-632: an issuance that failed because the
-// certificate authority answered 404 for what it had just created is asked for
-// again within minutes, a bounded number of times, and an Organization without a
-// served certificate is not Ready.
+// tenant_tls_repeat_test.go — NET-632: a failed issuance is asked for again
+// within minutes, a bounded number of times and never under a rate limit, and an
+// Organization without a served certificate is not Ready.
 
 import (
 	"context"
@@ -24,13 +23,22 @@ import (
 	"github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 )
 
-// tlsNotDeliveredIssuing is the Issuing message cert-manager v1.16.5 writes for
-// an Order whose finalize ended in the authority's 404.
-const tlsNotDeliveredIssuing = `The certificate request has failed to complete and will be retried: Failed to wait for order resource "o" to become ready: order is in "errored" state: Failed to finalize Order: 404 urn:ietf:params:acme:error:malformed: Certificate not found`
+// The Issuing messages cert-manager v1.16.5 writes for the ways an Order fails
+// when the authority does not find what it has just made. A challenge it did not
+// find is not named on the Certificate: only the state of its Order is.
+const (
+	tlsOrderFailed         = `The certificate request has failed to complete and will be retried: Failed to wait for order resource "o" to become ready: order is in `
+	tlsNotDeliveredIssuing = tlsOrderFailed + `"errored" state: Failed to finalize Order: 404 urn:ietf:params:acme:error:malformed: Certificate not found`
+	tlsNoOrderIssuing      = tlsOrderFailed + `"errored" state: Failed to retrieve Order resource: 404 urn:ietf:params:acme:error:malformed: No order for ID 1`
+	tlsNoChallengeIssuing  = tlsOrderFailed + `"errored" state: Error accepting challenge: 404 urn:ietf:params:acme:error:malformed: No such challenge`
+	tlsInvalidOrderIssuing = tlsOrderFailed + `"invalid" state: `
+)
 
 // certManagerFake plays cert-manager on the fake cluster: it keeps the count and
 // the time of the failures, as the real one does, and counts the issuances the
-// controller asks for through the status of the Certificate.
+// controller asks for through the status of the Certificate. Its request manager
+// makes a new request and Order only when the last failure is before the
+// lastTransitionTime of Issuing=True; otherwise the failed ones stay.
 type certManagerFake struct {
 	t        *testing.T
 	inner    client.Client
@@ -52,10 +60,29 @@ func (f *certManagerFake) wrap(r *Reconciler) {
 			if f.refuse != nil {
 				return f.refuse
 			}
+			u := obj.(*unstructured.Unstructured)
+			failed, _, _ := unstructured.NestedString(u.Object, "status", "lastFailureTime")
+			was, errWas := time.Parse(time.RFC3339, failed)
+			since, errSince := time.Parse(time.RFC3339, issuingSince(u))
+			if errWas != nil || errSince != nil || !was.Before(since) {
+				f.t.Errorf("Issuing since %q after a failure at %q: cert-manager keeps the failed Order", issuingSince(u), failed)
+			}
 			f.asked++
 			return cl.Update(ctx, obj)
 		},
 	})
+}
+
+// issuingSince is the lastTransitionTime of a condition Issuing=True, else "".
+func issuingSince(cert *unstructured.Unstructured) string {
+	conds, _, _ := unstructured.NestedSlice(cert.Object, "status", "conditions")
+	for _, c := range conds {
+		if m, _ := c.(map[string]any); m["type"] == "Issuing" && m["status"] == "True" {
+			s, _ := m["lastTransitionTime"].(string)
+			return s
+		}
+	}
+	return ""
 }
 
 func (f *certManagerFake) cert() *unstructured.Unstructured {
@@ -182,7 +209,7 @@ func TestTLSRepeat_AFailedLastStepEndsWithTheHostServed(t *testing.T) {
 	if f.asked != 0 || res.RequeueAfter != 40*time.Second {
 		t.Fatalf("20 s after the failure: asked %d times, requeue %s; want 0 and 40s", f.asked, res.RequeueAfter)
 	}
-	if tls.Status != "False" || tls.Reason != tlsReasonNotDelivered || !strings.Contains(tls.Message, "404") || !strings.Contains(tls.Message, "try 2 of 4") {
+	if tls.Status != "False" || tls.Reason != tlsReasonRefused || !strings.Contains(tls.Message, "404") || !strings.Contains(tls.Message, "try 2 of 4") {
 		t.Fatalf("TLSReady = %+v, want the reason and the next try", tls)
 	}
 	if ready.Status != "False" || !strings.Contains(ready.Message, "404") {
@@ -256,17 +283,55 @@ func TestTLSRepeat_IsBounded(t *testing.T) {
 	}
 	for range 20 {
 		now = now.Add(20 * time.Minute)
-		if _, tls, ready, _ := pass(t, r); f.asked != 3 || tls.Reason != tlsReasonNotDelivered || ready.Status != "False" ||
+		if _, tls, ready, _ := pass(t, r); f.asked != 3 || tls.Reason != tlsReasonRefused || ready.Status != "False" ||
 			!strings.Contains(tls.Message, "4 tries failed") {
 			t.Fatalf("after four failures: asked %d times, TLSReady %+v, Ready %+v", f.asked, tls, ready)
 		}
 	}
 }
 
-// TestTLSRepeat_OnlyWhatTheAuthorityDidNotFind: no other failure, no status
-// without cert-manager's count, and no renewal of a certificate that serves is
-// asked for again; a repeat the API server refuses is retried.
-func TestTLSRepeat_OnlyWhatTheAuthorityDidNotFind(t *testing.T) {
+// TestTLSRepeat_WhateverTheFailureSaid: the repeat does not hang on the words of
+// one failure, and the status says when the authority did not find its own work.
+func TestTLSRepeat_WhateverTheFailureSaid(t *testing.T) {
+	t0 := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		message string
+		says404 bool
+	}{
+		"finalize: certificate not found": {tlsNotDeliveredIssuing, true},
+		"no order for the ID":             {tlsNoOrderIssuing, true},
+		"no such challenge":               {tlsNoChallengeIssuing, true},
+		"the order is invalid, no reason": {tlsInvalidOrderIssuing, false},
+		"the DNS proof failed":            {tlsRefusedIssuing, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, f := repeatFixture(t)
+			now := t0.Add(59 * time.Second)
+			r.Now = func() time.Time { return now }
+			reconcileToStatus(t, r, "acme")
+			f.fail(t0, c.message)
+			_, tls, ready, _ := pass(t, r)
+			if f.asked != 0 || tls.Reason != tlsReasonRefused || ready.Status != "False" || strings.Contains(tls.Message, "(404)") != c.says404 {
+				t.Fatalf("before the pause: asked %d times, TLSReady %+v, Ready %+v", f.asked, tls, ready)
+			}
+			now = t0.Add(time.Minute)
+			if pass(t, r); f.asked != 1 {
+				t.Fatalf("after the pause: asked %d times, want 1", f.asked)
+			}
+			// The authority's limit ends the repeats at once.
+			f.fail(now, tlsRateLimitedIssuing)
+			now = now.Add(time.Hour)
+			if _, tls, _, _ = pass(t, r); f.asked != 1 || tls.Reason != tlsReasonRateLimited || !strings.Contains(tls.Message, "rate limit") {
+				t.Fatalf("under the rate limit: asked %d times, TLSReady %+v", f.asked, tls)
+			}
+		})
+	}
+}
+
+// TestTLSRepeat_NotWhereItCannotHelp: a refusal under the rate limit, a status
+// without cert-manager's count, a renewal of a certificate that serves and an
+// expired one are not asked for again; a repeat the API server refuses is retried.
+func TestTLSRepeat_NotWhereItCannotHelp(t *testing.T) {
 	t0 := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
 		name, message string
@@ -274,12 +339,14 @@ func TestTLSRepeat_OnlyWhatTheAuthorityDidNotFind(t *testing.T) {
 		reason        string
 	}{
 		{"rate limit", tlsRateLimitedIssuing, nil, tlsReasonRateLimited},
-		{"refused", tlsRefusedIssuing, nil, tlsReasonRefused},
-		{"no count", tlsNotDeliveredIssuing, func(s map[string]any) { delete(s, "failedIssuanceAttempts") }, tlsReasonNotDelivered},
-		{"no time", tlsNotDeliveredIssuing, func(s map[string]any) { delete(s, "lastFailureTime") }, tlsReasonNotDelivered},
+		{"no count", tlsNotDeliveredIssuing, func(s map[string]any) { delete(s, "failedIssuanceAttempts") }, tlsReasonRefused},
+		{"no time", tlsNotDeliveredIssuing, func(s map[string]any) { delete(s, "lastFailureTime") }, tlsReasonRefused},
 		{"a renewal while the certificate serves", tlsNotDeliveredIssuing, func(s map[string]any) {
 			s["conditions"].([]any)[0].(map[string]any)["status"] = "True"
 		}, tlsReasonRenewalRefused},
+		{"expired", tlsNotDeliveredIssuing, func(s map[string]any) {
+			s["conditions"].([]any)[0].(map[string]any)["reason"] = "Expired"
+		}, tlsReasonExpired},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, f := repeatFixture(t)
@@ -329,7 +396,7 @@ func TestPostconditions_TLS(t *testing.T) {
 		{"False", tlsReasonIssuing, 1, 0},
 		{"False", tlsReasonNotServed, 0, 1},
 		{"False", tlsReasonExpired, 1, 0},
-		{"False", tlsReasonNotDelivered, 1, 0},
+		{"False", tlsReasonRefused, 1, 0},
 	} {
 		var p provisioningPostconditions
 		p.addTLS(tlsCondition(c.status, c.reason, "m"))

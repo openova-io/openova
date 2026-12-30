@@ -21,9 +21,8 @@
 //   - False: NotServedInEveryRegion (the certificate is Ready but a copy or a
 //     listener of a region is not written; retried), CertificateExpired,
 //     RateLimited (the authority refused the issuance under its rate limit),
-//     CertificateNotDelivered (the authority answered 404 for what it had just
-//     created; asked for again within minutes, tenant_tls_repeat.go),
-//     IssuanceRefused (any other refusal), IssuerNotFound (the ClusterIssuer the
+//     IssuanceRefused (any other failure; asked for again within minutes,
+//     tenant_tls_repeat.go), IssuerNotFound (the ClusterIssuer the
 //     Certificate names does not exist), CertificateIssuing (requested and not
 //     yet issued) and KubernetesError (the Certificate could not be written or
 //     read; retried).
@@ -200,17 +199,13 @@ func (r *Reconciler) tlsStep(ctx context.Context, org *orgapi.Organization) (org
 		return tlsCondition("True", tlsReasonIssued, what+" is issued and served in every region"), retry
 	}
 	switch {
-	case st.notDelivered():
-		// Reconcile asks for it again (repeatFailedIssuance).
-		return tlsCondition("False", tlsReasonNotDelivered, what+
-			" is not issued: the certificate authority did not find what it had just created (404)"), retry
 	case st.Ready != nil && st.Ready.Reason == "Expired":
 		return tlsCondition("False", tlsReasonExpired, what+" has expired; cert-manager renews it"), retry
 	case st.rateLimited():
 		return tlsCondition("False", tlsReasonRateLimited, what+" is not issued: "+tlsRateLimitSentence), retry
 	case st.issuanceFailed():
 		return tlsCondition("False", tlsReasonRefused, what+
-			" is not issued: the issuance was refused; cert-manager asks again after its back-off, the refusal is on the Certificate"), retry
+			" is not issued: "+st.failure()+", the error is on the Certificate"), retry // asked for again by repeatFailedIssuance
 	}
 	issuer := &unstructured.Unstructured{}
 	issuer.SetGroupVersionKind(clusterIssuerGVK)
