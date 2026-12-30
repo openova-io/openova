@@ -300,6 +300,11 @@ func TestCreateOrganization_ValidationErrors(t *testing.T) {
 		{"missing-email", `{"subdomain":"acme"}`, 400},
 		{"bad-email", `{"subdomain":"acme","admin_email":"no-at"}`, 400},
 		{"byo-missing-domain", `{"subdomain":"acme","admin_email":"a@b.test","domain_mode":"byo"}`, 400},
+		{"name-with-a-line-break", `{"subdomain":"acme","admin_email":"a@b.test","company_name":"Acme\nkey: value"}`, 400},
+		{"address-with-two-at-signs", `{"subdomain":"acme","admin_email":"a@@b.test"}`, 400},
+		{"address-with-a-line-break", `{"subdomain":"acme","admin_email":"a@b.test\nkey: value"}`, 400},
+		{"address-that-cannot-be-stored", `{"subdomain":"acme","admin_email":"a${x}@b.test"}`, 400},
+		{"name-that-cannot-be-stored", `{"subdomain":"acme","admin_email":"a@b.test","company_name":"Acme ${x}"}`, 400},
 		{"bad-mode", `{"subdomain":"acme","admin_email":"a@b.test","domain_mode":"oops"}`, 400},
 	}
 	for _, tc := range cases {
@@ -468,7 +473,7 @@ func TestRenderOrganizationOverlay_AgenityWiresNoToolBearer(t *testing.T) {
 	// #4624 — the ORG console host pinned as the MCP tenant host
 	// (X-Tenant-Host). MUST be the Org host, never the Sovereign console
 	// host (which is not a registered tenant → create_application 404s).
-	if !strings.Contains(body, "    openovaMCP:\n") || !strings.Contains(body, "      tenantHost: console.acme.omani.homes\n") {
+	if !strings.Contains(body, "    openovaMCP:\n") || !strings.Contains(body, `      tenantHost: "console.acme.omani.homes"`+"\n") {
 		t.Errorf("bp-agenity.yaml lost openovaMCP.tenantHost console.acme.omani.homes\n---\n%s", body)
 	}
 	for _, gone := range []string{
@@ -512,8 +517,8 @@ func TestRenderOrganizationOverlay_AgenityOIDCGateWiring(t *testing.T) {
 	}
 	for _, want := range []string{
 		"oidcGate:",
-		"allowedGroups:\n        - acme",
-		"clientId: agenity-acme",
+		"allowedGroups:\n        - \"acme\"",
+		`clientId: "agenity-acme"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("bp-agenity.yaml missing durable oidc-gate wiring %q\n---\n%s", want, body)
@@ -691,7 +696,7 @@ func TestRenderOrganizationOverlay_WordPressEmitsOIDC(t *testing.T) {
 	wantOIDC := []string{
 		"    oidc:",
 		"      enabled: true",
-		"      issuerURL: https://keycloak.alice.omantel.omani.works/realms/org-alice",
+		`      issuerURL: "https://keycloak.alice.omantel.omani.works/realms/org-alice"`,
 		"      clientId: wordpress",
 		"      clientSecretName: wordpress-oidc-client-secret",
 		"      defaultRole: subscriber",
@@ -705,7 +710,7 @@ func TestRenderOrganizationOverlay_WordPressEmitsOIDC(t *testing.T) {
 	// Legacy keycloak.* alias — chart 0.1.x back-compat. Removed in 0.3.0.
 	wantLegacy := []string{
 		"    keycloak:",
-		"      realmURL: https://keycloak.alice.omantel.omani.works/realms/org-alice",
+		`      realmURL: "https://keycloak.alice.omantel.omani.works/realms/org-alice"`,
 		"      clientID: wordpress",
 		"      clientSecretName: wordpress-oidc-client-secret",
 	}
@@ -724,14 +729,14 @@ func TestRenderOrganizationOverlay_WordPressEmitsOIDC(t *testing.T) {
 	// HTTPRoute (gateway.host: ...) instead of the dead traefik ingress block;
 	// the host string is asserted here so a regression to the exposure surface
 	// trips in the same test.
-	if !strings.Contains(body, "host: wordpress.alice.omantel.omani.works") {
+	if !strings.Contains(body, `host: "wordpress.alice.omantel.omani.works"`) {
 		t.Errorf("wordpress gateway host missing")
 	}
 	// And the gateway block MUST parent the dedicated console Gateway.
 	if !strings.Contains(body, "name: cilium-gateway-console") {
 		t.Errorf("wordpress HTTPRoute must parent cilium-gateway-console (#3785)")
 	}
-	if !strings.Contains(body, "email: admin@alice.test") {
+	if !strings.Contains(body, `email: "admin@alice.test"`) {
 		t.Errorf("admin email missing")
 	}
 	// dependsOn: bp-keycloak so the wp-cli Job runs AFTER the realm
@@ -768,7 +773,7 @@ func TestRenderOrganizationOverlay_WordPressImageProxiedThroughHarbor(t *testing
 	}
 	body := files["bp-wordpress-tenant.yaml"]
 	if !strings.Contains(body, "    global:") ||
-		!strings.Contains(body, "      imageRegistry: harbor.openova.io/proxy-dockerhub") {
+		!strings.Contains(body, `      imageRegistry: "harbor.openova.io/proxy-dockerhub"`) {
 		t.Fatalf("WordPress HR must proxy images via global.imageRegistry harbor.openova.io/proxy-dockerhub\n--- rendered ---\n%s", body)
 	}
 
@@ -779,7 +784,7 @@ func TestRenderOrganizationOverlay_WordPressImageProxiedThroughHarbor(t *testing
 		t.Fatalf("render (override): %v", err)
 	}
 	if !strings.Contains(files2["bp-wordpress-tenant.yaml"],
-		"      imageRegistry: harbor.alice.omantel.omani.works/proxy-dockerhub") {
+		`      imageRegistry: "harbor.alice.omantel.omani.works/proxy-dockerhub"`) {
 		t.Errorf("CATALYST_VCLUSTER_IMAGE_REGISTRY override not honoured in WordPress HR\n%s",
 			files2["bp-wordpress-tenant.yaml"])
 	}
@@ -805,13 +810,13 @@ func TestRenderOrganizationOverlay_WordPressOIDC_BYOMode(t *testing.T) {
 	}
 	body := files["bp-wordpress-tenant.yaml"]
 	// BYO ingress host is wordpress.acme.com (derived from BYO domain).
-	if !strings.Contains(body, "host: wordpress.acme.com") {
+	if !strings.Contains(body, `host: "wordpress.acme.com"`) {
 		t.Errorf("byo wordpress host missing — got:\n%s", body)
 	}
 	// orgDomain (BYO mode) is the bare BYO domain. The producer keeps the
 	// chart-consumed data-value key orgDomain (#3383 WIRE-STABLE invariant);
 	// the bp-wordpress-tenant chart reads .Values.orgDomain.
-	if !strings.Contains(body, "orgDomain: acme.com") {
+	if !strings.Contains(body, `orgDomain: "acme.com"`) {
 		t.Errorf("byo orgDomain missing")
 	}
 }
@@ -881,7 +886,7 @@ func TestRenderOrganizationOverlay_StalwartEmitsKeycloakOIDC(t *testing.T) {
 		t.Errorf("expected mailboxProvisioner.setupJob.enabled=true")
 	}
 	// Webmail ingress host correctly composed for free-subdomain.
-	if !strings.Contains(body, "host: mail.acme.omantel.omani.works") {
+	if !strings.Contains(body, `host: "mail.acme.omantel.omani.works"`) {
 		t.Errorf("mail host missing in bp-stalwart-tenant.yaml")
 	}
 	// #4307 — the webmail HTTPRoute MUST parent the DEDICATED

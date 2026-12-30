@@ -296,6 +296,34 @@ func TestInternalOrgCreate_TheCommerceBlockIsWrittenUnchanged(t *testing.T) {
 	}
 }
 
+// TestInternalOrgCreate_APlacedOrderIsCreatedWithItsNameAsTyped: an order that
+// comes in creates its Organization, with the name and the address it carries.
+func TestInternalOrgCreate_APlacedOrderIsCreatedWithItsNameAsTyped(t *testing.T) {
+	for _, tc := range []struct{ name, address string }{
+		{"Acme & Co", "owner@zeta.example"},
+		{"Zeta $(x)", "owner@zeta.example"},
+		{"Zeta\nBau", "owner@zeta.example"},
+		{"Zeta", "\u00f6@zeta.example"},
+		{"Zeta", "a&b'c=d{e}@zeta.example"},
+		{"Zeta", "owner@b\u00fccher.example"},
+	} {
+		f := newIntakeFixture(t)
+		f.controllerRan(t, "zeta")
+		body := order("zeta", "order-1", "m")
+		body["displayName"], body["ownerEmail"] = tc.name, tc.address
+		code, ans := f.call(t, provisioningBearer, intakeJSON(t, body), false)
+		if code != http.StatusCreated || f.orgCommits() != 1 {
+			t.Errorf("%q, %q: %d %v, %d Organization commits; want 201 and one commit", tc.name, tc.address, code, ans, f.orgCommits())
+			continue
+		}
+		spec := f.org.orgFile(t, "zeta").Object["spec"].(map[string]any)
+		owner := spec["owners"].([]any)[0].(map[string]any)
+		if spec["displayName"] != tc.name || owner["email"] != tc.address {
+			t.Errorf("the file holds %q and %q, want %q and %q", spec["displayName"], owner["email"], tc.name, tc.address)
+		}
+	}
+}
+
 // TestInternalOrgCreate_RefusedBodiesCommitNothing — each malformed or
 // oversized body is refused with a sentence and commits nothing.
 func TestInternalOrgCreate_RefusedBodiesCommitNothing(t *testing.T) {

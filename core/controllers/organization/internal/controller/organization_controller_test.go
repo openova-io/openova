@@ -30,11 +30,13 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -789,19 +791,122 @@ func TestReconcile_HappyPath(t *testing.T) {
 }
 
 // ownerGrantsOf are the grants of the owners of org as Flux applies them from
-// the files catalyst-api commits: cluster-scoped, named <slug>-<sanitized
-// e-mail>, with no owner reference.
+// the files catalyst-api commits: cluster-scoped, named by ownerGrantName, with
+// no owner reference.
 func ownerGrantsOf(org *orgapi.Organization) []client.Object {
 	var out []client.Object
 	for _, o := range org.Spec.Owners {
+		slug := org.Spec.Slug
 		ua := &unstructured.Unstructured{}
 		ua.SetGroupVersionKind(userAccessGVK)
-		ua.SetName(ownerGrantName(org.Spec.Slug, o.Email))
-		ua.SetLabels(map[string]string{"openova.io/organization": org.Spec.Slug, "openova.io/managed-by": "organization-controller", "app.kubernetes.io/managed-by": "flux"})
-		ua.Object["spec"] = map[string]any{"user": map[string]any{"keycloakSubject": o.Email}, "sovereignRef": org.Spec.Slug}
+		ua.SetName(ownerGrantName(slug, o.Email))
+		ua.SetUID(types.UID("uid-" + ua.GetName()))
+		ua.SetLabels(map[string]string{"openova.io/organization": slug, "openova.io/managed-by": "organization-controller", "app.kubernetes.io/managed-by": "flux"})
+		ua.Object["spec"] = map[string]any{"user": map[string]any{"keycloakSubject": strings.ToLower(o.Email)}, "sovereignRef": slug,
+			"applications": []any{map[string]any{"app": slug, "role": ownerGrantRole(o.Role), "namespaces": []any{slug}}}}
 		out = append(out, ua)
 	}
 	return out
+}
+
+// ownerBindingsOf are the RoleBindings the useraccess-controller makes from
+// ownerGrantsOf(org).
+func ownerBindingsOf(org *orgapi.Organization) []client.Object {
+	var out []client.Object
+	for i, ua := range ownerGrantsOf(org) {
+		isController := true
+		out = append(out, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "useraccess-" + ua.GetName(), Namespace: org.Spec.Slug, OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "access.openova.io/v1alpha1", Kind: "UserAccess", Name: ua.GetName(), UID: ua.GetUID(), Controller: &isController}}},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "openova:application-" + ownerGrantRole(org.Spec.Owners[i].Role)},
+			Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: "oidc:" + strings.ToLower(org.Spec.Owners[i].Email)}},
+		})
+	}
+	return out
+}
+
+// The condition is the access itself read back: it is False with a plain reason
+// while the grant or its RoleBinding is gone or names someone else, and True
+// again once it is made again.
+func TestReconcile_OwnerGrantsReadyIsTheAccessReadBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	org := sampleOrg()
+	org.Spec.Owners = []orgapi.OrganizationOwner{
+		{Email: "\u00d6mer.Owner@Acme.example", Role: "owner"},
+		{Email: strings.Repeat("a", 199) + ".b@acme.example", Role: "developer"},
+	}
+	r, _, _ := makeReconciler(t, append(append([]client.Object{org}, ownerGrantsOf(org)...), ownerBindingsOf(org)...)...)
+	expect := func(step, status string, words ...string) {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}); err != nil {
+			t.Fatalf("%s: reconcile: %v", step, err)
+		}
+		var got orgapi.Organization
+		if err := r.Get(ctx, client.ObjectKey{Name: "acme"}, &got); err != nil {
+			t.Fatal(err)
+		}
+		c := conditionOf(&got, OwnerGrantsReadyCondition)
+		if c == nil || string(c.Status) != status {
+			t.Fatalf("%s: OwnerGrantsReady = %+v; want %s", step, c, status)
+		}
+		for _, w := range words {
+			if !strings.Contains(c.Message, w) {
+				t.Errorf("%s: the message %q does not say %q", step, c.Message, w)
+			}
+		}
+	}
+	expect("the access is there", "True")
+
+	for i := range org.Spec.Owners {
+		name := ownerGrantsOf(org)[i].GetName()
+		if err := r.Delete(ctx, ownerBindingsOf(org)[i]); err != nil {
+			t.Fatal(err)
+		}
+		expect("the RoleBinding is taken away", "False", "no RoleBinding", name)
+		stranger := ownerBindingsOf(org)[i].(*rbacv1.RoleBinding)
+		stranger.Subjects[0].Name = "oidc:someone@else.example"
+		if err := r.Create(ctx, stranger); err != nil {
+			t.Fatal(err)
+		}
+		expect("the RoleBinding names someone else", "False", "no RoleBinding", name)
+		if err := r.Delete(ctx, ownerBindingsOf(org)[i]); err != nil {
+			t.Fatal(err)
+		}
+		weaker := ownerBindingsOf(org)[i].(*rbacv1.RoleBinding)
+		weaker.RoleRef.Name = "openova:application-viewer"
+		if err := r.Create(ctx, weaker); err != nil {
+			t.Fatal(err)
+		}
+		expect("the RoleBinding gives a lower role", "False", "no RoleBinding", name)
+		if err := r.Delete(ctx, ownerBindingsOf(org)[i]); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Create(ctx, ownerBindingsOf(org)[i]); err != nil {
+			t.Fatal(err)
+		}
+		expect("the RoleBinding is made again", "True")
+
+		if err := r.Delete(ctx, ownerGrantsOf(org)[i]); err != nil {
+			t.Fatal(err)
+		}
+		expect("the grant is taken away", "False", "no UserAccess", name)
+		other := ownerGrantsOf(org)[i].(*unstructured.Unstructured)
+		if err := unstructured.SetNestedField(other.Object, "someone@else.example", "spec", "user", "keycloakSubject"); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Create(ctx, other); err != nil {
+			t.Fatal(err)
+		}
+		expect("the grant names someone else", "False", "does not give", name)
+		if err := r.Delete(ctx, ownerGrantsOf(org)[i]); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Create(ctx, ownerGrantsOf(org)[i]); err != nil {
+			t.Fatal(err)
+		}
+		expect("the grant is made again", "True")
+	}
 }
 
 // TestReconcile_ReadyOnlyWhenVClusterHRReady — #3687 (fold #3669) C4
@@ -835,7 +940,7 @@ func TestReconcile_ReadyOnlyWhenVClusterHRReady(t *testing.T) {
 	}, "status", "conditions")
 
 	objs := append([]client.Object{org, ns, hr,
-		boundaryLimitRange("acme"), boundaryResourceQuota("acme"), platformResourceQuota("acme")}, ownerGrantsOf(org)...)
+		boundaryLimitRange("acme"), boundaryResourceQuota("acme"), platformResourceQuota("acme")}, append(ownerGrantsOf(org), ownerBindingsOf(org)...)...)
 	r, _, _ := makeReconciler(t, objs...)
 
 	res, err := r.Reconcile(context.Background(), ctrl.Request{
@@ -1092,7 +1197,7 @@ func TestReconcile_WritesNoUserAccessAndGoesOn(t *testing.T) {
 		}
 	}
 	writes.Store(0)
-	r2, _, _ := makeReconciler(t, append([]client.Object{sampleOrg()}, ownerGrantsOf(org)...)...)
+	r2, _, _ := makeReconciler(t, append(append([]client.Object{sampleOrg()}, ownerGrantsOf(org)...), ownerBindingsOf(org)...)...)
 	writes2 := refuseUserAccessWrites(t, r2)
 	if _, err := r2.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}); err != nil {
 		t.Fatalf("reconcile with the grants present: %v", err)
@@ -2044,5 +2149,43 @@ func TestReconcile_DeleteCascadesTenantNetworking(t *testing.T) {
 	gone.SetGroupVersionKind(httpRouteGVK)
 	if err := r.Get(ctx, routeKey, &gone); !apierrors.IsNotFound(err) {
 		t.Errorf("per-Org HTTPRoute should be cascade-deleted on Org delete, get err = %v (want NotFound)", err)
+	}
+}
+
+// Every owner's grant has a name the cluster accepts, and no two owners have the
+// same one; the same table stands in catalyst-api's internal/intent.
+func TestOwnerGrantNameIsValidAndOneOwners(t *testing.T) {
+	of := map[string]string{}
+	for _, c := range []struct{ slug, email, want string }{
+		{"acme", "CEO@Acme.com", "acme-ceo-at-acme-com"},
+		{"acme", "first.last@acme.com", "acme-first-last-at-acme-com"},
+		{"acme", "first-last@acme.com", "acme-first-last-at-acme-com-f74be54e484e2617dfb2"},
+		{"acme", "first_last@acme.com", "acme-first-last-at-acme-com-f6c846e5ae4f57c1061f"},
+		{"acme", "ops+oncall@acme.com", "acme-ops-plus-oncall-at-acme-com-4e099eb04ea021a05ac7"},
+		{"acme", "\u00f6@acme.example", "acme---at-acme-example-734bab6bdaa49778e3fa"},
+		{"acme", "\u00e4@acme.example", "acme---at-acme-example-d0ad1319703df5bac5a6"},
+		{"acme", "owner@b\u00fccher.example", "acme-owner-at-b-cher-example-4afcc26a51ee312f3b90"},
+		{"acme", "\u0645\u0627\u0644\u0643@acme.example", "acme------at-acme-example-4d972233d1d528b004a3"},
+		{"acme", "a.at.b@c.example", "acme-a-at-b-at-c-example-b05d244c48035b8617f9"},
+		{"acme", "a@b.at.c.example", "acme-a-at-b-at-c-example"},
+		{"acme-east", "it@acme.example", "acme-east-it-at-acme-example-a6a49f8a3b251c527492"},
+		{"acme", "east-it@acme.example", "acme-east-it-at-acme-example-6aa1ee6d06c44cf74fdf"},
+		{"acme", strings.Repeat("a", 199) + ".b@acme.example", "acme-" + strings.Repeat("a", 174) + "-1fec2b6994597fc371c1"},
+		{"acme", strings.Repeat("a", 199) + ".c@acme.example", "acme-" + strings.Repeat("a", 174) + "-cbb48a681680ca36e59b"},
+	} {
+		got := ownerGrantName(c.slug, c.email)
+		if got != c.want {
+			t.Errorf("ownerGrantName(%q, %q) = %q, want %q", c.slug, c.email, got, c.want)
+		}
+		if errs := validation.IsDNS1123Subdomain(got); len(errs) > 0 {
+			t.Errorf("%q is no object name: %v", got, errs)
+		}
+		if other := of[got]; other != "" {
+			t.Errorf("the owners %q and %q have one name %q", other, c.slug+" "+c.email, got)
+		}
+		of[got] = c.slug + " " + c.email
+	}
+	if a, b := ownerGrantName("acme", " CEO@acme.com"), ownerGrantName("acme", "ceo@ACME.com"); a != b {
+		t.Errorf("one address in two spellings has the names %q and %q; want one", a, b)
 	}
 }

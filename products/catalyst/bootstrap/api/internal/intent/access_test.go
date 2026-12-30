@@ -10,6 +10,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 )
@@ -304,10 +305,9 @@ func ownerGrantSpec(slug, email, role string) map[string]interface{} {
 	}
 }
 
-// The derivation is the one the organization-controller wrote its grants with
-// (its upsertUserAccess, sanitizeEmail and mapOwnerToUARole, before this
-// package took the write over): the grants that run carry these names and
-// roles, so the files take them over in place.
+// The name, the subject and the role of each owner's grant are the ones the
+// organization-controller looks for (its ownerGrantName and grantNamesOwner):
+// the subject is the address in lower case, as the identity server holds it.
 func TestOwnerGrantsDeriveTheControllersGrants(t *testing.T) {
 	org := organization("acme")
 	org.Object["spec"].(map[string]interface{})["owners"] = []interface{}{
@@ -319,8 +319,8 @@ func TestOwnerGrantsDeriveTheControllersGrants(t *testing.T) {
 	}
 	got := OwnerGrants(org)
 	want := []struct{ name, email, role string }{
-		{"acme-ceo-at-acme-com", "CEO@Acme.com", "admin"},
-		{"acme-ops-lead-plus-oncall-at-acme-com", "ops_lead+oncall@acme.com", "admin"},
+		{"acme-ceo-at-acme-com", "ceo@acme.com", "admin"},
+		{"acme-ops-lead-plus-oncall-at-acme-com-b50f3ce07c3d2e21a0ff", "ops_lead+oncall@acme.com", "admin"},
 		{"acme-dev-at-acme-com", "dev@acme.com", "viewer"}, // the later entry of one e-mail wins
 		{"acme-auditor-at-acme-com", "auditor@acme.com", "viewer"},
 	}
@@ -340,13 +340,6 @@ func TestOwnerGrantsDeriveTheControllersGrants(t *testing.T) {
 	}
 	if OwnerGrants(grant("x", "y", "viewer")) != nil {
 		t.Fatal("OwnerGrants of a UserAccess; want nil")
-	}
-	// The end of the name is cut at 200 characters, then its dashes trimmed.
-	long := organization("acme")
-	long.Object["spec"].(map[string]interface{})["owners"] = []interface{}{
-		map[string]interface{}{"email": strings.Repeat("a", 199) + ".b@acme.com", "role": "owner"}}
-	if got := OwnerGrants(long); len(got) != 1 || got[0].GetName() != "acme-"+strings.Repeat("a", 199) {
-		t.Fatalf("the grant of a long e-mail is named %v; want acme- and 199 a (cut at 200, the trailing dash trimmed)", got)
 	}
 }
 
@@ -431,6 +424,48 @@ func TestCommitOwnerGrantsAdoptsAndFollowsTheOwnerList(t *testing.T) {
 	}
 }
 
+// The grant file an owner has under an earlier name is moved to the owner's name
+// in one commit: the person keeps one grant. A file of the Organization that
+// names nobody of the owner list stays, and so does another Organization's.
+func TestCommitOwnerGrantsMovesAGrantToItsOwnersName(t *testing.T) {
+	f, _, d := newTest(t)
+	f.off = true
+	ctx := context.Background()
+	org := organization("acme")
+	putOrgFile(t, f, org)
+	put := func(name, slug, email string) string {
+		g := OwnerGrants(org)[0].DeepCopy()
+		g.SetName(name)
+		g.SetLabels(map[string]string{OrganizationLabel: slug, OwnerGrantLabel: OwnerGrantValue, ManagedByLabel: ManagedByValue})
+		g.Object["spec"] = ownerGrantSpec(slug, email, "admin")
+		b, err := Serialize(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := AccessPath(d.FQDN, name)
+		f.Put(OfferRepo, path, b)
+		return path
+	}
+	moved := put("acme-old-name", "acme", "Owner@acme.test")
+	left := put("acme-left-at-acme-test", "acme", "left@acme.test")
+	beta := put("acme-of-beta", "beta", "owner@acme.test")
+	names, err := CommitOwnerGrants(ctx, d, org)
+	if err != nil || !reflect.DeepEqual(names, []string{"acme-owner-at-acme-test"}) {
+		t.Fatalf("CommitOwnerGrants = %v, %v; want the owner's grant", names, err)
+	}
+	if n := len(f.Commits()); n != 1 {
+		t.Fatalf("%d commits; want the new name and the removal in one", n)
+	}
+	for path, want := range map[string]bool{acmeOwnerGrant: true, moved: false, left: true, beta: true} {
+		if _, sha, err := f.Read(ctx, orgScope, OfferRepo, path); (err == nil && sha != "") != want {
+			t.Errorf("the file %s is there: %v (%v); want %v", path, !want, err, want)
+		}
+	}
+	if names, err := CommitOwnerGrants(ctx, d, org); err != nil || len(names) != 0 || len(f.Commits()) != 1 {
+		t.Fatalf("a second run: %v, %v, %d commits; want nothing committed", names, err, len(f.Commits()))
+	}
+}
+
 // grantRacer is a commit library on which another writer creates the file at
 // path just before each commit.
 type grantRacer struct {
@@ -497,5 +532,43 @@ func TestCommitOwnerGrantsFollowsGitNotTheCache(t *testing.T) {
 	}
 	if g := scheduleFileAt(t, f, AccessPath(d.FQDN, "beta-owner-at-beta-test")); g == nil || !OwnerGrant(g) {
 		t.Fatalf("the grant of beta's owner is not in the create commit: %v", g)
+	}
+}
+
+// Every owner's grant has a name the cluster accepts, and no two owners have the
+// same one; the same table stands in the organization-controller.
+func TestOwnerGrantNameIsValidAndOneOwners(t *testing.T) {
+	of := map[string]string{}
+	for _, c := range []struct{ slug, email, want string }{
+		{"acme", "CEO@Acme.com", "acme-ceo-at-acme-com"},
+		{"acme", "first.last@acme.com", "acme-first-last-at-acme-com"},
+		{"acme", "first-last@acme.com", "acme-first-last-at-acme-com-f74be54e484e2617dfb2"},
+		{"acme", "first_last@acme.com", "acme-first-last-at-acme-com-f6c846e5ae4f57c1061f"},
+		{"acme", "ops+oncall@acme.com", "acme-ops-plus-oncall-at-acme-com-4e099eb04ea021a05ac7"},
+		{"acme", "\u00f6@acme.example", "acme---at-acme-example-734bab6bdaa49778e3fa"},
+		{"acme", "\u00e4@acme.example", "acme---at-acme-example-d0ad1319703df5bac5a6"},
+		{"acme", "owner@b\u00fccher.example", "acme-owner-at-b-cher-example-4afcc26a51ee312f3b90"},
+		{"acme", "\u0645\u0627\u0644\u0643@acme.example", "acme------at-acme-example-4d972233d1d528b004a3"},
+		{"acme", "a.at.b@c.example", "acme-a-at-b-at-c-example-b05d244c48035b8617f9"},
+		{"acme", "a@b.at.c.example", "acme-a-at-b-at-c-example"},
+		{"acme-east", "it@acme.example", "acme-east-it-at-acme-example-a6a49f8a3b251c527492"},
+		{"acme", "east-it@acme.example", "acme-east-it-at-acme-example-6aa1ee6d06c44cf74fdf"},
+		{"acme", strings.Repeat("a", 199) + ".b@acme.example", "acme-" + strings.Repeat("a", 174) + "-1fec2b6994597fc371c1"},
+		{"acme", strings.Repeat("a", 199) + ".c@acme.example", "acme-" + strings.Repeat("a", 174) + "-cbb48a681680ca36e59b"},
+	} {
+		got := ownerGrantName(c.slug, c.email)
+		if got != c.want {
+			t.Errorf("ownerGrantName(%q, %q) = %q, want %q", c.slug, c.email, got, c.want)
+		}
+		if errs := validation.IsDNS1123Subdomain(got); len(errs) > 0 {
+			t.Errorf("%q is no object name: %v", got, errs)
+		}
+		if other := of[got]; other != "" {
+			t.Errorf("the owners %q and %q have one name %q", other, c.slug+" "+c.email, got)
+		}
+		of[got] = c.slug + " " + c.email
+	}
+	if a, b := ownerGrantName("acme", " CEO@acme.com"), ownerGrantName("acme", "ceo@ACME.com"); a != b {
+		t.Errorf("one address in two spellings has the names %q and %q; want one", a, b)
 	}
 }

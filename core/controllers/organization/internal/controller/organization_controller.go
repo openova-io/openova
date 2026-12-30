@@ -15,9 +15,9 @@
 //     design assumed a manual one-off `clusters/<host>/tenants/<slug>/`
 //     Kustomization the Sovereign-admin set up by hand, which never ran on
 //     a fresh prov, leaving the manifest as orphaned bytes (Pending).
-//  4. Reads the UserAccess of each spec.owners[] entry, which catalyst-api
-//     commits to Git and Flux applies (it writes none) — slice C5's
-//     useraccess-controller materializes the RoleBindings.
+//  4. Reads the access of each spec.owners[] entry back: the UserAccess,
+//     which catalyst-api commits to Git and Flux applies, and the RoleBinding
+//     slice C5's useraccess-controller makes from it. It writes neither.
 //  5. Updates Organization.status with the reconciled IDs/paths +
 //     conditions + observedGeneration.
 //
@@ -29,10 +29,13 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -40,6 +43,7 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -1065,15 +1069,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return fail("PerOrgFluxFailed", err.Error())
 	}
 
-	// 4. The grant of each owner (a cluster-scoped UserAccess named
-	// <slug>-<sanitized e-mail>). catalyst-api commits it to Git in the commit
-	// of the Organization and keeps it current from the owner list (package
-	// intent of the API, CommitOwnerGrants); Flux applies it. The controller
-	// only reads it: a missing grant sets OwnerGrantsReady to False, and the
-	// reconcile goes on to federation and status; the grant's create, once
-	// Flux applies it, enqueues the Organization (organization_watches.go). It
-	// writes no UserAccess: the lock of stage access refuses such a write at
-	// deny.
+	// 4. The access of each owner: a cluster-scoped UserAccess
+	// (ownerGrantName) and the RoleBinding made from it. catalyst-api commits
+	// the UserAccess to Git in the commit of the Organization and keeps it
+	// current from the owner list (package intent of the API,
+	// CommitOwnerGrants); Flux applies it; the useraccess-controller makes the
+	// RoleBinding. The controller only reads both: a missing one, or one that
+	// names another person or role, sets OwnerGrantsReady to False, and the
+	// reconcile goes on to federation and status; a change of either enqueues
+	// the Organization (organization_watches.go). It writes no UserAccess: the
+	// lock of stage access refuses such a write at deny.
 	grantsCond := r.ownerGrantsCondition(ctx, &org)
 
 	// 5. Federation IdP wire-up (slice F2). When
@@ -1723,73 +1728,168 @@ func isConcurrentWriterCASLoss(err error) bool {
 // OwnerGrantsReadyCondition is the condition of the owner grants (step 4).
 const OwnerGrantsReadyCondition = "OwnerGrantsReady"
 
-// ownerGrantName is the name of the grant of the owner with e-mail email of
-// Organization slug: <slug>-<sanitized e-mail>. catalyst-api derives the same
-// name (package intent of the API, OwnerGrants); the grants this controller
-// once wrote carry it too, so the files take them over in place.
-func ownerGrantName(slug, email string) string {
-	return fmt.Sprintf("%s-%s", slug, sanitizeEmail(email))
-}
-
-// ownerGrantsCondition reads the grant of each owner of org (a cluster-scoped
-// UserAccess, Refs #4773; the useraccess-controller materialises its
-// RoleBindings) and writes nothing. True when every owner has one; False,
-// OwnerGrantPending, naming the grants that are not there yet; Unknown,
-// OwnerGrantUnreadable, when a read failed for another reason (not evidence
-// of absence).
+// ownerGrantsCondition reads the access of each owner of org back and writes
+// nothing: the owner's grant (a cluster-scoped UserAccess, Refs #4773) and the
+// RoleBinding the useraccess-controller makes from it in the Organization's
+// namespace, the object the cluster admits the owner by. True only when both
+// are there for every owner and name that owner with the owner's role; False,
+// OwnerGrantPending, saying for each owner which of the two is missing or
+// names something else; Unknown, OwnerGrantUnreadable, when a read failed for
+// another reason (not evidence of absence).
 func (r *Reconciler) ownerGrantsCondition(ctx context.Context, org *orgapi.Organization) orgapi.Condition {
 	cond := orgapi.Condition{Type: OwnerGrantsReadyCondition, LastTransitionTime: metav1.NewTime(time.Now())}
-	var missing, unread []string
-	seen := map[string]bool{}
+	slug := org.Spec.Slug
+	// One grant for one person: a later entry of the same owner sets the role,
+	// as in the grant catalyst-api commits.
+	var names []string
+	owners := map[string]orgapi.OrganizationOwner{}
 	for _, o := range org.Spec.Owners {
-		name := ownerGrantName(org.Spec.Slug, o.Email)
-		if seen[name] {
-			continue
+		name := ownerGrantName(slug, o.Email)
+		if _, seen := owners[name]; !seen {
+			names = append(names, name)
 		}
-		seen[name] = true
-		ua := unstructured.Unstructured{}
-		ua.SetGroupVersionKind(userAccessGVK)
-		err := r.Get(ctx, client.ObjectKey{Name: name}, &ua)
+		owners[name] = o
+	}
+	var missing, wrong, unread []string
+	for _, name := range names {
+		address, role := ownerAddress(owners[name].Email), ownerGrantRole(owners[name].Role)
+		ua := watchObject(userAccessGVK)
+		err := r.Get(ctx, client.ObjectKey{Name: name}, ua)
 		switch {
 		case apierrors.IsNotFound(err):
 			missing = append(missing, name)
+			continue
 		case err != nil:
 			unread = append(unread, fmt.Sprintf("%s (%v)", name, err))
+			continue
+		case !grantNamesOwner(ua, slug, address, role):
+			wrong = append(wrong, fmt.Sprintf("the UserAccess %s does not give %s the role %s in namespace %s", name, address, role, slug))
+			continue
+		}
+		bound, err := r.grantIsBound(ctx, ua, slug, address, role)
+		switch {
+		case err != nil:
+			unread = append(unread, fmt.Sprintf("the RoleBindings of %s (%v)", name, err))
+		case !bound:
+			wrong = append(wrong, fmt.Sprintf("no RoleBinding of the UserAccess %s gives %s the role %s in namespace %s", name, address, role, slug))
 		}
 	}
+	if len(missing) > 0 {
+		wrong = append([]string{"no UserAccess yet for " + strings.Join(missing, ", ") +
+			": catalyst-api commits the grant of each owner to Git with the Organization, and Flux applies it"}, wrong...)
+	}
 	switch {
-	case len(missing) > 0:
+	case len(wrong) > 0:
 		cond.Status, cond.Reason = "False", "OwnerGrantPending"
-		cond.Message = "no UserAccess yet for " + strings.Join(missing, ", ") +
-			": catalyst-api commits the grant of each owner to Git with the Organization, and Flux applies it"
+		cond.Message = strings.Join(wrong, "; ")
 	case len(unread) > 0:
 		cond.Status, cond.Reason = "Unknown", "OwnerGrantUnreadable"
 		cond.Message = "the grant could not be read: " + strings.Join(unread, ", ")
 	default:
 		cond.Status, cond.Reason = "True", "OwnerGrantsPresent"
-		cond.Message = "every owner has its UserAccess"
+		cond.Message = "every owner has access: the UserAccess and its RoleBinding are there and name the owner"
 	}
 	return cond
 }
 
-// sanitizeEmail converts an email into a DNS-label-safe leaf. The
-// transformation is reversible by an operator reading the CR name
-// (the leaf is informational; the authoritative email is on
-// spec.user.keycloakSubject).
-func sanitizeEmail(email string) string {
-	out := strings.ToLower(email)
-	out = strings.ReplaceAll(out, "@", "-at-")
-	out = strings.ReplaceAll(out, ".", "-")
-	out = strings.ReplaceAll(out, "+", "-plus-")
-	out = strings.ReplaceAll(out, "_", "-")
-	// Trim to leave room for the "{slug}-" prefix in a 253-char DNS
-	// name. 200 is comfortably under the bound.
-	if len(out) > 200 {
-		out = out[:200]
+// ownerGrantRole is the application role the grant of an owner gives, the same
+// as catalyst-api's ownerRole.
+func ownerGrantRole(role string) string {
+	switch strings.ToLower(role) {
+	case "owner", "admin":
+		return "admin"
+	case "developer":
+		return "editor"
+	default:
+		return "viewer"
 	}
-	// Strip leading/trailing dashes (RFC 1123).
-	out = strings.Trim(out, "-")
-	return out
+}
+
+// grantNamesOwner reports whether the UserAccess ua gives address the role
+// role on the application and in the namespace slug.
+func grantNamesOwner(ua *unstructured.Unstructured, slug, address, role string) bool {
+	if subject, _, _ := unstructured.NestedString(ua.Object, "spec", "user", "keycloakSubject"); subject != address {
+		return false
+	}
+	apps, _, _ := unstructured.NestedSlice(ua.Object, "spec", "applications")
+	for _, a := range apps {
+		app, _ := a.(map[string]any)
+		namespaces, _, _ := unstructured.NestedStringSlice(app, "namespaces")
+		if app["app"] == slug && app["role"] == role && slices.Contains(namespaces, slug) {
+			return true
+		}
+	}
+	return false
+}
+
+// grantIsBound reports whether a RoleBinding the useraccess-controller made
+// from ua in namespace slug gives address the application role role.
+func (r *Reconciler) grantIsBound(ctx context.Context, ua *unstructured.Unstructured, slug, address, role string) (bool, error) {
+	var bindings rbacv1.RoleBindingList
+	if err := r.List(ctx, &bindings, client.InNamespace(slug)); err != nil {
+		return false, err
+	}
+	for i := range bindings.Items {
+		b := &bindings.Items[i]
+		if by := metav1.GetControllerOf(b); by == nil || by.Kind != userAccessGVK.Kind || by.UID != ua.GetUID() {
+			continue
+		}
+		if b.RoleRef.Kind == "ClusterRole" && b.RoleRef.Name == "openova:application-"+role &&
+			slices.ContainsFunc(b.Subjects, func(s rbacv1.Subject) bool {
+				return s.Kind == rbacv1.UserKind && s.Name == "oidc:"+address
+			}) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// ownerAddress is the address of an owner as the identity server holds it:
+// without a space at either end and in lower case. Keycloak keeps a user name
+// in lower case and compares it without regard to case, so two spellings of
+// one address are one person; the cluster compares the subject of a grant
+// sign by sign, so the grant names the owner this way.
+func ownerAddress(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
+
+// plainOwnerAddress is an address of a-z, 0-9, "@" and single dots.
+var plainOwnerAddress = regexp.MustCompile(`^[a-z0-9]+(\.[a-z0-9]+)*@[a-z0-9]+(\.[a-z0-9]+)*$`)
+
+// digestEnd is an address whose last part looks like the digest ownerGrantName adds.
+var digestEnd = regexp.MustCompile(`[.@][0-9a-f]{20}$`)
+
+// ownerGrantName is the name of the grant of the owner email of Organization
+// slug: always a name the cluster accepts, and never the name of another owner
+// or another Organization. catalyst-api, which writes the grant (OwnerGrants of
+// its package intent), holds the same rule under the same function name; both
+// test it with one table.
+//
+// The readable form is <slug>-<address>, "@" written "-at-" and "." written
+// "-". It is taken only where it can be read back to one slug and one address:
+// the slug has no "-", the address is plainOwnerAddress, no part before its
+// "@" is "at", it does not end like a digest, and the name has at most 200
+// characters. In every other case (a letter outside ASCII, a "_", "+" or "-",
+// a long address) each sign outside a-z and 0-9 is a "-", the text is cut, and
+// the name ends in 20 digits of the SHA-256 of the slug and the address.
+func ownerGrantName(slug, email string) string {
+	const limit, digest = 200, 20
+	address := ownerAddress(email)
+	local, _, _ := strings.Cut(address, "@")
+	name := slug + "-" + strings.NewReplacer("@", "-at-", ".", "-", "+", "-plus-").Replace(address)
+	if len(name) <= limit && !strings.Contains(slug, "-") && plainOwnerAddress.MatchString(address) &&
+		!digestEnd.MatchString(address) && !slices.Contains(strings.Split(local, "."), "at") {
+		return name
+	}
+	name = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '-'
+	}, name)
+	if len(name) > limit-digest-1 {
+		name = name[:limit-digest-1]
+	}
+	sum := sha256.Sum256([]byte(slug + "\x00" + address))
+	return strings.TrimRight(name, "-") + "-" + hex.EncodeToString(sum[:digest/2])
 }
 
 // federationAlias returns the deterministic per-Org IdP alias.

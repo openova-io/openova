@@ -267,7 +267,7 @@ func tierBindingName(uaName, tier string) string {
 func makeTierBindingLabels(uaName, tier, sovereign string) map[string]string {
 	out := map[string]string{
 		LabelManagedBy:      LabelManagedByValue,
-		LabelUserAccessName: uaName,
+		LabelUserAccessName: userAccessLabelValue(uaName),
 	}
 	if tier := strings.TrimSpace(tier); tier != "" {
 		out[LabelUserAccessTier] = strings.ToLower(tier)

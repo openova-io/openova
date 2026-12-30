@@ -15,11 +15,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"text/template"
 
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/sovvars"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/yamltext"
 )
 
 // DefaultOrganizationGitOpsWriter is the production OrganizationOverlayRenderer:
@@ -178,7 +178,7 @@ func renderOrganizationOverlayFor(rec store.OrganizationProvisionRecord, version
 	out := map[string]string{}
 	for name, tpl := range orgTenantTemplates {
 		var buf bytes.Buffer
-		t, err := template.New(name).Parse(tpl)
+		t, err := yamltext.Template(name).Parse(tpl)
 		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", name, err)
 		}
@@ -259,20 +259,20 @@ apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: bp-wordpress-tenant
-  namespace: {{.Namespace}}
+  namespace: {{yaml .Namespace}}
 spec:
   interval: 10m
   chart:
     spec:
       chart: bp-wordpress-tenant
-      version: "{{.ChartVersions.WordPress}}"
+      version: {{yaml .ChartVersions.WordPress}}
       sourceRef:
         kind: HelmRepository
         name: bp-wordpress-tenant
         namespace: flux-system
   dependsOn:
     - name: bp-keycloak
-      namespace: {{.Namespace}}
+      namespace: {{yaml .Namespace}}
   values:
     # MIRROR-EVERYTHING (#3785, Refs #3376 #3761): route BOTH WordPress
     # images (the main 'wordpress' server + the 'wordpress' wp-cli the
@@ -291,30 +291,30 @@ spec:
     # proxies via <registry>/proxy-ghcr. Registry host is operator-
     # overridable (Principle #4) via CATALYST_VCLUSTER_IMAGE_REGISTRY.
     global:
-      imageRegistry: {{.VClusterImageRegistry}}/proxy-dockerhub
+      imageRegistry: {{yaml (printf "%s/proxy-dockerhub" .VClusterImageRegistry)}}
     # orgDomain is the chart-consumed data-value key — #3383 keeps every
     # .Values.org* overlay key WIRE-STABLE; the bp-wordpress-tenant chart
     # reads .Values.orgDomain in _helpers.tpl + sso-app-registration.yaml,
     # so the producer must keep emitting orgDomain (not a renamed orgDomain,
     # which the chart consumes nowhere → WordPress would fall back to the
     # default wordpress.org.local host).
-    orgDomain: {{if .IsBYO}}{{.BYODomain}}{{else}}{{.Subdomain}}.{{.ParentDomain}}{{end}}
+    orgDomain: {{if .IsBYO}}{{yaml .BYODomain}}{{else}}{{yaml (printf "%s.%s" .Subdomain .ParentDomain)}}{{end}}
     # Canonical OIDC block (chart >= 0.2.0).
     oidc:
       enabled: true
-      issuerURL: https://keycloak.{{.Subdomain}}.{{.ParentDomain}}/realms/org-{{.Subdomain}}
+      issuerURL: {{yaml (printf "https://keycloak.%s.%s/realms/org-%s" .Subdomain .ParentDomain .Subdomain)}}
       clientId: wordpress
       clientSecretName: wordpress-oidc-client-secret
       defaultRole: subscriber
       identityKey: preferred_username
     # Legacy alias (chart 0.1.x back-compat). Removed in chart 0.3.0.
     keycloak:
-      realmURL: https://keycloak.{{.Subdomain}}.{{.ParentDomain}}/realms/org-{{.Subdomain}}
+      realmURL: {{yaml (printf "https://keycloak.%s.%s/realms/org-%s" .Subdomain .ParentDomain .Subdomain)}}
       clientID: wordpress
       clientSecretName: wordpress-oidc-client-secret
     adminUser:
-      email: {{.AdminEmail}}
-      displayName: {{.CompanyName}}
+      email: {{yaml .AdminEmail}}
+      displayName: {{yaml .CompanyName}}
     # ── Cilium Gateway API exposure (#3785) ───────────────────────────
     # A Catalyst Sovereign serves every customer host through the Cilium
     # Gateway API (HTTPRoute → cilium-gateway-console), NOT traefik. The
@@ -336,7 +336,7 @@ spec:
     # Parenting the apps cilium-gateway instead → 404 on the console ELB.
     gateway:
       enabled: true
-      host: {{.WordPressHost}}
+      host: {{yaml .WordPressHost}}
       parentRef:
         name: cilium-gateway-console
         namespace: kube-system
@@ -349,20 +349,20 @@ spec:
     wordpress:
       resources:
         requests:
-          cpu: {{ (index .Purchase "wordpress").RequestsCPU }}
-          memory: {{ (index .Purchase "wordpress").RequestsMemory }}
+          cpu: {{yaml (index .Purchase "wordpress").RequestsCPU}}
+          memory: {{yaml (index .Purchase "wordpress").RequestsMemory}}
         limits:
-          cpu: {{ (index .Purchase "wordpress").LimitsCPU }}
-          memory: {{ (index .Purchase "wordpress").LimitsMemory }}
+          cpu: {{yaml (index .Purchase "wordpress").LimitsCPU}}
+          memory: {{yaml (index .Purchase "wordpress").LimitsMemory}}
     database:
       cluster:
         resources:
           requests:
-            cpu: {{ (index .Purchase "wordpress-db").RequestsCPU }}
-            memory: {{ (index .Purchase "wordpress-db").RequestsMemory }}
+            cpu: {{yaml (index .Purchase "wordpress-db").RequestsCPU}}
+            memory: {{yaml (index .Purchase "wordpress-db").RequestsMemory}}
           limits:
-            cpu: {{ (index .Purchase "wordpress-db").LimitsCPU }}
-            memory: {{ (index .Purchase "wordpress-db").LimitsMemory }}
+            cpu: {{yaml (index .Purchase "wordpress-db").LimitsCPU}}
+            memory: {{yaml (index .Purchase "wordpress-db").LimitsMemory}}
     # ADR-0015 D2/D5 (#7067): NO legacy pg hot-standby / database-mode keys here.
     # bp-wordpress-tenant 0.5.0 removed both (setting either fails the render).
     # These values become the funnel Application's spec.parameters
@@ -408,13 +408,13 @@ apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: bp-agenity
-  namespace: {{.Namespace}}
+  namespace: {{yaml .Namespace}}
 spec:
   interval: 10m
   chart:
     spec:
       chart: bp-agenity
-      version: "{{.ChartVersions.Agenity}}"
+      version: {{yaml .ChartVersions.Agenity}}
       sourceRef:
         kind: HelmRepository
         name: bp-agenity
@@ -449,10 +449,10 @@ spec:
   values:
     # Per-Org identity zone — the openova-MCP derives
     # https://console.<sovereignFqdn> from this when catalystApiUrl is empty.
-    sovereignFqdn: {{.Subdomain}}.{{.ParentDomain}}
+    sovereignFqdn: {{yaml (printf "%s.%s" .Subdomain .ParentDomain)}}
     # Zero-click SSO gate (#4553) — the bp-oidc-gate companion the chart
     # renders IN FRONT OF this Org's agenity host, chart-managed (NOT a
-    # hand-created live instance). It owns {{.AgenityHost}}, runs the full
+    # hand-created live instance). It owns the Agenity host, runs the full
     # Keycloak sovereign-realm SSO (silent via catalyst-pin), and seeds the
     # SPA bootstrap token (spaTokenSeed -> /app/?token=sso) so the User lands
     # on the workspace with NO paste. clientId is pinned per-Org so each Org
@@ -460,9 +460,9 @@ spec:
     # this Org only: the realm is the whole Sovereign's (workspacegate).
     oidcGate:
       enabled: true
-      clientId: agenity-{{.Subdomain}}
+      clientId: {{yaml (printf "agenity-%s" .Subdomain)}}
       allowedGroups:
-        - {{.Subdomain}}
+        - {{yaml .Subdomain}}
       # #6314 — the gate's BROWSER-facing Keycloak issuer is auth.<issuerHost>,
       # and it must name the SOVEREIGN, not this Org's zone. Without this key
       # the chart falls back to sovereignFqdn (set two lines above to
@@ -475,15 +475,15 @@ spec:
       # the two channels agree. Proven live by the Application-CR install path,
       # which stamps the Sovereign FQDN (stampAgenitySovereignFqdn) and whose
       # gate reached the real catalyst-pin broker on the same hostname.
-      issuerHost: {{.OTECHFQDN}}
+      issuerHost: {{yaml .OTECHFQDN}}
     # HTTPRoute exposure for the per-Org dashboard. When oidcGate.enabled (the
-    # default), the gate OWNS {{.AgenityHost}} and the chart's own HTTPRoute is
+    # default), the gate OWNS the Agenity host and the chart's own HTTPRoute is
     # suppressed (two routes on one host is undefined routing); these
     # hostnames + parentRef still drive the gate's HTTPRoute host + gateway.
     httpRoute:
       enabled: true
       hostnames:
-        - {{.AgenityHost}}
+        - {{yaml .AgenityHost}}
       parentRef:
         # console-isolation (#4054/#4070): agenity.<slug>.<pool> resolves to
         # the dedicated console-ELB EIP which fronts the ISOLATED
@@ -508,14 +508,14 @@ spec:
     openovaMCP:
       # #4624 — the ORG console host the openova-MCP forwards as
       # X-Tenant-Host on the org-scoped install path. The chart would derive
-      # the same value from httpRoute.hostnames[0] ({{.AgenityHost}} →
+      # the same value from httpRoute.hostnames[0] (the Agenity host →
       # console.<slug>.<pool>), but pinning it makes the contract explicit
       # and byte-identical with the Application-CR install door's
       # defaultedParameters stamp. It MUST be the Org host — the catalyst-api
       # URL host (console.<sovereignFqdn>) is NOT a registered tenant, so a
       # Sovereign-host X-Tenant-Host 404s tenant-not-registered on every
       # agent create_application (live-proven on hw220 2026-07-04).
-      tenantHost: {{.ConsoleHost}}
+      tenantHost: {{yaml .ConsoleHost}}
 `
 
 const orgTenantBPStalwart = `# bp-stalwart-tenant (#801, OIDC wiring #915) — dedicated mail server
@@ -543,13 +543,13 @@ apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: bp-stalwart-tenant
-  namespace: {{.Namespace}}
+  namespace: {{yaml .Namespace}}
 spec:
   interval: 10m
   chart:
     spec:
       chart: bp-stalwart-tenant
-      version: "{{.ChartVersions.Stalwart}}"
+      version: {{yaml .ChartVersions.Stalwart}}
       sourceRef:
         kind: HelmRepository
         name: bp-stalwart-tenant
@@ -573,14 +573,14 @@ spec:
     disableWait: true
   dependsOn:
     - name: bp-keycloak
-      namespace: {{.Namespace}}
+      namespace: {{yaml .Namespace}}
   values:
     domain:
-      primary: {{if .IsBYO}}{{.BYODomain}}{{else}}{{.Subdomain}}.{{.ParentDomain}}{{end}}
-      mode: {{.DomainMode}}
+      primary: {{if .IsBYO}}{{yaml .BYODomain}}{{else}}{{yaml (printf "%s.%s" .Subdomain .ParentDomain)}}{{end}}
+      mode: {{yaml .DomainMode}}
     ingress:
       webmail:
-        host: {{.MailHost}}
+        host: {{yaml .MailHost}}
         # #4307 — parent the DEDICATED cilium-gateway-console (NOT the apps
         # cilium-gateway): mail.<slug>.<pool> resolves to the console-ELB EIP
         # fronting the console Gateway, which carries the *.<pool> wildcard
@@ -596,7 +596,7 @@ spec:
         tls:
           enabled: true
           issuer: letsencrypt-prod
-    adminEmail: {{.AdminEmail}}
+    adminEmail: {{yaml .AdminEmail}}
     # Keycloak OIDC SSO — same realm and the same Secret convention as
     # bp-wordpress-tenant above, so the Organization's apps sign on against
     # ONE tenant Keycloak with distinct client IDs. Realm-config-tenant
@@ -606,7 +606,7 @@ spec:
     # Both chart paths that would write that Secret instead are off: the
     # ExternalSecret (its chart default is on) and the generated fallback.
     keycloak:
-      realmURL: https://keycloak.{{.Subdomain}}.{{.ParentDomain}}/realms/org-{{.Subdomain}}
+      realmURL: {{yaml (printf "https://keycloak.%s.%s/realms/org-%s" .Subdomain .ParentDomain .Subdomain)}}
       clientID: stalwart
       clientSecretName: stalwart-oidc-client-secret
       oidcExternalSecret:
@@ -625,11 +625,11 @@ spec:
         enabled: true
         resources:
           requests:
-            cpu: {{ (index .Purchase "stalwart-setup").RequestsCPU }}
-            memory: {{ (index .Purchase "stalwart-setup").RequestsMemory }}
+            cpu: {{yaml (index .Purchase "stalwart-setup").RequestsCPU}}
+            memory: {{yaml (index .Purchase "stalwart-setup").RequestsMemory}}
           limits:
-            cpu: {{ (index .Purchase "stalwart-setup").LimitsCPU }}
-            memory: {{ (index .Purchase "stalwart-setup").LimitsMemory }}
+            cpu: {{yaml (index .Purchase "stalwart-setup").LimitsCPU}}
+            memory: {{yaml (index .Purchase "stalwart-setup").LimitsMemory}}
     # #7067 — the purchase is sized from the plan: limit as the chart sets
     # it, request = limit / the plan overcommit (CPU 6, memory 3) — see
     # organization_purchase_sizing.go. On hw307 (plan M, request budget
@@ -637,17 +637,17 @@ spec:
     stalwart:
       resources:
         requests:
-          cpu: {{ (index .Purchase "stalwart").RequestsCPU }}
-          memory: {{ (index .Purchase "stalwart").RequestsMemory }}
+          cpu: {{yaml (index .Purchase "stalwart").RequestsCPU}}
+          memory: {{yaml (index .Purchase "stalwart").RequestsMemory}}
         limits:
-          cpu: {{ (index .Purchase "stalwart").LimitsCPU }}
-          memory: {{ (index .Purchase "stalwart").LimitsMemory }}
+          cpu: {{yaml (index .Purchase "stalwart").LimitsCPU}}
+          memory: {{yaml (index .Purchase "stalwart").LimitsMemory}}
     webmail:
       resources:
         requests:
-          cpu: {{ (index .Purchase "webmail").RequestsCPU }}
-          memory: {{ (index .Purchase "webmail").RequestsMemory }}
+          cpu: {{yaml (index .Purchase "webmail").RequestsCPU}}
+          memory: {{yaml (index .Purchase "webmail").RequestsMemory}}
         limits:
-          cpu: {{ (index .Purchase "webmail").LimitsCPU }}
-          memory: {{ (index .Purchase "webmail").LimitsMemory }}
+          cpu: {{yaml (index .Purchase "webmail").LimitsCPU}}
+          memory: {{yaml (index .Purchase "webmail").LimitsMemory}}
 `

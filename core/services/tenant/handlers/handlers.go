@@ -17,6 +17,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/shared/respond"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
@@ -354,6 +355,20 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusUnprocessableEntity, "slug is reserved")
 		return
 	}
+	if msg := orgname.Check(body.Name); msg != "" {
+		respond.Error(w, http.StatusBadRequest, msg)
+		return
+	}
+	// Owner email is derived from the caller's JWT claim and persisted on the
+	// tenant so the DEFERRED-launch path (#4956) can emit tenant.created with a
+	// non-empty owner_email once billing settles — the launch is triggered
+	// server-to-server by billing, long after these request claims are gone.
+	claims, _ := middleware.ClaimsFromContext(r.Context())
+	ownerEmail, _ := claims["email"].(string)
+	if msg := orgname.CheckAddress(ownerEmail); ownerEmail != "" && msg != "" {
+		respond.Error(w, http.StatusBadRequest, msg)
+		return
+	}
 	// Slug becomes a DNS subdomain AND a filesystem path component in
 	// clusters/.../tenants/<slug>/ — it MUST match a tight regex or we
 	// open a path-traversal vector (slug="../etc/passwd" would have the
@@ -398,13 +413,6 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		}
 		parked = holder
 	}
-
-	// Owner email is derived from the caller's JWT claim and persisted on the
-	// tenant so the DEFERRED-launch path (#4956) can emit tenant.created with a
-	// non-empty owner_email once billing settles — the launch is triggered
-	// server-to-server by billing, long after these request claims are gone.
-	claims, _ := middleware.ClaimsFromContext(r.Context())
-	ownerEmail, _ := claims["email"].(string)
 
 	// #4956 — a deferred (funnel) Org is parked at `pending_payment`; the
 	// provisioning triggers only fire once billing settlement calls the internal
@@ -740,6 +748,13 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger, id string, body orgUpdate, planID *string) {
 	updated, refused := changeOrganization(w, r, s, id, "organization not found", "failed to update organization",
 		func(t *store.Tenant) error {
+			// Only a new name is judged: an Organization that has carried its name
+			// since before the check keeps it, and its other fields stay editable.
+			if body.Name != nil && *body.Name != t.Name {
+				if msg := orgname.Check(*body.Name); msg != "" {
+					return nameRefused(msg)
+				}
+			}
 			if body.Subdomain != nil && *body.Subdomain != t.Slug {
 				return errAddressIsSet
 			}
@@ -750,8 +765,9 @@ func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 			}
 			return nil
 		})
+	var name nameRefused
 	switch {
-	case errors.Is(refused, errAddressIsSet):
+	case errors.Is(refused, errAddressIsSet), errors.As(refused, &name):
 		respond.Error(w, http.StatusBadRequest, refused.Error())
 	case refused != nil:
 		respond.Error(w, http.StatusConflict, refused.Error())
@@ -759,6 +775,12 @@ func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 		respond.OK(w, updated)
 	}
 }
+
+// nameRefused is the sentence of the shared check (orgname.Check) for a new
+// name the platform cannot store.
+type nameRefused string
+
+func (e nameRefused) Error() string { return string(e) }
 
 // errAddressIsSet refuses a change of the address. An Organization's address is
 // set once, at its creation; an update that names the address it has is no
