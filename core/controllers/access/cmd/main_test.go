@@ -137,7 +137,15 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	for f := strings.Fields(strings.ReplaceAll(string(m[1]), `"`, "")); len(f) > 1; f = f[2:] {
 		chartVars[f[1]], wantImages[f[0]] = f[0], "image-of-"+f[0]
 	}
+	// The variable of the pull secrets of a session pod, by the name the chart gives it.
+	pull := regexp.MustCompile(`- name: (ACCESS_\w+)\n\s+value: \{\{ join "," \$pull `).FindSubmatch(tpl)
+	if pull == nil {
+		t.Fatal("the controller's Deployment hands it no pull secrets for the session pods")
+	}
 	images := func(name string) string {
+		if name == string(pull[1]) {
+			return "ghcr-pull, second,"
+		}
 		if k, ok := chartVars[name]; ok {
 			return "image-of-" + k
 		}
@@ -149,6 +157,9 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	}
 	if len(wantImages) != 6 || wantImages["browser"] == "" || wantImages["toolDbDesktop"] == "" || !reflect.DeepEqual(r.Env.Images, wantImages) {
 		t.Fatalf("main reads the images %v, the chart sets %v", r.Env.Images, chartVars)
+	}
+	if want := []string{"ghcr-pull", "second"}; !reflect.DeepEqual(r.Env.PullSecrets, want) {
+		t.Fatalf("the session pods get the pull secrets %q, want %q", r.Env.PullSecrets, want)
 	}
 	// The ingest reviews by the rule file: a cleared history is found.
 	if r.Ingest.Review == nil {
@@ -354,19 +365,20 @@ func TestVerify(t *testing.T) {
 			}
 		}
 		m := recording.Manifest{SessionUID: uid, Namespace: "acme", Organization: "acme", Session: "s-1", CreatedAt: "2026-11-20T09:00:00Z", KeyVersion: 1}
-		b, _, err := recording.Seal(ctx, st, signer, prefix, "", &m, until)
+		b, _, err := recording.Seal(ctx, st, signer, prefix, "", nil, &m, until)
 		if !errors.Is(err, recording.ErrUnrecorded) {
 			t.Fatal(err)
 		}
 		m = recording.Manifest{SessionUID: uid, Namespace: "acme", Organization: "acme", Session: "s-1", CreatedAt: "2026-11-20T09:00:00Z", KeyVersion: 1}
-		if _, _, err := recording.Seal(ctx, st, signer, prefix, recording.Digest(b), &m, until); err != nil {
+		if _, _, err := recording.Seal(ctx, st, signer, prefix, recording.Digest(b), nil, &m, until); err != nil {
 			t.Fatal(err)
 		}
 		return st, signer
 	}
+	now := until.Add(-time.Second)
 	run := func(st recording.Store, v recording.Verifier) (int, verdict) {
 		var out bytes.Buffer
-		code, got := check(ctx, st, v, prefix, &out), verdict{}
+		code, got := check(ctx, st, v, prefix, now, &out), verdict{}
 		if err := json.Unmarshal(out.Bytes(), &got); err != nil || strings.Count(out.String(), "\n") != 1 {
 			t.Fatalf("the verdict is not one JSON line: %q", out.String())
 		}
@@ -382,10 +394,24 @@ func TestVerify(t *testing.T) {
 	if code, v := run(st, recording.PublicKeys{1: signer.Key.Public().(ed25519.PublicKey)}); code != 0 || v.Verdict != "valid" || v.Manifest == nil {
 		t.Errorf("a whole recording by the public key alone: %d %+v", code, v)
 	}
+	const ends = "the recording is no longer kept for replay: its keeping time ended on 2027-11-20T15:00:00Z"
+	now = until
+	if code, v := run(st, signer); code != 2 || v.Verdict != "no-longer-kept" || v.Detail != ends {
+		t.Errorf("a whole recording at the end of its keeping time: %d %+v", code, v)
+	}
+	now = until.Add(-time.Second)
 	st.Rewrite(prefix+"typescript-0/00000002.chunk", 0, []byte("w0rld"), nil)
 	want := "the chunk " + prefix + "typescript-0/00000002.chunk carries chain \"" + c2 + "\" after \"" + c1 + "\", its bytes give "
 	if code, v := run(st, signer); code != 1 || v.Verdict != "integrity-failed" || !strings.HasPrefix(v.Detail, want) || v.Manifest != nil {
 		t.Errorf("a chunk rewritten: %d %+v", code, v)
+	}
+	ended := recording.Removal{Reminder: recording.Reminder{Prefix: prefix, SessionUID: uid}, RetainUntil: "2026-11-20T15:00:00Z", RemovedAt: "2026-11-21T14:00:30Z"}
+	st = &recordingtest.Store{}
+	if err := recording.PutJSON(ctx, st, recording.RemovedKey(prefix), ended, until); err != nil {
+		t.Fatal(err)
+	}
+	if code, v := run(st, signer); code != 2 || v.Verdict != "no-longer-kept" || v.Detail != "the recording is no longer kept for replay: its keeping time ended on 2026-11-20T15:00:00Z" {
+		t.Errorf("a recording removed after its keeping time: %d %+v", code, v)
 	}
 	st, signer = sealed()
 	signer.Fail = errors.New("transit/verify/access-recordings: connection refused")

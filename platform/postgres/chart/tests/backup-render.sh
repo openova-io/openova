@@ -77,6 +77,23 @@ want "B2 retentionPolicy" "30d" "$(c '.spec.backup.retentionPolicy')"
 want "B2 destinationPath" "s3://sov-bucket/database/region-a/shared-data" "$(c '.spec.backup.barmanObjectStore.destinationPath')"
 life="$(c '.spec.backup.barmanObjectStore.serverName')"
 life_of "B2 serverName" shared-pg "$life"
+# A newer S3 client adds a checksum to every upload; some S3-compatible stores refuse it.
+CHECKSUMS="AWS_REQUEST_CHECKSUM_CALCULATION=when_required,AWS_RESPONSE_CHECKSUM_VALIDATION=when_required"
+checksums() { yq -N 'select(.kind == "Cluster") | [.spec.env[] | .name + "=" + .value] | sort | join(",")' "$1" | sed "/^\$/d"; }
+want "B2 checksum variables" "$CHECKSUMS" "$(checksums "$TMP/on.yaml")"
+# An instance that starts before the store's login never archives, so it waits for the Secret.
+LOGIN="object-storage s3-region false"
+waits() { yq -N 'select(.kind == "Cluster") | .spec.projectedVolumeTemplate.sources[].secret | [.name, .items[].key, .optional // false] | join(" ")' "$1" | sed "/^\$/d"; }
+want "B2 waits for the login" "$LOGIN" "$(waits "$TMP/on.yaml")"
+want "B2 without a bucket nothing to wait for" "" "$(waits "$TMP/default.yaml")"
+# The version with its digest: a node that holds the build under another tag starts it
+# without a pull, also where the registry itself stands on this database. Every place
+# that names this version names the same digest.
+PIN=':[0-9]+\.[0-9][^:/@]*@sha256:[0-9a-f]{64}$'
+pin="$(yq -N '.instance.pgVersion' values.yaml)"
+want "B2 one digest for this version" "@${pin#*@}" \
+  "$(git -C "$ROOT" grep -hE "(pgVersion|default|image:|IMG=).*${pin%%@*}" -- platform products infra ':!*/Chart.yaml' | sed -E "s/^.*${pin%%@*}//; s/[^@0-9a-z:].*$//" | sort -u)"
+want "B2 one image version" "1" "$(c '.spec.imageName' | grep -cE "$PIN")"
 want "B2 endpointURL" "https://s3.example.test" "$(c '.spec.backup.barmanObjectStore.endpointURL')"
 for k in accessKeyId:s3-access-key secretAccessKey:s3-secret-key region:s3-region; do
   want "B2 s3Credentials.${k%%:*}" "object-storage/${k#*:}" \
@@ -107,6 +124,9 @@ helm template shared-pg . --namespace shared-data "${API[@]}" -f "$TMP/on.values
 want "B3 Clusters" "shared-pg-replica" "$(yq -N 'select(.kind == "Cluster") | .metadata.name' "$TMP/replica.yaml")"
 life="$(yq -N 'select(.kind == "Cluster") | .spec.backup.barmanObjectStore.serverName' "$TMP/replica.yaml")"
 life_of "B3 serverName" shared-pg-replica "$life"
+want "B3 checksum variables" "$CHECKSUMS" "$(checksums "$TMP/replica.yaml")"
+want "B3 waits for the login" "$LOGIN" "$(waits "$TMP/replica.yaml")"
+want "B3 one image version" "1" "$(yq -N 'select(.kind == "Cluster") | .spec.imageName' "$TMP/replica.yaml" | grep -cE "$PIN")"
 want "B3 archive" "s3://sov-bucket/database/region-b/shared-data" \
   "$(yq -N 'select(.kind == "Cluster") | .spec.backup.barmanObjectStore.destinationPath' "$TMP/replica.yaml")"
 want "B3 ScheduledBackup" "$life-daily shared-pg-replica" \
@@ -199,6 +219,9 @@ for s in 16a-bp-postgres-shared:shared-pg 16c-bp-postgres-shared-b:shared-pg-b 1
     --set-string backup.objectStore.bucket=sov-bucket --set-string backup.objectStore.endpoint=https://s3.example.test > "$TMP/$db.yaml"
   life="$(yq -N 'select(.kind == "Cluster") | .spec.backup.barmanObjectStore.serverName' "$TMP/$db.yaml")"
   life_of "B7 $file serverName" "$db" "$life"
+  want "B7 $file checksum variables" "$CHECKSUMS" "$(checksums "$TMP/$db.yaml")"
+  want "B7 $file waits for the login" "$LOGIN" "$(waits "$TMP/$db.yaml")"
+  want "B7 $file one image version" "1" "$(yq -N 'select(.kind == "Cluster") | .spec.imageName' "$TMP/$db.yaml" | grep -cE "$PIN")"
   want "B7 $file ScheduledBackup" "$life-daily/shared-data/$db" \
     "$(yq -N 'select(.kind == "ScheduledBackup") | .metadata.name + "/" + .metadata.namespace + "/" + .spec.cluster.name' "$TMP/$db.yaml")"
   want "B7 $file archive" "$db s3://sov-bucket/database/region-a/shared-data $life object-storage" \

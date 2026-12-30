@@ -126,7 +126,7 @@ func TestOwnVariablesIsWired(t *testing.T) {
 func mothershipDocument() map[string]string {
 	v := upstream.Served("t06.omani.works", upstream.Variables{
 		LocalRegistryHost: "registry.t06.omani.works", PathCharts: "openova-io", PathRelease: "openova-io/release",
-		PathProviderPacks: "openova-io/provider-packs", PathXpkg: "proxy-xpkg", PathTofuProviders: "tofu-providers",
+		PathProviderPacks: "openova-io/provider-packs", PathXpkg: "proxy-xpkg", PathTofuProviders: "openova-io/tofu-providers",
 		PathNodeArtifacts: "node-artifacts", ProxyProjects: map[string]string{"ghcr.io": "proxy-ghcr"},
 		ReleaseChannel: "stable", ReleasePublicKeyB64: upstream.ReleasePublicKeyB64(),
 	})

@@ -218,8 +218,9 @@ func placedAsCloudInit(t *testing.T, doc []byte) {
 	}
 	// The seven files of the image form: fewer means the wrong form was read.
 	if len(want) < 7 || want[stagedValues].content == "" {
-		t.Errorf("the document has %d files, want the 7 of the image form with the values", len(want))
+		t.Fatalf("the document has %d files, want the 7 of the image form with the values", len(want))
 	}
+	renderedKeysAreRead(t, want[stagedValues].content)
 	if strings.Contains(log.String(), want[stagedValues].content) {
 		t.Error("the values are in the log")
 	}

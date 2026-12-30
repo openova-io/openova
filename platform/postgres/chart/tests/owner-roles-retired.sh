@@ -3,15 +3,16 @@
 # (SEC-292, templates/cluster.yaml, templates/role-secrets.yaml and the
 # helpers bp-postgres.rolesRetired and bp-postgres.staticRoles).
 #
-#   R1  one table, side (primary, or a replica side without the pair: the
-#       placeholder of a pre-flip secondary) x rolePasswords.retired x a static
+#   R1  one table, side (primary, or a replica side without the pair: a
+#       pre-flip secondary) x rolePasswords.retired x a static
 #       entry or none: the managed roles of the Cluster (name, login, member
 #       of, password Secret), the Secret bootstrap.initdb names, the binder
 #       Jobs, the role Secrets and hub copies the ExternalSecrets write, and the
 #       Secrets the replica's hub sentinel expects. Retired, no owner logs in,
 #       no role names a password Secret, nor does initdb, nothing is written
 #       and the sentinel expects nothing; the static role stays, a member of
-#       its owner. A pre-flip secondary gets no static role and no binder.
+#       its owner. A pre-flip secondary renders no Cluster (SOV-649), so no
+#       role, no initdb and no binder; its sentinel still expects the Secrets.
 #   R2  kit slots 16a, 16c and 16d (their values, the shared database on),
 #       retired: each owner of the slot's databases is declared login false,
 #       no role of the Cluster names a password Secret, initdb names none, and
@@ -67,7 +68,9 @@ while IFS='|' read -r row want_roles want_init want_bind want_es want_sent; do
   if ! helm template shared-pg "$chart_dir" "${args[@]}" > "$tmp/r.yaml" 2> "$tmp/r.err"; then
     fail "$row: the chart does not render: $(tail -n 1 "$tmp/r.err")"; continue
   fi
-  [ -n "$(one "$tmp/r.yaml" 'select(.kind == "Cluster") | .metadata.name')" ] || { fail "$row: the render holds no Cluster"; continue; }
+  want_cluster=shared-pg; [ "$side" = primary ] || want_cluster=""
+  got_cluster="$(one "$tmp/r.yaml" 'select(.kind == "Cluster") | .metadata.name')"
+  [ "$got_cluster" = "$want_cluster" ] || { fail "$row: the render holds the Cluster '$got_cluster', want '$want_cluster'"; continue; }
   got_roles="$(one "$tmp/r.yaml" "$roles")"
   got_init="$(initof "$tmp/r.yaml")"
   got_bind="$(one "$tmp/r.yaml" 'select(.kind == "Job") | .metadata.name' | grep -c '^openbao-db-bind-' || true)"
@@ -87,10 +90,10 @@ primary false none|app:true::shared-pg-app rep_o:true::shared-pg-rep-o|shared-pg
 primary false entry|app:true::shared-pg-app rep_o:true::shared-pg-rep-o app_user:true:app:-|shared-pg-app|1|app-database-secret shared-pg-app shared-pg-rep-o|-
 primary true none|app:false::- rep_o:false::-|-|0||-
 primary true entry|app:false::- rep_o:false::- app_user:true:app:-|-|1||-
-replica false none|app:true::shared-pg-app rep_o:true::shared-pg-rep-o|-|0||app-database-secret shared-pg-app shared-pg-rep-o
-replica false entry|app:true::shared-pg-app rep_o:true::shared-pg-rep-o|-|0||app-database-secret shared-pg-app shared-pg-rep-o
-replica true none|app:false::- rep_o:false::-|-|0||
-replica true entry|app:false::- rep_o:false::-|-|0||
+replica false none|||0||app-database-secret shared-pg-app shared-pg-rep-o
+replica false entry|||0||app-database-secret shared-pg-app shared-pg-rep-o
+replica true none|||0||
+replica true entry|||0||
 ROWS
 
 echo "[bp-postgres] R2: kit slots 16a, 16c and 16d, retired"

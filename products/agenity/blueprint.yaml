@@ -27,7 +27,7 @@ spec:
   # key presence — an explicit 0 no longer renders as the default (300/5/120).
   # Lockstep with products/agenity/chart/Chart.yaml + the catalog-seed pins +
   # the funnel pin.
-  version: 0.5.48
+  version: 0.5.49
   # EPIC #6723 lane C (founder 2026-08-31: "the left menu or sub-menus of the
   # sovereign console can be connected to the respective applications, like
   # Agenity"). Agenity is the first Blueprint that registers its own
@@ -71,9 +71,19 @@ spec:
   # own beside a person's (the address, the sign-in gate, the console host) and
   # a closed form would refuse them. Each default equals chart/values.yaml;
   # chart/tests/order-form-defaults.sh compares them.
+  #
+  # agentPods takes no key and the console does not show it: with it on, a program
+  # of this release may create Pods beside the Organization's Secrets, and only
+  # the platform's admission rule for these Pods (SEC-626) and its rule for what
+  # they may call (SEC-627) hold that in bounds. Both have to be on the cluster
+  # before an Organization may set anything here (ADR-0051).
   configSchema:
     type: object
     properties:
+      agentPods:
+        type: object
+        maxProperties: 0
+        x-catalyst-ui-hint: hidden
       networkPolicy:
         type: object
         title: Network

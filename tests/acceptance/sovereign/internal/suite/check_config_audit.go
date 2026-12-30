@@ -21,7 +21,11 @@ import (
 //  1. The model default names the four checks of the scanner's configuration
 //     audit, exposed-secret and role assessment reports.
 //  2. The seed cmp-priv is applied in a new namespace: the seed cmp-bad of
-//     CMP-G01, renamed, with securityContext.privileged true on its container.
+//     CMP-G01, renamed, with securityContext.privileged true on its container,
+//     one replica and the command /cmp-no-such-binary. The scanner audits a
+//     Deployment through its ReplicaSet, and only one that has a Pod: a seed
+//     of no replica gets no report. The command is not in the image, so the
+//     privileged container never starts a process.
 //  3. Within 300 seconds the subject route (R5) of the seed has
 //     config-audit-high or config-audit-critical fail, and the message of that
 //     row names the scanner's check of a privileged container (KSV017): the
@@ -45,9 +49,14 @@ var configAuditChecks = []string{"config-audit-critical", "config-audit-high", "
 // privileged container, in the short and the long form.
 var privilegedCheckIDs = []string{"KSV017", "AVD-KSV-0017"}
 
-// privilegedManifest is seedManifest with the name cmp-priv and a privileged container.
-var privilegedManifest = strings.Replace(strings.ReplaceAll(seedManifest, `"`+complianceSeed+`"`, `"`+privilegedSeed+`"`),
-	`"livenessProbe"`, `"securityContext": {"privileged": true}, "livenessProbe"`, 1)
+// privilegedManifest is seedManifest with the name cmp-priv, one replica and a
+// privileged container whose command is not in the image. Its Pod is admitted
+// before and after the hand-over: it satisfies the policies that enforce (the
+// one that reads the security context audits only), and the level of Pod
+// security that refuses a privileged Pod is set on the namespaces of the
+// Organizations, which the seed's namespace is not.
+var privilegedManifest = strings.NewReplacer(`"`+complianceSeed+`"`, `"`+privilegedSeed+`"`, `"replicas": 0`, `"replicas": 1`,
+	`{"name": "main", "image": %q,`, `{"name": "main", "image": %q, "command": ["/cmp-no-such-binary"], "securityContext": {"privileged": true},`).Replace(seedManifest)
 
 type configAuditCheck struct {
 	kubectl kubectlFunc

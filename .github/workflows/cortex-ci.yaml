@@ -6,8 +6,8 @@ name: cortex — vet, test and the store against PostgreSQL (PRD-202)
 #                           least one test function ran (the store's database tests skip
 #                           here: no database);
 #   go test with PostgreSQL every test passes against the platform's own PostgreSQL image
-#                           (platform/postgres/chart/values.yaml: instance.imageName, tag
-#                           16, pinned here by digest; it carries the vector extension),
+#                           (platform/postgres/chart/values.yaml: instance.imageName and
+#                           pgVersion, pinned here by digest; it carries the vector extension),
 #                           no test or subtest is skipped, and the store's test
 #                           TestPostgresStore passed.
 #
@@ -90,7 +90,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      # The platform's PostgreSQL image, tag 16, pinned by digest (PostgreSQL 16.15, vector 0.8.6).
+      # The platform's PostgreSQL image (instance.pgVersion of platform/postgres), pinned by digest (PostgreSQL 16.15, vector 0.8.6).
       PG_IMAGE: ghcr.io/cloudnative-pg/postgresql@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a
       # The store's tests skip without this address; here a skip fails the job.
       CORTEX_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable

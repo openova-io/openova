@@ -21,17 +21,12 @@ import (
 //
 // The copy is always orphaned (#7922). A destination Secret that an object
 // of the destination cluster minted stays owned by that object when only
-// its bytes are overwritten, and is garbage-collected with it. That is the
-// shape of a follower region's shared-pg before the database-pair flip:
-// a placeholder singleton Cluster named `<instance>` (bp-postgres
-// preFlipSecondary, #4460) for which CNPG mints `<instance>-ca` and
-// `<instance>-replication` with an ownerReference to it, the very names the
-// parent copies. The flip's Helm upgrade deletes the placeholder and the
-// copies went with it (hw307, 15 Nov 2026: copied 16:49:53, placeholder
-// `shared-pg` deleted 16:50:02.83, `missing specified client CA secret
-// shared-pg-ca` 16:50:03.22, healed by the next steady-state pass at
-// 17:01). So an owned destination is written even when its bytes match;
-// that write changes no byte and reports changed=false.
+// its bytes are overwritten, and is garbage-collected with it: that took the
+// copies of `<instance>-ca` and `<instance>-replication` away with the
+// ordinary Cluster `<instance>` a follower region once held before the
+// database-pair flip. So an owned destination is written even when its bytes
+// match; that write changes no byte and reports changed=false. Whether an
+// owned destination may be written at all is ApplyGuardedCopy's decision.
 func ApplyCopy(existing, desired *corev1.Secret, matches bool) (write, changed bool) {
 	if matches && len(existing.OwnerReferences) == 0 {
 		return false, false
@@ -45,24 +40,40 @@ func ApplyCopy(existing, desired *corev1.Secret, matches bool) (write, changed b
 	return true, !matches
 }
 
-// ErrOwnedByExternalSecret is the copy's answer for a destination it left to
-// the External Secrets operator (ApplyGuardedCopy); nothing was written.
-var ErrOwnedByExternalSecret = errors.New("the destination Secret is owned by an ExternalSecret and left to it")
+// The copy's answers for a destination it left alone (ApplyGuardedCopy);
+// nothing was written.
+var (
+	ErrOwnedByExternalSecret  = errors.New("the destination Secret is owned by an ExternalSecret and left to it")
+	ErrOwnedByDatabaseCluster = errors.New("the destination Secret is owned by a database Cluster of this region and holds other content: its running instances trust it, so it is not replaced; the copy follows once that Cluster is gone")
+)
 
 // ApplyGuardedCopy is ApplyCopy behind the guards a caller passes (CLD-168):
-// when one reports true for existing, nothing is prepared and left is true.
-// The caller judges the very object its Update would carry (its
-// resourceVersion), so a writer that takes the Secret over between the read
-// and the write makes the Update fail with a Conflict, never overwrites it.
-// Without a guard it is ApplyCopy with matches = ContentMatches.
-func ApplyGuardedCopy(existing, desired *corev1.Secret, leave ...func(*corev1.Secret) bool) (write, changed, left bool) {
+// when one reports true for existing, nothing is prepared and left is
+// ErrOwnedByExternalSecret. The caller judges the very object its Update
+// would carry (its resourceVersion), so a writer that takes the Secret over
+// between the read and the write makes the Update fail with a Conflict, never
+// overwrites it.
+//
+// One guard needs no caller (SOV-649): other content is never written over a
+// Secret a database Cluster owns; left is then ErrOwnedByDatabaseCluster. The
+// operator issued the running instances' certificates from that authority;
+// with another one under its name it trusts them no longer. The caller refuses
+// the replica flip, the desired state removes the Cluster (bp-postgres
+// preFlipSecondary renders none), the garbage collector takes its Secrets, and
+// the next pass of the level-triggered copy finds the name free. With equal
+// content nothing is replaced, and the write only orphans (#7922).
+func ApplyGuardedCopy(existing, desired *corev1.Secret, leave ...func(*corev1.Secret) bool) (write, changed bool, left error) {
 	for _, l := range leave {
 		if l(existing) {
-			return false, false, true
+			return false, false, ErrOwnedByExternalSecret
 		}
 	}
-	write, changed = ApplyCopy(existing, desired, ContentMatches(existing, desired))
-	return write, changed, false
+	matches := ContentMatches(existing, desired)
+	if !matches && ownedBy(existing, "Cluster", "postgresql.cnpg.io/") {
+		return false, false, ErrOwnedByDatabaseCluster
+	}
+	write, changed = ApplyCopy(existing, desired, matches)
+	return write, changed, nil
 }
 
 // CopyOf is what the copy writes for src into namespace: its name, Labels,
@@ -135,11 +146,17 @@ func EffectiveData(s *corev1.Secret) map[string][]byte {
 // its version, so an external-secrets.io/v1beta1 owner that v0.10.7 wrote
 // before the roll-out still counts.
 func OwnedByExternalSecret(s *corev1.Secret) bool {
+	return ownedBy(s, "ExternalSecret", "external-secrets.io/")
+}
+
+// ownedBy reports whether s carries an ownerReference to an object of kind in
+// the API group (with its trailing slash), of any version.
+func ownedBy(s *corev1.Secret, kind, group string) bool {
 	if s == nil {
 		return false
 	}
 	for _, ref := range s.OwnerReferences {
-		if ref.Kind == "ExternalSecret" && strings.HasPrefix(ref.APIVersion, "external-secrets.io/") {
+		if ref.Kind == kind && strings.HasPrefix(ref.APIVersion, group) {
 			return true
 		}
 	}

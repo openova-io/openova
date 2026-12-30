@@ -196,12 +196,12 @@ var variableDefaults = map[string]string{
 	"SOVEREIGN_MODE": "sovereign", "HANDOVER_AUTO": "true", "HANDOVER_HOLD_SECONDS": "600",
 	"ORIGIN_REGISTRY_CA_B64": "", "REGISTRY_PULL_SECRET": "ghcr-pull",
 	"REGISTRY_PATH_PROVIDER_PACKS": "openova-io/provider-packs", "REGISTRY_PATH_XPKG": "proxy-xpkg",
-	"REGISTRY_PATH_TOFU_PROVIDERS": "tofu-providers", "RELEASE_VERSION": "",
+	"REGISTRY_PATH_TOFU_PROVIDERS": "openova-io/tofu-providers", "RELEASE_VERSION": "",
 	"RELEASE_SYNC_SCHEDULE": "0 3 * * *", "DNS_MODE": "delegated", "DNS_UPSTREAM_API_URL": "",
 	"MAIL_RELAY_HOST": "", "MAIL_RELAY_PORT": "587", "MAIL_FROM": "", "MAIL_RELAY_SECRET": "",
 	"K3S_UPGRADE_CONCURRENCY": "1", "CLOUD_CREDENTIAL_ROTATION_SCHEDULE": "0 2 1 * *",
 	"CLOUD_CREDENTIAL_ROTATION_NONCE": "", "KURED_START_TIME": "01:00", "KURED_END_TIME": "05:00",
-	"KURED_TIME_ZONE": "",
+	"KURED_TIME_ZONE": "", "CLOUD_CREDENTIAL_SHARED": "true", "CLOUD_CREDENTIAL_FINGERPRINT": "",
 }
 
 func renderVariables(v Values) (string, error) {

@@ -36,6 +36,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/openova-io/openova/core/controllers/pkg/upstream"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
@@ -87,7 +88,9 @@ func stalwartFunnelParameters(t *testing.T) map[string]interface{} {
 		VClusterName:    "vc-acme",
 		TenantNamespace: "acme",
 	}
-	files, err := handler.DefaultOrganizationGitOpsWriter{}.RenderTenantOverlay(rec)
+	files, err := handler.DefaultOrganizationGitOpsWriter{ImageRegistry: func(configured string) (upstream.ImageRegistry, error) {
+		return upstream.ImageRegistryOf(nil, configured)
+	}}.RenderTenantOverlay(rec)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}

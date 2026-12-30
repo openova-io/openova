@@ -248,10 +248,11 @@ say_case() { # $1 0 or 1, $2 the case, $3 the reason
   fi
 }
 
-# kit_config sets CFG to the key .tofurc of the kit's ConfigMap, written to a file.
+# kit_config sets CFG to the key .tofurc of the kit's ConfigMap, written to a file with
+# each kit variable at its default.
 kit_config() {
   CFG="$WORK/kit.tofurc"
-  yq '.data.".tofurc"' "$ROOT/$KIT_CONFIG" > "$CFG" || die "cannot read $KIT_CONFIG"
+  yq '.data.".tofurc"' "$ROOT/$KIT_CONFIG" | sed -e 's/\${[A-Z_]*:=\([^}]*\)}/\1/g' > "$CFG" || die "cannot read $KIT_CONFIG"
   [ -s "$CFG" ] && [ "$(cat "$CFG")" != null ] || die "$KIT_CONFIG has no key .tofurc"
 }
 

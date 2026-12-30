@@ -19,7 +19,8 @@ package controller
 // Nothing is re-listed on a timer. A pass is started by a change of the
 // Application itself, of a HelmRelease it observes, of its Environment, of
 // its Organization or of its Blueprint (the informers' resync is the library
-// default). What no object announces — a peer region's readiness and the
+// default), and for every Application by a change of the image registry
+// (image_registry.go). What no object announces — a peer region's readiness and the
 // functional Serving probe, both read over HTTP, a backing object, a Gitea
 // organization still to be created — is read again after a fixed interval,
 // and only while the Application waits on it (nextPass).
@@ -32,6 +33,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -47,6 +49,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
+	"github.com/openova-io/openova/core/controllers/pkg/upstreamwatch"
 )
 
 // LeaseName is the coordination.k8s.io Lease the replicas elect their one
@@ -176,6 +179,14 @@ func (w *Runner) SetupWithManager(mgr ctrl.Manager) error {
 	for _, wt := range m.watches() {
 		b = b.Watches(newObject(wt.kind), handler.EnqueueRequestsFromMapFunc(wt.mapFn), builder.WithPredicates(wt.pred))
 	}
+	if w.R.Registry == nil {
+		src, watch, err := upstreamwatch.Watch(mgr, w.R.Cfg.OriginImageRegistry, m.everyApplication, logr.FromSlogHandler(w.R.Log.Handler()))
+		if err != nil {
+			return err
+		}
+		w.R.Registry = src
+		b = b.WatchesRawSource(watch)
+	}
 	return b.Complete(w)
 }
 
@@ -292,17 +303,30 @@ func (m mappers) organization(ctx context.Context, o client.Object) []reconcile.
 }
 
 func (m mappers) applications(ctx context.Context, field, value string) []reconcile.Request {
-	apps := &unstructured.UnstructuredList{}
-	apps.SetGroupVersionKind(applicationGVK.GroupVersion().WithKind("ApplicationList"))
-	if err := m.c.List(ctx, apps, client.MatchingFields{field: value}); err != nil {
+	out, err := m.list(ctx, client.MatchingFields{field: value})
+	if err != nil {
 		m.log.Error("application-controller: list Applications by index", "index", field, "value", value, "err", err)
 		return nil
+	}
+	return out
+}
+
+// everyApplication answers a request for every Application.
+func (m mappers) everyApplication(ctx context.Context) ([]reconcile.Request, error) {
+	return m.list(ctx)
+}
+
+func (m mappers) list(ctx context.Context, opts ...client.ListOption) ([]reconcile.Request, error) {
+	apps := &unstructured.UnstructuredList{}
+	apps.SetGroupVersionKind(applicationGVK.GroupVersion().WithKind("ApplicationList"))
+	if err := m.c.List(ctx, apps, opts...); err != nil {
+		return nil, fmt.Errorf("list Applications: %w", err)
 	}
 	out := make([]reconcile.Request, 0, len(apps.Items))
 	for _, a := range apps.Items {
 		out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: a.GetNamespace(), Name: a.GetName()}})
 	}
-	return out
+	return out, nil
 }
 
 // applicationChanged lets every event of an Application through except an

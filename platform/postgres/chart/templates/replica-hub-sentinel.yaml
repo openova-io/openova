@@ -86,7 +86,7 @@ Side gate: `isReplicaSide`, NOT `renderReplicaHalf`. The wedge is reachable in
 the PRE-FLIP window — `side` is stamped from SOVEREIGN_REGION_ROLE at cloud-init
 and is present from the very first render, while `activeHotStandby` flips LATE
 (#4460). The hw293 initdb Pods wedged on the pre-flip placeholder singleton
-Cluster, which is exactly the render `renderReplicaHalf` does NOT cover.
+Cluster (rendered until SOV-649), a render `renderReplicaHalf` does NOT cover.
 */ -}}
 {{- $sentinel := .Values.replicaHubSentinel | default dict }}
 {{- /* `dig`, NEVER `$sentinel.enabled | default true`: sprig's `default` treats

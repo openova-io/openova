@@ -59,6 +59,24 @@ locals {
   label_args = [for k in sort(keys(local.labels)) : "${k}=${local.labels[k]}"]
   taint_args = [for t in var.node_taints : t.value == "" ? "${t.key}:${t.effect}" : "${t.key}=${t.value}:${t.effect}"]
 
+  # The node registry file. While the region consumes its origin it is the body
+  # given (registry_mirror_yaml). The switch goes one way, so one value that says
+  # local, the region's or the document's, is enough: then every address is the
+  # Sovereign's own registry, so the login a pod brings goes nowhere else, and
+  # "*" leaves no name to a public address. ghcr.io has no rewrite here: its
+  # rule names the product, which user data may not. The Sovereign's own images
+  # lie in its registry under the path they have there; any other image of that
+  # host waits until the node's pivot has written the full rule.
+  consume_local = contains([var.sovereign_consume, lookup(var.variables, "SOVEREIGN_CONSUME", "")], "local")
+  own_registry  = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+  own_endpoint  = { endpoint = ["https://${local.own_registry}"] }
+  own_mirrors = merge(
+    { for n, p in jsondecode(lookup(var.variables, "REGISTRY_PROXY_PROJECTS_JSON", "{}")) : n =>
+    merge(local.own_endpoint, { for k, v in { rewrite = { "(.*)" = "${p}/$1" } } : k => v if p != "" && n != "ghcr.io" }) },
+    { (local.own_registry) = local.own_endpoint, "*" = local.own_endpoint },
+  )
+  registry_mirror_yaml = local.consume_local ? jsonencode({ mirrors = local.own_mirrors }) : var.registry_mirror_yaml
+
   # Comment lines are dropped, as for the bootstrap workers, so the bytes EC2
   # receives are the bytes the precondition measures.
   user_data = replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
@@ -70,7 +88,7 @@ locals {
     k3s_token            = var.k3s_token
     k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
     k3s_version          = var.k3s_version
-    registry_mirror_yaml = var.registry_mirror_yaml
+    registry_mirror_yaml = local.registry_mirror_yaml
     label_url            = try(local.label_file.url, "")
     label_sha256         = try(local.label_file.sha256, "")
     machine_resolver     = ""
@@ -173,6 +191,10 @@ resource "aws_instance" "node" {
     precondition {
       condition     = length(local.user_data) <= local.user_data_limit_bytes
       error_message = "The node user data is larger than the ${local.user_data_limit_bytes} bytes this cloud takes."
+    }
+    precondition {
+      condition     = !local.consume_local || local.own_registry != ""
+      error_message = "The region consumes its own registry, and variables.LOCAL_REGISTRY_HOST does not name it: the node would have no registry to pull from."
     }
     # The keys this module sets itself; the prefix of most is the
     # installation's, so a variable validation cannot name them.

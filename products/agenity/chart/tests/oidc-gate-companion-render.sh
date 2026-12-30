@@ -13,7 +13,8 @@
 #        consumed by the Deployment — never chart-minted, which would generate
 #        it independently per region (#5416 / PRINCIPLES.md A16);
 #      - the gate's HTTPRoute carries the #4556 spaTokenSeed Exact `/` ->
-#        /app/?token=sso 302 redirect;
+#        /app/?token=sso 302 redirect, as the FIRST rule and without a scheme
+#        (with one the gateway never serves it over HTTPS, AIP-619);
 #      - the oauth2-proxy --upstream points at the agenity Service;
 #      - the client id derives `agenity-<slug>` from the host;
 #      - EXACTLY ONE HTTPRoute renders (the gate's) — the chart's OWN route is
@@ -84,7 +85,18 @@ echo "  PASS — gate resource set rendered"
 # spaTokenSeed redirect present (Exact / -> /app/?token=sso 302)
 grep -qE 'replaceFullPath: "/app/\?token=sso"' <<<"$g" || { echo "FAIL: missing spaTokenSeed /app/?token=sso redirect" >&2; echo "$g" >&2; exit 1; }
 grep -qE 'statusCode: 302' <<<"$g"                     || { echo "FAIL: spaTokenSeed redirect not 302" >&2; exit 1; }
-echo "  PASS — #4556 spaTokenSeed no-paste redirect present"
+# AIP-619 — the redirect must be one the gateway SERVES on the HTTPS listener.
+# Cilium 1.20 matches a redirect that states a scheme only for requests that did
+# not arrive with that scheme, so `scheme: https` makes the rule dead there and
+# the visitor gets the marketing page behind the sign-in.
+seed="$(awk 'BEGIN{RS="\n---\n"} /kind: HTTPRoute/' <<<"$g")"
+grep -qzE 'rules:[[:space:]]+- matches:[[:space:]]+- path:[[:space:]]+type: Exact[[:space:]]+value: /[[:space:]]+filters:[[:space:]]+- type: RequestRedirect[[:space:]]+requestRedirect:' <<<"$seed" \
+  || { echo "FAIL: the first rule of the gate's route is not the Exact / redirect" >&2; echo "$seed" >&2; exit 1; }
+if grep -qE '^[[:space:]]*scheme:' <<<"$seed"; then
+  echo "FAIL: the seed redirect states a scheme: the gateway never serves it over HTTPS (AIP-619)" >&2; echo "$seed" >&2; exit 1
+fi
+grep -qE '^[[:space:]]*port: 443$' <<<"$seed" || { echo "FAIL: the seed redirect does not state port 443" >&2; echo "$seed" >&2; exit 1; }
+echo "  PASS — #4556 spaTokenSeed no-paste redirect present and served over HTTPS"
 
 # EXACTLY ONE HTTPRoute (the gate's) — chart's own route suppressed
 n_routes="$(echo "$g" | grep -c 'kind: HTTPRoute' || true)"
@@ -161,6 +173,10 @@ if grep -qE 'oidc-gate-' <<<"$ng"; then echo "FAIL: gate resources rendered with
 n2="$(echo "$ng" | grep -c 'kind: HTTPRoute' || true)"
 [ "$n2" -eq 1 ] || { echo "FAIL: expected the chart's own HTTPRoute (1), got $n2" >&2; exit 1; }
 grep -qE 'replaceFullPath: "/app/"' <<<"$ng" || { echo "FAIL: chart's own bare-root -> /app/ redirect missing" >&2; exit 1; }
+own="$(awk 'BEGIN{RS="\n---\n"} /kind: HTTPRoute/' <<<"$ng")"
+if grep -qE '^[[:space:]]*scheme:' <<<"$own"; then
+  echo "FAIL: the chart's own redirect states a scheme: the gateway never serves it over HTTPS (AIP-619)" >&2; echo "$own" >&2; exit 1
+fi
 echo "  PASS"
 
 # ── Case 3: fail-closed — no hostname, no fqdn → no gate ─────────────────────

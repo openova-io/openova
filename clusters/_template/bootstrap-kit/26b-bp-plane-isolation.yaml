@@ -61,7 +61,10 @@ spec:
     # (docs/RUNBOOKS.md section 4.5). A dependsOn on bp-keycloak would put the
     # isolation policies behind the identity service (see install below), so
     # its install timeout is no shorter than bp-keycloak's (30m, slot 09).
-    timeout: 30m
+    # helm-controller waits for the test one minute only: bp-keycloak is a later
+    # release, and a wait holds one of the places it needs. The Job goes on
+    # asking until its answer is there.
+    timeout: 1m
   interval: 15m
   releaseName: plane-isolation
   targetNamespace: catalyst-system

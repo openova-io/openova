@@ -7,7 +7,8 @@
 # node port. It cannot show the Services of the Gateways: Cilium's operator
 # makes those at run time, since 1.20 with the type NodePort. The policy
 # templates/gateway-service-without-node-ports.yaml rewrites them at admission,
-# and scripts/check-live-nodeports.sh looks for them on a live region.
+# so the same render must hold that policy, its binding and Node IPAM (phase 2b),
+# and scripts/check-live-nodeports.sh looks for the Services on a live region.
 cilium:
   gatewayAPI:
     hostNetwork:

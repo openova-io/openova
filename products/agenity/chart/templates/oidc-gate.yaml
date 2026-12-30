@@ -283,7 +283,10 @@ spec:
             # Silent zero-click: the realm IDR defaultProvider plus the
             # explicit kc_idp_hint cover both realm-config drift directions
             # (G113 #2725 / G117.5 #2744).
-            - --login-url={{ $issuer }}/protocol/openid-connect/auth?kc_idp_hint=catalyst-pin
+            # openova_console names the console of this Organization: a member's
+            # session is a cookie of that host alone, and Keycloak hands the
+            # name on to the sign-in bridge, which asks that host first.
+            - --login-url={{ $issuer }}/protocol/openid-connect/auth?kc_idp_hint=catalyst-pin{{ with include "agenity.mcpTenantHost" . }}&openova_console={{ . | urlquery }}{{ end }}
             - --cookie-secure=true
             - --cookie-name=_oidc_gate_{{ $cid | replace "-" "_" }}
             - --skip-provider-button=true
@@ -385,15 +388,22 @@ spec:
     - {{ $hostname | quote }}
   rules:
 {{- /*
-#4556 — SPA bootstrap-token SEED. 302 ONLY the bare root (Exact `/`), AFTER the
-gate's full KC SSO, to `<dashboardPath>?token=<value>`. The agenity `/app/` SPA
+#4556 — SPA bootstrap-token SEED. 302 ONLY the bare root (Exact `/`) to
+`<dashboardPath>?token=<value>`. The GATEWAY answers this rule, with or without
+a session; the page it leads to is behind the gate, which signs the visitor in
+and keeps path and query through the sign-in. The agenity `/app/` SPA
 ingests the `?token=` URL param on mount, seeds localStorage, strips the param,
 and renders the workspace authenticated — NO paste. value is a SENTINEL (the
 daemon runs authMode=none, so it is never verified). Loop-safe: only the Exact
 bare root is redirected; /app/, /_astro/*, /api/*, /healthz, the WS all fall
 through to the catch-all backend untouched. The port is the EXTERNAL HTTPS port
-(443), never the Gateway listener NodePort (a NodePort in Location hangs behind
-a cloud ELB). VERIFIED live on agnstar (#4556).
+(443), never the Gateway listener's own port.
+NO `scheme` here (AIP-619): since Cilium 1.20 the gateway serves a redirect that
+states a scheme only to requests that did NOT arrive with that scheme (its guard
+against redirect loops). This host is served over HTTPS only, so with
+`scheme: https` the rule never matched and `/` fell through to the catch-all:
+the sign-in, and after it the product's marketing page. Without the field the
+redirect keeps the scheme of the request.
 */}}
     - matches:
         - path:
@@ -402,7 +412,6 @@ a cloud ELB). VERIFIED live on agnstar (#4556).
       filters:
         - type: RequestRedirect
           requestRedirect:
-            scheme: https
             port: {{ $g.spaTokenSeed.port | default 443 }}
             statusCode: 302
             path:

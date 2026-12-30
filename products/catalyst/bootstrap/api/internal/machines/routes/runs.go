@@ -62,6 +62,7 @@ type Runs struct {
 	Bus      *audit.Bus
 	FQDN     string
 	Clusters func() []string
+	IsChild  func(id string) bool // nil: this Sovereign has no child
 	List     func(cluster, kind string) ([]*unstructured.Unstructured, error)
 	Synced   func(cluster, kind string) bool
 	Dynamic  func(cluster string) (dynamic.Interface, error)
@@ -134,9 +135,11 @@ func (rt *Runs) gather(w http.ResponseWriter, actor string, pick func([]string) 
 
 // cluster is the cluster a path id names. On a Sovereign (FQDN set) an id the
 // cache does not hold is its own cluster: the one it registered for itself
-// (sovereign-<fqdn>), else the first (the only one on a single cluster).
+// (sovereign-<fqdn>), else the first (the only one on a single cluster). The
+// id of a child whose cluster is not registered stays that id: a run asked
+// for a child never starts on its parent.
 func (rt *Runs) cluster(id string, clusters []string) string {
-	if slices.Contains(clusters, id) || rt.FQDN == "" {
+	if slices.Contains(clusters, id) || rt.FQDN == "" || rt.IsChild != nil && rt.IsChild(id) {
 		return id
 	}
 	return home(clusters)

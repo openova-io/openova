@@ -182,7 +182,7 @@ spec:
       #         nodePort=32015/31425 at the same time (§854 violation invisible
       #         to every source-side check).
       # 1.2.22 (#5086): render-contract regression lock (no chart behaviour change).
-      version: 1.2.56
+      version: 1.2.57
       sourceRef:
         kind: HelmRepository
         name: bp-powerdns
@@ -204,8 +204,14 @@ spec:
     # (budgets nest: innerPoll 1800s < jobDeadline 2100s < helm 2400s).
     timeout: 40m
     disableWait: true
+    # -1 = tried again until it succeeds (NET-614). The first try can fail
+    # for a reason outside this chart: in a second region the shared keys
+    # come over the link between the regions. A counted retry leaves the
+    # release Stalled after its last try, uninstalled, and Flux does not
+    # try again by itself when the reason has gone. The removal before each
+    # try is the one the counted retries made too.
     remediation:
-      retries: 5
+      retries: -1
       remediateLastFailure: true
   upgrade:
     # 40m — same nesting rationale as install (hook deadline 2100s).

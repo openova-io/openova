@@ -786,10 +786,10 @@ func g04Commits(t *testing.T, w *g04World, flavor string, pathRE *regexp.Regexp)
 	}
 }
 
-// TestCLDG04Templates holds what the walk does not read of the two
+// TestCLDG04Templates holds what the walk does not read of the
 // Compositions nodepool-native: the Workspace each makes of a NodePool, its
 // variable files and environment, and that every field of the pool reaches
-// the module variable of its name. It holds the two NodePool templates too:
+// the module variable of its name. It holds the packs' NodePool templates too:
 // a NodePool of catalyst-infra with the four placeholders and no other field.
 func TestCLDG04Templates(t *testing.T) {
 	facts := map[string]any{"source": "ConfigMapKey", "format": "JSON", "configMapKeyRef": map[string]any{"name": "infrastructure-facts", "key": "facts.auto.tfvars.json"}}
@@ -813,7 +813,7 @@ func TestCLDG04Templates(t *testing.T) {
 	outputs := map[string]string{"node_names": "status.nodeNames", "cloud_ids": "status.cloudIds"}
 	same := func(a, b any) bool { return string(g04JSON(t, a)) == string(g04JSON(t, b)) }
 	declared := regexp.MustCompile(`(?m)^(variable|output) "([a-z0-9_]+)"`)
-	for pack, files := range map[string][]any{"local": {facts, inputs}, "huawei": {facts, secret, inputs}} {
+	for pack, files := range map[string][]any{"local": {facts, inputs}, "huawei": {facts, secret, inputs}, "aws": {facts, secret, inputs}} {
 		t.Run(pack, func(t *testing.T) {
 			file := filepath.Join(cldG04Repo, "clusters", "_template", "providers", pack, "compositions", "nodepool-native.yaml")
 			b, err := os.ReadFile(filepath.Clean(file))
@@ -886,8 +886,16 @@ func TestCLDG04Templates(t *testing.T) {
 				t.Errorf("env %s; want %s, a variable of the module", g04JSON(t, base.Get("spec", "forProvider", "env")), g04JSON(t, env))
 			}
 			vars := base.Objects("spec", "forProvider", "vars")
+			// The last variable is no field of the pool: where the region pulls
+			// from now, so that a node born after the switch never asks the
+			// origin. No patch writes it.
+			if n := len(vars) - 1; n < 0 || !same(vars[n], map[string]any{"key": "sovereign_consume", "value": "${SOVEREIGN_CONSUME:=origin}"}) || !module["variable sovereign_consume"] {
+				t.Errorf("the last var is not the region's SOVEREIGN_CONSUME, a variable of the module: %s", g04JSON(t, vars))
+			} else {
+				vars = vars[:n]
+			}
 			if len(vars) != len(fields) {
-				t.Errorf("%d vars; want %d", len(vars), len(fields))
+				t.Errorf("%d vars of the pool's fields; want %d", len(vars), len(fields))
 			}
 			for i, v := range vars {
 				f, ok := fields[v.Str("key")]
