@@ -19,6 +19,7 @@ package handlers
 //
 //   POST   /billing/vouchers/issue          superadmin OR sovereign-admin
 //   GET    /billing/vouchers/list           superadmin OR sovereign-admin
+//   POST   /billing/vouchers/revoke         superadmin OR sovereign-admin
 //   DELETE /billing/vouchers/revoke/{code}  superadmin OR sovereign-admin
 //   POST   /billing/vouchers/redeem-preview unauthenticated (public landing)
 //
@@ -176,10 +177,8 @@ type notificationSendRequest struct {
 // `Authorization: Bearer …`. The mint helper is the same one
 // catalyst-api's RS256→HS256 bridge uses (sharedauth.MintOrgAccessToken),
 // so the wire contract on the receive side is symmetric — claims carry
-// sub="org-billing", role="superadmin" so any future per-role gating in
-// notification recognises this as a privileged service caller (today
-// notification's middleware only checks signature validity; the role is
-// future-proofing, not gating).
+// sub="org-billing", role="superadmin". Notification sends only for that
+// role: a token without it is answered 403 and no email leaves.
 //
 // Empty h.JWTSecret falls back to the legacy no-header path so a stale
 // chart that doesn't wire JWT_SECRET into the billing Pod keeps the
@@ -286,12 +285,46 @@ func (h *Handler) RevokeVoucher(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "code path parameter is required")
 		return
 	}
-	if err := h.Store.DeletePromoCode(r.Context(), strings.ToUpper(code)); err != nil {
+	h.revoke(w, r, strings.ToUpper(code))
+}
+
+// RevokeVoucherByBody is RevokeVoucher with the code in the body, as
+// {"code": "..."}. A code may hold any character, and the gateway serves no
+// path with an encoded slash or backslash, so this is the route that revokes
+// every code. The code is taken as the list shows it, else in upper case.
+func (h *Handler) RevokeVoucherByBody(w http.ResponseWriter, r *http.Request) {
+	if err := requireVoucherIssuer(r); err != nil {
+		respond.Error(w, http.StatusForbidden, err.Error())
+		return
+	}
+	var body struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		respond.Error(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if body.Code == "" {
+		respond.Error(w, http.StatusBadRequest, "code is required")
+		return
+	}
+	h.revoke(w, r, body.Code, strings.ToUpper(body.Code))
+}
+
+// revoke deletes the first of the spellings that is a live code.
+func (h *Handler) revoke(w http.ResponseWriter, r *http.Request, spellings ...string) {
+	err := sql.ErrNoRows
+	for _, code := range spellings {
+		if err = h.Store.DeletePromoCode(r.Context(), code); err != sql.ErrNoRows {
+			break
+		}
+	}
+	if err != nil {
 		if err == sql.ErrNoRows {
 			respond.Error(w, http.StatusNotFound, "voucher not found")
 			return
 		}
-		slog.Error("revoke voucher failed", "code", code, "err", err.Error())
+		slog.Error("revoke voucher failed", "code", spellings[0], "err", err.Error())
 		respond.Error(w, http.StatusInternalServerError, "failed to revoke voucher")
 		return
 	}

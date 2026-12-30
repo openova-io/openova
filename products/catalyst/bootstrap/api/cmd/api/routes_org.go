@@ -139,8 +139,8 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// docs/FRANCHISE-MODEL.md §3). The FE bss.api.ts
 	// listVouchers/issueVoucher/revokeVoucher all hit these paths.
 	// Revoke is registered for BOTH POST (task spec) and DELETE (FE
-	// wire) — the handler always forwards as DELETE so the billing
-	// service's DELETE /billing/vouchers/revoke/{code} route matches.
+	// wire) — the handler always forwards to the billing
+	// service's POST /billing/vouchers/revoke, with the code in the body.
 	// #3383: canonical `/api/v1/org/billing/vouchers/*`; legacy aliased.
 	rg.Get("/api/v1/org/billing/vouchers/list", h.HandleListOrgBillingVouchers)
 	rg.Post("/api/v1/org/billing/vouchers/issue", h.HandleIssueOrgBillingVoucher)

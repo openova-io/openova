@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
 
 	"github.com/openova-io/openova/core/services/notification/templates"
@@ -39,8 +40,14 @@ type sendRequest struct {
 }
 
 // SendNotification handles POST /notification/send.
-// It renders the requested template and sends it via SMTP.
+// It renders the requested template and sends it via SMTP. The recipient and
+// the text are the caller's, so only the superadmin role may send: the role the
+// billing service mints for its own calls (billing/handlers/vouchers.go).
 func (h *Handler) SendNotification(w http.ResponseWriter, r *http.Request) {
+	if middleware.RoleFromContext(r.Context()) != "superadmin" {
+		respond.Error(w, http.StatusForbidden, "superadmin role required")
+		return
+	}
 	var req sendRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
