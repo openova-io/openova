@@ -312,6 +312,10 @@ var n164Edges = []n164Edge{
 	{from: "chargeback", to: "org-services", port: 8085},
 	{from: "cnpg-system", to: "org-services", port: 8000},
 	{from: "opentelemetry", to: "org-services/cnpg.io/podRole=instance", port: 9187},
+	// The Organizations' own database: its owner, and the database engine that
+	// sets the password of the role (organizations-database.yaml, SEC-628).
+	{from: "org-services/app=org-organizations", to: "org-services/cnpg.io/cluster=org-pg,cnpg.io/podRole=instance", port: 5432},
+	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "org-services/cnpg.io/cluster=org-pg,cnpg.io/podRole=instance", port: 5432},
 	{from: "entity:host", to: "org-services", port: 8081},
 	{from: "entity:host", to: "org-services", port: 8082},
 	{from: "entity:host", to: "org-services", port: 8083},
@@ -394,6 +398,9 @@ var n164Unconfigured = []n164Edge{
 	{from: "catalyst-system", to: "opentelemetry", port: 4318},
 	{from: "catalyst-system", to: "cnpg", port: 5432},
 	{from: "org-services", to: "shared-data", port: 5432},
+	// Of openbao the server pods alone, and of the databases org-pg alone.
+	{from: "openbao", to: "org-services/cnpg.io/cluster=org-pg,cnpg.io/podRole=instance", port: 5432},
+	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "org-services/cnpg.io/podRole=instance", port: 5432},
 	{from: "gitea", to: "shared-data", port: 5432},
 	{from: "newapi", to: "shared-data", port: 5432},
 	{from: "powerdns", to: "shared-data", port: 5432},
