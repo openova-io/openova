@@ -53,10 +53,10 @@ type bomArtifact struct{ Path, Digest, Source, Fetch string }
 // askedAt returns the registry and the repository the presence of a is asked
 // at, for an origin named host. projects is REGISTRY_PROXY_PROJECTS_JSON.
 func (a bomArtifact) askedAt(projects map[string]string, host string) (string, string, error) {
-	if projects[host] == "" && !imageorigin.IsParent(host) {
+	if projects[host] == "" && !imageorigin.IsParent(parentRegistry, host) {
 		return host, a.Path, nil // a registry of an installation: it holds what the release lists
 	}
-	at, repo, err := imageorigin.Origin(projects, host, a.Path)
+	at, repo, err := imageorigin.Origin(parentRegistry, projects, host, a.Path)
 	if a.Source != "" && (err != nil || at == host) {
 		return a.Source, a.Path, nil
 	}
@@ -138,7 +138,7 @@ func (c originReleaseCheck) Run(ctx context.Context, cc *CheckContext, rec StepR
 		if err := json.Unmarshal([]byte(v["REGISTRY_PROXY_PROJECTS_JSON"]), &projects); err != nil {
 			return fmt.Errorf("REGISTRY_PROXY_PROJECTS_JSON is not a JSON object of strings: %w", err)
 		}
-		ask := imageorigin.New(imageorigin.Transport{Holds: o.host}, imageorigin.DockerLogins())
+		ask := imageorigin.New(imageorigin.Transport{Parent: parentRegistry, Holds: o.host}, imageorigin.DockerLogins())
 		ask.Base = func(host string) string {
 			switch {
 			case host == o.host:

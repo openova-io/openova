@@ -12,6 +12,9 @@
 // The copy steps, which bring the images a release carries to the parent, do
 // not use this package: tools/guards/cmd/registry-asks lists them by name.
 //
+// The caller hands in the host of the parent. Without one every host counts as
+// the parent, so a caller that forgets it asks nothing.
+//
 // The acceptance suite is a module of its own with the standard library alone:
 // it holds a byte-identical copy of this file, and the same guard compares the
 // two.
@@ -37,10 +40,7 @@ import (
 	"time"
 )
 
-// Parent is the host of the parent registry of the platform.
-const Parent = "harbor.openova.io"
-
-// hosted are the projects of Parent that fill nothing by themselves and whose
+// hosted are the projects of the parent that fill nothing by themselves and whose
 // images are published, at the same path, on another registry.
 var hosted = map[string]string{"openova-io": "ghcr.io"}
 
@@ -68,26 +68,28 @@ var manifestTypes = strings.Join([]string{
 	"application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json",
 }, ", ")
 
-// IsParent says whether host, with or without a port, is the parent registry.
-func IsParent(host string) bool {
+// IsParent says whether host, with or without a port, is the parent registry
+// parent. Every host is when parent is empty.
+func IsParent(parent, host string) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	return strings.EqualFold(strings.TrimSuffix(host, "."), Parent)
+	return parent == "" || strings.EqualFold(strings.TrimSuffix(host, "."), parent)
 }
 
 // Origin returns the registry and the repository host/repo is published at.
+// parent is the host of the parent registry.
 // projects is REGISTRY_PROXY_PROJECTS_JSON: registry -> its project. A
 // repository below the project P of the registry N is <N>/<rest>, whichever
 // host it was named at; of two registries with one project the first by name.
 // Any other repository of a host that is not the parent is where it says. One
 // of the parent that nothing translates is an error: a check cannot ask it.
-func Origin(projects map[string]string, host, repo string) (string, string, error) {
+func Origin(parent string, projects map[string]string, host, repo string) (string, string, error) {
 	first, rest, below := strings.Cut(repo, "/")
 	if below && rest != "" {
 		names := make([]string, 0, len(projects))
 		for n, p := range projects {
-			if p == first && !IsParent(n) {
+			if p == first && !IsParent(parent, n) {
 				names = append(names, n)
 			}
 		}
@@ -96,7 +98,7 @@ func Origin(projects map[string]string, host, repo string) (string, string, erro
 			return names[0], rest, nil
 		}
 	}
-	if !IsParent(host) && !strings.HasPrefix(first, "proxy-") {
+	if !IsParent(parent, host) && !strings.HasPrefix(first, "proxy-") {
 		return host, repo, nil
 	}
 	if at := hosted[first]; at != "" && below {
@@ -108,7 +110,8 @@ func Origin(projects map[string]string, host, repo string) (string, string, erro
 // Transport sends the requests of a check and refuses, before a connection is
 // made, every request that could make a registry fetch or send an image.
 type Transport struct {
-	Next http.RoundTripper // nil: http.DefaultTransport
+	Parent string            // the host of the parent registry; empty: every request is refused
+	Next   http.RoundTripper // nil: http.DefaultTransport
 	// Holds is a registry that holds the artifacts of a release below the
 	// projects proxy-* itself and fetches none (the registry of an
 	// installation). It is never the parent. Empty: no registry does.
@@ -132,7 +135,7 @@ func (t Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func (t Transport) refuses(req *http.Request) string {
 	switch {
-	case IsParent(req.URL.Host) || IsParent(req.Host):
+	case IsParent(t.Parent, req.URL.Host) || IsParent(t.Parent, req.Host):
 		return "the parent registry fetches what it is asked for"
 	case req.Method != http.MethodGet && req.Method != http.MethodHead:
 		return "a check writes nothing"

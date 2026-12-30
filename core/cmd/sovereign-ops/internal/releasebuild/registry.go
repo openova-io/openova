@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/openova-io/openova/core/controllers/pkg/fluxsource"
 	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 )
 
@@ -14,7 +15,7 @@ import (
 type resolver struct{ *imageorigin.Asker }
 
 func newResolver() *resolver {
-	return &resolver{imageorigin.New(imageorigin.Transport{}, imageorigin.DockerLogins())}
+	return &resolver{imageorigin.New(imageorigin.Transport{Parent: fluxsource.ParentRegistry}, imageorigin.DockerLogins())}
 }
 
 func (rs *resolver) Resolve(ctx context.Context, r ref) (string, error) {

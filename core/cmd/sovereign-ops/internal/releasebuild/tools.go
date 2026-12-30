@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/openova-io/openova/core/controllers/pkg/fluxsource"
 	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 )
 
@@ -36,7 +37,7 @@ func run(ctx context.Context, bin string, args ...string) ([]byte, error) {
 // chart's folder. It pulls at the registry the chart is published on.
 func helmPull(bin string) func(ctx context.Context, r ref, dst string) (string, error) {
 	return func(ctx context.Context, r ref, dst string) (string, error) {
-		host, repo, err := imageorigin.Origin(nil, r.Host, r.Repo)
+		host, repo, err := imageorigin.Origin(fluxsource.ParentRegistry, nil, r.Host, r.Repo)
 		if err != nil {
 			return "", err
 		}

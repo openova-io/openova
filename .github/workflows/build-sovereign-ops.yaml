@@ -24,6 +24,8 @@ on:
       - 'core/controllers/pkg/custodybundle/**'
       - 'core/controllers/pkg/gitea/**'
       - 'core/controllers/pkg/gitwrite/**'
+      - 'core/controllers/pkg/imageorigin/**'
+      - 'core/controllers/pkg/release/**'
       - 'core/controllers/pkg/upstream/**'
       # provider-identity, which the image carries (SOV-420), and the
       # packages of its module it builds from (the module's internal tree,
@@ -46,6 +48,8 @@ on:
       - 'core/controllers/pkg/custodybundle/**'
       - 'core/controllers/pkg/gitea/**'
       - 'core/controllers/pkg/gitwrite/**'
+      - 'core/controllers/pkg/imageorigin/**'
+      - 'core/controllers/pkg/release/**'
       - 'core/controllers/pkg/upstream/**'
       - 'platform/harbor/chart/templates/release-sync-login-job.yaml'
       - 'core/services/shared/go.mod'

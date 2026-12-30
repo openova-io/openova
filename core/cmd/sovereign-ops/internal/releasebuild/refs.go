@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/openova-io/openova/core/controllers/pkg/fluxsource"
 	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 	"sigs.k8s.io/yaml"
 )
@@ -117,7 +118,7 @@ func (m mapper) path(r ref) (string, error) {
 // a pull-through project of the parent registry; that one is never asked.
 func (m mapper) origin(r ref) (ref, error) {
 	var err error
-	r.Host, r.Repo, err = imageorigin.Origin(m, r.Host, r.Repo)
+	r.Host, r.Repo, err = imageorigin.Origin(fluxsource.ParentRegistry, m, r.Host, r.Repo)
 	return r, err
 }
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/fluxsource"
 	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
@@ -79,7 +80,7 @@ func (c config) sourceRule(from *registry, logins map[string]string, log io.Writ
 func (s *sources) of(a release.Artifact, from *registry, releasePath string) (*registry, string, error) {
 	direct := a.Fetch == release.FetchOrigin
 	if s == nil {
-		if direct && imageorigin.IsParent(from.host) {
+		if direct && imageorigin.IsParent(fluxsource.ParentRegistry, from.host) {
 			return nil, "", fmt.Errorf("%w: %s does not carry it, and without --proxy-projects its repository at %s is not known", errNoSource, from, a.Source)
 		}
 		return from, a.Path, nil
@@ -95,7 +96,7 @@ func (s *sources) of(a release.Artifact, from *registry, releasePath string) (*r
 		return from, path.Join(own, "tofu-providers", path.Base(dir), name), nil
 	}
 	name, repo := s.proxied(a)
-	if direct && (upstream || imageorigin.IsParent(from.host)) {
+	if direct && (upstream || imageorigin.IsParent(fluxsource.ParentRegistry, from.host)) {
 		r, err := s.at("https://"+a.Source, a.Source)
 		return r, repo, err
 	}

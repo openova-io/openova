@@ -9,7 +9,7 @@
 # referenced tag is not actually servable by the registry the target cluster is
 # ALLOWED to use — and nothing notices:
 #
-#   • Post-cutover Sovereign (the #5640 shape, live hw292 2026-08-03): step-04
+#   • Post-cutover Sovereign (the #5640 shape, seen live 2026-08-03): step-04
 #     pivots node containerd to the local Harbor and step-06 repoints every
 #     HelmRepository at it, so the local Harbor is the ONLY registry that
 #     matters. `harbor-prewarm` (cutover step-03) mirrors the catalog AS OF

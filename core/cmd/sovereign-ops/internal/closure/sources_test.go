@@ -14,10 +14,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
-	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
+	"github.com/openova-io/openova/core/controllers/pkg/fluxsource"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
 
@@ -256,12 +257,24 @@ func TestRefusesAnArtifactWithoutASource(t *testing.T) {
 	}
 }
 
+// lockedLog takes the lines of workers that write at one time.
+type lockedLog struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
 // Without the rule, as a release's own copy ran before it, the origin has none
 // of the others: the first line counts the failures by project and cause and
 // the log names each one.
 func TestCountsTheFailuresByKind(t *testing.T) {
 	w := newWorld(t)
-	var log bytes.Buffer
+	var log lockedLog
 	ev, err := Main(context.Background(), w.args(t, w.origin), &log)
 	if err == nil {
 		t.Fatal("the copy passed")
@@ -278,7 +291,7 @@ func TestCountsTheFailuresByKind(t *testing.T) {
 		t.Errorf("the error names %d digests", n)
 	}
 	for _, a := range w.third {
-		if !regexp.MustCompile(`(?m)^closure-copy: not copied: ` + regexp.QuoteMeta(a.Path+"@"+a.Digest) + `: `).MatchString(log.String()) {
+		if !regexp.MustCompile(`(?m)^closure-copy: not copied: ` + regexp.QuoteMeta(a.Path+"@"+a.Digest) + `: `).MatchString(log.b.String()) {
 			t.Errorf("the log does not name %s", a.Path)
 		}
 	}
@@ -321,7 +334,7 @@ func TestSourceOfAnArtifact(t *testing.T) {
 	direct := func(path, source string) release.Artifact {
 		return release.Artifact{Kind: "image", Path: path, Source: source, Fetch: release.FetchOrigin, SizeMiB: 900}
 	}
-	ours := map[string]string{"docker.io": "https://" + imageorigin.Parent, "ghcr.io": "https://" + imageorigin.Parent}
+	ours := map[string]string{"docker.io": "https://" + fluxsource.ParentRegistry, "ghcr.io": "https://" + fluxsource.ParentRegistry}
 	for name, c := range map[string]struct {
 		from      string
 		projects  map[string]string
@@ -344,8 +357,8 @@ func TestSourceOfAnArtifact(t *testing.T) {
 		"parent, not in the map":                 {"other.example.org", child, nil, art("image", "proxy-dockerhub/library/nginx", ""), "https://other.example.org/proxy-dockerhub/library/nginx"},
 		"at its origin alone":                    {"ghcr.io", child, ours, direct("proxy-dockerhub/team/big", "registry-1.docker.io"), "https://registry-1.docker.io/team/big"},
 		"at its origin alone, no project":        {"ghcr.io", child, ours, direct("nvidia/big", "nvcr.io"), "https://nvcr.io/nvidia/big"},
-		"at its origin alone, from the parent":   {imageorigin.Parent, child, ours, direct("proxy-ghcr/team/big", "ghcr.io"), "https://ghcr.io/team/big"},
-		"at its origin alone, no projects":       {imageorigin.Parent, nil, nil, direct("proxy-ghcr/team/big", "ghcr.io"), ""},
+		"at its origin alone, from the parent":   {fluxsource.ParentRegistry, child, ours, direct("proxy-ghcr/team/big", "ghcr.io"), "https://ghcr.io/team/big"},
+		"at its origin alone, no projects":       {fluxsource.ParentRegistry, nil, nil, direct("proxy-ghcr/team/big", "ghcr.io"), ""},
 		"at its origin alone, an installation's": {"other.example.org", child, nil, direct("proxy-ghcr/team/big", "ghcr.io"), "https://other.example.org/proxy-ghcr/team/big"},
 		"no project is its neighbour":            {"ghcr.io", child, ends, art("image", "proxy-dockerhub2/x", "third.example.org"), "https://third.example.org/proxy-dockerhub2/x"},
 	} {

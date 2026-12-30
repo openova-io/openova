@@ -33,6 +33,8 @@
 //	parent    a file of any class but copy and helper names the parent registry
 //	          on such a line
 //	copies    the two copies of the Go helper differ
+//	name      the constant ParentRegistry is not in core/controllers/pkg/fluxsource/fluxsource.go,
+//	          where the guard and the helpers read the name of the parent registry
 //
 // Comments, documentation and tests are not read: a test asks a registry it
 // starts itself. The guard reads lines, not programs: a call put together from
@@ -64,7 +66,7 @@ import (
 var register string
 
 const (
-	parentHost = "harbor.openova.io"
+	parentAt   = "core/controllers/pkg/fluxsource/fluxsource.go" // names the parent registry
 	helperGo   = "core/controllers/pkg/imageorigin/imageorigin.go"
 	helperCopy = "tests/acceptance/sovereign/internal/imageorigin/imageorigin.go"
 	helperSh   = "scripts/lib/image-origin.sh"
@@ -76,6 +78,10 @@ var classes = map[string]bool{
 	"check": true, "helper": true, "copy": true, "origin": true,
 	"release": true, "own": true, "node": true, "text": true,
 }
+
+// parentLine is the line of parentAt with the host of the parent registry;
+// scripts/lib/image-origin.sh reads the same line.
+var parentLine = regexp.MustCompile(`(?m)^const ParentRegistry = "([^"]+)"$`)
 
 // call is a line that talks to a registry about an image.
 var call = regexp.MustCompile(strings.Join([]string{
@@ -207,6 +213,16 @@ func comment(name, t string) bool {
 // judge returns the number of files that talk to a registry.
 func judge(r *report, tree fs.FS, names []string, text string, list bool) (int, error) {
 	listed := readRegister(r, text)
+	src, err := fs.ReadFile(tree, parentAt)
+	if err != nil {
+		return 0, err
+	}
+	parent := ""
+	if m := parentLine.FindSubmatch(src); m != nil {
+		parent = string(m[1])
+	} else {
+		r.fail("name", parentAt, "no line const ParentRegistry = \"<host>\"")
+	}
 	seen := map[string]bool{}
 	sort.Strings(names)
 	for _, name := range names {
@@ -235,7 +251,7 @@ func judge(r *report, tree fs.FS, names []string, text string, list bool) (int, 
 			r.fail("unlisted", fmt.Sprintf("%s:%d", name, found[0].line), "this line talks to a registry about an image: %s", found[0].text)
 			continue
 		}
-		judgeFile(r, name, string(b), e, found)
+		judgeFile(r, parent, name, string(b), e, found)
 	}
 	for name := range listed {
 		if !seen[name] {
@@ -256,7 +272,7 @@ func judge(r *report, tree fs.FS, names []string, text string, list bool) (int, 
 	return len(seen), nil
 }
 
-func judgeFile(r *report, name, text string, e entry, found []hit) {
+func judgeFile(r *report, parent, name, text string, e entry, found []hit) {
 	if len(found) != e.count {
 		var at []string
 		for _, h := range found {
@@ -278,11 +294,11 @@ func judgeFile(r *report, name, text string, e entry, found []hit) {
 			r.fail("helper", name, "a check is Go or shell, where the helper is")
 		}
 	}
-	if e.class == "copy" || e.class == "helper" {
+	if parent == "" || e.class == "copy" || e.class == "helper" {
 		return
 	}
 	for _, h := range found {
-		if strings.Contains(h.text, parentHost) {
+		if strings.Contains(h.text, parent) {
 			r.fail("parent", fmt.Sprintf("%s:%d", name, h.line), "class %s names the parent registry: %s", e.class, h.text)
 		}
 	}

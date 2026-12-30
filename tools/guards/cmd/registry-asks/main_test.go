@@ -19,9 +19,10 @@ func goodTree() map[string]string {
 	return map[string]string{
 		helperGo:                       helper,
 		helperCopy:                     helper,
+		parentAt:                       "package fluxsource\n\nconst ParentRegistry = \"parent.example.test\"\n",
 		"scripts/ask.sh":               "#!/bin/bash\n. \"${ROOT}/scripts/lib/image-origin.sh\"\necho \"asked $h/v2/$r/manifests/$t\"\n",
 		"cmd/ask.go":                   "package ask\n\nimport \"x/pkg/imageorigin\"\n\nvar u = b + \"/manifests/\" + t\n",
-		".github/workflows/warm.yaml":  "run: |\n  skopeo copy docker://ghcr.io/a docker://harbor.openova.io/a\n",
+		".github/workflows/warm.yaml":  "run: |\n  skopeo copy docker://ghcr.io/a docker://parent.example.test/a\n",
 		".github/workflows/build.yaml": "run: |\n  # skopeo copy of a comment\n  docker buildx imagetools inspect ghcr.io/a:1\n",
 		"scripts/tests/test-a.sh":      "curl http://127.0.0.1/v2/a/manifests/1\n",
 		"cmd/ask_test.go":              "package ask\n\nvar v = \"/v2/a/manifests/1\"\n",
@@ -57,7 +58,7 @@ func TestEveryRuleCanFail(t *testing.T) {
 		want   string
 	}{
 		"a new caller": {func(f map[string]string) {
-			f["scripts/new.sh"] = "curl -s https://harbor.openova.io/v2/proxy-ghcr/a/manifests/1\n"
+			f["scripts/new.sh"] = "curl -s https://parent.example.test/v2/proxy-ghcr/a/manifests/1\n"
 		}, goodRegister, "FAIL unlisted scripts/new.sh:1"},
 		"a new caller in Python": {func(f map[string]string) {
 			f["scripts/new.py"] = "x\ncall('/v2/%s/blobs/%s' % (r, d))\n"
@@ -78,9 +79,10 @@ func TestEveryRuleCanFail(t *testing.T) {
 		"a check where the helper is not": {func(map[string]string) {},
 			strings.Replace(goodRegister, "origin\t1", "check\t1", 1), "FAIL helper .github/workflows/build.yaml"},
 		"a build that names the parent registry": {func(f map[string]string) {
-			f[".github/workflows/build.yaml"] = "run: docker buildx imagetools inspect harbor.openova.io/proxy-quay/a:1\n"
+			f[".github/workflows/build.yaml"] = "run: docker buildx imagetools inspect parent.example.test/proxy-quay/a:1\n"
 		}, goodRegister, "FAIL parent .github/workflows/build.yaml:1"},
-		"helpers that differ": {func(f map[string]string) { f[helperCopy] += "// more\n" }, goodRegister, "FAIL copies " + helperCopy},
+		"a parent registry without a name": {func(f map[string]string) { f[parentAt] = "package fluxsource\n" }, goodRegister, "FAIL name " + parentAt},
+		"helpers that differ":              {func(f map[string]string) { f[helperCopy] += "// more\n" }, goodRegister, "FAIL copies " + helperCopy},
 		"a line without its text": {func(map[string]string) {},
 			strings.Replace(goodRegister, "\tbuilds", "", 1), "FAIL stale " + registerAt + ":6"},
 		"a class nobody knows": {func(map[string]string) {},

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/core/controllers/pkg/fluxsource"
 	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
@@ -50,7 +51,7 @@ func TestTheBuilderAsksNoPullThroughProject(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		asked = append(asked, host+"/"+path)
-		if r.Method != http.MethodHead || imageorigin.IsParent(host) || strings.Contains(path, "/blobs/") || strings.HasPrefix(path, "v2/proxy-") {
+		if r.Method != http.MethodHead || imageorigin.IsParent(fluxsource.ParentRegistry, host) || strings.Contains(path, "/blobs/") || strings.HasPrefix(path, "v2/proxy-") {
 			bad = append(bad, r.Method+" "+host+"/"+path)
 		}
 		if r.Header.Get("Authorization") == "" {
@@ -87,9 +88,9 @@ func TestTheBuilderAsksNoPullThroughProject(t *testing.T) {
 	}
 	// A reference that reaches the resolver untranslated is refused there.
 	n := len(asked)
-	for _, r := range []ref{{Host: imageorigin.Parent, Repo: "proxy-ghcr/team/app", Tag: "1"}, {Host: "ghcr.io", Repo: "proxy-ghcr/team/app", Tag: "1"}} {
+	for _, r := range []ref{{Host: fluxsource.ParentRegistry, Repo: "proxy-ghcr/team/app", Tag: "1"}, {Host: "ghcr.io", Repo: "proxy-ghcr/team/app", Tag: "1"}} {
 		rs := newResolver()
-		if r.Host != imageorigin.Parent {
+		if r.Host != fluxsource.ParentRegistry {
 			rs.Base = func(string) string { return srv.URL }
 		}
 		if _, err := rs.Resolve(t.Context(), r); !errors.Is(err, imageorigin.ErrRefused) {
@@ -105,7 +106,7 @@ func TestTheBuilderAsksNoPullThroughProject(t *testing.T) {
 // origin alone.
 func TestHelmPullTakesNoChartFromTheParent(t *testing.T) {
 	pull := helmPull("echo")
-	_, err := pull(t.Context(), ref{Host: imageorigin.Parent, Repo: "proxy-ghcr/team/chart", Tag: "1"}, t.TempDir())
+	_, err := pull(t.Context(), ref{Host: fluxsource.ParentRegistry, Repo: "proxy-ghcr/team/chart", Tag: "1"}, t.TempDir())
 	if !errors.Is(err, imageorigin.ErrRefused) {
 		t.Errorf("%v; want a refusal", err)
 	}
@@ -125,9 +126,9 @@ func TestAnImageAboveTheLimitIsListedAtItsOrigin(t *testing.T) {
 		return dg("1"), nil
 	}}
 	arts, problems := resolveAll(t.Context(), d, m, []found{
-		{value: "michaelf34/infinity:1"}, {value: imageorigin.Parent + "/proxy-dockerhub/michaelf34/infinity:2"},
-		{value: imageorigin.Parent + "/proxy-ghcr/speaches-ai/speaches:1"}, {value: "nvcr.io/nvidia/tritonserver:1"},
-		{value: "ghcr.io/team/small:1"}, {value: imageorigin.Parent + "/proxy-unknown/team/app:1"},
+		{value: "michaelf34/infinity:1"}, {value: fluxsource.ParentRegistry + "/proxy-dockerhub/michaelf34/infinity:2"},
+		{value: fluxsource.ParentRegistry + "/proxy-ghcr/speaches-ai/speaches:1"}, {value: "nvcr.io/nvidia/tritonserver:1"},
+		{value: "ghcr.io/team/small:1"}, {value: fluxsource.ParentRegistry + "/proxy-unknown/team/app:1"},
 	}, m.path, release.KindImage, nil, nil)
 	if len(problems) != 1 || !strings.Contains(problems[0], "proxy-unknown/team/app") {
 		t.Errorf("problems %q", problems)

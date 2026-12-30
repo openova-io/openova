@@ -775,10 +775,10 @@ YAML
 
   echo "== self-test: an image above the size limit is in no list, whichever host names it =="
   # shellcheck disable=SC2059
-  printf "${pod}"'    - image: %s\n    - image: %s\n    - image: %s\n    - image: %s\n' vllm/vllm-openai:v1 "docker.io/michaelf34/infinity:1@${dg}" harbor.openova.io/proxy-ghcr/speaches-ai/speaches:1 docker.io/library/fixture-small:1 > "$F/clusters/_template/fixture-raw/large.yaml"
+  printf "${pod}"'    - image: %s\n    - image: %s\n    - image: %s\n    - image: %s\n' vllm/vllm-openai:v1 "docker.io/michaelf34/infinity:1@${dg}" "${IMAGE_PARENT_REGISTRY}/proxy-ghcr/speaches-ai/speaches:1" docker.io/library/fixture-small:1 > "$F/clusters/_template/fixture-raw/large.yaml"
   out="$(ls1)"; rc=$?
   expect "the list holds the small image beside them" 0 "$rc" "^docker.io/library/fixture-small:1$" "$out"
-  for img in vllm/vllm-openai docker.io/michaelf34/infinity harbor.openova.io/proxy-ghcr/speaches-ai/speaches; do lacks "  and not ${img}" "^${img}[:@]" "$out"; done
+  for img in vllm/vllm-openai docker.io/michaelf34/infinity "${IMAGE_PARENT_REGISTRY}/proxy-ghcr/speaches-ai/speaches"; do lacks "  and not ${img}" "^${img}[:@]" "$out"; done
   expect "  and names the ones it leaves to their origin" 0 "$rc" "^  ℹ not carried by the parent registry, fetched at their origin: 3 image(s) above the size limit: .*vllm/vllm-openai:v1" "$out"
   rm "$F/clusters/_template/fixture-raw/large.yaml"
   printf 'docker.io/vllm/vllm-openai:v1\n' > "${WORK}/large.txt"

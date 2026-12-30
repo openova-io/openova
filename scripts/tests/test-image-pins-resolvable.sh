@@ -63,8 +63,7 @@ class H(BaseHTTPRequestHandler):
             return f.read().strip()
 
     def do_GET(self):
-        with open(MODE_FILE + ".read", "a") as f:
-            f.write(self.command + " " + self.path + "\n")
+        print(self.command, self.path, file=open(MODE_FILE + ".read", "a"), flush=True)
         self.do_HEAD()
 
     def do_HEAD(self):
@@ -82,8 +81,7 @@ class H(BaseHTTPRequestHandler):
             if mode == "missing-d674a94" and tag == "d674a94":
                 self.send_response(404); self.end_headers(); return
             self.send_response(200)
-            self.send_header("Content-Type",
-                             "application/vnd.oci.image.manifest.v1+json")
+            self.send_header("Content-Type", "application/vnd.oci.image.manifest.v1+json")
             self.end_headers()
             return
         self.send_response(200); self.end_headers()
@@ -173,11 +171,12 @@ expect 0 "back to green — the RED states above were the mutations, not a wedge
 [ ! -s "${TMP}/mode.read" ] || { cat "${TMP}/mode.read"; fail "the gate read more than the header of a manifest"; }
 
 echo "[image-pins-selftest] T7 the parent registry is never asked"
-"${GATE}" --refs-file "${TMP}/refs.txt" --registry harbor.openova.io:443 > "${TMP}/out.txt" 2>&1; RC=$?
-expect 2 "the parent registry as the target is refused"
 . "${REPO_ROOT}/scripts/lib/image-origin.sh"
+PARENT="${IMAGE_PARENT_REGISTRY}"
+"${GATE}" --refs-file "${TMP}/refs.txt" --registry "${PARENT}:443" > "${TMP}/out.txt" 2>&1; RC=$?
+expect 2 "the parent registry as the target is refused"
 image_ask() { echo "$*" >> "${TMP}/asked"; }   # no request leaves this test
-for r in "https harbor.openova.io openova-io/app 1" "https harbor.openova.io:443 proxy-ghcr/team/app 1" "https registry.example.test proxy-quay/team/app 1"; do
+for r in "https ${PARENT} openova-io/app 1" "https ${PARENT}:443 proxy-ghcr/team/app 1" "https registry.example.test proxy-quay/team/app 1"; do
   # shellcheck disable=SC2086
   image_head $r > "${TMP}/out.txt" 2>&1; RC=$?
   expect 2 "refused: ${r}"
@@ -189,11 +188,11 @@ same() { [ "$2" = "$3" ] || fail "$1: '$2', want '$3'"; echo "  ok      $1"; }
 same "short name"          "$(image_split busybox)"                                   "docker.io library/busybox latest"
 same "tag and digest"      "$(image_split quay.io/team/app:1@sha256:0123)"             "quay.io team/app sha256:0123"
 same "port and tag"        "$(image_split localhost:5000/team/app:2)"                  "localhost:5000 team/app 2"
-same "below a project"     "$(image_origin harbor.openova.io proxy-k8s/pause)"         "registry.k8s.io pause"
+same "below a project"     "$(image_origin "${PARENT}" proxy-k8s/pause)"         "registry.k8s.io pause"
 same "project, other host" "$(image_origin registry.example.test proxy-dockerhub/a/b)" "docker.io a/b"
-same "hosted project"      "$(image_origin harbor.openova.io openova-io/openova/app)"  "ghcr.io openova-io/openova/app"
+same "hosted project"      "$(image_origin "${PARENT}" openova-io/openova/app)"  "ghcr.io openova-io/openova/app"
 same "its own registry"    "$(image_origin quay.io team/app)"                          "quay.io team/app"
-same "unknown project"     "$(image_origin harbor.openova.io proxy-other/a/b || echo none)" "none"
-same "unknown at parent"   "$(image_origin harbor.openova.io library/a || echo none)"  "none"
+same "unknown project"     "$(image_origin "${PARENT}" proxy-other/a/b || echo none)" "none"
+same "unknown at parent"   "$(image_origin "${PARENT}" library/a || echo none)"  "none"
 
 echo "[image-pins-selftest] All gates green (0/1/2/3 all reachable and distinct)."

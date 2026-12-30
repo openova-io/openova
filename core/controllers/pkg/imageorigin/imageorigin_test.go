@@ -13,29 +13,31 @@ import (
 	"time"
 )
 
+const parent = "parent.example.test"
+
 var one = "sha256:" + strings.Repeat("1", 64)
 
-var projects = map[string]string{"docker.io": "proxy-dockerhub", "registry-1.docker.io": "proxy-dockerhub", "ghcr.io": "proxy-ghcr", "xpkg.upbound.io": "", Parent: ""}
+var projects = map[string]string{"docker.io": "proxy-dockerhub", "registry-1.docker.io": "proxy-dockerhub", "ghcr.io": "proxy-ghcr", "xpkg.upbound.io": "", parent: ""}
 
 // TestOrigin: a path below a project of ours is the registry of the project,
 // whichever host names it; one of the parent that nothing translates is
 // refused; every other reference stays as it is.
 func TestOrigin(t *testing.T) {
 	for in, want := range map[string]string{
-		Parent + "/proxy-dockerhub/library/busybox": "docker.io/library/busybox",
-		Parent + "/proxy-ghcr/team/app":             "ghcr.io/team/app",
-		Parent + ":443/proxy-ghcr/team/app":         "ghcr.io/team/app",
+		parent + "/proxy-dockerhub/library/busybox": "docker.io/library/busybox",
+		parent + "/proxy-ghcr/team/app":             "ghcr.io/team/app",
+		parent + ":443/proxy-ghcr/team/app":         "ghcr.io/team/app",
 		"other.example.org/proxy-ghcr/team/app":     "ghcr.io/team/app",
-		Parent + "/openova-io/openova/api":          "ghcr.io/openova-io/openova/api",
+		parent + "/openova-io/openova/api":          "ghcr.io/openova-io/openova/api",
 		"quay.io/team/app":                          "quay.io/team/app",
 		"ghcr.io/openova-io/openova/api":            "ghcr.io/openova-io/openova/api",
-		Parent + "/proxy-unknown/team/app":          "",
-		Parent + "/team/app":                        "",
-		Parent + "/proxy-ghcr":                      "",
+		parent + "/proxy-unknown/team/app":          "",
+		parent + "/team/app":                        "",
+		parent + "/proxy-ghcr":                      "",
 		"other.example.org/proxy-unknown/team/app":  "",
 	} {
 		host, repo, _ := strings.Cut(in, "/")
-		h, r, err := Origin(projects, host, repo)
+		h, r, err := Origin(parent, projects, host, repo)
 		if want == "" {
 			if !errors.Is(err, ErrRefused) {
 				t.Errorf("%s: %s/%s, %v; want a refusal", in, h, r, err)
@@ -71,14 +73,14 @@ func TestTransportSendsOnlyTheQuestionOfACheck(t *testing.T) {
 		{"HEAD", "https://ghcr.io/v2/team/app/blobs/" + one, false},
 		{"GET", "https://ghcr.io/v2/_catalog", false},
 		{"PUT", "https://ghcr.io/v2/team/app/manifests/1.0", false},
-		{"HEAD", "https://" + Parent + "/v2/proxy-ghcr/team/app/manifests/1.0", false},
-		{"HEAD", "https://" + Parent + "/v2/openova-io/openova/api/manifests/1.0", false},
-		{"HEAD", "https://" + strings.ToUpper(Parent) + ":443/v2/team/app/manifests/1.0", false},
-		{"GET", "https://" + Parent + "/service/token", false},
+		{"HEAD", "https://" + parent + "/v2/proxy-ghcr/team/app/manifests/1.0", false},
+		{"HEAD", "https://" + parent + "/v2/openova-io/openova/api/manifests/1.0", false},
+		{"HEAD", "https://" + strings.ToUpper(parent) + ":443/v2/team/app/manifests/1.0", false},
+		{"GET", "https://" + parent + "/service/token", false},
 		{"HEAD", "https://mirror.example.org/v2/proxy-ghcr/team/app/manifests/1.0", false},
 	} {
 		next := &counting{}
-		client := &http.Client{Transport: Transport{Next: next, Holds: "holder.example.org"}}
+		client := &http.Client{Transport: Transport{Parent: parent, Next: next, Holds: "holder.example.org"}}
 		req, err := http.NewRequestWithContext(t.Context(), c.method, c.url, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -93,8 +95,8 @@ func TestTransportSendsOnlyTheQuestionOfACheck(t *testing.T) {
 	}
 	// Holds is no way to the parent.
 	next := &counting{}
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodHead, "https://"+Parent+"/v2/proxy-ghcr/a/b/manifests/1", nil)
-	resp, err := Transport{Next: next, Holds: Parent}.RoundTrip(req)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodHead, "https://"+parent+"/v2/proxy-ghcr/a/b/manifests/1", nil)
+	resp, err := Transport{Parent: parent, Next: next, Holds: parent}.RoundTrip(req)
 	if err == nil {
 		_ = resp.Body.Close()
 	}
@@ -103,20 +105,33 @@ func TestTransportSendsOnlyTheQuestionOfACheck(t *testing.T) {
 	}
 }
 
+// TestWithoutAParentNothingIsAsked: a caller that does not name the parent gets
+// no further than the helper.
+func TestWithoutAParentNothingIsAsked(t *testing.T) {
+	next := &counting{}
+	_, err := New(Transport{Next: next}, nil).Digest(t.Context(), "ghcr.io", "team/app", "1.0")
+	if !errors.Is(err, ErrRefused) || len(next.sent) != 0 {
+		t.Errorf("%v, sent %q; want a refusal", err, next.sent)
+	}
+	if h, r, err := Origin("", projects, "ghcr.io", "team/app"); !errors.Is(err, ErrRefused) {
+		t.Errorf("%s/%s, %v; want a refusal", h, r, err)
+	}
+}
+
 // TestARedirectAndAChallengeAreRefusedToo: a registry that sends the check on
 // to the parent, or names the parent's token service, gets no further.
 func TestARedirectAndAChallengeAreRefusedToo(t *testing.T) {
 	for name, answer := range map[string]http.HandlerFunc{
 		"redirect": func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, "https://"+Parent+"/v2/proxy-ghcr/team/app/manifests/1.0", http.StatusTemporaryRedirect)
+			http.Redirect(w, r, "https://"+parent+"/v2/proxy-ghcr/team/app/manifests/1.0", http.StatusTemporaryRedirect)
 		},
 		"challenge": func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Www-Authenticate", `Bearer realm="https://`+Parent+`/service/token"`)
+			w.Header().Set("Www-Authenticate", `Bearer realm="https://`+parent+`/service/token"`)
 			w.WriteHeader(http.StatusUnauthorized)
 		},
 	} {
 		srv := httptest.NewServer(answer)
-		a := New(Transport{}, nil)
+		a := New(Transport{Parent: parent}, nil)
 		a.Base = func(string) string { return srv.URL }
 		_, err := a.Digest(t.Context(), "ghcr.io", "team/app", "1.0")
 		srv.Close()
@@ -174,7 +189,7 @@ func TestDigestRetries(t *testing.T) {
 			w.Header().Set("Docker-Content-Digest", one)
 			w.WriteHeader(c.answers[min(asked, len(c.answers))-1])
 		}))
-		a := New(Transport{}, nil)
+		a := New(Transport{Parent: parent}, nil)
 		a.Wait = time.Millisecond
 		a.Base = func(string) string { return srv.URL }
 		got, err := a.Digest(context.Background(), "reg.example", "team/app", "1.0")

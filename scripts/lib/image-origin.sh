@@ -8,7 +8,10 @@
 # image is published on, by HEAD of the manifest, and image_head refuses the
 # parent and every project proxy-* before a request is sent.
 
-IMAGE_PARENT_REGISTRY="harbor.openova.io"
+# The host of the parent: ParentRegistry of the Go package fluxsource. A script
+# that cannot read it ends here and asks nothing.
+IMAGE_PARENT_REGISTRY="$(sed -n 's/^const ParentRegistry = "\([^"]*\)"$/\1/p' "$(dirname "${BASH_SOURCE[0]}")/../../core/controllers/pkg/fluxsource/fluxsource.go")"
+[ -n "$IMAGE_PARENT_REGISTRY" ] || { echo "image-origin.sh: ParentRegistry is not in core/controllers/pkg/fluxsource/fluxsource.go" >&2; exit 2; }
 
 # image_split <reference>: "<host> <repository> <digest or tag>", as a node
 # reads it: docker.io and library/ when they are not written, latest without a tag.

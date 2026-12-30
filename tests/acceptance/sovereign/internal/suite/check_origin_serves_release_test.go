@@ -6,8 +6,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/imageorigin"
 )
 
 // The fake kubectl answers with the variables document of a scenario. The
@@ -143,7 +141,7 @@ func TestOriginServesRelease(t *testing.T) {
 // answers for the release's own documents alone; each artifact is asked where
 // it is published.
 func TestTheParentIsNotAskedForAnArtifact(t *testing.T) {
-	projects := map[string]string{"quay.io": "proxy-quay", imageorigin.Parent: ""}
+	projects := map[string]string{"quay.io": "proxy-quay", parentRegistry: ""}
 	for _, c := range []struct {
 		a    bomArtifact
 		want string
@@ -153,7 +151,7 @@ func TestTheParentIsNotAskedForAnArtifact(t *testing.T) {
 		{bomArtifact{Path: "vendor/large", Source: "vendor.example.org"}, "vendor.example.org/vendor/large"},
 		{bomArtifact{Path: "vendor/large"}, ""},
 	} {
-		at, repo, err := c.a.askedAt(projects, imageorigin.Parent)
+		at, repo, err := c.a.askedAt(projects, parentRegistry)
 		if got := at + "/" + repo; (c.want == "") != (err != nil) || (err == nil && got != c.want) {
 			t.Errorf("%s: %s, %v; want %s", c.a.Path, got, err, c.want)
 		}
