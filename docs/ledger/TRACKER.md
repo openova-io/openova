@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T20:15:05Z` |
+| Last refreshed | `2026-12-30T20:30:08Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-30T20:12 | [#11855](https://github.com/openova-io/openova/pull/11855) | #7087 | feat(cutover): the owner sees whether the parent is out of t |
 | 2026-12-30T18:12 | [#11853](https://github.com/openova-io/openova/pull/11853) | #7087 | fix(ci): the race parts of the acceptance suite hold on a bu |
+| 2026-12-30T20:22 | [#11851](https://github.com/openova-io/openova/pull/11851) | #7087 | docs(adr): the delivery pipeline runs as Gitea Actions jobs, |
 | 2026-12-30T16:30 | [#11845](https://github.com/openova-io/openova/pull/11845) | #7087 | docs(plan): the self-cut release stays open after the repair |
 | 2026-12-30T16:00 | [#11839](https://github.com/openova-io/openova/pull/11839) | #7087 | fix(network): one Kustomization owns the shared Gateway, so  |
 | 2026-12-30T14:23 | [#11838](https://github.com/openova-io/openova/pull/11838) | #7087 | docs(plan): a row for the Gateway that two Kustomizations re |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-30T11:40 | [#11800](https://github.com/openova-io/openova/pull/11800) | #7087 | fix(organization): a new Organization's failed certificate i |
 | 2026-12-30T10:17 | [#11799](https://github.com/openova-io/openova/pull/11799) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 | 2026-12-30T09:11 | [#11798](https://github.com/openova-io/openova/pull/11798) | #7087 | feat(cutover): a Sovereign fills its registry from the image |
-| 2026-12-30T10:56 | [#11796](https://github.com/openova-io/openova/pull/11796) | #7087 | test(acceptance): the check of a lost region judges the seco |
 
 ---
 
