@@ -4,8 +4,9 @@ programs that publish them.
 
 records.json holds the SPF and DMARC records of the Sovereign's own domain. The
 public DKIM values are written by the setup Job as the key dkim.json, which is
-never rendered here, so that an upgrade does not empty it. The Job publishes all
-of them itself (templates/mail-domain.yaml).
+never rendered here, so that an upgrade does not empty it. With
+"publish": true the control-plane API publishes all of them in the Sovereign's own
+name server (templates/mail-domain.yaml) and tells the setup Job whether it did.
 
 With notifyDomain.domain the key notify.json holds the records of the sending
 domain of the notification service (ADR-0044 N12) but its DKIM values: the
@@ -41,8 +42,10 @@ data:
   README.md: |
     # DNS records of the Sovereign's mail domain
 {{ if include "bp-stalwart-sovereign.publishEnabled" . }}
-    The setup Job of this chart publishes these records in the Sovereign's own
-    name server and reads them back; it ends green only when they are there.
+    The control-plane API publishes these records in the Sovereign's own name
+    server and keeps them equal to this list. The log of the setup Job says
+    whether they are published, or what is missing, and names each value of
+    another hand that was replaced.
 {{- else }}
     Publish these records in the zone of `{{ $fqdn }}`: this release does not do
     it (dns.publish.enabled is false).
@@ -57,8 +60,7 @@ data:
     | MX   | {{ $fqdn }} | 10 {{ $mailHost }} |
     | A    | {{ $mailHost }} | the address of the mail LoadBalancer Service |
 
-    MX and A are not published by the Job: publish them to receive mail from
-    outside.
+    MX and A are not published: publish them to receive mail from outside.
     {{- else }}
 
     There is no MX record: the mail Service has no address outside the cluster,
@@ -70,6 +72,7 @@ data:
   # What a program reads. The DKIM values are in dkim.json (setup Job).
   records.json: |
     {
+      "publish": {{ ternary "true" "false" (eq (include "bp-stalwart-sovereign.publishEnabled" .) "true") }},
       "sovereignFQDN": {{ $fqdn | quote }},
       "mailHost": {{ $mailHost | quote }},
       {{- if $inbound }}

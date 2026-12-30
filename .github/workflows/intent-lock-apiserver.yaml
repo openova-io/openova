@@ -88,6 +88,8 @@ on:
       - 'platform/seaweedfs/chart/**'
       - 'platform/speech/chart/**'
       - 'platform/temporal/chart/**'
+      - 'products/catalyst/bootstrap/api/cmd/api/notify_wire.go'
+      - 'products/catalyst/bootstrap/api/internal/notifydomain/status.go'
       - 'products/catalyst/bootstrap/api/internal/provisioner/provisioner.go'
       - 'products/catalyst/chart/**'
       - 'products/chargeback/chart/**'
@@ -99,6 +101,7 @@ on:
       - 'tests/acceptance/sovereign/policy-dials.yaml'
       - 'tests/e2e/bootstrap-kit/**'
       - 'tests/fixtures/variables/today.env'
+      - 'tests/fixtures/variables/two-region-primary.env'
       - 'platform/cluster-autoscaler-*/chart/**'
   workflow_dispatch:
 

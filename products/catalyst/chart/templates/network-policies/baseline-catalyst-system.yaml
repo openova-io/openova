@@ -218,6 +218,17 @@ spec:
 {{- range $allowedIngressNs }}
                 - {{ . | quote }}
 {{- end }}
+    # The setup Job of the mail server asks catalyst-api whether the DNS records
+    # of the mail domain are published (SVC-623): its pods alone, never the
+    # namespace, on the Service port alone.
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: platform
+            k8s:catalyst.openova.io/job: stalwart-sovereign-setup
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
   egress:
     # 1. kube-apiserver — every controller informer (organization,
     #    application, environment, useraccess, blueprint, tenant)

@@ -35,10 +35,9 @@ spec:
       `catalyst-system/sovereign-smtp-credentials` Secret read by
       bp-catalyst-platform 1.4.17+'s
       `catalyst-openova-kc-credentials` chart-rendered Secret. DKIM
-      keypair generated at first install, public component published
-      via the `stalwart-sovereign-dns-records-required` ConfigMap for
-      the orchestrator to register at the Sovereign's parent zone via
-      PDM (sub-PR follow-up — chart ships first per #924 scope split).
+      keypair generated at first install, public component listed in
+      the `<fullname>-dns-records-required` ConfigMap, from which the
+      control-plane API publishes it in the Sovereign's own name server.
 
       External mail surface: `mail.<sovereignFQDN>` LoadBalancer
       (SMTP 25, submission 587, submissions 465, IMAP 143/993). NO

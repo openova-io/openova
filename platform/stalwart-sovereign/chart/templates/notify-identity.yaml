@@ -36,6 +36,11 @@ The Job cannot read the login back, so the annotation
 catalyst.openova.io/notify-login on the records ConfigMap says for which address
 the login is stored. While it names <user>@<domain> and the user exists, the
 login stays; removing the annotation and running the Job again rotates it.
+Two runs can meet (the first Job and one of the CronJob). Each claims the
+ConfigMap at the version it read before it makes a login, and notes the login
+at the version of its claim: the API server refuses the second one (HTTP 409).
+A run whose note is refused takes the note of the other away as well, because
+nobody knows whose login came last; the next run stores one login anew.
 */ -}}
 
 {{- define "bp-stalwart-sovereign.notifyEnabled" -}}
@@ -140,7 +145,7 @@ openbao-plain-address holds them alike. */ -}}
 
 # 8. The sending identity of the notification service. Step 7 defines sign,
 # admin, patch_records and the two logins.
-trap 'rm -f /tmp/principal.json /tmp/answer.json /tmp/service.json /tmp/pin.json /tmp/mirror.json /tmp/mailbox.json /tmp/dkim.json /tmp/dns-* /tmp/notify-body.json /tmp/notify-answer.json /tmp/notify-header' EXIT
+trap 'rm -f /tmp/principal.json /tmp/answer.json /tmp/service.json /tmp/pin.json /tmp/mirror.json /tmp/mailbox.json /tmp/dkim.json /tmp/notify-body.json /tmp/notify-answer.json /tmp/notify-header' EXIT
 NOTIFY_SENDER="${NOTIFY_USER}@${NOTIFY_DOMAIN}"
 
 # 8a. The domain.
@@ -187,6 +192,23 @@ log "DKIM records of ${NOTIFY_DOMAIN} stored"
 code="$(api_login | curl -sS -m 10 -K - --cacert "${CACERT}" \
   -o /tmp/notify-answer.json -w '%{http_code}' "${RECORDS}")" || code=000
 if [ "${code}" != "200" ]; then log "the records ConfigMap cannot be read (HTTP ${code}); the Job retries"; exit 1; fi
+version() { grep -o '"resourceVersion": *"[^"]*"' /tmp/notify-answer.json | head -1 | sed 's/.*"\([^"]*\)"$/\1/'; }
+VERSION="$(version)"
+if [ -z "${VERSION}" ]; then log "the records ConfigMap has no version; the Job retries"; exit 1; fi
+# note <annotation value> [at]: the note of the login; with "at" only when the
+# ConfigMap is still at VERSION. The mark of the run makes each call a new
+# version. Sets code and VERSION.
+note() {
+  at=""
+  if [ "${2:-}" = "at" ]; then at="\"resourceVersion\":\"${VERSION}\","; fi
+  printf '{"metadata":{%s"annotations":{"catalyst.openova.io/notify-login":%s,"catalyst.openova.io/notify-login-run":"%s"}}}' \
+    "${at}" "$1" "$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)" > /tmp/dkim.json
+  code="$(api_login | curl -sS -m 10 -K - --cacert "${CACERT}" \
+    -H "Content-Type: application/merge-patch+json" -o /tmp/notify-answer.json -w '%{http_code}' \
+    -X PATCH "${RECORDS}" -d @/tmp/dkim.json)" || code=000
+  if [ "${code}" = "200" ]; then VERSION="$(version)"; fi
+  rm -f /tmp/dkim.json /tmp/notify-answer.json
+}
 stored=0
 if grep -q "\"catalyst.openova.io/notify-login\": *\"${NOTIFY_SENDER}\"" /tmp/notify-answer.json; then stored=1; fi
 rm -f /tmp/notify-answer.json
@@ -200,14 +222,11 @@ if [ "${a}" = "data" ] && [ "${stored}" = "1" ]; then
 else
   NOTIFY_LOGIN="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32)"
   if [ "${#NOTIFY_LOGIN}" != "32" ]; then log "no random login made; the Job retries"; exit 1; fi
-  # The user is lost and its note is not: the note goes first. A run that ends
+  # The claim. It also takes away the note of a lost user: a run that ends
   # between the new user and OpenBao would leave a note of a login that OpenBao
   # does not hold, and the next run would believe it.
-  if [ "${stored}" = "1" ]; then
-    printf '{"metadata":{"annotations":{"catalyst.openova.io/notify-login":null}}}' > /tmp/dkim.json
-    patch_records
-    if [ "${code}" != "200" ]; then log "the note of the lost login stays (HTTP ${code}); the Job retries"; exit 1; fi
-  fi
+  note null at
+  if [ "${code}" != "200" ]; then log "the login of ${NOTIFY_USER} is not claimed (HTTP ${code}; 409: another run makes it); the Job retries"; exit 1; fi
   emails="[\"${NOTIFY_SENDER}\",\"@${NOTIFY_DOMAIN}\"]"
   may='["authenticate","email-send"]'
   maynot='["authenticate-oauth","email-receive","imap-authenticate","pop3-authenticate","sieve-authenticate","jmap-email-get"]'
@@ -249,9 +268,12 @@ else
     log "OpenBao did not take the login at ${NOTIFY_STORE_PATH} (HTTP ${code}); the Job retries"
     exit 1
   fi
-  printf '{"metadata":{"annotations":{"catalyst.openova.io/notify-login":"%s"}}}' "${NOTIFY_SENDER}" > /tmp/dkim.json
-  patch_records
-  if [ "${code}" != "200" ]; then log "the stored login is not noted (HTTP ${code}); the Job retries"; exit 1; fi
+  note "\"${NOTIFY_SENDER}\"" at
+  if [ "${code}" != "200" ]; then
+    log "the stored login is not noted (HTTP ${code}; 409: another run made one too); the Job retries"
+    note null
+    exit 1
+  fi
   log "login of ${NOTIFY_USER} stored in OpenBao"
 fi
 {{- end }}
