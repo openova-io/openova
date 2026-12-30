@@ -31,6 +31,16 @@ func (c cache) Get(_, kind, ns, name string) *unstructured.Unstructured {
 	return c[kind+"/"+ns+"/"+name]
 }
 
+func (c cache) List(_, kind, ns string) ([]*unstructured.Unstructured, error) {
+	var out []*unstructured.Unstructured
+	for at, obj := range c {
+		if strings.HasPrefix(at, kind+"/"+ns+"/") {
+			out = append(out, obj)
+		}
+	}
+	return out, nil
+}
+
 func (c cache) Watch(string, string) (<-chan intent.CacheEvent, func()) {
 	return make(chan intent.CacheEvent), func() {}
 }
@@ -54,6 +64,7 @@ func app(name, blueprint string, labels map[string]string, parameters map[string
 type rig struct {
 	git     *fake.Writer
 	live    cache
+	as      func(cache) intent.ObjectCache // when set, what the gate gets of live
 	depsErr error
 	bus     *audit.Bus
 	status  int // the answer of the route behind the gate
@@ -68,7 +79,10 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 	w := fake.New()
 	t.Cleanup(w.Close)
-	return &rig{git: w, live: cache{}, bus: audit.NewBus(audit.BusConfig{Publisher: stream{}}), status: http.StatusOK}
+	// A Blueprint whose one parameter an agent may set, in an open schema.
+	wordpress := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"configSchema": map[string]any{
+		"type": "object", "properties": map[string]any{"replicas": map[string]any{"type": "integer"}}}}}}
+	return &rig{git: w, live: cache{"blueprint//bp-wordpress": wordpress}, bus: audit.NewBus(audit.BusConfig{Publisher: stream{}}), status: http.StatusOK}
 }
 
 // put makes obj run in the cluster and stand in Git as file; a nil file is an
@@ -87,9 +101,13 @@ func (r *rig) put(t *testing.T, live, file *unstructured.Unstructured) {
 }
 
 func (r *rig) call(claims *auth.Claims, method, path, body string) (int, map[string]string) {
+	var live intent.ObjectCache = r.live
+	if r.as != nil {
+		live = r.as(r.live)
+	}
 	gate := New(func(context.Context, string) (intent.Deps, error) {
-		return intent.Deps{Git: r.git, Cache: r.live, ClusterID: "c"}, r.depsErr
-	}, r.bus, func(*http.Request) string { return "dep" }, nil)
+		return intent.Deps{Git: r.git, Cache: live, ClusterID: "c"}, r.depsErr
+	}, func(http.ResponseWriter, *http.Request) (string, string, bool) { return "acme", "dep", true }, r.bus, func(*http.Request) string { return "dep" }, nil)
 	next := func(w http.ResponseWriter, q *http.Request) {
 		b, _ := io.ReadAll(q.Body)
 		r.calls++
@@ -133,9 +151,8 @@ func TestCreateRefusals(t *testing.T) {
 		{"no acting person", noPerson, wp + `}`, 403, "outside-project"},
 		{"a workspace", agentFor("shop"), `{"blueprintRef":{"name":"bp-agenity","version":"1.0.0"},"name":"web"}`, 403, "workspace-refused"},
 		{"a workspace in another spelling", agentFor("shop"), `{"blueprintRef":{"name":" Agenity ","version":"1.0.0"},"name":"web"}`, 403, "workspace-refused"},
-		{"a renamed release", agentFor("shop"), wp + `,"parameters":{"fullnameOverride":"wiki"}}`, 403, "name-override-refused"},
-		{"a renamed sub-chart", agentFor("shop"), wp + `,"parameters":{"postgresql":{"nameOverride":"wiki-db"}}}`, 403, "name-override-refused"},
-		{"a renamed entry of a list", agentFor("shop"), wp + `,"parameters":{"parts":[{"namespaceOverride":"other"}]}}`, 403, "name-override-refused"},
+		{"a renamed release", agentFor("shop"), wp + `,"parameters":{"fullnameOverride":"wiki"}}`, 403, "parameter-refused"},
+		{"a parameter of an unknown Blueprint", agentFor("shop"), `{"blueprintRef":{"name":"bp-none","version":"1.0.0"},"name":"web","parameters":{"replicas":1}}`, 403, "parameter-refused"},
 		{"the short form of the body", agentFor("shop"), `{"blueprint":"bp-agenity","version":"1.0.0","name":"web"}`, 400, "invalid-body"},
 		{"values beside parameters", agentFor("shop"), wp + `,"values":{"fullnameOverride":"wiki"}}`, 400, "invalid-body"},
 		{"no JSON", agentFor("shop"), `name: web`, 400, "invalid-body"},
@@ -166,7 +183,7 @@ func TestUpdateRefusals(t *testing.T) {
 		{"no file in Git", app("web", "bp-wordpress", shopMark, nil), nil, `{"version":"2.0.0"}`, "outside-project"},
 		{"the platform's own", app("web", "bp-wordpress", platform, nil), app("web", "bp-wordpress", platform, nil), `{"version":"2.0.0"}`, "outside-project"},
 		{"a workspace", app("web", "bp-agenity", shopMark, nil), app("web", "bp-agenity", shopMark, nil), `{"parameters":{"toolIdentity":{"project":""}}}`, "workspace-refused"},
-		{"a new name override", app("web", "bp-wordpress", shopMark, nil), app("web", "bp-wordpress", shopMark, map[string]any{"fullnameOverride": "web"}), `{"parameters":{"fullnameOverride":"wiki"}}`, "name-override-refused"},
+		{"a new name", app("web", "bp-wordpress", shopMark, nil), app("web", "bp-wordpress", shopMark, map[string]any{"fullnameOverride": "web"}), `{"parameters":{"fullnameOverride":"wiki"}}`, "parameter-refused"},
 	} {
 		r := newRig(t)
 		r.put(t, c.live, c.file)
@@ -179,8 +196,8 @@ func TestUpdateRefusals(t *testing.T) {
 
 // TestUpdateReachesTheRouteOnTheCheckedFile: an allowed change reaches the
 // route with the body in one spelling, If-Match of the file that carried the
-// mark, and no query but the namespace; a name override the file already has
-// stays as it is.
+// mark, and no query but the namespace; a parameter the file already has and
+// the agent may not set stays as it is.
 func TestUpdateReachesTheRouteOnTheCheckedFile(t *testing.T) {
 	r := newRig(t)
 	marked := app("web", "bp-wordpress", shopMark, map[string]any{"fullnameOverride": "web"})
@@ -197,6 +214,8 @@ func TestUpdateReachesTheRouteOnTheCheckedFile(t *testing.T) {
 	if want := `{"parameters":{"fullnameOverride":"web","replicas":12345678901234567890}}`; r.body != want || r.query != "namespace=acme" || r.header.Get("If-Match") != `"`+blob+`"` {
 		t.Errorf("body %s, query %s, If-Match %s; want %s, namespace=acme, %s", r.body, r.query, r.header.Get("If-Match"), want, blob)
 	}
+	marked = app("web", "bp-wordpress", shopMark, map[string]any{"replicas": int64(2)})
+	r.put(t, marked, marked)
 	if code, _ := r.call(agentFor("shop"), http.MethodPut, installPath+"/web?namespace=acme", `{"parameters":{}}`); code != http.StatusOK || r.body != `{"parameters":{}}` {
 		t.Errorf("an empty tree of parameters: %d, the route got %s", code, r.body)
 	}
@@ -229,8 +248,13 @@ func TestAChangeIsRecordedOrNotMade(t *testing.T) {
 func TestIntentNotReady(t *testing.T) {
 	r := newRig(t)
 	r.depsErr = intent.ErrNotReady
-	if code, _ := r.call(agentFor("shop"), http.MethodPut, installPath+"/web?namespace=acme", `{"version":"2.0.0"}`); code != http.StatusServiceUnavailable || r.calls != 0 {
-		t.Errorf("%d, %d runs; want 503 and none", code, r.calls)
+	for method, call := range map[string][2]string{
+		http.MethodPut:  {installPath + "/web?namespace=acme", `{"version":"2.0.0"}`},
+		http.MethodPost: {installPath, `{"blueprintRef":{"name":"bp-wordpress","version":"1.0.0"},"name":"web"}`},
+	} {
+		if code, _ := r.call(agentFor("shop"), method, call[0], call[1]); code != http.StatusServiceUnavailable || r.calls != 0 {
+			t.Errorf("%s: %d, %d runs; want 503 and none", method, code, r.calls)
+		}
 	}
 }
 

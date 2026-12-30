@@ -97,6 +97,23 @@ func TestIntentCacheGetAndWatch(t *testing.T) {
 			t.Errorf("Get(%v) found an object", miss)
 		}
 	}
+	for !f.Synced()["c1"]["application"] {
+		if time.Now().After(deadline) {
+			t.Fatal("the Applications never synced")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got, err := c.List("c1", "application", "acme"); err != nil || len(got) != 1 || got[0].GetName() != "seeded" {
+		t.Errorf("List: %v, %v; want the seeded Application", got, err)
+	}
+	if got, err := c.List("c1", "application", "other"); err != nil || len(got) != 0 {
+		t.Errorf("List of another namespace: %v, %v; want none", got, err)
+	}
+	for _, unread := range [][2]string{{"c1", "helmrelease"}, {"c9", "application"}} {
+		if _, err := c.List(unread[0], unread[1], "acme"); err == nil {
+			t.Errorf("List(%v), which no informer has read, is not an error", unread)
+		}
+	}
 
 	events, cancel := c.Watch("c1", "applications")
 	ctx := context.Background()

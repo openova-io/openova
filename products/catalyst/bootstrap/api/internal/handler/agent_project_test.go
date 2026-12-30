@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/agentproject"
@@ -40,7 +41,19 @@ type projectRig struct {
 
 func newProjectRig(t *testing.T) *projectRig {
 	t.Helper()
-	h, _, sim, _ := intentFixture(t, false)
+	h, client, sim, _ := intentFixture(t, false)
+	// The Blueprint in the cluster: an agent may set its domain and, a number,
+	// its replicas, and nothing else.
+	bps := client.Resource(blueprintCRGVR())
+	bp, err := bps.Get(context.Background(), "bp-wordpress", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unstructured.SetNestedMap(bp.Object, map[string]any{"type": "object", "properties": map[string]any{
+		"domain": map[string]any{"type": "string", agentproject.SettableKey: true}, "replicas": map[string]any{"type": "integer"}}}, "spec", "configSchema")
+	if _, err := bps.Update(context.Background(), bp, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("CATALYST_SELF_DEPLOYMENT_ID", "dep-intent")
 	reg, err := newTestTenantIndex(t.TempDir())
 	for host, org := range map[string]string{"console.acme.example.test": "acme", "console.globex.example.test": "globex"} {
@@ -53,14 +66,18 @@ func newProjectRig(t *testing.T) *projectRig {
 	}
 	h.SetTenantIndex(reg)
 	rig := &projectRig{t: t, sim: sim, bus: audit.NewBus(audit.BusConfig{Publisher: keptEvents{}}), host: "console.acme.example.test"}
-	gate := agentproject.New(sim.deps, rig.bus, h.SelfDeploymentID, nil)
-	r := chi.NewRouter()
-	r.Use(agenttoken.Restrict)
-	r.Post("/api/v1/org/applications", gate.Create(h.HandleOrgApplicationInstall))
 	own := func(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 		tenant, ok := h.ResolveOrganization(w, r)
 		return tenant.OrganizationNamespace, h.SelfDeploymentID(r), ok
 	}
+	gate := agentproject.New(func(ctx context.Context, org string) (intent.Deps, error) {
+		d, err := sim.deps(ctx, org)
+		d.Cache = simLister{sim}
+		return d, err
+	}, own, rig.bus, h.SelfDeploymentID, nil)
+	r := chi.NewRouter()
+	r.Use(agenttoken.Restrict)
+	r.Post("/api/v1/org/applications", gate.Create(h.HandleOrgApplicationInstall))
 	appmanage.RegisterOrgRoutes(r, own, appmanage.Routes{
 		Get: h.HandleApplicationGet, Status: h.HandleApplicationStatus, Delete: h.HandleApplicationDelete,
 		Update: gate.Update(func(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +93,31 @@ func newProjectRig(t *testing.T) *projectRig {
 		t.Fatal(err)
 	}
 	return rig
+}
+
+// simLister is the cache of a fluxSim that also lists, as catalyst-api's does.
+// fluxSim's own List is that of its Git store.
+type simLister struct{ sim *fluxSim }
+
+func (c simLister) Get(cluster, kind, namespace, name string) *unstructured.Unstructured {
+	return c.sim.Get(cluster, kind, namespace, name)
+}
+
+func (c simLister) Watch(cluster, kind string) (<-chan intent.CacheEvent, func()) {
+	return c.sim.Watch(cluster, kind)
+}
+
+func (c simLister) List(_, kind, namespace string) ([]*unstructured.Unstructured, error) {
+	gvr := map[string]schema.GroupVersionResource{"application": ApplicationGVR(), "helmrelease": helmReleaseGVR}[kind]
+	list, err := c.sim.cluster().Resource(gvr).Namespace(namespace).List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*unstructured.Unstructured, len(list.Items))
+	for i := range list.Items {
+		out[i] = &list.Items[i]
+	}
+	return out, nil
 }
 
 // keptEvents is an audit stream that takes every event.
@@ -189,6 +231,9 @@ func TestAgentOfAProjectNeverTouchesASibling(t *testing.T) {
 		{"with ?force=true", http.MethodPut, orgApps + "/wiki-web?force=true&namespace=acme", change, 403, "outside-project"},
 		{"an install under a sibling's name", http.MethodPost, orgApps, installBody("wiki-web", ""), 409, "application-exists"},
 		{"an install under an unmarked one's name", http.MethodPost, orgApps, installBody("wp-prod", ""), 409, "application-exists"},
+		{"an install under the name of a sibling's release", http.MethodPost, orgApps, installBody("wiki-web-rtz-a", ""), 403, "name-refused"},
+		{"an install under the name of a sibling's database", http.MethodPost, orgApps, installBody("wiki-web-db", ""), 403, "name-refused"},
+		{"an install that renames what it renders", http.MethodPost, orgApps, strings.Replace(installBody("web", ""), `"replicas":1`, `"fullnameOverride":"wiki-web"`, 1), 403, "parameter-refused"},
 		{"a delete of its own kind of path", http.MethodDelete, orgApps + "/wiki-web", "", 403, "agent-token-forbidden"},
 		{"an Application that does not exist", http.MethodPut, orgApps + "/nothing", change, 404, "application-not-found"},
 	} {

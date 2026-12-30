@@ -24,7 +24,7 @@ func NameServer(blueprint, app string, params map[string]interface{}) map[string
 	if !postgresBlueprint(blueprint) || serverName(params) != "" {
 		return params
 	}
-	return withServerName(params, defaultServerName(app))
+	return withServerName(params, DefaultServerName(app))
 }
 
 // KeepServerName returns next, the parameters that replace those of the Application cur, with the server name
@@ -75,9 +75,9 @@ func withServerName(params map[string]interface{}, name string) map[string]inter
 	return out
 }
 
-// defaultServerName is app as the name of a server. Its Services need a name that starts with a letter; a
+// DefaultServerName is app as the name of a server. Its Services need a name that starts with a letter; a
 // name over serverNameMax is cut and ends in a digest of the whole, so two long names stay two names.
-func defaultServerName(app string) string {
+func DefaultServerName(app string) string {
 	name := app
 	if name != "" && name[0] >= '0' && name[0] <= '9' {
 		name = "pg-" + name

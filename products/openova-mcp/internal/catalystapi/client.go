@@ -91,7 +91,7 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
-	return fmt.Sprintf("catalyst-api: upstream status %d: %s", e.Status, truncate(e.Body, 512))
+	return fmt.Sprintf("catalyst-api: upstream status %d: %s", e.Status, truncate(e.Body, 2048))
 }
 
 // get issues an authenticated GET and decodes a 2xx JSON body into out.

@@ -1,0 +1,117 @@
+package agentproject
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+)
+
+// release is a HelmRelease of acme that holds Clusters of the names; owner is
+// its Application, or "".
+func release(name, owner string, clusters ...string) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease"}}
+	obj.SetName(name)
+	obj.SetNamespace("acme")
+	if owner != "" {
+		regionfile.SetApplicationOwner([]*unstructured.Unstructured{obj}, owner, "acme")
+	}
+	entries := []any{}
+	for _, c := range clusters {
+		entries = append(entries, map[string]any{"id": "acme_" + c + "_postgresql.cnpg.io_Cluster", "v": "v1"})
+	}
+	_ = unstructured.SetNestedSlice(obj.Object, entries, "status", "inventory", "entries")
+	return obj
+}
+
+// TestNamesOfANewApplication: a limited agent gives a new Application no name
+// that a release or an object of what runs outside its project has or can
+// take; beside its own Applications only a double release is refused.
+func TestNamesOfANewApplication(t *testing.T) {
+	wikiMark := map[string]string{Label: "wiki"}
+	long := strings.Repeat("a", 41)
+	for name, want := range map[string]string{
+		"web2":       "",
+		"web-db":     "", // web is the project's own
+		"wikipedia":  "",
+		"wi":         "",
+		long[:40]:    "",
+		"wiki":       "", // the route answers it: 409 application-exists
+		"wiki-rtz-a": "wiki", "wiki-mgmt-a": "wiki", "wiki-dmz-z": "wiki",
+		"orders":       "orders", // the server a person gave the unmarked plain
+		"orders-rw":    "orders",
+		"wiki-db":      "wiki",
+		"plain-db":     "plain",
+		"team":         "team-docs",
+		"livesite-x":   "livesite",
+		"drafted-x":    "drafted",
+		"pg-1old":      "1old", // the server of a bp-postgres named 1old
+		"keycloak":     "keycloak",
+		"keycloak-0":   "keycloak",
+		"postgres-x":   "postgres",   // spec.releaseName of the release tools
+		"gone":         "gone-rtz-a", // its Application is gone, the release not yet
+		"agenity":      "agenity",
+		"agenity-gate": "agenity",
+		"web-rtz-a":    "a release of the same name",
+		"1web":         "1 to 40", "Web2": "1 to 40", "web2-": "1 to 40", "web.2": "1 to 40", "": "1 to 40", long: "1 to 40",
+	} {
+		r := newRig(t)
+		for _, obj := range []*unstructured.Unstructured{
+			app("web", "bp-wordpress", shopMark, nil), app("wiki", "bp-wordpress", wikiMark, nil), app("plain", "bp-wordpress", nil, nil),
+			app("team-docs", "bp-wordpress", wikiMark, nil), app("1old", "bp-postgres", nil, nil),
+		} {
+			r.put(t, obj, obj)
+		}
+		r.put(t, app("livesite", "bp-wordpress", nil, nil), nil) // live and not in Git
+		r.put(t, app("drafted", "bp-wordpress", nil, nil), app("drafted", "bp-wordpress", nil, nil))
+		delete(r.live, "application/acme/drafted") // in Git and not yet live
+		tools := release("tools", "")
+		_ = unstructured.SetNestedField(tools.Object, "postgres", "spec", "releaseName")
+		for _, obj := range []*unstructured.Unstructured{release("keycloak", ""), tools, release("web-rtz-a", "web", "web-db"), release("plain-rtz-a", "plain", "plain-rtz-a", "orders"), release("gone-rtz-a", "gone")} {
+			r.live["helmrelease/acme/"+obj.GetName()] = obj
+		}
+		elsewhere := release("web2", "")
+		elsewhere.SetNamespace("globex")
+		r.live["helmrelease/globex/web2"] = elsewhere
+		code, out := r.call(agentFor("shop"), http.MethodPost, installPath, `{"blueprintRef":{"name":"bp-wordpress","version":"1.0.0"},"name":"`+name+`"}`)
+		switch {
+		case want == "":
+			if code != http.StatusOK || r.calls != 1 {
+				t.Errorf("%q: %d %v, want it to reach the route", name, code, out)
+			}
+		case code != http.StatusForbidden || out["error"] != "name-refused" || !strings.Contains(out["detail"], want) || r.calls != 0:
+			t.Errorf("%q: %d %v, the route ran %d times; want 403 name-refused for %s", name, code, out, r.calls, want)
+		}
+	}
+}
+
+// noList is a cache that cannot list.
+type noList struct{ intent.ObjectCache }
+
+// unsynced is a cache that has not read its objects yet.
+type unsynced struct{ cache }
+
+func (unsynced) List(string, string, string) ([]*unstructured.Unstructured, error) {
+	return nil, errors.New("not synced")
+}
+
+// TestNamesNeedAWholeAnswer: when the cache cannot say what runs, nothing is
+// installed.
+func TestNamesNeedAWholeAnswer(t *testing.T) {
+	for name, c := range map[string]func(cache) intent.ObjectCache{
+		"cannot list": func(c cache) intent.ObjectCache { return noList{c} },
+		"not synced":  func(c cache) intent.ObjectCache { return unsynced{c} },
+	} {
+		r := newRig(t)
+		r.as = c
+		code, out := r.call(agentFor("shop"), http.MethodPost, installPath, `{"blueprintRef":{"name":"bp-wordpress","version":"1.0.0"},"name":"web"}`)
+		if code != http.StatusServiceUnavailable || out["error"] != "intent-not-ready" || r.calls != 0 {
+			t.Errorf("%s: %d %v, %d runs; want 503 intent-not-ready and none", name, code, out, r.calls)
+		}
+	}
+}

@@ -27,7 +27,7 @@ func ownOrgApplication(h *handler.Handler) appmanage.OwnOrg {
 // inside that project (package agentproject). It reads the same Application
 // files as the change proposals.
 func agentProjectGate(d routeDeps) *agentproject.Gate {
-	return agentproject.New(orgIntakeApps.deps, d.h.AuditBus(), d.h.SelfDeploymentID, d.log)
+	return agentproject.New(orgIntakeApps.deps, ownOrgApplication(d.h), d.h.AuditBus(), d.h.SelfDeploymentID, d.log)
 }
 
 // orgApplicationRoutes are the Sovereign Application handlers the

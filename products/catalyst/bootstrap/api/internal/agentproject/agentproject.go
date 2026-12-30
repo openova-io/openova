@@ -22,12 +22,16 @@
 //	                          platform's
 //	403 workspace-refused     the Application is an agent workspace, whose
 //	                          settings say what its agents may do
-//	403 name-override-refused the parameters rename what the chart renders
-//	                          (nameOverrides): Flux gives a release every live
-//	                          object of the name it renders, also a sibling's
+//	403 parameter-refused     a parameter is not an agent's to set
+//	                          (parameterRefusal): Flux gives a release every
+//	                          live object of the name it renders, also a
+//	                          sibling's, so no value of an agent may name one
+//	403 name-refused          the name of a new Application can be that of a
+//	                          sibling's object (nameRefusal)
 //	400 invalid-body          a body of other fields than those named here
 //	404 application-not-found no such Application runs in the Organization
 //	409 conflict              the file moved since the caller read it
+//	503 intent-not-ready      the cache cannot say what runs beside it
 //	503 audit-unavailable     the change could not be recorded
 //
 // Update is a check at the enforcement point and no time-of-check gap: it
@@ -46,7 +50,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -54,6 +57,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/clusterwrite"
@@ -74,10 +78,6 @@ const (
 	// maxBody is the most bytes of a request body, as on the routes behind.
 	maxBody = 1 << 16
 )
-
-// nameOverrides are the Helm values that replace the name or the namespace of
-// what a chart renders.
-var nameOverrides = []string{"fullnameOverride", "nameOverride", "namespaceOverride"}
 
 // Of returns the project obj belongs to, or "".
 func Of(obj *unstructured.Unstructured) string {
@@ -121,19 +121,21 @@ func limitedAgent(ctx context.Context) (*auth.Claims, bool) {
 // Gate wraps the routes. See the package comment.
 type Gate struct {
 	deps    intent.DepsFunc
+	own     appmanage.OwnOrg
 	bus     *audit.Bus
 	cluster func(*http.Request) string
 	log     *slog.Logger
 }
 
 // New returns the Gate. deps gives the Organization's intent dependencies (nil
-// answers 503 intent-not-configured), bus records each change before it is
-// made, cluster names the deployment of the audit event.
-func New(deps intent.DepsFunc, bus *audit.Bus, cluster func(*http.Request) string, log *slog.Logger) *Gate {
+// answers 503 intent-not-configured), own the Organization a new Application
+// goes to, as the install route resolves it, bus records each change before it
+// is made, cluster names the deployment of the audit event.
+func New(deps intent.DepsFunc, own appmanage.OwnOrg, bus *audit.Bus, cluster func(*http.Request) string, log *slog.Logger) *Gate {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Gate{deps: deps, bus: bus, cluster: cluster, log: log}
+	return &Gate{deps: deps, own: own, bus: bus, cluster: cluster, log: log}
 }
 
 // createBody is what a limited agent may ask of the install route: the body
@@ -179,11 +181,28 @@ func (g *Gate) Create(next http.HandlerFunc) http.HandlerFunc {
 			g.refuse(w, claims, body.Name, "workspace-refused", "an agent does not install an agent workspace: its settings say what its agents may do")
 			return
 		}
-		if at := newOverride(body.Parameters, nil); at != "" {
-			g.refuse(w, claims, body.Name, "name-override-refused", overrideSentence(at))
-			return
-		}
-		g.run(w, r, claims, "create", body.Name, body, "", next)
+		appmanage.Confine(g.own, func(w http.ResponseWriter, r *http.Request) {
+			org := r.URL.Query().Get("namespace")
+			d, err := intent.Ready(r.Context(), g.deps, org)
+			if err != nil {
+				intent.WriteRefusal(w, err)
+				return
+			}
+			if refused := parameterRefusal(configSchema(d, body.BlueprintRef.Name), body.Parameters, nil); refused != "" {
+				g.refuse(w, claims, body.Name, "parameter-refused", refused)
+				return
+			}
+			refused, err := nameRefusal(r.Context(), d, org, claims.Project.Name, body.Name)
+			if err != nil {
+				intent.WriteRefusal(w, err)
+				return
+			}
+			if refused != "" {
+				g.refuse(w, claims, body.Name, "name-refused", refused)
+				return
+			}
+			g.run(w, r, claims, "create", body.Name, body, "", next)
+		})(w, r)
 	}
 }
 
@@ -225,14 +244,17 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 			g.refuse(w, claims, name, "outside-project", fmt.Sprintf("Application %q does not belong to project %q; this agent changes only Applications of that project, and nothing was changed", name, project))
 			return
 		}
-		if blueprint, _, _ := unstructured.NestedString(file.Object, "spec", "blueprintRef", "name"); workspacegate.IsWorkspace(blueprint) {
+		blueprint, _, _ := unstructured.NestedString(file.Object, "spec", "blueprintRef", "name")
+		if workspacegate.IsWorkspace(blueprint) {
 			g.refuse(w, claims, name, "workspace-refused", "an agent does not change an agent workspace: its settings say what its agents may do")
 			return
 		}
-		stands, _, _ := unstructured.NestedMap(file.Object, "spec", "parameters")
-		if at := newOverride(body.Parameters, stands); at != "" {
-			g.refuse(w, claims, name, "name-override-refused", overrideSentence(at))
-			return
+		if body.Parameters != nil {
+			stands, _, _ := unstructured.NestedMap(file.Object, "spec", "parameters")
+			if refused := parameterRefusal(configSchema(d, blueprint), body.Parameters, stands); refused != "" {
+				g.refuse(w, claims, name, "parameter-refused", refused)
+				return
+			}
 		}
 		if want := strings.Trim(r.Header.Get("If-Match"), `" `); want != "" && want != blob {
 			intent.WriteRefusal(w, &gitwrite.ConflictError{Path: intent.ApplicationPath(name), Want: want, Current: blob})
@@ -240,6 +262,18 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 		}
 		g.run(w, r, claims, "update", name, body, blob, next)
 	}
+}
+
+// configSchema is the schema of the parameters of blueprint: of the object in
+// the cluster, by which the application-controller judges them before it
+// renders. A Blueprint that is not there has none.
+func configSchema(d intent.Deps, blueprint string) map[string]any {
+	bp := d.Cache.Get(d.ClusterID, "blueprint", "", blueprint)
+	if bp == nil {
+		return nil
+	}
+	schema, _, _ := unstructured.NestedMap(bp.Object, "spec", "configSchema")
+	return schema
 }
 
 // belongs reports whether obj carries the mark of project and is not the
@@ -291,47 +325,6 @@ func (g *Gate) run(w http.ResponseWriter, r *http.Request, claims *auth.Claims, 
 	}
 	// The change stands also when the caller has gone; so does its record.
 	finish(context.WithoutCancel(r.Context()), err)
-}
-
-// newOverride returns the path of the first name override in params that
-// stands does not hold with the same value, or "".
-func newOverride(params, stands map[string]any) string {
-	had := map[string]string{}
-	collectOverrides(stands, "", had)
-	asked := map[string]string{}
-	collectOverrides(params, "", asked)
-	var refused []string
-	for at, value := range asked {
-		if had[at] != value {
-			refused = append(refused, at)
-		}
-	}
-	if len(refused) == 0 {
-		return ""
-	}
-	return slices.Min(refused)
-}
-
-// collectOverrides adds to out, by its path, each name override in v that has
-// a value.
-func collectOverrides(v any, at string, out map[string]string) {
-	switch t := v.(type) {
-	case map[string]any:
-		for k, x := range t {
-			if value := fmt.Sprint(x); slices.Contains(nameOverrides, k) && x != nil && value != "" {
-				out[at+"."+k] = value
-			}
-			collectOverrides(x, at+"."+k, out)
-		}
-	case []any:
-		for i, x := range t {
-			collectOverrides(x, fmt.Sprintf("%s[%d]", at, i), out)
-		}
-	}
-}
-
-func overrideSentence(at string) string {
-	return "parameters" + at + " is not an agent's to set: it gives this Application's objects a name that can be another Application's; leave it out"
 }
 
 // decode reads the body into v: one JSON object of v's fields and no other,

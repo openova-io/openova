@@ -1564,6 +1564,17 @@ spec:
 
 The console form is generated from `configSchema` — never hand-written. JSON Schema features supported: `type`, `format`, `default`, `enum`, `minimum`, `maximum`, `oneOf`/`anyOf`, `dependencies`, and `x-catalyst-ui-hint` for non-trivial widgets (`password`, `domain-picker`, `application-ref`).
 
+An agent whose token is limited to a project (`docs/contracts/model-contract.md` section 2.4) sets only parameters that this schema declares by name under `properties` as a number, a boolean, an `enum` or a `const`. A text, a list or an object opens to it with the extension key on that very property:
+
+```yaml
+properties:
+  siteTitle:
+    type: string
+    x-catalyst-agent-settable: true
+```
+
+Set the key only where no template of the chart makes a name, a namespace, a host, a reference, a service account or a manifest of the value: the agent writes into it whatever the schema allows. `x-catalyst-agent-settable: false` closes a number, a boolean or a choice to it. Each marked parameter is listed with its reason in `products/catalyst/bootstrap/api/internal/agentproject/parameters_test.go`.
+
 ### 3.4a A chart that renders a CNPG Cluster: `databaseClusters`
 
 The application-controller fences the releases of one Organization from each other. A release reaches only the databases it owns, and CNPG labels a database pod with the Cluster name, not with the release. So the Blueprint states how its chart names its Clusters, in `spec.manifests.databaseClusters`:

@@ -114,8 +114,10 @@ func TestDescriptionsNameTheProject(t *testing.T) {
 	}
 	for _, tl := range reg.List(id) {
 		changes := tl.Name == "create_application" || tl.Name == "update_application"
-		if strings.Contains(tl.Description, `the project "shop" alone`) != changes {
-			t.Errorf("%s: %s", tl.Name, tl.Description)
+		for part, want := range map[string]bool{`the project "shop" alone`: changes, "x-catalyst-agent-settable": changes, "1 to 40 small letters": tl.Name == "create_application"} {
+			if strings.Contains(tl.Description, part) != want {
+				t.Errorf("%s: %q in the description is %v, want %v: %s", tl.Name, part, !want, want, tl.Description)
+			}
 		}
 	}
 	free, err := resolveProject(t, true, "-")
@@ -225,6 +227,11 @@ func TestUpdateApplicationAnswers(t *testing.T) {
 	var refused *catalystapi.APIError
 	if _, err := b.update(t, `{"name":"wiki","version":"1.2.4"}`); !errors.As(err, &refused) || refused.Status != http.StatusForbidden || !strings.Contains(err.Error(), "does not belong to project") {
 		t.Errorf("a sibling's Application: %v", err)
+	}
+	// The list of what the agent may set arrives whole.
+	b.answer = `{"error":"parameter-refused","detail":"an agent may set ` + strings.Repeat("gpu.count (integer), ", 60) + `the.last (boolean)."}`
+	if _, err := b.update(t, `{"name":"web","version":"1.2.4"}`); err == nil || !strings.Contains(err.Error(), "the.last (boolean)") {
+		t.Errorf("a refused parameter: %v", err)
 	}
 }
 

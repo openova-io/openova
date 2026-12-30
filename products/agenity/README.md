@@ -250,7 +250,15 @@ Organization, the agent `agenity`, tier developer, a life of at most one hour
   `catalyst.openova.io/project`) and changes the version or the parameters of
   Applications that carry the mark, with the tool `update_application`. An
   Application without the mark, or with another project's, is refused and stays
-  as it is; so is a second workspace. Uninstalling stays a person's. The limit
+  as it is; so is a second workspace. Of the parameters the agent sets only the
+  numbers, booleans and fixed choices that the Blueprint's `configSchema`
+  declares, and what the schema marks `x-catalyst-agent-settable`; a name, a
+  host, a list or a free text is a person's to set, and so is a name of a new
+  Application that belongs to a sibling's objects
+  (`docs/contracts/model-contract.md` section 2.4). Uninstalling stays a
+  person's. The value is the workspace's own promise: another workload under the
+  same ServiceAccount can ask for a token without it. Only `project` in the
+  caller's entry (`agentTokens.callers`) binds the account. The limit
   is on what the agent asks of the platform: the project's Applications still
   run beside the others in the Organization's namespace.
 - A first pass runs as the init container `tool-identity-init`, so the first
