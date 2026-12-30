@@ -1,0 +1,68 @@
+# test-waf-front.yaml - the front listener of the Composition waf-coraza (ADR-0038), with the
+# released Coraza filter, in the Envoy version of the platform's cilium-envoy (NET-633).
+#
+# tests/waf/front/front-test.sh fetches the two released files at their sha256 (the filter's is the
+# one bp-cilium pins), renders the chart that names the zones, fills the Composition's listener and
+# sends real requests through it on 127.0.0.1: the zones and their certificates, HTTP/1.1 and
+# HTTP/2, a body far over the limit to a host with requestBody pass in both modes, and an attack in
+# the address of that host. No container, no cluster and no node port is used.
+name: test-waf-front
+
+on:
+  pull_request:
+    paths:
+      - 'tests/waf/front/**'
+      - 'clusters/_template/providers/*/compositions/waf-coraza.yaml'
+      - 'platform/sovereign-tls-vars/chart/**'
+      - 'platform/kube-access-lib/chart/**'
+      - 'platform/cilium/chart/values.yaml'
+      - 'scripts/helm-dep.sh'
+      - '.github/workflows/test-waf-front.yaml'
+  push:
+    branches: [main]
+    paths:
+      - 'tests/waf/front/**'
+      - 'clusters/_template/providers/*/compositions/waf-coraza.yaml'
+      - 'platform/sovereign-tls-vars/chart/**'
+      - 'platform/kube-access-lib/chart/**'
+      - 'platform/cilium/chart/values.yaml'
+      - 'scripts/helm-dep.sh'
+      - '.github/workflows/test-waf-front.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-waf-front-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  waf-front:
+    name: waf-front
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tests/waf/front/go.mod
+          cache: false
+
+      - name: Install Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+
+      - name: Install yq
+        run: |
+          sudo wget -qO /usr/local/bin/yq \
+            https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+          sudo chmod +x /usr/local/bin/yq
+          yq --version
+
+      - name: The front serves each zone, both protocols and large uploads, and refuses the attacks
+        # front-test.sh runs `go test` in tests/waf/front with the files it fetched and rendered.
+        run: bash tests/waf/front/front-test.sh -v
