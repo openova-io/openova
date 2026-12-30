@@ -117,7 +117,7 @@ func isVClusterControlPlane(labels, annotations map[string]string) bool {
 // platformStack) so the stack never eats into what the customer bought; the
 // same split applies here. The stack is overhead the Sovereign delivers, not
 // usage the customer bought, so it must not become k8s.* meter rows on the
-// customer's source. Measured on hw307 (Acme Walk, plan S, 2026-09-10):
+// customer's source. Measured on a live cluster (plan S, 2026-09-10):
 // keycloak 1 CPU / 2Gi, its postgresql 500m / 512Mi, agenity 1005m / 2064Mi
 // and the oidc-gate 50m / 64Mi were all rows on the customer's source.
 //
