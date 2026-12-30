@@ -20,16 +20,16 @@ import (
 // whose stage container stages every region and renders the candidate's own
 // cutover chart, and whose deliver container runs that chart's release scripts
 // (release-run.sh compose), which build and run the delivery Job: the
-// candidate's step 03 as prewarm, then promote. The installed step 03 is never
+// candidate's harbor-prewarm, then promote. The installed harbor-prewarm is never
 // read, so a repair of the mechanism acts on the delivery that carries it.
 //
 // From the installed cutover chart the bootstrap reads only what staging needs:
 // the image and the Gitea and upstream settings of the release base
-// (cutover-release, not a step of the chain), the upstreamPrefix of step 05
-// (upstream-flip) and, on a Sovereign with follower regions, the follower Job
+// (cutover-release, not a step of the chain), the upstreamPrefix of the step
+// upstream-flip and, on a Sovereign with follower regions, the follower Job
 // of the release base. The charts a candidate moves are copied and named by
-// step 03 (sovereign-ops closure-copy). Nothing is rewritten: the kit's chart
-// sources name their registry through the variables step 05 sets. Its contract
+// harbor-prewarm (sovereign-ops closure-copy). Nothing is rewritten: the kit's chart
+// sources name their registry through the variables upstream-flip sets. Its contract
 // with a chart version: platform/self-sovereign-cutover/chart/README.md,
 // "Release mechanism".
 const (
@@ -53,7 +53,7 @@ const (
 	// releaseGitSeconds is the budget of the stage: a full clone of the
 	// Sovereign's repository and a fetch of the candidate in every region, and
 	// the render. releaseDeliverySeconds is what the deliver container waits
-	// for the delivery Job: the candidate's step 03 and the promote.
+	// for the delivery Job: the candidate's harbor-prewarm and the promote.
 	releaseGitSeconds      = 7200
 	releaseDeliverySeconds = 6 * 3600
 	releaseTTLSeconds      = 3 * 24 * 3600
@@ -223,8 +223,8 @@ func readReleaseInputs(ctx context.Context, cs kubernetes.Interface, ns string) 
 		}
 	}
 
-	// The prefix under which the kit names a chart upstream is step 05's
-	// upstreamPrefix. Step 03 is not read.
+	// The prefix under which the kit names a chart upstream is upstream-flip's
+	// upstreamPrefix. harbor-prewarm is not read.
 	flip, err := getConfigMap(ctx, cs, ns, flipStepConfigMap)
 	if err != nil {
 		return nil, err

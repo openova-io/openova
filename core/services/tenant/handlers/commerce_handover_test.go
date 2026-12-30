@@ -75,56 +75,25 @@ func TestDecodeLaunchRequest_EmptyMalformedAndValid(t *testing.T) {
 	}
 }
 
-func TestApplyLaunchCommerce_OrderWinsAndMergesSKUs(t *testing.T) {
-	// Create-time state: the storefront stamped plan.s and a mixed cart.
-	tn := &store.Tenant{
-		ID:         "tid",
-		PackageSKU: "plan.s",
-		AddOns:     []string{"waf", "addon.backup"},
-	}
-	delta := applyLaunchCommerce(tn, launchRequest{
+func TestLaunchCommerce_OrderWithoutACart(t *testing.T) {
+	got := launchCommerce(launchRequest{
 		OrderID:     " ord-1 ",
 		PackageSKU:  " Plan.M ",
 		PriceSource: "bss:OpenOva plans@2026-09-11",
 		Addons:      []string{"waf", "addon.backup", "addon.dedicated-ip"},
 	})
-
-	// The order is the source — its package replaces the create-time one.
-	if tn.PackageSKU != "plan.m" || tn.PriceSource != "bss:OpenOva plans@2026-09-11" || tn.OrderID != "ord-1" {
-		t.Errorf("record scalars after apply: %+v", tn)
+	want := store.Commerce{
+		PlanID: "m", PackageSKU: "plan.m", PriceSource: "bss:OpenOva plans@2026-09-11", OrderID: "ord-1",
+		Addons: []string{"addon.backup", "addon.dedicated-ip"},
 	}
-	// Cart list: catalog ids kept, the new SKU added once, no duplicates.
-	if want := []string{"waf", "addon.backup", "addon.dedicated-ip"}; !reflect.DeepEqual(tn.AddOns, want) {
-		t.Errorf("record AddOns = %v, want %v", tn.AddOns, want)
-	}
-	// The delta is what SetCommerce persists: every scalar, only the NEW SKU.
-	if delta.PackageSKU != "plan.m" || delta.PriceSource != "bss:OpenOva plans@2026-09-11" || delta.OrderID != "ord-1" {
-		t.Errorf("delta scalars: %+v", delta)
-	}
-	if want := []string{"addon.dedicated-ip"}; !reflect.DeepEqual(delta.Addons, want) {
-		t.Errorf("delta.Addons = %v, want %v", delta.Addons, want)
-	}
-	if delta.IsZero() {
-		t.Error("delta.IsZero() = true after a real apply")
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("commerce =\n %+v\nwant\n %+v", got, want)
 	}
 }
 
-func TestApplyLaunchCommerce_EmptyBodyChangesNothing(t *testing.T) {
-	tn := &store.Tenant{ID: "tid", PackageSKU: "plan.s", PriceSource: "catalog", OrderID: "ord-0", AddOns: []string{"waf"}}
-	before := *tn
-	before.AddOns = append([]string(nil), tn.AddOns...)
-
-	delta := applyLaunchCommerce(tn, launchRequest{})
-	if !delta.IsZero() {
-		t.Errorf("empty body produced a delta: %+v", delta)
-	}
-	if tn.PackageSKU != before.PackageSKU || tn.PriceSource != before.PriceSource || tn.OrderID != before.OrderID ||
-		!reflect.DeepEqual(tn.AddOns, before.AddOns) {
-		t.Errorf("empty body mutated the record: before %+v after %+v", before, *tn)
-	}
-	// A nil record is tolerated.
-	if d := applyLaunchCommerce(nil, launchRequest{PackageSKU: "plan.m"}); !d.IsZero() {
-		t.Errorf("nil record produced a delta: %+v", d)
+func TestLaunchCommerce_EmptyBodyChangesNothing(t *testing.T) {
+	if got := launchCommerce(launchRequest{}); !reflect.DeepEqual(got, store.Commerce{}) {
+		t.Errorf("an empty body writes %+v", got)
 	}
 }
 

@@ -25,20 +25,23 @@ import (
 // world is the registries of a release of the real shape: the fixture's origin
 // stands for the registry of the world the platform publishes on, so it holds
 // the first-party artifacts and nothing below a proxy path; parent for the
-// parent Sovereign's registry, which proxies the others; xpkg for the registry
-// of the Crossplane packages; vendor for a registry no project stands for.
+// registry the Sovereign was created from, whose projects proxy the others;
+// public for the public origins of the others; xpkg for the registry of the
+// Crossplane packages; vendor for a registry no project stands for.
 type world struct {
 	*fixture
-	parent, xpkg, vendor *fake
-	third                []release.Artifact
+	parent, public, xpkg, vendor *fake
+	third                        []release.Artifact
 }
+
+func (w *world) all() []*fake { return []*fake{w.origin, w.dest, w.parent, w.public, w.xpkg, w.vendor} }
 
 // proxyKinds are the projects a release names, each with the registry it stands for.
 var proxyKinds = map[string]string{"proxy-dockerhub": "docker.io", "proxy-quay": "quay.io", "proxy-k8s": "registry.k8s.io", "proxy-gcr": "gcr.io", "proxy-ecr": "public.ecr.aws"}
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	w := &world{fixture: newFixture(t), parent: newFake(t), xpkg: newFake(t), vendor: newFake(t)}
+	w := &world{fixture: newFixture(t), parent: newFake(t), public: newFake(t), xpkg: newFake(t), vendor: newFake(t)}
 	upstream, _ := newKey(t)
 	image := func(f *fake, at, listed, kind, source string) {
 		d := f.image(at, "a layer of "+listed)
@@ -46,9 +49,10 @@ func newWorld(t *testing.T) *world {
 		w.third = append(w.third, release.Artifact{Path: listed, Digest: d, Kind: kind, Source: source})
 	}
 	for project := range proxyKinds {
-		image(w.parent, project+"/team/tool", project+"/team/tool", release.KindImage, "")
+		image(w.public, "team/tool", project+"/team/tool", release.KindImage, "")
+		w.parent.image(project+"/team/tool", "a layer of "+project+"/team/tool")
 	}
-	image(w.parent, "proxy-ghcr/other/tool", "proxy-ghcr/other/tool", release.KindImage, "")
+	image(w.origin, "other/tool", "proxy-ghcr/other/tool", release.KindImage, "")
 	image(w.xpkg, "upbound/provider", "proxy-xpkg/upbound/provider", release.KindXpkg, "")
 	image(w.origin, "openova-io/tofu-providers/hashicorp/random", "tofu-providers/hashicorp/random", release.KindTofuProvider, "")
 	image(w.vendor, "vendor/server", "vendor/server", release.KindImage, w.vendor.host())
@@ -59,18 +63,18 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
-// flags are the two maps in the form a child Sovereign's variables have: every
-// registry is read on the parent's, but the Crossplane packages at their own.
+// flags are the projects in the form a child Sovereign's variables have them,
+// and the stand-ins of the public origins.
 // They hold every project of proxyKinds; the variables of a child whose parent
 // has no document of its own hold none for public.ecr.aws.
 func (w *world) flags(t *testing.T) []string {
 	t.Helper()
 	projects := map[string]string{w.origin.host(): "proxy-ghcr", w.parent.host(): "", xpkgName: "", "registry-1.docker.io": "proxy-dockerhub"}
-	endpoints := map[string]string{w.origin.host(): w.parent.srv.URL, "registry-1.docker.io": w.parent.srv.URL, xpkgName: w.xpkg.srv.URL}
+	origins := map[string][]string{xpkgName: {w.xpkg.srv.URL}}
 	for project, name := range proxyKinds {
-		projects[name], endpoints[name] = project, w.parent.srv.URL
+		projects[name], origins[name] = project, []string{w.public.srv.URL}
 	}
-	return []string{"--proxy-projects", jsonOf(t, projects), "--origin-endpoints", jsonOf(t, endpoints), "--xpkg-path", "proxy-xpkg"}
+	return []string{"--proxy-projects", jsonOf(t, projects), "--public-origins", jsonOf(t, origins), "--xpkg-path", "proxy-xpkg"}
 }
 
 func jsonOf(t *testing.T, v any) string {
@@ -87,7 +91,7 @@ func (w *world) args(t *testing.T, from *fake) []string {
 	t.Helper()
 	t.Setenv("RELEASE_PUBLIC_KEY_B64", w.keyB64)
 	var all []byte
-	for _, f := range []*fake{w.origin, w.dest, w.parent, w.xpkg, w.vendor} {
+	for _, f := range w.all() {
 		b, err := os.ReadFile(f.ca)
 		if err != nil {
 			t.Fatal(err)
@@ -122,8 +126,9 @@ func (w *world) whole(t *testing.T, args []string) {
 
 // A release lists artifacts of other registries by the path the Sovereign's
 // registry serves them at. From a registry of the world, promoted and as a
-// candidate, every one is copied, each from where a node pulls it, and a second
-// run writes and downloads nothing.
+// candidate, every one is copied, each from its own registry and none through a
+// project of the registry the Sovereign was created from, and a second run writes
+// and downloads nothing.
 func TestCopiesEveryArtifactOfARealRelease(t *testing.T) {
 	for _, name := range []string{"promoted", "candidate"} {
 		t.Run(name, func(t *testing.T) {
@@ -152,36 +157,37 @@ func TestCopiesEveryArtifactOfARealRelease(t *testing.T) {
 				t.Fatalf("%q, %v", ev, err)
 			}
 			w.whole(t, args)
-			for _, f := range []*fake{w.origin, w.parent, w.xpkg, w.vendor} {
+			for _, f := range []*fake{w.origin, w.xpkg, w.vendor} {
 				if _, writes := f.log(); len(writes) != 0 {
 					t.Errorf("the copy wrote to a source: %q", writes)
 				}
+			}
+			staged := w.parent.tries("GET /v2/proxy-ghcr/"+candPath) + w.parent.tries("HEAD /v2/proxy-ghcr/"+candPath)
+			if n := w.parent.tries(""); n != staged || (name == "promoted" && n != 0) {
+				t.Errorf("the registry the Sovereign was created from was asked %d times, %d of them for the candidate's own", n, staged)
 			}
 			if n := w.origin.tries("GET /v2/proxy-") + w.origin.tries("HEAD /v2/proxy-"); n != 0 {
 				t.Errorf("the origin was asked %d times for the path of another registry's artifact", n)
 			}
 
 			w.dest.clearLog()
-			w.parent.clearLog()
+			w.public.clearLog()
 			if ev, err := Main(context.Background(), run, io.Discard); err != nil || !has(ev, ": 0 artifacts copied by digest, 14 were present already") {
 				t.Fatalf("the second run: %q, %v", ev, err)
 			}
 			if _, writes := w.dest.log(); len(writes) != 0 {
 				t.Errorf("the second run wrote %q", writes)
 			}
-			reads, _ := w.parent.log()
-			for _, r := range reads {
-				if !strings.Contains(r, candPath) {
-					t.Errorf("the second run read %s", r)
-				}
+			if reads, _ := w.public.log(); len(reads) != 0 {
+				t.Errorf("the second run read %q", reads)
 			}
 		})
 	}
 }
 
-// The origin is a Sovereign's registry: it holds the whole release at the
-// release's own paths, also what the release records another source for, and no
-// other registry is asked.
+// The origin is a Sovereign's registry, which holds the whole release at the
+// release's own paths: the platform's own artifacts are read there, and those of
+// other registries at their own registry all the same.
 func TestCopiesARealReleaseFromAParentsRegistry(t *testing.T) {
 	w := newWorld(t)
 	run := append(w.flags(t), w.args(t, w.origin)...)
@@ -190,13 +196,15 @@ func TestCopiesARealReleaseFromAParentsRegistry(t *testing.T) {
 	}
 	parent := w.dest
 	w.dest = newFake(t)
-	for _, f := range []*fake{w.origin, w.parent, w.xpkg, w.vendor} {
+	for _, f := range []*fake{w.origin, w.parent, parent} {
 		f.clearLog()
 	}
-	projects := map[string]string{parent.host(): "", xpkgName: ""}
+	flags := w.flags(t)
+	projects := map[string]string{parent.host(): "", w.origin.host(): "proxy-ghcr", xpkgName: ""}
 	for project, name := range proxyKinds {
 		projects[name] = project
 	}
+	flags[1] = jsonOf(t, projects)
 	args := w.args(t, w.origin)
 	b, err := os.ReadFile(parent.ca)
 	if err != nil {
@@ -210,14 +218,17 @@ func TestCopiesARealReleaseFromAParentsRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	args[3], args[5] = parent.host(), w.dest.host()
-	if ev, err := Main(context.Background(), append([]string{"--proxy-projects", jsonOf(t, projects), "--xpkg-path", "proxy-xpkg"}, args...), io.Discard); err != nil {
+	if ev, err := Main(context.Background(), append(flags, args...), io.Discard); err != nil {
 		t.Fatalf("%q, %v", ev, err)
 	}
 	w.whole(t, args)
-	for _, f := range []*fake{w.origin, w.parent, w.xpkg, w.vendor} {
-		if n := f.tries(""); n != 0 {
-			t.Errorf("a registry beyond the parent's was asked %d times", n)
+	for _, p := range []string{"proxy-", "vendor/"} {
+		if n := parent.tries("GET /v2/"+p) + parent.tries("HEAD /v2/"+p); n != 0 {
+			t.Errorf("the parent's registry was asked %d times below %s", n, p)
 		}
+	}
+	if n := w.origin.tries("GET /v2/openova-io/"); n != 0 {
+		t.Errorf("the platform's own registry was asked %d times for what the parent hands on", n)
 	}
 }
 
@@ -247,14 +258,6 @@ func TestRefusesAnArtifactWithoutASource(t *testing.T) {
 		t.Fatalf("%q, %v", ev, err)
 	}
 	w.whole(t, args)
-
-	// A registry without an endpoint, from an origin that is none of a Sovereign's.
-	run[3] = "{}"
-	w.dest = newFake(t)
-	run = append(run[:4:4], append([]string{"--xpkg-path", "proxy-xpkg"}, w.args(t, w.origin)...)...)
-	if _, err = Main(context.Background(), run, io.Discard); err == nil || !strings.Contains(err.Error(), "ORIGIN_PROXY_ENDPOINTS_JSON names no endpoint for ") {
-		t.Fatalf("error %v", err)
-	}
 }
 
 // lockedLog takes the lines of workers that write at one time.
@@ -324,90 +327,141 @@ func TestNamesTheMissingProject(t *testing.T) {
 	}
 }
 
+// direct is an image the release says to fetch at its origin.
+func direct(path, source string) release.Artifact {
+	return release.Artifact{Kind: "image", Path: path, Source: source, Fetch: release.FetchOrigin, SizeMiB: 900}
+}
+
+// An image the release says to fetch at its origin is not read at the parent
+// registry: without the rule it is refused there, and a public place of a
+// registry at the parent gives way to its source alone. A registry of an
+// installation gives it as every other.
+func TestAnImageAtItsOriginIsNeverReadAtTheParent(t *testing.T) {
+	big := direct("proxy-dockerhub/team/big", "registry-1.docker.io")
+	for _, c := range []struct {
+		name, from, origins string
+		want                string // the places in their order, empty: refused
+	}{
+		{"no rule, the parent", fluxsource.ParentRegistry, "", ""},
+		{"no rule, an installation's", "other.example.org", "", "https://other.example.org/proxy-dockerhub/team/big"},
+		{"a public place at the parent", "ghcr.io", `{"docker.io":["https://` + fluxsource.ParentRegistry + `"]}`, "https://registry-1.docker.io/team/big"},
+		{"a public place at the parent and another", "ghcr.io", `{"docker.io":["https://` + fluxsource.ParentRegistry + `","https://mirror.gcr.io"]}`, "https://mirror.gcr.io/team/big"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			from, err := newRegistry(c.from, "https", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var s *sources // no rule
+			if c.origins != "" {
+				if s, err = (config{proxyProjects: `{"docker.io":"proxy-dockerhub","ghcr.io":"proxy-ghcr"}`, publicOrigins: c.origins}).sourceRule(from, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ps, public, err := s.of(big, from, relPath)
+			got := []string{}
+			for _, p := range ps {
+				got = append(got, p.reg.scheme+"://"+p.String())
+			}
+			if c.want == "" {
+				if !errors.Is(err, errNoSource) || len(ps) != 0 {
+					t.Fatalf("read at %q, %v", got, err)
+				}
+				return
+			}
+			if err != nil || strings.Join(got, " ") != c.want {
+				t.Fatalf("read at %q, %v; want %s", got, err, c.want)
+			}
+			if public != (c.origins != "") {
+				t.Errorf("of another registry: %v", public)
+			}
+		})
+	}
+}
+
 // The rule itself, for the names a stand-in cannot carry.
 func TestSourceOfAnArtifact(t *testing.T) {
-	child := map[string]string{"docker.io": "proxy-dockerhub", "ghcr.io": "proxy-ghcr", "parent.example.org": "", xpkgName: ""}
-	ends := map[string]string{"docker.io": "http://parent.example.org:5000/v2", "ghcr.io": "http://parent.example.org:5000", xpkgName: "https://" + xpkgName}
+	child := map[string]string{"docker.io": "proxy-dockerhub", "quay.io": "proxy-quay", "ghcr.io": "proxy-ghcr", "parent.example.org": "", xpkgName: ""}
 	art := func(kind, path, source string) release.Artifact {
 		return release.Artifact{Kind: kind, Path: path, Source: source}
 	}
-	direct := func(path, source string) release.Artifact {
-		return release.Artifact{Kind: "image", Path: path, Source: source, Fetch: release.FetchOrigin, SizeMiB: 900}
-	}
-	ours := map[string]string{"docker.io": "https://" + fluxsource.ParentRegistry, "ghcr.io": "https://" + fluxsource.ParentRegistry}
 	for name, c := range map[string]struct {
-		from      string
-		projects  map[string]string
-		endpoints map[string]string
-		a         release.Artifact
-		want      string // empty: refused
+		from  string
+		login string // of ghcr.io
+		a     release.Artifact
+		want  string // the places in their order, empty: refused
 	}{
-		"first-party":                            {"ghcr.io", child, ends, art("image", "openova-io/openova/api", ""), "https://ghcr.io/openova-io/openova/api"},
-		"proxied":                                {"ghcr.io", child, ends, art("image", "proxy-dockerhub/library/nginx", ""), "http://parent.example.org:5000/proxy-dockerhub/library/nginx"},
-		"xpkg at its own registry":               {"ghcr.io", child, ends, art("xpkg", "proxy-xpkg/upbound/p", ""), "https://" + xpkgName + "/upbound/p"},
-		"tofu provider, former path":             {"ghcr.io", child, ends, art("tofu-provider", "tofu-providers/hashicorp/random", ""), "https://ghcr.io/openova-io/tofu-providers/hashicorp/random"},
-		"tofu provider":                          {"ghcr.io", child, ends, art("tofu-provider", "openova-io/tofu-providers/hashicorp/random", ""), "https://ghcr.io/openova-io/tofu-providers/hashicorp/random"},
-		"recorded source":                        {"ghcr.io", child, ends, art("image", "nvidia/x", "nvcr.io"), "https://nvcr.io/nvidia/x"},
-		"ghcr.io without endpoint":               {"ghcr.io", child, nil, art("image", "proxy-ghcr/team/x", ""), "https://ghcr.io/team/x"},
-		"no endpoint":                            {"ghcr.io", child, nil, art("image", "proxy-dockerhub/library/nginx", ""), ""},
-		"no source":                              {"ghcr.io", child, ends, art("image", "nvidia/x", ""), ""},
-		"parent, tofu provider":                  {"parent.example.org", child, nil, art("tofu-provider", "openova-io/tofu-providers/hashicorp/random", ""), "https://parent.example.org/openova-io/tofu-providers/hashicorp/random"},
-		"parent, former path":                    {"parent.example.org", child, nil, art("tofu-provider", "tofu-providers/hashicorp/random", ""), "https://parent.example.org/tofu-providers/hashicorp/random"},
-		"parent, recorded source":                {"parent.example.org", child, nil, art("image", "nvidia/x", "nvcr.io"), "https://parent.example.org/nvidia/x"},
-		"parent, not in the map":                 {"other.example.org", child, nil, art("image", "proxy-dockerhub/library/nginx", ""), "https://other.example.org/proxy-dockerhub/library/nginx"},
-		"at its origin alone":                    {"ghcr.io", child, ours, direct("proxy-dockerhub/team/big", "registry-1.docker.io"), "https://registry-1.docker.io/team/big"},
-		"at its origin alone, no project":        {"ghcr.io", child, ours, direct("nvidia/big", "nvcr.io"), "https://nvcr.io/nvidia/big"},
-		"at its origin alone, from the parent":   {fluxsource.ParentRegistry, child, ours, direct("proxy-ghcr/team/big", "ghcr.io"), "https://ghcr.io/team/big"},
-		"at its origin alone, no projects":       {fluxsource.ParentRegistry, nil, nil, direct("proxy-ghcr/team/big", "ghcr.io"), ""},
-		"at its origin alone, an installation's": {"other.example.org", child, nil, direct("proxy-ghcr/team/big", "ghcr.io"), "https://other.example.org/proxy-ghcr/team/big"},
-		"no project is its neighbour":            {"ghcr.io", child, ends, art("image", "proxy-dockerhub2/x", "third.example.org"), "https://third.example.org/proxy-dockerhub2/x"},
+		"first-party":                 {"ghcr.io", "", art("image", "openova-io/openova/api", ""), "https://ghcr.io/openova-io/openova/api"},
+		"docker.io has two places":    {"ghcr.io", "", art("image", "proxy-dockerhub/library/nginx", ""), "https://registry-1.docker.io/library/nginx https://mirror.gcr.io/library/nginx"},
+		"a recorded mirror":           {"ghcr.io", "", art("image", "proxy-quay/team/x", "parent.example.org"), "https://quay.io/team/x"},
+		"xpkg at its own registry":    {"ghcr.io", "", art("xpkg", "proxy-xpkg/upbound/p", ""), "https://" + xpkgName + "/upbound/p"},
+		"tofu provider, former path":  {"ghcr.io", "", art("tofu-provider", "tofu-providers/hashicorp/random", ""), "https://ghcr.io/openova-io/tofu-providers/hashicorp/random"},
+		"tofu provider":               {"ghcr.io", "", art("tofu-provider", "openova-io/tofu-providers/hashicorp/random", ""), "https://ghcr.io/openova-io/tofu-providers/hashicorp/random"},
+		"recorded source":             {"ghcr.io", "", art("image", "nvidia/x", "nvcr.io"), "https://nvcr.io/nvidia/x"},
+		"another's image on ghcr.io":  {"ghcr.io", "", art("image", "proxy-ghcr/team/x", ""), "https://ghcr.io/team/x"},
+		"no source":                   {"ghcr.io", "", art("image", "nvidia/x", ""), ""},
+		"parent, first-party":         {"parent.example.org", "", art("image", "openova-io/openova/api", ""), "https://parent.example.org/openova-io/openova/api"},
+		"parent, tofu provider":       {"parent.example.org", "", art("tofu-provider", "openova-io/tofu-providers/hashicorp/random", ""), "https://parent.example.org/openova-io/tofu-providers/hashicorp/random"},
+		"parent, former path":         {"parent.example.org", "", art("tofu-provider", "tofu-providers/hashicorp/random", ""), "https://parent.example.org/tofu-providers/hashicorp/random"},
+		"parent, recorded source":     {"parent.example.org", "", art("image", "nvidia/x", "nvcr.io"), "https://nvcr.io/nvidia/x"},
+		"parent, another's image":     {"parent.example.org", "", art("image", "proxy-quay/team/x", ""), "https://quay.io/team/x"},
+		"parent, ours, no login":      {"parent.example.org", "", art("image", "proxy-ghcr/openova-io/x", ""), "https://parent.example.org/proxy-ghcr/openova-io/x"},
+		"parent, ours, with a login":  {"parent.example.org", "x", art("image", "proxy-ghcr/openova-io/x", ""), "https://ghcr.io/openova-io/x https://parent.example.org/proxy-ghcr/openova-io/x"},
+		"no project is its neighbour": {"ghcr.io", "", art("image", "proxy-dockerhub2/x", "third.example.org"), "https://third.example.org/proxy-dockerhub2/x"},
+		// An image the release says to fetch at its origin: never at the parent.
+		"at its origin":                          {"ghcr.io", "", direct("proxy-dockerhub/team/big", "registry-1.docker.io"), "https://registry-1.docker.io/team/big https://mirror.gcr.io/team/big"},
+		"at its origin, no project":              {"ghcr.io", "", direct("nvidia/big", "nvcr.io"), "https://nvcr.io/nvidia/big"},
+		"at its origin, from the parent":         {fluxsource.ParentRegistry, "", direct("proxy-ghcr/team/big", "ghcr.io"), "https://ghcr.io/team/big"},
+		"at its origin, ours, from the parent":   {fluxsource.ParentRegistry, "", direct("proxy-ghcr/openova-io/big", "ghcr.io"), "https://ghcr.io/openova-io/big"},
+		"at its origin, ours, with a login":      {fluxsource.ParentRegistry, "x", direct("proxy-ghcr/openova-io/big", "ghcr.io"), "https://ghcr.io/openova-io/big"},
+		"at its origin, an installation's":       {"other.example.org", "", direct("proxy-ghcr/team/big", "ghcr.io"), "https://ghcr.io/team/big"},
+		"at its origin, ours, an installation's": {"other.example.org", "", direct("proxy-ghcr/openova-io/big", "ghcr.io"), "https://other.example.org/proxy-ghcr/openova-io/big"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			from, err := newRegistry(c.from, "https", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg := config{proxyProjects: jsonOf(t, c.projects), originEndpoints: jsonOf(t, c.endpoints), xpkgPath: "proxy-xpkg"}
-			s, err := cfg.sourceRule(from, nil, io.Discard)
+			s, err := config{proxyProjects: jsonOf(t, child), xpkgPath: "proxy-xpkg"}.sourceRule(from, map[string]string{"ghcr.io": c.login})
 			if err != nil {
 				t.Fatal(err)
 			}
-			r, repo, err := s.of(c.a, from, relPath)
+			ps, _, err := s.of(c.a, from, relPath)
+			got := []string{}
+			for _, p := range ps {
+				got = append(got, p.reg.scheme+"://"+p.String())
+			}
 			if c.want == "" {
 				if !errors.Is(err, errNoSource) {
-					t.Fatalf("read at %v/%s, %v", r, repo, err)
+					t.Fatalf("read at %q, %v", got, err)
 				}
 				return
 			}
-			if err != nil || r.scheme+"://"+r.host+"/"+repo != c.want {
-				t.Fatalf("read at %v/%s, %v; want %s", r, repo, err, c.want)
+			if err != nil || strings.Join(got, " ") != c.want {
+				t.Fatalf("read at %q, %v; want %s", got, err, c.want)
 			}
 		})
 	}
 }
 
-// The login of a host goes to that host over https and nowhere else, and only a
-// registry that stands for another is waited for.
+// The login of a host goes to that host over https and nowhere else.
 func TestASourceGetsItsOwnLogin(t *testing.T) {
 	from, err := newRegistry("ghcr.io", "https", "", "origin")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := config{proxyProjects: `{"ghcr.io":"proxy-ghcr"}`}.sourceRule(from, map[string]string{"ghcr.io": "origin", "parent.example.org": "parent"}, io.Discard)
+	s, err := config{proxyProjects: `{"ghcr.io":"proxy-ghcr"}`}.sourceRule(from, map[string]string{"ghcr.io": "origin", "parent.example.org": "parent"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]string{}
 	for _, at := range []string{"https://ghcr.io", "http://ghcr.io", "https://parent.example.org", "http://parent.example.org", "https://nvcr.io"} {
-		r, err := s.at(at, "nvcr.io")
+		r, err := s.registry(at)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if again, _ := s.at(at, "nvcr.io"); again != r {
+		if again, _ := s.registry(at); again != r {
 			t.Errorf("%s has two registries", at)
-		}
-		if (r.fill != nil) != (at != "https://ghcr.io" && at != "https://nvcr.io") {
-			t.Errorf("%s is waited for: %t", at, r.fill != nil)
 		}
 		got[at] = r.login
 	}
@@ -424,18 +478,20 @@ func TestRefusesAWrongSourceFlag(t *testing.T) {
 	}
 	for _, c := range []config{
 		{proxyProjects: "docker.io"},
-		{proxyProjects: `{"docker.io":"p"}`, originEndpoints: `{"docker.io":"parent.example.org"}`},
-		{proxyProjects: `{"docker.io":"p"}`, originEndpoints: `{"docker.io":"https://parent.example.org/team"}`},
-		{proxyProjects: `{"docker.io":"p"}`, originEndpoints: `{"docker.io":"https://name:word@parent.example.org"}`},
+		{proxyProjects: `{"docker.io":"p"}`, publicOrigins: `{"docker.io":["parent.example.org"]}`},
+		{proxyProjects: `{"docker.io":"p"}`, publicOrigins: `{"docker.io":["https://parent.example.org/team"]}`},
+		{proxyProjects: `{"docker.io":"p"}`, publicOrigins: `{"docker.io":["https://name:word@parent.example.org"]}`},
 	} {
-		if _, err := c.sourceRule(from, nil, io.Discard); err == nil || strings.Contains(err.Error(), "name:word") {
+		if _, err := c.sourceRule(from, nil); err == nil || strings.Contains(err.Error(), "name:word") {
 			t.Errorf("%+v: %v", c, err)
 		}
 	}
 	base := []string{"--version", version, "--to", "r.example.org", "--release-path", relPath}
 	for _, more := range [][]string{
 		{"--verify-only", "--proxy-projects", "{}"},
-		{"--from", "ghcr.io", "--origin-endpoints", "{}"},
+		{"--from", "ghcr.io", "--public-origins", "{}"},
+		{"--from", "ghcr.io", "--whole", "f"},
+		{"--verify-only", "--platforms", "linux/amd64"},
 		{"--from", "ghcr.io", "--xpkg-path", "proxy-xpkg"},
 	} {
 		if _, err := parse(append(slices.Clone(base), more...), io.Discard); err == nil {

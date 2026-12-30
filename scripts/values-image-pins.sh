@@ -11,7 +11,7 @@
 #   no digest:                                           no ref (not a pin, as the warm-up always had it)
 #   neither a tag: nor a digest:                         an error naming file, line and repository
 # A digest is the reference whenever the block has one, the tree's rule for a tag with a digest:
-# cutover step 03 turns name:tag@digest into name@digest before skopeo, which refuses a ref with
+# the cutover's harbor-prewarm turns name:tag@digest into name@digest before skopeo, which refuses a ref with
 # both (#4955, normalize_ref of 03-harbor-prewarm-job.yaml; containerd pulls such a ref by its
 # digest); tools/guards/cmd/image-path (splitRef) probes it by the digest.
 #

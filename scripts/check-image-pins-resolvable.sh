@@ -9,10 +9,10 @@
 # referenced tag is not actually servable by the registry the target cluster is
 # ALLOWED to use — and nothing notices:
 #
-#   • Post-cutover Sovereign (the #5640 shape, seen live 2026-08-03): step-04
-#     pivots node containerd to the local Harbor and step-06 repoints every
+#   • Post-cutover Sovereign (the #5640 shape, live 2026-08-03): registry-pivot
+#     pivots node containerd to the local Harbor and helmrepository-patches repoints every
 #     HelmRepository at it, so the local Harbor is the ONLY registry that
-#     matters. `harbor-prewarm` (cutover step-03) mirrors the catalog AS OF
+#     matters. `harbor-prewarm` (a cutover step) mirrors the catalog AS OF
 #     cutover; nothing mirrors anything published afterwards.
 #         /v2/openova-io/openova/catalyst-ui/tags/list -> {"tags":["fad88bd"]}
 #         d674a94 -> 404   (today's pin)      fad88bd -> 200  (CONTROL)
@@ -48,7 +48,7 @@
 # HOST MAPPING. When --registry names a Sovereign Harbor, an upstream
 # `ghcr.io/openova-io/<path>` reference is probed at `<path>` — the host-drop
 # destination `offlinemirror_local_paths` (platform/self-sovereign-cutover/
-# chart/templates/03a-offline-mirror-resolver.yaml) derives and step-06/07 pivot
+# chart/templates/03a-offline-mirror-resolver.yaml) derives and the cutover pivots
 # the workload refs onto. One rule, same as the chart.
 
 set -uo pipefail

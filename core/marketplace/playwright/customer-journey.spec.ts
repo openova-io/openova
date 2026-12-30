@@ -11,7 +11,7 @@
 //   04 voucher input visible on /redeem
 //   05 voucher redeem-preview shows credit
 //   06 signup email input + button (/checkout sign-in surface)
-//   07 subdomain picker shows omani.homes pool (/addons)
+//   07 subdomain picker offers the domains of the installation (/addons)
 //   08 terms / continuation gate accept (cart-CTA on /apps becomes active)
 //   09 PIN field appears after Send-code submit
 //   10 (mocked) PIN verify → session
@@ -36,7 +36,7 @@
 // READ-ONLY against clusters: no kubectl, no chart bumps, no Pod ops.
 
 import { test, expect, type Page } from '@playwright/test'
-import { stubOffer } from './offer-stub'
+import { stubOffer, stubPoolDomains } from './offer-stub'
 
 // ────────────────────────────────────────────────────────────────────────
 // Fixture: register `page.route()` mocks for every backend the marketplace
@@ -157,6 +157,7 @@ async function installMocks(page: Page): Promise<MockState> {
   )
 
   // /api/tenant/check-slug/:slug — subdomain availability (step 07).
+  await stubPoolDomains(page, ['homes.example', 'trade.example'])
   await page.route('**/api/tenant/check-slug/**', (route) =>
     route.fulfill({
       status: 200,
@@ -285,7 +286,7 @@ async function seedCart(page: Page, overrides?: Partial<Record<string, unknown>>
     orgName: 'Demo Co',
     subdomain: 'demo-co',
     email: 'demo@example.com',
-    tld: 'omani.homes',
+    tld: 'homes.example',
     agents: [],
     ...overrides,
   }
@@ -427,17 +428,15 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
     await expect(page.getByRole('button', { name: /Send sign-in code/i })).toBeVisible()
   })
 
-  test('07 subdomain picker shows omani.homes pool', async ({ page }) => {
+  test('07 subdomain picker offers the domains of the installation', async ({ page }) => {
     await page.goto('/addons')
-    // The TLD <select> options are the 4-domain pool from AddonsStep.svelte.
+    // The options are what the installation answers, not a list in the page.
     const tldSelect = page.locator('select.domain-tld')
     await expect(tldSelect).toBeVisible({ timeout: 10_000 })
     const optionValues = await tldSelect.locator('option').evaluateAll((opts) =>
       opts.map((o) => (o as HTMLOptionElement).value)
     )
-    expect(optionValues, 'omani.homes is in the subdomain pool').toContain('omani.homes')
-    // Pool size guard: the four canonical TLDs are present.
-    expect(optionValues.sort()).toEqual(['omani.homes', 'omani.rest', 'omani.trade', 'omani.works'])
+    expect(optionValues).toEqual(['homes.example', 'trade.example'])
   })
 
   test('08 terms / continuation gate accept (Continue CTA active after app selected)', async ({ page }) => {

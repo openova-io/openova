@@ -1,0 +1,75 @@
+# The pod template of the DaemonSet form of dnsdist (dnsdist.hostPortMode), as
+# the chart renders it at its defaults. tests/full-node-render.sh, F6, holds it.
+metadata:
+  labels:
+    app.kubernetes.io/name: dnsdist
+    app.kubernetes.io/instance: powerdns
+    app.kubernetes.io/component: query-frontend
+    catalyst.openova.io/blueprint: bp-powerdns
+  annotations:
+    checksum/config: c9b970c8880a0c6b11650b3815caac36a08c96bd96d12b7816f30d998acc70a0
+spec:
+  priorityClassName: system-node-critical
+  tolerations:
+    - operator: Exists
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 953
+    runAsGroup: 953
+    fsGroup: 953
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: dnsdist
+      image: "docker.io/powerdns/dnsdist-19:1.9.14"
+      imagePullPolicy: IfNotPresent
+      args:
+        - --supervised
+        - --config=/etc/dnsdist/dnsdist.conf
+      ports:
+        - name: dns-udp
+          containerPort: 53
+          hostPort: 53
+          protocol: UDP
+        - name: dns-tcp
+          containerPort: 53
+          hostPort: 53
+          protocol: TCP
+      livenessProbe:
+        tcpSocket:
+          port: dns-tcp
+        failureThreshold: 3
+        initialDelaySeconds: 10
+        periodSeconds: 20
+        timeoutSeconds: 3
+      readinessProbe:
+        tcpSocket:
+          port: dns-tcp
+        failureThreshold: 3
+        initialDelaySeconds: 2
+        periodSeconds: 10
+        timeoutSeconds: 3
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_BIND_SERVICE
+      resources:
+        limits:
+          cpu: 250m
+          memory: 256Mi
+        requests:
+          cpu: 50m
+          memory: 64Mi
+      volumeMounts:
+        - name: config
+          mountPath: /etc/dnsdist
+          readOnly: true
+  volumes:
+    - name: config
+      configMap:
+        name: dnsdist-config

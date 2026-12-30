@@ -27,7 +27,7 @@
 #   so it is fast (<30s) and flake-free. The two allowed globs are read
 #   VERBATIM from the policy values so this guard can never drift from the
 #   policy it enforces. A small, explicit allowlist covers the genuinely
-#   legitimate non-proxy images (the cutover steps 01-04 that run BEFORE
+#   legitimate non-proxy images (the cutover steps up to registry-pivot, which run BEFORE
 #   the local Harbor proxy exists, and Helm templated `{{...}}` placeholders
 #   that are not real refs).
 #
@@ -77,7 +77,7 @@ fi
 echo "[proxy-images] allowed globs (from $POLICY_VALUES): ${ALLOWED_GLOBS[*]}"
 
 # ── Explicit allowlist for legitimate non-proxy images.
-#   - The cutover steps 01-04 use upstream-public images BY DESIGN (they run
+#   - The cutover steps up to registry-pivot use upstream-public images BY DESIGN (they run
 #     BEFORE the local Harbor proxy + containerd registries.yaml v2 exist).
 #     Those step PodSpecs live in ConfigMaps and are stamped post-handover;
 #     the harbor-proxy-pull policy excludes the `catalyst` cutover namespace.

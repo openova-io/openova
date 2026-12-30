@@ -70,11 +70,6 @@ const sovMailboxNamespace, sovMailboxSecret = "platform", "stalwart-sovereign-co
 
 var sovMailboxKeys = []string{"address", "user", "password", "imap-host", "imap-service", "imap-port"}
 
-// storefrontDefaultTLD is the parent domain the storefront preselects
-// (DEFAULT_TLD, core/marketplace/src/lib/cart.ts). The tenant service puts an
-// Organization whose choice it does not serve on the Sovereign's own pool.
-const storefrontDefaultTLD = "omani.rest"
-
 // onboardWaits are the time limits of the journey.
 type onboardWaits struct {
 	mail, ready, price, gone time.Duration // the longest waits
@@ -411,8 +406,13 @@ func (o onboarding) journey(ctx context.Context, cc *CheckContext, rec StepRecor
 		if pv.CreditOMR != credit {
 			return fmt.Errorf("the voucher preview shows a credit of %d OMR, issued %d", pv.CreditOMR, credit)
 		}
+		domains, err := sf.PoolDomains(ctx)
+		if err != nil {
+			return err
+		}
+		ev["offered_domains"] = domains
 		org, err := sf.CreateOrg(ctx, storefront.OrgRequest{Slug: res.OrgSlug, Name: "Acceptance " + tag, PlanID: plan.ID,
-			Apps: []string{app.ID}, Addons: []string{}, PackageSKU: res.PackageSKU, ParentDomain: storefrontDefaultTLD,
+			Apps: []string{app.ID}, Addons: []string{}, PackageSKU: res.PackageSKU, ParentDomain: domains[0],
 			AppConfigs: map[string]map[string]any{}, DeferLaunch: true})
 		if err != nil {
 			return err
@@ -426,6 +426,9 @@ func (o onboarding) journey(ctx context.Context, cc *CheckContext, rec StepRecor
 		}
 		res.OrgID, res.ParentDomain = org.ID, org.ParentDomain
 		ev["org_id"], ev["org_slug"], ev["parent_domain"] = org.ID, res.OrgSlug, org.ParentDomain
+		if org.ParentDomain != domains[0] {
+			return fmt.Errorf("the address was ordered under %q and the Organization was made under %q", domains[0], org.ParentDomain)
+		}
 		co, err := sf.Checkout(ctx, storefront.CheckoutRequest{PlanID: plan.ID, Apps: []string{app.ID}, Addons: []string{},
 			PackageSKU: res.PackageSKU, Topology: "single-region", OverageMode: "capped", TenantID: org.ID, PromoCode: st.voucher})
 		if err != nil {

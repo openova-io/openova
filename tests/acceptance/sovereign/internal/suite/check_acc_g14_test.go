@@ -47,8 +47,12 @@ func (f *g14Cluster) kubectl(r kube.Region, _ context.Context, stdin io.Reader, 
 		if f.defect == "no image" {
 			agent = `{"name": "OTHER", "value": "x"}`
 		}
+		pull := `, {"name": "ACCESS_SESSION_PULL_SECRETS", "value": "first,ghcr-pull"}`
+		if f.defect == "no pull secret" {
+			pull = ""
+		}
 		return []byte(`{"spec": {"template": {"spec": {"containers": [{"name": "sidecar", "env": [{"name": "ACCESS_IMAGE_AGENT", "value": "registry.example/wrong"}]},
-			{"name": "controller", "env": [{"name": "ACCESS_IMAGE_GUACD", "value": "registry.example/guacd@sha256:b"}, ` + agent + `]}]}}}}`), nil
+			{"name": "controller", "env": [{"name": "ACCESS_IMAGE_GUACD", "value": "registry.example/guacd@sha256:b"}, ` + agent + pull + `]}]}}}}`), nil
 	case strings.Contains(cmd, " get secrets -o jsonpath="):
 		out := ""
 		if strings.HasPrefix(cmd, "-n guacamole ") {
@@ -107,6 +111,7 @@ func TestAccG14Check(t *testing.T) {
 		"":                       "",
 		"no grant":               `ACC-G14.2: the controller may not create pods in namespace guacamole 10s after the Role was bound (can-i: "no")`,
 		"no image":               "ACC-G14.2: the container controller of the Deployment guacamole/access-controller has no ACCESS_IMAGE_AGENT",
+		"no pull secret":         "ACC-G14.2: the container controller of the Deployment guacamole/access-controller has ACCESS_SESSION_PULL_SECRETS [], without ghcr-pull",
 		"session refused":        "ACC-G14.2: the pod guacamole/acc-g14-",
 		"default account mounts": "ACC-G14.3: the pod guacamole/acc-g14-",
 		"any namespace mounts":   "ACC-G14.4: the pod acc-g14-",
@@ -125,7 +130,7 @@ func TestAccG14Check(t *testing.T) {
 			}
 		}
 		calls := strings.Join(f.calls, "\n")
-		steps := map[string]int{"": 5, "no grant": 2, "no image": 2, "session refused": 2}
+		steps := map[string]int{"": 5, "no grant": 2, "no image": 2, "no pull secret": 2, "session refused": 2}
 		if n, ok := steps[defect]; ok && len(r.run.Steps) != n {
 			t.Errorf("%q: want %d steps, got %d: %v", defect, n, len(r.run.Steps), failed)
 		}
@@ -170,7 +175,7 @@ func TestAccG14Check(t *testing.T) {
 				own = name
 			}
 		}
-		for part, want := range map[string]int{"image: registry.example/guacd@sha256:b\n": 2, "image: registry.example/agent@sha256:a\n": 2,
+		for part, want := range map[string]int{"imagePullSecrets:\n    - name: ghcr-pull\n": 2, "image: registry.example/guacd@sha256:b\n": 2, "image: registry.example/agent@sha256:a\n": 2,
 			"kind: SecretProviderClass\nmetadata:\n  name: " + own + "\n": 2, "secretProviderClass: " + own + "\n": 3} {
 			if n := strings.Count(all, part); n != want {
 				t.Errorf("the created objects hold %q %d times, want %d:\n%s", part, n, want, all)
