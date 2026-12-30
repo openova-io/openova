@@ -73,7 +73,8 @@ type holding struct{ name, of, what string }
 //
 // What cannot be read counts as held: beside an Application whose objects are
 // known neither by an inventory nor by the mark of its Blueprint
-// (InstallableField) nothing is written. The check runs on a change too, because
+// (InstallableField), and beside an Application file that does not parse,
+// nothing is written. The check runs on a change too, because
 // a person may have given a name to something else since.
 //
 // Inside the project only a new release of a name that stands is refused: two
@@ -85,7 +86,7 @@ func nameRefusal(ctx context.Context, d intent.Deps, org, project, create, name 
 	if create != "" && !newName.MatchString(name) {
 		return refused, fmt.Sprintf("%q is not a name an agent may give: 1 to 40 small letters, digits and hyphens, a letter first and no hyphen last", name), nil
 	}
-	apps, releases, err := running(ctx, d, org)
+	apps, releases, broken, err := running(ctx, d, org)
 	if err != nil {
 		return "", "", err
 	}
@@ -96,6 +97,10 @@ func nameRefusal(ctx context.Context, d intent.Deps, org, project, create, name 
 	}
 	unread := func(what, why string) (string, string, error) {
 		return refused, fmt.Sprintf("the names of the objects of %s cannot be told now (%s), so each name counts as taken; ask again once it is installed, or ask a person", what, why), nil
+	}
+
+	if len(broken) > 0 {
+		return unread("the Application file "+strings.Join(broken, ", "), "it does not parse")
 	}
 
 	mine := objectNames(name)
@@ -162,27 +167,28 @@ func nameRefusal(ctx context.Context, d intent.Deps, org, project, create, name 
 }
 
 // running is what org runs: its Applications by name, the file in Git, the
-// live object or both, and its releases in every region that the cache reads. A
+// live object or both, its releases in every region that the cache reads, and
+// the paths of the Application files that do not parse (broken). A
 // region whose releases it has not read yet can hold one without an Application
 // that nothing else tells of, so then there is no answer (intent.ErrNotReady).
-func running(ctx context.Context, d intent.Deps, org string) (apps map[string][]*unstructured.Unstructured, releases []*unstructured.Unstructured, err error) {
+func running(ctx context.Context, d intent.Deps, org string) (apps map[string][]*unstructured.Unstructured, releases []*unstructured.Unstructured, broken []string, err error) {
 	lister, ok := d.Cache.(Lister)
 	if !ok {
-		return nil, nil, fmt.Errorf("%w: the cache cannot list what runs in the Organization", intent.ErrNotReady)
+		return nil, nil, nil, fmt.Errorf("%w: the cache cannot list what runs in the Organization", intent.ErrNotReady)
 	}
-	files, err := intent.Applications(ctx, d, org)
+	files, broken, err := intent.ApplicationFiles(ctx, d, org)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	live, lerr := lister.List(d.ClusterID, "application", org)
 	releases, rerr := releasesInto(lister, d.ClusterID, org)
 	if err := errors.Join(lerr, rerr); err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", intent.ErrNotReady, err)
+		return nil, nil, nil, fmt.Errorf("%w: %v", intent.ErrNotReady, err)
 	}
 	for _, region := range lister.Regions(d.ClusterID) {
 		more, err := releasesInto(lister, region, org)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: the releases of region %s are not read: %v", intent.ErrNotReady, region, err)
+			return nil, nil, nil, fmt.Errorf("%w: the releases of region %s are not read: %v", intent.ErrNotReady, region, err)
 		}
 		releases = append(releases, more...)
 	}
@@ -190,7 +196,7 @@ func running(ctx context.Context, d intent.Deps, org string) (apps map[string][]
 	for _, app := range append(files, live...) {
 		apps[app.GetName()] = append(apps[app.GetName()], app)
 	}
-	return apps, releases, nil
+	return apps, releases, broken, nil
 }
 
 // releasesInto are the HelmReleases of one cluster that lie in namespace org or

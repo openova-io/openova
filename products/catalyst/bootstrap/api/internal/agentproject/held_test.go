@@ -165,6 +165,25 @@ func TestWhatCannotBeReadIsTaken(t *testing.T) {
 	}
 }
 
+// TestABrokenFileIsTaken: an Application file that does not parse, whose
+// Application is not live, says no name; an agent installs and changes nothing
+// beside it, and the refusal names the file.
+func TestABrokenFileIsTaken(t *testing.T) {
+	r := newRig(t)
+	mine := app("web", "bp-wordpress", shopMark, nil)
+	r.put(t, mine, mine)
+	path := intent.ApplicationPath("wiki")
+	r.git.Put(intent.TenantRepo("acme"), path, []byte("metadata: {name: wiki\n"))
+	for method, call := range map[string][2]string{
+		http.MethodPost: {installPath, installOf("bp-wordpress", "web-new", "")},
+		http.MethodPut:  {installPath + "/web?namespace=acme", `{"parameters":{"replicas":2}}`},
+	} {
+		if code, out := r.call(agentFor("shop"), method, call[0], call[1]); code != http.StatusForbidden || out["error"] != "name-refused" || !strings.Contains(out["detail"], path) || r.calls != 0 {
+			t.Errorf("%s: %d %v, the route ran %d times; want 403 name-refused with %s", method, code, out, r.calls, path)
+		}
+	}
+}
+
 // TestANameTakenInAdvanceIsCheckedOnAChange: an agent has a server under a name
 // that a person's later install gives to its own database. From then on two
 // releases hold one server, and no change of the agent's reaches the route: its
