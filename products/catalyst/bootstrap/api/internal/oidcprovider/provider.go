@@ -93,6 +93,12 @@ type Provider struct {
 	// "catalyst-pin" by default.
 	ExpectedClientID string
 
+	// RedirectURI is the one address a code is sent to: the endpoint of
+	// Keycloak's broker for this client. /oidc/auth refuses a request with any
+	// other redirect_uri, compared character by character (RFC 9700, 4.1.3).
+	// Empty: every request is refused.
+	RedirectURI string
+
 	// ExpectedClientSecret is the static client_secret Keycloak's broker
 	// presents at /oidc/token. Read by main.go from the file
 	// client-secret of the Secret catalyst-pin-broker, which the chart
@@ -205,6 +211,12 @@ func (p *Provider) Auth(w http.ResponseWriter, r *http.Request) {
 	}
 	if redirectURI == "" {
 		http.Error(w, "missing redirect_uri", http.StatusBadRequest)
+		return
+	}
+	// Before anything is answered with a redirect, on every host: a person is
+	// sent only to the sign-in server, and only its address is carried on.
+	if redirectURI != p.RedirectURI {
+		http.Error(w, "invalid redirect_uri", http.StatusBadRequest)
 		return
 	}
 	_ = scope // openid is implied; we always return openid + email + groups claims

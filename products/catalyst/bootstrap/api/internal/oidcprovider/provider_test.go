@@ -25,6 +25,7 @@ func testProvider(issuer string) *Provider {
 	return &Provider{
 		IssuerURL:        issuer,
 		ExpectedClientID: "catalyst-pin",
+		RedirectURI:      testBack,
 		OrganizationConsole: func(host string) bool {
 			return host == testOrgHost
 		},
@@ -171,6 +172,54 @@ func TestAuth_BadParametersAreRefusedOnEachHost(t *testing.T) {
 				t.Errorf("%s ?%s: got %d %q, want 400 and no redirect", origin, q, code, loc)
 			}
 		}
+	}
+}
+
+// A code and the caller's state go to the registered address of the sign-in
+// server alone. Any other address is refused with no redirect on every host,
+// with a session and without one.
+func TestAuth_OnlyTheRegisteredRedirectURIIsAccepted(t *testing.T) {
+	request := func(back string) string {
+		q, _ := url.ParseQuery(authQuery())
+		q.Set("redirect_uri", back)
+		q.Set(ConsoleParam, testOrgHost)
+		return "/oidc/auth?" + q.Encode()
+	}
+	for _, origin := range []string{testAPI, testConsole, testOrg} {
+		p := testProvider(testAPI)
+		for _, back := range []string{
+			"https://evil.test/", "https://evil.test/realms/sovereign/broker/catalyst-pin/endpoint",
+			"https://auth.example.test.evil.test/realms/sovereign/broker/catalyst-pin/endpoint",
+			"https://auth.example.test@evil.test/realms/sovereign/broker/catalyst-pin/endpoint",
+			"//auth.example.test/realms/sovereign/broker/catalyst-pin/endpoint",
+			"http://auth.example.test/realms/sovereign/broker/catalyst-pin/endpoint",
+			"https://AUTH.example.test/realms/sovereign/broker/catalyst-pin/endpoint",
+			"https://auth.example.test:443/realms/sovereign/broker/catalyst-pin/endpoint",
+			"https://auth.example.test/realms/other/broker/catalyst-pin/endpoint",
+			testBack + "/", testBack + "?next=1", testBack + "#x", testBack + "/../../x", " " + testBack,
+			testConsole + "/auth/callback", "javascript:alert(1)", "%zz",
+		} {
+			for name, cookies := range map[string][]*http.Cookie{"with a session": {validSession()}, "without": nil} {
+				if code, loc := authAt(t, p, origin+request(back), cookies...); code != http.StatusBadRequest || loc != "" {
+					t.Errorf("%s, %s, redirect_uri %q: got %d %q, want 400 and no redirect", origin, name, back, code, loc)
+				}
+			}
+		}
+		held := 0
+		p.codes.Range(func(any, any) bool { held++; return true })
+		if held != 0 {
+			t.Errorf("%s: %d codes are held for refused requests", origin, held)
+		}
+		if _, loc := authAt(t, p, origin+request(testBack), validSession()); loc != "" {
+			assertCode(t, p, loc)
+		} else {
+			t.Errorf("%s: the registered address is refused", origin)
+		}
+	}
+	unset := testProvider(testAPI)
+	unset.RedirectURI = ""
+	if code, loc := authAt(t, unset, testConsole+request(testBack), validSession()); code != http.StatusBadRequest || loc != "" {
+		t.Errorf("no registered address: got %d %q, want 400", code, loc)
 	}
 }
 

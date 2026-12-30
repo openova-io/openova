@@ -601,6 +601,7 @@ func main() {
 			oidcProv = &oidcprovider.Provider{
 				IssuerURL:                issuerURL,
 				ExpectedClientID:         env("CATALYST_PIN_BROKER_CLIENT_ID", "catalyst-pin"),
+				RedirectURI:              auth.BrokerRedirectURI(env("CATALYST_PIN_BROKER_CLIENT_ID", "catalyst-pin")),
 				ExpectedClientSecret:     clientSecret,
 				Signer:                   signer,
 				SessionSubjectFromCookie: makeSessionValidator(signer, handler.SessionIssuer(), log),
