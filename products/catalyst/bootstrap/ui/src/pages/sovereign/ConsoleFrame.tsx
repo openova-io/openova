@@ -16,6 +16,7 @@ import { ThemeToggle } from '@/components/ThemeToggle'
 import { NotificationBell } from '@/shared/ui/notifications'
 import { ProfileMenu } from '@/widgets/auth/ProfileMenu'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
+import { useConsoleScope } from '@/shared/lib/useConsoleScope'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { ReadinessChip, OperationBanner } from '@/components/ReadinessChip'
 import { ConsoleFrameContext } from './consoleFrameContext'
@@ -41,6 +42,11 @@ export function ConsoleFrameChrome({
   // SovereignSidebar uses the sovereign-mode URLs (/dashboard, /apps, ...);
   // Sidebar carries the mother-side /provision/$id/* URLs.
   const isSovereign = DETECTED_MODE.mode === 'sovereign'
+  // The state of the installation is a sovereign-admin's: the server refuses
+  // the read to a member of an Organization. So a console asks for it only
+  // once it knows that the session is not an Organization's.
+  const { orgScoped, loading: scopeLoading } = useConsoleScope()
+  const readinessId = isSovereign && (scopeLoading || orgScoped) ? '' : deploymentId
   return (
     <div
       className="flex min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]"
@@ -68,9 +74,9 @@ export function ConsoleFrameChrome({
             className="flex shrink-0 items-center gap-3"
           >
             {headerRight}
-            {/* #3925 surface D — the readiness chip shows on every page once
-                a deploymentId is resolved. */}
-            {deploymentId ? <ReadinessChip deploymentId={deploymentId} /> : null}
+            {/* #3925 surface D — the readiness chip shows on every page of a
+                sovereign-admin once a deploymentId is resolved. */}
+            {readinessId ? <ReadinessChip deploymentId={readinessId} /> : null}
             <NotificationBell />
             <ThemeToggle />
             {/* #750 — the signed-in person's identity and sign-out. */}
@@ -79,7 +85,7 @@ export function ConsoleFrameChrome({
         </header>
         {/* #3925 surface D — operation-in-progress banner; renders null
             except in the `operation` phase. */}
-        {deploymentId ? <OperationBanner deploymentId={deploymentId} /> : null}
+        {readinessId ? <OperationBanner deploymentId={readinessId} /> : null}
         <main className="flex-1 p-8">{children}</main>
       </div>
     </div>
