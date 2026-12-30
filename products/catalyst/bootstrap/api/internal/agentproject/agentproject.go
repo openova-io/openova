@@ -8,6 +8,12 @@
 // Application that already runs to a project by setting the label in the
 // Application's file.
 //
+// The application-controller reads the same mark: the releases of a marked
+// Application take over no live object that they did not make
+// (spec.install and spec.upgrade disableTakeOwnership). So a name that no
+// Application and no release here tells of, that of an object from a plain
+// manifest, ends in a release that Helm refuses, and the object stays as it is.
+//
 // Gate wraps the two routes a limited agent may change state on
 // (agenttoken.MutationsAllowed):
 //
@@ -72,6 +78,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/projectmark"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
@@ -82,7 +89,7 @@ import (
 
 const (
 	// Label is the mark: the project an Application belongs to.
-	Label = "catalyst.openova.io/project"
+	Label = projectmark.Label
 	// Operation is the name of the audited operation: the audit type is
 	// operation-agent-application.
 	Operation = "agent-application"

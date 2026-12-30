@@ -182,6 +182,12 @@ type Inputs struct {
 	// Blueprint's `spec.manifests.helmRelease.disableWait`. Default false
 	// (byte-identical legacy shape for every chart that doesn't need it).
 	DisableWait bool
+
+	// DisableTakeOwnership stamps `install.disableTakeOwnership` and
+	// `upgrade.disableTakeOwnership`: Helm then refuses to take over a live
+	// object that this release did not make. Set for an Application of a
+	// project (projectmark). Default false (byte-identical).
+	DisableTakeOwnership bool
 }
 
 // Result is the per-region rendered manifest set.
@@ -400,11 +406,17 @@ spec:
     # post-install hook populates (#4246).
     disableWait: true
 {{- end }}
+{{- if .DisableTakeOwnership }}
+    disableTakeOwnership: true
+{{- end }}
     remediation:
       retries: 3
   upgrade:
 {{- if .DisableWait }}
     disableWait: true
+{{- end }}
+{{- if .DisableTakeOwnership }}
+    disableTakeOwnership: true
 {{- end }}
     remediation:
       retries: 3

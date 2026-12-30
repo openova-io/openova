@@ -201,6 +201,15 @@ type FanoutInputs struct {
 	// true) — exactly the class of chart that then times out.
 	DisableWait bool
 
+	// DisableTakeOwnership stamps `install.disableTakeOwnership` and
+	// `upgrade.disableTakeOwnership`. By default helm-controller lets a release
+	// take over every live object of a name it renders, whoever made it, and
+	// removes it with the release. With the field Helm refuses the install or
+	// the upgrade before it writes anything, unless the object carries the
+	// metadata of this very release. Set for an Application of a project
+	// (projectmark), whose name an agent may have given.
+	DisableTakeOwnership bool
+
 	// OwnerLabels — extra labels merged onto every HR. The
 	// reconciler typically passes org / env-type / app-uid here
 	// for traceability + cascade-delete (matches
@@ -481,10 +490,10 @@ func renderOneHR(in FanoutInputs, cluster, name string, contract TopologyContrac
 	}
 	// `unstructured` only accepts int64 for integers — an `int` here panics
 	// the DeepCopy the dynamic client performs on upsert.
-	if install := remediationBlock(in.DisableWait, in.InstallRetries); len(install) > 0 {
+	if install := actionBlock(in, in.InstallRetries); len(install) > 0 {
 		spec["install"] = install
 	}
-	if upgrade := remediationBlock(in.DisableWait, in.UpgradeRetries); len(upgrade) > 0 {
+	if upgrade := actionBlock(in, in.UpgradeRetries); len(upgrade) > 0 {
 		spec["upgrade"] = upgrade
 	}
 
@@ -563,14 +572,17 @@ func renderOneHR(in FanoutInputs, cluster, name string, contract TopologyContrac
 	return hr
 }
 
-// remediationBlock builds one `spec.install` / `spec.upgrade` map. Returns
-// an EMPTY map when neither knob is set, so the caller can omit the field
+// actionBlock builds one `spec.install` / `spec.upgrade` map. Returns
+// an EMPTY map when no knob is set, so the caller can omit the field
 // entirely and a caller that passes nothing gets no install/upgrade block,
 // as before #3988.
-func remediationBlock(disableWait bool, retries *int) map[string]interface{} {
+func actionBlock(in FanoutInputs, retries *int) map[string]interface{} {
 	block := map[string]interface{}{}
-	if disableWait {
+	if in.DisableWait {
 		block["disableWait"] = true
+	}
+	if in.DisableTakeOwnership {
+		block["disableTakeOwnership"] = true
 	}
 	if retries != nil {
 		// int64: `unstructured` rejects a bare int at DeepCopy time.
