@@ -189,6 +189,12 @@ type Inputs struct {
 	// renders neither.
 	OrgTenant *OrgTenantInputs
 
+	// AgentRuntime is the version and the chart source of the Organization's
+	// agent runtime, read from the installation's own release of the chart
+	// (org_agent_runtime.go); nil, on an installation without the agent
+	// platform, renders none.
+	AgentRuntime *AgentRuntimeInputs
+
 	// Offer is the committed offer, the document of the ConfigMap
 	// catalyst-system/commerce-offer the controller watches (offer_source.go).
 	// The plan's quota, its grow ceiling and its plan-cap figures are read
@@ -1697,8 +1703,9 @@ spec:
     # install (bp-kagent) runs in this namespace on the host and serves its API
     # on port 8083, Service kagent-controller (placement and a2aURLTemplate of
     # docs/ledger/plan/spikes/AIP-030.yaml). One rule per caller, port 8083
-    # only: catalyst-api, ops-records, and the agent substrate in ate-system,
-    # the callers rule measured by test T10 of that spike. The install's
+    # only: catalyst-api, ops-records, and the Substrate's egress gateway in
+    # ate-system, through which the agents call. The workers of every
+    # Organization run in ate-system too and are not admitted. The install's
     # Service is not global, so its callers are in this cluster and no
     # selector names the cluster label. The pods the vCluster syncs stay
     # closed to these callers: the organization fence (org-fence.yaml) denies
@@ -1708,9 +1715,7 @@ spec:
     - fromEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
-{{- if .Name }}
-            k8s:app.kubernetes.io/name: {{ .Name }}
-{{- end }}
+            k8s:{{ .LabelKey }}: {{ .LabelValue }}
       toPorts:
         - ports:
             - port: "{{ $.AgentRuntimeAPIPort }}"
@@ -1903,19 +1908,23 @@ var agentPlaneServices = []agentPlaneService{
 
 // agentRuntimeCaller is a workload outside the Organization that may call the
 // API of its agent runtime install: the pods of Namespace with the label
-// app.kubernetes.io/name Name, or every pod of Namespace when Name is empty.
-type agentRuntimeCaller struct{ Namespace, Name string }
+// LabelKey LabelValue. Never a whole namespace.
+type agentRuntimeCaller struct{ Namespace, LabelKey, LabelValue string }
 
-// agentRuntimeCallers are the callers of the values of bp-kagent
-// (catalyst-api and ops-records) and the agent substrate's namespace
-// ate-system, the shape test T10 of spike AIP-030 measured
-// (docs/ledger/plan/spikes/AIP-030.md). agentRuntimeAPIPort is the port of
-// the install's API, from a2aURLTemplate of docs/ledger/plan/spikes/AIP-030.yaml.
-var agentRuntimeCallers = []agentRuntimeCaller{
-	{Namespace: "catalyst-system", Name: "catalyst-api"},
-	{Namespace: "ops-records", Name: "ops-records"},
-	{Namespace: "ate-system"},
+// agentRuntimePlatformCallers are the callers the release of bp-kagent is
+// given as its value callers (org_agent_runtime.go).
+var agentRuntimePlatformCallers = []agentRuntimeCaller{
+	{Namespace: "catalyst-system", LabelKey: "app.kubernetes.io/name", LabelValue: "catalyst-api"},
+	{Namespace: "ops-records", LabelKey: "app.kubernetes.io/name", LabelValue: "ops-records"},
 }
+
+// agentRuntimeCallers are those and the Substrate's egress gateway, which
+// carries the agents' own calls and which the chart admits by itself. The
+// workers of every Organization run in the gateway's namespace, so the rule
+// names the gateway, not the namespace. agentRuntimeAPIPort is the port of
+// the install's API, from a2aURLTemplate of docs/ledger/plan/spikes/AIP-030.yaml.
+var agentRuntimeCallers = append(append([]agentRuntimeCaller(nil), agentRuntimePlatformCallers...),
+	agentRuntimeCaller{Namespace: agentSubstrateNamespace, LabelKey: "app", LabelValue: "atenet-egress"})
 
 const agentRuntimeAPIPort = 8083
 
@@ -2564,11 +2573,15 @@ type renderView struct {
 	HostAppsResources []string
 	// HomeHostAppsResources (CTL-208) is the home region's host-apps index
 	// when the Organization carries the per-Organization substrate:
-	// HostAppsResources plus bp-keycloak.yaml and certificate.yaml.
+	// HostAppsResources plus bp-keycloak.yaml and certificate.yaml, and
+	// bp-kagent.yaml when Inputs.AgentRuntime is set.
 	HomeHostAppsResources []string
 	// Tenant (CTL-208) is the per-Organization substrate's view; nil unless
 	// Inputs.OrgTenant is set (org_tenant.go).
 	Tenant *orgTenantView
+	// Runtime is the agent runtime's release, nil unless
+	// Inputs.AgentRuntime is set (org_agent_runtime.go).
+	Runtime *agentRuntimeView
 	// ResourceQuotaName / LimitRangeName carry BoundaryResourceQuotaName /
 	// BoundaryLimitRangeName into the boundary templates so the rendered object
 	// names and the controller's postcondition readback (#5395) cannot drift
@@ -2933,6 +2946,10 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// CTL-208 — the per-Organization Keycloak and Certificate, home region
 	// only: added after the baseline copy so no other region gets them.
 	if err := addOrgTenant(files, &view, in); err != nil {
+		return nil, err
+	}
+	// The Organization's agent runtime, home region only for the same reason.
+	if err := addAgentRuntime(files, &view, in); err != nil {
 		return nil, err
 	}
 	files["vcluster/"+kubeconfigMirrorDoc] = kubeconfigMirrorTemplate

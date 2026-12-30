@@ -131,7 +131,11 @@ func isVClusterControlPlane(labels, annotations map[string]string) bool {
 //     oidc-gate Deployment stamps (its pod template carries no instance label);
 //   - cnpg.io/cluster ending in -newapi-pg — the CNPG operator labels the
 //     bp-newapi database pods and PVCs with the Cluster name the chart fixes
-//     as <fullname>-newapi-pg and propagates no Helm label to them.
+//     as <fullname>-newapi-pg and propagates no Helm label to them;
+//   - the agent runtime, bp-kagent, whose release name carries the
+//     Organization's slug: catalyst.openova.io/blueprint = bp-kagent on its
+//     controller and on its database's pods, and cnpg.io/cluster =
+//     bp-kagent-postgres on the database's PVCs.
 //
 // bp-wordpress-tenant and bp-stalwart-tenant are the customer's purchase and
 // stay metered, as does anything else a customer installs from the catalog —
@@ -145,6 +149,9 @@ const (
 	nameLabel         = "app.kubernetes.io/name"
 	cnpgClusterLabel  = "cnpg.io/cluster"
 	newapiCNPGSuffix  = "-newapi-pg"
+	blueprintLabel    = "catalyst.openova.io/blueprint"
+	kagentBlueprint   = "bp-kagent"
+	kagentCNPGCluster = "bp-kagent-postgres"
 	oidcGateChartName = "bp-oidc-gate"
 )
 
@@ -164,6 +171,11 @@ var (
 func isPlatformStack(labels map[string]string) bool {
 	if platformStackReleases[labels[instanceLabel]] || platformStackCharts[labels[nameLabel]] {
 		return true
+	}
+	if labels[blueprintLabel] == kagentBlueprint || labels[cnpgClusterLabel] == kagentCNPGCluster {
+		// The labels alone would let a customer's own workload claim them.
+		_, synced := labels[vclusterManagedByLabel]
+		return !synced
 	}
 	if c := labels[cnpgClusterLabel]; c != "" && strings.HasSuffix(c, newapiCNPGSuffix) {
 		return true

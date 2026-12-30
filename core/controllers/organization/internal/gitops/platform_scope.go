@@ -135,7 +135,7 @@ const PlatformScopeReadRoleName = "org-controller-platform-scope-read"
 // InPlatformScope reports whether a pod with these labels is one the Policy
 // stamps with the class — the Policy's selection rule in Go, built from the
 // SAME recognisedScope the template renders (platformScope plus every
-// retiring release; TestPlatformScope_PolicyMatchesTable pins the two
+// release of optionalReleases; TestPlatformScope_PolicyMatchesTable pins the two
 // together). The controller uses it to credit the platform pods admitted
 // before the Policy existed.
 func InPlatformScope(labels map[string]string) bool {
@@ -175,14 +175,14 @@ func (s platformScopeSelectors) matches(labels map[string]string) bool {
 	return false
 }
 
-// RetiringReleaseOf names the retiring release a pod belongs to, or "" for a
-// pod of no retiring release (the controller reads which retiring releases
-// still run in an Organization from its pods: Inputs.RetiringReleases).
+// RetiringReleaseOf names the release of optionalReleases a pod belongs to, or
+// "" for a pod of none (the controller reads which of them still run in an
+// Organization from its pods: Inputs.RetiringReleases).
 func RetiringReleaseOf(labels map[string]string) string {
 	if !InPlatformScope(labels) {
 		return ""
 	}
-	for _, r := range retiring {
+	for _, r := range optionalReleases() {
 		if r.Scope.matches(labels) {
 			return r.Release
 		}
@@ -323,8 +323,15 @@ var retiring = []retiringRelease{
 	},
 }
 
+// optionalReleases are the releases only some Organizations run: the retiring
+// ones and the agent runtime (org_agent_runtime.go), which an installation
+// without the agent platform does not install.
+func optionalReleases() []retiringRelease {
+	return append(append([]retiringRelease(nil), retiring...), agentRuntimeRelease)
+}
+
 // recognisedScope is the selection the Policy renders and InPlatformScope
-// applies: platformScope plus every retiring release's selectors.
+// applies: platformScope plus the selectors of every optional release.
 var recognisedScope = func() platformScopeSelectors {
 	s := platformScopeSelectors{
 		InstanceReleases: append([]string(nil), platformScope.InstanceReleases...),
@@ -332,7 +339,7 @@ var recognisedScope = func() platformScopeSelectors {
 		Blueprints:       append([]string(nil), platformScope.Blueprints...),
 		ControlPlaneApp:  platformScope.ControlPlaneApp,
 	}
-	for _, r := range retiring {
+	for _, r := range optionalReleases() {
 		s.InstanceReleases = append(s.InstanceReleases, r.Scope.InstanceReleases...)
 		s.ChartNames = append(s.ChartNames, r.Scope.ChartNames...)
 		s.Blueprints = append(s.Blueprints, r.Scope.Blueprints...)
@@ -342,14 +349,19 @@ var recognisedScope = func() platformScopeSelectors {
 	return s
 }()
 
-// retiringIn is the retiring releases whose rows platform-quota carries for
-// these Inputs: the ones the controller saw running (Inputs.RetiringReleases).
+// retiringIn is the optional releases whose rows platform-quota carries for
+// these Inputs: the ones the controller saw running (Inputs.RetiringReleases),
+// and the agent runtime as soon as its release is rendered.
 // With the pods unlistable none is added here; the hard cap is then held at
 // the live platform-quota instead (platformQuotaHardFor), so it never shrinks
 // under pods that still run and a new Organization gets the static table.
 func retiringIn(in Inputs) []retiringRelease {
 	var out []retiringRelease
-	for _, r := range retiring {
+	for _, r := range optionalReleases() {
+		if in.AgentRuntime != nil && r.Release == AgentRuntimeChart {
+			out = append(out, r)
+			continue
+		}
 		for _, name := range in.RetiringReleases {
 			if name == r.Release {
 				out = append(out, r)
@@ -668,8 +680,9 @@ globalDefault: false
 preemptionPolicy: Never
 description: >-
   Per-Organization platform pods (vcluster-0, bp-keycloak, bp-newapi,
-  bp-openclaw, bp-agenity, oidc-gate and their Helm hook Jobs). Scopes the
-  Organization namespace's platform-quota; plan-quota carries every other pod.
+  bp-openclaw, bp-agenity, bp-kagent, oidc-gate and their Helm hook Jobs).
+  Scopes the Organization namespace's platform-quota; plan-quota carries every
+  other pod.
   Never preempts.
 `
 

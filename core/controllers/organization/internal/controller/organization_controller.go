@@ -854,9 +854,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		msg := "the image registry is unknown, nothing written: " + err.Error()
 		return r.holdStatus(ctx, &org, statusCondition("Ready", registryHoldReason, msg))
 	}
+	// The agent runtime in the version the installation itself runs. An absent
+	// agent platform holds nothing back: the condition says so (runtime.cond).
+	// A read that failed is not an absent one: nothing is written, and the work
+	// queue retries.
+	runtime, err := r.readAgentRuntime(ctx)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("agent runtime version unknown, nothing written: %w", err)
+	}
 	manifests, err := gitops.Render(gitops.Inputs{
 		Offer:                     committed,
 		OrgTenant:                 tenantInputs,
+		AgentRuntime:              runtime.inputs,
 		ClasslessPlatformCredit:   credit,
 		CreditUnknown:             !creditKnown,
 		LivePlanQuotaHard:         liveHard,
@@ -1215,6 +1224,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if ownCond, ok := r.ownDomainValidatedCondition(ctx, &org); ok {
 		conds = append(conds, ownCond)
 	}
+	runtimeCond, runtimeErr := r.agentRuntimeReadyCondition(ctx, org.Spec.Slug, runtime)
+	conds = append(conds, runtimeCond)
 	desired := orgapi.OrganizationStatus{
 		VCluster: vclusterStatusFor(org.Spec.Slug, r.HostCluster, vcPhase),
 		KeycloakGroup: orgapi.KeycloakGroupStatus{
@@ -1233,6 +1244,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if err := r.patchStatus(ctx, &org, desired); err != nil {
 		return ctrl.Result{}, fmt.Errorf("patch status: %w", err)
+	}
+	if runtimeErr != nil {
+		return ctrl.Result{}, runtimeErr
 	}
 
 	log.Info("reconcile ok",

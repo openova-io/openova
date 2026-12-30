@@ -38,6 +38,13 @@ package controller
 //     KeycloakVersionUnknown hold ends without a timer and a kit bump
 //     re-renders their Keycloak.
 //
+//   - HelmRelease flux-system/bp-kagent: the installation's agent platform is
+//     the one source of the version and of the chart source of every
+//     Organization's agent runtime. Its create, its delete, and an update that
+//     changes either enqueue every Organization. The Organization's own
+//     release carries openova.io/organization=<slug>, so AgentRuntimeReady
+//     follows it by the first watch.
+//
 //   - HelmRelease <slug>/bp-keycloak: an Organization's own Keycloak release
 //     carries no Organization label; it enqueues the Organization whose slug is
 //     its namespace. Its delete (Flux prunes the namespace) wakes the
@@ -177,9 +184,16 @@ func isKitKeycloak(obj client.Object) bool {
 	return obj != nil && obj.GetNamespace() == kitKeycloakNamespace && obj.GetName() == kitKeycloakName
 }
 
+// isKitKagent reports whether obj is the HelmRelease of the installation's
+// agent platform, flux-system/bp-kagent.
+func isKitKagent(obj client.Object) bool {
+	return obj != nil && obj.GetNamespace() == kitKagentNamespace && obj.GetName() == kitKagentName
+}
+
 // helmReleaseChanged passes what readinessChanged passes, and an update of the
-// kit's Keycloak HelmRelease that changes its chart version: the one source of
-// the version of every Organization's own Keycloak.
+// kit's Keycloak HelmRelease that changes its chart version, the one source of
+// the version of every Organization's own Keycloak, or of the agent platform's
+// that changes its chart version or chart source.
 func helmReleaseChanged() predicate.Funcs {
 	ready := readinessChanged()
 	ready.UpdateFunc = func(e event.UpdateEvent) bool {
@@ -189,6 +203,9 @@ func helmReleaseChanged() predicate.Funcs {
 		if isKitKeycloak(e.ObjectNew) && chartVersionOf(e.ObjectOld) != chartVersionOf(e.ObjectNew) {
 			return true
 		}
+		if isKitKagent(e.ObjectNew) {
+			return agentRuntimeSourceOf(e.ObjectOld) != agentRuntimeSourceOf(e.ObjectNew)
+		}
 		return readinessSignature(e.ObjectOld) != readinessSignature(e.ObjectNew)
 	}
 	return ready
@@ -197,10 +214,17 @@ func helmReleaseChanged() predicate.Funcs {
 // organizationsForHelmRelease maps a labelled HelmRelease to its Organization,
 // and the kit's Keycloak HelmRelease to every Organization the signup funnel
 // made (a create ends the KeycloakVersionUnknown hold; a version change
-// re-renders their Keycloak).
+// re-renders their Keycloak), and the agent platform's to every Organization.
 func (r *Reconciler) organizationsForHelmRelease(ctx context.Context, obj client.Object) []reconcile.Request {
 	if isKitKeycloak(obj) {
 		return r.funnelOrganizations(ctx, "the kit's Keycloak HelmRelease")
+	}
+	if isKitKagent(obj) {
+		all, err := r.everyOrganization(ctx)
+		if err != nil {
+			r.Log.Error(err, "list organizations for a change of the agent platform's HelmRelease")
+		}
+		return all
 	}
 	if isOrgKeycloak(obj) {
 		return r.organizationsWithSlug(ctx, obj.GetNamespace())
