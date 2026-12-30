@@ -27,6 +27,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/catalog"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // sharedTestIndex is backingTestIndex with the placements of the two implementations: bp-object-bucket has one
@@ -293,6 +294,60 @@ func TestCreateInstance_SharedContextTheChartRefusesIsNotCommitted(t *testing.T)
 	}
 	if got := apps(); len(got) != 0 || len(sim.Commits()) != 0 {
 		t.Fatalf("Applications = %v, %d commits; a refused request writes nothing", got, len(sim.Commits()))
+	}
+}
+
+// TestInstallInitialApplications_AnOrganizationCreatedAgainHasItsSharedSections — the delete of an Organization
+// removes its sections and keeps its repository, so its Applications come back with it from their files, each
+// waiting for the binding of its section. The pass of the initial Applications writes the section again without
+// an add by anyone; a fleet repository that refuses the commit is an error (the record is held, the next pass
+// repeats it), and a pass over a section in place commits nothing.
+func TestInstallInitialApplications_AnOrganizationCreatedAgainHasItsSharedSections(t *testing.T) {
+	h, sim, post, _ := newSharedTestHandler(t)
+	h.orgTenantDeps.GitOps = DefaultOrganizationGitOpsWriter{}
+	if rec := post(sharedObjects); rec.Code != http.StatusCreated || !sectionInPlace(t, sim, "object-bucket") {
+		t.Fatalf("the add of wiki: %d (body=%s)", rec.Code, rec.Body.String())
+	}
+	ctx := context.Background()
+	d, err := sim.deps(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref := binding.RemoveSections(ctx, d, h.endpointDeps.CapabilityIndex, "acme", nil, gitwrite.Identity{Name: "Ada", Email: "ada@acme.omani.homes"}); ref != nil {
+		t.Fatal(ref)
+	}
+	if err := dropOrgFile(sim, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	if n := regionsHolding(t, sim, "mounted/data/acme/"); n != 0 {
+		t.Fatalf("%d regions still hold the section of the deleted Organization", n)
+	}
+
+	putOrg(sim, "acme") // created again under the same name
+	rec := store.OrganizationProvisionRecord{OrganizationID: "t-acme", Subdomain: "acme", ParentDomain: "omani.homes",
+		DomainMode: store.OrganizationDomainFreeSubdomain, AdminEmail: "a@acme.test", OTECHFQDN: "t01.omani.works", PlanSlug: "s"}
+	pass := func() error {
+		_, err := h.InstallInitialApplications(ctx, rec, func(string) ([]string, error) { return nil, nil })
+		return err
+	}
+	h.SetApplicationIntent(func(ctx context.Context, org string) (intent.Deps, error) {
+		d, err := sim.deps(ctx, org)
+		d.Git = failingFleetSim{sim}
+		return d, err
+	})
+	if err := pass(); err == nil || !strings.Contains(err.Error(), "shared-section-not-written") {
+		t.Fatalf("a pass whose section commit failed answered %v; want shared-section-not-written", err)
+	}
+	h.SetApplicationIntent(sim.deps)
+	if err := pass(); err != nil {
+		t.Fatal(err)
+	}
+	if !sectionInPlace(t, sim, "object-bucket") {
+		t.Fatal("wiki waits for a binding that no region is told to write")
+	}
+	n := len(fleetCommits(sim))
+	if err := pass(); err != nil || len(fleetCommits(sim)) != n {
+		t.Fatalf("a pass over a section in place: %v, %d new fleet commits; want none", err, len(fleetCommits(sim))-n)
 	}
 }
 
@@ -755,7 +810,7 @@ func (e endState) check(orgs []string, deleted map[string]bool, half string) err
 			if err != nil {
 				return err
 			}
-			dry, _, err := binding.DryProject(ctx, e.git, e.fqdn, o, placements, apps)
+			dry, _, _, err := binding.DryProject(ctx, e.git, e.fqdn, o, placements, apps)
 			if err != nil {
 				return err
 			}

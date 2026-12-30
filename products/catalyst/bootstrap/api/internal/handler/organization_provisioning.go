@@ -1404,8 +1404,8 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		// highest NON-terminal state, meaning exactly "every side effect
 		// the orchestrator owns is committed; the substrate has not been
 		// confirmed". The console index pass (orgconsole.Run, then
-		// orgpromote) re-runs this step on each Organization or namespace
-		// event while the Org's CR exists; both finalisers above are
+		// orgpromote) re-runs this step on each Organization, namespace or
+		// Environment event while the Org's CR exists; both finalisers above are
 		// idempotent, so each pass simply re-ensures them.
 		phase, ready := h.observeOrgBoundary(ctx, rec)
 		rec.BoundaryPhase = phase
@@ -1427,7 +1427,7 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		if !appsReady {
 			apps, appsErr := h.InstallInitialApplications(ctx, appsRec, orgintake.InitialApplicationsOf)
 			appsReady = errors.Is(appsErr, errNoInitialApplicationRenderer) || (appsErr == nil && apps.Complete())
-			h.log.Info("org-tenant: initial Applications pass", "slug", rec.Subdomain, "ready", appsReady, "refused", apps.Refused, "err", appsErr)
+			h.log.Info("org-tenant: initial Applications pass", "slug", rec.Subdomain, "ready", appsReady, "waiting", apps.Waiting, "refused", apps.Refused, "err", appsErr)
 		}
 		if !appsReady {
 			rec.LastError = ""
