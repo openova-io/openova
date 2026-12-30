@@ -25,8 +25,10 @@
 FROM alpine:3.20
 
 ARG KUBECTL_VERSION=v1.31.4
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+# Declared WITHOUT a value: a value written here wins over the one the build
+# gives, and the arm64 image would carry an amd64 kubectl.
+ARG TARGETOS
+ARG TARGETARCH
 
 # Tini for proper PID-1 signal handling on Job termination.
 # ca-certificates so kubectl can talk TLS to the in-cluster API server

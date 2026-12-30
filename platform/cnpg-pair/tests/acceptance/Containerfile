@@ -21,8 +21,13 @@
 #            vendored; the harness shells out to `psql`).
 #   final  — alpine:3.20 with the postgresql-client + kubectl binaries
 #            the harness drives.
+#
+# The file builds for linux/amd64 and linux/arm64: the build stage runs on the
+# machine that builds and compiles for the target, and kubectl is the one of the
+# target. TARGETOS and TARGETARCH are declared WITHOUT a value: a value written
+# here wins over the one the build gives.
 
-FROM docker.io/library/golang:1.23-alpine AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.23-alpine AS build
 WORKDIR /workspace
 
 # Cache the (tiny) module graph — stdlib-only, so this is essentially
@@ -37,7 +42,9 @@ WORKDIR /workspace
 COPY platform/cnpg-pair/tests/acceptance /workspace/platform/cnpg-pair/tests/acceptance
 
 WORKDIR /workspace/platform/cnpg-pair/tests/acceptance
-RUN CGO_ENABLED=0 GOOS=linux go build \
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -ldflags="-s -w" \
     -o /d31-acceptance ./cmd/d31-acceptance
 
@@ -47,15 +54,19 @@ FROM docker.io/library/alpine:3.20
 # postgresql-client provides `psql`; kubectl is downloaded from the
 # stable channel matching the Sovereign's apiserver minor (1.31 era).
 # Pinned by minor (NOT :latest) per Inviolable Principle #4a. CA certs
-# + tzdata so timestamps and HTTPS handshakes both work.
+# + tzdata so timestamps and HTTPS handshakes both work. kubectl answers its
+# version here: one of another processor, or an error page saved in its place,
+# fails the build.
+ARG TARGETARCH
 RUN apk add --no-cache \
         ca-certificates \
         tzdata \
         postgresql16-client \
         curl \
-    && curl -sSL -o /usr/local/bin/kubectl \
-        "https://dl.k8s.io/release/v1.31.1/bin/linux/amd64/kubectl" \
+    && curl -fsSL -o /usr/local/bin/kubectl \
+        "https://dl.k8s.io/release/v1.31.1/bin/linux/${TARGETARCH}/kubectl" \
     && chmod +x /usr/local/bin/kubectl \
+    && kubectl version --client \
     && apk del curl
 
 COPY --from=build /d31-acceptance /usr/local/bin/d31-acceptance

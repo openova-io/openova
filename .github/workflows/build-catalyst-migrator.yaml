@@ -34,7 +34,7 @@ on:
       release_tag:
         description: 'Semver tag to publish (e.g. 0.1.0). Always pushed alongside <short-sha>.'
         required: false
-        default: '0.1.0'
+        default: '0.1.1'
 
 env:
   REGISTRY: ghcr.io
@@ -42,7 +42,7 @@ env:
   CONTEXT: products/catalyst-migrator
   # Default semver tag — bump alongside the chart consumer's pinned
   # `migrations.applicationsInstanceId.image` value.
-  DEFAULT_RELEASE_TAG: '0.1.0'
+  DEFAULT_RELEASE_TAG: '0.1.1'
 
 jobs:
   build:

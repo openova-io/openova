@@ -8,9 +8,15 @@
 # images are named by digest. The program machine-runner is built from the API module
 # (products/catalyst/bootstrap/api, command cmd/machine-runner). The default user is not
 # root; a node-mode Job sets its own user.
+#
+# The file builds for linux/amd64 and linux/arm64. The first two stages run on the machine that
+# builds (--platform=$BUILDPLATFORM): one compiles for the target, the other takes the files of
+# the target from the lock. TARGETOS and TARGETARCH are declared WITHOUT a value: a value written
+# here wins over the one the build gives. The last stage runs every tool, so a file of another
+# processor stops the build.
 
 # ---------- Stage 1: the machine-runner program ----------
-FROM docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS build
 # The API module names these two trees in replace directives of its go.mod.
 COPY core/controllers/ /core/controllers/
 COPY core/services/shared/ /core/services/shared/
@@ -18,19 +24,24 @@ WORKDIR /app
 COPY products/catalyst/bootstrap/api/go.mod products/catalyst/bootstrap/api/go.sum ./
 RUN go mod download
 COPY products/catalyst/bootstrap/api/ ./
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/machine-runner ./cmd/machine-runner
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/machine-runner ./cmd/machine-runner
 
 # ---------- Stage 2: download and check every tool of the lock ----------
-FROM docker.io/library/debian:trixie-20261104-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS fetch
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-20261104-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS fetch
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl unzip \
     && rm -rf /var/lib/apt/lists/*
 COPY products/machine-runner/tools.lock.yaml /tools.lock.yaml
-# One line per entry of the lock: name, sha256, source. An entry whose use is not
-# separate-process or data stops the build. The number of lines must equal the number of
-# entries. Each source is saved as /tools/<name>/<last part of the source>.
+# One line per entry of the lock: name, sha256, source. The pair source-<processor> and
+# sha256-<processor> of an entry, when it stands there for the target, replaces source and
+# sha256. An entry whose use is not separate-process or data stops the build. The number of
+# lines must equal the number of entries. Each source is saved as
+# /tools/<name>/<last part of the source>.
+ARG TARGETARCH
 RUN set -eu; \
-    awk '$1 == "-" && $2 == "name:" { name = $3 } $1 == "source:" { source = $2 } $1 == "sha256:" { sha = $2 } $1 == "use:" { if ($2 != "separate-process" && $2 != "data") { print "tool " name ": use " $2 " is not separate-process or data" > "/dev/stderr"; exit 1 } print name, sha, source }' /tools.lock.yaml > /tools.list; \
+    awk -v arch="${TARGETARCH}" '$1 == "-" && $2 == "name:" { name = $3 } $1 == "source:" { source = $2 } $1 == "sha256:" { sha = $2 } $1 == ("source-" arch ":") { source = $2 } $1 == ("sha256-" arch ":") { sha = $2 } $1 == "use:" { if ($2 != "separate-process" && $2 != "data") { print "tool " name ": use " $2 " is not separate-process or data" > "/dev/stderr"; exit 1 } print name, sha, source }' /tools.lock.yaml > /tools.list; \
     test "$(wc -l < /tools.list)" -eq "$(grep -c '^  - name: ' /tools.lock.yaml)"; \
     while read -r name sha source; do \
       mkdir -p "/tools/$name"; \

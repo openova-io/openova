@@ -8,8 +8,14 @@
 # A static binary on a distroless base (which carries the CA certificates the disk-library check
 # against the Sovereign's registry needs). The image holds no source login and no cloud
 # credential; the default user is not root. Base images are named by digest.
+#
+# The builder runs on the machine that builds and compiles for the target, so
+# the file builds for linux/amd64 and linux/arm64 without an emulator. TARGETOS
+# and TARGETARCH are declared WITHOUT a value: a value written here wins over
+# the one the build gives. The migration worker (Containerfile.worker) stays
+# amd64: it converts x86 machines.
 
-FROM docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS build
 WORKDIR /src
 # go.mod replaces core/controllers with ../../core/controllers, which is /core/controllers here.
 COPY core/controllers/go.mod core/controllers/go.sum /core/controllers/
@@ -17,7 +23,9 @@ COPY core/controllers/pkg/ /core/controllers/pkg/
 COPY products/vm-migration/go.mod products/vm-migration/go.sum ./
 RUN go mod download
 COPY products/vm-migration/ ./
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/vm-migration-controller ./cmd/controller
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/vm-migration-controller ./cmd/controller
 
 FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2
 COPY --from=build /out/vm-migration-controller /vm-migration-controller
