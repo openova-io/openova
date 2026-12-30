@@ -134,6 +134,20 @@
       "reason": "makes the pull Secret of one delivery from the credential of its request and removes a leftover one; a credential never goes to Git, so this stays a direct write"
     },
     {
+      "count": 1,
+      "metric": "K",
+      "owner": "SOV",
+      "path": "products/catalyst/bootstrap/api/internal/registrypivot/registrypivot.go",
+      "reason": "step registry-pivot of a cutover sets registriesYamlActive in the cutover's status ConfigMap of each region, which that region's registry-pivot DaemonSet reads: the same write the handler makes for the primary, in the record of one cutover run, never intent, and never in Git"
+    },
+    {
+      "count": 1,
+      "metric": "K",
+      "owner": "SOV",
+      "path": "products/catalyst/bootstrap/api/internal/wayback/wayback.go",
+      "reason": "the way back of a cutover sets registriesYamlActive back to v1 in the cutover's status ConfigMap of each region, so that its registry-pivot DaemonSet puts the nodes back on the former registry: the record of one cutover run, never intent, and never in Git"
+    },
+    {
       "count": 5,
       "metric": "K",
       "owner": "CTL",

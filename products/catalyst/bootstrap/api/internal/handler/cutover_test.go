@@ -50,6 +50,7 @@ import (
 	fakek8s "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverready"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/registrypivot"
 )
 
@@ -70,7 +71,7 @@ func makeCutoverStepCM(name, stepName string, order int, mode string, podSpec, d
 		// Fixtures must carry it too, or they would model a Sovereign whose
 		// chart version is unknowable — which the floor correctly refuses.
 		// makeCutoverStepCMAtChartVersion overrides it for the floor tests.
-		cutoverChartLabel: cutoverChartNameForFloor + "-" + cutoverMinChartVersion,
+		cutoverChartLabel: cutoverready.Chart + "-" + cutoverMinChartVersion,
 	}
 	if daemonset != "" {
 		labels[cutoverStepDaemonSetLabel] = daemonset

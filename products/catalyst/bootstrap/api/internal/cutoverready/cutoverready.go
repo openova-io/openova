@@ -37,12 +37,15 @@ const (
 	StepKubeconfigs  = "secondary-kubeconfigs"
 )
 
+// Chart is the name of the cutover's own chart; the handler reads its version
+// from the helm.sh/chart label ("<name>-<version>").
+const Chart = "bp-self-sovereign-cutover"
+
 const (
 	fluxNamespace    = "flux-system"
 	catalogName      = "catalog"
 	releaseName      = "sovereign-release"
 	releaseKey       = "RELEASE_RUNNING_VERSION"
-	cutoverChart     = "bp-self-sovereign-cutover"
 	overrideNote     = "catalyst.openova.io/cutover-settled-roll-override"
 	organizationMark = "openova.io/organization"
 	appNameLabel     = "app.kubernetes.io/name"
@@ -221,7 +224,7 @@ func unsettled(ctx context.Context, c withDynamic) string {
 		if want != nil {
 			n = *want
 		}
-		if n == 0 || organization[m.Namespace] || m.Labels[appNameLabel] == cutoverChart || (observed >= m.Generation && ready >= n && updated >= n) {
+		if n == 0 || organization[m.Namespace] || m.Labels[appNameLabel] == Chart || (observed >= m.Generation && ready >= n && updated >= n) {
 			return
 		}
 		found = append(found, fmt.Sprintf("%s %s/%s has %d of %d ready", kind, m.Namespace, m.Name, ready, n))
@@ -248,7 +251,7 @@ func unsettled(ctx context.Context, c withDynamic) string {
 func unsettledRelease(hr *unstructured.Unstructured) string {
 	chart, _, _ := unstructured.NestedString(hr.Object, "spec", "chart", "spec", "chart")
 	suspended, _, _ := unstructured.NestedBool(hr.Object, "spec", "suspend")
-	if suspended || chart == cutoverChart || hr.GetName() == cutoverChart || hr.GetAnnotations()[overrideNote] != "" {
+	if suspended || chart == Chart || hr.GetName() == Chart || hr.GetAnnotations()[overrideNote] != "" {
 		return ""
 	}
 	if seen, _, _ := unstructured.NestedInt64(hr.Object, "status", "observedGeneration"); seen < hr.GetGeneration() {

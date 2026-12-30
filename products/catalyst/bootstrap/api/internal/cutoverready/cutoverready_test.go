@@ -145,7 +145,7 @@ func TestRunStarts(t *testing.T) {
 	suspended := helmRelease("flux-system", "bp-s", "False")
 	suspended.Object["spec"] = map[string]any{"suspend": true}
 	ready := pair{
-		follower: same(helmRelease("flux-system", "bp-a", "True"), helmRelease("acme", "shop", "False"), helmRelease("flux-system", cutoverChart, "False"), suspended),
+		follower: same(helmRelease("flux-system", "bp-a", "True"), helmRelease("acme", "shop", "False"), helmRelease("flux-system", Chart, "False"), suspended),
 		core: []runtime.Object{deployment("x", "api", 2), deployment("acme", "shop", 0),
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme", Labels: map[string]string{organizationMark: "acme"}}}},
 	}
