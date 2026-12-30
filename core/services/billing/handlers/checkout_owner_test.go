@@ -50,6 +50,18 @@ func tenantStandIn(t *testing.T, orgs map[string]map[string]string) (*httptest.S
 			_, _ = w.Write([]byte(`{"launched":true}`))
 			return
 		}
+		// The internal address question (mayBePaid): an Organization it
+		// knows waits for its payment, any other is unknown.
+		if id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/tenant/internal/tenants/"), "/subdomain"); ok && r.Method == http.MethodGet {
+			if _, known := orgs[id]; !known {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":"tenant not found"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": id, "subdomain": id, "status": "pending_payment",
+				"address_refusal": "", "payment_refusal": ""})
+			return
+		}
 		id, isMembers := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/tenant/orgs/"), "/members")
 		if !isMembers || r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusNotFound)
