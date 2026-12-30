@@ -248,7 +248,7 @@ func TestJanitor_KeepsTheRecordOfAWipeThatNeverEnded(t *testing.T) {
 		want  [4]bool
 	}{"the wipe was asked": {true, keptWhole}, "no wipe was asked": {false, [4]bool{}}} {
 		t.Run(name, func(t *testing.T) {
-			_, dep, st, root, kubeconfig := diskLeftRecord(t, "0a1b2c3d4e5f6a7f")
+			h, dep, st, root, kubeconfig := diskLeftRecord(t, "0a1b2c3d4e5f6a7f")
 			rec, err := st.Load(dep.ID)
 			if err != nil {
 				t.Fatal(err)
@@ -263,9 +263,10 @@ func TestJanitor_KeepsTheRecordOfAWipeThatNeverEnded(t *testing.T) {
 			if rec, err = st.Load(dep.ID); err != nil || rec.DisksLeft {
 				t.Fatalf("stored record: mark %v (%v), want a record without the mark", rec.DisksLeft, err)
 			}
+			// The record as a restart reads it, in the handler that restored nothing:
+			// a new one would watch its own copy of the record and save that again.
 			dep = fromRecord(rec)
 			dep.Request.Credentials = map[string]string{"token": "fixture-not-a-secret"}
-			h := NewWithStoreAndKubeconfigsDir(silentLogger(), &fakePDM{}, st, filepath.Dir(kubeconfig))
 			h.deployments.Store(dep.ID, dep)
 			h.runJanitorPass(root, 24*time.Hour, time.Hour)
 			if got := kept(h, st, dep.ID, root, kubeconfig); got != tc.want {
