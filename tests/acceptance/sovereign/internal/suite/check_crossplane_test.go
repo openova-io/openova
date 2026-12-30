@@ -101,6 +101,18 @@ func init() {
 	// SOV-343: the OpenTofu CLI configuration, after and before the cutover.
 	local := "registry." + fakeCLIFQDN + crossplaneTofuLocalPath
 	vars := kubeList(obj{"metadata": kubeMeta("flux-system", "sovereign-variables"), "data": obj{"SOVEREIGN_FQDN": fakeCLIFQDN}})
+	// A chain that stands before its end: the step upstream-flip reads result, cutoverComplete false.
+	flip := func(result, tofurc string) map[string]string {
+		m := with("a configmaps "+crossplaneCLINamespace, kubeList(fakeCLIConfig(tofurc)))
+		m["a configmaps catalyst"] = kubeList(obj{"metadata": kubeMeta("catalyst", "self-sovereign-cutover-status"),
+			"data": obj{"cutoverComplete": "false", "step.upstream-flip.result": result}})
+		m["a configmaps flux-system"] = vars
+		return m
+	}
+	fakeAnswers["crossplane-cli-local-flipped"] = flip("success", fakeTofurc(local))
+	fakeAnswers["crossplane-cli-origin-flipped"] = flip("success", fakeTofurc(crossplaneTofuOrigin))
+	fakeAnswers["crossplane-cli-local-flip-failed"] = flip("failed", fakeTofurc(local))
+	fakeAnswers["crossplane-cli-origin-flip-running"] = flip("running", fakeTofurc(crossplaneTofuOrigin))
 	cutover := func(complete string, tofurc ...string) map[string]string {
 		configs := []obj{}
 		for _, t := range tofurc {
@@ -193,6 +205,23 @@ func TestCrossplaneCLIConfigOriginBeforeCutover(t *testing.T) {
 		"crossplane-healthy":           "",
 		"crossplane-cli-local-before":  "names the mirror registry." + fakeCLIFQDN + crossplaneTofuLocalPath + "${namespace}/${type}; with cutoverComplete=false it may name only " + crossplaneTofuOrigin,
 	})
+}
+
+// Once the step upstream-flip has succeeded the Sovereign's own registry is
+// asked for, also while the chain stands before its end; the origin is then a
+// finding. A flip that failed, or runs, asks for the origin as before.
+func TestCrossplaneCLIConfigLocalOnceTheFlipSucceeded(t *testing.T) {
+	crossplaneCLIVerdicts(t, map[string]string{
+		"crossplane-cli-local-flipped": "",
+		"crossplane-cli-origin-flipped": "names the mirror " + crossplaneTofuOrigin +
+			"${namespace}/${type}; with step.upstream-flip.result=success it may name only registry." + fakeCLIFQDN,
+		"crossplane-cli-local-flip-failed":   "with cutoverComplete=false it may name only " + crossplaneTofuOrigin,
+		"crossplane-cli-origin-flip-running": "",
+	})
+	r := runCheck(t, "crossplane-cli-local-flipped", crossplaneCheck{}, &CheckContext{})
+	if ev := r.run.Steps[0].Evidence; ev["cutover_complete"] != false || ev["upstream_flipped"] != true {
+		t.Errorf("the step does not record what it judged by: %+v", ev)
+	}
 }
 
 // A direct method, or any method that is not an OCI mirror, is a finding
