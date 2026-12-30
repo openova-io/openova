@@ -121,6 +121,7 @@ metadata:
   namespace: ${NAMESPACE}
   labels:
     app.kubernetes.io/name: acc-g07-sshd
+    app.kubernetes.io/managed-by: flux
     acc-g07/part: machine
 spec:
   type: ClusterIP

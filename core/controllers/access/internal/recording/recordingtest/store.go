@@ -30,11 +30,18 @@ type Version struct {
 }
 
 // Store is a versioned bucket. Fail, while set, is the answer of every call.
+// Listed, while set, changes what a list answers: a store whose filer restarts
+// gives an empty or a short list and no error.
+// With a clock (Now) it refuses a lock that ends in the past, as S3 does.
+// Kept, while set, is the answer of every Delete that no lock refuses.
 type Store struct {
 	mu       sync.Mutex
 	versions map[string][]Version // oldest first
 	n        int
 	Fail     error
+	Listed   func([]recording.Object) []recording.Object
+	Now      func() time.Time
+	Kept     error
 }
 
 func (s *Store) add(key string, v Version) {
@@ -52,6 +59,9 @@ func (s *Store) Put(_ context.Context, key string, body []byte, meta map[string]
 	defer s.mu.Unlock()
 	if s.Fail != nil {
 		return s.Fail
+	}
+	if s.Now != nil && !retainUntil.After(s.Now()) {
+		return fmt.Errorf("InvalidRequest: the retain until date %s is not in the future", retainUntil.UTC().Format(time.RFC3339))
 	}
 	m := map[string]string{}
 	for k, v := range meta {
@@ -78,7 +88,60 @@ func (s *Store) List(_ context.Context, prefix string) ([]recording.Object, erro
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	if s.Listed != nil {
+		out = s.Listed(out)
+	}
 	return out, nil
+}
+
+// ListVersions gives every version of the keys, delete markers too.
+func (s *Store) ListVersions(_ context.Context, prefix string) ([]recording.Object, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Fail != nil {
+		return nil, s.Fail
+	}
+	var out []recording.Object
+	for key, vs := range s.versions {
+		for _, v := range vs {
+			if strings.HasPrefix(key, prefix) {
+				out = append(out, recording.Object{Key: key, VersionID: v.ID, Size: int64(len(v.Body))})
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	if s.Listed != nil {
+		out = s.Listed(out)
+	}
+	return out, nil
+}
+
+// Delete removes one version; while its lock holds it is refused, as a lock
+// in compliance mode refuses everybody.
+func (s *Store) Delete(_ context.Context, key, versionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	if s.Now != nil {
+		now = s.Now()
+	}
+	for i, v := range s.versions[key] {
+		switch {
+		case s.Fail != nil:
+			return s.Fail
+		case v.ID != versionID:
+			continue
+		case v.RetainUntil.After(now):
+			return fmt.Errorf("AccessDenied: %s is locked until %s", key, v.RetainUntil.UTC().Format(time.RFC3339))
+		case s.Kept != nil:
+			return s.Kept
+		}
+		if s.versions[key] = append(s.versions[key][:i:i], s.versions[key][i+1:]...); len(s.versions[key]) == 0 {
+			delete(s.versions, key)
+		}
+		return nil
+	}
+	return s.Fail // a version that is not there is deleted, as S3 answers
 }
 
 // Get reads one version.

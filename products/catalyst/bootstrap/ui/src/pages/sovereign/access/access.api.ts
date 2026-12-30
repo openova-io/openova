@@ -80,7 +80,7 @@ export interface AccessSessionObject {
     startedAt?: string
     endedAt?: string
     endReason?: string
-    recording?: { state?: string }
+    recording?: { state?: string; retainUntil?: string }
     review?: SessionReview
   }
 }
@@ -326,6 +326,17 @@ export function clientURL(fqdn: string, ns: string, grant: string): string {
 /** The address of the player of bp-guacamole that observes a session still recording, by its UID. */
 export function watchURL(fqdn: string, uid: string): string {
   return `https://guacamole.${fqdn}/replay/${encodeURIComponent(uid)}?follow=true`
+}
+
+/** Whether the keeping time of a session's recording has ended: replay ends then, and the removal follows (ACC-643). */
+export function keepingTimeEnded(s: AccessSessionObject): boolean {
+  return Date.parse(s.status?.recording?.retainUntil ?? '') <= Date.now()
+}
+
+/** When the removal of a recording is due at the latest: the object lock of its chunks ends up to a day after its keeping time. */
+export function removalDue(s: AccessSessionObject): string {
+  const end = Date.parse(s.status?.recording?.retainUntil ?? '')
+  return Number.isNaN(end) ? '' : when(new Date(end + 24 * 60 * 60 * 1000).toISOString())
 }
 
 /** The recording player, opened at a moment on the recording's clock (ACC-204). */

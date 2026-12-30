@@ -1,17 +1,22 @@
 {{- /*
-The writer lock of the label that marks an Organization's namespaces
-(SEC-259; values.yaml organizationNamespaces). Roles org-birth-<tier> of this
-chart admit, by that label, the Jobs of every namespace that carries it, and
-bp-plane-isolation admits the same namespaces to the store on its listener
-ports (8202; 8200 too during the listener roll, SEC-330). So
-setting the label (a Namespace created with it, or an update that adds it or
-changes its value) is refused unless the request comes from one of
+The writer lock of the labels by which the platform decides on an
+Organization's namespaces (SEC-259; values.yaml organizationNamespaces): the
+label that marks them and every key of `lockedLabels`.
+  - openova.io/tier: roles org-birth-<tier> of this chart admit, by that
+    label, the Jobs of every namespace that carries it, and bp-plane-isolation
+    admits the same namespaces to the store on its listener ports (8202; 8200
+    too during the listener roll, SEC-330).
+  - openova.io/organization-kind: bp-sso-bridge lets a namespace of an
+    internal Organization register its clients in the platform's realm, and
+    reads the kind from this label in a region that has no Organization object.
+So setting one of them (a Namespace created with it, or an update that adds it
+or changes its value) is refused unless the request comes from one of
 `labelWriters`: Flux's kustomize-controller, which applies the Namespaces of
 both paths that create an Organization's namespace from Git. An update that
-leaves the label as it was, or removes it, is not judged, so the namespace
+leaves the labels as they were, or removes one, is not judged, so the namespace
 and garbage collectors and every other writer of a Namespace are unaffected.
 The status and finalize subresources are matched too: an update through
-either keeps the labels it is sent, so it could set the label unjudged.
+either keeps the labels it is sent, so it could set a label unjudged.
 failurePolicy Fail: a rule that cannot be evaluated refuses the request.
 Rendered when kubernetesAuth.enabled, with the roles it protects.
 */ -}}
@@ -33,20 +38,20 @@ spec:
         operations: ["CREATE", "UPDATE"]
         resources: ["namespaces", "namespaces/status", "namespaces/finalize"]
   variables:
-    - name: key
-      expression: {{ printf "'%s'" $on.label | quote }}
+    - name: keys
+      expression: {{ $on.locked | toJson | quote }}
     - name: writers
       expression: {{ $on.writers | toJson | quote }}
     - name: sets
       expression: >-
-        variables.key in object.metadata.?labels.orValue({}) &&
+        variables.keys.filter(k, k in object.metadata.?labels.orValue({}) &&
         (request.operation == 'CREATE' ||
-        !(variables.key in oldObject.metadata.?labels.orValue({})) ||
-        oldObject.metadata.labels[variables.key] != object.metadata.labels[variables.key])
+        !(k in oldObject.metadata.?labels.orValue({})) ||
+        oldObject.metadata.labels[k] != object.metadata.labels[k]))
   validations:
-    - expression: "!variables.sets || request.userInfo.username in variables.writers"
+    - expression: "size(variables.sets) == 0 || request.userInfo.username in variables.writers"
       messageExpression: >-
-        'label ' + variables.key + ' of a Namespace marks an Organization and is set only by the platform, not by ' + request.userInfo.username
+        'label ' + variables.sets.join(', ') + ' of a Namespace marks an Organization and is set only by the platform, not by ' + request.userInfo.username
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

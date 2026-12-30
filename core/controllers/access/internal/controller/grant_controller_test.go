@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -157,6 +158,7 @@ func TestPhaseRules(t *testing.T) {
 
 // sender records the envelopes it is given; it refuses while fail is set.
 type sender struct {
+	mu   sync.Mutex
 	fail error
 	got  []natsbus.CloudEvent
 }
@@ -165,6 +167,8 @@ func (s *sender) SendCloudEvent(_ context.Context, ce natsbus.CloudEvent) error 
 	if s.fail != nil {
 		return s.fail
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.got = append(s.got, ce)
 	return nil
 }
