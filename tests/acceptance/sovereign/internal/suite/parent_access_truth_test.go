@@ -196,10 +196,12 @@ func TestAccessTruthNeedsASession(t *testing.T) {
 // Part one judges exactly the three checks this way.
 func TestAccessTruthReplacesThreeChecks(t *testing.T) {
 	in := []Check{parentHoldsNothingCheck{}, independenceProofCheck{}, parentSilentCheck{}, bornLocalCheck{}}
-	for i, c := range accessTruth(in) {
-		_, truth := c.(accessTruthCheck)
-		if c.ID() != in[i].ID() || truth != (i < 3) {
-			t.Errorf("check %s: truth check %t", c.ID(), truth)
+	for _, part := range []string{"", "one", "two"} {
+		for i, c := range accessTruth(part, in) {
+			_, truth := c.(accessTruthCheck)
+			if c.ID() != in[i].ID() || truth != (part == "one" && i < 3) {
+				t.Errorf("part %q, check %s: truth check %t", part, c.ID(), truth)
+			}
 		}
 	}
 }

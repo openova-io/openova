@@ -43,8 +43,12 @@ type accessTruthCheck struct {
 	sleep  sleeper
 }
 
-// accessTruth gives the way part one judges the three checks.
-func accessTruth(checks []Check) []Check {
+// accessTruth gives the way part one judges the three checks. A run of another
+// part, or of none, keeps its checks as they are.
+func accessTruth(part string, checks []Check) []Check {
+	if part != "one" {
+		return checks
+	}
 	out := make([]Check, 0, len(checks))
 	for _, c := range checks {
 		switch c.ID() {

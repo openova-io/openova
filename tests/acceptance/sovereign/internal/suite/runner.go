@@ -232,10 +232,7 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		for _, c := range r.run.Capabilities {
 			cc.Caps[c] = true
 		}
-		if cfg.Part == runPartOne {
-			checks = accessTruth(checks)
-		}
-		r.runChecks(ctx, manifest, checks, cc, ok)
+		r.runChecks(ctx, manifest, accessTruth(cfg.Part, checks), cc, ok)
 	}
 	r.runAtEnd(ctx)
 
