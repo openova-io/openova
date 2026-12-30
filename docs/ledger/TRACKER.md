@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T01:00:02Z` |
+| Last refreshed | `2026-12-30T01:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-30T01:05 | [#11771](https://github.com/openova-io/openova/pull/11771) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 | 2026-12-29T23:25 | [#11769](https://github.com/openova-io/openova/pull/11769) | #7087 | docs(plan): rows for the gate after a Sovereign has left its |
 | 2026-12-29T23:05 | [#11768](https://github.com/openova-io/openova/pull/11768) | #7087 | fix(cutover): eight faults that the cutover of a two-region  |
 | 2026-12-29T20:45 | [#11767](https://github.com/openova-io/openova/pull/11767) | #7087 | docs(plan): rows for five faults that the cutover of a two-r |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-28T19:47 | [#11740](https://github.com/openova-io/openova/pull/11740) | #7087 | fix(cutover): the cutover ends without an act of the owner a |
 | 2026-12-28T15:37 | [#11739](https://github.com/openova-io/openova/pull/11739) | #7087 | docs(plan): rows for the replacement of the cloud key, the c |
 | 2026-12-28T17:08 | [#11738](https://github.com/openova-io/openova/pull/11738) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
-| 2026-12-28T17:51 | [#11737](https://github.com/openova-io/openova/pull/11737) | #7087 | fix(crossregion): the wiring between two regions converges b |
 
 ---
 
