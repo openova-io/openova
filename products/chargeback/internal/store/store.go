@@ -685,6 +685,8 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// to (DESIGN.md §4.2). Appended at the very END: migrations are
 	// positional. Located by content as MigrationOrgIdentity.
 	orgIdentityMigrationSQL,
+	// BSS-623: the answered erasures. Located by content as MigrationErasure.
+	erasureMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

@@ -1153,6 +1153,36 @@ func (h *Handler) AdminDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
+// InternalListOwnedOrganizations returns the Organizations the user owns and
+// that are not deleted, whatever other state they are in. Billing refuses the
+// erasure of a person while the list is not empty. No auth: the path lies
+// outside every prefix the gateway forwards to this service (/api/tenant/ and
+// /api/organizations), so only a caller inside the cluster reaches it.
+func (h *Handler) InternalListOwnedOrganizations(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		respond.Error(w, http.StatusBadRequest, "user id is required")
+		return
+	}
+	owned, err := h.Store.ListOwnedOrganizations(r.Context(), id)
+	if err != nil {
+		slog.Error("list owned Organizations", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "failed to list the Organizations")
+		return
+	}
+	respond.JSON(w, http.StatusOK, ownedOrganizationsBody(owned))
+}
+
+// ownedOrganizationsBody always carries the list: the caller takes a body
+// without one as no answer.
+func ownedOrganizationsBody(owned []store.Tenant) map[string][]map[string]string {
+	list := make([]map[string]string, 0, len(owned))
+	for _, t := range owned {
+		list = append(list, map[string]string{"id": t.ID, "slug": t.Slug, "status": t.Status})
+	}
+	return map[string][]map[string]string{"organizations": list}
+}
+
 // InternalGetSubdomain returns the tenant's subdomain by ID. No auth — this
 // route is only registered at the cluster-internal service IP and is used
 // by billing: it enriches order.placed events with the subdomain that

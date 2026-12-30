@@ -90,6 +90,8 @@ func (h *Handler) Routes() http.Handler {
 	// Only returns the safe public subset; used by billing to enrich
 	// order.placed events with the tenant's subdomain (issue #105).
 	mux.HandleFunc("GET /tenant/internal/tenants/{id}/subdomain", h.InternalGetSubdomain)
+	// Billing asks this before it erases a customer (BSS-623).
+	mux.HandleFunc("GET /internal/users/{id}/organizations", h.InternalListOwnedOrganizations)
 	// TBD-V27 (#2042) — provisioning consumer reads per-app configSchema
 	// values (Tenant.AppConfigs) here so dispatchOrderPlaced can attach
 	// them to order.placed events; without this the customer-picked

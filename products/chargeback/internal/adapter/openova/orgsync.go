@@ -829,6 +829,10 @@ func (s *OrgSync) SyncOrganization(ctx context.Context, u *unstructured.Unstruct
 				return fmt.Errorf("update customer: %w", err)
 			}
 		}
+		// On every sync: a payment can make a closed customer active first.
+		if err := s.Repo.ReopenCustomer(ctx, c.ID); err != nil {
+			return fmt.Errorf("reopen customer: %w", err)
+		}
 		if c.Status != "active" {
 			// The CR exists (again) — a suspended or pending customer
 			// resumes; its history was kept across the suspension.
@@ -1219,7 +1223,8 @@ func adapterKind(kind string) bool {
 }
 
 // SuspendOrganization marks the customer of a deleted Organization
-// suspended. Deletion never deletes — statements and the usage ledger are
+// closed and suspended, also when it was suspended before for an unpaid
+// invoice. Deletion never deletes — statements and the usage ledger are
 // billing history. The Sovereign's own Organization has no customer.
 func (s *OrgSync) SuspendOrganization(ctx context.Context, u *unstructured.Unstructured) error {
 	f, err := readOrg(u)
@@ -1243,6 +1248,11 @@ func (s *OrgSync) SuspendOrganization(ctx context.Context, u *unstructured.Unstr
 	if !marked {
 		slog.Info("openova adapter: the deleted Organization is not the one this customer belongs to; nothing changes", "org", f.Slug, "customer", c.ID)
 		return nil
+	}
+	// The closing date, kept from the first deletion seen: the erasure of the
+	// record's people counts from it (erasure.go).
+	if err := s.Repo.CloseCustomer(ctx, c.ID); err != nil {
+		return err
 	}
 	slog.Info("openova adapter: organization deleted; customer suspended (history kept)", "org", f.Slug, "customer", c.ID)
 	return nil

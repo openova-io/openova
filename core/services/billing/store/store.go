@@ -388,6 +388,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		   ON event_outbox (created_at) WHERE published_at IS NULL`,
 		checkoutKeysTable,
 	}
+	queries = append(queries, erasureMigrations...)
 
 	for _, q := range queries {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {

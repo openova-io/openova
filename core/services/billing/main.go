@@ -155,6 +155,24 @@ func main() {
 			slog.Error("billing tenant-events consumer stopped", "error", err)
 		}
 	}()
+
+	// The services' answers to a customer's erasure (BSS-623).
+	erasureSub, err := events.NewMultiSubscriber(events.MultiSubscriberConfig{
+		NATS:       natsConn,
+		Group:      "billing-erasure-answers",
+		EventTypes: []string{store.ErasureAnsweredSubject},
+	})
+	if err != nil {
+		slog.Error("failed to create erasure-answers subscriber", "error", err)
+		os.Exit(1)
+	}
+	defer erasureSub.Close()
+	erasureHandler := &handlers.ErasureConsumer{Store: billingStore}
+	go func() {
+		if err := erasureHandler.Start(context.Background(), erasureSub); err != nil {
+			slog.Error("billing erasure-answers consumer stopped", "error", err)
+		}
+	}()
 	slog.Info("billing tenant-events consumer started",
 		"nats_subject", "catalyst.tenant.deleted",
 		"nats_enabled", natsConn != nil,

@@ -7,6 +7,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgerasure"
 )
 
 // ownOrgApplication resolves the caller's own Organization namespace (the
@@ -137,6 +138,12 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	rg.Post("/api/v1/org/billing/vouchers/issue", h.HandleIssueOrgBillingVoucher)
 	rg.Post("/api/v1/org/billing/vouchers/revoke/{code}", h.HandleRevokeOrgBillingVoucher)
 	rg.Delete("/api/v1/org/billing/vouchers/revoke/{code}", h.HandleRevokeOrgBillingVoucher)
+	// The erasure of a customer, its report and the keeping time (BSS-623).
+	erasures := &orgerasure.Routes{Forward: h.ProxyOrgBilling}
+	rg.Get("/api/v1/org/billing/erasure-settings", erasures.GetSettings)
+	rg.Put("/api/v1/org/billing/erasure-settings", erasures.PutSettings)
+	rg.Post("/api/v1/org/billing/erasures", erasures.Request)
+	rg.Get("/api/v1/org/billing/erasures/{id}", erasures.Report)
 	rg.Post("/api/v1/org/billing/purchase", h.HandleOrgBillingPurchase)
 	// naming-guard: alias — legacy Organization path, one-release deprecation.
 

@@ -19,6 +19,7 @@ type fakeRepo struct {
 	seq       int
 	customers map[string]*store.Customer   // by id
 	bySlug    map[string]string            // slug → id
+	closed    map[string]bool              // by customer id
 	sources   map[string]*store.CostSource // by id
 	creds     map[string]store.Credential  // by id
 	credEnc   map[string][]byte
@@ -280,7 +281,7 @@ func (f *fakeRepo) internalSource(projectID string) (store.CostSource, bool) {
 
 func newFakeRepo() *fakeRepo {
 	return &fakeRepo{
-		customers: map[string]*store.Customer{}, bySlug: map[string]string{},
+		customers: map[string]*store.Customer{}, bySlug: map[string]string{}, closed: map[string]bool{},
 		sources: map[string]*store.CostSource{}, creds: map[string]store.Credential{},
 		credEnc: map[string][]byte{}, rotated: map[string]bool{}, usage: map[string]store.UsageRecord{},
 	}
@@ -411,6 +412,20 @@ func (f *fakeRepo) UpdateCustomer(_ context.Context, id string, p store.Customer
 func (f *fakeRepo) SetCustomerStatus(ctx context.Context, id, status string) error {
 	_, err := f.UpdateCustomer(ctx, id, store.CustomerPatch{Status: &status})
 	return err
+}
+
+func (f *fakeRepo) CloseCustomer(ctx context.Context, id string) error {
+	f.mu.Lock()
+	f.closed[id] = true
+	f.mu.Unlock()
+	return f.SetCustomerStatus(ctx, id, "suspended")
+}
+
+func (f *fakeRepo) ReopenCustomer(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.closed, id)
+	return nil
 }
 
 func (f *fakeRepo) UpsertSource(_ context.Context, customerID, kind, region, projectID string) (store.CostSource, bool, error) {
