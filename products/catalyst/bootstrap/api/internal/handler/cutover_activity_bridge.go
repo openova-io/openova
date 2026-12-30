@@ -1,4 +1,4 @@
-// cutover_activity_bridge.go — projects the 11-step self-sovereign
+// cutover_activity_bridge.go — projects the self-sovereign
 // CUTOVER execution into the jobs/activity store as a `Cutover` group of
 // step Job rows with dependency edges (issue #3646).
 //
@@ -7,11 +7,11 @@
 // The console /jobs page showed `install-self-sovereign-cutover` as
 // "Succeeded" — but that "Succeeded" is the chart INSTALL (the
 // bp-self-sovereign-cutover Blueprint deploying DORMANT at bootstrap; it
-// ships 11 step ConfigMaps + RBAC and fires NO steps at install). The
-// real 11-step cutover EXECUTION (fired post-handover) was invisible on
+// ships step ConfigMaps + RBAC and fires NO steps at install). The
+// real cutover EXECUTION (fired post-handover) was invisible on
 // /jobs — its true state lived ONLY in the self-sovereign-cutover-status
 // ConfigMap. An operator reasonably read "Succeeded" as "cutover done"
-// when the execution was actually mid-flight at step 3/11.
+// when the execution was actually mid-flight at its third step.
 //
 // # Fix — one unified model
 //

@@ -112,7 +112,7 @@ func (h *Handler) kickSecondaryKubeconfigSecret() {
 //
 // A shortfall is logged and retried, never fatal: the region-B file may simply
 // not have been delivered yet, and this loop is the thing that notices when it
-// arrives. runCutover keeps the hard abort, because starting the 11-step chain
+// arrives. runCutover keeps the hard abort, because starting the chain
 // against a half-known topology is the #5359 false positive.
 func (h *Handler) RunSecondaryKubeconfigSecretMaterializer(ctx context.Context) {
 	if !isChroot() {

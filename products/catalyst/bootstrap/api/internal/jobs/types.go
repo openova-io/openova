@@ -413,7 +413,7 @@ type Job struct {
 	// But empty has a second, opposite meaning: "I hold the complete
 	// ordered set and this node has no predecessor" — i.e. THIS IS THE
 	// ROOT. Inheriting there is wrong, and it is what left
-	// cutover-step-gitea-mirror (bp.openova.io/cutover-order=1) pointing
+	// the first cutover step (bp.openova.io/cutover-order=1) pointing
 	// at its pre-#6099 alphabetical predecessor on hw293, closing a
 	// five-node cycle and leaving the execution tree with no root.
 	//

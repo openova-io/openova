@@ -28,9 +28,8 @@
 //   - The catalog endpoint embeds the same blueprints.json the wizard's
 //     StepComponents reads (internal/catalog), so the Sovereign side
 //     always has a Phase-1 catalog identical to the mothership — no
-//     gitea-mirror dependency for first paint. The local Gitea mirror
-//     established by cutover step `gitea-mirror` keeps the same
-//     catalog reconciled going forward.
+//     Gitea dependency for first paint. The local Gitea, seeded by the
+//     bootstrap kit, keeps the same catalog reconciled going forward.
 //
 // On Catalyst-Zero (mothership) the in-cluster client still resolves
 // (the catalyst-api on contabo also runs in-cluster) — the responses

@@ -37,12 +37,11 @@ has run.
 
 | # | Resource | Phase | Description |
 |---|---|---|---|
-| 01 | `cutover-step-01-gitea-mirror` ConfigMap | pre-pivot | `git clone --mirror` upstream → `git push --mirror` to local Gitea |
-| 02 | `cutover-step-02-harbor-projects` ConfigMap | pre-pivot | Create 7 proxy_cache projects in local Harbor |
-| 03 | `cutover-step-03-harbor-prewarm` ConfigMap | pre-pivot | HEAD-pull every image referenced by bootstrap-kit through proxy-cache |
+| 03 | `cutover-step-03-harbor-prewarm` ConfigMap | pre-pivot | Order 1. sovereign-ops `closure-copy`: copies the images, charts and packages of the release into the local Harbor |
 | 04 | `registry-pivot` DaemonSet | pre-pivot | Always-on per-node reconcile loop: on `registriesYamlActive=v2` it writes a containerd `certs.d/<host>/hosts.toml` per upstream host of the offline-mirror map → the local Harbor, with no `server` key (no public fallback, #4975), pins `registry.<fqdn>` in the node's `/etc/hosts` (#5007) and flips the `bp-dragonfly` dfdaemon upstream → local Harbor. It owns only the files it marks: a file k3s wrote from `registries.yaml` is kept as `hosts.toml.pre-pivot` and put back on rollback, the dormant `v1` changes no file, and after a k3s restart it re-applies v2 (SOV-132) |
 | 05 | `cutover-step-05-upstream-flip` ConfigMap | post-pivot | One commit to `upstreamFlip.repo` sets `SOVEREIGN_CONSUME=local`, `REGISTRY_HOST` and `REGISTRY_SCHEME` in every region's variables; the kit's sources follow them. Waits in every region until every Flux source is Ready and none names the origin host (sovereign-ops `upstream-flip`) |
 | 03x | `cutover-step-03x-ownership-pivot` ConfigMap | post-pivot | Order 4, after upstream-flip. sovereign-ops `ownership-pivot` under its own ServiceAccount `sovereign-ops`: credentials into the store, state pushed, plan gate (its providers come only from the Sovereign's own registry), both for every cloud of the Sovereign and each with that cloud's own key, then the hand-over inputs written once to the store (each cloud value of the provider pack's `workspaces/cloud-values.yaml` copied to its reader paths in every region's store) and the base Workspace committed to the Sovereign's Gitea |
+| 07 | `cutover-step-07-parent-release` ConfigMap | post-pivot | Order 5, after ownership-pivot. sovereign-ops `parent-release`: revokes the bootstrap cloud key and the parent's access, asks the parent to finalise and proves that it holds nothing |
 | 08 | `cutover-step-08-egress-block-test` ConfigMap | post-pivot | CiliumNetworkPolicy denies egress to upstream for 10 min, asserts cluster stays Ready — the hold + green-assertion cover EVERY region (#5359); before the hold the OpenTofu CLI configuration may name only the Sovereign's registry, and a cloud Workspace Ready and Synced before it must stay so (SOV-344); what other network policies open is closed for the hold, what stays open is listed, and the image hosts of every region are checked; what the hold does not prove (Pods on the host network among it) is in the log and in `step.egress-block-test.region.<region>.notProven`; the step passes only when the hold is read back as gone in every region (SOV-680) |
 | 09 | `self-sovereign-cutover-status` ConfigMap | mutable state | Per-step state machine read+written by every step + the UI (#5359 adds `step.<step>.region.<regionKey>.*` per-secondary-region keys) |
 
@@ -267,15 +266,13 @@ or stops.
   not sent to the API server), and `rollback` for a request that names a region
   (a chart without it is delivered whole only). They are read from the chart folder; nothing
   renders or installs them.
-- The render holds ConfigMaps `cutover-step-01-gitea-mirror` and `cutover-step-03-harbor-prewarm`
-  with a `podSpec`, `cutover-step-05-upstream-flip` with `upstreamPrefix`,
-  `cutover-bootstrap-kit-pins` with `extract-pins.sh`, and, on a
-  Sovereign with follower regions, `cutover-secondary-mirror-script` with
-  `secondary-mirror-job.yaml`.
+- The render holds the ConfigMaps `cutover-release` and
+  `cutover-step-03-harbor-prewarm`, each with a `podSpec`, and
+  `cutover-step-05-upstream-flip` with `upstreamPrefix`.
 
 `compose` builds the delivery Job from those: an init container `prewarm` (step
 03's container, its command run by `release-run.sh prewarm`) and a container
-`promote` (step 01's image and settings). Every ConfigMap it mounts is the
+`promote` (the image and settings of `cutover-release`). Every ConfigMap it mounts is the
 render's, applied under `<name>-release`, so no installed object changes and the
 installed step 03 never runs. The Job itself is created, not applied: its name is
 new for every request, and the runner may create Jobs but not patch them (a

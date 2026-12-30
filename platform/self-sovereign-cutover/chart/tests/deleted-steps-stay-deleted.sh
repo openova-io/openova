@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# deleted-steps-stay-deleted.sh — the cutover chain is five steps, in this order, and a value of
+# deleted-steps-stay-deleted.sh — the cutover chain is six steps, in this order, and a value of
 # a deleted step brings nothing back.
 #
 # The steps gitea-mirror, harbor-projects, flux-gitrepository-patch, helmrepository-patches,

@@ -52,7 +52,7 @@
 //     on every Node before declaring the step done.
 //   - Step ConfigMap data keys:
 //     data.stepName  — short slug used in the status ConfigMap and
-//     Job naming (e.g. "gitea-mirror"). Required.
+//     Job naming (e.g. "harbor-prewarm"). Required.
 //     data.podSpec   — corev1.PodSpec YAML. Required for mode=job.
 //
 // Status ConfigMap:
@@ -156,16 +156,15 @@ const (
 	// with `cutoverComplete: "false"`.
 	defaultCutoverStatusConfigMap = "self-sovereign-cutover-status"
 
-	// Per-step Job watch timeout. The cutover Jobs are short-running
-	// (gitea-mirror is the longest at a few minutes for a clone of the
-	// public openova repo). 15 minutes is a generous worst case.
+	// Per-step Job watch timeout of a step whose PodSpec states no deadline of
+	// its own (the heavy harbor-prewarm and egress-block-test state one).
 	defaultCutoverStepTimeout = 15 * time.Minute
 
 	// #5014: on a Job-watch channel close (or watch-establish failure) the
 	// engine re-checks the Job's ACTUAL state and re-establishes the watch
 	// rather than failing the step — a closed watch is NORMAL k8s behaviour
 	// (watch expiry, apiserver churn) and the catalyst-api Pod itself ROLLS
-	// mid-cutover at step-07, which closes the engine's watch on a Job that
+	// mid-cutover after upstream-flip, which closes the engine's watch on a Job that
 	// may already be Complete. These bound that re-watch loop so a Job that
 	// genuinely never terminates cannot spin forever.
 	defaultCutoverJobWatchRewatchMax     = 10
@@ -193,9 +192,8 @@ const (
 	cutoverModeDaemonSetWait = "daemonset-wait"
 
 	// Well-known step slugs (data.stepName on the step ConfigMaps). Keyed
-	// by NAME — never positional index — because the step count has drifted
-	// (8→11) as gitea-token-mint / vcluster-registry-pivot /
-	// crossplane-provider-pivot were appended, so an index hook would have
+	// by NAME — never positional index — because the step count changes
+	// between charts (8, then 11, now 6), so an index hook would have
 	// silently fired against the wrong step. #3671: the engine flips
 	// registriesYamlActive=v2 the moment harbor-prewarm succeeds and the
 	// registry-pivot DaemonSet-wait then asserts per-node v2 acks.
@@ -207,7 +205,8 @@ const (
 	// #5437: the SNAPSHOT step (its success is a point-in-time capture of a
 	// moving upstream — see cutover_snapshot_steps.go) and the PIVOT BOUNDARY
 	// step (from which the mirrored repo becomes the live GitOps source and
-	// later steps commit sovereign-local changes onto it).
+	// later steps commit sovereign-local changes onto it). Only earlier charts,
+	// which an installed Sovereign may hold, ship them: SOV-240 deleted both.
 	cutoverStepGiteaMirror      = "gitea-mirror"
 	cutoverStepFluxGitRepoPatch = "flux-gitrepository-patch"
 	// #5014: the step whose Job applies the 10-min deny-egress hold. The
@@ -444,8 +443,8 @@ func cutoverJobWatchRewatchBackoff() time.Duration {
 //
 // #3379 step-03 (2026-06-15): the chart ships a deliberately
 // generous per-step deadline for the heavy steps (harbor-prewarm 5400s,
-// gitea-mirror 1200s, egress-block-test 1200s) by stamping
-// `activeDeadlineSeconds` INSIDE each step's embedded PodSpec. But
+// egress-block-test 7200s) by stamping `activeDeadlineSeconds` INSIDE each
+// step's embedded PodSpec. But
 // createCutoverJob / watchJobToCompletion previously used ONLY the global
 // 15-minute cutoverStepTimeout for the Job-level deadline + the watch
 // timeout — and the Job-level activeDeadlineSeconds is authoritative over
@@ -453,7 +452,7 @@ func cutoverJobWatchRewatchBackoff() time.Duration {
 // Job was silently killed with reason=DeadlineExceeded at 15 minutes no
 // matter what the chart asked for. harbor-prewarm genuinely needs the
 // longer window (29 multi-layer private-image copies over throttled
-// egress); the latent gitea-mirror/egress-block-test mismatch survived
+// egress); the latent mismatch of the other steps survived
 // only because their real runtime happened to stay under 900s.
 //
 // Taking the MAX keeps the global default as a floor (a short step still
@@ -1107,12 +1106,12 @@ func jobCompletionTime(job *batchv1.Job) time.Time {
 // hook-style Helm Jobs the bootstrap-kit uses elsewhere.
 func createCutoverJob(ctx context.Context, deps *cutoverDeps, step cutoverStep, runEpoch int64) (*batchv1.Job, error) {
 	name := cutoverJobName(step.stepName, runEpoch)
-	// #968 — backoffLimit raised from 0 to 3 to absorb the gitea-mirror
-	// step's known race against gitea-http endpoint publication. The
+	// #968 — backoffLimit raised from 0 to 3 to absorb a step's known
+	// race against gitea-http endpoint publication. The
 	// step Pod can land in scheduling within seconds of the gitea Pod
 	// reaching Ready, before cluster-DNS endpoint propagation. One DNS
 	// miss used to be terminal because the Job had no retry budget;
-	// the cutover engine then aborted all 8 steps. With backoffLimit=3
+	// the cutover engine then aborted the whole chain. With backoffLimit=3
 	// + the per-step DNS readiness probe (chart-side), a single miss
 	// is recoverable and steps still surface real failures (4× attempts
 	// over the activeDeadlineSeconds window).
@@ -1184,7 +1183,7 @@ func createCutoverJob(ctx context.Context, deps *cutoverDeps, step cutoverStep, 
 // #5014 (step-03 harbor-prewarm, and egress-block-test on another Sovereign): a watch
 // channel CLOSE is normal k8s behaviour — server-side watches expire /
 // time out periodically, AND the catalyst-api Pod (which hosts this
-// engine) ROLLS mid-cutover at step-07 (catalyst-api-env-patch), which
+// engine) ROLLS mid-cutover after the step upstream-flip, which
 // restarts the engine and closes its Job watch. The Job itself may have
 // already SUCCEEDED or may still be Running. The pre-fix code failed the
 // STEP on any channel close whose immediate one-shot Get didn't yet show
@@ -1740,7 +1739,7 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		seed["cutoverStartedAt"] = startedAt.Format(time.RFC3339)
 	}
 
-	// #5437: a step whose output is a snapshot of a moving upstream (gitea-mirror) is not skipped on an old success: it runs
+	// #5437: a step whose output is a snapshot of a moving upstream (gitea-mirror of an earlier chart) is not skipped on an old success: it runs
 	// again, and so does every later step, so that none stands on the old snapshot (cutover_snapshot_steps.go).
 	forceRerun := map[string]bool{}
 	var snapshotNotices []string
@@ -2394,7 +2393,7 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 		}
 		// Stream the Job Pod's own output into the step's log panel while
 		// it runs — without it the operator saw only the "started" line for
-		// the whole step (a 30-minute gitea-mirror read as a hung step).
+		// the whole step (a 30-minute harbor-prewarm read as a hung step).
 		tailCtx, stopTail := context.WithCancel(ctx)
 		tailDone := make(chan struct{})
 		go func() {
@@ -2515,7 +2514,7 @@ func (h *Handler) publishCutoverEvent(bus *cutoverBroadcaster, ev cutoverEvent) 
 //
 // TBD-V13 (t38 2026-05-19): exactly this happened — step 5 was mid-flight
 // when catalyst-api restarted; on the fresh Pod nothing re-fired the
-// engine; step 9 (gitea-token-mint) Job was never created; PR #2008's
+// engine; the Job of step 9 (gitea-token-mint, deleted since) was never created; PR #2008's
 // provisioning init-container waited forever for the cutover-step-09
 // token annotation; tenant onboarding blocked permanently.
 //
