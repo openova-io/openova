@@ -126,7 +126,8 @@ the read tools it sees `create_application` and `update_application` (when it
 acts for a person of tier admin), each naming the project in its description,
 and neither `propose_change` nor `request_machine_test`. A claim that names no
 project leaves the read tools. The catalyst-api holds the limit whatever this
-server offers.
+server offers: it installs only a listed Blueprint with
+`spec.agentInstallable: true`, and a refusal names those.
 
 ## Tool answers are fitted and inert
 

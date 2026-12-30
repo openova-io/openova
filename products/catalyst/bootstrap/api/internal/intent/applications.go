@@ -420,7 +420,7 @@ func commitFiles(ctx context.Context, d Deps, org string, files []appFile, msg s
 		ws = append(ws, waitTarget{kind: "application", namespace: obj.GetNamespace(), name: obj.GetName(), wantID: out.ChangeID})
 	}
 	change.Files = append(change.Files, extra...)
-	res, err := d.Git.Commit(ctx, change)
+	res, err := commitApplications(ctx, d, org, change)
 	if err != nil {
 		return Outcome{}, err
 	}

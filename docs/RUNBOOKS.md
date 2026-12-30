@@ -1573,7 +1573,17 @@ properties:
     x-catalyst-agent-settable: true
 ```
 
-Set the key only where no template of the chart makes a name, a namespace, a host, a reference, a service account or a manifest of the value: the agent writes into it whatever the schema allows. `x-catalyst-agent-settable: false` closes a number, a boolean or a choice to it. Each marked parameter is listed with its reason in `products/catalyst/bootstrap/api/internal/agentproject/parameters_test.go`.
+Set the key only where no template of the chart makes a name, a namespace, a host, a reference, a service account or a manifest of the value: the agent writes into it whatever the schema allows. `x-catalyst-agent-settable: false` closes a number, a boolean or a choice to it. A property called `enabled` is closed to it everywhere, whatever the schema says. Each marked parameter is listed with its reason in `products/catalyst/bootstrap/api/internal/agentproject/parameters_test.go`.
+
+Such an agent installs only a Blueprint that opens itself to it, and only while it is listed:
+
+```yaml
+spec:
+  visibility: listed
+  agentInstallable: true
+```
+
+Set the field only when every object of the chart lies in the release's own namespace and is called after the Application (its name, or its name and a hyphen first), and when the chart holds no Namespace, no cluster-wide role, no resource definition, no webhook and no Pod with access to its host. Flux gives a release every live object of a name it renders, and removes it with the release. The proof is a test of the chart, `chart/tests/agent-installable.sh`, that runs `scripts/check-agent-installable.sh` with the values catalyst-api sets for an install; without it, with one Application per Organization, or with a public address that is not `{{.AppName}}.`, the tests of catalyst-api refuse the field. Write it into the Blueprint and into the catalog seed.
 
 ### 3.4a A chart that renders a CNPG Cluster: `databaseClusters`
 

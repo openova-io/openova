@@ -22,12 +22,15 @@
 //	                          platform's
 //	403 workspace-refused     the Application is an agent workspace, whose
 //	                          settings say what its agents may do
+//	403 blueprint-refused     the Blueprint of a new Application is not an
+//	                          agent's to install (blueprintRefusal): it does
+//	                          not say so, is not listed, or is the platform's
 //	403 parameter-refused     a parameter is not an agent's to set
 //	                          (parameterRefusal): Flux gives a release every
 //	                          live object of the name it renders, also a
 //	                          sibling's, so no value of an agent may name one
-//	403 name-refused          the name of a new Application can be that of a
-//	                          sibling's object (nameRefusal)
+//	403 name-refused          an object of the Application, new or changed, can
+//	                          have the name of a sibling's (nameRefusal)
 //	403 multi-instance-disabled, max-per-org-exceeded
 //	                          the Blueprint allows no further Application in
 //	                          the Organization: its objects would be the same
@@ -40,7 +43,12 @@
 // Update is a check at the enforcement point and no time-of-check gap: it
 // reads the mark from the file in Git and hands that file's blob to the route
 // as If-Match, so the commit lands only on the very file that carried the
-// mark. An uninstall has no route here: it is not an agent's.
+// mark. An uninstall has no route here: it is not an agent's, and neither is
+// the parameter enabled, which uninstalls what it switches off.
+//
+// From its checks to its commit a change has the Application files of its
+// Organization alone (intent.Exclusive), so what was checked still stands when
+// it lands, also when a person installs at the same moment.
 package agentproject
 
 import (
@@ -191,11 +199,18 @@ func (g *Gate) Create(next http.HandlerFunc) http.HandlerFunc {
 				intent.WriteRefusal(w, err)
 				return
 			}
+			if refused := blueprintRefusal(d, body.BlueprintRef.Name); refused != "" {
+				g.refuse(w, claims, body.Name, "blueprint-refused", refused)
+				return
+			}
 			if refused := parameterRefusal(configSchema(d, body.BlueprintRef.Name), body.Parameters, nil); refused != "" {
 				g.refuse(w, claims, body.Name, "parameter-refused", refused)
 				return
 			}
-			code, refused, err := nameRefusal(r.Context(), d, org, claims.Project.Name, body.BlueprintRef.Name, body.Name)
+			ctx, release := intent.Exclusive(r.Context(), org)
+			defer release()
+			r = r.WithContext(ctx)
+			code, refused, err := nameRefusal(ctx, d, org, claims.Project.Name, body.BlueprintRef.Name, body.Name)
 			if err != nil {
 				intent.WriteRefusal(w, err)
 				return
@@ -232,12 +247,15 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 			intent.WriteRefusal(w, err)
 			return
 		}
+		ctx, release := intent.Exclusive(r.Context(), org)
+		defer release()
+		r = r.WithContext(ctx)
 		live := d.Cache.Get(d.ClusterID, "application", org, name)
 		if live == nil {
 			writeError(w, http.StatusNotFound, "application-not-found", fmt.Sprintf("Application %q not found", name))
 			return
 		}
-		file, blob, err := intent.ReadApplication(r.Context(), d, org, name)
+		file, blob, err := intent.ReadApplication(ctx, d, org, name)
 		if err != nil && !errors.Is(err, gitwrite.ErrNotFound) {
 			intent.WriteRefusal(w, err)
 			return
@@ -258,6 +276,15 @@ func (g *Gate) Update(next http.HandlerFunc) http.HandlerFunc {
 				g.refuse(w, claims, name, "parameter-refused", refused)
 				return
 			}
+		}
+		code, refused, err := nameRefusal(ctx, d, org, project, "", name)
+		if err != nil {
+			intent.WriteRefusal(w, err)
+			return
+		}
+		if code != "" {
+			g.refuse(w, claims, name, code, refused)
+			return
 		}
 		if want := strings.Trim(r.Header.Get("If-Match"), `" `); want != "" && want != blob {
 			intent.WriteRefusal(w, &gitwrite.ConflictError{Path: intent.ApplicationPath(name), Want: want, Current: blob})

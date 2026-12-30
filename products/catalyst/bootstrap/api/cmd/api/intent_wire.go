@@ -84,6 +84,12 @@ func (c *intentCache) List(clusterID, kind, namespace string) ([]*unstructured.U
 	return slices.DeleteFunc(items, func(o *unstructured.Unstructured) bool { return o.GetNamespace() != namespace }), err
 }
 
+// Regions returns the clusters of the other regions of clusterID's
+// installation: the cache reads them under <clusterID>-<region>.
+func (c *intentCache) Regions(clusterID string) []string {
+	return slices.DeleteFunc(c.f.Clusters(), func(id string) bool { return !strings.HasPrefix(id, clusterID+"-") })
+}
+
 // Watch delivers the later events of one kind in one cluster until cancel
 // is called; cancel closes the channel. When the channel is full, the
 // oldest event is dropped, as the cache does for its own subscribers.

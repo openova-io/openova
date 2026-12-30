@@ -3472,6 +3472,7 @@ spec:
   visibility: listed
   class: data-service
   lifecycle: supported
+  agentInstallable: true
   provides:
   - capability: postgres
     contract: v1
@@ -3512,6 +3513,7 @@ spec:
             enum: [singleton, active-hot-standby]
             default: singleton
             description: "singleton = single-instance Cluster (no cross-region HA).\nactive-hot-standby = multi-instance Cluster with synchronous\nreplication across regions (ADR-0004 Pillar-3 zero-tx-loss).\n"
+            x-catalyst-agent-settable: false
           instances:
             type: integer
             minimum: 1

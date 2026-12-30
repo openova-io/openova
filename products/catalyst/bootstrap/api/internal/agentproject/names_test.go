@@ -33,7 +33,6 @@ func release(name, owner string, clusters ...string) *unstructured.Unstructured 
 // that a release or an object of what runs outside its project has or can
 // take; beside its own Applications only a double release is refused.
 func TestNamesOfANewApplication(t *testing.T) {
-	wikiMark := map[string]string{Label: "wiki"}
 	long := strings.Repeat("a", 41)
 	for name, want := range map[string]string{
 		"web2":       "",
@@ -61,6 +60,7 @@ func TestNamesOfANewApplication(t *testing.T) {
 		"1web":         "1 to 40", "Web2": "1 to 40", "web2-": "1 to 40", "web.2": "1 to 40", "": "1 to 40", long: "1 to 40",
 	} {
 		r := newRig(t)
+		r.offer(published(t, platformFile("postgres")))
 		for _, obj := range []*unstructured.Unstructured{
 			app("web", "bp-wordpress", shopMark, nil), app("wiki", "bp-wordpress", wikiMark, nil), app("plain", "bp-wordpress", nil, nil),
 			app("team-docs", "bp-wordpress", wikiMark, nil), app("1old", "bp-postgres", nil, nil),
@@ -110,7 +110,7 @@ func TestOneApplicationOfABlueprintThatAllowsOne(t *testing.T) {
 	} {
 		bp := published(t, platformFile(c.dir))
 		r := newRig(t)
-		r.live["blueprint//"+bp.GetName()] = bp
+		r.offer(bp)
 		body := `{"blueprintRef":{"name":"` + bp.GetName() + `","version":"1.0.0"},"name":"orders"}`
 		if code, out := r.call(agentFor("shop"), http.MethodPost, installPath, body); code != http.StatusOK {
 			t.Errorf("%s: the first one is %d %v, want it to reach the route", c.dir, code, out)
@@ -159,6 +159,11 @@ func TestNamesNeedAWholeAnswer(t *testing.T) {
 		code, out := r.call(agentFor("shop"), http.MethodPost, installPath, `{"blueprintRef":{"name":"bp-wordpress","version":"1.0.0"},"name":"web"}`)
 		if code != http.StatusServiceUnavailable || out["error"] != "intent-not-ready" || r.calls != 0 {
 			t.Errorf("%s: %d %v, %d runs; want 503 intent-not-ready and none", name, code, out, r.calls)
+		}
+		mine := app("web", "bp-wordpress", shopMark, nil)
+		r.put(t, mine, mine)
+		if code, out = r.call(agentFor("shop"), http.MethodPut, installPath+"/web?namespace=acme", `{"version":"1.0.1"}`); code != http.StatusServiceUnavailable || r.calls != 0 {
+			t.Errorf("%s, on a change: %d %v, %d runs; want 503 and none", name, code, out, r.calls)
 		}
 	}
 }

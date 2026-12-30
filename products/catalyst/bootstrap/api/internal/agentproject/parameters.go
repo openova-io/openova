@@ -20,6 +20,11 @@ import (
 // or a manifest of it.
 const SettableKey = "x-catalyst-agent-settable"
 
+// masterSwitch is the name of a property that is never a limited agent's to
+// set, at any place, not even with SettableKey: what it switches off is
+// uninstalled, a database with its data.
+const masterSwitch = "enabled"
+
 // parameterRefusal says which parameter keeps a limited agent from replacing
 // the tree stands by asked, and what it may set; "" when nothing does. schema
 // is the Blueprint's configSchema. It is read as closed: a parameter passes
@@ -55,7 +60,7 @@ func refusedAt(node, asked, stands map[string]any, at []string) []string {
 		}
 		place := append(slices.Clone(at), key)
 		declared, _ := properties(node)[key].(map[string]any)
-		if kind := kindOf(declared); kind != "" && (!given || accepts(declared, want)) {
+		if kind := kindOf(key, declared); kind != "" && (!given || accepts(declared, want)) {
 			continue
 		}
 		wantTree, wantIsTree := want.(map[string]any)
@@ -80,9 +85,12 @@ func properties(node map[string]any) map[string]any {
 	return declared
 }
 
-// kindOf says in words what a limited agent may set the property to that node
-// describes; "" when nothing.
-func kindOf(node map[string]any) string {
+// kindOf says in words what a limited agent may set the property key to that
+// node describes; "" when nothing.
+func kindOf(key string, node map[string]any) string {
+	if strings.EqualFold(key, masterSwitch) {
+		return ""
+	}
 	if mark, marked := node[SettableKey]; marked {
 		if mark != true {
 			return ""
@@ -144,7 +152,7 @@ func settable(node map[string]any, at []string) []string {
 	for _, key := range slices.Sorted(maps.Keys(properties(node))) {
 		declared, _ := properties(node)[key].(map[string]any)
 		place := append(slices.Clone(at), key)
-		if kind := kindOf(declared); kind != "" {
+		if kind := kindOf(key, declared); kind != "" {
 			out = append(out, spelled(place)+" ("+kind+")")
 			continue
 		}

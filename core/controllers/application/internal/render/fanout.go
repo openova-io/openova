@@ -36,6 +36,7 @@ import (
 	"sort"
 
 	"github.com/openova-io/openova/core/controllers/internal/clusterregistry"
+	"github.com/openova-io/openova/core/controllers/pkg/databasenames"
 	"github.com/openova-io/openova/core/controllers/pkg/endpoints"
 	"github.com/openova-io/openova/core/controllers/pkg/releasename"
 
@@ -578,6 +579,11 @@ func remediationBlock(disableWait bool, retries *int) map[string]interface{} {
 		}
 	}
 	return block
+}
+
+// DatabaseClusterNames is databasenames.Of, which catalyst-api shares.
+func DatabaseClusterNames(bp *unstructured.Unstructured, release string, values map[string]interface{}, regions []string) (names []string, declared bool, err error) {
+	return databasenames.Of(bp, release, values, regions)
 }
 
 // HRNameFor is the name of a FIRST install of app in cluster: releasename.For,

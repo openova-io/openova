@@ -41,6 +41,8 @@ func (c cache) List(_, kind, ns string) ([]*unstructured.Unstructured, error) {
 	return out, nil
 }
 
+func (cache) Regions(string) []string { return nil }
+
 func (c cache) Watch(string, string) (<-chan intent.CacheEvent, func()) {
 	return make(chan intent.CacheEvent), func() {}
 }
@@ -79,11 +81,22 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 	w := fake.New()
 	t.Cleanup(w.Close)
-	// A Blueprint whose one parameter an agent may set, in an open schema, and
-	// of which an Organization may have several Applications.
-	wordpress := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"multiInstance": map[string]any{"enabled": true}, "configSchema": map[string]any{
-		"type": "object", "properties": map[string]any{"replicas": map[string]any{"type": "integer"}}}}}}
+	// A Blueprint that an agent may install, whose one parameter it may set, in
+	// an open schema, and of which an Organization may have several Applications.
+	wordpress := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "bp-wordpress"}, "spec": map[string]any{
+		"version": "1.0.0", "visibility": "listed", InstallableField: true, "multiInstance": map[string]any{"enabled": true}, "configSchema": map[string]any{
+			"type": "object", "properties": map[string]any{"replicas": map[string]any{"type": "integer"}}}}}}
 	return &rig{git: w, live: cache{"blueprint//bp-wordpress": wordpress}, bus: audit.NewBus(audit.BusConfig{Publisher: stream{}}), status: http.StatusOK}
+}
+
+// offer puts bp into the cluster at the version app gives, as if its chart were
+// proven and an agent might install it: for a test of what comes after that.
+func (r *rig) offer(bp *unstructured.Unstructured) {
+	bp = bp.DeepCopy()
+	for field, v := range map[string]any{"version": "1.0.0", "visibility": "listed", InstallableField: true} {
+		_ = unstructured.SetNestedField(bp.Object, v, "spec", field)
+	}
+	r.live["blueprint//"+bp.GetName()] = bp
 }
 
 // put makes obj run in the cluster and stand in Git as file; a nil file is an
@@ -153,7 +166,7 @@ func TestCreateRefusals(t *testing.T) {
 		{"a workspace", agentFor("shop"), `{"blueprintRef":{"name":"bp-agenity","version":"1.0.0"},"name":"web"}`, 403, "workspace-refused"},
 		{"a workspace in another spelling", agentFor("shop"), `{"blueprintRef":{"name":" Agenity ","version":"1.0.0"},"name":"web"}`, 403, "workspace-refused"},
 		{"a renamed release", agentFor("shop"), wp + `,"parameters":{"fullnameOverride":"wiki"}}`, 403, "parameter-refused"},
-		{"a parameter of an unknown Blueprint", agentFor("shop"), `{"blueprintRef":{"name":"bp-none","version":"1.0.0"},"name":"web","parameters":{"replicas":1}}`, 403, "parameter-refused"},
+		{"an unknown Blueprint", agentFor("shop"), `{"blueprintRef":{"name":"bp-none","version":"1.0.0"},"name":"web"}`, 403, "blueprint-refused"},
 		{"the short form of the body", agentFor("shop"), `{"blueprint":"bp-agenity","version":"1.0.0","name":"web"}`, 400, "invalid-body"},
 		{"values beside parameters", agentFor("shop"), wp + `,"values":{"fullnameOverride":"wiki"}}`, 400, "invalid-body"},
 		{"no JSON", agentFor("shop"), `name: web`, 400, "invalid-body"},

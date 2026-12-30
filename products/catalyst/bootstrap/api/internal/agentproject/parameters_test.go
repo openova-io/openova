@@ -63,7 +63,7 @@ func TestNoParameterNamesASiblingsObject(t *testing.T) {
 			http.MethodPut:  {installPath + "/web?namespace=acme", `{"parameters":` + c.params + `}`},
 		} {
 			r := newRig(t)
-			r.live["blueprint//"+bp.GetName()] = bp
+			r.offer(bp)
 			r.put(t, mine, mine)
 			code, out := r.call(agentFor("shop"), method, call[0], call[1])
 			if code != http.StatusForbidden || out["error"] != "parameter-refused" || !strings.Contains(out["detail"], "parameter "+c.at) || r.calls != 0 {
@@ -77,14 +77,14 @@ func TestNoParameterNamesASiblingsObject(t *testing.T) {
 // these Blueprints declare pass, on the first create and beside what stands.
 func TestWhatAnAgentSetsOnThePublishedBlueprints(t *testing.T) {
 	for dir, params := range map[string][2]string{
-		"postgres":         {`{"topology":{"mode":"singleton","instances":2}}`, `{"instance":{"name":"web"},"topology":{"mode":"singleton","instances":2}}`},
+		"postgres":         {`{"topology":{"instances":2}}`, `{"instance":{"name":"web"},"topology":{"instances":2}}`},
 		"wordpress-tenant": {`{"replicas":2}`, `{"instance":{"name":"web"},"replicas":2}`},
 		"langfuse":         {`{"replicas":2}`, `{"instance":{"name":"web"},"replicas":2}`},
 	} {
 		bp := published(t, platformFile(dir))
 		mine := app("web", bp.GetName(), shopMark, map[string]any{"instance": map[string]any{"name": "web"}})
 		r := newRig(t)
-		r.live["blueprint//"+bp.GetName()] = bp
+		r.offer(bp)
 		if code, out := r.call(agentFor("shop"), http.MethodPost, installPath, `{"blueprintRef":{"name":"`+bp.GetName()+`","version":"1.0.0"},"name":"web2","parameters":`+params[0]+`}`); code != http.StatusOK {
 			t.Errorf("%s: create %d %v", dir, code, out)
 		}
@@ -219,13 +219,13 @@ func TestMarkedParametersOfThePublishedBlueprints(t *testing.T) {
 	}
 }
 
-// marked lists the places of v, a schema or a part of one, that carry the mark.
+// marked lists the places of v, a schema or a part of one, that the mark opens.
 func marked(v any, at []string) []string {
 	var out []string
 	switch t := v.(type) {
 	case map[string]any:
 		for k, x := range t {
-			if k == SettableKey {
+			if k == SettableKey && x == true {
 				out = append(out, spelled(at))
 			}
 			out = append(out, marked(x, append(at[:len(at):len(at)], k))...)

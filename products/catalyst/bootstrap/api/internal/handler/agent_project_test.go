@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,8 +36,8 @@ type projectRig struct {
 	bus    *audit.Bus
 	router chi.Router
 	host   string
-	// between, when set, runs after the gate's checks and before the update
-	// handler.
+	// between, when set, runs after the gate's checks and before the install or
+	// the update handler.
 	between func()
 }
 
@@ -52,6 +54,9 @@ func newProjectRig(t *testing.T) *projectRig {
 	_ = unstructured.SetNestedMap(bp.Object, map[string]any{"type": "object", "properties": map[string]any{
 		"domain": map[string]any{"type": "string", agentproject.SettableKey: true}, "replicas": map[string]any{"type": "integer"}}}, "spec", "configSchema")
 	_ = unstructured.SetNestedField(bp.Object, true, "spec", "multiInstance", "enabled")
+	for field, v := range map[string]any{agentproject.InstallableField: true, "visibility": "listed", "version": "1.2.3"} {
+		_ = unstructured.SetNestedField(bp.Object, v, "spec", field)
+	}
 	if _, err := bps.Update(context.Background(), bp, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +83,12 @@ func newProjectRig(t *testing.T) *projectRig {
 	}, own, rig.bus, h.SelfDeploymentID, nil)
 	r := chi.NewRouter()
 	r.Use(agenttoken.Restrict)
-	r.Post("/api/v1/org/applications", gate.Create(h.HandleOrgApplicationInstall))
+	r.Post("/api/v1/org/applications", gate.Create(func(w http.ResponseWriter, r *http.Request) {
+		if rig.between != nil {
+			rig.between()
+		}
+		h.HandleOrgApplicationInstall(w, r)
+	}))
 	appmanage.RegisterOrgRoutes(r, own, appmanage.Routes{
 		Get: h.HandleApplicationGet, Status: h.HandleApplicationStatus, Delete: h.HandleApplicationDelete,
 		Update: gate.Update(func(w http.ResponseWriter, r *http.Request) {
@@ -108,8 +118,10 @@ func (c simLister) Watch(cluster, kind string) (<-chan intent.CacheEvent, func()
 	return c.sim.Watch(cluster, kind)
 }
 
+func (simLister) Regions(string) []string { return nil }
+
 func (c simLister) List(_, kind, namespace string) ([]*unstructured.Unstructured, error) {
-	gvr := map[string]schema.GroupVersionResource{"application": ApplicationGVR(), "helmrelease": helmReleaseGVR}[kind]
+	gvr := map[string]schema.GroupVersionResource{"application": ApplicationGVR(), "helmrelease": helmReleaseGVR, "blueprint": blueprintCRGVR()}[kind]
 	list, err := c.sim.cluster().Resource(gvr).Namespace(namespace).List(context.Background(), metav1.ListOptions{})
 	if err != nil {
 		return nil, err
@@ -361,5 +373,71 @@ func TestSessionsWithoutALimitStayAsTheyWere(t *testing.T) {
 	}
 	if _, set := rig.sim.fileOf(t, "acme", "free").GetLabels()[agentproject.Label]; set || len(rig.bus.List("", nil, 0)) != 0 {
 		t.Errorf("a mark or an audit event of the gate without a limit")
+	}
+}
+
+// TestAgentInstallsNoPlatformComponent: the whole way of an install refuses a
+// Blueprint that the platform keeps for a sovereign-admin, and one that does not
+// say an agent may install it; the repository stays as it was.
+func TestAgentInstallsNoPlatformComponent(t *testing.T) {
+	for field, v := range map[string]any{"class": "platform-component", "visibility": "unlisted", "lifecycle": "deprecated", agentproject.InstallableField: false} {
+		rig := newProjectRig(t)
+		bps := rig.sim.cluster().Resource(blueprintCRGVR())
+		bp, err := bps.Get(context.Background(), "bp-wordpress", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = unstructured.SetNestedField(bp.Object, v, "spec", field)
+		if _, err := bps.Update(context.Background(), bp, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		before := len(rig.sim.Commits())
+		if code, out := rig.call(agentOf("acme", "shop"), http.MethodPost, orgApps, installBody("web", "")); code != http.StatusForbidden || out["error"] != "blueprint-refused" || len(rig.sim.Commits()) != before {
+			t.Errorf("%s=%v: %d %v, %d new commits; want 403 blueprint-refused and none", field, v, code, out, len(rig.sim.Commits())-before)
+		}
+	}
+}
+
+// TestTwoInstallsAtOneMoment: while an agent's install is between its checks
+// and its commit, another agent's install of a name that would clash waits, and
+// is then refused; a person's install, which has no check of names, commits
+// after it.
+func TestTwoInstallsAtOneMoment(t *testing.T) {
+	const moment = 300 * time.Millisecond
+	person := agentOf("acme", "shop")
+	person.Project = auth.ProjectLimit{}
+	for name, c := range map[string]struct {
+		claims *auth.Claims
+		status int
+	}{
+		"another project's agent":  {agentOf("acme", "wiki"), http.StatusForbidden},
+		"an install with no limit": {person, http.StatusCreated},
+	} {
+		rig := newProjectRig(t)
+		type answer struct {
+			code int
+			out  map[string]any
+		}
+		second := make(chan answer, 1)
+		var once sync.Once
+		rig.between = func() {
+			once.Do(func() {
+				before := len(rig.sim.Commits())
+				go func() {
+					code, out := rig.call(c.claims, http.MethodPost, orgApps, installBody("crm-rtz-a", ""))
+					second <- answer{code, out}
+				}()
+				time.Sleep(moment)
+				if n := len(rig.sim.Commits()) - before; n != 0 || len(second) != 0 {
+					t.Errorf("%s: it did not wait: %d commits", name, n)
+				}
+			})
+		}
+		if code, out := rig.call(agentOf("acme", "shop"), http.MethodPost, orgApps, installBody("crm", "")); code != http.StatusCreated {
+			t.Errorf("%s: the first install: %d %v", name, code, out)
+		}
+		if got := <-second; got.code != c.status || c.status == http.StatusForbidden && got.out["error"] != "name-refused" {
+			t.Errorf("%s: the second install: %d %v, want %d", name, got.code, got.out, c.status)
+		}
 	}
 }
