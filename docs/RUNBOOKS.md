@@ -1477,8 +1477,8 @@ The cutover step *parent-release* renews the key that signs the console's sessio
 - "still accepts the first login of region-peer": its Secret was made again or is not gone; the next run deletes it and tries again. "was made before the parent's access had ended": the next run makes the second login.
 - "does not carry its own login": the installation's kubeconfig of that region was written again with another login. A run of the step puts the region's own one back from OpenBao.
 - *custody-proof* asks all of it once more: the account is gone, its login and the first one are refused, the login in use was made after the parent's access had ended, and every kubeconfig carries it. The independence proof of the last step fails with `handover-peer-in-<region>` while a further region keeps the account of the first boot.
-- **After the release the step does not run by itself.** The cutover does not start again once it is complete, and an installation whose cutover was completed by an earlier version is not proven again: it keeps `handover-peer`, and its login works, until the step has run once more. Run it by hand as the sovereign-admin
-  - on an installation that completed its cutover with an earlier version, once it has this one;
+- **After the release the step does not run by itself.** The cutover does not start again once it is complete, and a completed one is not proven again. Run the step by hand as the sovereign-admin
+  - once, as part of the upgrade to this version, on an installation that completed its cutover with an earlier one: the run gives each further region its own login and ends `handover-peer`;
   - after a restore of the console API's volume from a copy older than the last run of the step. The restored kubeconfigs carry a login that has ended, and the services do not reach the further regions until the run has put the present one back.
 
   ```
