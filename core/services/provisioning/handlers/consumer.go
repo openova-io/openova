@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -480,6 +481,7 @@ type tenantDeletedData struct {
 // handleTenantDeleted removes what a deleted tenant owns, then reports it
 // removed:
 //
+//  0. Refuse an id and a slug that are not one Organization (namesItsOwn).
 //  1. Preempt the in-flight day-2 waits of the tenant (issue #99).
 //  2. Delete the Organization through catalyst-api's internal route
 //     (deleteOrganization), the path that owns it: its file and its
@@ -504,6 +506,15 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 		slog.Warn("tenant.deleted rejected — missing or malformed slug",
 			"tenant_id", data.ID, "slug", data.Slug)
 		return nil // #105
+	}
+	own, err := h.namesItsOwn(ctx, data)
+	if err != nil {
+		return err
+	}
+	if !own {
+		slog.Error("tenant.deleted refused: the launches of this Organization have another slug; nothing is removed",
+			"tenant_id", data.ID, "slug", data.Slug)
+		return nil
 	}
 	slog.Info("tenant.deleted received — tearing down", "tenant_id", data.ID, "slug", data.Slug)
 
@@ -539,6 +550,19 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 	})
 	slog.Info("teardown: tenant removed", "slug", data.Slug)
 	return nil
+}
+
+// namesItsOwn: the id and the slug of a deletion belong to one Organization. The
+// provision records of the id say so; an id without one, such as the slug that
+// the Organization controller sends as the id, says nothing against it.
+func (h *Handler) namesItsOwn(ctx context.Context, data tenantDeletedData) (bool, error) {
+	launches, err := h.provisions().ListProvisionsByTenant(ctx, data.ID)
+	if err != nil {
+		return false, fmt.Errorf("tenant.deleted: read the launches of the Organization: %w", err)
+	}
+	return len(launches) == 0 || slices.ContainsFunc(launches, func(p store.Provision) bool {
+		return p.Subdomain == data.Slug
+	}), nil
 }
 
 func (h *Handler) handleOrderPlaced(ctx context.Context, event *events.Event) error {

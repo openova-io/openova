@@ -550,7 +550,7 @@ func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant
 			}
 		} else {
 			slog.Warn("funnel cart-install: catalog list failed — dispatching raw cart slugs",
-				"tenant_id", t.ID, "slug", t.Subdomain, "error", err)
+				"tenant_id", t.ID, "slug", t.Slug, "error", err)
 		}
 	}
 
@@ -578,12 +578,12 @@ func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant
 			a, ok := bySlug[slug]
 			if !ok {
 				slog.Warn("funnel cart-install: cart app not in catalog — skipping",
-					"tenant_id", t.ID, "slug", t.Subdomain, "app", slug)
+					"tenant_id", t.ID, "slug", t.Slug, "app", slug)
 				continue
 			}
 			if !a.Deployable {
 				slog.Warn("funnel cart-install: cart app not deployable yet — skipping (day-2 page can retry once the template ships)",
-					"tenant_id", t.ID, "slug", t.Subdomain, "app", slug)
+					"tenant_id", t.ID, "slug", t.Slug, "app", slug)
 				continue
 			}
 		}
@@ -596,7 +596,7 @@ func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant
 		}
 		payload := map[string]any{
 			"tenant_id":       t.ID,
-			"tenant_slug":     t.Subdomain,
+			"tenant_slug":     t.Slug,
 			"plan_id":         t.PlanID,
 			"app_slug":        slug,
 			"app_id":          id,
@@ -621,13 +621,13 @@ func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant
 			cancel()
 		}
 		slog.Info("funnel cart-install: dispatched cart app",
-			"tenant_id", t.ID, "slug", t.Subdomain, "app", slug)
+			"tenant_id", t.ID, "slug", t.Slug, "app", slug)
 	}
 }
 
 // deriveTenantConsoleHost composes the per-Org customer console host:
 //
-//	console.<subdomain>.<parent_domain>   (org-pool Sovereign — the funnel)
+//	console.<slug>.<parent_domain>   (org-pool Sovereign — the funnel)
 //
 // Returns "" when the parent apex is unknown (legacy / single-domain
 // Sovereigns), in which case the marketplace client falls back to splicing
@@ -638,7 +638,7 @@ func deriveTenantConsoleHost(t *store.Tenant) string {
 	if t == nil {
 		return ""
 	}
-	sub := strings.ToLower(strings.TrimSpace(t.Subdomain))
+	sub := strings.ToLower(strings.TrimSpace(t.Slug))
 	parent := strings.ToLower(strings.TrimSpace(t.ParentDomain))
 	if sub == "" || parent == "" {
 		return ""
@@ -740,6 +740,9 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger, id string, body orgUpdate, planID *string) {
 	updated, refused := changeOrganization(w, r, s, id, "organization not found", "failed to update organization",
 		func(t *store.Tenant) error {
+			if body.Subdomain != nil && *body.Subdomain != t.Slug {
+				return errAddressIsSet
+			}
 			before := *t
 			body.applyTo(t, planID)
 			if paidContentsChanged(&before, t) {
@@ -748,12 +751,19 @@ func updateOrganization(w http.ResponseWriter, r *http.Request, s recordChanger,
 			return nil
 		})
 	switch {
+	case errors.Is(refused, errAddressIsSet):
+		respond.Error(w, http.StatusBadRequest, refused.Error())
 	case refused != nil:
 		respond.Error(w, http.StatusConflict, refused.Error())
 	case updated != nil:
 		respond.OK(w, updated)
 	}
 }
+
+// errAddressIsSet refuses a change of the address. An Organization's address is
+// set once, at its creation; an update that names the address it has is no
+// change.
+var errAddressIsSet = errors.New("the address of an Organization is set when it is created and cannot be changed. Nothing was changed")
 
 // errPaidContents refuses a change of what was paid for and does not run yet.
 var errPaidContents = errors.New("this Organization is paid for and does not run yet; its plan and its add-ons can be changed once it runs. Nothing was changed")
@@ -768,7 +778,8 @@ func paidContentsChanged(before, after *store.Tenant) bool {
 }
 
 // orgUpdate is the partial body of PUT /organizations/{id}: a nil or absent
-// field is left as stored.
+// field is left as stored. The subdomain is read only to refuse another one than
+// the Organization has (errAddressIsSet).
 type orgUpdate struct {
 	Name          *string  `json:"name"`
 	OrgType       *string  `json:"org_type"`
@@ -839,9 +850,6 @@ func (body orgUpdate) applyTo(t *store.Tenant, planID *string) {
 	if body.AddOns != nil {
 		t.AddOns = body.AddOns
 	}
-	if body.Subdomain != nil {
-		t.Subdomain = *body.Subdomain
-	}
 	if body.CustomDomains != nil {
 		t.CustomDomains = body.CustomDomains
 	}
@@ -864,21 +872,27 @@ func (h *Handler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Publish tenant.deleted event (non-blocking). Slug is required by the
-	// provisioning consumer so it can locate the tenant's GitOps directory.
-	evt, err := events.NewEvent("tenant.deleted", "tenant-service", id, map[string]string{
-		"id":   id,
-		"slug": existing.Subdomain,
-	})
-	if err == nil {
-		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer pubCancel()
-		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
-			slog.Error("failed to publish tenant.deleted event", "tenant_id", id, "error", pubErr)
-		}
-	}
+	h.announceDeleted(existing)
 
 	respond.JSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+// announceDeleted publishes tenant.deleted. The removal of an Organization
+// names it by its own record: the id, and the slug it was created with. A
+// failure is logged, the answer to the caller stays.
+func (h *Handler) announceDeleted(t *store.Tenant) {
+	evt, err := events.NewEvent("tenant.deleted", "tenant-service", t.ID, map[string]string{
+		"id":   t.ID,
+		"slug": t.Slug,
+	})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := h.Producer.Publish(ctx, "org.tenant.events", evt); err != nil {
+		slog.Error("failed to publish tenant.deleted event", "tenant_id", t.ID, "error", err)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1134,17 +1148,7 @@ func (h *Handler) AdminDeleteTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	evt, err := events.NewEvent("tenant.deleted", "tenant-service", id, map[string]string{
-		"id":   id,
-		"slug": tenant.Subdomain,
-	})
-	if err == nil {
-		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer pubCancel()
-		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
-			slog.Error("failed to publish tenant.deleted event", "tenant_id", id, "error", pubErr)
-		}
-	}
+	h.announceDeleted(tenant)
 
 	respond.JSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
@@ -1174,7 +1178,7 @@ func (h *Handler) InternalGetSubdomain(w http.ResponseWriter, r *http.Request) {
 	}
 	respond.JSON(w, http.StatusOK, map[string]string{
 		"id":              t.ID,
-		"subdomain":       t.Subdomain,
+		"subdomain":       t.Slug,
 		"address_refusal": h.addressRefusal(t),
 		"payment_refusal": paymentRefusal(t),
 	})

@@ -64,8 +64,10 @@ type Tenant struct {
 	// `addon.*` SKUs into it (LaunchTenant). The `tenant.created` emitter
 	// filters it through events.BSSAddonSKUs so the Organization CR carries
 	// BSS SKUs only.
-	AddOns    []string `bson:"addons" json:"addons"`
-	Subdomain string   `bson:"subdomain" json:"subdomain"`
+	AddOns []string `bson:"addons" json:"addons"`
+	// Subdomain is the Slug under its other name, for the readers that know
+	// the address by it. Nothing sets it but the creation and UnmarshalBSON.
+	Subdomain string `bson:"subdomain" json:"subdomain"`
 
 	// Commerce provenance — #6971 item 8. What was bought and where the
 	// price came from, so the Organization CR minted from `tenant.created`
@@ -135,6 +137,18 @@ type Tenant struct {
 	Version   int64     `bson:"version,omitempty" json:"-"`
 	CreatedAt time.Time `bson:"created_at" json:"created_at"`
 	UpdatedAt time.Time `bson:"updated_at" json:"updated_at"`
+}
+
+// UnmarshalBSON reads a stored record. An Organization's address is set once, at
+// its creation: a record that holds another subdomain than its slug is read with
+// its slug, and its next change stores it so.
+func (t *Tenant) UnmarshalBSON(data []byte) error {
+	type stored Tenant
+	if err := bson.Unmarshal(data, (*stored)(t)); err != nil {
+		return err
+	}
+	t.Subdomain = t.Slug
+	return nil
 }
 
 // Member represents a user's membership in a tenant.

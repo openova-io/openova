@@ -27,7 +27,7 @@ func TestConsoleHost_FollowsTheChosenDomain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := deriveTenantConsoleHost(&store.Tenant{Subdomain: "acme", ParentDomain: domain})
+			got := deriveTenantConsoleHost(&store.Tenant{Slug: "acme", ParentDomain: domain})
 			if got != tc.want {
 				t.Fatalf("console_host = %q, want %q", got, tc.want)
 			}

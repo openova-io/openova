@@ -90,7 +90,7 @@ func (h *Handler) ListAppStatuses(w http.ResponseWriter, r *http.Request) {
 	for _, a := range installed {
 		slugs = append(slugs, a.Slug)
 	}
-	statuses := h.fetchPodStatuses(r.Context(), org.Subdomain, slugs)
+	statuses := h.fetchPodStatuses(r.Context(), org.Slug, slugs)
 
 	respond.OK(w, map[string]any{"apps": buildAppStatusRows(installed, statuses)})
 }

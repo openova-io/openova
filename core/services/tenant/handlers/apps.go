@@ -170,7 +170,7 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	idempotencyKey := uuid.NewString()
 	payload := map[string]any{
 		"tenant_id":       tenantID,
-		"tenant_slug":     tenant.Subdomain,
+		"tenant_slug":     tenant.Slug,
 		"plan_id":         tenant.PlanID,
 		"app_slug":        target.Slug,
 		"app_id":          target.ID,
@@ -315,7 +315,7 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	idempotencyKey := uuid.NewString()
 	payload := map[string]any{
 		"tenant_id":       tenantID,
-		"tenant_slug":     tenant.Subdomain,
+		"tenant_slug":     tenant.Slug,
 		"plan_id":         tenant.PlanID,
 		"app_slug":        target.Slug,
 		"app_id":          target.ID,

@@ -15,7 +15,7 @@ package handlers
 // real routes by its orgroutes_test.go):
 //
 //	GET {tenant}/tenant/orgs/{id}/members  the caller's role in the Organization
-//	GET {tenant}/tenant/orgs/{id}          its subdomain, the slug of the change
+//	GET {tenant}/tenant/orgs/{id}          its slug, the slug of the change
 //
 // Whether an order is paid is billing's to say, never this service's or the
 // caller's. A start asks it, with the same bearer token:
@@ -121,18 +121,18 @@ func (h *Handler) callerOrganization(r *http.Request, orgID, bodySlug string) (s
 	}
 
 	var record struct {
-		Subdomain string `json:"subdomain"`
+		Slug string `json:"slug"`
 	}
 	if refusal := ask(r.Context(), tenantService, base+orgroutes.Path(orgroutes.Organization, orgID), bearer, notAMember, &record); refusal != nil {
 		return "", refusal
 	}
-	if record.Subdomain == "" {
-		return "", &callerRefusal{http.StatusBadGateway, "the tenant service gave the Organization no subdomain"}
+	if record.Slug == "" {
+		return "", &callerRefusal{http.StatusBadGateway, "the tenant service gave the Organization no slug"}
 	}
-	if bodySlug != "" && bodySlug != record.Subdomain {
+	if bodySlug != "" && bodySlug != record.Slug {
 		return "", &callerRefusal{http.StatusForbidden, "tenant_slug names another Organization than tenant_id"}
 	}
-	return record.Subdomain, nil
+	return record.Slug, nil
 }
 
 // paidOrder is what billing holds as paid for an Organization.
