@@ -110,6 +110,25 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # NET-632: the TLS step asks cert-manager for a failed issuance again by
+  # setting the condition Issuing on the Certificate's status, as
+  # `cmctl renew` does (tenant_tls_repeat.go). `update` only.
+  # tests/org-console-tls-rbac.sh fails without it.
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates/status"]
+    verbs: ["update"]
+  # NET-632: an order whose challenge failed can stay pending for good. The TLS
+  # step reads the request, its order and its challenges, and marks the request
+  # as failed, so that cert-manager counts the failure (failHungOrder).
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificaterequests"]
+    verbs: ["get"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificaterequests/status"]
+    verbs: ["update"]
+  - apiGroups: ["acme.cert-manager.io"]
+    resources: ["orders", "challenges"]
+    verbs: ["list"]
   # CTL-204: the TLS step of the controller, the one writer of an
   # Organization's console certificate, says TLSReady=False IssuerNotFound when
   # the ClusterIssuer its Certificate names does not exist (tenant_tls.go). It
