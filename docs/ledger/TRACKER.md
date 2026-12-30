@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-30T11:30:07Z` |
+| Last refreshed | `2026-12-30T13:15:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,11 +307,18 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-30T13:02 | [#11826](https://github.com/openova-io/openova/pull/11826) | #7087 | docs(plan): CTL-639 also covers a planned move that replaces |
+| 2026-12-30T12:51 | [#11825](https://github.com/openova-io/openova/pull/11825) | #7087 | docs(protocol): the summary of the delivery process is its o |
+| 2026-12-30T12:20 | [#11821](https://github.com/openova-io/openova/pull/11821) | #7087 | docs(protocol): the delivery process in one page, at the hea |
+| 2026-12-30T12:01 | [#11813](https://github.com/openova-io/openova/pull/11813) | #7087 | docs(protocol): how a task is delivered, from an issue to a  |
+| 2026-12-30T11:49 | [#11811](https://github.com/openova-io/openova/pull/11811) | #7087 | docs(plan): rows for the repair of the check and delivery pi |
+| 2026-12-30T13:14 | [#11810](https://github.com/openova-io/openova/pull/11810) | #7087 | fix(ci-runner): the mesh test and the registry drain are ins |
 | 2026-12-30T11:27 | [#11807](https://github.com/openova-io/openova/pull/11807) | #7087 | docs(plan): drop 17 not-started rows that no user would noti |
 | 2026-12-30T10:39 | [#11806](https://github.com/openova-io/openova/pull/11806) | #7087 | fix(guards): the wait of an Organization's change for the ch |
 | 2026-12-30T11:26 | [#11805](https://github.com/openova-io/openova/pull/11805) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 | 2026-12-30T10:54 | [#11802](https://github.com/openova-io/openova/pull/11802) | #7087 | fix(release): a new installation finds its images checked an |
 | 2026-12-30T09:41 | [#11801](https://github.com/openova-io/openova/pull/11801) | #7087 | docs(plan): rows for an agent's changing tools and for a pip |
+| 2026-12-30T11:40 | [#11800](https://github.com/openova-io/openova/pull/11800) | #7087 | fix(organization): a new Organization's failed certificate i |
 | 2026-12-30T10:17 | [#11799](https://github.com/openova-io/openova/pull/11799) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 | 2026-12-30T09:11 | [#11798](https://github.com/openova-io/openova/pull/11798) | #7087 | feat(cutover): a Sovereign fills its registry from the image |
 | 2026-12-30T10:56 | [#11796](https://github.com/openova-io/openova/pull/11796) | #7087 | test(acceptance): the check of a lost region judges the seco |
@@ -330,13 +337,6 @@ flowchart LR
 | 2026-12-30T09:40 | [#11780](https://github.com/openova-io/openova/pull/11780) | #7087 | fix(services): a customer who pays is charged once and gets  |
 | 2026-12-30T04:45 | [#11779](https://github.com/openova-io/openova/pull/11779) | #7087 | fix(sign-in): a member of an Organization opens the agent wo |
 | 2026-12-30T03:01 | [#11778](https://github.com/openova-io/openova/pull/11778) | #7087 | docs(plan): rows for the firewall's front before it is switc |
-| 2026-12-30T05:23 | [#11777](https://github.com/openova-io/openova/pull/11777) | #7087 | fix(continuum): the leases of a move have a branch of their  |
-| 2026-12-30T02:11 | [#11776](https://github.com/openova-io/openova/pull/11776) | #7087 | docs(plan): rows for six faults that the acceptance suite's  |
-| 2026-12-30T03:49 | [#11775](https://github.com/openova-io/openova/pull/11775) | #7087 | fix(sovereign): Applications, compliance pages and a new Org |
-| 2026-12-30T01:55 | [#11774](https://github.com/openova-io/openova/pull/11774) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
-| 2026-12-30T04:20 | [#11773](https://github.com/openova-io/openova/pull/11773) | #7087 | fix(access): a recorded access session is stored, sealed and |
-| 2026-12-30T01:28 | [#11772](https://github.com/openova-io/openova/pull/11772) | #7087 | docs(plan): rows for three faults that the move of an Applic |
-| 2026-12-30T01:05 | [#11771](https://github.com/openova-io/openova/pull/11771) | #7087 | docs(plan): the tasks merged on 30 December carry their merg |
 
 ---
 
