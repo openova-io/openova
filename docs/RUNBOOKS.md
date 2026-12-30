@@ -1452,6 +1452,23 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
 
 **To restore from an earlier life**, take the name of its archive from the record: `kubectl -n <namespace> get configmap <cluster>-archives -o yaml` (one key per archive, its value is the `destinationPath`; the record stays when the Cluster and its release are gone). Without the namespace, the names are the folders below `database/<region>/<namespace>/` in the bucket. The name goes into `externalClusters[].barmanObjectStore.serverName` of the restored Cluster. The retention of 30 days works only on the archive of the life that runs: the archives of earlier lives stay until a person removes them.
 
+### 2.32 The gate's own mailbox, and part two of a judgment
+
+Part two of a judgment signs in as the owner with a mailed code (`tests/acceptance/sovereign/README.md`, "Part two"). It needs a mailbox that belongs to the gate alone.
+
+1. Create one mailbox for the gate, no person's and no shared one. Give the gate an application password that can only read, where the mail server offers one. The gate opens the folder with `EXAMINE` and never writes.
+2. The create request of the installation carries this address as its owner address. The parent accepts a request only when that address is the one of the session that sends it (§2.26), so the flight signs in at the parent with this mailbox too.
+3. The file is one JSON object, unknown fields are refused: `{"address":"<address>","imap":"<host>:993","password":"<password>"}`, with `user` and `folder` when they differ from the address and from `INBOX`. A mail rule that files sign-in codes elsewhere makes `folder` necessary.
+4. Who reads this mailbox can sign in as the owner, so its file is treated like the parent's kubeconfig: base64-encoded, in memory for one judgment, at the path `scripts/ci-runner/push-secrets.txt` names for `ACCEPTANCE_OWNER_MAILBOX`. Without it neither part of `release-gate.yaml` starts.
+
+| Part two says | Meaning | Do |
+|---|---|---|
+| exit `3`, `chain` = `failed` or `halted` | The chain stopped | Read the step record on the console's cutover page. No record is written. The gate destroys the logins of part one at the end of part two, so part two runs once: the repair is judged on the next installation |
+| exit `3`, `chain` = `not-ended` | The wait was too short, or the chain stands | Compare `releaseHold.until` with the clock before part two is started, or give a longer `ACCEPT_CHAIN_WAIT`: part two runs once |
+| `NOT JUDGED` at an old login | The API server did not answer the check machine, or did not prove itself. Port 6443 is open only to the listed addresses (`admin_cidrs`, `provisioner_cidrs` of the cloud) | Start part two from an address on that list. Never read it as refused |
+| FAIL at an old login | The parent's login still works in that region | A finding of the parent release: `release.*` in the cutover status |
+| the owner's sign-in fails | The code did not arrive, or came from another console | Check the owner address of the installation against the mailbox, then `folder` |
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
