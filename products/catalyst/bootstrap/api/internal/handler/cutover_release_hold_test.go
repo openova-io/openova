@@ -15,7 +15,9 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/watch"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
@@ -65,6 +67,18 @@ func newHoldBench(t *testing.T, hours string) *holdBench {
 			b.edit(func(s map[string]string) { b.found, s["custodyHolder"] = s["pivot.plan-gate"], "self" })
 		}
 		return false, nil, nil
+	})
+	// The fake watch sends the events of every Job; the engine asks for one by its name.
+	b.cluster.PrependWatchReactor("jobs", func(a clienttesting.Action) (bool, watch.Interface, error) {
+		w, err := b.cluster.Tracker().Watch(a.GetResource(), a.GetNamespace())
+		if err != nil {
+			return true, nil, err
+		}
+		wanted := a.(clienttesting.WatchAction).GetWatchRestrictions().Fields
+		return true, watch.Filter(w, func(ev watch.Event) (watch.Event, bool) {
+			job, ok := ev.Object.(*batchv1.Job)
+			return ev, !ok || wanted.Matches(fields.Set{"metadata.name": job.Name})
+		}), nil
 	})
 	return b
 }
@@ -372,17 +386,6 @@ func TestReleaseHold_AStatusEmptiedAfterTheReleaseNamesTheCustodyAgain(t *testin
 	if b.steps() != "ownership-pivot parent-release" || b.status()["failedStep"] != "egress-block-test" {
 		t.Fatalf("before the loss: steps %q, status %v", b.steps(), b.status())
 	}
-	// The fake watch does not filter by name: the engine may have gone on with
-	// the end of another Job, a moment before the one of the release.
-	deps := &cutoverDeps{core: b.cluster, ns: cutoverTestNS}
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if _, cond, _ := findExistingTerminalJobForStep(context.Background(), deps, cutoverreconcile.ReleaseStep); cond == batchv1.JobComplete {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the Job of the release did not end")
-		}
-	}
 	b.empty()
 	b.setNow(until.Add(time.Minute)) // the end recorded anew may be a moment later
 	b.restart()
@@ -390,6 +393,68 @@ func TestReleaseHold_AStatusEmptiedAfterTheReleaseNamesTheCustodyAgain(t *testin
 	waitCutoverIdle(t, b.h)
 	if s := b.status(); b.steps() != allSteps || holder != "self" || s["custodyHolder"] != "self" || s["pivotOwed"] != "" || s["cutoverComplete"] != "true" {
 		t.Fatalf("steps %q, custody at the last step %q, status %v", b.steps(), holder, s)
+	}
+}
+
+// The status was emptied while the release ran, and the row of the release does
+// not say yet how its Job stands. The owed pivot runs again only where that Job
+// failed: never beside a release that runs, never after one that ended well.
+func TestReleaseHold_AnOwedPivotNeverRunsBesideOrAfterTheRelease(t *testing.T) {
+	for name, c := range map[string]struct {
+		cond batchv1.JobConditionType // of the release's Job; "" = it runs
+		want string
+	}{
+		"running":  {"", "ownership-pivot egress-block-test"},
+		"complete": {batchv1.JobComplete, "ownership-pivot egress-block-test"},
+		"failed":   {batchv1.JobFailed, "ownership-pivot " + allSteps},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newHoldBench(t, "6")
+			b.start(http.StatusOK)
+			until, err := time.Parse(time.RFC3339, b.status()[cutoverreconcile.HoldUntilKey])
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.edit(func(s map[string]string) { s["pivotOwed"] = "true" })
+			release := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "cutover-parent-release-earlier", Namespace: cutoverTestNS,
+				Labels: map[string]string{cutoverStepLabelKey: cutoverreconcile.ReleaseStep}}}
+			end := func(cond batchv1.JobConditionType) {
+				release.Status.Conditions = []batchv1.JobCondition{{Type: cond, Status: corev1.ConditionTrue, Reason: "Test"}}
+			}
+			if c.cond != "" {
+				end(c.cond)
+			}
+			if err := b.cluster.Tracker().Add(release); err != nil {
+				t.Fatal(err)
+			}
+			waited := make(chan bool, 1)
+			if c.cond == "" { // it ends well once the engine waits for it
+				end(batchv1.JobComplete)
+				go func() {
+					seen, done := false, false
+					for deadline := time.Now().Add(10 * time.Second); !done && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+						cm, err := b.cluster.CoreV1().ConfigMaps(cutoverTestNS).Get(context.Background(), cutoverStatusConfigMapName(), metav1.GetOptions{})
+						if err != nil || cm.Data["step.parent-release.jobName"] != release.Name {
+							continue
+						}
+						seen, done = true, cm.Data["step.parent-release.result"] == "success"
+						_, _ = b.cluster.BatchV1().Jobs(cutoverTestNS).UpdateStatus(context.Background(), release, metav1.UpdateOptions{})
+					}
+					waited <- seen && done
+				}()
+			} else {
+				waited <- true
+			}
+			b.setNow(until.Add(time.Minute))
+			b.restart()
+			b.fire()
+			if !<-waited {
+				t.Error("the engine did not wait for the Job of the release that ran")
+			}
+			if s := b.status(); b.steps() != c.want || s["cutoverComplete"] != "true" {
+				t.Fatalf("steps %q, want %q; status %v", b.steps(), c.want, s)
+			}
+		})
 	}
 }
 

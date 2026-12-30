@@ -1770,9 +1770,9 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		}
 		break
 	}
-
+	// An owed pivot runs again, but never beside or after a release: a Job of the release that runs or ended well comes first.
 	for _, step := range steps {
-		if row := "step." + step.stepName + ".result"; ownerkey.PivotOwed(priorStatus, step.stepName) && priorStatus[row] == "success" {
+		if row := "step." + step.stepName + ".result"; ownerkey.PivotOwed(priorStatus, step.stepName) && priorStatus[row] == "success" && !stepHasLiveOrCompleteJob(cutoverreconcile.ReleaseStep) {
 			forceRerun[step.stepName], priorStatus[row], seed[row] = true, "", ""
 		}
 	}
