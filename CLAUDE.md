@@ -298,7 +298,8 @@ file name is not the order:
    chart, kit and package source of every region at the local registry
 4. `ownership-pivot` — the Sovereign takes over its own infrastructure: credentials,
    OpenTofu state and the base Workspace
-5. `parent-release` — the bootstrap cloud key and the parent's access are revoked
+5. `parent-release` — the parent's access is revoked and the parent deletes what it holds;
+   the cloud key of the creation is ended only where the Sovereign has minted its own
 6. `egress-block-test` — the **10-minute deny-egress NetworkPolicy hold** against
    `github.com`, `ghcr.io`, and `harbor.openova.io` (the sovereignty proof; chart
    file `08-egress-block-test-job.yaml`)

@@ -752,7 +752,7 @@ The seam is a single Helm chart running a **6-step chain**, triggered POST-HANDO
 | 2 | `registry-pivot` | DaemonSet writes the containerd `certs.d` files of every node (mothership Harbor → local Harbor) |
 | 3 | `upstream-flip` | One commit to the Sovereign's own Git repository sets `SOVEREIGN_CONSUME=local` and the registry host in every region's variables. Every Flux source, every Crossplane package and the OpenTofu CLI configuration's mirror (tether 9) follow; the step waits until no source or Crossplane package names the origin registry |
 | 4 | `ownership-pivot` | Moves the custody of the Sovereign's own infrastructure to the Sovereign: credentials, OpenTofu state, the base Workspace |
-| 5 | `parent-release` | Revokes the bootstrap cloud key and the parent's access, and proves that the parent holds nothing |
+| 5 | `parent-release` | Revokes the parent's access, asks the parent to delete what it holds and proves that it holds nothing; the cloud key of the creation is ended only where the Sovereign has minted its own (ADR-0060) |
 | 6 | `egress-block-test` | NetworkPolicy deny-egress hold for 10 min — the sovereignty DoD proof and the last step; a cloud Workspace Ready and Synced before the hold must stay so, and the OpenTofu CLI configuration may name only the local registry |
 
 The local Gitea and the Harbor projects are not steps: the bootstrap kit seeds them in Phase 1.
