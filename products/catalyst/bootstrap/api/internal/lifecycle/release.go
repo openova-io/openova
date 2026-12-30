@@ -53,12 +53,12 @@ import (
 //     Then the cutover chart of the staged commit, verified to be the one the
 //     candidate pins, is rendered: the rest of the delivery runs the
 //     candidate's mechanism, never the installed one (release_job.go).
-//  2. prewarm: the candidate's cutover step 03, reading the pins of release/<id>, copies
+//  2. prewarm: the candidate's cutover step harbor-prewarm, reading the pins of release/<id>, copies
 //     every chart and image they declare into the Sovereign's registry and stops
 //     by name on any it cannot copy. Its upstream credential is the request's
 //     credential, with which the route signs in to the registry and which it
 //     keeps in the Secret it makes for the delivery (release_credential.go);
-//     the stage copies it into every follower region (step 03's follower leg
+//     the stage copies it into every follower region (harbor-prewarm's follower leg
 //     reads it there); every end of the delivery deletes it in every region,
 //     and a failed prewarm is recorded as phase failed with the step and its
 //     cause.

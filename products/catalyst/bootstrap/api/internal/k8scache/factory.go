@@ -371,12 +371,15 @@ type clusterState struct {
 	stopOnce sync.Once
 }
 
-// subscriber — one SSE consumer.
+// subscriber — one consumer of the fanout: ch of Subscribe, or latest of
+// SubscribeLatest.
 type subscriber struct {
 	id    int64
 	kinds map[string]struct{} // canonical names; empty == all
 	user  string              // for SAR gating; empty == anonymous
 	ch    chan Event
+
+	latest *latestQueue // set by SubscribeLatest, then ch is nil
 }
 
 // LoadRegistry consults the optional ConfigMap referenced by
@@ -1803,15 +1806,16 @@ func (f *Factory) dispatch(cs *clusterState, k Kind, t EventType, obj any) {
 // payloads (the producer owns them).
 //
 // Concurrency: safe for concurrent callers; the underlying fanout
-// holds subMu while it sends, non-blocking, with the same drop-oldest
-// backpressure as informer events.
+// holds subMu while it sends, non-blocking, as for informer events.
 func (f *Factory) Publish(ev Event) {
 	f.fanout(ev)
 }
 
 // fanout — non-blocking send to each subscriber. On full channel we
 // drop the OLDEST event (drain one then push) so the consumer
-// catches up automatically without the producer waiting.
+// catches up automatically without the producer waiting. A consumer that
+// must miss no subject subscribes with SubscribeLatest: nothing is dropped
+// for it.
 //
 // CMP-024: subMu is held over the sends. An unsubscribe deletes its
 // subscriber and closes the channel under the same lock, so a fanout
@@ -1825,6 +1829,10 @@ func (f *Factory) fanout(ev Event) {
 	for _, s := range f.subscribers {
 		// Filter on subscribed kinds. Empty kinds map == all kinds.
 		if _, ok := s.kinds[ev.Kind]; len(s.kinds) != 0 && !ok {
+			continue
+		}
+		if s.latest != nil {
+			s.latest.put(ev)
 			continue
 		}
 		select {
@@ -1850,8 +1858,7 @@ func (f *Factory) fanout(ev Event) {
 
 // Dropped returns how many events the fanout dropped, since the factory was
 // made, for the subscribers of user: each an event a full buffer pushed out.
-// A consumer that keeps state from its events reads it to learn it lost some;
-// a producer that sends only what changed reads it to know what to send again.
+// It stays 0 for a consumer of SubscribeLatest.
 func (f *Factory) Dropped(user string) uint64 {
 	f.subMu.Lock()
 	defer f.subMu.Unlock()
@@ -2093,8 +2100,8 @@ func buildChrootClusterRef(log *slog.Logger, sovereignFQDN string) (ClusterRef, 
 	}
 	if depID == "" {
 		// Post-cutover the chroot's catalyst-api typically has neither
-		// CATALYST_SELF_DEPLOYMENT_ID stamped (cutover step-07 patches
-		// CATALYST_GITOPS_REPO_URL only) nor a per-deployment record
+		// CATALYST_SELF_DEPLOYMENT_ID stamped (no cutover step
+		// stamps it) nor a per-deployment record
 		// imported into the local store (no cutover step POSTs the
 		// mother's record to /api/v1/internal/deployments/import).
 		// Earlier builds deferred chroot self-register here and left
@@ -2153,7 +2160,7 @@ func buildChrootClusterRef(log *slog.Logger, sovereignFQDN string) (ClusterRef, 
 // ~1-minute timer but NEVER resets its cache in response to a 401 — unlike the
 // tokenSourceTransport client-go installs for a ResettableTokenSource, which
 // calls ResetTokenOlderThan on every 401. After a cutover disruption (the
-// step-08 10-minute deny-egress hold and/or the step-04 registry-pivot node
+// egress-block-test 10-minute deny-egress hold and/or the registry-pivot node
 // rolls) interrupts the long-lived watch streams and the bound token rotates,
 // the reflector LIST/WATCH goroutines and the DynamicClientFor resource-GET can
 // pin a cached/expired token and 401-loop against the local apiserver even

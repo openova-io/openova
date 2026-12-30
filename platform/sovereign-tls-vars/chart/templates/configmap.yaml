@@ -72,12 +72,23 @@ parses it as the materialised listener list.
 {{- /* Route admission by owner (NET-190): every listener of both Gateways
        admits HTTPRoutes only from the namespaces of .Values.routeNamespaces,
        the kit namespaces that own a route. scripts/network-guards-allowlist.yaml
-       holds the same list; network guard G4 fails when the two differ. */}}
+       holds the same list; network guard G4 fails when the two differ.
+       The plain-HTTP listeners of the shared Gateway are the exception, see
+       $redirectOnly. */}}
 {{- $routeNamespaces := default (list) .Values.routeNamespaces }}
 {{- if not $routeNamespaces }}
 {{-   fail "routeNamespaces is empty: the Gateway listeners would admit no HTTPRoute" }}
 {{- end }}
 {{- $admit := dict "namespaces" (dict "from" "Selector" "selector" (dict "matchExpressions" (list (dict "key" "kubernetes.io/metadata.name" "operator" "In" "values" $routeNamespaces)))) }}
+{{- /* NET-623: a plain-HTTP listener of the shared Gateway hands no request
+       to a service. It admits routes of the Gateway's own namespace only: the
+       redirect to https for every host
+       (clusters/_template/sovereign-tls/console-http-redirect.yaml). A route
+       of a service names no listener, so it would attach here too, and its
+       exact hostname would win over the redirect. It stays accepted through
+       the https listener. The same rule holds for an Organization's plain
+       listener (orglistener.RedirectOnlyRoutes). */}}
+{{- $redirectOnly := dict "namespaces" (dict "from" "Same") }}
 {{- $zones := default (list) .Values.parentZones }}
 {{- /* Single-zone fallback so legacy Sovereigns that ship parentZones
        empty still produce a valid listener pair. Mirrors the same
@@ -151,7 +162,7 @@ parses it as the materialised listener list.
         "port" $sharedHttpPort
         "protocol" "HTTP"
         "hostname" (printf "*.%s" $z.name)
-        "allowedRoutes" $admit
+        "allowedRoutes" $redirectOnly
       }}
 {{-   $listeners = append $listeners $httpsListener }}
 {{-   $listeners = append $listeners $httpListener }}
@@ -183,7 +194,7 @@ parses it as the materialised listener list.
         "port" $sharedHttpPort
         "protocol" "HTTP"
         "hostname" (printf "*.%s" $fqdn)
-        "allowedRoutes" $admit
+        "allowedRoutes" $redirectOnly
       ) }}
 {{- end }}
 {{- /* ─────────────────────────────────────────────────────────────────────
@@ -258,6 +269,11 @@ parses it as the materialised listener list.
        added here or its listener won't accept it — the deliberate, testable
        cost of a specific (non-wildcard) listener. */}}
 {{- $consoleHosts := default (list "console" "api" "marketplace") $consoleCfg.hostPrefixes }}
+{{- /* Every listener of the console Gateway names HTTPRoute as its one kind; an
+       Organization's passthrough listener names TLSRoute (orglistener in
+       core/controllers/pkg). Cilium judges the kind of a route without a
+       sectionName over all listeners of the Gateway together. */}}
+{{- $consoleAdmit := merge (dict "kinds" (list (dict "kind" "HTTPRoute"))) $admit }}
 {{- $consoleListeners := list }}
 {{- range $hp := $consoleHosts }}
 {{-   $consoleHost := printf "%s.%s" $hp $fqdn }}
@@ -270,14 +286,14 @@ parses it as the materialised listener list.
           "mode" "Terminate"
           "certificateRefs" (list (dict "kind" "Secret" "name" $secretName))
         )
-        "allowedRoutes" $admit
+        "allowedRoutes" $consoleAdmit
       ) }}
 {{-   $consoleListeners = append $consoleListeners (dict
         "name" (printf "%s-http" $hp)
         "port" $consoleHttpPort
         "protocol" "HTTP"
         "hostname" $consoleHost
-        "allowedRoutes" $admit
+        "allowedRoutes" $consoleAdmit
       ) }}
 {{- end }}
 ---
@@ -301,6 +317,9 @@ data:
   # mgmt-vcluster app routes) — its CEC may be poisoned by a half-converged
   # app, which is acceptable because the console no longer rides this gateway.
   PARENT_DOMAINS_LISTENERS_YAML: {{ toJson $listeners | quote }}
+  # SHARED_GATEWAY_HTTP_PORT (NET-623): the port of the plain-HTTP listeners
+  # above. console-http-redirect.yaml attaches to them by this port.
+  SHARED_GATEWAY_HTTP_PORT: {{ $sharedHttpPort | quote }}
   # CONSOLE_LISTENERS_YAML — #4053 — JSON-flow array literal of the dedicated
   # CONSOLE Cilium Gateway listener block. Consumed by Flux postBuild.
   # substituteFrom on the sovereign-tls Kustomization. See

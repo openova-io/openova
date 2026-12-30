@@ -19,11 +19,31 @@
   // wait, preserving the #4182/#4186 contract (token → HttpOnly cookie
   // server-side; never logged; refresh token never in a URL).
   //
-  // BSS-610: the wait has no end of its own. The page used to stop asking
-  // after five minutes, while the console answered 6 to 8 minutes after the
-  // order (its certificate comes last), so no customer was ever forwarded. It
-  // now asks until the console answers, however long that takes, and forwards
-  // by itself. Only a failed provision ends the wait.
+  // BSS-610, SOV-659: the wait has no end of its own. The page used to stop
+  // asking after five minutes, while the console answered 6 to 8 minutes after
+  // the order (its certificate comes last), and offered "Open console anyway":
+  // the customer who took it met a connection error seconds before the
+  // certificate stood. The page now asks until the console answers over https
+  // with a valid certificate, which is exactly what `ready:true` means (see
+  // console_ready.go), and forwards by itself. Only a failed provision ends
+  // the wait.
+  //
+  // What the customer can do in each state:
+  //   waiting            nothing to click: the console is not there yet.
+  //   waiting for longer than was ever measured: a link to the console's
+  //                      sign-in in a NEW tab, with what to do if it does not
+  //                      open. The probe runs in the cluster and can miss a
+  //                      console that a browser reaches, so the page must not
+  //                      be the only way in. The link carries no token (the
+  //                      host has not answered yet) and this page goes on
+  //                      asking behind it.
+  //   forwarding         nothing: it happens by itself.
+  //   failed             "Check again" alone. The order is paid, and only
+  //                      support can start its setup again: the button reads the
+  //                      status anew and goes on waiting once that has happened.
+  //                      No way back to checkout, where a second order under
+  //                      another address would be paid a second time.
+  //   no console address "Back to checkout".
   //
   // #5205 — the readiness probe used to `fetch(console.<slug>.<sov>/healthz,
   // {mode:'no-cors'})` DIRECTLY from the browser. A no-cors cross-origin
@@ -90,8 +110,10 @@
   // MAX_INTERVAL_MS, and goes on until the console answers.
   const MIN_INTERVAL_MS = 1500;
   const MAX_INTERVAL_MS = 8000;
-  // The measured time from the order to the console's answer is 6 to 8 minutes
-  // (BSS-610). After the upper end the page says that it takes longer.
+  // The upper end of what was measured from the order to the console's answer:
+  // 6 to 8 minutes (BSS-610), taken before SOV-659 shortened the wait for the
+  // certificate. Past it the page says that it takes longer. The number is not
+  // told to the customer: nobody has measured the time since.
   const EXPECTED_MS = 8 * 60 * 1000;
   // Per-probe network timeout so a hung TLS handshake / slow DNS doesn't stall
   // the whole schedule.
@@ -334,13 +356,6 @@
     start();
   }
 
-  // Manual "open anyway" — for the rare case the host is up but the probe is
-  // blocked. Offered only after the expected time. Forwards to the handoff
-  // directly.
-  function openAnyway() {
-    if (params) void forward(params);
-  }
-
   $effect(() => {
     start();
     return () => { cancelled = true; cleanup(); };
@@ -351,9 +366,25 @@
     if (s < 60) return `${s}s`;
     return `${Math.floor(s / 60)}m ${s % 60}s`;
   });
+
+  const takesLonger = $derived(phase === 'provisioning' && elapsedMs > EXPECTED_MS);
+  const failure = $derived(failedStage
+    ? `Something went wrong at the ${failedStage.name} stage.`
+    : 'Something went wrong while setting up your Organization.');
+
+  // What a screen reader is told when the page changes by itself. The region
+  // that holds it stands in the page from the start: a region that arrives
+  // together with its text is not read by every screen reader.
+  const announcement = $derived.by(() => {
+    if (phase === 'forwarding') return 'Opening your console…';
+    if (phase === 'failed') return `Provisioning didn't finish. ${failure}`;
+    if (takesLonger) return 'This is taking longer than usual. You can now open your console yourself.';
+    return '';
+  });
 </script>
 
 <div class="mx-auto max-w-lg py-12">
+  <p class="sr-only" role="status" data-testid="launching-announcement">{announcement}</p>
   <div class="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-8 text-center">
     {#if phase === 'provisioning' || phase === 'forwarding'}
       <!-- Bare spinner only until the first stage payload lands; once we have
@@ -366,7 +397,7 @@
         {phase === 'forwarding' ? 'Opening your console…' : 'Setting up your console…'}
       </h1>
       <p class="mt-2 text-sm text-[var(--color-text-dim)]">
-        This usually takes 6 to 8 minutes. You don't need to do anything: keep
+        This usually takes several minutes. You don't need to do anything: keep
         this page open and your console opens by itself as soon as it's ready.
       </p>
       {#if stages.length > 0}
@@ -374,20 +405,25 @@
           <ProvisioningTimeline steps={shownStages} status={provisionStatus} />
         </div>
       {/if}
-      {#if phase === 'provisioning' && elapsedMs > EXPECTED_MS}
-        <div class="mt-6 rounded-xl border border-[var(--color-border)] p-4" role="status" data-testid="launching-longer">
+      {#if takesLonger && params}
+        <div class="mt-6 rounded-xl border border-[var(--color-border)] p-4" data-testid="launching-longer">
           <p class="text-sm text-[var(--color-text)]">
             This is taking longer than usual. We keep checking, and your console
             still opens by itself the moment it answers.
           </p>
-          <button
-            type="button"
-            onclick={openAnyway}
-            data-testid="launching-open-anyway"
-            class="mt-3 inline-flex items-center justify-center rounded-xl border border-[var(--color-border)] px-5 py-2.5 text-sm font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface-hover)]"
-          >
-            Open console anyway
-          </button>
+          <p class="mt-3 text-sm">
+            <a
+              href={`${params.host}/login`}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="launching-open-console"
+              class="font-medium text-[var(--color-accent)] underline"
+            >Open your console in a new tab</a>
+          </p>
+          <p class="mt-2 text-xs text-[var(--color-text-dim)]">
+            If that tab shows an error, your console isn't ready yet: close the
+            tab, keep this page open and try the link again in a few minutes.
+          </p>
         </div>
       {/if}
       {#if phase === 'provisioning' && elapsedMs >= 5000}
@@ -407,12 +443,12 @@
       </div>
       <h1 class="text-xl font-bold text-[var(--color-text-strong)]">Provisioning didn't finish</h1>
       <p class="mt-2 text-sm text-[var(--color-text-dim)]">
-        {#if failedStage}
-          Something went wrong at the <span class="font-semibold text-[var(--color-text)]">{failedStage.name}</span> stage.
-        {:else}
-          Something went wrong while setting up your Organization.
-        {/if}
-        Our team has been notified — you can try again or contact support.
+        {failure}
+      </p>
+      <p class="mt-2 text-sm text-[var(--color-text-dim)]" data-testid="launching-failed-next">
+        Your order stays on record: please do not order or pay again. Write to
+        support, they can start the setup again. We email you when your
+        Organization is ready, and this page shows it too.
       </p>
       {#if stages.length > 0}
         <div class="mt-6 text-left">
@@ -426,14 +462,8 @@
           data-testid="launching-retry"
           class="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)]"
         >
-          Try again
+          Check again
         </button>
-        <a
-          href="/checkout"
-          class="inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--color-border)] px-5 py-2.5 text-sm font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface-hover)] no-underline"
-        >
-          Back to checkout
-        </a>
       </div>
     {:else}
       <!-- error: missing/invalid params -->

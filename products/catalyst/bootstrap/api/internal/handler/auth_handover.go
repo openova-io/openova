@@ -104,7 +104,7 @@ type authHandoverClaims struct {
 //
 //   - the Sovereign's own console (handoverjwt.DefaultIssuer(), i.e.
 //     CATALYST_HANDOVER_JWT_ISSUER — https://console.<own-fqdn> after the
-//     cutover step-07 env pivot);
+//     cutover's env pivot);
 //   - the PARENT's post-provisioning handover (parentIssuer(): the console of
 //     ORIGIN_PARENT_FQDN in the variables document, https://console.<parent>
 //     for a child of the mothership), redeemed against the cloud-init key;
@@ -186,7 +186,7 @@ func handoverIssuerAccepted(iss string) bool {
 // MCP attach rejected precisely the principal that proves Sovereign ownership.
 //
 // On a cut-over Sovereign CATALYST_PIN_ISSUER and CATALYST_HANDOVER_JWT_ISSUER
-// are both https://console.<fqdn> (cutover step-07; measured live); before
+// are both https://console.<fqdn> (measured live); before
 // it pinIssuer() is handoverjwt.OwnIssuer(), the Sovereign's own console origin.
 func buildHandoverSessionClaims(claims *authHandoverClaims, userID string, sessionTTL time.Duration) jwt.MapClaims {
 	out := jwt.MapClaims{

@@ -277,11 +277,9 @@ jobs:
           [ "$RESUME" = true ] || bash scripts/sovereign-lifecycle.sh rules week "$STARTED" "$STAGE_EXIT" "$commit" "$BIRTH_COMMIT" "$INSTALLS"
           { echo "id=$id"; echo "commit=$commit"; } >> "$GITHUB_OUTPUT"
           echo "Candidate: rc/$id at $commit" >> "$GITHUB_STEP_SUMMARY"
-      - name: Install OpenTofu (the cloud-init render)
+      - name: OpenTofu from the check machine's store (the cloud-init render)
         if: github.event_name == 'workflow_dispatch'
-        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
-        with:
-          tofu_version: 1.11.6
+        run: sh scripts/ci-runner/stored-tofu.sh
       - name: "Flight: the cloud-init size gate on the candidate (32 KiB of node start-up data)"
         id: size
         if: github.event_name == 'workflow_dispatch'
@@ -431,6 +429,7 @@ jobs:
           printf '%s\n' "$K" > "$RUN/key/mothership.pem"
           printf '%s' "$KP" | base64 -d > "$RUN/key/parent.yaml"
           { echo "CATALYST_MOTHERSHIP_KEY=$RUN/key/mothership.pem"; echo "KUBECONFIG=$RUN/key/parent.yaml"; echo "FLIGHT_DIR=$RUN/flight"
+            echo "PREFLIGHT_RELEASE=$CANDIDATE_ID"; echo "ORAS=$RUNNER_TEMP/tools/oras"; echo "COSIGN=$RUNNER_TEMP/tools/cosign"
             echo "STORED=$RUN/stored"; echo "PREFLIGHT_PRODUCT_ROOT=$GITHUB_WORKSPACE/.candidate"; echo "FIRE_REQUEST=$(jq -c . <<< "$TRAIN_PROVISION_REQUEST")"; } >> "$GITHUB_ENV"
       - name: "Before the wipe: the complete fire body (a field the API requires is empty, an SSH key first: no flight)"
         if: ${{ !inputs.resume }}

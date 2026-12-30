@@ -309,8 +309,12 @@ func (c walletCreditCheck) Run(ctx context.Context, cc *CheckContext, rec StepRe
 		if res.AppID != "" {
 			apps = append(apps, res.AppID)
 		}
+		domains, err := st.sf.PoolDomains(ctx)
+		if err != nil {
+			return err
+		}
 		org, err := st.sf.CreateOrg(ctx, storefront.OrgRequest{Slug: slug, Name: "Acceptance " + walletCreditID + " " + slug, PlanID: res.PlanID,
-			Apps: apps, Addons: []string{}, PackageSKU: res.PackageSKU, ParentDomain: storefrontDefaultTLD,
+			Apps: apps, Addons: []string{}, PackageSKU: res.PackageSKU, ParentDomain: domains[0],
 			AppConfigs: map[string]map[string]any{}, DeferLaunch: true})
 		if err != nil {
 			return err

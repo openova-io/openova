@@ -86,6 +86,15 @@ var (
 		Help:      "Events dropped due to slow SSE subscribers, per (cluster, kind).",
 	}, []string{"cluster", "kind"})
 
+	// latest_subjects_waiting — gauge of the subjects whose newest event a
+	// SubscribeLatest consumer has not received yet: how far it is behind.
+	metricLatestWaiting = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: "catalyst",
+		Subsystem: "k8scache",
+		Name:      "latest_subjects_waiting",
+		Help:      "Subjects whose newest event waits for a consumer inside the process, per subscriber.",
+	}, []string{"subscriber"})
+
 	// snapshot_writes_total — counts disk-snapshot writes per
 	// (cluster, kind). Increments once per snapshot interval per
 	// (cluster, kind).

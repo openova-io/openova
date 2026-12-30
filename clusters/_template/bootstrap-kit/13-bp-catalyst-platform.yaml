@@ -1804,11 +1804,13 @@ spec:
       # ── Shared-instance flip (#3370 — the gitea/harbor/keycloak/pda
       # one-flag contract). Defaults keep the bundled org-pg Cluster
       # byte-identical (envs provisioned before these vars existed
-      # resolve the `:=` defaults). Cloud-init computes the flips from
-      # the SAME enable_shared_pg var that turns slot 16d ON: the mesh
-      # then dials shared-pg-c-rw with credentials from the
-      # reflector-PUSHED org-database-secret hub (the 16d `org` role,
-      # one password across org_auth/org_billing/org_documents).
+      # resolve the `:=` defaults). SEC-645: nothing in the platform writes
+      # the three substitutes, so every installation keeps org-pg; only a
+      # sovereign-admin's own Git can set them. The mesh then dials
+      # shared-pg-c-rw as the owner `org` (the reflector-PUSHED
+      # org-database-secret hub of slot 16d), a login the retirement ends: the
+      # retire gate of slot 16c names auth, billing and ferretdb and does not
+      # pass with the host set or the own Cluster off.
       externalHost: ${SOVEREIGN_ORG_PG_HOST:=}
       credentialSecret: ${SOVEREIGN_ORG_PG_SECRET:=}
       cluster:
@@ -2013,6 +2015,12 @@ spec:
       # values.yaml defaults it false so mothership / catalyst-zero on contabo is
       # unaffected.
       avoidControlPlane: true
+      # SVC-620: the processor request of the API, by default the chart's (its
+      # values.yaml says why it is modest). A pack whose machines cannot spare
+      # it sets the key in its provider-variables.
+      resources:
+        requests:
+          cpu: "${CATALYST_API_CPU_REQUEST:=250m}"
     # ─── Sovereign-side region seeding (DoD D5) ─────────────────────
     # regionsJson — JSON-array literal of the canonical multi-region
     # RegionSpec[] this Sovereign was provisioned with. Threaded

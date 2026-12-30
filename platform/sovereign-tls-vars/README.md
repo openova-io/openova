@@ -8,7 +8,10 @@ A single-ConfigMap Catalyst Blueprint. It is the Flux
 `postBuild.substituteFrom` source the `sovereign-tls` Kustomization
 (`clusters/_template/sovereign-tls/`) reads to materialise the shared
 Cilium Gateway's and console Gateway's listener arrays
-(`PARENT_DOMAINS_LISTENERS_YAML` / `CONSOLE_LISTENERS_YAML`).
+(`PARENT_DOMAINS_LISTENERS_YAML` / `CONSOLE_LISTENERS_YAML`), and
+`SHARED_GATEWAY_HTTP_PORT`, the port of the shared Gateway's plain-HTTP
+listeners. Those listeners admit only routes of the Gateway's own
+namespace: the redirect to https for every host.
 
 ## Its role in Catalyst
 
