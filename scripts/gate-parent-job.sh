@@ -1999,7 +1999,7 @@ STUB
     && [ "$(lines forgotten 'not ended, current step: ownership-pivot')" = 5 ]
   ok $? "part one: a pause not recorded for five minutes after the step before the release halts the run"
   : > "$T/hold"
-  held nohold not-ended no NOT-MEASURED 'not ended at step ownership-pivot after 30 minutes (read at that step for the last 26 minutes)'
+  held nohold not-ended no NOT-MEASURED 'not ended at step ownership-pivot after 30 minutes (read at that step for the last 29 minutes)'
   ok $? "part one: a cutover that never reaches its pause is not judged"
   echo 'true||egress-block-test|||||' > "$T/chain.seq"
   printf '2025-11-20T01:00:00Z|2025-11-20T16:00:00Z|15|success|' > "$T/hold"
@@ -2078,19 +2078,20 @@ STUB
   refuse="$(step_body 'Refuse a store of another flight')" keep="$(step_body 'Shred the parent kubeconfig and end the flight store')"
   facts() { rm -rf "$gs"; mkdir -p "$gs/held"; echo flight-1 > "$gs/.run"; touch "$gs/held/parent-kubeconfig" "$gs/held/owner-mailbox"; while [ $# -gt 1 ]; do printf '%s' "$2" > "$gs/$1"; shift 2; done; }
   gated() { # gated PART: the job store of a dispatch with it
-    ( export PART="$1" FLIGHT_RUN=flight-1 ID=d1 CANDIDATE_ID=c1 LABEL=envone OWNCI_FLIGHT_STORE="$gs"; bash --noprofile --norc -eo pipefail -c "$refuse" ) > "$T/part/out" 2>&1
+    ( export PART="$1" FLIGHT_RUN=flight-1 ID=d1 CANDIDATE_ID=c1 LABEL=envone HOLD_HOURS="${HOURS-15}" OWNCI_FLIGHT_STORE="$gs"; bash --noprofile --norc -eo pipefail -c "$refuse" ) > "$T/part/out" 2>&1
   }
   at() { date -u -d "@$(( $(date +%s) + $1 * 60 ))" +%Y-%m-%dT%H:%M:%SZ; }
-  local flight=(deployment_id d1 candidate_id c1 env envone)
+  local flight=(deployment_id d1 candidate_id c1 env envone hold_hours 15)
   u=''
   [ -n "$refuse" ] && [ -n "$keep" ] || u="$u no-text"
   facts "${flight[@]}"; gated '' || u="$u whole"; gated two && u="$u two-without-one"
   facts "${flight[@]}" part one; gated '' && u="$u whole-of-two-parts"; gated one || u="$u one"; gated two && u="$u two-first"
+  HOURS=14 gated one && u="$u other-hours"; HOURS='' gated one && u="$u no-hours"
   facts "${flight[@]}" part one partial_sha256 0a hold_until "$(at 200)" partial_record x; gated one && u="$u one-twice"; gated two || u="$u two"; gated three && u="$u three"
   facts "${flight[@]}" part one partial_sha256 0a hold_until "$(at 300)" partial_record x; gated two && u="$u two-too-early"
   facts "${flight[@]}" part one partial_sha256 0a hold_until soon partial_record x; gated two && u="$u two-without-end"
-  facts deployment_id d2 candidate_id c1 env envone partial_sha256 0a hold_until "$(at 100)"; gated two && u="$u two-of-another"
-  [ -z "$u" ]; ok $? "release-gate: a whole run of an installation in two parts, a second part one, and a part two without part one, too early or of another installation are refused$u"
+  facts deployment_id d2 candidate_id c1 env envone hold_hours 15 partial_sha256 0a hold_until "$(at 100)"; gated two && u="$u two-of-another"
+  [ -z "$u" ]; ok $? "release-gate: a whole run of an installation in two parts, a second part one, and a part two without part one, too early, of another installation or with other hours than the flight sent are refused$u"
   ended() { ( export PART="$1" FLIGHT_RUN=flight-1 OWNCI_FLIGHT_STORE="$gs" KEYS="$gs/held" RUNNER_TEMP="$T/part"; bash --noprofile --norc -eo pipefail -c "$keep" ) > "$T/part/out" 2>&1 || return 2; [ -e "$gs/.ended" ] && [ ! -e "$gs/held/parent-kubeconfig" ] && [ ! -e "$gs/held/owner-mailbox" ]; }
   u=''
   facts "${flight[@]}" part one; ended one || u="$u one-not-sealed"
@@ -2207,8 +2208,9 @@ STUB
   # the environment of the whole job live, so every plan of the job and the Job on the parent see the same value.
   [ "$(awk '$0 == "      discovery:" {f = 1; n++; next} f && !/^        / {f = 0} f && ($0 == "        type: boolean" || $0 == "        default: false") {c++} END {print n + 0 "/" c + 0}' "$wf")" = 2/4 ] \
     && [ "$(awk '$0 == "  live:" {j = 1; next} j && /^  [^ ]/ {exit} j && $0 == "    env:" {e = 1; next} e && !/^      / {e = 0} e' "$wf")" = "      GATE_DISCOVERY: \${{ inputs.discovery == true }}
-      ACCEPT_PART: \${{ inputs.part }} # empty (a whole run) or one: read by gate-parent-job.sh and the suite" ] \
-    && [ "$(grep -c -F 'ACCEPT_HOLD_HOURS: ${{ inputs.hold_hours }}' "$REPO_ROOT/.github/workflows/foundation-gate.yaml")" = 2 ]
+      ACCEPT_PART: \${{ inputs.part }} # empty (a whole run) or one: read by gate-parent-job.sh and the suite
+      ACCEPT_HOLD_HOURS: \${{ inputs.hold_hours }} # the pause the create request asked for: the recorded one must be it" ] \
+    && [ "$(grep -c -F 'ACCEPT_HOLD_HOURS: ${{ inputs.hold_hours }}' "$wf")" = 2 ]
   ok $? "workflow: the input discovery (boolean, default false) is GATE_DISCOVERY of the whole job live, the part its ACCEPT_PART, and both parts get the hours of the create request"
   # Part two commits on the plan of a complete cutover alone, after the record is valid and carries part one on;
   # part one never reaches the step that offers a record to the commit; no job of part one runs in part two.
