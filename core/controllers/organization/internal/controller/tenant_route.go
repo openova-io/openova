@@ -109,9 +109,10 @@ const tenantRouteDefaultBackendPort = int32(80)
 // The condition ConsoleRouteReady: True when this pass wrote the console route,
 // with the browser step of the sign-in bridge (/oidc/auth) in it, in every
 // region. catalyst-api reads it (package orgconsole) before it sends a browser
-// to that step on the Organization's host: a controller that does not write the
-// step does not write the condition either, and its status drops one written
-// before it.
+// to that step on the Organization's host. A True that no longer holds is
+// withdrawn by the pass that finds it (withdrawConsoleRoute), whatever status that
+// pass writes later. A controller of an earlier release does not know the
+// condition and may keep one it finds, so catalyst-api reads the routes too.
 const (
 	consoleRouteReadyType       = "ConsoleRouteReady"
 	consoleRouteReasonWritten   = "RouteWritten"

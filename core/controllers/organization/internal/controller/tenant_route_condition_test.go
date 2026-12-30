@@ -11,7 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
@@ -90,6 +92,59 @@ func TestConsoleRouteReady_IsInEveryStatusOfAPass(t *testing.T) {
 			}
 			if c := conditionOf(&got, consoleRouteReadyType); c == nil || c.Status != "True" {
 				t.Errorf("ConsoleRouteReady = %+v in %v, want True", c, conditionTypes(got.Status.Conditions))
+			}
+		})
+	}
+}
+
+// A held pass keeps the live status. It leaves no True behind for a route that
+// it did not write, and everything else as it was.
+func TestConsoleRouteReady_IsNotKeptByAHeldPassThatWroteNoRoute(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		cell tlsCell
+		want string // "" = absent
+	}{
+		"the route is written":     {tlsCell{host: "pool", cert: "issued", issuer: true, regions: "two"}, "True"},
+		"a region is not reached":  {tlsCell{host: "pool", cert: "issued", issuer: true, regions: "unwired"}, "False"},
+		"the pool host is no more": {tlsCell{host: "none", issuer: true, regions: "one"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, org, _ := tlsFixture(t, tc.cell)
+			r.Offer = staticOffer{err: errors.New("the committed offer is not synced yet")}
+			key := client.ObjectKeyFromObject(org)
+			live := &orgapi.Organization{}
+			if err := r.Get(ctx, key, live); err != nil {
+				t.Fatal(err)
+			}
+			live.Status = fullStatus()
+			live.Status.Conditions = append(live.Status.Conditions, orgapi.Condition{
+				Type: consoleRouteReadyType, Status: "True", Reason: consoleRouteReasonWritten, LastTransitionTime: metav1.Now(),
+			})
+			if err := r.Status().Update(ctx, live); err != nil {
+				t.Fatal(err)
+			}
+			before := statusWithout(t, live.Status, "Ready", consoleRouteReadyType)
+			for range 2 { // the first pass may only add the finalizer
+				if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := r.Get(ctx, key, live); err != nil {
+				t.Fatal(err)
+			}
+			if c := conditionOf(live, "Ready"); c == nil || c.Reason != "OfferUnknown" {
+				t.Fatalf("Ready = %+v, want a held pass", c)
+			}
+			got := ""
+			if c := conditionOf(live, consoleRouteReadyType); c != nil {
+				got = c.Status
+			}
+			if got != tc.want {
+				t.Errorf("ConsoleRouteReady = %q, want %q", got, tc.want)
+			}
+			if after := statusWithout(t, live.Status, "Ready", consoleRouteReadyType); after != before {
+				t.Errorf("the rest of the status changed\nbefore %s\nafter  %s", before, after)
 			}
 		})
 	}
