@@ -271,11 +271,14 @@ opentelemetry-collector:
   # Instrumentation `opentelemetry/default` names. The jaeger and zipkin
   # receivers are gone, so are their ports; no port binds the node (no
   # hostPort): workloads send to the Service, never to a node address.
+  # The value is 0, not null: the Helm 4 of Flux keeps the upstream default
+  # (4317 and 4318) where a wrapper chart writes null, Helm 3 removes it. The
+  # upstream template leaves the field out for 0.
   ports:
     otlp:
-      hostPort: null
+      hostPort: 0
     otlp-http:
-      hostPort: null
+      hostPort: 0
     jaeger-compact:
       enabled: false
     jaeger-thrift:
