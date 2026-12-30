@@ -11,7 +11,7 @@ package bootstrapkit
 // refuses an object with a field its definition does not know, and one refused
 // object holds back the whole kit. So a HelmRelease of the kit has no field its
 // definition does not declare, no value of another type, outside an enum or
-// against a pattern, and lacks no required field. The slots in hrdNeedsFlux28
+// against a pattern, and lacks no required field. The slots in hrdNeedsNewerFlux
 // are the only ones that the definition of Flux 2.4.0 refuses: because of them
 // a Sovereign on that Flux takes no kit of this tree before it has moved.
 
@@ -30,13 +30,21 @@ import (
 
 const hrdOlder = "testdata/helmrelease-definition-flux-2.4.0.yaml"
 
-// hrdNeedsFlux28 are the slots with a field that only Flux 2.8 declares, and
-// that one refusal. docs/RUNBOOKS.md section 2.7.1 names them; no slot is added.
-var hrdNeedsFlux28 = map[string]string{
-	"16a-bp-postgres-shared.yaml":   "spec.healthCheckExprs: field not declared in schema",
-	"16c-bp-postgres-shared-b.yaml": "spec.healthCheckExprs: field not declared in schema",
-	"16d-bp-postgres-shared-c.yaml": "spec.healthCheckExprs: field not declared in schema",
+// hrdNeedsNewerFlux are the slots with a field that Flux 2.4.0 does not declare,
+// and exactly the refusals of each, a list index left out. docs/RUNBOOKS.md
+// section 2.7.1 names the same slots and fields; the two change together.
+var hrdNeedsNewerFlux = map[string][]string{
+	"16a-bp-postgres-shared.yaml":   {"spec.healthCheckExprs: field not declared in schema"},
+	"16c-bp-postgres-shared-b.yaml": {"spec.healthCheckExprs: field not declared in schema"},
+	"16d-bp-postgres-shared-c.yaml": {"spec.healthCheckExprs: field not declared in schema"},
+	"27-kyverno.yaml": {
+		"spec.install.strategy: field not declared in schema",
+		"spec.upgrade.strategy: field not declared in schema",
+	},
+	"81-bp-model-gateway.yaml": {"spec.dependsOn[].readyExpr: field not declared in schema"},
 }
+
+var hrdIndex = regexp.MustCompile(`\[\d+\]`)
 
 // hrdSpec returns the schema of spec in version v2 of a HelmRelease definition.
 func hrdSpec(crd map[string]any) (map[string]any, error) {
@@ -197,30 +205,32 @@ func hrdKit(t *testing.T) map[string]map[string]any {
 	return out
 }
 
-// hrdJudge asks that the definition refuses exactly the known field of the
+// hrdJudge asks that the definition refuses exactly the known fields of the
 // known slots and nothing else.
-func hrdJudge(t *testing.T, schema map[string]any, known map[string]string) {
+func hrdJudge(t *testing.T, schema map[string]any, known map[string][]string) {
 	t.Helper()
 	met := map[string]bool{}
 	for name, spec := range hrdKit(t) {
 		slot, _, _ := strings.Cut(name, " ")
 		for _, r := range hrdRefusals("spec", schema, spec) {
-			if r == known[slot] {
-				met[slot] = true
+			if k := hrdIndex.ReplaceAllString(r, "[]"); slices.Contains(known[slot], k) {
+				met[slot+k] = true
 				continue
 			}
 			t.Errorf("%s: %s", name, r)
 		}
 	}
-	for slot, r := range known {
-		if !met[slot] {
-			t.Errorf("%s is no longer refused with %q: take it off the list and out of section 2.7.1 of the runbooks", slot, r)
+	for slot, refusals := range known {
+		for _, r := range refusals {
+			if !met[slot+r] {
+				t.Errorf("%s is no longer refused with %q: take it off the list and out of section 2.7.1 of the runbooks", slot, r)
+			}
 		}
 	}
 }
 
 func TestHelmReleaseDefinition_Flux24TakesTheKit(t *testing.T) {
-	hrdJudge(t, hrdOlderSpec(t), hrdNeedsFlux28)
+	hrdJudge(t, hrdOlderSpec(t), hrdNeedsNewerFlux)
 }
 
 func TestHelmReleaseDefinition_TheInstalledFluxTakesTheKit(t *testing.T) {
