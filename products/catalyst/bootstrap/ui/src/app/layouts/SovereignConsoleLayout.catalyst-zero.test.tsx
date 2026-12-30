@@ -176,6 +176,15 @@ describe('SovereignConsoleLayout — catalyst-zero (mothership) auth path', () =
     expect(initiateLoginSpy).not.toHaveBeenCalled()
   })
 
+  it('on /whoami 503, says that sign-in is not available and does not go to the login page', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async () => new Response('{}', { status: 503 }))
+
+    render(<SovereignConsoleLayout />)
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Sign-in is not available for the moment')
+    expect(window.location.replace).not.toHaveBeenCalled()
+  })
+
   it('preserves the full deep-link path including search params when redirecting', async () => {
     // A deep link like /sovereign/cloud?view=graph must round-trip the
     // ?view=graph query through the next= param so the operator lands

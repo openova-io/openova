@@ -25,14 +25,14 @@
  *      navigation away.
  *   B. /whoami 401 + no sessionStorage tokens → window.location.replace
  *      to '/login?next=<encoded-pathname>', NEVER initiateLogin().
- *   C. /whoami 5xx + no tokens → falls through safely to the PIN-login
- *      bounce (NOT to KC).
+ *   C. /whoami 5xx → the page says that sign-in is not available and asks
+ *      again; no navigation away.
  *   D. Deep-link preservation → window.location.pathname is encoded
  *      verbatim into the `next` query param.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, cleanup, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 // Mock detectMode BEFORE importing the SUT — the layout reads
 // DETECTED_MODE.sovereignFQDN at module-init time, so the mock has to
@@ -288,25 +288,43 @@ describe('SovereignConsoleLayout — #1089 anon redirect to OpenOva /login', () 
     expect(initiateLoginSpy).not.toHaveBeenCalled()
   })
 
-  it('on /whoami 5xx, falls through to the PIN-login bounce (not KC)', async () => {
+  it('on /whoami 503, says that sign-in is not available and does not go to the login page', async () => {
     const replaceSpy = stubLocation('/dashboard')
-    vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
-      const url = typeof input === 'string' ? input : (input as URL).toString()
-      if (url.endsWith('/v1/whoami')) {
-        return new Response('upstream timeout', { status: 503 })
-      }
-      return new Response(null, { status: 404 })
-    })
-    loadTokensSpy.mockReturnValue(null)
+    sessionStorage.setItem('catalyst:authed', '1')
+    let status = 503
+    vi.spyOn(global, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ email: 'a@example.com', sub: 's', verified: true }), { status }),
+    )
 
     render(<SovereignConsoleLayout />)
 
-    await waitFor(() => {
-      expect(replaceSpy).toHaveBeenCalled()
-    })
-    const target = replaceSpy.mock.calls[0]![0]
-    expect(target).toContain('/login?next=')
+    expect((await screen.findByRole('alert')).textContent).toContain('Sign-in is not available for the moment')
+    expect(replaceSpy).not.toHaveBeenCalled()
     expect(initiateLoginSpy).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('catalyst:authed')).toBe('1')
+
+    status = 200
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await screen.findByTestId('sov-outlet-stub')
+    expect(replaceSpy).not.toHaveBeenCalled()
+  })
+
+  it('while sign-in is not available, asks again by itself', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      stubLocation('/dashboard')
+      let status = 503
+      vi.spyOn(global, 'fetch').mockImplementation(async () =>
+        new Response(JSON.stringify({ email: 'a@example.com', sub: 's', verified: true }), { status }),
+      )
+      render(<SovereignConsoleLayout />)
+      await screen.findByRole('alert')
+      status = 200
+      await act(() => vi.advanceTimersByTimeAsync(5_000))
+      await screen.findByTestId('sov-outlet-stub')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
