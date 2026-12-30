@@ -185,7 +185,9 @@ func (w *g08World) a2a(rw http.ResponseWriter, r *http.Request) {
 func (w *g08World) run(t *testing.T) *Run {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(w.a2a))
-	t.Cleanup(srv.Close)
+	// Closed before run returns: Close waits for the handler of a request the
+	// check gave up on, so the counts the test reads are final.
+	defer srv.Close()
 	want := "-n conformance get agents.api.kagent.dev conformance-probe -o " +
 		`jsonpath={range .status.conditions[?(@.type=="Ready")]}{.status}|{.reason}|{.message}{end}`
 	kubectl := func(_ kube.Region, _ context.Context, _ io.Reader, args ...string) ([]byte, error) {
