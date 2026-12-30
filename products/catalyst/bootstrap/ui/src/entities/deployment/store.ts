@@ -14,6 +14,7 @@ import {
 } from './model'
 import { parseDeploymentID } from '@/shared/types/deployment'
 import { KIT_COMPONENT_IDS } from '@/shared/lib/kitComponents'
+import type { SharedAnswer } from '@/shared/types/sharedAnswer'
 
 /** The selection: every kit release. The wizard installs every ring and has no selection. */
 function computeInitialComponentSelection(): string[] {
@@ -76,6 +77,7 @@ interface WizardActions {
   // Step 7 — the credential map of the cloud profile's credential fields
   setCredential: (key: string, value: string) => void
   setCredentialValidated: (validated: boolean) => void
+  setCredentialShared: (answer: SharedAnswer) => void
 
   // AIR-GAP add-on
   setAirgap: (airgap: boolean) => void
@@ -250,6 +252,7 @@ export const useWizardStore = create<WizardStore>()(
               regionWorkerCounts: [],
               credentials: {},
               credentialValidated: false,
+              credentialShared: null,
             },
             false,
             'wizard/setProvider',
@@ -311,15 +314,18 @@ export const useWizardStore = create<WizardStore>()(
             'wizard/setRegionWorkerCount',
           ),
 
-        // A changed credential value must be validated again.
+        // A changed credential value is another key: it must be validated and
+        // answered for again.
         setCredential: (key, value) =>
           set(
-            (s) => ({ credentials: { ...s.credentials, [key]: value }, credentialValidated: false }),
+            (s) => ({ credentials: { ...s.credentials, [key]: value }, credentialValidated: false, credentialShared: null }),
             false,
             'wizard/setCredential',
           ),
         setCredentialValidated: (credentialValidated) =>
           set({ credentialValidated }, false, 'wizard/setCredentialValidated'),
+        setCredentialShared: (credentialShared) =>
+          set({ credentialShared }, false, 'wizard/setCredentialShared'),
 
         setAirgap: (airgap) => set({ airgap }, false, 'wizard/setAirgap'),
 
@@ -435,9 +441,10 @@ export const useWizardStore = create<WizardStore>()(
             registrarTokenValidated: _omitTokFlag,
             credentials: _omitCreds,
             credentialValidated: _omitCredsFlag,
+            credentialShared: _omitCredsShared,
             ...rest
           } = state
-          void _omitTok; void _omitTokFlag; void _omitCreds; void _omitCredsFlag
+          void _omitTok; void _omitTokFlag; void _omitCreds; void _omitCredsFlag; void _omitCredsShared
           return rest as unknown as WizardState
         },
         // Merge saved state with initial — handles new fields added after first install
@@ -528,6 +535,7 @@ export const useWizardStore = create<WizardStore>()(
           if (!p.regionZones || typeof p.regionZones !== 'object') p.regionZones = {}
           p.credentials = {}
           p.credentialValidated = false
+          p.credentialShared = null
           // A key the store no longer holds is dropped. A payload already at
           // version 1 skips migrate, so without this the cloud fields CLD-122
           // retired (the token and project of one named cloud, the

@@ -1,0 +1,14 @@
+{
+  "cutoverComplete": "true",
+  "pivot.bootstrapSecretKeys": "{\"access_key\":\"id\",\"secret_key\":\"sec\"}",
+  "cloudKey.state": "notice",
+  "cloudKey.step": "",
+  "cloudKey.shared": "false",
+  "cloudKey.notice": "{\"reason\":\"no-api\",\"provider\":\"aws\",\"fields\":[\"access_key\",\"secret_key\"],\"keyIdEnd\":\"0123WXYZ\",\"since\":\"2026-12-28T08:00:00Z\",\"checkedAt\":\"2026-12-28T09:00:00Z\",\"detail\":\"what the cloud said\"}",
+  "cloudKey.attempts": "0",
+  "cloudKey.nextAttemptAt": "",
+  "cloudKey.replacedAt": "",
+  "cloudKey.firstKeyDisabledAt": "",
+  "cloudKey.firstKeyEndedAt": "",
+  "cloudKey.fingerprints": "{\"current\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"old\":\"0000000000000000000000000000000000000000000000000000000000000000\"}"
+}

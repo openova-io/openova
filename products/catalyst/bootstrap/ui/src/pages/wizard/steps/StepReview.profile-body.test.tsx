@@ -71,6 +71,7 @@ describe('the wizard against the providers routes of one pack with an installati
     fireEvent.change(screen.getByTestId('credential-project'), { target: { value: 'p-1' } })
     fireEvent.click(screen.getByTestId('credentials-validate'))
     await waitFor(() => expect(useWizardStore.getState().credentialValidated).toBe(true))
+    fireEvent.click(screen.getByTestId('shared-key-no'))
     await waitFor(() => expect(useWizardNav.getState().nav.nextDisabled).toBe(false))
     cleanup()
 
@@ -91,6 +92,7 @@ describe('the wizard against the providers routes of one pack with an installati
     expect(body.provider).toBe('pack-a')
     expect(body.installation).toBe('site-1')
     expect(body.credentials).toEqual({ api_token: 'tok-123', project: 'p-1' })
+    expect(body.cloudCredentialShared).toBe(false)
     expect(body.regions).toEqual([
       { provider: 'pack-a', cloudRegion: 'east-1', zone: 'east-1a', controlPlaneSize: 'm.large', workerSize: 'w.medium', workerCount: 2 },
       { provider: 'pack-a', cloudRegion: 'west-1', zone: 'west-1a', controlPlaneSize: 'm.small', workerSize: 'w.medium', workerCount: 2 },
@@ -103,5 +105,29 @@ describe('the wizard against the providers routes of one pack with an installati
     expect(JSON.parse(callsTo('POST /v1/credentials/validate')[0]![1]!.body as string)).toEqual({
       provider: 'pack-a', installation: 'site-1', credentials: { api_token: 'tok-123', project: 'p-1' },
     })
+  })
+
+  /** Launches the review with a typed key and the given answer; the posted bodies. */
+  async function launch(credentialShared: 'yes' | 'no' | 'unknown' | null) {
+    useWizardStore.setState({
+      provider: 'pack-a', installation: 'site-1', credentials: { api_token: 'tok-123' }, credentialValidated: true, credentialShared,
+    })
+    render(<StepReview />)
+    await waitFor(() => expect(useWizardNav.getState().nav.onNext).toBeTypeOf('function'))
+    await (useWizardNav.getState().nav.onNext!() as unknown as Promise<void>)
+    return callsTo('POST /v1/deployments').map(([, init]) => JSON.parse(init!.body as string) as Record<string, unknown>)
+  }
+
+  it('posts nothing for a typed key without an answer', async () => {
+    expect(await launch(null)).toEqual([])
+    expect(alert).toHaveBeenCalledWith(expect.stringMatching(/used by anything else/))
+  })
+
+  it('posts true for "Yes" and leaves the field out for "I do not know"', async () => {
+    expect((await launch('yes'))[0]!.cloudCredentialShared).toBe(true)
+    cleanup()
+    fetchSpy.mockClear()
+    useWizardNav.setState({ nav: {} })
+    expect('cloudCredentialShared' in (await launch('unknown'))[0]!).toBe(false)
   })
 })

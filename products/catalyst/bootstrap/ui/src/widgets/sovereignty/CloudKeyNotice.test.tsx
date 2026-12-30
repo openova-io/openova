@@ -1,0 +1,294 @@
+/**
+ * The notice of the cloud key (ADR-0060): what the owner reads and can do for
+ * each reason, in the shape GET /api/v1/sovereign/cloud-key answers.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ReactNode } from 'react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { NotificationBell, NotificationProvider } from '@/shared/ui/notifications'
+
+vi.mock('@/shared/lib/detectMode', () => ({ DETECTED_MODE: { mode: 'sovereign', sovereignFQDN: 'sov.example.test' } }))
+// One object, as the real router is: the notifier's effect depends on it.
+const router = vi.hoisted(() => ({ navigate: vi.fn() }))
+const { navigate } = router
+vi.mock('@tanstack/react-router', () => ({
+  useRouter: () => router,
+  Link: ({ to, hash, children, ...rest }: { to: string; hash: string; children: ReactNode }) => (
+    <a href={`${to}#${hash}`} {...rest}>{children}</a>
+  ),
+}))
+
+import { CloudKeyNotice, CloudKeyNotifier, CloudKeyReminder } from './CloudKeyNotice'
+
+const SECRET = 'not-a-real-secret-0001'
+const fetchMock = vi.fn()
+const answer = (status: number, body: unknown) => ({ ok: status < 300, status, json: async () => body })
+
+/** The JSON of `cloudKey.notice` with what the API adds to it. */
+const notice = (reason: string, more: Record<string, unknown> = {}) => ({
+  reason,
+  provider: 'aws',
+  fields: ['access_key', 'secret_key'],
+  keyIdEnd: 'WXYZ',
+  since: '2026-12-28T08:00:00Z',
+  checkedAt: '2026-12-28T09:00:00Z',
+  detail: 'what the cloud said',
+  takesKey: false,
+  mayDeleteOldKey: false,
+  accessKeysURL: 'https://cloud.example.test/keys',
+  steps: [],
+  ...more,
+})
+const viewOf = (more: Record<string, unknown> = {}) => ({ state: 'notice', shared: false, canMarkShared: [], ...more })
+const REPLACED = { replacedAt: '2026-12-28T07:00:00Z' }
+
+/** Answers GET with the view and every other call with `act`. */
+function serve(view: unknown, act: { status: number; body: unknown } = { status: 200, body: {} }, viewStatus = 200) {
+  fetchMock.mockImplementation(async (_url: string, init?: RequestInit) =>
+    init?.method && init.method !== 'GET' ? answer(act.status, act.body) : answer(viewStatus, view),
+  )
+}
+const acts = () => fetchMock.mock.calls.filter(([, init]) => init?.method && init.method !== 'GET') as [string, RequestInit][]
+const draw = (node: ReactNode) =>
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <NotificationProvider>{node}</NotificationProvider>
+    </QueryClientProvider>,
+  )
+
+beforeEach(() => {
+  localStorage.clear()
+  navigate.mockReset()
+  fetchMock.mockReset()
+  vi.stubGlobal('fetch', fetchMock)
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+describe('each reason', () => {
+  const ASKS = { takesKey: true }
+  const ENDS = { mayDeleteOldKey: true }
+  it.each([
+    ['shared-key', { shared: true }, ASKS, /may be used by something else/, 'form'],
+    ['no-api', {}, ASKS, /offers no way to create a key/, 'form'],
+    ['unsuitable-identity', {}, ASKS, /must not create keys/, 'form'],
+    ['right-missing', {}, ASKS, /no right to create keys/, 'form'],
+    ['limit-reached', {}, ASKS, /allows no further key/, 'form'],
+    ['unconfirmed-key', {}, ASKS, /ends in WXYZ/, 'form'],
+    ['new-key-refused', {}, ASKS, /does not accept the new key/, 'form'],
+    ['reader-held', {}, {}, /next restart of that node/, ''],
+    ['still-used', REPLACED, {}, /Something still calls aws/, ''],
+    ['use-unreadable', REPLACED, ENDS, /does not tell when the old one was last used/, 'delete'],
+    ['end-refused', REPLACED, ENDS, /did not let it end the old one/, 'delete'],
+    ['first-key-still-valid', REPLACED, ENDS, /still accepts the old one/, 'delete'],
+    ['a-later-reason', {}, {}, /could not finish the replacement/, ''],
+  ])('%s says what is asked and holds nothing up', async (reason, view, does, words, act) => {
+    serve(viewOf({ ...view, notice: notice(reason, does) }))
+    draw(<CloudKeyNotice />)
+    const box = await screen.findByTestId('cloud-key-notice')
+    expect(box.dataset.reason).toBe(reason)
+    expect(box.textContent).toMatch(words)
+    expect(box.textContent).toMatch(/Nothing waits for this/)
+    expect(screen.getByTestId('cloud-key-detail').textContent).toBe('what the cloud said')
+    expect(screen.queryByTestId('own-cloud-key-form') !== null).toBe(act === 'form')
+    expect(screen.queryByTestId('cloud-key-delete-old') !== null).toBe(act === 'delete')
+    expect(screen.queryByTestId('cloud-key-steps') !== null).toBe(act !== '')
+    expect(screen.getByTestId('cloud-key-check')).toBeTruthy()
+  })
+
+  it('tells of a cutover that stopped and does not say that nothing waits', async () => {
+    serve(viewOf({ state: '', shared: true, notice: notice('pivot-failed', ASKS) }))
+    draw(<CloudKeyNotice />)
+    const box = await screen.findByTestId('cloud-key-notice')
+    expect(box.textContent).toMatch(/cutover then goes on/)
+    expect(box.textContent).not.toMatch(/Nothing waits/)
+    expect(screen.queryByTestId('cloud-key-check')).toBeNull()
+  })
+
+  it('never offers to delete a shared key', async () => {
+    serve(viewOf({ ...REPLACED, shared: true, notice: notice('shared-key') }))
+    draw(<CloudKeyNotice />)
+    expect((await screen.findByTestId('cloud-key-keep-old')).textContent).toMatch(/Do not delete it/)
+    expect(screen.queryByTestId('cloud-key-delete-old')).toBeNull()
+  })
+
+  it.each([
+    ['https://cloud.example.test/keys', undefined, 'https://cloud.example.test/keys'],
+    ['https://cloud.example.test/keys', 'https://sso.example.test/', 'https://sso.example.test/'],
+    ['http://cloud.example.test/keys', undefined, null],
+    ['javascript:alert(1)', undefined, null],
+  ])('links %s only over https', async (accessKeysURL, signInURL, href) => {
+    serve(viewOf({ notice: notice('no-api', { ...ASKS, accessKeysURL, signInURL }) }))
+    draw(<CloudKeyNotice />)
+    await screen.findByTestId('cloud-key-notice')
+    expect(screen.queryByTestId('cloud-key-link')?.getAttribute('href') ?? null).toBe(href)
+  })
+})
+
+describe('no notice', () => {
+  it.each([401, 403, 404])('shows nothing on HTTP %i', async (status) => {
+    serve({ error: 'x' }, undefined, status)
+    const { container } = draw(<><CloudKeyNotice /><CloudKeyReminder /></>)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    expect(screen.queryByTestId('cloud-key-notice')).toBeNull()
+    expect(container.textContent).toBe('')
+  })
+
+  it('says that the key is settled', async () => {
+    serve(viewOf({ state: 'settled' }))
+    draw(<CloudKeyNotice />)
+    expect(await screen.findByText(/a cloud key of its own/)).toBeTruthy()
+    expect(screen.queryByTestId('cloud-key-notice')).toBeNull()
+  })
+
+  it('says that the state cannot be read', async () => {
+    serve({ error: 'status-unavailable' }, undefined, 503)
+    draw(<CloudKeyNotice />)
+    expect(await screen.findByText(/cannot be read now/)).toBeTruthy()
+  })
+})
+
+describe('the acts', () => {
+  async function form(act: { status: number; body: unknown }) {
+    serve(viewOf({ notice: notice('no-api', { takesKey: true }) }), act)
+    draw(<CloudKeyNotice />)
+    fireEvent.change(await screen.findByLabelText('Access key ID'), { target: { value: 'fake-id' } })
+    fireEvent.change(screen.getByLabelText('Secret access key'), { target: { value: SECRET } })
+  }
+  const store = () => fireEvent.click(screen.getByTestId('own-cloud-key-submit'))
+
+  it('stores nothing until the question is answered', async () => {
+    await form({ status: 200, body: { result: 'stored' } })
+    for (const a of ['yes', 'no', 'unknown']) expect((screen.getByTestId(`shared-key-${a}`) as HTMLInputElement).checked).toBe(false)
+    store()
+    expect(acts()).toEqual([])
+    expect(screen.getByTestId('shared-key-question').textContent).toMatch(/Choose one of the three/)
+    expect(document.activeElement).toBe(screen.getByTestId('shared-key-yes'))
+  })
+
+  it.each([
+    ['yes', { cloudCredentialShared: true }],
+    ['no', { cloudCredentialShared: false }],
+    ['unknown', {}],
+  ])('sends the answer "%s" with the key', async (choice, sent) => {
+    await form({ status: 200, body: { result: 'stored' } })
+    fireEvent.click(screen.getByTestId(`shared-key-${choice}`))
+    store()
+    await waitFor(() => expect(screen.getByTestId('own-cloud-key-stored').textContent).toMatch(/moves to it now/))
+    const [url, init] = acts()[0]!
+    expect(url).toMatch(/\/v1\/sovereign\/cloud-key$/)
+    expect(JSON.parse(init.body as string)).toEqual({ credentials: { access_key: 'fake-id', secret_key: SECRET }, ...sent })
+    expect((screen.getByTestId(`shared-key-${choice}`) as HTMLInputElement).checked).toBe(false)
+    expect(document.body.innerHTML).not.toContain(SECRET)
+  })
+
+  it.each([
+    ['is-current-key', /works with now/],
+    ['is-old-key', /being replaced/],
+    ['is-replaced-key', /replaced already/],
+  ])('says why the key is refused: %s', async (error, words) => {
+    await form({ status: 422, body: { error } })
+    fireEvent.click(screen.getByTestId('shared-key-no'))
+    store()
+    expect((await screen.findByTestId('own-cloud-key-error')).textContent).toMatch(words)
+  })
+
+  it.each([
+    [202, { result: 'started' }, 'cloud-key-checked', /checks now/],
+    [202, { result: 'running' }, 'cloud-key-checked', /running already/],
+    [429, { error: 'too-many-tries' }, 'cloud-key-checked-error', /Too many tries/],
+  ])('"Check now" (HTTP %i, %o)', async (status, body, where, words) => {
+    serve(viewOf({ notice: notice('still-used') }), { status, body })
+    draw(<CloudKeyNotice />)
+    fireEvent.click(await screen.findByTestId('cloud-key-check'))
+    await waitFor(() => expect(screen.getByTestId(where).textContent).toMatch(words))
+    expect(acts()[0]![0]).toMatch(/\/cloud-key\/check$/)
+  })
+
+  it('marks the key in use as shared only after a second click', async () => {
+    serve(viewOf({ state: 'settled', canMarkShared: ['current'] }), { status: 200, body: { result: 'marked' } })
+    draw(<CloudKeyNotice />)
+    fireEvent.click(await screen.findByTestId('cloud-key-mark-current'))
+    expect(acts()).toEqual([])
+    fireEvent.click(screen.getByTestId('cloud-key-mark-confirm'))
+    await waitFor(() => expect(screen.getByTestId('cloud-key-marked').textContent).toMatch(/does not end it/))
+    expect(acts()[0]![0]).toMatch(/\/cloud-key\/shared$/)
+    expect(JSON.parse(acts()[0]![1].body as string)).toEqual({ key: 'current' })
+  })
+})
+
+describe('while a replacement runs', () => {
+  const OFF = '2026-12-20T12:00:00Z'
+  const date = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: 'long' })
+
+  it('shows since when the old key is off, when it ends and the way back', async () => {
+    serve(viewOf({ state: 'disabled', ...REPLACED, firstKeyDisabledAt: OFF, canMarkShared: ['old'] }), { status: 200, body: { result: 'marked' } })
+    draw(<CloudKeyNotice />)
+    const said = (await screen.findByTestId('cloud-key-disabled')).textContent
+    expect(said).toContain(date(OFF))
+    expect(said).toContain(date('2026-12-27T12:00:00Z'))
+    fireEvent.click(screen.getByText(/switch it on again/))
+    await waitFor(() => expect(screen.getByTestId('cloud-key-marked').textContent).toMatch(/switches it on again/))
+    expect(JSON.parse(acts()[0]![1].body as string)).toEqual({ key: 'old' })
+  })
+
+  it('says that an entered key waits, and until when', async () => {
+    const waiting = { since: '2026-12-21T12:00:00Z', until: '2026-12-27T12:00:00Z' }
+    serve(viewOf({ state: 'disabled', firstKeyDisabledAt: OFF, waiting, enter: { provider: 'aws', fields: ['access_key'] } }))
+    draw(<CloudKeyNotice />)
+    const said = (await screen.findByTestId('cloud-key-waiting')).textContent
+    expect(said).toMatch(/is stored\. It waits until the old key is deleted/)
+    expect(said).toContain(date(waiting.until))
+    expect(screen.getByTestId('cloud-key-enter').querySelector('form')).toBeTruthy()
+  })
+
+  it('says that an entered key is taken next while the old key is still on', async () => {
+    serve(viewOf({ state: 'replacing', waiting: { since: OFF } }))
+    draw(<CloudKeyNotice />)
+    expect((await screen.findByTestId('cloud-key-waiting')).textContent).toMatch(/next pass/)
+  })
+})
+
+describe('the reminder and the notification', () => {
+  it('leads to the settings and can be put aside for seven days, everywhere at once', async () => {
+    serve(viewOf({ notice: notice('no-api', { takesKey: true }) }))
+    draw(<><CloudKeyReminder /><CloudKeyNotice /></>)
+    expect((await screen.findByTestId('cloud-key-open')).getAttribute('href')).toBe('/settings#cloud-credentials')
+    fireEvent.click(screen.getByTestId('cloud-key-reminder-aside'))
+    expect(screen.queryByTestId('cloud-key-reminder')).toBeNull()
+    expect(screen.getByTestId('cloud-key-aside-until').textContent).toMatch(/put aside until/)
+    // The notice itself stays: the owner can still settle it.
+    expect(screen.getByTestId('own-cloud-key-form')).toBeTruthy()
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 8 * 86_400_000)
+    cleanup()
+    draw(<CloudKeyReminder />)
+    expect(await screen.findByTestId('cloud-key-reminder')).toBeTruthy()
+    vi.restoreAllMocks()
+  })
+
+  it('follows another tab that takes the reminder back', async () => {
+    serve(viewOf({ notice: notice('no-api', { takesKey: true }) }))
+    draw(<CloudKeyReminder />)
+    fireEvent.click(await screen.findByTestId('cloud-key-reminder-aside'))
+    expect(screen.queryByTestId('cloud-key-reminder')).toBeNull()
+    localStorage.clear()
+    fireEvent(window, new Event('storage'))
+    expect(await screen.findByTestId('cloud-key-reminder')).toBeTruthy()
+  })
+
+  it('stands in the notification list and leads to the settings', async () => {
+    serve(viewOf({ notice: notice('no-api', { takesKey: true }) }))
+    draw(<><CloudKeyNotifier /><NotificationBell /></>)
+    await waitFor(() => expect(screen.getByTestId('notification-bell').dataset.count).toBe('1'))
+    fireEvent.click(screen.getByTestId('notification-bell'))
+    fireEvent.click(await screen.findByTestId('cloud-key-notification-open'))
+    expect(navigate).toHaveBeenCalledWith({ to: '/settings', hash: 'cloud-credentials' })
+    fireEvent.click(screen.getByTestId('cloud-key-notification-aside'))
+    await waitFor(() => expect(screen.queryByTestId('cloud-key-notification-open')).toBeNull())
+  })
+})
