@@ -555,36 +555,7 @@ Every ticket carries these lines at its head, word for word.
 
 ### 12.0 The process in one page
 
-**The point.** Every change travels one straight line, from an idea to a running, tested installation. A machine checks it once at each station. A task is done when a user's walk passes on a real installation, not when its code is merged.
-
-**Why it changed** (measured over 48 hours; the table is in 12.1):
-
-- a change waited 1.6 hours from opened to merged, in the middle case;
-- 40 % of all merges only booked work or changed the plan (33 of 83);
-- 18 % of the agents' effort went into joining finished work with a main branch that had moved;
-- a round of checks took 46 minutes while machines stood idle.
-
-**The line, five stations:**
-
-1. **One task is one issue is one pull request.**
-2. **Two minutes of checks before a push** (before: 35 to 50 minutes).
-3. **One round of checks, merged in the minute it is green.** Only the checks this change can break, each on any free machine.
-4. **After the merge:** the images are built once per batch of merges, one standing installation takes them in place, and a user's walk runs there by itself. The task closes when that walk passes.
-5. **Every night:** one fresh installation from nothing, with every test. What the fast checks had left out is counted by name.
-
-**No longer done:** a second pull request that only books the work; the long full run before every push; a second reader for every small change; half an hour of checks for a change that can only break a document.
-
-**Still strict:** nothing merges red. A second reader, who tries to refute it, for everything that touches keys, access, data, money, or what cannot be undone. The long tests still run, once per batch, behind the merge.
-
-**How it is judged** (read again on 6 January 2027, shown also when the numbers are bad):
-
-| Number | 30 December | The step has failed if it is still |
-|---|---|---|
-| Tokens for one merged change that carries code | 65 million | over 50 million |
-| Opened to merged, in the middle case | 1.6 hours | over 1 hour |
-| Effort spent on joining with a moved main | 18 % | over 10 % |
-
-**Where it stands:** 12.6 says, step by step, what is in force and what is being built.
+The summary for a person is its own page, with diagrams: [`PROTOCOL-SUMMARY.md`](PROTOCOL-SUMMARY.md). It holds the point, the circle the old way was in, the line a change travels now, when a second reader looks, what was stopped and what stays strict, the three numbers the process is judged by, and where each step stands.
 
 Everything below this line is the detail for the sessions that do the work.
 
