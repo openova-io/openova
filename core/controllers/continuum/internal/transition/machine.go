@@ -530,24 +530,52 @@ func handOver(g Group, old *Record, from string, v View) map[string]string {
 }
 
 // unpromoted are the members that old, a move to region from because the other
-// one was lost, had not promoted there when it was replaced. They are promoted in
+// one was lost, had not promoted there when it was replaced: its file in from may
+// name from already while Flux there has not applied it. They are promoted in
 // from first, as old would have done, with a token only where old knew one
 // (handOver): a demotion token in their Cluster's status is of an earlier move.
+// When old, a planned move out of from too, is replaced before it promoted those
+// in from, they are promoted there first still.
 func unpromoted(g Group, old *Record, from string, v View) map[string]Demotion {
-	if old == nil || !old.LossMode || old.To != from {
+	if old == nil {
 		return nil
 	}
 	var out map[string]Demotion
-	for _, m := range g.Members {
-		if f := v.Files[m.Key()][from]; !m.Stateful || !f.Exists || f.Fields.Primary == from {
-			continue
-		}
+	add := func(m Member) {
 		if out == nil {
 			out = map[string]Demotion{}
 		}
 		out[m.Key()] = Demotion{Restoring: true}
 	}
+	if !old.LossMode && old.From == from {
+		for _, m := range g.Members {
+			if old.Demotions[m.Key()].Restoring {
+				add(m)
+			}
+		}
+		return out
+	}
+	if !old.LossMode || old.To != from {
+		return nil
+	}
+	for _, m := range g.Members {
+		if f := v.Files[m.Key()][from]; !m.Stateful || !f.Exists || f.Fields.Primary == from && old.did(PhaseDataPrimary, m) {
+			continue
+		}
+		add(m)
+	}
 	return out
+}
+
+// did says whether the step phase of m has succeeded in r.
+func (r *Record) did(phase string, m Member) bool {
+	id := step{phase, m}.id()
+	for _, a := range r.Activity {
+		if a.ID == id {
+			return a.State == StateSucceeded
+		}
+	}
+	return false
 }
 
 func (r *Record) clone() *Record {
@@ -658,10 +686,14 @@ func (e evaluator) eval(s step) evalResult {
 			if l, dur := lost(e.v, from, e.p); l {
 				if e.p.mayMoveOnLoss(from) {
 					e.rec.LossMode = true
-					if f.Fields.Primary == from {
+					if f.Fields.Primary != to {
 						// Never promote elsewhere while the lost region's
-						// file names itself primary: it would come back a
-						// second writer. Name the new primary there first.
+						// file names another primary: naming itself, it
+						// would come back a second writer; naming a third
+						// region (a move there was replaced before it
+						// promoted), its files would disagree when it is
+						// back, and the group would stand Blocked without a
+						// writer. Name the new primary there first.
 						if d.Restoring {
 							d.Restoring = false
 							e.setDemotion(m, d)
@@ -684,8 +716,12 @@ func (e evaluator) eval(s step) evalResult {
 		if restoring {
 			// The demotion is committed only when the old primary's Cluster
 			// runs a primary: only a running primary's demotion yields a
-			// token, and only then is the token of an earlier one gone.
-			if !ms.DB.Found || !ms.DB.Primary || !ms.DB.Ready || ms.DB.RunningPrimary != True || ms.DB.Switching ||
+			// token, and only then is the token of an earlier one gone. It
+			// needs no Cluster whose every instance runs (Ready): a group
+			// leaves a region where one instance is gone for good. Only a
+			// demotion issued again waits for it, as it was issued again on a
+			// Ready Cluster (demotionPending).
+			if !ms.DB.Found || !ms.DB.Primary || !ms.DB.Ready && d.Attempts > 0 || ms.DB.RunningPrimary != True || ms.DB.Switching ||
 				ms.DB.DemotionToken != "" || last != "" && ms.DB.LastPromotionToken != last {
 				return evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster %s in %s to run a primary before its demotion is committed (phase %q)", ms.DB.Cluster, from, ms.DB.Phase), interruption: note}
 			}

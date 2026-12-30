@@ -324,8 +324,10 @@ func TestCallBack_ALossMoveHandsOverTheTokenItKnows(t *testing.T) {
 	w.writer[app], w.newest[app] = "b", "tok-b"
 	w.files[app]["a"] = FileView{Exists: true, Fields: regionfile.TransitionFields{Primary: "b"}}
 	w.setDesired("b")
+	// The move away from the lost region b had promoted db in a.
 	rec := &Record{ID: "b-to-a-1", From: "b", To: "a", StartedAt: ts(w.now), Outcome: OutcomeTransitioning, LossMode: true,
-		Tokens: map[string]string{app: "tok-b"}}
+		Tokens:   map[string]string{app: "tok-b"},
+		Activity: []Activity{{ID: step{PhaseDataPrimary, members[1]}.id(), Phase: PhaseDataPrimary, State: StateSucceeded}}}
 	res, _ := w.run(gs[0], rec, policy, 60)
 	if res.Outcome != OutcomeConverged || commitsString(w.commits[:1]) != "wp@a:a+tok-b" || len(w.untokened) != 0 ||
 		!w.live[app]["b"].DB.Primary || !w.live[base]["b"].DB.Primary {
