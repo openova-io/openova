@@ -220,8 +220,11 @@ impossible.
   ProviderConfig `default` writes the file into each Workspace as its
   credential `.tofurc` (source `Filesystem`). Before the cutover the address is
   the origin, `ghcr.io/openova-io/tofu-providers`; the cutover copies the
-  packages into the Sovereign's registry and moves the address there (SOV-343);
-  SOV-240 writes it in the two-key form.
+  packages into the Sovereign's registry and moves the host there (SOV-343).
+- The path is one value for the origin, the release's list, the copy and every
+  reader. The release writes the path of its own list into the ConfigMap
+  `flux-system/sovereign-release`, which wins over the variables document: a
+  document written before this default still says `tofu-providers`.
 - The packages are listed, each with the digest of its OCI index, in the
   ConfigMap `crossplane-system/opentofu-providers`, which
   `tools/guards/cmd/tofu-providers/write-list.sh` writes from each pack's

@@ -232,10 +232,10 @@ func TestBuildListsEveryKitChart(t *testing.T) {
 		"chart openova-io/bp-alpha " + dg("a") + " 1.0.0", "chart openova-io/bp-beta " + dg("b") + " 2.0.0",
 		"chart openova-io/bp-gamma " + dg("c") + " 0.3.0", "image openova-io/openova/beta-worker " + dg("3") + " 0.4.0",
 		"image openova-io/openova/sovereign-ops " + dg("5") + " abc1234", "provider-pack openova-io/provider-packs/example " + packDigest + " 1.4.0",
+		"tofu-provider openova-io/tofu-providers/hashicorp/random sha256:20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e 3.9.1",
 		"image proxy-dockerhub/fixture/alpha " + dg("1") + " 1.2.3", "image proxy-dockerhub/library/busybox " + dg("6") + " 1.36",
 		"image proxy-ghcr/fixture/gamma " + dg("4") + " 0.3.0", "image proxy-k8s/fixture/beta " + dg("b") + " 2.0.0",
 		"image proxy-quay/fixture/standby " + dg("2") + " 4.5", "xpkg proxy-xpkg/upbound/provider-opentofu " + dg("7") + " v1.0.0",
-		"tofu-provider tofu-providers/hashicorp/random sha256:20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e 3.9.1",
 	}
 	if !reflect.DeepEqual(rows, want) {
 		t.Errorf("artifacts:\n got %q\nwant %q", rows, want)
@@ -261,7 +261,7 @@ func TestBuildListsEveryKitChart(t *testing.T) {
 	}
 	cm := readFile(filepath.Join(out, "kit", "clusters", "_template", "bootstrap-kit", "sovereign-release.yaml"))
 	k := readFile(filepath.Join(out, "kit", "clusters", "_template", "bootstrap-kit", "kustomization.yaml"))
-	if !strings.Contains(string(cm), "  RELEASE_RUNNING_VERSION: \"1.4.0\"\n  GITOPS_REVISION: \"v1.4.0\"\n") || !strings.Contains(string(cm), "commit "+sha) ||
+	if !strings.Contains(string(cm), "  RELEASE_RUNNING_VERSION: \"1.4.0\"\n  GITOPS_REVISION: \"v1.4.0\"\n  REGISTRY_PATH_TOFU_PROVIDERS: \"openova-io/tofu-providers\"\n") || !strings.Contains(string(cm), "commit "+sha) ||
 		!strings.Contains(string(k), "- 03-sovereign-object.yaml\n- sovereign-release.yaml\n") {
 		t.Errorf("sovereign-release.yaml:\n%s\nkustomization.yaml:\n%s", cm, k)
 	}

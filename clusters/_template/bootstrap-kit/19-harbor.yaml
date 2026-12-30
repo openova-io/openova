@@ -633,7 +633,7 @@ spec:
         charts: ${REGISTRY_PATH_CHARTS:=openova-io}
         release: ${REGISTRY_PATH_RELEASE:=openova-io/release}
         providerPacks: ${REGISTRY_PATH_PROVIDER_PACKS:=openova-io/provider-packs}
-        tofuProviders: ${REGISTRY_PATH_TOFU_PROVIDERS:=tofu-providers}
+        tofuProviders: ${REGISTRY_PATH_TOFU_PROVIDERS:=openova-io/tofu-providers}
         nodeArtifacts: ${REGISTRY_PATH_NODE_ARTIFACTS:=node-artifacts}
       xpkgPath: ${REGISTRY_PATH_XPKG:=proxy-xpkg}
       # SOV-336: the pull-through project of the vulnerability database.

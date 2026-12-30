@@ -36,6 +36,10 @@ kind: Kustomization
 #                              every 15 minutes, and their service account;
 #   - state-canary           — the permanent canary Workspace that gate check
 #                              CLD-G05 reads.
+# SOV-716 adds the login of the Workspaces' modules:
+#   - provider-pack-reader   — the store and the ExternalSecret that fill Secret
+#                              crossplane-system/provider-pack-reader, the
+#                              .git-credentials of the ClusterProviderConfig cloud.
 # SEC-197 adds the hand-over inputs:
 #   - sovereign-base-secret-inputs — the store and the ExternalSecret that
 #                              fill Secret catalyst-infra/sovereign-base-secret-
@@ -53,6 +57,7 @@ kind: Kustomization
 resources:
   - provider-config-cloud.yaml
   - tofu-state-token.yaml
+  - provider-pack-reader.yaml
   - state-canary.yaml
   - sovereign-base-secret-inputs.yaml
   - credential-rotation.yaml

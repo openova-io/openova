@@ -15,7 +15,7 @@ import (
 const mirrorFix = "registry.t42.omani.works"
 
 // kitCLIConfig is the kit's OpenTofu CLI configuration as Flux substitutes it
-// with REGISTRY_HOST host.
+// with REGISTRY_HOST host and the contract's path of the mirror.
 func kitCLIConfig(t *testing.T, host string) string {
 	t.Helper()
 	var cm struct{ Data map[string]string }
@@ -25,7 +25,8 @@ func kitCLIConfig(t *testing.T, host string) string {
 
 func substituteHost(t *testing.T, text, host string) string {
 	t.Helper()
-	out := strings.ReplaceAll(strings.ReplaceAll(text, "${REGISTRY_HOST:=ghcr.io}", host), "$$", "$")
+	out := strings.NewReplacer("${REGISTRY_HOST:=ghcr.io}", host,
+		"${REGISTRY_PATH_TOFU_PROVIDERS:=openova-io/tofu-providers}", "openova-io/tofu-providers", "$$", "$").Replace(text)
 	if !strings.Contains(out, `"`+host+"/") {
 		t.Fatalf("the CLI configuration does not follow REGISTRY_HOST: %s", text)
 	}
@@ -135,6 +136,15 @@ func (f *folderCheck) run(ctx context.Context, dir string, env []string, stdin [
 		vars, err := os.ReadFile(filepath.Join(dir, "ownership-pivot.auto.tfvars.json")) // #nosec G304 -- the variables the run wrote
 		if err != nil || !strings.Contains(string(vars), ownKeyFix["secret_key"]) {
 			t.Errorf("the plan does not see the variables: %v", err)
+		}
+		cache := ""
+		for _, e := range env {
+			if v, ok := strings.CutPrefix(e, "TF_PLUGIN_CACHE_DIR="); ok {
+				cache = v
+			}
+		}
+		if st, err := os.Stat(cache); err != nil || !st.IsDir() || !strings.HasPrefix(cache, f.tree+string(filepath.Separator)) {
+			t.Errorf("OpenTofu's provider folder %q is not a folder below the tree folder: %v", cache, err)
 		}
 		// No regular file of the tree folder holds a credential.
 		must(t, filepath.WalkDir(f.tree, func(p string, d os.DirEntry, err error) error {

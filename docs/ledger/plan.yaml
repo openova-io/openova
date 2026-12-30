@@ -66,7 +66,7 @@ locks:
   - products/chargeback/internal/**
   - products/chargeback/docrender/**
 bootstrap: [FND-021, FND-022]
-adr_next: 61
+adr_next: 62
 record_files:
 - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
 - scripts/secret-guard-baselines/check-no-derived-credentials.txt
@@ -70222,3 +70222,147 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "The cutover of a Sovereign reaches the verdict of its last step: ten minutes without a way to the parent and to the public registries, in every region. Seen at an install: the step stopped in its first minutes, before any hold; the program that removes a hold of an earlier run gives kubectl a time limit as a flag, and kubectl takes the login of its own Pod only while no flag changes its configuration, so for the own region it called an address where nothing listens. The same call runs after the hold and whenever the step ends: the step would have left its own region closed. The program's tests ran a stand-in that did not behave so. The step had never run on a Sovereign of two regions; the faults it shows after this one belong to this row."
+- id: SOV-718
+  title: "A Sovereign can stand complete for some hours before its parent lets go"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-674]
+  touches:
+  - clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml
+  - core/controllers/pkg/upstream/**
+  - docs/RUNBOOKS.md
+  - docs/adr/**
+  - docs/contracts/c5-upstream-variables.schema.json
+  - products/catalyst/bootstrap/api/cmd/tfvars-regenerate/**
+  - products/catalyst/bootstrap/api/internal/cutoverreconcile/**
+  - products/catalyst/bootstrap/api/internal/handler/cutover*.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/regions.go
+  - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
+  - products/catalyst/bootstrap/api/internal/provisioner/provisioner_test.go
+  - products/catalyst/bootstrap/api/internal/store/store.go
+  - products/catalyst/bootstrap/ui/src/shared/types/cutover.ts
+  - products/catalyst/bootstrap/ui/src/widgets/sovereignty/**
+  - products/catalyst/chart/Chart.yaml
+  - products/catalyst/chart/templates/api-deployment.yaml
+  - products/catalyst/chart/values.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: 61
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever creates a Sovereign can ask for some hours in which it already runs from its own registry, its own source and its own state while its parent can still help or remove it. Before, seen at an install of two regions: the cutover went from taking over the cloud resources straight to the release, the parent's access was gone within the same run, and nobody could look into the clusters of an installation that had just become its own. Decision record 0061 comes with this row. Now the create request takes a number of hours, at most 24, and without it nothing changes. After its fourth step the cutover writes when it goes on, stands still and goes on by itself. It is no failure and uses no repetition; a restart of the API neither ends nor extends it; no route makes it longer. The console says that the parent still has access and until when. The names are fixed here, so that this row, FND-656 and FND-657 can be built side by side: the request field releaseAfterHours (0 to 24, absent means 0), the status keys releaseHold.startedAt, releaseHold.until and releaseHold.requestedHours, and the chain state held. SOV-685 changes the same files of the cutover handler: whichever merges second takes the other's change in. Proof, red before: a test lets the fourth step end and finds no release Job until the time has come and one after it; a second stops the API during the pause and finds the same time kept; a third asks for 25 hours and is refused; a fourth creates without the field and finds the steps without a pause and the variables document unchanged. On an installation the release begins at the written time without an act. The last part needs an installation. A second reader reads the change before it merges."
+- id: FND-656
+  title: "The gate judges an installation in two parts and writes one record"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: GATE
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/foundation-gate.yaml
+  - .github/workflows/release-flight.yaml
+  - .github/workflows/release-gate.yaml
+  - docs/RUNBOOKS.md
+  - docs/ledger/gates.yaml
+  - scripts/acceptance-gate.py
+  - scripts/ci-runner/**
+  - scripts/gate-parent-job.sh
+  - scripts/sovereign-lifecycle.sh
+  - tests/acceptance/sovereign/README.md
+  - tests/acceptance/sovereign/internal/suite/check_crossplane*.go
+  - tests/acceptance/sovereign/internal/suite/check_zero_touch_handover*.go
+  - tests/acceptance/sovereign/internal/suite/registry*.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An installation that became independent by itself can be judged. Before, found at the first install of two regions that came this far: the gate read the clusters with the parent's access, the cutover deletes that access one step before it writes that it is complete, and the gate keeps a record only of a complete cutover, so no such installation could ever have one. Now the gate judges what needs the clusters, and the plan in the parent's working directory, while the cutover pauses before the release, and keeps that result sealed and uncounted. After the end the second part is added. One record is written, only when the cutover is complete and candidate, installation and release versions are the same in both; a check judged twice passes only when it passed twice. The first part must end three hours before the release, so that no session of it outlives the parent's access; if it does not, no record is written. The check of the zero-touch hand-over keeps its four hours and leaves out only the pause that was asked for. The check of the provider mirror asks for the Sovereign's own registry as soon as the switch to it has succeeded. A check that neither part can judge is written down as not measured, with the reason, and never as passed. The manifest says which part judges a check; the field is read by this row's code, and its values, like any changed words of a check, come in by a plan change. The names are fixed here, so that this row, SOV-718 and FND-657 can be built side by side: the request field releaseAfterHours (0 to 24, absent means 0), the status keys releaseHold.startedAt, releaseHold.until and releaseHold.requestedHours, and the chain state held. Until SOV-718 has merged, the tests use a recorded status with these keys; the run on an installation needs SOV-718. Proof, red before: tests of the join with a changed candidate, installation, release version and digest, each refused; with a cutover that failed after the pause, nothing written; with a first part that ended late, nothing written; the zero-touch check red for a pause longer than the one asked for; the mirror check red for the origin's mirror after the switch. A run of the first part on an installation that stands in the pause names no required check that is red only because the cutover has not ended. The last part needs an installation. A second reader reads the change before it merges."
+- id: FND-657
+  title: "The gate judges the end of a cutover as the owner, without a login to the cluster"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: GATE
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/foundation-gate.yaml
+  - .github/workflows/release-flight.yaml
+  - products/catalyst/bootstrap/ui/e2e/gate/assurance/**
+  - products/catalyst/bootstrap/ui/e2e/gate/operations/**
+  - scripts/ci-runner/push-secrets.txt
+  - tests/acceptance/sovereign/cmd/sovereign-acceptance/**
+  - tests/acceptance/sovereign/internal/suite/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The end of a cutover is proven by what an owner can see, on a Sovereign that nobody outside can enter any more. Before, found at an install of two regions: the checks of the end asked for a login to the clusters that the cutover itself had just deleted, and the gate's session at the console could not be had without that login either. Now the gate signs in as the owner of the test installation with the code from the mail, from a machine that is not the parent's, and reads the cutover's record, its proofs and the marks of the release through the console's API. It finds the releases and nodes of every region, and fails when a region is missing from the answer; it opens the front doors, installs an Application, opens it and removes it. The parent's custody report must be empty, and the logins the parent once held are tried again and must be refused in every region; an address that does not answer is reported apart. No login to a cluster is used and none is made. The test owner has a mailbox of the gate's own, and the installation is created in that owner's name. The names are fixed here, so that this row, SOV-718 and FND-656 can be built side by side: the request field releaseAfterHours (0 to 24, absent means 0), the status keys releaseHold.startedAt, releaseHold.until and releaseHold.requestedHours, and the chain state held. The file of the zero-touch check belongs to FND-656, and this row only calls it; until the two others have merged, the tests use recorded statuses, and the run on an installation needs both. Proof, red before: each check against a recorded status with one proof missing, one mark missing and one region missing; an old login that still works; a test that fails when this part is started on the parent or is given a cluster login. On an installation the part ends green without either. The last part needs an installation. A second reader reads the change before it merges."
+- id: SOV-719
+  title: "The release renews the key that signs the console's sessions"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - core/cmd/sovereign-ops/internal/release/**
+  - platform/self-sovereign-cutover/chart/templates/07-parent-release-job.yaml
+  - platform/self-sovereign-cutover/chart/templates/rbac.yaml
+  - platform/self-sovereign-cutover/chart/tests/**
+  - products/catalyst/bootstrap/api/internal/auth/**
+  - products/catalyst/bootstrap/api/internal/handler/handover_jwt.go
+  - tests/acceptance/sovereign/internal/suite/check_parent_holds_nothing*.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A Sovereign that has left its parent signs the sessions of its console with a key of its own that is as new as its independence. Before, found by reading the code while the gate was designed: the release step renews other credentials of the installation and not this one, and the custody proof does not ask about it. The first act of this row is a reader who confirms the finding and lists the processes that use the key and their regions. Now the release makes a new key in every region, before it asks the parent to let go, and proves that a session signed before the release is refused in every region. People who are signed in sign in again. A failure leaves the present key in use and the step not done, and the step can be repeated. SOV-718 puts the pause before the same step and SOV-685 changes the same chart; neither has to come first. Proof, red before: a session signed before the step is refused after it; a step that breaks off between the regions ends well at its second run; the custody proof fails while a session from before the release is still accepted in any region. The last part needs an installation. A second reader reads the change before it merges."
