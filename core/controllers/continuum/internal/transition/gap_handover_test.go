@@ -1,7 +1,6 @@
 package transition
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -64,111 +63,6 @@ func TestGap_APrimaryNamedByHandStaysOnTheRecord(t *testing.T) {
 				t.Fatalf("a was promoted out of an open gap: %+v; %s", s.promotions, commitsString(w.commits))
 			}
 		})
-	}
-}
-
-// Two databases in one group, moved and called back after each commit of the
-// move, before Flux applies that commit or after it. The group ends where it
-// was, with its waits, and nothing is said to be missing: what was promoted
-// was promoted with the token of the old writer's demotion.
-func TestGap_AMoveThatIsCalledBackIsNone(t *testing.T) {
-	for _, home := range []string{"a", "b"} {
-		for at := 1; at <= 4; at++ {
-			for _, early := range []bool{true, false} {
-				for _, interrupted := range []int{0, 1} {
-					t.Run(fmt.Sprintf("writer %s, after commit %d, before Flux %t, interrupted %d", home, at, early, interrupted), func(t *testing.T) {
-						calledBack(t, home, at, early, interrupted, -1)
-					})
-				}
-			}
-		}
-	}
-}
-
-// The same, and the call back is itself taken back after n ticks: the group ends
-// in the other region, again with every token.
-func TestGap_AMoveThatIsCalledBackTwiceIsNone(t *testing.T) {
-	for _, home := range []string{"a", "b"} {
-		for at := 1; at <= 4; at++ {
-			for n := 0; n <= 14; n++ {
-				t.Run(fmt.Sprintf("writer %s, after commit %d, %d ticks", home, at, n), func(t *testing.T) {
-					calledBack(t, home, at, true, 0, n)
-				})
-			}
-		}
-	}
-}
-
-// calledBack moves the group out of home, calls the move back after commit at
-// and, with again >= 0, takes the call back away again ticks later.
-func calledBack(t *testing.T, home string, at int, early bool, interrupted, again int) {
-	other := map[string]string{"a": "b", "b": "a"}[home]
-	members := []Member{wp("a", "b"), db("a", "b")}
-	groups, errs := Groups(members)
-	if len(errs) > 0 || len(groups) != 1 {
-		t.Fatal(groups, errs)
-	}
-	g := groups[0]
-	w := newWorld(t, []string{"a", "b"}, members, home)
-	w.interrupt[home] = interrupted
-	for _, m := range members {
-		for _, r := range m.Regions {
-			w.live[m.Key()][r].DB.PeerRule = true
-			w.live[m.Key()][r].DB.RunningPrimary = map[bool]Tri{true: True, false: False}[r == home]
-		}
-		w.asks(m.Key(), home, home == "a")
-	}
-	p := policy
-	p.GitWriterMoves, p.GitRegion = false, "a"
-	s := &gapRun{}
-	w.setDesired(other)
-	for i := 0; i < 300 && len(w.commits) < at; i++ {
-		v := w.view()
-		res := Plan(g, s.rec, v, p)
-		if res.Record != nil {
-			s.rec = res.Record
-		}
-		s.gaps, s.promotions, _ = NextGaps(s.gaps, s.promotions, g, s.rec, v, res.Commit)
-		if res.Commit != nil {
-			w.commit(*res.Commit)
-			if early && len(w.commits) == at {
-				break
-			}
-		}
-		w.apply()
-		w.now = w.now.Add(10 * time.Second)
-	}
-	if len(w.commits) != at {
-		t.Fatalf("setup: %s", commitsString(w.commits))
-	}
-	w.setDesired(home)
-	end := home
-	if again >= 0 {
-		s.ticks(w, g, p, again)
-		w.setDesired(other)
-		end = other
-	}
-	s.ticks(w, g, p, 400)
-	res := Plan(g, s.rec, w.view(), p)
-	// Only the region that wrote last may be named again without a token.
-	last := map[string]string{}
-	for _, c := range w.commits {
-		if c.Fields.Primary != c.Region {
-			continue
-		}
-		if was := last[c.App]; c.Fields.PromotionToken == "" && c.Region != was && (was != "" || c.Region != home) {
-			t.Errorf("%s was promoted in %s without the token of its old writer: %s", c.App, c.Region, commitsString(w.commits))
-		}
-		last[c.App] = c.Region
-	}
-	for _, m := range members {
-		f := w.files[m.Key()][end].Fields
-		if !w.live[m.Key()][end].DB.Primary || f.Primary != end || f.PeerStandby != (end == "a") {
-			t.Errorf("%s: %+v; %s: %s; %s", m.App, f, res.Outcome, res.Message, commitsString(w.commits))
-		}
-	}
-	if len(s.promotions) != 0 || res.Outcome != OutcomeConverged {
-		t.Errorf("%s: %s; promotions %+v; %s", res.Outcome, res.Message, s.promotions, commitsString(w.commits))
 	}
 }
 

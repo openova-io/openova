@@ -87,7 +87,7 @@ func (e evaluator) demotionPending(m Member, from string, ms MemberStatus, d Dem
 	d.Attempts++
 	d.Restoring, d.LostSince = true, ""
 	e.setDemotion(m, d)
-	r := e.commit(m, from, regionfile.TransitionFields{Primary: from, PromotionToken: e.rec.HandOver[m.Key()]}, fmt.Sprintf("restore the old primary, so that CNPG can demote a running primary (the demotion is issued again, attempt %d of %d)", d.Attempts, ReissueAttempts))
+	r := e.commit(m, from, regionfile.TransitionFields{Primary: from}, fmt.Sprintf("restore the old primary, so that CNPG can demote a running primary (the demotion is issued again, attempt %d of %d)", d.Attempts, ReissueAttempts))
 	r.interruption = e.reissued(m, from, d)
 	return r
 }

@@ -11,10 +11,34 @@ type gapRun struct {
 	gaps       map[string]StandbyGap
 	promotions []StandbyGap
 	rec        *Record
+	// lose: the so manieth commit from now on does not reach Git (0 = none).
+	lose int
+	// restarts: before so many ticks the controller starts anew. It holds what
+	// the lease file holds, and its clocks begin again.
+	restarts int
+}
+
+func (s *gapRun) restart(w *world) {
+	b, err := LeaseFile{Group: "g", Transition: s.rec, Gaps: s.gaps, Promotions: s.promotions}.Marshal()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	l, err := ParseLease(b)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	s.rec, s.gaps, s.promotions = l.Transition, l.Gaps, l.Promotions
+	for k := range w.clocks {
+		w.clocks[k] = map[string]StandbyClock{}
+	}
 }
 
 func (s *gapRun) ticks(w *world, g Group, p Policy, n int) {
 	for i := 0; i < n; i++ {
+		if s.restarts > 0 {
+			s.restarts--
+			s.restart(w)
+		}
 		v := w.view()
 		res := Plan(g, s.rec, v, p)
 		if res.Record != nil {
@@ -22,7 +46,11 @@ func (s *gapRun) ticks(w *world, g Group, p Policy, n int) {
 		}
 		s.gaps, s.promotions, _ = NextGaps(s.gaps, s.promotions, g, s.rec, v, res.Commit)
 		if res.Commit != nil {
-			w.commit(*res.Commit)
+			if s.lose != 1 {
+				w.lossMove = s.rec != nil && s.rec.LossMode
+				w.commit(*res.Commit)
+			}
+			s.lose = max(s.lose-1, 0)
 		}
 		w.apply()
 		w.now = w.now.Add(10 * time.Second)

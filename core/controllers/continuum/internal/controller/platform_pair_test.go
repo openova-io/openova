@@ -74,6 +74,7 @@ type platformSim struct {
 	dbs     map[string]*liveDB
 	asked   map[string]string // region → last target's HelmRelease
 	applied map[string]string // region → openova.topology.primary Helm applied
+	newest  string            // the token of the last demotion
 }
 
 func (s *platformSim) fields(region string) regionfile.TransitionFields {
@@ -93,17 +94,15 @@ func (s *platformSim) step(t *testing.T) {
 		want := f.Primary == r
 		switch {
 		case db.primary && !want:
-			db.primary, db.demTok = false, "tok-"+r
+			s.newest = demote(s.dbs, r)
 		case !db.primary && want:
 			for pr, pdb := range s.dbs {
 				if pr != r && pdb.primary {
 					t.Fatalf("%s promoted while %s is still primary (split brain)", r, pr)
 				}
 			}
-			for pr, pdb := range s.dbs {
-				if pr != r && pdb.demTok != "" && pdb.demTok == f.PromotionToken {
-					db.primary, db.lastProm, db.demTok = true, f.PromotionToken, ""
-				}
+			if f.PromotionToken != "" && f.PromotionToken == s.newest {
+				db.primary, db.lastProm, db.demTok = true, f.PromotionToken, ""
 			}
 		}
 	}

@@ -362,7 +362,8 @@ func plan(g Group, rec *Record, v View, p Policy) Result {
 		// from == desired (re-targeted back to where the writer still is):
 		// traffic-off is a no-op and the remaining cells re-commit every
 		// file to it.
-		rec = &Record{ID: fmt.Sprintf("%s-to-%s-%d", from, desired, v.Now.Unix()), From: from, To: desired, StartedAt: ts(v.Now), HandOver: handOver(g, rec, from, v)}
+		rec = &Record{ID: fmt.Sprintf("%s-to-%s-%d", from, desired, v.Now.Unix()), From: from, To: desired, StartedAt: ts(v.Now),
+			HandOver: handOver(g, rec, from, v), Demotions: unpromoted(g, rec, from, v)}
 	}
 	rec = rec.clone()
 	res.Record = rec
@@ -500,27 +501,51 @@ func paused(rec *Record, v View, p Policy) *Record {
 	return c
 }
 
-// handOver is what a move out of region from takes over from old, the planned
-// move it replaces. A group moves member by member: when old is called back,
-// some members already write in from, and others are demoted in old's region and
-// promoted nowhere. Promoting those in from without the token of that demotion
-// could lose the last writes of their old writer.
+// handOver is what a move out of region from takes over from old, the move it
+// replaces. A group moves member by member: when old is called back, some
+// members already write in from, and others are demoted in old's region and not
+// promoted in from yet, whether from's file says so already or not. Promoting
+// those without the token of that demotion could lose the last writes of their
+// old writer.
 func handOver(g Group, old *Record, from string, v View) map[string]string {
-	if old == nil || old.LossMode {
+	if old == nil {
 		return nil
 	}
 	tokens := old.HandOver
 	if old.From != from {
 		tokens = old.Tokens
 	}
-	out := map[string]string{}
+	var out map[string]string
 	for _, m := range g.Members {
-		if tok := tokens[m.Key()]; m.Stateful && tok != "" && v.Files[m.Key()][from].Fields.Primary != from {
-			out[m.Key()] = tok
+		tok, f := tokens[m.Key()], v.Files[m.Key()][from].Fields
+		if !m.Stateful || tok == "" || f.Primary == from && f.PromotionToken != tok {
+			continue
 		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[m.Key()] = tok
 	}
-	if len(out) == 0 {
+	return out
+}
+
+// unpromoted are the members that old, a move to region from because the other
+// one was lost, had not promoted there when it was replaced. They are promoted in
+// from first, as old would have done, with a token only where old knew one
+// (handOver): a demotion token in their Cluster's status is of an earlier move.
+func unpromoted(g Group, old *Record, from string, v View) map[string]Demotion {
+	if old == nil || !old.LossMode || old.To != from {
 		return nil
+	}
+	var out map[string]Demotion
+	for _, m := range g.Members {
+		if f := v.Files[m.Key()][from]; !m.Stateful || !f.Exists || f.Fields.Primary == from {
+			continue
+		}
+		if out == nil {
+			out = map[string]Demotion{}
+		}
+		out[m.Key()] = Demotion{Restoring: true}
 	}
 	return out
 }
@@ -595,36 +620,55 @@ func (e evaluator) eval(s step) evalResult {
 		if !f.Exists {
 			return evalResult{done: true, msg: "no file in " + from}
 		}
-		// The old primary's file names the new primary — unless the demotion
-		// is being issued again and the old primary is restored first.
-		d := e.rec.Demotions[m.Key()]
-		want, why := to, "stop traffic and demote in the old primary"
+		ms, rv := e.obs(m, from)
+		// The old primary's file names the new primary, unless its Cluster has
+		// to run a primary first: because the demotion is issued again, or
+		// because the move this one replaced had not promoted it there yet.
+		// Until then a demotion token in its status is of an earlier demotion:
+		// CNPG keeps it until the Cluster is primary again, and promotes with
+		// the newest one only.
+		d, last := e.rec.Demotions[m.Key()], e.rec.HandOver[m.Key()]
+		restoring := !e.rec.LossMode && (d.Restoring || last != "")
+		fields, why := regionfile.TransitionFields{Primary: to}, "stop traffic and demote in the old primary"
 		var note *Interruption
-		if d.Restoring {
-			want, why = from, fmt.Sprintf("restore the old primary, so that CNPG can demote a running primary (the demotion is issued again, attempt %d of %d)", d.Attempts, ReissueAttempts)
+		switch {
+		case !restoring:
+		case d.Attempts > 0:
+			fields.Primary, why = from, fmt.Sprintf("restore the old primary, so that CNPG can demote a running primary (the demotion is issued again, attempt %d of %d)", d.Attempts, ReissueAttempts)
 			note = e.reissued(m, from, d)
+		default:
+			fields, why = regionfile.TransitionFields{Primary: from, PromotionToken: last}, "promote it here first: the move that was replaced had not done so yet, and only a running primary can be demoted"
 		}
-		if f.Fields.Primary != want {
-			r := e.commit(m, from, regionfile.TransitionFields{Primary: want}, why)
+		want := fields.Primary
+		// A region that does not answer is never named the primary.
+		if f.Fields.Primary != want && (!restoring || rv.Reachable) {
+			if want == to {
+				delete(e.rec.HandOver, m.Key()) // it may have promoted with it
+			} else if r := otherPrimary(m, from, e.v); r != "" {
+				return evalResult{msg: fmt.Sprintf("waiting: the database of %s in %s still runs as a primary; it is promoted in %s only when that has ended", m.App, r, from), interruption: note}
+			}
+			r := e.commit(m, from, fields, why)
 			r.interruption = note
 			return r
 		}
 		if e.rec.LossMode {
 			return evalResult{done: true, msg: fmt.Sprintf("region %s lost — demotion skipped; it rejoins as a replica from Git when it returns", from)}
 		}
-		ms, rv := e.obs(m, from)
 		if !rv.Reachable {
 			if l, dur := lost(e.v, from, e.p); l {
 				if e.p.mayMoveOnLoss(from) {
-					if d.Restoring {
+					e.rec.LossMode = true
+					if f.Fields.Primary == from {
 						// Never promote elsewhere while the lost region's
 						// file names itself primary: it would come back a
 						// second writer. Name the new primary there first.
-						d.Restoring = false
-						e.setDemotion(m, d)
-						return e.commit(m, from, regionfile.TransitionFields{Primary: to}, "the old primary's region was lost while its demotion was issued again; its file names the new primary again before the promotion")
+						if d.Restoring {
+							d.Restoring = false
+							e.setDemotion(m, d)
+						}
+						delete(e.rec.HandOver, m.Key()) // it may have promoted with it
+						return e.commit(m, from, regionfile.TransitionFields{Primary: to}, "the old primary's region was lost before its demotion; its file names the new primary again before the promotion")
 					}
-					e.rec.LossMode = true
 					return evalResult{done: true, msg: fmt.Sprintf("region %s unreachable for %s — promoting without a demotion token (autoPromoteOnRegionLoss, or the writer promoted away from it)", from, dur.Round(time.Second))}
 				}
 				return evalResult{msg: fmt.Sprintf("region %s unreachable for %s; autoPromoteOnRegionLoss=false — waiting for the region", from, dur.Round(time.Second)), interruption: note}
@@ -637,17 +681,24 @@ func (e evaluator) eval(s step) evalResult {
 		if ms.AppliedPrimary != want {
 			return evalResult{msg: fmt.Sprintf("waiting: Flux has not applied primary=%s in %s (live HelmRelease says %q)", want, from, ms.AppliedPrimary), interruption: note}
 		}
-		if d.Restoring {
-			// The demotion is committed once more only when the old
-			// primary's Cluster runs a primary again: only a running
-			// primary's demotion yields a token.
-			if !ms.DB.Found || !ms.DB.Primary || !ms.DB.Ready || ms.DB.RunningPrimary != True || ms.DB.Switching {
-				return evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster %s in %s to run a primary again before the demotion is issued once more (phase %q)", ms.DB.Cluster, from, ms.DB.Phase), interruption: note}
+		if restoring {
+			// The demotion is committed only when the old primary's Cluster
+			// runs a primary: only a running primary's demotion yields a
+			// token, and only then is the token of an earlier one gone.
+			if !ms.DB.Found || !ms.DB.Primary || !ms.DB.Ready || ms.DB.RunningPrimary != True || ms.DB.Switching ||
+				ms.DB.DemotionToken != "" || last != "" && ms.DB.LastPromotionToken != last {
+				return evalResult{msg: fmt.Sprintf("waiting: CNPG Cluster %s in %s to run a primary before its demotion is committed (phase %q)", ms.DB.Cluster, from, ms.DB.Phase), interruption: note}
 			}
-			d.Restoring = false
-			e.setDemotion(m, d)
+			if d.Restoring {
+				d.Restoring = false
+				e.setDemotion(m, d)
+			}
 			delete(e.rec.HandOver, m.Key()) // handed over
-			r := e.commit(m, from, regionfile.TransitionFields{Primary: to}, fmt.Sprintf("stop traffic and demote in the old primary (issued again, attempt %d of %d)", d.Attempts, ReissueAttempts))
+			why := "stop traffic and demote in the old primary"
+			if d.Attempts > 0 {
+				why += fmt.Sprintf(" (issued again, attempt %d of %d)", d.Attempts, ReissueAttempts)
+			}
+			r := e.commit(m, from, regionfile.TransitionFields{Primary: to}, why)
 			r.interruption = note
 			return r
 		}

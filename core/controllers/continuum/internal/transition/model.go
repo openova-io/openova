@@ -273,7 +273,9 @@ type Demotion struct {
 	// Attempts — how often the demotion was issued again.
 	Attempts int `json:"attempts,omitempty"`
 	// Restoring — the old primary's file names the old primary again; the
-	// demotion is committed once more when its Cluster runs a primary.
+	// demotion is committed once more when its Cluster runs a primary. With no
+	// Attempts: a move away from a lost region was replaced before it had
+	// promoted this member, which is done first (unpromoted).
 	Restoring bool `json:"restoring,omitempty"`
 	// Exhausted — the demotion was issued again ReissueAttempts times and the
 	// old primary is still seen without a primary and without a token:
@@ -421,8 +423,9 @@ type Record struct {
 	// publishing it.
 	Tokens map[string]string `json:"tokens,omitempty"`
 	// HandOver: member key → the demotion token of the move this one replaced,
-	// for a member that move had demoted and not promoted yet. Its last writes
-	// go to From with that token (handOver).
+	// for a member whose database was not yet seen to promote with it. Its last
+	// writes go to From with that token before From is demoted; the entry goes
+	// once they are there (handOver).
 	HandOver map[string]string `json:"handOver,omitempty"`
 	// Demotions: member key → its demotion issued again (see Demotion).
 	Demotions map[string]Demotion `json:"demotions,omitempty"`

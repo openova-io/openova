@@ -74,6 +74,20 @@ type liveDB struct {
 	primary  bool
 	demTok   string
 	lastProm string
+	// demotions counts this database's; each publishes a token of its own.
+	demotions int
+}
+
+// demote publishes the token of this demotion, the only one a peer promotes with
+// from now on. An earlier token of any region is refused.
+func demote(dbs map[string]*liveDB, region string) (newest string) {
+	db := dbs[region]
+	db.demotions++
+	db.primary, db.demTok = false, "tok-"+region
+	if db.demotions > 1 {
+		db.demTok += fmt.Sprintf("-%d", db.demotions)
+	}
+	return db.demTok
 }
 
 type sim struct {
@@ -86,6 +100,7 @@ type sim struct {
 	declares bool
 	// unpinned: the chart's change did not reach the Cluster (a failed upgrade).
 	unpinned bool
+	newest   string // the token of the last demotion
 }
 
 func (s *sim) fields(region string) regionfile.TransitionFields {
@@ -108,20 +123,14 @@ func (s *sim) step(t *testing.T) {
 		want := f.Primary == r
 		switch {
 		case db.primary && !want:
-			db.primary, db.demTok = false, "tok-"+r
+			s.newest = demote(s.dbs, r)
 		case !db.primary && want:
 			for pr, pdb := range s.dbs {
 				if pr != r && pdb.primary && !s.down[pr] {
 					t.Fatalf("%s promoted while %s is still primary", r, pr)
 				}
 			}
-			ok := f.PromotionToken == ""
-			for pr, pdb := range s.dbs {
-				if pr != r && pdb.demTok != "" && pdb.demTok == f.PromotionToken {
-					ok = true
-				}
-			}
-			if ok {
+			if f.PromotionToken == "" || f.PromotionToken == s.newest {
 				db.primary, db.lastProm, db.demTok = true, f.PromotionToken, ""
 			}
 		}

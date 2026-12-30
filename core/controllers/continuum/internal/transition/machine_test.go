@@ -2,6 +2,8 @@ package transition
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,8 +15,10 @@ import (
 // region) the LIVE state Flux + CNPG produce from those files. apply()
 // simulates the native operators: Flux applies the file; a CNPG member whose
 // file stops naming it primary demotes and publishes a token; a member named
-// primary promotes only with the peer's token (or with none when no peer is
-// primary any more — the region-loss path).
+// primary promotes only with the token of the newest demotion (or with none
+// when no peer is primary any more — the region-loss path). As with
+// CloudNativePG 1.29 each demotion publishes a token of its own, which stays in
+// the Cluster's status until that Cluster is primary again.
 type world struct {
 	t        *testing.T
 	now      time.Time
@@ -28,6 +32,20 @@ type world struct {
 	// instance restarts while CNPG applies the demotion and comes back as a
 	// standby without a token).
 	interrupt map[string]int
+	// writer: member → the region that wrote last; newest: member → the token of
+	// that region's demotion ("" = it published none); demotions counts them.
+	writer    map[string]string
+	newest    map[string]string
+	demotions int
+	// untokened: promotions without the token of the last writer, whose region
+	// was up.
+	untokened []string
+	// lossRace: a region that was lost comes back while the move away from it is
+	// still promoting. That move promotes without a token whatever the region
+	// says then, so its promotions are not judged; lossMove says that the next
+	// commit is of such a move, and byLoss which members it promoted.
+	lossRace, lossMove bool
+	byLoss             map[string]bool
 	// reboot: region → its reboot agent report (nil = not reported).
 	reboot map[string]*RebootStatus
 	// standby: writer region → what its primary reports of the peer (nil = the
@@ -39,15 +57,15 @@ type world struct {
 
 func newWorld(t *testing.T, regions []string, members []Member, primary string) *world {
 	w := &world{t: t, now: time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC), regions: regions,
-		down: map[string]time.Time{}, files: map[string]map[string]FileView{},
+		down: map[string]time.Time{}, byLoss: map[string]bool{}, files: map[string]map[string]FileView{},
 		live: map[string]map[string]*MemberStatus{}, stateful: map[string]bool{},
-		interrupt: map[string]int{}, reboot: map[string]*RebootStatus{},
+		interrupt: map[string]int{}, writer: map[string]string{}, newest: map[string]string{}, reboot: map[string]*RebootStatus{},
 		standby: map[string]*StandbyStream{}, members: map[string]Member{}, clocks: map[string]map[string]StandbyClock{}}
 	for _, m := range members {
 		// The writer's standby has followed for a while when a test begins.
 		since := w.now.Add(-StandbyHold)
 		w.members[m.Key()], w.clocks[m.Key()] = m, map[string]StandbyClock{primary: {CaughtUpSince: since, StreamsSince: since}}
-		w.stateful[m.Key()] = m.Stateful
+		w.stateful[m.Key()], w.writer[m.Key()] = m.Stateful, primary
 		w.files[m.Key()] = map[string]FileView{}
 		w.live[m.Key()] = map[string]*MemberStatus{}
 		for _, r := range m.Regions {
@@ -133,6 +151,9 @@ func (w *world) commit(c Commit) {
 	// The machine must never promote a region while a reachable peer is
 	// still a writable CNPG primary: assert the token discipline at commit.
 	if w.stateful[c.Member] && c.Fields.Primary == c.Region {
+		w.byLoss[c.Member] = w.lossRace && w.lossMove
+	}
+	if w.stateful[c.Member] && c.Fields.Primary == c.Region && !w.byLoss[c.Member] {
 		for r, ms := range w.live[c.Member] {
 			if r == c.Region || w.down[r] != (time.Time{}) {
 				continue
@@ -150,8 +171,10 @@ func (w *world) commit(c Commit) {
 
 // apply runs Flux + CNPG in every reachable region.
 func (w *world) apply() {
-	for k, rs := range w.live {
-		for r, ms := range rs {
+	for _, k := range slices.Sorted(maps.Keys(w.live)) {
+		rs := w.live[k]
+		for _, r := range slices.Sorted(maps.Keys(rs)) {
+			ms := rs[r]
 			if _, isDown := w.down[r]; isDown {
 				continue
 			}
@@ -164,21 +187,23 @@ func (w *world) apply() {
 			switch {
 			case ms.DB.Primary && !wantPrimary:
 				ms.DB.Primary, ms.DB.RunningPrimary = false, False
+				token := ""
 				if w.interrupt[r] > 0 {
-					w.interrupt[r]--
-					continue // demoted at start-up: no token
+					w.interrupt[r]-- // demoted at start-up: no token
+				} else {
+					w.demotions++
+					token = fmt.Sprintf("tok-%s-%d", r, w.demotions)
+					ms.DB.DemotionToken = token
 				}
-				ms.DB.DemotionToken = "tok-" + r
+				if w.writer[k] == r {
+					w.newest[k] = token
+				}
 			case !ms.DB.Primary && wantPrimary:
 				tok := f.Fields.PromotionToken
-				peerToken := ""
 				peerPrimary := false
 				for pr, pms := range rs {
 					if pr == r {
 						continue
-					}
-					if pms.DB.DemotionToken != "" {
-						peerToken = pms.DB.DemotionToken
 					}
 					if _, d := w.down[pr]; !d && pms.DB.Primary {
 						peerPrimary = true
@@ -187,9 +212,13 @@ func (w *world) apply() {
 				if peerPrimary {
 					continue
 				}
-				if tok != "" && tok != peerToken {
-					continue
+				if tok != "" && tok != w.newest[k] {
+					continue // older than what this standby holds: refused for good
 				}
+				if last := w.writer[k]; tok == "" && last != r && w.down[last].IsZero() && !w.byLoss[k] {
+					w.untokened = append(w.untokened, fmt.Sprintf("%s in %s without the token of %s", k, r, last))
+				}
+				w.writer[k], w.newest[k] = r, ""
 				ms.DB.Primary, ms.DB.RunningPrimary = true, True
 				ms.DB.LastPromotionToken = tok
 				ms.DB.DemotionToken = ""
@@ -258,7 +287,7 @@ func TestPlannedMove_SingleStatefulMember_ThreeCommitProtocol(t *testing.T) {
 	if res.Outcome != OutcomeConverged {
 		t.Fatalf("outcome %s: %s", res.Outcome, res.Message)
 	}
-	if got, want := commitsString(w.commits), "wp@a:b wp@b:b+tok-a wp@c:b"; got != want {
+	if got, want := commitsString(w.commits), "wp@a:b wp@b:b+tok-a-1 wp@c:b"; got != want {
 		t.Fatalf("commit order\n got %s\nwant %s", got, want)
 	}
 	for _, a := range rec.Activity {
@@ -318,7 +347,7 @@ func TestGroupMove_TrafficTopDown_StateBottomUp(t *testing.T) {
 	if res.Outcome != OutcomeConverged {
 		t.Fatalf("outcome %s: %s", res.Outcome, res.Message)
 	}
-	if got, want := commitsString(w.commits), "wp@a:b db@a:b db@b:b+tok-a wp@b:b+tok-a"; got != want {
+	if got, want := commitsString(w.commits), "wp@a:b db@a:b db@b:b+tok-a-2 wp@b:b+tok-a-1"; got != want {
 		t.Fatalf("commit order\n got %s\nwant %s", got, want)
 	}
 	wantIDs := []string{"traffic-off-acme-wp", "traffic-off-acme-db", "data-primary-acme-db", "data-primary-acme-wp"}
