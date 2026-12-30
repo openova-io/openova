@@ -50,6 +50,7 @@ import (
 	fakek8s "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/registrypivot"
 )
 
@@ -812,6 +813,31 @@ func TestHandleCutoverStatus_StateFieldEmittedOnFreshSovereign(t *testing.T) {
 	}
 	if stateStr != "tethered" {
 		t.Errorf("state = %q, want tethered", stateStr)
+	}
+}
+
+// GET /status tells the owner what the installation reads about its parent's
+// access; before a cutover has begun there is nothing to tell.
+func TestHandleCutoverStatus_TellsTheParentsAccess(t *testing.T) {
+	for started, told := range map[string]bool{"": false, "2026-12-06T10:00:00Z": true} {
+		h, _ := fakeHandlerWithCutover(t, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: cutoverStatusConfigMapName(), Namespace: cutoverTestNS},
+			Data:       map[string]string{"cutoverComplete": "false", "cutoverStartedAt": started},
+		})
+		rec := httptest.NewRecorder()
+		h.HandleCutoverStatus(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sovereign/cutover/status", nil))
+		var body struct {
+			ParentAccess *parentaccess.Report `json:"parentAccess"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if (body.ParentAccess != nil) != told {
+			t.Fatalf("started %q: parentAccess %+v", started, body.ParentAccess)
+		}
+		if told && (len(body.ParentAccess.Regions) != 1 || body.ParentAccess.Regions[0].Account.State != parentaccess.Out || body.ParentAccess.State == parentaccess.Out) {
+			t.Errorf("an installation of which most is not readable: %s", rec.Body)
+		}
 	}
 }
 

@@ -1,0 +1,27 @@
+{{- /*
+The command `environment-to-ini` of the init container init-app-ini. The script
+of upstream chart 10.5.0 (config_environment.sh) writes app.ini with
+`environment-to-ini -o $GITEA_APP_INI`. Since Gitea 1.26 the image's
+environment-to-ini is a wrapper of `gitea config edit-ini`, which has no option
+-o and wants --config, so that call would fail and the pod would not start.
+values.yaml mounts this file over the image's own in the init containers only;
+the Gitea container keeps the image's. It makes the call upstream chart 12.6.0
+makes: app.ini is read, the GITEA__* variables are put into it, and every other
+key (the generated secrets) stays. To be removed with the move to such a chart.
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gitea-app-ini-command
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-gitea
+    catalyst.openova.io/component: gitea-app-ini-command
+data:
+  environment-to-ini: |
+    #!/bin/sh
+    if [ "$#" -ne 2 ] || [ "$1" != "-o" ]; then
+      echo "environment-to-ini: want -o <app.ini>, have: $*" >&2
+      exit 2
+    fi
+    exec gitea config edit-ini --apply-env --config "$2" --out "$2"

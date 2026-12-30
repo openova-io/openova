@@ -170,8 +170,8 @@
 # that --root stands on. A list that does not is refused (exit 2) and never
 # replaced by one built here. A candidate staged before the train wrote lists has
 # none: the run says so and builds the list, from a tree of that candidate alone.
-# --fill (SOV-639): the same walk before any installation exists, run by the job
-# fill of release-train.yaml. Asking the cache for a layer is what fills it, so a
+# --fill (SOV-639): the same walk before any installation exists, run by
+# release-fill.yaml. Asking the cache for a layer is what fills it, so a
 # release that was walked once lies ready for the first create. The address is the
 # one the tree of --root gives a new installation (projectRegistry of its
 # provider's adapter); the variables document is the one of the module's test with that

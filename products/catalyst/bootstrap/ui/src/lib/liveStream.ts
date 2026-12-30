@@ -37,6 +37,7 @@
 import { API_BASE } from '@/shared/config/urls'
 import { loadTokens } from '@/shared/lib/oidc'
 import type { K8sEvent } from './useK8sStream'
+import { openEventSource } from '@/shared/lib/sessionEnded'
 
 /** One frame of the Kubernetes state stream. */
 export type K8sStreamEvent = K8sEvent
@@ -253,7 +254,7 @@ function connect<E>(ch: Channel<E>): void {
     ch.retry = null
   }
   ch.connected = kinds
-  const es = new EventSource(ch.url(kinds), { withCredentials: true })
+  const es = openEventSource(ch.url(kinds), { withCredentials: true })
   ch.es = es
   es.onopen = () => {
     if (ch.es !== es) return

@@ -32,6 +32,7 @@ import (
 
 	catauth "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/execaccess"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sessionend"
 )
 
 // k8sExecUpgrader is the WebSocket upgrader of the exec route.
@@ -184,23 +185,20 @@ func ClusterIDFromExecContext(ctx context.Context) string {
 
 // pumpExecStream is the bidirectional pump between the WebSocket and
 // the apiserver-exec stream. Two goroutines: WS→stream (stdin) and
-// stream→WS (stdout+stderr). Returns when either side closes.
+// stream→WS (stdout+stderr). Returns when either side closes, or when ctx
+// ends: the shell of a session whose key was replaced (package sessionend).
 func pumpExecStream(ctx context.Context, conn *websocket.Conn, stream io.ReadWriteCloser, log logger) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	defer context.AfterFunc(ctx, func() { _ = stream.Close() })() // ends a Read that waits
 
 	// stdin pump (browser → apiserver). The browser sends raw bytes;
 	// we pass through unchanged.
 	go func() {
 		defer cancel()
 		for {
-			select {
-			case <-ctx.Done():
-				return
-			default:
-			}
 			_, msg, err := conn.ReadMessage()
-			if err != nil {
+			if err != nil || ctx.Err() != nil {
 				return
 			}
 			if _, err := stream.Write(msg); err != nil {
@@ -213,13 +211,8 @@ func pumpExecStream(ctx context.Context, conn *websocket.Conn, stream io.ReadWri
 	// chunk; xterm.js re-assembles cleanly on the client side.
 	buf := make([]byte, 4096)
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
 		n, err := stream.Read(buf)
-		if n > 0 {
+		if n > 0 && ctx.Err() == nil {
 			frame := make([]byte, n)
 			copy(frame, buf[:n])
 			if werr := conn.WriteMessage(websocket.BinaryMessage, frame); werr != nil {
@@ -227,10 +220,10 @@ func pumpExecStream(ctx context.Context, conn *websocket.Conn, stream io.ReadWri
 			}
 		}
 		if err != nil {
-			if errors.Is(err, io.EOF) {
+			if errors.Is(err, io.EOF) || ctx.Err() != nil {
 				_ = conn.WriteControl(
 					websocket.CloseMessage,
-					websocket.FormatCloseMessage(websocket.CloseNormalClosure, "exec stream ended"),
+					sessionend.CloseFrame(ctx, websocket.CloseNormalClosure, "exec stream ended"),
 					time.Now().Add(time.Second),
 				)
 				return

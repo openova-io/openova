@@ -25,12 +25,18 @@ import (
 //     standing loops for it (holds.standingLoops, read from the parent's one
 //     list of them) as 0. A report without the count fails: a count that was
 //     not made is no zero.
-//  2. In every region, the access log of catalyst-api holds no request on a
-//     route that only the parent calls (parentSilentRoutes) from the end of
-//     the hand-over exports (parentSilentSettle after the hand-over) on, and
-//     that log covers at least parentSilentWindow there. A log that covers
+//  2. In every region, the log of catalyst-api holds no call that carried the
+//     parent's valid signature (signedParentCall) from the end of the
+//     hand-over exports (parentSilentSettle after the hand-over) on, whatever
+//     its answer was. What anybody else sends to the same public routes is
+//     not the parent's and is not judged. The access lines of that log cover
+//     at least parentSilentWindow there. A log that covers
 //     less, or holds no access-log line at all, fails: silence that was not
-//     observed is no silence.
+//     observed is no silence. A call that was refused because the parent's
+//     key could not be read (unknownCall) fails too: whose it was is not
+//     known. A region whose Deployment of catalyst-api is not there runs no
+//     API that the parent could call, as the kit installs every region but
+//     the first: it passes without a log, when another region has an API.
 //
 // The check changes nothing.
 const parentSilentID = "SOV-G08"
@@ -48,21 +54,9 @@ const (
 	parentSilentWindow = 10 * time.Minute
 )
 
-// parentSilentRoutes are the routes of a Sovereign's catalyst-api that only
-// the parent calls: the deployment record, the jobs, the tofu archive and
-// the kubeconfigs of the other regions (deployment_handover_export.go,
-// jobs_handover_export.go, tofu_archive_handover_export.go, handover.go,
-// retrycall.go).
-var parentSilentRoutes = []string{
-	"/api/v1/internal/deployments/import",
-	"/api/v1/internal/jobs/import",
-	"/api/v1/handover/tofu-archive",
-	"/api/v1/sovereign/secondary-kubeconfig",
-}
-
 // parentSilentAccess is an access-log line of catalyst-api (cmd/api/main.go,
 // pathOnlyLogEntry.Write) as kubectl logs --timestamps prints it.
-var parentSilentAccess = regexp.MustCompile(`^(\S+) .*\bINFO http method=(\S+) path=(\S+) .*\bstatus=(\d+)`)
+var parentSilentAccess = regexp.MustCompile(`^(\S+) .*\bINFO http method=\S+ path=\S+ .*\bstatus=\d+`)
 
 // ParentCustody is what the check reads of the parent's custody report.
 type ParentCustody struct {
@@ -125,7 +119,7 @@ func (c parentSilentCheck) Run(ctx context.Context, cc *CheckContext, rec StepRe
 			if handedOver.IsZero() {
 				return errors.New("the time of the hand-over is not known (step " + parentSilentID + ".1)")
 			}
-			return c.silent(ctx, region, handedOver, ev)
+			return c.silent(ctx, cc.Regions, region, handedOver, ev)
 		})
 	}
 	return nil
@@ -162,23 +156,135 @@ func parentSilentCustody(cc *CheckContext, ev Evidence) (time.Time, error) {
 
 // silent reads the access log of catalyst-api in region from the end of the
 // hand-over exports on and fails on a request of the parent, or when the log
-// does not cover parentSilentWindow.
-func (c parentSilentCheck) silent(ctx context.Context, region kube.Region, handedOver time.Time, ev Evidence) error {
+// does not cover parentSilentWindow. regions are all of the run.
+func (c parentSilentCheck) silent(ctx context.Context, regions []kube.Region, region kube.Region, handedOver time.Time, ev Evidence) error {
 	from := handedOver.Add(parentSilentSettle)
 	ev["from"] = from.UTC().Format(time.RFC3339)
 	if now := c.now(); now.Before(from.Add(parentSilentWindow)) {
 		return fmt.Errorf("the hand-over was at %s: the parent's silence can be observed from %s on", handedOver.UTC().Format(time.RFC3339), from.Add(parentSilentWindow).UTC().Format(time.RFC3339))
 	}
+	own, err := c.ownAPI(ctx, region)
+	if err != nil {
+		return err
+	}
+	if !own {
+		ev["api"] = noOwnAPI
+		for _, other := range regions {
+			if other.ID == region.ID {
+				continue
+			}
+			if there, err := c.ownAPI(ctx, other); err != nil || there {
+				return err
+			}
+		}
+		return errors.New("no region runs an API of its own, so nothing was observed")
+	}
+	seen, err := c.accessLog(ctx, region, from)
+	if err != nil {
+		return err
+	}
+	parent := []string{}
+	for _, p := range seen.parent {
+		parent = append(parent, p.line)
+	}
+	ev["access_lines"], ev["parent_requests"], ev["unknown_calls"] = seen.lines, parent, len(seen.unknown)
+	if seen.lines == 0 {
+		return fmt.Errorf("the log of catalyst-api holds no access-log line since %s, so nothing was observed", from.UTC().Format(time.RFC3339))
+	}
+	ev["first"], ev["last"] = seen.first.UTC().Format(time.RFC3339), seen.last.UTC().Format(time.RFC3339)
+	if len(parent) > 0 {
+		return fmt.Errorf("%d request(s) of the parent reached the Sovereign after its hand-over, the first: %s", len(parent), parent[0])
+	}
+	if n := len(seen.unknown); n > 0 {
+		return fmt.Errorf("%d call(s) came while the parent's key could not be read, the first at %s: whose they were is not known", n, seen.unknown[0].UTC().Format(time.RFC3339))
+	}
+	if covered := seen.last.Sub(seen.first); covered < parentSilentWindow {
+		return fmt.Errorf("the log of catalyst-api covers %s since %s, less than %s", covered.Truncate(time.Second), seen.first.UTC().Format(time.RFC3339), parentSilentWindow)
+	}
+	return nil
+}
+
+// noOwnAPI is what the evidence says of a region without catalyst-api.
+const noOwnAPI = "this region runs no API of its own; another region's API answers its requests"
+
+// ownAPI tells whether region has the Deployment of catalyst-api, running or not.
+func (c parentSilentCheck) ownAPI(ctx context.Context, region kube.Region) (bool, error) {
+	out, err := c.kubectl(region, ctx, nil, "-n", parentSilentNS, "get", "deployment", "catalyst-api", "--ignore-not-found", "-o", "name")
+	if err != nil {
+		return false, fmt.Errorf("whether region %s runs an API of its own cannot be read: %w", region.ID, err)
+	}
+	return strings.TrimSpace(string(out)) != "", nil
+}
+
+// parentRequest is a call that carried the parent's valid signature.
+type parentRequest struct {
+	at    time.Time
+	letIn bool
+	line  string // time, route, status and outcome
+}
+
+// signedParentCall reads the one line that catalyst-api writes for a call of
+// the parent (internal/parentcall/line.go; that package cannot be imported
+// from here). Both readers are held to the same lines, that package's
+// testdata/signed-call-lines.json. Every other line is no call of the parent.
+func signedParentCall(line []byte) (parentRequest, bool) {
+	l, stamp, at, ok := apiLogLine(line)
+	if !ok || l.Msg != "signed call of the parent" || l.Caller != "parent" {
+		return parentRequest{}, false
+	}
+	return parentRequest{at: at, letIn: l.Outcome == "let-in", line: fmt.Sprintf("%s %s %d %s", stamp, l.Route, l.Status, l.Outcome)}, true
+}
+
+// unknownCall reads the line of a call that catalyst-api refused because the
+// parent's key could not be read: it may have been the parent's or anybody's.
+func unknownCall(line []byte) (time.Time, bool) {
+	l, _, at, ok := apiLogLine(line)
+	return at, ok && l.Msg == "hand-over call refused" && l.Error == "parent-key-unavailable"
+}
+
+type apiLogFields struct {
+	Msg, Caller, Route, Outcome, Error string
+	Status                             int
+}
+
+// apiLogLine takes the time and the JSON object of a line of the log apart.
+func apiLogLine(line []byte) (l apiLogFields, stamp string, at time.Time, ok bool) {
+	word, rest, _ := bytes.Cut(line, []byte(" "))
+	if !bytes.HasPrefix(rest, []byte("{")) || json.Unmarshal(rest, &l) != nil {
+		return apiLogFields{}, "", time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, string(word))
+	return l, string(word), at, err == nil
+}
+
+// accessLogView is what the log of catalyst-api holds: how long its access
+// lines cover, the parent's calls, and the times of the unknown ones.
+type accessLogView struct {
+	first, last time.Time
+	lines       int
+	parent      []parentRequest
+	unknown     []time.Time
+}
+
+// accessLog reads the log of catalyst-api in region from from on.
+func (c parentSilentCheck) accessLog(ctx context.Context, region kube.Region, from time.Time) (accessLogView, error) {
+	var v accessLogView
 	out, err := c.kubectl(region, ctx, nil, "-n", parentSilentNS, "logs", "deploy/catalyst-api", "-c", parentSilentContainer,
 		"--timestamps", "--since-time="+from.UTC().Format(time.RFC3339))
 	if err != nil {
-		return fmt.Errorf("the access log of catalyst-api cannot be read: %w", err)
+		return v, fmt.Errorf("the access log of catalyst-api cannot be read: %w", err)
 	}
-	var first, last time.Time
-	lines, parent := 0, []string{}
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
+		if p, ok := signedParentCall(sc.Bytes()); ok && !p.at.Before(from) {
+			v.parent = append(v.parent, p)
+			continue
+		}
+		if at, ok := unknownCall(sc.Bytes()); ok && !at.Before(from) {
+			v.unknown = append(v.unknown, at)
+			continue
+		}
 		m := parentSilentAccess.FindStringSubmatch(sc.Text())
 		if m == nil {
 			continue
@@ -187,29 +293,13 @@ func (c parentSilentCheck) silent(ctx context.Context, region kube.Region, hande
 		if err != nil || at.Before(from) {
 			continue
 		}
-		if first.IsZero() {
-			first = at
+		if v.first.IsZero() {
+			v.first = at
 		}
-		last, lines = at, lines+1
-		for _, route := range parentSilentRoutes {
-			if m[3] == route {
-				parent = append(parent, fmt.Sprintf("%s %s %s %s", m[1], m[2], m[3], m[4]))
-			}
-		}
+		v.last, v.lines = at, v.lines+1
 	}
 	if err := sc.Err(); err != nil {
-		return fmt.Errorf("the access log of catalyst-api cannot be read: %w", err)
+		return v, fmt.Errorf("the access log of catalyst-api cannot be read: %w", err)
 	}
-	ev["access_lines"], ev["parent_requests"] = lines, parent
-	if lines == 0 {
-		return fmt.Errorf("the log of catalyst-api holds no access-log line since %s, so nothing was observed", from.UTC().Format(time.RFC3339))
-	}
-	ev["first"], ev["last"] = first.UTC().Format(time.RFC3339), last.UTC().Format(time.RFC3339)
-	if len(parent) > 0 {
-		return fmt.Errorf("%d request(s) of the parent reached the Sovereign after its hand-over, the first: %s", len(parent), parent[0])
-	}
-	if covered := last.Sub(first); covered < parentSilentWindow {
-		return fmt.Errorf("the log of catalyst-api covers %s since %s, less than %s", covered.Truncate(time.Second), first.UTC().Format(time.RFC3339), parentSilentWindow)
-	}
-	return nil
+	return v, nil
 }

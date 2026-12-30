@@ -1,0 +1,18 @@
+{
+  "holds": "On main, no baseline entry of a ratchet stands above its count for more than a day, so two changes that lower the same count join without a conflict and the room between them stays short",
+  "steps": [
+    {
+      "name": "on main, no baseline entry stands above its count for more than a day",
+      "run": [
+        "if [ \"$(git rev-parse --is-shallow-repository)\" = true ]; then",
+        "  git fetch --quiet --shallow-since='3 days ago' origin \"$GITHUB_SHA\"",
+        "fi",
+        "ratchet-slack --max-age 24h"
+      ],
+      "events": [
+        "push"
+      ],
+      "tree": "ratchet-slack"
+    }
+  ]
+}

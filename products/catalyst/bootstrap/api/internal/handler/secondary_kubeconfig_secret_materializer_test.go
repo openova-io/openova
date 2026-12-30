@@ -509,3 +509,30 @@ func TestSecondaryKubeconfigSecret_MothershipDoesNotRun(t *testing.T) {
 		t.Fatalf("the mothership wrote a cutover-namespace Secret")
 	}
 }
+
+// TestRegionLogins_TheStoreKeepsAndPublishesOneRegion: what the route of the
+// logins stores is in the region's own file, mode 0600, and in the Secret.
+func TestRegionLogins_TheStoreKeepsAndPublishesOneRegion(t *testing.T) {
+	h, fake, dir := materializerFixture(t, 2)
+	writeKubeconfigFile(t, dir, "dep5359", "r2", completeKubeconfigSameCluster)
+	kept := RegionLogins(h)
+	files, err := kept.Files()
+	if err != nil || len(files) != 1 {
+		t.Fatalf("files %v, %v", files, err)
+	}
+	doc := strings.Replace(completeKubeconfigSameCluster, "kind: Config", "kind: Config\npreferences: {}", 1)
+	if err := kept.Store("r2", files["r2"], []byte(doc)); err != nil {
+		t.Fatal(err)
+	}
+	if err := kept.Publish(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(files["r2"])
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the file: %v %v", info, err)
+	}
+	sec := waitForBridgeSecret(t, fake, time.Second)
+	if sec == nil || strings.TrimSpace(string(sec.Data["r2.yaml"])) != strings.TrimSpace(doc) || doc == completeKubeconfigSameCluster {
+		t.Fatalf("the Secret does not hold the stored kubeconfig: %v", secretDataKeys(sec))
+	}
+}

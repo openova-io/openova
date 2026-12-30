@@ -51,6 +51,7 @@ type Ops struct {
 	Read           func(context.Context) (map[string]string, error) // the status ConfigMap
 	Record         func(context.Context, map[string]string) error   // merge keys into it
 	Fire           func(context.Context) (started bool, err error)  // ensure the engine runs
+	Ended          func(ctx context.Context, step string) bool      // a Job of the step has ended well; false also where nobody can tell
 	Publish        func(snapshot string)                            // send the status ConfigMap as JSON to the console's event stream
 }
 

@@ -40,11 +40,13 @@ import {
   buildInitialCutoverStatus,
   parseCutoverStatus,
   parseCutoverStatusConfigMap,
+  releaseHoldStands,
   type CutoverStatus,
   type CutoverStepStatus,
   type CutoverStepStatusRecord,
   isCutoverStepID,
 } from '@/shared/types/cutover'
+import { openEventSource } from '@/shared/lib/sessionEnded'
 
 export type CutoverStreamStatus =
   | 'connecting'
@@ -277,7 +279,7 @@ export function useCutoverEvents(
     const onStepFailed = onStepTransition('failed')
 
     const openStream = (): EventSource => {
-      const next = new EventSource(cutoverEventsURL())
+      const next = openEventSource(cutoverEventsURL())
       next.onopen = () => {
         if (cancelled) return
         // Connection (re)established — clear any prior transport error.
@@ -379,7 +381,8 @@ export function useCutoverEvents(
 
   // A wait for the owner ends without him on this page (the engine looks again
   // by itself), and the stream closed when the step ended: read the state anew.
-  const waiting = status.ownerWait !== undefined
+  // The hold before the parent lets go lasts for hours, longer than a stream does.
+  const waiting = status.ownerWait !== undefined || releaseHoldStands(status)
   useEffect(() => {
     if (!waiting) return
     const timer = setInterval(retry, OWNER_WAIT_REFRESH_MS)

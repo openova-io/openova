@@ -1,0 +1,19 @@
+{
+  "holds": "A push that changes a library chart releases every chart that builds it in, each with its own next version",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "release-set"
+      ],
+      "env": {
+        "PATH": "$RUNNER_TEMP/kit-helm:$PATH"
+      }
+    }
+  ],
+  "test": {
+    "env": {
+      "PATH": "$RUNNER_TEMP/kit-helm:$PATH"
+    }
+  }
+}

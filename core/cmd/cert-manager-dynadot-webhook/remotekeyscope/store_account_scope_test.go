@@ -293,16 +293,21 @@ func accountTable() []accountRequest {
 	add(false, "node upgrade controller, a Pod", upgrade, accounts, workload("Pod", "kube-system", "node-ssh-trust", "a:1"), nil)
 	add(false, "node upgrade controller, another namespace", upgrade, accounts, workload("Job", "openbao", "node-ssh-trust", "a:1"), nil)
 
-	// The hand-over renews its own token in each peer region before it closes the parent's access.
-	peer := kubeController + "handover-peer"
-	add(true, "token Secret of its own, hand-over peer", peer, accounts, tokenSecretFor("kube-system", "handover-peer"), nil)
-	add(false, "token Secret of another account, hand-over peer", peer, accounts, tokenSecretFor("kube-system", "victim"), nil)
-	add(false, "token Secret without an account, hand-over peer", peer, accounts, secretOf("kube-system", accountType), nil)
-	add(false, "token Secret changed, hand-over peer", peer, accounts, labelled(tokenSecretFor("kube-system", "handover-peer")), tokenSecretFor("kube-system", "handover-peer"))
-	add(false, "token Secret in another namespace, hand-over peer", peer, accounts, tokenSecretFor("openbao", "handover-peer"), nil)
-	add(false, "token Secret of the hand-over peer, ordinary", ordinary, accounts, tokenSecretFor("kube-system", "handover-peer"), nil)
+	// The release from the parent makes the installation's own login of each
+	// further region, region-peer, with the login it replaces, and makes it
+	// anew with itself.
+	for _, name := range []string{"handover-peer", "region-peer"} {
+		peer := kubeController + name
+		add(true, "token Secret of the region's login, "+name, peer, accounts, tokenSecretFor("kube-system", "region-peer"), nil)
+		add(false, "token Secret of the replaced login, "+name, peer, accounts, tokenSecretFor("kube-system", "handover-peer"), nil)
+		add(false, "token Secret of another account, "+name, peer, accounts, tokenSecretFor("kube-system", "victim"), nil)
+		add(false, "token Secret without an account, "+name, peer, accounts, secretOf("kube-system", accountType), nil)
+		add(false, "token Secret changed, "+name, peer, accounts, labelled(tokenSecretFor("kube-system", "region-peer")), tokenSecretFor("kube-system", "region-peer"))
+		add(false, "token Secret in another namespace, "+name, peer, accounts, tokenSecretFor("openbao", "region-peer"), nil)
+		add(false, "a Job of another account, "+name, peer, accounts, workload("Job", "kube-system", "victim", "a:1"), nil)
+	}
+	add(false, "token Secret of the region's login, ordinary", ordinary, accounts, tokenSecretFor("kube-system", "region-peer"), nil)
 	add(false, "token Secret of its own, another account", kubeController+"victim", accounts, tokenSecretFor("kube-system", "victim"), nil)
-	add(false, "a Job of another account, hand-over peer", peer, accounts, workload("Job", "kube-system", "victim", "a:1"), nil)
 
 	for _, name := range []string{"openbao-config", "openbao-config-desired", "openbao-config-reconciler", "openbao-sso-configure",
 		"openbao-pki-bootstrap-script", "openbao-restore-drill-script", "openbao-backup-script", "openbao-seal-config"} {

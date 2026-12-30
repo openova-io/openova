@@ -1,0 +1,16 @@
+{
+  "holds": "A release builds any chart with or without a Chart.lock, and its chart tests judge its own commit",
+  "steps": [
+    {
+      "name": "check",
+      "run": [
+        "release-own-tree"
+      ]
+    }
+  ],
+  "test": {
+    "env": {
+      "RELEASE_OWN_TREE_HELM": "required"
+    }
+  }
+}

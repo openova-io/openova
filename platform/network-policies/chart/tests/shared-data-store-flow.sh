@@ -27,6 +27,9 @@
 #       its port and the S3 gateway of SeaweedFS, which admits them. Without
 #       an endpoint only the gateway is named.
 #
+#   F7  The continuum controller, and no other pod of catalyst-system, may read
+#       the metrics of the instance pods on 9187; both sides state that flow.
+#
 # Usage: bash tests/shared-data-store-flow.sh [CHART_DIR]
 # Needs: bash, helm, yq v4. No cluster.
 export KUBECONFIG=/dev/null
@@ -144,8 +147,21 @@ want="$(printf '%s' "[{\"fromEndpoints\":[{\"matchLabels\":$instance}],\"toPorts
 [ "$got" = "$want" ] && pass "F6 the S3 gateway admits exactly the instance pods of shared-data" \
   || fail "F6 the S3 gateway admits $got from shared-data, want $want"
 
+# F7 — Continuum reads the writer's view of its standby from the instance pods.
+render "shared-data,catalyst-system" "$TMP/ctm.yaml"
+ctm='{"app.kubernetes.io/name":"continuum-controller","io.kubernetes.pod.namespace":"catalyst-system"}'
+m9187='[{"ports":[{"port":"9187","protocol":"TCP"}]}]'
+got="$(yq ea -o=json -I=0 '[select(.metadata.name == "allow-shared-data") | .specs[] | {"pods": .endpointSelector.matchLabels, "rule": .ingress[]} | select(.rule.fromEndpoints[].matchLabels."io.kubernetes.pod.namespace" == "catalyst-system")] | sort_keys(..)' "$TMP/ctm.yaml")"
+want="$(printf '%s' "[{\"pods\":$instance,\"rule\":{\"fromEndpoints\":[{\"matchLabels\":$ctm}],\"toPorts\":$m9187}}]" | yq -o=json -I=0 'sort_keys(..)')"
+[ "$got" = "$want" ] && pass "F7 the instance pods admit exactly the continuum controller of catalyst-system, on 9187" \
+  || fail "F7 the instance pods admit $got from catalyst-system, want $want"
+got="$(yq ea -o=json -I=0 '[select(.metadata.name == "allow-catalyst-system") | .specs[] | {"pods": .endpointSelector.matchLabels, "rule": .egress[]} | select(.rule.toEndpoints[].matchLabels."io.kubernetes.pod.namespace" == "shared-data")] | sort_keys(..)' "$TMP/ctm.yaml")"
+want="$(printf '%s' "[{\"pods\":$ctm,\"rule\":{\"toEndpoints\":[{\"matchLabels\":$instance}],\"toPorts\":$m9187}}]" | yq -o=json -I=0 'sort_keys(..)')"
+[ "$got" = "$want" ] && pass "F7 the continuum controller alone may dial the instance pods, on 9187" \
+  || fail "F7 catalyst-system may dial $got in shared-data, want $want"
+
 if [ "$fails" -ne 0 ]; then
-  printf '%d check(s) failed: the store does not reach the shared databases by exactly one flow\n' "$fails"
+  printf '%d check(s) failed: a flow to or from the shared databases is missing or wider than stated\n' "$fails"
   exit 1
 fi
 printf 'all checks passed\n'

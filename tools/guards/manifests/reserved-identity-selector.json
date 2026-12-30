@@ -1,0 +1,20 @@
+{
+  "holds": "No network policy names a reserved identity of Cilium (the gateway, the host, the world) by a label, which matches nothing since Cilium 1.20",
+  "steps": [
+    {
+      "name": "No network policy names a reserved identity of Cilium (the gateway, the host, the world) by a label, which matches nothing since Cilium 1.20",
+      "run": [
+        "reserved-identity-selector"
+      ]
+    },
+    {
+      "name": "The same for every network policy of the kit render",
+      "run": [
+        "reserved-identity-selector -render \"$RUNNER_TEMP/kit-render\""
+      ],
+      "after": [
+        "kit-render | the kit at its value sets"
+      ]
+    }
+  ]
+}

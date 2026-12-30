@@ -47,6 +47,7 @@ import {
   type DeploymentEvent,
   type ReducerState,
 } from './eventReducer'
+import { openEventSource } from '@/shared/lib/sessionEnded'
 
 export type StreamStatus = 'connecting' | 'streaming' | 'completed' | 'failed' | 'unreachable'
 
@@ -571,7 +572,7 @@ export function useDeploymentEvents(
     }
 
     const openStream = (): EventSource => {
-      const next = new EventSource(url)
+      const next = openEventSource(url)
       seen = 0
       next.onopen = () => {
         setStreamStatus('streaming')
