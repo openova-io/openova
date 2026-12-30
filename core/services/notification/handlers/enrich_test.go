@@ -184,3 +184,30 @@ func TestEnricher_Lookup_WorkspaceURL_EmptyParentZone(t *testing.T) {
 		t.Errorf("WorkspaceURL with empty parent zone: got %q, want empty string", info.WorkspaceURL)
 	}
 }
+
+// The mail names the address the customer was sold, also when that is not the
+// installation's default domain (BSS-604). For a record without a domain of
+// its own the default stays.
+func TestEnricher_Lookup_WorkspaceURL_IsTheAddressSold(t *testing.T) {
+	t.Parallel()
+	for sold, want := range map[string]string{
+		"second.example": "https://console.acme.second.example",
+		"":               "https://console.acme.first.example",
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/auth/admin/users/") {
+				_ = json.NewEncoder(w).Encode(map[string]any{"user": map[string]any{"id": "user-1", "email": "owner@acme.example"}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "t-1", "name": "Acme", "owner_id": "user-1", "subdomain": "acme", "parent_domain": sold})
+		}))
+		info, err := NewEnricher(srv.URL, srv.URL, "first.example", []byte("test-secret")).Lookup(context.Background(), "t-1")
+		srv.Close()
+		if err != nil || info == nil {
+			t.Fatalf("Lookup: %v, %v", info, err)
+		}
+		if info.WorkspaceURL != want {
+			t.Errorf("sold under %q: the mail names %q, want %q", sold, info.WorkspaceURL, want)
+		}
+	}
+}

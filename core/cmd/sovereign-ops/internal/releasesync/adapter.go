@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
@@ -118,23 +119,32 @@ func (r registryClosure) Local(ctx context.Context, channel string) (string, boo
 
 // Copy copies the closure of the release and verifies it on the region's
 // registry; it moves no channel tag. Offline the bundle put it there, so it
-// only verifies it.
-func (r registryClosure) Copy(ctx context.Context, version string) error {
+// only verifies it. An image held without one of platforms, those of the nodes,
+// is copied again, or fails the check.
+func (r registryClosure) Copy(ctx context.Context, version string, platforms []string) error {
 	if r.offline() {
-		return r.run(ctx, r.args([]string{"--verify-only", "--version", version}, r.flags.local))
+		return r.run(ctx, r.args([]string{"--verify-only", "--version", version}, r.flags.local, nodes(platforms)))
 	}
-	return r.run(ctx, r.args([]string{"--version", version}, r.flags.origin, r.flags.local))
+	return r.run(ctx, r.args([]string{"--version", version}, r.flags.origin, r.flags.local, nodes(platforms)))
+}
+
+// nodes is the flag that hands on platforms, none without one.
+func nodes(platforms []string) []string {
+	if len(platforms) == 0 {
+		return nil
+	}
+	return []string{"--node-platforms", strings.Join(platforms, ",")}
 }
 
 // MoveChannel verifies the release on the region's registry once more and
 // then moves the channel tag to it, the bill of materials last. Offline the
 // region's registry is the source as well, so nothing is copied.
-func (r registryClosure) MoveChannel(ctx context.Context, version, channel string) error {
+func (r registryClosure) MoveChannel(ctx context.Context, version, channel string, platforms []string) error {
 	from := r.flags.origin
 	if r.offline() {
 		from = r.flags.self
 	}
-	return r.run(ctx, r.args([]string{"--version", version, "--set-channel", channel}, from, r.flags.local))
+	return r.run(ctx, r.args([]string{"--version", version, "--set-channel", channel}, from, r.flags.local, nodes(platforms)))
 }
 
 func (r registryClosure) run(ctx context.Context, args []string) error {
@@ -176,6 +186,13 @@ func registryFlags(getenv func(string) string, authFile, chainFile, dir string) 
 		return flagSet{}, errors.New("ORIGIN_REGISTRY_SCHEME is empty: release-sync cannot name the registries")
 	}
 	f.origin = []string{"--from", origin, "--from-scheme", scheme}
+	// Which registry an artifact of another registry belongs to: it is read there, not at the parent's.
+	if projects := getenv("REGISTRY_PROXY_PROJECTS_JSON"); projects != "" {
+		f.origin = append(f.origin, "--proxy-projects", projects)
+		if v := getenv("REGISTRY_PATH_XPKG"); v != "" {
+			f.origin = append(f.origin, "--xpkg-path", v)
+		}
+	}
 	if ca := getenv("ORIGIN_REGISTRY_CA_B64"); ca != "" {
 		pem, err := base64.StdEncoding.DecodeString(ca)
 		if err != nil {

@@ -185,7 +185,17 @@
           "required": ["mode"],
           "description": "Required. How a Sovereign on this pack gets a cloud key of its own at the ownership pivot.",
           "properties": {
-            "mode": {"enum": ["minted", "supplied"], "description": "minted: the pack's adapter makes the Sovereign's identity and a second key of it (provider-identity mint and rotate); supplied: the owner writes a key of the owner's own account. The default of the kit key CLOUD_CREDENTIAL_MODE of a Sovereign on this pack; supplied is always allowed. minted exactly when the adapter mints identities. Reader: TestProviderPacks (SOV-410)."}
+            "mode": {"enum": ["minted", "supplied"], "description": "minted: the pack's adapter makes the Sovereign's identity and a second key of it (provider-identity mint and rotate); supplied: the Sovereign goes on with the key it was created with, and asks nobody for a second one. The default of the kit key CLOUD_CREDENTIAL_MODE of a Sovereign on this pack; supplied is always allowed. minted exactly when the adapter mints identities. Reader: TestProviderPacks (SOV-410)."},
+            "ownKey": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["keyIdField", "keySecretField"],
+              "description": "Which fields of spec.credentials are the cloud key itself. A pack without a cloud key names two empty fields. Reader: TestOwnKeyFields (SOV-674).",
+              "properties": {
+                "keyIdField": {"type": "string", "description": "The credential field with the key's id; empty where the cloud's key has none."},
+                "keySecretField": {"type": "string", "description": "The credential field with the key's secret part."}
+              }
+            }
           }
         },
         "registry": {

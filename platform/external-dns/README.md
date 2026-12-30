@@ -114,6 +114,8 @@ flowchart LR
 
 See [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) for the lua-record patterns.
 
+On a Sovereign of two or more regions one region writes the zones and the PowerDNS of the others holds copies of them. Only the writer region's ExternalDNS writes records; every other one runs the provider `inmemory`, which writes nothing (`external-dns.regions` in `chart/values.yaml`). A promotion moves the writer, and ExternalDNS with it.
+
 ---
 
 ## Record Types

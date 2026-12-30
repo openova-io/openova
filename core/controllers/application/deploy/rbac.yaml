@@ -85,7 +85,7 @@ rules:
   # legitimately Ready over a dead workload. The readiness gate reads each
   # backing object's own status.conditions[type=Ready]. #5513 shipped that read
   # without the grant, so it 403'd on every Sovereign and the guard could not
-  # fail (measured on hw292: `auth can-i list clusters.postgresql.cnpg.io` ->
+  # fail (measured: `auth can-i list clusters.postgresql.cnpg.io` ->
   # no, while the HelmRelease control -> yes). READ-ONLY: Flux owns the writes.
   # Mirrors products/catalyst/chart/templates/controllers/application-controller-clusterrole.yaml.
   - apiGroups: ["postgresql.cnpg.io"]
@@ -159,6 +159,39 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: application-controller-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: application-controller
+    namespace: catalyst-system
+---
+# Watch the variables document, by name: it says which registry the region
+# reads, and every Application is rendered again when that changes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: application-controller-sovereign-variables
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/name: application-controller
+    app.kubernetes.io/component: controller
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["sovereign-variables"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: application-controller-sovereign-variables
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/name: application-controller
+    app.kubernetes.io/component: controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: application-controller-sovereign-variables
 subjects:
   - kind: ServiceAccount
     name: application-controller

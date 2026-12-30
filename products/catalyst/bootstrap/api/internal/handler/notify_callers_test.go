@@ -101,19 +101,24 @@ func TestWipeDuringARegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	dep := &Deployment{ID: "d1", Status: "ready"}
+	h.deployments.Store("d1", dep)
 	stub := startNoticeStub(t, func(_ int, w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut {
 			dep.mu.Lock()
 			dep.Status = "wiping"
 			dep.mu.Unlock()
+			notifyRegistrar(h).Remove("d1") // as the wipe does
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	withNotifySeams(t, nil)
-	if _, err := notifyRegistrar(h).Put(context.Background(), notifyChild(h, dep)); !errors.Is(err, notifycallers.ErrGone) {
+	if _, err := notifyRegistrar(h).Put(context.Background(), notifyChild(h, dep)); err != nil {
 		t.Errorf("err = %v", err)
 	}
-	waitForNotify(t, "the caller is removed again", func() bool {
+	if _, err := notifyRegistrar(h).Put(context.Background(), notifyChild(h, dep)); !errors.Is(err, notifycallers.ErrGone) {
+		t.Errorf("after the wipe began: err = %v", err)
+	}
+	waitForNotify(t, "the caller is removed after its registration", func() bool {
 		seen := stub.requests()
 		return len(seen) == 2 && seen[1].method == http.MethodDelete
 	})

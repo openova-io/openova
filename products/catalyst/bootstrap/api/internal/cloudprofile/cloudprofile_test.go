@@ -224,6 +224,24 @@ func TestLoadBothPacks(t *testing.T) {
 	}
 }
 
+// TestOwnKeyFields: every pack names which of its credential fields are the
+// cloud key itself, or that it has none.
+func TestOwnKeyFields(t *testing.T) {
+	profiles, err := Load(providersDir())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	for name, p := range profiles {
+		own, fields := p.Spec.Identity.OwnKey, map[string]bool{"": true}
+		for _, f := range p.Spec.Credentials.Fields {
+			fields[f.Key] = f.Secret
+		}
+		if _, ok := fields[own.KeyIDField]; !ok || !fields[own.KeySecretField] || own.KeySecretField == "" && (own.KeyIDField != "" || name != "local") {
+			t.Errorf("%s: spec.identity.ownKey %+v names no secret field of spec.credentials", name, own)
+		}
+	}
+}
+
 // fixtureDir copies the two schemas into a new providers directory and
 // writes one pack "demo" with the given profile; pack.yaml is valid.
 func fixtureDir(t *testing.T, profile string) string {

@@ -1,8 +1,15 @@
 # storage-ready — bootstrap-kit slot 15b, the neutral storage gate (chart
 # platform/storage-ready). Its hook Job succeeds when the StorageClass named by
 # SOVEREIGN_CNPG_STORAGE_CLASS is the cluster default; after 10 minutes it
-# fails and Flux retries. Slots that bind volumes (16-cnpg first) depend on
-# storage-ready and on no cloud-specific disk-driver release. Its function
+# fails and Flux retries. Every slot whose chart binds a volume (16-cnpg first)
+# waits for storage-ready and names no cloud's disk-driver release itself.
+# storage-ready waits for that release: each provider pack names its own in
+# STORAGE_DRIVER_RELEASE (clusters/_template/providers/<pack>/variables). The
+# hook runs inside the release, so without this wait it held one of
+# helm-controller's places (platform/flux/chart/values.yaml, --concurrent) for
+# a class that the release still waiting for a place brings. An unmet dependsOn
+# holds no place. An unset variable names a release that does not exist, so the
+# gate stays closed and its status says which name is missing. Its function
 # test, run on install with failures ignored, holds that this class is the one
 # default. The chart comes through the HelmRepository bp-flux of slot 03 (the
 # same OCI registry).
@@ -21,6 +28,7 @@ spec:
   targetNamespace: flux-system
   dependsOn:
     - name: bp-flux
+    - name: ${STORAGE_DRIVER_RELEASE:=STORAGE_DRIVER_RELEASE-is-empty}
   chart:
     spec:
       chart: bp-storage-ready

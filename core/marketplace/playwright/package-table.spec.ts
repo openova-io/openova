@@ -20,7 +20,7 @@
 // READ-ONLY against clusters: no kubectl, no chart bumps, no Pod ops.
 
 import { test, expect, type Page } from '@playwright/test'
-import { FIXTURE, failOffer, recordCatalogReads, stubOffer } from './offer-stub'
+import { FIXTURE, failOffer, recordCatalogReads, stubOffer, stubPoolDomains } from './offer-stub'
 
 const APPS = [
   { id: '1', name: 'WordPress', slug: 'wordpress', tagline: 'Website & blog platform', description: 'Blogs and sites.', category: 'cms', icon: 'W', color: '#21759b', free: true, features: [], website: '', license: 'GPL-2.0', system: false, kind: 'business', deployable: true, dependencies: [] },
@@ -38,6 +38,7 @@ async function mockCatalog(page: Page): Promise<void> {
   await page.route('**/api/catalog/industries', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }),
   )
+  await stubPoolDomains(page)
   await page.route('**/api/tenant/check-slug/**', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ available: true }) }),
   )

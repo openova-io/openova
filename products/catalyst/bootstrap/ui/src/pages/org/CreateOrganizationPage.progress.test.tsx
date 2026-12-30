@@ -108,7 +108,11 @@ describe('CreateOrganizationPage after a successful create', () => {
     await createAcme()
     expect(screen.queryByTestId('org-create-submit')).toBeNull()
     expect(screen.queryByTestId('org-create-form')).toBeNull()
-    expect(document.activeElement).toBe(screen.getByTestId('org-create-result'))
+    // The page moves the focus in an effect, which can run after the paint that
+    // findByTestId saw.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByTestId('org-create-result')),
+    )
     expect(createOrganization).toHaveBeenCalledTimes(1)
     expect(
       screen.getByTestId('org-create-result-title').closest('[aria-live="polite"]'),

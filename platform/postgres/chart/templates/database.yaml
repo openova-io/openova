@@ -23,7 +23,8 @@ Split-side (#3375 / #3571): the Database CRs are PRIMARY-side only. In
 active-hot-standby the replica half is a streaming follower that inherits
 every database via the WAL stream (CNPG forbids writes there until promoted),
 so a Database CR on the replica cluster would be rejected / meaningless. The
-renderReplicaHalf gate skips this whole template on side=replica.
+isReplicaSide gate skips this whole template on side=replica, also before the
+pair is switched on, when that side runs no Cluster (SOV-649).
 
 #6149 — the SAME reasoning applies to the DEMOTED (rejoin) primary. Once the
 dr-failback actor has demoted region-A, this Cluster is a read-only standby of
@@ -32,7 +33,7 @@ DATABASE that can never succeed. The databases arrive with the basebackup; the
 CRs return on the controlled switchback (RUNBOOKS §6.1) when `topology.demoted`
 goes back to false.
 */ -}}
-{{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (not (include "bp-postgres.renderReplicaHalf" .)) (not (include "bp-postgres.primaryDemoted" .)) }}
+{{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (not (include "bp-postgres.isReplicaSide" .)) (not (include "bp-postgres.primaryDemoted" .)) }}
 {{- $ctx := . }}
 {{- $test := include "bp-postgres.functionTestRole" . | default "null" | fromJson }}
 {{- range (include "bp-postgres.legacyDatabases" . | fromJsonArray) }}

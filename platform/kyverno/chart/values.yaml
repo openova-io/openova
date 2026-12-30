@@ -46,8 +46,13 @@ kyverno:
   # `reg.kyverno.io`, so proxy it like the migration hook above; the tag is
   # the one the upstream chart sets (v1.20.0). The acknowledgement value that
   # switches the check off stays unset.
+  # The check stays on, without a deadline of its own (0 leaves it out; the
+  # upstream default is 120 s): a Job's deadline runs from its creation and so
+  # counts the first pull of the image, and a slow pull failed the install.
+  # Flux's install and upgrade timeout bounds the wait for the Job.
   upgrade:
     legacyPolicyCheck:
+      activeDeadlineSeconds: 0
       image:
         registry: harbor.openova.io
         repository: proxy-ghcr/kyverno/kyverno-cli

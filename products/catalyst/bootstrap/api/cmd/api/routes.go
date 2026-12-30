@@ -63,7 +63,9 @@ type routeDeps struct {
 // TestRoutesGolden pins the table this function builds.
 func buildRouter(d routeDeps) chi.Router {
 	corsOrigin, log, h := d.corsOrigin, d.log, d.h
-	d.self = sovself.New(h.SovereignSelf, log)
+	if d.self == nil { // a test gives its own
+		d.self = sovself.New(h.SovereignSelf, log)
+	}
 	d.tokens = agenttoken.New(h.GetHandoverSigner(), jobauth.InCluster, h.AuditBus(), log)
 	d.providers = providersapi.New(cloudprofile.DefaultDir, providersapi.FromCluster(jobauth.InCluster))
 	d.modelKeys = modelkeys.New(log, os.Getenv("CATALYST_OPENBAO_ADDR"), (&intentOnce{factory: h.K8sCache, getenv: os.Getenv}).get)

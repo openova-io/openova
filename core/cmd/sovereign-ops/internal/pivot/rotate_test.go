@@ -87,11 +87,10 @@ func (f *rotIdentity) run(_ context.Context, _ string, env []string, stdin []byt
 	if args[0] == "probe" {
 		// The probe of the new key, before it is written anywhere: told apart
 		// from verify-old-dead's by the old key the run keeps at -previous.
-		var in struct{ Credentials map[string]string }
-		_ = json.Unmarshal(stdin, &in)
+		creds := onlyKey(w.t, args[2], stdin)
 		prev := w.kv[w.ownPath()+"-previous"]
-		if prev["state"] != "stored" || jsonOf(prev["credentials"]) != jsonOf(in.Credentials) {
-			f.newProbes = append(f.newProbes, in.Credentials["access_key"])
+		if prev["state"] != "stored" || jsonOf(prev["credentials"]) != jsonOf(creds) {
+			f.newProbes = append(f.newProbes, creds["access_key"])
 			if f.refuseNew {
 				return []byte(`{"accepted":false}`), nil, 3, nil
 			}
@@ -150,7 +149,7 @@ func newRotWorld(t *testing.T, mode string) (*world, *rotIdentity, *syncClock) {
 	must(t, w.put(context.Background(), w.ownPath(), rec))
 	in := jsonOf(map[string]string{"huawei_access_key": ownKeyFix["access_key"], "huawei_secret_key": ownKeyFix["secret_key"], "admin_seed": seedFix})
 	w.kv[baseSecretPath] = map[string]interface{}{cloudvalues.Key: in}
-	w.cms[baseNamespace+"/"+inputsName] = map[string]string{plainInputsKey: `{"region":"me-east-215"}`}
+	w.cms[baseNamespace+"/"+inputsName] = map[string]string{plainInputsKey: `{"region":"me-east-215","cloud_api_domain":"cloud.example.test","cloud_api_insecure_tls":"true","regions":[{"code":"me-east-215-a","cloud_region":"cloud-region-1"}]}`}
 	w.secrets = map[string]map[string]string{secretInputs: {baseSecretKey: in}}
 	w.identity = jsonOf(map[string]interface{}{"identity": "sovereign-" + deployment, "keyId": "key-2", "credentials": newKeyFix})
 	return w, &rotIdentity{w: w, stdins: map[string][]byte{}, probeCode: 3, valid: map[string]bool{"key-1": true}}, &syncClock{w: w}
