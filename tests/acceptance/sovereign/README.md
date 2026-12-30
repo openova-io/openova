@@ -644,4 +644,5 @@ internal/suite             discovery, journeys, record; match.go = pure decision
 internal/wordpress         installer form, REST writes, anonymous reads, unique PNG
 ```
 
-Stdlib only, Go 1.23. Unit tests: `cd tests/acceptance/sovereign && go test ./...`.
+Stdlib only, Go 1.23. Unit tests: `cd tests/acceptance/sovereign && go test ./...`. They also fail on a Go file
+of this folder that `gofmt -l .` would list (`internal/suite/format_test.go`).
