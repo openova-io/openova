@@ -1,12 +1,12 @@
 // Package provisioner — unit tests for Request.Validate.
 //
 // Covers the per-provider rework:
-//   1. Empty Regions falls back to the legacy singular fields (back-compat
-//      path used by handler/load_test.go and any pre-rework wizard payload).
-//   2. Non-empty Regions mirrors Regions[0] into the legacy singular fields
-//      so writeTfvars()'s single-region apply path keeps working.
-//   3. Per-region validation errors fire (provider, cloudRegion,
-//      controlPlaneSize required; workerSize required when workerCount > 0).
+//  1. Empty Regions falls back to the legacy singular fields (back-compat
+//     path used by handler/load_test.go and any pre-rework wizard payload).
+//  2. Non-empty Regions mirrors Regions[0] into the legacy singular fields
+//     so writeTfvars()'s single-region apply path keeps working.
+//  3. Per-region validation errors fire (provider, cloudRegion,
+//     controlPlaneSize required; workerSize required when workerCount > 0).
 package provisioner
 
 import (
@@ -55,13 +55,13 @@ func validBase() Request {
 	return Request{
 		// #4706 — deliberate single-region validation shape (the BCP
 		// default is multi-region; implicit 1-region is rejected).
-		BcpTopology:            BcpTopologySingleRegion,
-		OrgName:                "ACME",
-		OrgEmail:               "ops@acme.io",
-		SovereignFQDN:          "acme.openova.io",
-		Provider: "hetzner",
-		Credentials: map[string]string{"hcloud_token": "TEST-TOKEN-NOT-REAL", "hcloud_project_id": "test-project"},
-		SSHPublicKey:           "ssh-ed25519 AAAA test-not-a-real-key",
+		BcpTopology:   BcpTopologySingleRegion,
+		OrgName:       "ACME",
+		OrgEmail:      "ops@acme.io",
+		SovereignFQDN: "acme.openova.io",
+		Provider:      "hetzner",
+		Credentials:   map[string]string{"hcloud_token": "TEST-TOKEN-NOT-REAL", "hcloud_project_id": "test-project"},
+		SSHPublicKey:  "ssh-ed25519 AAAA test-not-a-real-key",
 		// HarborRobotToken — issue #557 tightened Validate() to require
 		// this on every Request (Inviolable Principle #11: every Sovereign
 		// image pull MUST go through harbor.openova.io; falling through to
@@ -438,13 +438,13 @@ func TestWriteTfvars_OmitsEmptySingularSizes(t *testing.T) {
 	// set explicitly to 2 (the wizard default). Every required identity
 	// + secret field populated so writeTfvars can run.
 	req := Request{
-		SovereignFQDN:    "otech85.omani.works",
-		OrgName:          "Acme",
-		OrgEmail:         "ops@acme.io",
-		Provider: "hetzner",
-		Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
-		Region:           "fsn1",
-		WorkerCount:      2,
+		SovereignFQDN: "otech85.omani.works",
+		OrgName:       "Acme",
+		OrgEmail:      "ops@acme.io",
+		Provider:      "hetzner",
+		Credentials:   map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
+		Region:        "fsn1",
+		WorkerCount:   2,
 		// ControlPlaneSize / WorkerSize intentionally empty.
 	}
 	if err := writeTfvars(dir, req); err != nil {
@@ -487,13 +487,13 @@ func TestWriteTfvars_RegionsOfARequestWithoutRegions(t *testing.T) {
 	defer os.RemoveAll(dir)
 
 	req := Request{
-		SovereignFQDN:    "otech86.omani.works",
-		OrgName:          "Acme",
-		OrgEmail:         "ops@acme.io",
-		Provider: "hetzner",
-		Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
-		Region:           "fsn1",
-		WorkerCount:      2,
+		SovereignFQDN: "otech86.omani.works",
+		OrgName:       "Acme",
+		OrgEmail:      "ops@acme.io",
+		Provider:      "hetzner",
+		Credentials:   map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
+		Region:        "fsn1",
+		WorkerCount:   2,
 		// Regions intentionally nil — the legacy singular path.
 	}
 	if err := writeTfvars(dir, req); err != nil {
@@ -539,8 +539,8 @@ func TestWriteTfvars_EmitsSingularSizesWhenSet(t *testing.T) {
 		SovereignFQDN:    "otech85.omani.works",
 		OrgName:          "Acme",
 		OrgEmail:         "ops@acme.io",
-		Provider: "hetzner",
-		Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
+		Provider:         "hetzner",
+		Credentials:      map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
 		Region:           "fsn1",
 		ControlPlaneSize: "cpx52",
 		WorkerSize:       "cpx41",
@@ -584,13 +584,13 @@ func TestWriteTfvars_QAFixtures_DefaultDisabled(t *testing.T) {
 	defer os.RemoveAll(dir)
 
 	req := Request{
-		SovereignFQDN:    "acme-customer.openova.io",
-		OrgName:          "Acme",
-		OrgEmail:         "ops@acme.io",
-		Provider: "hetzner",
-		Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
-		Region:           "fsn1",
-		WorkerCount:      2,
+		SovereignFQDN: "acme-customer.openova.io",
+		OrgName:       "Acme",
+		OrgEmail:      "ops@acme.io",
+		Provider:      "hetzner",
+		Credentials:   map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
+		Region:        "fsn1",
+		WorkerCount:   2,
 		// QATestEnabled intentionally false (customer Sovereign).
 	}
 	if err := writeTfvars(dir, req); err != nil {
@@ -656,14 +656,14 @@ func TestWriteTfvars_QAFixtures_EnabledDerivesNamespaceAndOrg(t *testing.T) {
 			defer os.RemoveAll(dir)
 
 			req := Request{
-				SovereignFQDN:    tc.fqdn,
-				OrgName:          "QA",
-				OrgEmail:         "qa@openova.io",
-				Provider: "hetzner",
-				Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
-				Region:           "fsn1",
-				WorkerCount:      2,
-				QATestEnabled:    true,
+				SovereignFQDN: tc.fqdn,
+				OrgName:       "QA",
+				OrgEmail:      "qa@openova.io",
+				Provider:      "hetzner",
+				Credentials:   map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
+				Region:        "fsn1",
+				WorkerCount:   2,
+				QATestEnabled: true,
 			}
 			if err := writeTfvars(dir, req); err != nil {
 				t.Fatalf("writeTfvars: %v", err)
@@ -731,11 +731,11 @@ func TestWriteTfvars_FireCutoverOnHandover_DecoupledFromQA(t *testing.T) {
 		SovereignFQDN:         "prod-sovereign.omani.works",
 		OrgName:               "Prod",
 		OrgEmail:              "ops@omani.works",
-		Provider: "hetzner",
-		Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
+		Provider:              "hetzner",
+		Credentials:           map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
 		Region:                "fsn1",
 		WorkerCount:           2,
-		QATestEnabled:         false, // PROD-cert Sovereign — NO qaFixtures, NO staging certs.
+		QATestEnabled:         false,         // PROD-cert Sovereign — NO qaFixtures, NO staging certs.
 		FireCutoverOnHandover: boolPtr(true), // ...but DO auto-fire the cutover on handover.
 	}
 	if err := writeTfvars(dir, req); err != nil {
@@ -778,8 +778,8 @@ func TestWriteTfvars_QAFixtures_OperatorOverrideWins(t *testing.T) {
 		SovereignFQDN:       "omantel.biz",
 		OrgName:             "QA",
 		OrgEmail:            "qa@openova.io",
-		Provider: "hetzner",
-		Credentials: map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
+		Provider:            "hetzner",
+		Credentials:         map[string]string{"hcloud_token": "tok", "hcloud_project_id": "p1"},
 		Region:              "fsn1",
 		WorkerCount:         2,
 		QATestEnabled:       true,
@@ -804,7 +804,6 @@ func TestWriteTfvars_QAFixtures_OperatorOverrideWins(t *testing.T) {
 		t.Errorf("qa_organization: operator override must win, got %q", v)
 	}
 }
-
 
 // Zero-touch default (founder 2026-11-06): a prov that does not mention
 // the flag auto-fires the cutover; only an explicit false opts out.

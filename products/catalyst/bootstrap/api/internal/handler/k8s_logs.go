@@ -12,14 +12,14 @@
 // string in the payload.
 //
 // Why a WebSocket and not SSE?
-//   1. SSE forces UTF-8 + line-buffered framing; binary log payloads
-//      (anything that prints a NUL or invalid UTF-8 byte) round-trips
-//      cleanly only on a binary WS frame.
-//   2. Browsers reconnect WS more aggressively than SSE; the
-//      `?since=<rfc3339>` query param lets the client resume without
-//      seeing duplicates.
-//   3. Symmetric framing — future control messages (e.g. "follow off
-//      now", "increase tailLines") naturally fit on the same channel.
+//  1. SSE forces UTF-8 + line-buffered framing; binary log payloads
+//     (anything that prints a NUL or invalid UTF-8 byte) round-trips
+//     cleanly only on a binary WS frame.
+//  2. Browsers reconnect WS more aggressively than SSE; the
+//     `?since=<rfc3339>` query param lets the client resume without
+//     seeing duplicates.
+//  3. Symmetric framing — future control messages (e.g. "follow off
+//     now", "increase tailLines") naturally fit on the same channel.
 //
 // Auth contract (REUSES `auth.RequireSession` middleware):
 //
@@ -62,9 +62,9 @@ import (
 // here. The catalyst-api fronts a tightly-scoped HTTPRoute; the
 // browser SPA is the only legitimate caller.
 var k8sLogsUpgrader = websocket.Upgrader{
-	ReadBufferSize:  4096,
-	WriteBufferSize: 4096,
-	CheckOrigin:     func(*http.Request) bool { return true },
+	ReadBufferSize:   4096,
+	WriteBufferSize:  4096,
+	CheckOrigin:      func(*http.Request) bool { return true },
 	HandshakeTimeout: 10 * time.Second,
 }
 
