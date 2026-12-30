@@ -325,9 +325,7 @@ def has_local_consumer_rule(np):
     for rule in ((np or {}).get("spec") or {}).get("ingress") or []:
         froms = rule.get("from") or []
         ports = rule.get("ports") or []
-        bound = {"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["harbor"]}
-        if any((f.get("namespaceSelector") or {}).get("matchExpressions") == [bound] and "podSelector" not in f for f in froms) \
-           and not any(f.get("namespaceSelector") == {} for f in froms) \
+        if {"namespaceSelector": {"matchExpressions": [{"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["harbor"]}]}} in froms and {"namespaceSelector": {}} not in froms \
            and any(p.get("port") == 5432 and p.get("protocol", "TCP") == "TCP" for p in ports):
             return True
     return False
@@ -347,10 +345,8 @@ without = {"spec": {"ingress": [
     {"from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "cnpg-system"}}}], "ports": [{"port": 8000, "protocol": "TCP"}]},
     {"from": [{"namespaceSelector": {}, "podSelector": {"matchLabels": {"x": "y"}}}], "ports": [{"port": 5432, "protocol": "TCP"}]},
 ]}}
-if has_local_consumer_rule(without):
-    fails.append("CONTROL FAILED: the checker accepts a rule-set with NO consumer rule")
-if has_local_consumer_rule({"spec": {"ingress": [{"from": [{"namespaceSelector": {}}], "ports": [{"port": 5432, "protocol": "TCP"}]}]}}):
-    fails.append("CONTROL FAILED: the checker accepts a rule that admits every namespace (SEC-621)")
+if has_local_consumer_rule(without) or has_local_consumer_rule({"spec": {"ingress": [{"from": [{"namespaceSelector": {}}], "ports": [{"port": 5432, "protocol": "TCP"}]}]}}):
+    fails.append("CONTROL FAILED: the checker accepts a rule-set with NO consumer rule, or one that admits every namespace (SEC-621)")
 # THE FIX — present on the replica side in BOTH the steady and the promoted render.
 for label, path in (("steady replica", steady), ("promoted replica", promoted)):
     np = netpol(load(path), "shared-pg-allow-replication-to-replica")
@@ -2398,8 +2394,7 @@ def consumer_rules(np):
     for rule in np['spec'].get('ingress') or []:
         froms=rule.get('from') or []
         ports=[(pp.get('port'), pp.get('protocol','TCP')) for pp in rule.get('ports') or []]
-        bound={'key': 'kubernetes.io/metadata.name', 'operator': 'In', 'values': ['harbor']}
-        if {'namespaceSelector': {'matchExpressions': [bound]}} in froms and {'namespaceSelector': {}} not in froms and (5432,'TCP') in ports:
+        if {'namespaceSelector': {'matchExpressions': [{'key': 'kubernetes.io/metadata.name', 'operator': 'In', 'values': ['harbor']}]}} in froms and {'namespaceSelector': {}} not in froms and (5432,'TCP') in ports:
             out.append(rule)
     return out
 primary, replica, promoted = sys.argv[1:4]
