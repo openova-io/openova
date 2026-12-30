@@ -12,9 +12,19 @@ import (
 	"time"
 )
 
-// stoppedCode is the exit code of a workflow that was stopped together with its run (TERM: a newer
-// head, relight.sh, stop-installs.sh): whoever stopped it answers for its jobs.
+// stoppedCode is the exit code of a workflow that was stopped (TERM). Stopped together with its run
+// or on this machine (a newer head, relight.sh, stop-installs.sh), whoever stopped it answers for
+// its jobs. Stopped on another machine alone, its run goes on and nobody else answers for them:
+// light-remote.sh then leaves stoppedThere, whose text is the reason their statuses give.
 const stoppedCode = 143
+
+func stoppedThere(run, wf string) string {
+	b, err := os.ReadFile(filepath.Join(run, ".stopped-"+stem(wf))) // #nosec G304 -- a file of the run folder
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
 
 // runUnrun is called by run-pr.sh after every workflow of a round has ended. A workflow that ends
 // without a result for a job it was selected for (it died before act ran, or its results never
@@ -42,7 +52,11 @@ func runUnrun(args []string) error {
 }
 
 func unrun(p *poster, run, wf, runner string, code int) error {
-	if _, err := os.Stat(filepath.Join(run, "stopped")); code == stoppedCode || err == nil {
+	there := ""
+	if code == stoppedCode {
+		there = stoppedThere(run, wf)
+	}
+	if _, err := os.Stat(filepath.Join(run, "stopped")); err == nil || (code == stoppedCode && there == "") {
 		return nil
 	}
 	all, err := readSelection(filepath.Join(run, "selection.tsv"))
@@ -50,7 +64,7 @@ func unrun(p *poster, run, wf, runner string, code int) error {
 		return err
 	}
 	results := filepath.Join(run, "results.tsv")
-	rs, err := latestResults(results)
+	rs, unexpanded, err := readResults(results)
 	if err != nil {
 		return err
 	}
@@ -63,7 +77,13 @@ func unrun(p *poster, run, wf, runner string, code int) error {
 		context string
 	}
 	var left []open
-	for _, j := range unjudged(all, rs, wf) {
+	judged := append([]result{}, rs...)
+	for _, r := range unexpanded {
+		if r.State != "pending" {
+			judged = append(judged, r)
+		}
+	}
+	for _, j := range unjudged(all, judged, wf) {
 		left = append(left, open{j, j.Name})
 	}
 	// A context an earlier try judged and the latest one did not (latestResults: pending).
@@ -96,6 +116,9 @@ func unrun(p *poster, run, wf, runner string, code int) error {
 	if started {
 		desc = fmt.Sprintf("the workflow ended (exit %d) without judging this job: %s", code, lastWords(lines))
 	}
+	if there != "" {
+		desc = there
+	}
 	logdir := filepath.Dir(run)
 	if err := os.MkdirAll(filepath.Join(logdir, "state"), 0o750); err != nil {
 		return err
@@ -103,8 +126,9 @@ func unrun(p *poster, run, wf, runner string, code int) error {
 	w := &watcher{p: p, logdir: logdir, results: results, workflow: wf, runner: runner, shared: sharedContexts(all), try: try, began: began}
 	for i := range left {
 		o := &left[i]
-		w.result(o.job.ID, o.context, "error", 0, out)
-		w.report(&entry{job: &o.job, context: o.context}, "error", desc)
+		e := &entry{job: &o.job, context: o.context, unexpanded: o.job.matrix() && o.context == o.job.Name}
+		w.result(o.job.ID, e.row(), "error", 0, out)
+		w.report(e, "error", desc)
 	}
 	return fmt.Errorf("%s: %d job(s) had no final state and got error: %s", wf, len(left), desc)
 }
