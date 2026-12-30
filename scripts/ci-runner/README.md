@@ -94,8 +94,9 @@ statuses of the commit with the results and posts what is missing, so a posting 
 repeated, with the ledger or without it. A result that was posted after the try began and that the
 ledger does not have is left, because a newer run that could not reach the ledger may have posted
 it. A "pending" ends with the start of its try (`; try <Unix milliseconds>`): the result of that try
-or of a newer one covers it, that of an older one never does. A green gives way at the end of the
-run that has the newest result in the ledger, when that result is no green. A check that several workflows share
+or of a newer one covers it; at the end of a run that of an older one never does. (The watcher of an
+older run posts without that look; the mark below holds the gate meanwhile.) A green gives way at the
+end of a run when the newest result in the ledger is no green. A check that several workflows share
 is always written from its parts. The machines' clocks must agree: the time a try began decides
 which is newer.
 
@@ -107,6 +108,21 @@ a lost run again. The entry of `ownci queue` is as old as its run, so that the e
 that never started ends it; the time in its text is the time it was queued. A try that was killed with nobody left to report it ends after
 `OWNCI_WAIT_LIMIT` (12 hours): the poll calls `ownci settle` for a head whose run has ended, and
 the newest result counts again, or `error` where there is none.
+
+**A result that is not in the ledger.** When a try reports without the ledger, nobody can tell later
+whether an older run's green stands over its red. The commit then says so itself, in one status for
+each workflow, `ownci ledger (<workflow file>)`, which the gate judges like every other (for an
+install check it is left out, as the check is):
+
+| State | It means | What to do |
+|---|---|---|
+| `pending` | A try works without the ledger. `ci-gate` is not `success` until it ends, whatever an older run posts | Wait for the end of the run |
+| `success` | The end of the run reached the ledger: its results are recorded and posted from there | Nothing |
+| `error` "run this workflow again" | The run ended and the ledger did not answer then either. No check of that workflow can be trusted, also a green one | Look why the first machine does not answer (the run's output has "posting without the ledger:" and the reason), then run that workflow once more: `run-pr.sh <pr> <workflow file>`, or the whole head |
+
+One run again that reaches the ledger ends the error, green or red by its own results; the end of an
+older run never does. The price of an outage that lasts to the end of a run is that one run again for
+each workflow that reported during it.
 
 **A workflow that did not run.** When a workflow of a run has ended, `ownci unrun` looks for a
 result of every job it was selected for. A job without one gets the status `error` "the workflow
@@ -372,8 +388,9 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   id): it is no row, and it does not pass until the job has run. A try that ended green writes a
   last line `end`: a combination that only an earlier try had is then history (the second attempt
   of a workflow that lists what is still to do has a smaller matrix), unless it failed there: a
-  failure stands until a later try has a result of that same combination. Without that line it is
-  pending, so an attempt that was cut short does not pass.
+  failure stands until a later try has a result of that same combination. One that started and had
+  no end when the workflow was run again has a line `error`, which stands in the same way. Without
+  the line `end` it is pending, so an attempt that was cut short does not pass.
 - **May a release go on?** `ownci chain-judge -log <log of one chain> -workflow <file.yaml>` reads
   the chain's log and the table of each run it dispatched. Exit 0: green, go on. 1: red (the chain
   stopped, did not run the workflow, or a job did not pass; the reasons are printed). 2: wrong

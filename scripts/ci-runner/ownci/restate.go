@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -51,13 +52,23 @@ func restate(p *poster, all []selJob, results string) error {
 		return err
 	}
 	if restateNewest(p, all, results) {
-		return nil
+		return settleMarks(p, all, results, p.refused.Load() == 0)
 	}
 	rs, err := postedResults(all, results)
 	if err != nil {
 		return err
 	}
-	for c, s := range lostResults(rs, sharedContexts(all), p.standing()) {
+	starts := map[string][]int64{}
+	for _, r := range rs {
+		starts[r.Context] = append(starts[r.Context], r.Start)
+	}
+	at := p.standing()
+	for c, st := range states {
+		if s, stands := at[c]; at == nil && !p.dry || !mayShare(s, stands, st[0], starts[c]) {
+			delete(states, c)
+		}
+	}
+	for c, s := range lostResults(rs, sharedContexts(all), at) {
 		states[c] = s
 	}
 	names := make([]string, 0, len(states))
@@ -70,7 +81,7 @@ func restate(p *poster, all []selJob, results string) error {
 			fmt.Fprintln(os.Stderr, "ownci:", err)
 		}
 	}
-	return nil
+	return settleMarks(p, all, results, false)
 }
 
 // standing is the state that stands at the commit for each context; nil when that cannot be read
@@ -104,9 +115,14 @@ func mayCover(s commitStatus, stands bool, start int64) bool {
 	return !stands || err == nil && posted.UnixMilli() < start
 }
 
+// severalParts is the beginning of a description made from two parts or more (contextState,
+// aggregate): "pending (a success, b pending)".
+var severalParts = regexp.MustCompile(`^(success|pending|failure|error) \([^ ,()]+ (success|pending|failure|error), `)
+
 // lostResults is, for a run without a ledger, the state and description of every result of a
 // context of one workflow that the commit does not show and that may be posted (mayCover); of
-// several results of one context the worst.
+// several results of one context the worst. A status made from the parts of several workflows is
+// left when this result is no red: a run of one of them by name does not know the others.
 func lostResults(rs []result, shared map[string][]string, at map[string]commitStatus) map[string][2]string {
 	out := map[string][2]string{}
 	if at == nil {
@@ -121,6 +137,9 @@ func lostResults(rs []result, shared map[string][]string, at map[string]commitSt
 	for _, r := range worst {
 		s, stands := at[r.Context]
 		if len(shared[r.Context]) > 0 || r.State == "pending" || stands && s.State == r.State {
+			continue
+		}
+		if stateRank[r.State] < stateRank["failure"] && severalParts.MatchString(s.Description) {
 			continue
 		}
 		if mayCover(s, stands, r.Start) {
@@ -155,9 +174,10 @@ func postedResults(all []selJob, results string) ([]result, error) {
 // wrong: the shared ones, those of which another run of the head has the newer result, and those
 // whose status is not what the ledger says, because a posting failed. A result that stands and is
 // neither in the ledger nor this run's own is another run's that did not reach the ledger: it is
-// left when it was posted after the newest try the ledger knows began (mayCover). A green is not
-// left when this run has the newest result and that is no green: which of the two is the newer
-// cannot be known then, and only a red is safe to be wrong about. A pending of a try newer than
+// left when it was posted after the newest try the ledger knows began (mayCover). A green is never
+// left when the newest result in the ledger is no green, whichever run has that: which of the two
+// is the newer cannot be known, and only a red is safe to be wrong about (settleMarks relies on it:
+// after this no green stands that the ledger does not have). A pending of a try newer than
 // every one the ledger knows is always left, also of a shared context: that try still runs.
 func restateNewest(p *poster, all []selJob, results string) bool {
 	if p.led == nil {
@@ -215,7 +235,7 @@ func restateNewest(p *poster, all []selJob, results string) bool {
 			return overtaken
 		case len(parts) != 1 || overtaken && said[c+"\t"+s.State]:
 			return true
-		case !overtaken && s.State == "success":
+		case s.State == "success":
 			return true
 		default:
 			return mayCover(s, stands, parts[0].Start)

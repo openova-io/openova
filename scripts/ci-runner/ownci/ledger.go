@@ -84,15 +84,38 @@ func withTry(desc string, start int64) string { return desc + tryMark + strconv.
 
 // tryOf is the start of the try a pending status is of; 0: it names none.
 func tryOf(s commitStatus) int64 {
-	i := strings.LastIndex(s.Description, tryMark)
-	if s.State != "pending" || i < 0 {
+	if s.State != "pending" {
 		return 0
 	}
-	n, err := strconv.ParseInt(s.Description[i+len(tryMark):], 10, 64)
+	return tryIn(s.Description)
+}
+
+// tryIn is the start of the try a description ends with; 0: it names none.
+func tryIn(desc string) int64 {
+	i := strings.LastIndex(desc, tryMark)
+	if i < 0 {
+		return 0
+	}
+	n, err := strconv.ParseInt(desc[i+len(tryMark):], 10, 64)
 	if err != nil {
 		return 0
 	}
 	return n
+}
+
+// waitsFor is desc, the description of a pending status, ending with the newest try it waits for; the
+// part that reported last may have been a green one, which names none. 0: that is not known.
+func waitsFor(desc string, try int64) string {
+	if own := tryIn(desc); own > 0 {
+		if try <= own {
+			return desc
+		}
+		desc = desc[:strings.LastIndex(desc, tryMark)]
+	}
+	if try == 0 {
+		return desc
+	}
+	return withTry(desc, try)
 }
 
 // partsOf is where the ledger has the result and the waiting try of one workflow's part of a
@@ -310,7 +333,7 @@ func (p *poster) withLedger() *poster {
 // workflow, with the state this machine knows ("" is pending): a shared status is never success
 // from one part alone. The description ends with that of the part of workflow own, when it has one.
 func contextState(parts []share, others map[string]string, own string) (string, string) {
-	states, desc := map[string]string{}, ""
+	states, desc, try := map[string]string{}, "", int64(0)
 	for f, s := range others {
 		if s == "" {
 			s = "pending"
@@ -319,6 +342,9 @@ func contextState(parts []share, others map[string]string, own string) (string, 
 	}
 	for _, e := range parts {
 		states[fileName(stem(e.Workflow))] = e.State
+		if waits(e) {
+			try = max(try, e.Start)
+		}
 		if desc == "" || e.Workflow == own {
 			desc = e.Desc
 		}
@@ -341,6 +367,9 @@ func contextState(parts []share, others map[string]string, own string) (string, 
 	}
 	if len(names) > 1 {
 		desc = fmt.Sprintf("%s (%s); %s", agg, strings.Join(list, ", "), desc)
+	}
+	if agg == "pending" {
+		desc = waitsFor(desc, try)
 	}
 	return agg, desc
 }

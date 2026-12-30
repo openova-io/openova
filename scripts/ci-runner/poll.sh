@@ -308,7 +308,7 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
   done
   [ -n "$sel" ] || continue
   excl="$(awk 'NR == FNR { if ($1 !~ /^#/ && $3 == "install") inst[$1 " " $2] = 1; next }
-    ($2 " " $3) in inst {print $5}' "$here/host-jobs.txt" FS='\t' "$sel" | sort -u | paste -s -d, -)"
+    ($2 " " $3) in inst {print $5; print "ownci ledger (" $2 ")"}' "$here/host-jobs.txt" FS='\t' "$sel" | sort -u | paste -s -d, -)"
   ownci settle -repo "$REPO" -sha "$sha" -select "$sel" -exclude "$excl" -limit "${OWNCI_WAIT_LIMIT:-12h}" < /dev/null \
     || log "pull request $pr: a wait of $sha that ended without a result could not be settled"
 done < "$tmp/prs.tsv"

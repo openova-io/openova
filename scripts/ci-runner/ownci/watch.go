@@ -129,6 +129,8 @@ type watcher struct {
 	try int
 	// began is when this try started (Unix milliseconds): the ledger's order of the results.
 	began int64
+	// alone: a report of this try did not reach the ledger (reportedAlone).
+	alone bool
 	// minFree (GB) and free: a job that ends unsuccessfully while the machine's disk has less
 	// than minFree GB left is no failure of the story ("no space left on device" on ci-runner-1,
 	// 3 December): its status is error "runner disk full" and the workflow is queued again.
@@ -705,11 +707,13 @@ func (w *watcher) finish(code int, rawPath string) error {
 	defer w.em.Unlock()
 	if len(w.diskFull) > 0 {
 		fmt.Fprintf(os.Stderr, "ownci: %s: %s ended while the runner's disk was full: the workflow is queued again\n", w.workflow, strings.Join(w.diskFull, ", "))
+		w.giveUp()
 		return errDiskFull
 	}
 	if w.attempt < 2 && len(w.retry) > 0 {
 		// The jobs that did not end, or never ran, are judged by the run again.
 		fmt.Fprintf(os.Stderr, "ownci: %s failed in a setup step (%s): the workflow runs once more\n", w.workflow, strings.Join(w.retry, ", "))
+		w.giveUp()
 		return errRunAgain
 	}
 	// done: the outcome of each job act started or skipped: failure when a run of it (a
@@ -748,6 +752,7 @@ func (w *watcher) finish(code int, rawPath string) error {
 	if len(unknown) > 0 && w.attempt < 2 && w.timedOut == "" {
 		fmt.Fprintf(os.Stderr, "ownci: %s: act neither started nor skipped %s (exit code %d%s): the workflow runs once more\n",
 			w.workflow, strings.Join(unknown, ", "), code, w.errNote())
+		w.giveUp()
 		return errRunAgain
 	}
 	failed := false
@@ -795,6 +800,7 @@ func (w *watcher) finish(code int, rawPath string) error {
 	}
 	if len(w.diskFull) > 0 {
 		fmt.Fprintf(os.Stderr, "ownci: %s: %s ended while the runner's disk was full: the workflow is queued again\n", w.workflow, strings.Join(w.diskFull, ", "))
+		w.giveUp()
 		return errDiskFull
 	}
 	if failed || code != 0 {
@@ -806,6 +812,18 @@ func (w *watcher) finish(code int, rawPath string) error {
 		w.result("", "", "end", 0, rawPath)
 	}
 	return nil
+}
+
+// giveUp writes the result error, and posts nothing, for every job and combination that started and
+// has no end, before the workflow runs again. The run again judges it (a later try's result takes
+// the place of this one), but its matrix may leave the combination out, because this try did part
+// of its work: then nobody would say that it never ended.
+func (w *watcher) giveUp() {
+	for _, k := range w.order {
+		if e := w.entries[k]; e.started && e.result == "" {
+			w.result(e.job.ID, e.row(), "error", int(time.Since(e.start).Seconds()), e.logPath)
+		}
+	}
 }
 
 // errNote is act's last error for a description, or "".
@@ -840,6 +858,7 @@ func (w *watcher) report(e *entry, state, desc string) {
 	if w.p.postNewest(mine, w.localParts, nil) {
 		return
 	}
+	w.reportedAlone()
 	matches, _ := filepath.Glob(filepath.Join(dir, base+"@*"))
 	agg, others := state, []string{}
 	// A part this machine has no state of (its workflow ran on another machine) is pending here:
@@ -860,9 +879,13 @@ func (w *watcher) report(e *entry, state, desc string) {
 	if len(matches) > 1 || len(missing) > 0 {
 		rank := map[string]int{"success": 0, "pending": 1, "failure": 2, "error": 2}
 		agg = "success"
+		try := int64(0)
 		for _, m := range matches {
 			b, _ := os.ReadFile(m) //nolint:gosec // G304: a state file of this head's own log folder
-			s := strings.SplitN(strings.TrimSpace(string(b)), "\t", 2)[0]
+			s, d, _ := strings.Cut(strings.TrimSpace(string(b)), "\t")
+			if s == "pending" {
+				try = max(try, tryIn(d))
+			}
 			if rank[s] > rank[agg] {
 				agg = s
 			}
@@ -875,6 +898,9 @@ func (w *watcher) report(e *entry, state, desc string) {
 			others = append(others, s+" pending")
 		}
 		desc = fmt.Sprintf("%s (%s); %s", agg, strings.Join(others, ", "), desc)
+		if agg == "pending" {
+			desc = waitsFor(desc, try)
+		}
 	}
 	if err := w.p.post(e.context, agg, desc, ""); err != nil {
 		fmt.Fprintln(os.Stderr, "ownci:", err)

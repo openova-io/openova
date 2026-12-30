@@ -24,6 +24,11 @@ type poster struct {
 	cancelled atomic.Bool
 	// led orders the results of all runs of the commit (ledger.go); nil: each post stands alone.
 	led *ledger
+	// marked are the workflows whose reports without the ledger are said at the commit (mark).
+	markMu sync.Mutex
+	marked map[string]bool
+	// refused counts the statuses that could not be posted.
+	refused atomic.Int32
 	// dryPosted keeps, in dry mode, the last state and description of each context (tests).
 	dryMu     sync.Mutex
 	dryPosted map[string]string
@@ -81,6 +86,7 @@ func (p *poster) post(context, state, description, targetURL string) error {
 	}
 	tok, err := os.ReadFile(p.tokenFile)
 	if err != nil {
+		p.refused.Add(1)
 		return fmt.Errorf("token: %w", err)
 	}
 	body := map[string]string{"state": state, "context": context, "description": description}
@@ -113,6 +119,7 @@ func (p *poster) post(context, state, description, targetURL string) error {
 		}
 		time.Sleep(time.Duration(attempt*attempt) * time.Second)
 	}
+	p.refused.Add(1)
 	return fmt.Errorf("status %s %s: %w", context, state, last)
 }
 
