@@ -512,7 +512,7 @@ if [ "$DRY" != 1 ]; then
     ! awk -F'\t' -v p="$pr" -v s="$old" '$1 == p && $2 == s {f = 1} END {exit !f}' "$tmp/prs.tsv" || continue
     printf '%s\t%s\n' "$pr" "$old"
   done > "$tmp/owed"
-  awk -F'\t' -v OFS='\t' 'NR == FNR {at[$3] = FNR; next} {print (($1 in at) ? at[$1] : 999999), $1, $2}' \
+  awk -F'\t' -v OFS='\t' 'FILENAME == ARGV[1] {at[$3] = FNR; next} {print (($1 in at) ? at[$1] : 999999), $1, $2}' \
     "$tmp/queue.tsv" "$tmp/owed" | sort -k1,1n -k2,2n > "$tmp/owed.sorted"
   began="$(date +%s)"
   left=0

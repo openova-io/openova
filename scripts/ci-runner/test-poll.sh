@@ -127,6 +127,14 @@ poll
 verdict "3 the old head of a pull request that was closed in between is marked, after the open ones" $?
 
 two
+: > "$LAB/end"
+poll
+echo '[]' > "$LAB/pulls.json"
+poll
+[ "$(grep -c '^mark' "$LAB/list")" -eq 2 ]
+verdict "3 ... also when no pull request is open any more" $?
+
+two
 : > "$LAB/slow"
 poll OWNCI_MARK_SECONDS=0
 [ "$(grep -c '^mark' "$LAB/list")" -eq 1 ] && marked 12/aaaaaaaaaaa2 && ! marked 11/aaaaaaaaaaa1
