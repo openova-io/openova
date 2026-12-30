@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -105,6 +106,28 @@ func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *f
 	})
 	wireOrgFluxSim(t, h, nil)
 	return h, gitops, dns, emitter, registry
+}
+
+// TestCreateOrganization_RefusesASignInRealmOfThePlatform: the console's door
+// answers 422 with a sentence for the name of a sign-in realm the platform owns,
+// in any letter case, and for the realm of this Sovereign, and records nothing.
+func TestCreateOrganization_RefusesASignInRealmOfThePlatform(t *testing.T) {
+	t.Setenv("CATALYST_KC_REALM", "north")
+	for _, slug := range []string{"sovereign", "Master", "catalyst", "openova", "north"} {
+		t.Run(slug, func(t *testing.T) {
+			h, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations", strings.NewReader(
+				`{"subdomain":"`+slug+`","admin_email":"admin@acme.test","company_name":"Acme","domain_mode":"free-subdomain"}`))
+			w := httptest.NewRecorder()
+			h.HandleCreateOrganization(w, req)
+			if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), intent.OrganizationNameTaken) {
+				t.Fatalf("%d %s, want 422 and the sentence that the name is taken", w.Code, w.Body.String())
+			}
+			if rows := h.orgTenantDeps.Store.List(); len(rows) != 0 {
+				t.Fatalf("a refused name left a record: %+v", rows)
+			}
+		})
+	}
 }
 
 func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {

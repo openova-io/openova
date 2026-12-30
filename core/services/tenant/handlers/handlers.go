@@ -33,14 +33,18 @@ var tenantSlugRE = regexp.MustCompile(`^[a-z][a-z0-9-]{2,30}$`)
 
 // reservedSlugs are the slugs no Organization may take: platform names,
 // provider codes, retired zone codes, environment types, and every namespace
-// of the bootstrap kit, and the groups and roles of the Sovereign's realm (the
-// slug also names the Organization's group there). An Organization's slug names its namespace on the
+// of the bootstrap kit, the groups and roles of the Sovereign's realm (the
+// slug also names the Organization's group there), and the sign-in realms the
+// platform owns (the slug also names the Organization's own realm; a Sovereign
+// whose realm has another name gives it in Handler.SignInRealm). An
+// Organization's slug names its namespace on the
 // host cluster, so a slug equal to a platform namespace would take that
 // namespace over. The words are those of the not.enum list of spec.slug in
 // products/catalyst/chart/crds/organization.yaml without the words that name
 // a cloud provider: the Organization kind refuses those on its own, and
 // shared code names no provider. scripts/check-reserved-slugs.py keeps both
-// lists in step with clusters/_template/bootstrap-kit/placement.yaml.
+// lists in step with clusters/_template/bootstrap-kit/placement.yaml and with
+// the realm names of the charts and of the Go code.
 var reservedSlugs = func() map[string]bool {
 	m := map[string]bool{}
 	for _, s := range strings.Fields(`
@@ -58,6 +62,7 @@ var reservedSlugs = func() map[string]bool {
 		admin catalyst-admin catalyst-developer catalyst-operator catalyst-owner catalyst-viewer
 		developer openova-users operator org-admin owner sovereign-admin sovereign-admins sovereign-ops
 		sovereign-viewers viewer
+		sovereign master openova
 	`) {
 		m[s] = true
 	}
@@ -77,6 +82,43 @@ func planSlug(planID string) string {
 // reserved.
 func validTenantSlug(s string) bool {
 	return tenantSlugRE.MatchString(s) && !reservedSlugs[s]
+}
+
+// slugTakenMessage answers a slug the platform keeps for itself. It is not the
+// text of the 409 of a slug another Organization holds: the storefront answers
+// that one by trying the next free suffix by itself, and a refusal here is for
+// the customer to read.
+const slugTakenMessage = "this name is taken: the platform keeps it for itself, please choose another one"
+
+// reservedSlug returns true iff s, whatever its letter case, is a slug the
+// platform keeps for itself: a word of reservedSlugs, or the name of this
+// Sovereign's own sign-in realm.
+func (h *Handler) reservedSlug(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	return s != "" && (reservedSlugs[s] || s == strings.ToLower(h.SignInRealm))
+}
+
+// refuseSlug answers a slug no Organization may take when one is made (an
+// update never changes it: errAddressIsSet), and returns true when it answered:
+// 422 for a slug the platform keeps for itself, 400 for a malformed one.
+func (h *Handler) refuseSlug(w http.ResponseWriter, slug string) bool {
+	// A reserved slug names a platform namespace, a role or a realm (reservedSlugs).
+	if h.reservedSlug(slug) {
+		respond.Error(w, http.StatusUnprocessableEntity, slugTakenMessage)
+		return true
+	}
+	// Slug becomes a DNS subdomain AND a filesystem path component in
+	// clusters/.../tenants/<slug>/ — it MUST match a tight regex or we
+	// open a path-traversal vector (slug="../etc/passwd" would have the
+	// provisioning consumer write outside the tenants directory). Same
+	// regex the provisioning-side guard in #105 enforces. Security fix
+	// caught by dod-chaos scenario1_apiBoundaries test 1b.
+	if !validTenantSlug(slug) {
+		respond.Error(w, http.StatusBadRequest,
+			"slug must be 3-31 chars, lowercase alphanumeric with hyphens, starting with a letter (e.g. 'acme-co')")
+		return true
+	}
+	return false
 }
 
 // Handler holds dependencies for tenant HTTP handlers.
@@ -111,6 +153,11 @@ type Handler struct {
 	// can be made in. The storefront offers exactly these (the
 	// chart renders both from the same values) and CreateOrg refuses any other.
 	Pool orgpool.Pool
+
+	// SignInRealm is the name of this Sovereign's own sign-in realm (env
+	// CATALYST_KC_REALM), which no Organization may take. Empty adds nothing to
+	// reservedSlugs, which holds the default name.
+	SignInRealm string
 }
 
 // lockOrganization holds the Organization id for a request that reads its
@@ -350,9 +397,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "slug and name are required")
 		return
 	}
-	// A reserved slug names a platform namespace (reservedSlugs).
-	if reservedSlugs[body.Slug] {
-		respond.Error(w, http.StatusUnprocessableEntity, "slug is reserved")
+	if h.refuseSlug(w, body.Slug) {
 		return
 	}
 	if msg := orgname.Check(body.Name); msg != "" {
@@ -367,17 +412,6 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 	ownerEmail, _ := claims["email"].(string)
 	if msg := orgname.CheckAddress(ownerEmail); ownerEmail != "" && msg != "" {
 		respond.Error(w, http.StatusBadRequest, msg)
-		return
-	}
-	// Slug becomes a DNS subdomain AND a filesystem path component in
-	// clusters/.../tenants/<slug>/ — it MUST match a tight regex or we
-	// open a path-traversal vector (slug="../etc/passwd" would have the
-	// provisioning consumer write outside the tenants directory). Same
-	// regex the provisioning-side guard in #105 enforces. Security fix
-	// caught by dod-chaos scenario1_apiBoundaries test 1b.
-	if !validTenantSlug(body.Slug) {
-		respond.Error(w, http.StatusBadRequest,
-			"slug must be 3-31 chars, lowercase alphanumeric with hyphens, starting with a letter (e.g. 'acme-co')")
 		return
 	}
 
@@ -1037,11 +1071,16 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 // Slug check (public)
 // ---------------------------------------------------------------------------
 
-// CheckSlug returns whether a slug is available.
+// CheckSlug returns whether a slug is available. One the platform keeps for
+// itself is not, so the storefront says so while the customer types it.
 func (h *Handler) CheckSlug(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 	if slug == "" {
 		respond.Error(w, http.StatusBadRequest, "slug is required")
+		return
+	}
+	if h.reservedSlug(slug) {
+		respond.OK(w, map[string]bool{"available": false})
 		return
 	}
 	available, err := h.Store.CheckSlugAvailable(r.Context(), slug)

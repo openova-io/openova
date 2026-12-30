@@ -1,32 +1,25 @@
 package orgintake
 
 import (
-	"regexp"
+	"net/http"
 
 	"github.com/openova-io/openova/core/services/shared/orgname"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
-// createSubdomainRE matches RFC 1123 label rules: 1-63 chars, lowercase
-// alphanumerics + hyphens, can't start/end with hyphen.
-var createSubdomainRE = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
-
 // CheckCreateFields judges what the administrator's create says about the new
-// Organization itself: its subdomain, its first owner's address and its name.
-// It returns the error code and the sentence of the 400 answer, or two empty
-// strings when the create may go on.
-func CheckCreateFields(subdomain, email, name string) (code, detail string) {
-	if subdomain == "" {
-		return "subdomain-required", "subdomain is required"
-	}
-	if !createSubdomainRE.MatchString(subdomain) {
-		return "subdomain-invalid",
-			"subdomain must match RFC 1123 label rules (lowercase, alphanumerics + hyphens, 1-63 chars)"
+// Organization itself: its subdomain (the funnel's own rule, reserved names
+// included), its first owner's address and its name. It returns the status and
+// the body of the refusal, or a nil body when the create may go on.
+func CheckCreateFields(subdomain, email, name string) (int, map[string]string) {
+	if status, refusal := intent.RefusedOrganizationSubdomain(subdomain); refusal != nil {
+		return status, refusal
 	}
 	if msg := orgname.CheckAddress(email); msg != "" {
-		return "admin-email-invalid", msg
+		return http.StatusBadRequest, map[string]string{"error": "admin-email-invalid", "detail": msg}
 	}
 	if msg := orgname.Check(name); msg != "" {
-		return "name-invalid", msg
+		return http.StatusBadRequest, map[string]string{"error": "name-invalid", "detail": msg}
 	}
-	return "", ""
+	return 0, nil
 }

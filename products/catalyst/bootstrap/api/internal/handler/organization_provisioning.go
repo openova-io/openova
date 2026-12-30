@@ -742,8 +742,8 @@ func (h *Handler) HandleCreateOrganization(w http.ResponseWriter, r *http.Reques
 	byo := strings.ToLower(strings.TrimSpace(body.BYODomain))
 	parent := strings.ToLower(strings.TrimSpace(body.ParentDomain))
 
-	if code, detail := orgintake.CheckCreateFields(subdomain, email, body.CompanyName); code != "" {
-		writeBadRequest(w, code, detail)
+	if status, refusal := orgintake.CheckCreateFields(subdomain, email, body.CompanyName); refusal != nil {
+		writeJSON(w, status, refusal)
 		return
 	}
 

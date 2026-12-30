@@ -114,7 +114,7 @@ func ownDomainPass(ctx context.Context, h *Handler) owndomain.Pass {
 // validTenantSlug) AND the tenant-service input boundary: a slug becomes the
 // Organization name, the vCluster name, the Keycloak group leaf and the
 // Gitea Org name, so it must be a DNS-/namespace-/repo-safe 3-31 token
-// starting with a letter. orgintake.CheckCreateFields accepts RFC-1123
+// starting with a letter. The Organization funnel (package intent) accepts RFC-1123
 // labels that this rejects (digit-leading, 1-2 chars), so we re-check here
 // and commit no Organization (loud warn, pipeline NOT failed) rather than
 // commit one the org-controller's CEL validation would reject.
