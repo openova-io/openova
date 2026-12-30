@@ -103,6 +103,8 @@ type DeploymentInfo struct {
 	// for, by region id. It is the value of --nodes-requested. It is nil when
 	// the run did not say; checks FND-G03 and CLD-G14 then fail.
 	NodesRequested map[string]int
+	// HoldHours is the value of --hold-hours, 0 when the run did not say.
+	HoldHours int
 	// PreviousDeploymentID is the deployment whose wipe this fire follows, and
 	// PreviousWipeOrphans the number of its resources that the cloud account
 	// still listed after the wipe: the values of --previous-deployment-id and

@@ -70,6 +70,9 @@ on:
         type: choice
         options: ['', one, two]
         default: ''
+      hold_hours:
+        description: "The hours of the pause the flight asked for (releaseAfterHours of its request), as it printed them. Needed with part; empty for an installation without a pause."
+        default: ''
 
 permissions:
   contents: read
@@ -98,11 +101,12 @@ jobs:
           CANDIDATE_ID: ${{ inputs.candidate_id }}
           LABEL: ${{ inputs.env }}
           PART: ${{ inputs.part }}
+          HOLD_HOURS: ${{ inputs.hold_hours }}
         run: |
           set -uo pipefail
           t=$(mktemp -d); trap 'rm -rf -- "$t"' EXIT
           rc=0; alone=false
-          for pair in "deployment_id=$ID" "candidate_id=$CANDIDATE_ID" "env=$LABEL"; do
+          for pair in "deployment_id=$ID" "candidate_id=$CANDIDATE_ID" "env=$LABEL" "hold_hours=$HOLD_HOURS"; do
             name=${pair%%=*}; want=${pair#*=}
             r=0 # the runner's shell stops at a command that fails: every answer of ownci is kept, never left to it
             ownci flight get -store "$OWNCI_FLIGHT_STORE" -run "$FLIGHT_RUN" -name "$name" -to "$t/$name" 2> "$t/err" || r=$?
@@ -165,6 +169,7 @@ jobs:
       discovery: ${{ inputs.discovery }}
       child_walk: ${{ inputs.child_walk }}
       part: ${{ inputs.part }}
+      hold_hours: ${{ inputs.hold_hours }}
       flight_run: ${{ inputs.flight_run }}
       # store 10 + unit 20 + candidate 60 + addresses 60 + outside 10 + live 540 + end 10 = 710 minutes, inside the
       # runner's 12 hours: past them the runner kills the run and the job end would not shred the parent kubeconfig.

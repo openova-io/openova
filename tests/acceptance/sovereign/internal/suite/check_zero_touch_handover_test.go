@@ -181,6 +181,7 @@ type journeyL1Run struct {
 	start    time.Duration
 	trim     int
 	sleepErr error
+	asked    int // the hours of the create request; 0: 14 where the record holds a pause, -1: not told
 }
 
 // journeyL1Exec runs the check the way the runner does, with a limit of four
@@ -191,6 +192,12 @@ func journeyL1Exec(t *testing.T, cc *CheckContext, run journeyL1Run) (*runner, *
 	clock := &journeyL1Clock{t: t, at: journeyL1Created.Add(run.start), after: run.after, err: run.sleepErr}
 	regions := fakeRegions(t)
 	cc.Regions = regions[:len(regions)-run.trim]
+	if run.asked == 0 && strings.HasPrefix(run.scenario, "handover-pause") {
+		run.asked = 14
+	}
+	if cc.Deploy != nil && run.asked > 0 {
+		cc.Deploy.HoldHours = run.asked
+	}
 	c := zeroTouchHandoverCheck{now: clock.now, sleep: clock.sleep, limit: 4 * time.Hour, interval: time.Hour}
 	r := &runner{out: io.Discard, run: &Run{Mode: "run"}}
 	m := &Manifest{Checks: []ManifestCheck{entry(zeroTouchHandoverID, StateExpectedFail)}}
@@ -451,6 +458,12 @@ func TestZeroTouchHandoverCheck_Fails(t *testing.T) {
 			want: []string{"the hand-over ended at 2026-12-02T02:00:01Z, after the deadline 2026-12-02T02:00:00Z"}},
 		"a pause longer than requested": {cc: clean, run: journeyL1Run{scenario: "handover-pause-longer", start: 20 * time.Hour},
 			want: []string{"the recorded pause of 14h0m1s is longer than the 14h0m0s requested"}},
+		"a pause that agrees with its own record and not with the create request": {cc: clean, run: journeyL1Run{scenario: "handover-pause", start: 17 * time.Hour, asked: 8},
+			want: []string{"the status record holds a pause of 14h0m0s for 14 requested hours, and the create request asked for 8"}},
+		"a pause nobody told the run of": {cc: clean, run: journeyL1Run{scenario: "handover-pause", start: 17 * time.Hour, asked: -1},
+			want: []string{"the status record holds a pause of 14h0m0s, and the run names no hours of the create request to hold it against (--hold-hours)"}},
+		"a pause that was asked for and is not recorded": {cc: clean, run: journeyL1Run{scenario: "handover-independent", asked: 14},
+			want: []string{"the create request asked for a pause of 14 hours, and the status record holds none"}},
 		"a pause that was not waited out": {cc: clean, run: journeyL1Run{scenario: "handover-pause-cut-short", start: 3 * time.Hour},
 			want: []string{"the hand-over ended at 2026-12-01T10:15:00Z, before its recorded pause was over at 2026-12-01T23:45:00Z: " +
 				"somebody ended the pause, or the record is not true"}},
@@ -560,6 +573,23 @@ func TestZeroTouchHandoverPause(t *testing.T) {
 		if got != c.want || (err == nil) != (c.err == "") || (err != nil && !strings.Contains(err.Error(), c.err)) {
 			t.Errorf("%s: got %s, %v; want %s, %q", name, got, err, c.want, c.err)
 		}
+	}
+}
+
+// The hours of the create request, and a record that is shorter than them.
+func TestZeroTouchHoldAsRequested(t *testing.T) {
+	for v, want := range map[string]int{"": 0, "1": 1, "24": 24, "0": -1, "25": -1, "14h": -1} {
+		if got, err := parseHoldHours(v); (err != nil) != (want < 0) || (err == nil && got != want) {
+			t.Errorf("--hold-hours %q: got %d, %v; want %d", v, got, err, want)
+		}
+	}
+	short := journeyL1Pause("09:45", map[string]string{zeroTouchHoldUntil: "2026-12-01T20:45:00Z"})
+	if err := zeroTouchHoldAsRequested(short, 14, Evidence{}); err == nil || !strings.Contains(err.Error(), "a pause of 11h0m0s for 14 requested hours") {
+		t.Errorf("a pause shorter than its request: %v", err)
+	}
+	// The hand-over still runs and its pause is not recorded yet: nothing is judged.
+	if err := zeroTouchHoldAsRequested(map[string]string{"phase": "HandedOver"}, 14, Evidence{}); err != nil {
+		t.Errorf("before the pause: %v", err)
 	}
 }
 

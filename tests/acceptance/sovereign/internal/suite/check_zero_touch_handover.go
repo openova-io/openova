@@ -32,7 +32,10 @@ import (
 //     exactly the recorded pause, and by nothing else. The pause is only
 //     subtracted when the record holds all of it (zeroTouchHandoverPause):
 //     one that is longer than the hours requested, one that began before the
-//     create call, or one the hand-over did not wait out fails the step.
+//     create call, or one the hand-over did not wait out fails the step. The
+//     status record is no witness for what was asked: a pause that is not the
+//     hours of the create request (--hold-hours), one that nobody told the run
+//     of, and one that was asked for and not recorded fail the step too.
 //  3. The same record reads cutoverComplete "true".
 //  4. In every region of the run (journey L1 creates two) the hand-over
 //     succeeded. In the primary region each of the six hand-over steps reads
@@ -122,7 +125,11 @@ func (c zeroTouchHandoverCheck) Run(ctx context.Context, cc *CheckContext, rec S
 	checkStep(rec, zeroTouchHandoverID, n, "the Sovereign is Independent within "+c.limit.String()+" of the create call", func(ev Evidence) error {
 		var err error
 		status, err = c.await(ctx, cc.Regions, created, ev)
-		return err
+		asked := 0
+		if cc.Deploy != nil {
+			asked = cc.Deploy.HoldHours
+		}
+		return errors.Join(err, zeroTouchHoldAsRequested(status.data, asked, ev))
 	})
 	n++
 	checkStep(rec, zeroTouchHandoverID, n, "the hand-over chain is complete", func(ev Evidence) error {
@@ -359,6 +366,39 @@ func zeroTouchHandoverPause(data map[string]string) (time.Duration, error) {
 		return 0, fmt.Errorf("the recorded pause of %s is longer than the %s requested", pause, requested)
 	}
 	return pause, nil
+}
+
+// zeroTouchHoldAsRequested holds the pause of the status record data against
+// asked, the hours of the create request (0: it asked for none, or the run was
+// not told). A record that cannot be read whole is zeroTouchHandoverPause's to
+// name; one without a pause is judged once the hand-over has ended.
+func zeroTouchHoldAsRequested(data map[string]string, asked int, ev Evidence) error {
+	pause, err := zeroTouchHandoverPause(data)
+	if err != nil || (pause == 0 && (asked == 0 || data["phase"] != zeroTouchHandoverIndependent)) {
+		return nil
+	}
+	ev["hold_hours_requested"] = asked
+	switch {
+	case asked == 0:
+		return fmt.Errorf("the status record holds a pause of %s, and the run names no hours of the create request to hold it against (--hold-hours)", pause)
+	case pause == 0:
+		return fmt.Errorf("the create request asked for a pause of %d hours, and the status record holds none", asked)
+	case pause != time.Duration(asked)*time.Hour || data[zeroTouchHoldRequested] != strconv.Itoa(asked):
+		return fmt.Errorf("the status record holds a pause of %s for %s requested hours, and the create request asked for %d", pause, data[zeroTouchHoldRequested], asked)
+	}
+	return nil
+}
+
+// parseHoldHours reads the value of --hold-hours; empty is 0.
+func parseHoldHours(v string) (int, error) {
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > zeroTouchHoldMaxHours {
+		return 0, fmt.Errorf("--hold-hours is %q, not a whole number of hours from 1 to %d", v, zeroTouchHoldMaxHours)
+	}
+	return n, nil
 }
 
 // value is key of the last read of the status record.

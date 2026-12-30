@@ -1136,7 +1136,11 @@ now() { date +%s; } # the clock of the wait; the self-test replaces it with a st
 # In part one (ACCEPT_PART=one) it ends in one state more, and complete is not one it can judge:
 #   held         no failedStep, and the cutover recorded its pause before the release (releaseHold.startedAt and
 #                releaseHold.until), whose end is more than PART_ONE_MARGIN_MINUTES ahead; printed as hold_until
-#   halted       the pause is over or ends too soon for part one, or the cutover is complete: nothing is judged
+#   halted       nothing is judged: the pause is over or ends too soon for part one, or the cutover is complete; or the
+#                recorded pause is not the one of the create request (ACCEPT_HOLD_HOURS), cannot be read (the engine
+#                then fails the step: said as the record's own fault, not as the step's), or was not recorded though
+#                the step before the release has succeeded: an older release or parent does not know the request
+#                and lets go at once, so part one must not start.
 # It does not end while failedStep is set and autoRetryStep equals it without the halt: the engine pauses
 # before a repetition (each pass prints "repeating step X, attempt n of m, next at T"). An engine older
 # than SOV-242 has no record and clears failedStep at once when it fires the chain again, so for it a
@@ -1155,18 +1159,33 @@ minutes_until() { # MINUTES from now until the RFC 3339 time $1, rounded down; f
   [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && t="$(date -u -d "$1" +%s 2> /dev/null)" || return 1
   echo $(( (t - $(now)) / 60 ))
 }
-held_state() { # part one: sets CHAIN and CHAIN_STATE when the wait is over for it; $1 cutoverComplete, $2 failedStep
-  local started until left
+held_state() { # part one: sets CHAIN and CHAIN_STATE when the wait is over for it; $1 cutoverComplete, $2 failedStep, $3 currentStep
+  local asked="${ACCEPT_HOLD_HOURS:-}" started until hours pivot release left
+  if [[ ! "$asked" =~ ^([1-9]|1[0-9]|2[0-4])$ ]]; then
+    CHAIN=halted CHAIN_STATE="the hours of the pause in the create request are not given ('$asked'): the recorded pause cannot be held against them"
+    return 0
+  fi
   if [ "$1" = true ]; then
     CHAIN=halted CHAIN_STATE="the cutover is complete: there is no pause left that part one could judge in"
     return 0
   fi
-  [ -z "$2" ] || return 1
-  rk a -n catalyst get configmap self-sovereign-cutover-status -o jsonpath='{.data.releaseHold\.startedAt}|{.data.releaseHold\.until}' || return 1
-  IFS='|' read -r started until <<< "$RK_OUT"
-  [ -n "$started" ] || return 1
-  if ! left="$(minutes_until "$until")"; then
-    CHAIN=halted CHAIN_STATE="the cutover stands in its pause and recorded no readable end of it"
+  rk a -n catalyst get configmap self-sovereign-cutover-status -o jsonpath='{.data.releaseHold\.startedAt}|{.data.releaseHold\.until}|{.data.releaseHold\.requestedHours}|{.data.step\.ownership-pivot\.result}|{.data.step\.parent-release\.result}' || return 1
+  IFS='|' read -r started until hours pivot release <<< "$RK_OUT"
+  if [ -z "$started$until$hours" ]; then
+    [ -z "$2" ] || return 1
+    if [ "$3" != parent-release ] && [ -z "$release" ]; then
+      # The step's success and the record of the pause may be two writes: the record gets the bound of one.
+      [ "$pivot" = success ] || { NO_HOLD_SINCE=""; return 1; }
+      NO_HOLD_SINCE="${NO_HOLD_SINCE:-$(now)}"
+      [ $(( $(now) - NO_HOLD_SINCE )) -ge $(( NO_RECORD_MINUTES * 60 )) ] || return 1
+    fi
+    CHAIN=halted CHAIN_STATE="the create request asked for a pause of $asked hours and the installation recorded none: the parent's access ends at once, and part one does not start"
+  elif ! left="$(minutes_until "$until")" || ! minutes_until "$started" > /dev/null || [[ ! "$hours" =~ ^[0-9]{1,2}$ ]]; then
+    CHAIN=halted CHAIN_STATE="the record of the pause cannot be read (startedAt '$started', until '$until', requestedHours '$hours')${2:+; the cutover failed at step $2}"
+  elif [ -n "$2" ]; then
+    return 1
+  elif [ "$hours" != "$asked" ] || [ $(( $(date -u -d "$until" +%s) - $(date -u -d "$started" +%s) )) != $(( asked * 3600 )) ]; then
+    CHAIN=halted CHAIN_STATE="the recorded pause from $started to $until (requestedHours $hours) is not the $asked hours of the create request"
   elif [ "$left" -le "$PART_ONE_MARGIN_MINUTES" ]; then
     CHAIN=halted CHAIN_STATE="the pause of the cutover ends at $until, too soon: part one ends $PART_ONE_MARGIN_MINUTES minutes before it"
   else
@@ -1174,6 +1193,7 @@ held_state() { # part one: sets CHAIN and CHAIN_STATE when the wait is over for 
     out "hold_until=$until"
   fi
 }
+NO_HOLD_SINCE=""
 live_wait() {
   local r t rc born="" last="nothing was read" step="" step_since=0 norec="" norec_since=0 deadline mins="${GATE_CHAIN_MINUTES:-180}"
   local complete failed current halted again count limit next n once
@@ -1198,7 +1218,7 @@ live_wait() {
          t="$(now)"
          # The step the chain is at (the failed one while one is set), and since when it is read there.
          if [ "${failed:-${current:-none}}" != "$step" ]; then step="${failed:-${current:-none}}"; step_since="$t"; fi
-         if part_one && held_state "$complete" "$failed"; then break; fi
+         if part_one && held_state "$complete" "$failed" "$current"; then break; fi
          if [ "$complete" = true ]; then CHAIN=complete CHAIN_STATE=complete; break; fi
          if [ -n "$failed" ] && [ "$again" = "$failed" ]; then
            norec=""
@@ -1311,6 +1331,7 @@ inner_live() {
   trap '[ -e "$SHARED/probe.go" ] || touch "$SHARED/probe.skip"' EXIT
   # The parent's access has ended when part two judges, so no Job of the parent may be what judges it.
   case "${ACCEPT_PART:-}" in '') unset ACCEPT_PART ;; one) ;; *) die "a Job on the parent judges part one or a whole run, not part '$ACCEPT_PART'" ;; esac
+  [ -n "${ACCEPT_HOLD_HOURS:-}" ] || unset ACCEPT_HOLD_HOURS # as the part: a run without it is today's
   live_wait
   [ "$(chain_plan "$CHAIN" | sed -n 's/^suite=//p')" = true ] || return 0
   # The suite, as scripts/acceptance-sovereign.sh runs it, from the files of the commit under test, with
@@ -1939,35 +1960,57 @@ STUB
   # Part one of an installation with a pause. The stub clock starts at 2025-11-20T00:53:20Z.
   held() { # held CASE STATE SUITE(yes/no) RESULT CHAIN_STATE: a case of part one on chain.seq and the pause in the file hold
     local f="$T/st-$1.out" inputs="${inputs/ACCEPT_REPO_ROOT/ACCEPT_PART ACCEPT_REPO_ROOT}"
-    export ACCEPT_PART=one; state "$1" '' 30; unset ACCEPT_PART
+    inputs="${inputs/ACCEPT_KUBECONFIG_A/ACCEPT_HOLD_HOURS ACCEPT_KUBECONFIG_A}"
+    export ACCEPT_PART=one ACCEPT_HOLD_HOURS="${ASKED-15}"; state "$1" '' 30; unset ACCEPT_PART ACCEPT_HOLD_HOURS
     if [ "$3" = yes ]; then grep -qx "suite:$inputs" "$f" || return 1; else ! grep -q '^suite:' "$f" || return 1; fi
     grep -qx "GATE-OUTPUT chain_state=$5" "$f" \
       && [ "$(sed -n 's/^plan://p' "$f" | tr '\n' ' ')" = "state=$2 suite=$([ "$3" = yes ] && echo true || echo false) commit=false result=$4 " ]
   }
   { rep 3 '||upstream-flip|||||'; rep 30 '||ownership-pivot|||||'; } > "$T/chain.seq"
-  printf '2025-11-20T01:00:00Z|2025-11-20T16:00:00Z' > "$T/hold"
+  printf '2025-11-20T01:00:00Z|2025-11-20T16:00:00Z|15|success|' > "$T/hold"
   held held held yes PARTIAL 'the cutover stands in its pause until 2025-11-20T16:00:00Z' && grep -qx 'GATE-OUTPUT hold_until=2025-11-20T16:00:00Z' "$T/st-held.out"
   ok $? "part one: the wait ends in the pause of the cutover, the suite runs, and nothing is committed"
   state wholeheld '' 5
   ran wholeheld yes not-ended false NOT-MEASURED 'not ended at step ownership-pivot after 5 minutes (read at that step for the last 1 minutes)' \
     && [ "$(calls_of releaseHold)" = 0 ]
   ok $? "without a part the pause is not read: the wait, the suite's inputs and the plan are those of a whole run"
-  printf '2025-11-20T01:00:00Z|2025-11-20T03:30:00Z' > "$T/hold"
+  printf '2025-11-19T12:30:00Z|2025-11-20T03:30:00Z|15|success|' > "$T/hold"
   held late halted no NOT-MEASURED 'the pause of the cutover ends at 2025-11-20T03:30:00Z, too soon: part one ends 180 minutes before it'
   ok $? "part one: a pause that ends within three hours halts the run: no suite, nothing committed"
-  printf '2025-11-20T01:00:00Z|soon' > "$T/hold"
-  held badhold halted no NOT-MEASURED 'the cutover stands in its pause and recorded no readable end of it'
+  printf '2025-11-20T01:00:00Z|soon|15|success|' > "$T/hold"
+  held badhold halted no NOT-MEASURED "the record of the pause cannot be read (startedAt '2025-11-20T01:00:00Z', until 'soon', requestedHours '15')"
   ok $? "part one: a pause without a readable end halts the run"
+  printf '|2025-11-20T16:00:00Z|15|success|' > "$T/hold"
+  held nostart halted no NOT-MEASURED "the record of the pause cannot be read (startedAt '', until '2025-11-20T16:00:00Z', requestedHours '15')"
+  ok $? "part one: a pause without its start halts the run"
+  printf '2025-11-20T01:00:00Z|2025-11-20T15:00:00Z|14|success|' > "$T/hold"
+  held shorter halted no NOT-MEASURED 'the recorded pause from 2025-11-20T01:00:00Z to 2025-11-20T15:00:00Z (requestedHours 14) is not the 15 hours of the create request'
+  ok $? "part one: a pause whose record agrees with itself and not with the create request halts the run"
+  printf '2025-11-20T01:00:00Z|2025-11-20T20:00:00Z|15|success|' > "$T/hold"
+  held longer halted no NOT-MEASURED 'the recorded pause from 2025-11-20T01:00:00Z to 2025-11-20T20:00:00Z (requestedHours 15) is not the 15 hours of the create request'
+  ok $? "part one: a pause that lasts longer than the create request asked for halts the run"
+  ASKED="" held unasked halted no NOT-MEASURED "the hours of the pause in the create request are not given (''): the recorded pause cannot be held against them"
+  ok $? "part one: without the hours of the create request nothing is judged"
+  printf '||||' > "$T/hold"; echo '||parent-release|||||' > "$T/chain.seq"
+  held ignored halted no NOT-MEASURED "the create request asked for a pause of 15 hours and the installation recorded none: the parent's access ends at once, and part one does not start"
+  ok $? "part one: a cutover at the release without a recorded pause (the request was not known to it) is not judged"
+  printf '|||success|' > "$T/hold"; rep 30 '||ownership-pivot|||||' > "$T/chain.seq"
+  held forgotten halted no NOT-MEASURED "the create request asked for a pause of 15 hours and the installation recorded none: the parent's access ends at once, and part one does not start" \
+    && [ "$(lines forgotten 'not ended, current step: ownership-pivot')" = 5 ]
+  ok $? "part one: a pause not recorded for five minutes after the step before the release halts the run"
   : > "$T/hold"
   held nohold not-ended no NOT-MEASURED 'not ended at step ownership-pivot after 30 minutes (read at that step for the last 26 minutes)'
   ok $? "part one: a cutover that never reaches its pause is not judged"
   echo 'true||egress-block-test|||||' > "$T/chain.seq"
-  printf '2025-11-20T01:00:00Z|2025-11-20T16:00:00Z' > "$T/hold"
+  printf '2025-11-20T01:00:00Z|2025-11-20T16:00:00Z|15|success|' > "$T/hold"
   held passed halted no NOT-MEASURED 'the cutover is complete: there is no pause left that part one could judge in'
   ok $? "part one: a complete cutover is not judged as part one, and its record would not be committed"
   echo '|ownership-pivot|ownership-pivot|true|ownership-pivot|3|3|' > "$T/chain.seq"
   held failedhold halted no NOT-MEASURED 'failed at step ownership-pivot after 4 attempts'
   ok $? "part one: a failed step wins over a recorded pause"
+  echo '|parent-release|parent-release|||||' > "$T/chain.seq"; printf 'x|y|15|success|failed' > "$T/hold"
+  held failedrecord halted no NOT-MEASURED "the record of the pause cannot be read (startedAt 'x', until 'y', requestedHours '15'); the cutover failed at step parent-release"
+  ok $? "part one: a step that failed because the record of the pause cannot be read is said as that, and is no pause"
   rm -f "$T/hold"
   [ "$(cmd_plan held | tr '\n' ' ')" = "state=held suite=false commit=false result=NOT-MEASURED " ] \
     && [ "$(ACCEPT_PART=one GATE_DISCOVERY=true cmd_plan held | tr '\n' ' ')" = "state=held suite=true commit=false result=NOT-MEASURED discovery=true " ] \
@@ -2164,8 +2207,9 @@ STUB
   # the environment of the whole job live, so every plan of the job and the Job on the parent see the same value.
   [ "$(awk '$0 == "      discovery:" {f = 1; n++; next} f && !/^        / {f = 0} f && ($0 == "        type: boolean" || $0 == "        default: false") {c++} END {print n + 0 "/" c + 0}' "$wf")" = 2/4 ] \
     && [ "$(awk '$0 == "  live:" {j = 1; next} j && /^  [^ ]/ {exit} j && $0 == "    env:" {e = 1; next} e && !/^      / {e = 0} e' "$wf")" = "      GATE_DISCOVERY: \${{ inputs.discovery == true }}
-      ACCEPT_PART: \${{ inputs.part }} # empty (a whole run) or one: read by gate-parent-job.sh and the suite" ]
-  ok $? "workflow: the input discovery (boolean, default false) is GATE_DISCOVERY of the whole job live, and the part its ACCEPT_PART"
+      ACCEPT_PART: \${{ inputs.part }} # empty (a whole run) or one: read by gate-parent-job.sh and the suite" ] \
+    && [ "$(grep -c -F 'ACCEPT_HOLD_HOURS: ${{ inputs.hold_hours }}' "$REPO_ROOT/.github/workflows/foundation-gate.yaml")" = 2 ]
+  ok $? "workflow: the input discovery (boolean, default false) is GATE_DISCOVERY of the whole job live, the part its ACCEPT_PART, and both parts get the hours of the create request"
   # Part two commits on the plan of a complete cutover alone, after the record is valid and carries part one on;
   # part one never reaches the step that offers a record to the commit; no job of part one runs in part two.
   v="$(awk -v n='      - name: "Part two: the one record is valid and carries part one on"' '$0 == n {f = 1; next} f && /^      - / {exit} f' "$wf")"

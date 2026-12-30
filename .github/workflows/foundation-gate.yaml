@@ -163,6 +163,9 @@ on:
         type: choice
         options: ['', one, two]
         default: ''
+      hold_hours:
+        description: "The hours of the pause the create request asked for (releaseAfterHours). Needed with part. Empty: none was asked for, and a recorded pause fails check SOV-G02."
+        default: ''
       flight_run:
         description: The run the flight store belongs to that keeps the partial record between the two parts. Needed with part.
         default: ''
@@ -205,6 +208,9 @@ on:
         type: boolean
         default: false
       part:
+        type: string
+        default: ''
+      hold_hours:
         type: string
         default: ''
       flight_run:
@@ -630,6 +636,7 @@ jobs:
     env:
       GATE_DISCOVERY: ${{ inputs.discovery == true }}
       ACCEPT_PART: ${{ inputs.part }} # empty (a whole run) or one: read by gate-parent-job.sh and the suite
+      ACCEPT_HOLD_HOURS: ${{ inputs.hold_hours }} # the pause the create request asked for: the recorded one must be it
     # 330 minutes for the wait of the hand-over chain, the suite and the steps after it, plus 750 for
     # the worst case of gate check SOV-G15, the child walk, from its own budgets (check_child_walk.go,
     # two regions): 45 for mothership mode, 40 for the egress policy and its probe, 240 until the child
@@ -1427,6 +1434,7 @@ jobs:
     environment: gate
     env:
       ACCEPT_PART: two
+      ACCEPT_HOLD_HOURS: ${{ inputs.hold_hours }}
     # The wait of the suite for the end of the cutover (ACCEPT_CHAIN_WAIT, 7 hours) and two hours for its checks.
     timeout-minutes: ${{ inputs.live_minutes || 540 }}
     concurrency: # the group of the job live: one run per Sovereign

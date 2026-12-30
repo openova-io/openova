@@ -630,8 +630,11 @@ jobs:
           # is the one of the request this flight fired with.
           part=""; [ "$(jq -r '.releaseAfterHours // 0' <<< "$TRAIN_PROVISION_REQUEST")" = 0 ] || part=one
           put part "$part"
+          # The hours this flight sent, not what the installation says of them: the gate holds its record against them.
+          HOURS=""; [ -z "$part" ] || HOURS="$(jq -r '.releaseAfterHours' <<< "$TRAIN_PROVISION_REQUEST")"
+          put hold_hours "$HOURS"
           { echo "### The gate of this flight: a separate dispatch"; echo '```'
-            echo "sh scripts/ci-runner/run-push.sh -dispatch release-gate.yaml flight_run=$OWNCI_FLIGHT_RUN env=$LABEL deployment_id=$ID candidate_id=$CANDIDATE_ID previous_deployment_id=$PREV_ID previous_wipe_orphans='$LEFTOVERS' preflight='$PREFLIGHT' nodes_requested='$NODES' providers_requested='$PROVIDERS' capabilities='$CAPS' part=$part"
+            echo "sh scripts/ci-runner/run-push.sh -dispatch release-gate.yaml flight_run=$OWNCI_FLIGHT_RUN env=$LABEL deployment_id=$ID candidate_id=$CANDIDATE_ID previous_deployment_id=$PREV_ID previous_wipe_orphans='$LEFTOVERS' preflight='$PREFLIGHT' nodes_requested='$NODES' providers_requested='$PROVIDERS' capabilities='$CAPS' part=$part hold_hours=$HOURS"
             [ -z "$part" ] || echo "# once part one is sealed, from 4 hours before the end of the pause on: the same line with part=two"
             echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 

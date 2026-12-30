@@ -224,6 +224,8 @@ The cutover of an installation ends by deleting the parent's access to it. What 
 | What the run says | Meaning | Then |
 |---|---|---|
 | `NOT MEASURED`, part one: the pause is over, ends within three hours, or the cutover is complete | part one came too late | this installation is not judged: the next flight |
+| `NOT MEASURED`, part one: the installation recorded no pause | the parent or the release does not know `releaseAfterHours`: the parent lets go at once, and part one did not start | the same; first bring the parent and the release to one that knows it |
+| `NOT MEASURED`, part one: the recorded pause is not the hours of the create request, or its record cannot be read | the installation does not do what it was asked; with an unreadable record its cutover fails at the release | read the record `releaseHold.*` in the status ConfigMap; a fault of the product |
 | `NOT MEASURED`, part one ended too late | it ran into the three hours before the end of the pause; nothing is kept | the same |
 | `NOT MEASURED`, part one: failed or halted at a step, or not ended | the cutover never reached its pause | read the step's log; the installation is a failed one |
 | `NOT MEASURED`, part two: `failed`, `halted` or `not-ended` | the cutover did not end complete after the pause | the same |
