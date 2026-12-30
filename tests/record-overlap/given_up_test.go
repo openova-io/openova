@@ -2,6 +2,7 @@ package recordoverlap
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
@@ -158,5 +160,76 @@ func TestTheAnnouncementOutlivesItsCaller(t *testing.T) {
 	if o.Status != launched || b.created[o.ID] != 1 || o.AnnounceBy != nil {
 		t.Errorf("status %q, announced %d times, still to be announced by %v, want %q, once and noted",
 			o.Status, b.created[o.ID], o.AnnounceBy, launched)
+	}
+}
+
+// noBroker is a broker that is not reached.
+type noBroker struct{}
+
+func (noBroker) Publish(context.Context, string, *events.Event) error { return errors.New("no broker") }
+func (noBroker) Close()                                               {}
+
+// The order was given up, then launched while the broker was away: the launch is
+// taken back, and the next one still needs a mark, or it starts no workflow.
+func TestALaunchThatIsTakenBackStaysGivenUp(t *testing.T) {
+	s := store.New(client, newDatabase(t))
+	o := givenUp(t, s)
+	settle(context.Background(), &handlers.Handler{Store: s, Producer: noBroker{}}, o.ID)
+	if o = read(t, s, o.ID); o.Status != unpaid || !o.LaunchGivenUp {
+		t.Errorf("taken back: %q, given up %v, want %q with the mark", o.Status, o.LaunchGivenUp, unpaid)
+	}
+	b := &broker{created: map[string]int{}}
+	settle(context.Background(), &handlers.Handler{Store: s, Producer: b}, o.ID)
+	if o = read(t, s, o.ID); o.Status != launched || o.LaunchRun == "" || b.created[o.ID] != 1 {
+		t.Errorf("launched: %q, mark %q, announced %d times, want %q with a mark, once", o.Status, o.LaunchRun, b.created[o.ID], launched)
+	}
+}
+
+// The end of a launch removes that it was given up, also when the note that it
+// is announced was lost.
+func TestTheEndOfALaunchRemovesThatItWasGivenUp(t *testing.T) {
+	ctx := context.Background()
+	s := store.New(client, newDatabase(t))
+	o := givenUp(t, s)
+	l, err := s.LaunchTenant(ctx, o.ID, unpaid, launched, "", store.Commerce{})
+	must(t, err)
+	done, err := s.EndLaunch(ctx, o.ID, launched, l.LaunchRun, active, "")
+	must(t, err)
+	if o = read(t, s, o.ID); !done || o.Status != active || o.LaunchGivenUp {
+		t.Errorf("ended %v: %q, given up %v, want %q without the mark", done, o.Status, o.LaunchGivenUp, active)
+	}
+}
+
+// A launch that was written and not announced is announced with what was paid,
+// also when the record was changed in between. Before its time nobody takes it
+// over and nothing is written.
+func TestAnAnnouncementIsTakenOverWithWhatWasPaid(t *testing.T) {
+	ctx := context.Background()
+	name := newDatabase(t)
+	s := store.New(client, name)
+	o := newOrganization(t, s, unpaid)
+	paid := store.Commerce{PlanID: "s", OrderID: "order-1", Cart: &store.Cart{Apps: []string{paidApp}}}
+	_, err := s.LaunchTenant(ctx, o.ID, unpaid, launched, "", paid)
+	must(t, err)
+	set := func(fields bson.D) {
+		_, err := client.Database(name).Collection("tenants").UpdateByID(ctx, o.ID, bson.D{{Key: "$set", Value: fields}})
+		must(t, err)
+	}
+	set(bson.D{{Key: "plan_id", Value: "xl"}, {Key: "apps", Value: []string{paidApp, unpaidApp}}})
+	paid.Cart = &store.Cart{}
+	if l, err := s.TakeOverAnnouncement(ctx, o.ID, launched, paid); err != nil || l != nil {
+		t.Fatalf("before its time: %v, %v, want nothing", l, err)
+	}
+	if o = read(t, s, o.ID); o.PlanID != "xl" {
+		t.Errorf("before its time the plan became %q", o.PlanID)
+	}
+	set(bson.D{{Key: "announce_by", Value: time.Now().Add(-time.Second)}})
+	l, err := s.TakeOverAnnouncement(ctx, o.ID, launched, paid)
+	must(t, err)
+	o = read(t, s, o.ID)
+	for what, got := range map[string]*store.Tenant{"the caller": l, "the record": o} {
+		if got == nil || got.PlanID != "s" || len(got.Apps) != 2 || got.AnnounceBy == nil || !got.AnnounceBy.After(time.Now()) {
+			t.Errorf("%s has %+v, want plan s, both applications and a new time to announce", what, got)
+		}
 	}
 }
