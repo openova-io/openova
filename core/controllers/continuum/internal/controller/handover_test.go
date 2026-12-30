@@ -44,7 +44,7 @@ func (o oldStore) Read(ctx context.Context, r Repo, p string) ([]byte, string, b
 		return nil, "", false, err
 	}
 	l.HandedOver = oldMark
-	if l.Transition != nil && l.Transition.To == regionA {
+	if l.Transition != nil && l.Transition.To == regionA && !l.IsHandOverMark() {
 		l.Transition.Outcome = ""
 	}
 	b, err := l.Marshal()
@@ -110,7 +110,8 @@ func newHandOverWorld(t *testing.T, aOld, bOld, bFirst bool) *handOverWorld {
 }
 
 // rounds ticks both regions n times. A promotion without the demotion token
-// is the end of the test: both regions are reachable in every one of them.
+// is the end of the test: both regions are reachable in every one of them. So
+// are two files that each name their own region.
 func (w *handOverWorld) rounds(t *testing.T, n int) {
 	t.Helper()
 	for i := 0; i < n; i++ {
@@ -120,6 +121,9 @@ func (w *handOverWorld) rounds(t *testing.T, n int) {
 			}
 			if f := w.s.fields(regionB); f.Primary == regionB && f.PromotionToken == "" {
 				t.Fatalf("round %d: %s named B primary without a demotion token while A's database runs as primary=%v\n%s", i, c.Region, w.s.dbs[regionA].primary, strings.Join(w.store.commits, "\n"))
+			}
+			if w.s.fields(regionA).Primary == regionA && w.s.fields(regionB).Primary == regionB {
+				t.Fatalf("round %d: both files name their own region as the primary\n%s", i, strings.Join(w.store.commits, "\n"))
 			}
 		}
 		w.s.step(t)
@@ -163,10 +167,10 @@ func TestHandOver_AMoveDuringTheUpgradeKeepsItsToken(t *testing.T) {
 			inFlight(t, w)
 		}},
 		{"both after, marked, no lease branch", false, false, 0, func(t *testing.T, w *handOverWorld) {
-			w.store.files[mainLease] = leaseBody(t, transition.HandOverMark("", movedBefore.Transition, w.clock))
+			w.store.files[mainLease] = leaseBody(t, transition.HandOverMark("", w.clock))
 		}},
 		{"A after, B before, marked", false, true, 0, func(t *testing.T, w *handOverWorld) {
-			w.store.files[mainLease] = leaseBody(t, transition.HandOverMark("", movedBefore.Transition, w.clock))
+			w.store.files[mainLease] = leaseBody(t, transition.HandOverMark("", w.clock))
 			w.store.files[branchLease] = leaseBody(t, movedBefore)
 		}},
 	} {
@@ -202,7 +206,7 @@ func TestHandOver_AMoveDuringTheUpgradeKeepsItsToken(t *testing.T) {
 // middle of a move or while the target does not answer: nothing is committed,
 // and the condition and one log line say why.
 func TestHandOver_WithoutALeaseOnTheBranchAnUnexplainedStateStandsStill(t *testing.T) {
-	mark := transition.HandOverMark("acme--dr-wp", movedBefore.Transition, handOverClock)
+	mark := transition.HandOverMark("acme--dr-wp", handOverClock)
 	behind := held(regionA, handOverClock, record(regionA, regionB, transition.OutcomeTransitioning))
 	behind.HandedOver = oldMark
 	branchOf := func(l transition.LeaseFile) func(*testing.T, *handOverWorld) {
@@ -340,5 +344,132 @@ func TestHandOver_WaitsForAHeldLeaseAndIsOneCommitOnMain(t *testing.T) {
 	}
 	if l, err := transition.ParseLease(data); err != nil || l.Holder != regionB || l.HandedOver == "" || !l.Transition.InFlight() {
 		t.Fatalf("lease on the lease branch = %+v (%v), want region B's move under the mark", l, err)
+	}
+}
+
+// After a rollback the earlier version stands still on the mark. It must say
+// so, and not report the outcome of the move before the hand-over.
+func TestHandOver_AfterARollbackAMoveThatDoesNotStartIsNotHealthy(t *testing.T) {
+	w := newHandOverWorld(t, false, true, false)
+	w.store.files[mainLease] = leaseBody(t, movedBefore)
+	if err := w.order[0].Reconcile(context.Background()); err != nil { // writes the mark
+		t.Fatal(err)
+	}
+	w.order = w.order[1:]
+	w.rounds(t, 5)
+	if c := conditionOf(t, w.order[0], "Ready"); w.commitsOn(mainLease) != 1 || c["status"] != "False" || c["reason"] != "Transitioning" {
+		t.Fatalf("want the mark and Ready=False Transitioning in the earlier version, got %v\n%s", c, strings.Join(w.store.commits, "\n"))
+	}
+}
+
+// A move that was in flight on main at the upgrade and never ends: setting the
+// Primary back ends it, and the next move hands the lease over.
+func TestHandOver_AStuckMoveOnMainEndsWhenThePrimaryIsSetBack(t *testing.T) {
+	w := newHandOverWorld(t, false, false, false)
+	w.store.files[mainLease] = leaseBody(t, held(regionA, w.clock, record(regionA, regionB, transition.OutcomeTransitioning)))
+	w.store.files[regionfile.AppPath(regionA, "wp")] = regionFile(t, regionA, regionB, regionB)
+	for i := 0; i < 360; i++ { // an hour in which Flux applies nothing
+		for _, c := range w.order {
+			if err := c.Reconcile(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.clock = w.clock.Add(10 * time.Second)
+	}
+	if c := conditionOf(t, w.order[0], "Ready"); c["reason"] != "TransitionFailed" || w.commitsOn(mainLease) < 100 {
+		t.Fatalf("want a Failed move that renews on main, got %d commits and %v", w.commitsOn(mainLease), c)
+	}
+	want := func(desired string) {
+		for _, r := range []string{regionA, regionB} {
+			w.store.files[regionfile.AppPath(r, "wp")] = regionFile(t, r, w.s.fields(r).Primary, desired)
+		}
+	}
+	want(regionA)
+	w.rounds(t, 10)
+	n := w.commitsOn(mainLease)
+	w.rounds(t, 10)
+	if c := conditionOf(t, w.order[0], "Ready"); c["status"] != "True" || w.commitsOn(mainLease) != n || !w.s.dbs[regionA].primary {
+		t.Fatalf("the move did not end: %v", c)
+	}
+	want(regionB)
+	w.rounds(t, 40)
+	if w.commitsOn(mainLease) != n+1 || w.s.dbs[regionB].lastProm != "tok-"+regionA {
+		t.Fatalf("want one more commit on main, the mark, and the move made: %d, %+v", w.commitsOn(mainLease)-n, w.s.dbs[regionB])
+	}
+}
+
+// oldMove is a move A to B of long ago, with the steps it had finished.
+func oldMove(outcome string, loss bool, done ...string) *transition.Record {
+	r := record(regionA, regionB, outcome)
+	r.LossMode = loss
+	if !loss {
+		r.Tokens = map[string]string{"acme/wp": "tok-of-long-ago"}
+	}
+	for _, ph := range done {
+		r.Activity = append(r.Activity, transition.Activity{ID: ph + "-acme-wp", Phase: ph, Member: "wp", State: transition.StateSucceeded, StartedAt: oldMark, FinishedAt: oldMark})
+	}
+	return r
+}
+
+// Region A is the Primary again and is lost again. A finished move away from
+// it, of an earlier loss, is no answer to this one: the survivor promotes.
+func TestHandOver_ANewLossIsNotAnsweredWithTheRecordOfAnEarlierOne(t *testing.T) {
+	mark := transition.HandOverMark("acme--dr-wp", handOverClock)
+	for name, prep := range map[string]func(*handOverWorld){
+		"in the mark, the branch lost": func(w *handOverWorld) {
+			m := mark
+			m.Transition = oldMove(transition.OutcomeConverged, true, transition.Phases...)
+			w.store.files[mainLease] = leaseBody(t, m)
+		},
+		"on the branch, put back": func(w *handOverWorld) {
+			w.store.files[mainLease] = leaseBody(t, mark)
+			w.store.files[branchLease] = leaseBody(t, transition.LeaseFile{TTLSeconds: 60, HandedOver: mark.RenewedAt,
+				Transition: oldMove(transition.OutcomeConverged, true, transition.Phases...)})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newHandOverWorld(t, false, false, true)
+			for _, r := range []string{regionA, regionB} {
+				w.store.files[regionfile.AppPath(r, "wp")] = regionFile(t, r, regionA, regionA)
+			}
+			prep(w)
+			b := w.order[0]
+			b.PromotedFrom = func() string { return regionA }
+			w.s.down[regionA] = true
+			for i := 0; i < 60; i++ {
+				if err := b.Reconcile(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				w.s.step(t)
+				w.clock = w.clock.Add(10 * time.Second)
+			}
+			if !w.s.dbs[regionB].primary {
+				t.Fatalf("the survivor was not promoted; Ready = %v", conditionOf(t, b, "Ready"))
+			}
+		})
+	}
+}
+
+// An unfinished move whose first step is done, while the files and databases
+// say A again. It is not followed: the move is made anew, with a new token.
+func TestHandOver_AnOutdatedRecordNeverMakesTwoPrimaries(t *testing.T) {
+	for name, onBranch := range map[string]bool{"the branch put back": true, "deleted in the move, installed again": false} {
+		for _, loss := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: "/planned", true: "/loss"}[loss], func(t *testing.T) {
+				w := newHandOverWorld(t, false, false, false)
+				l := held(regionA, handOverClock.Add(-time.Hour), oldMove(transition.OutcomeTransitioning, loss, transition.PhaseTrafficOff))
+				key := mainLease
+				if onBranch {
+					mark := transition.HandOverMark("acme--dr-wp", handOverClock.Add(-2*time.Hour))
+					w.store.files[mainLease] = leaseBody(t, mark)
+					l.HandedOver, key = mark.RenewedAt, branchLease
+				}
+				w.store.files[key] = leaseBody(t, l)
+				w.rounds(t, 40)
+				if w.s.dbs[regionA].primary || w.s.dbs[regionB].lastProm != "tok-"+regionA {
+					t.Fatalf("the move was not made with a new token: A=%+v B=%+v", w.s.dbs[regionA], w.s.dbs[regionB])
+				}
+			})
+		}
 	}
 }

@@ -91,6 +91,40 @@ func lost(v View, region string, p Policy) (bool, time.Duration) {
 	return d > p.RegionLoss, d
 }
 
+// outdated says why rec is a record of an earlier state of the group, or "".
+// It is one when the lease was put back to an older state, or when the
+// Application was deleted during a move and installed again under its name.
+//
+// The first step of a move names the new primary in the old primary's file,
+// and finished steps are not looked at again. A file that names its own region
+// after that step would be a second primary once the move promotes, so the
+// record is not followed: Plan starts from the files instead, with a new
+// demotion token, or is Blocked when they disagree.
+func outdated(g Group, rec *Record, v View) string {
+	if rec == nil || !rec.InFlight() && !rec.LossMode {
+		return "" // a finished planned move decides nothing
+	}
+	trafficOff := map[string]bool{}
+	for _, a := range rec.Activity {
+		trafficOff[a.ID] = a.State == StateSucceeded
+	}
+	for _, m := range g.Members {
+		if !trafficOff[step{PhaseTrafficOff, m}.id()] {
+			continue
+		}
+		for _, r := range m.Regions {
+			f := v.Files[m.Key()][r]
+			if r == rec.To || !f.Exists {
+				continue
+			}
+			if p := f.Fields.Primary; p == r || r == rec.From && p != rec.To {
+				return fmt.Sprintf("it had moved %s off %s, but the file of %s names %q as the primary", m.App, rec.From, r, p)
+			}
+		}
+	}
+	return ""
+}
+
 // Plan evaluates one group. rec is the persisted record of the group's
 // current or last transition (nil when none was ever started).
 func Plan(g Group, rec *Record, v View, p Policy) Result {
@@ -142,7 +176,16 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 		return res
 	}
 
-	// 3. Which transition (if any) applies.
+	// 3. Which transition (if any) applies. A record that the files have left
+	// behind is none: the files say where the writer is.
+	unexplained := "no transition record explains it"
+	if rec != nil {
+		unexplained = fmt.Sprintf("the last recorded move (%s) is finished and does not explain it", rec.ID)
+	}
+	if why := outdated(g, rec, v); why != "" {
+		unexplained = fmt.Sprintf("the recorded move (%s) is of an earlier state: %s", rec.ID, why)
+		rec = nil
+	}
 	desiredLost, _ := lost(v, desired, p)
 	inFlight := rec.InFlight()
 	switch {
@@ -179,15 +222,15 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 		}
 	default:
 		from := committed
-		if from == "" && rec != nil && !inFlight {
+		if from == "" && !inFlight {
 			// A finished move left every file on one primary, so it does not
 			// say where the writer is now: a move it knows nothing of is
 			// under way. Taking its From would promote without a token.
 			res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
-			res.Message = fmt.Sprintf("region files disagree on the primary, but the last recorded move (%s) is finished and does not explain it: a move without a record is under way or was cut off. Nothing is committed. Find the region whose database is the running primary and name it in every region file in Git", rec.ID)
+			res.Message = fmt.Sprintf("region files disagree on the primary, and %s. Nothing is committed. Find the region whose database is the running primary and name it in every region file in Git; the move then starts from there", unexplained)
 			return res
 		}
-		if from == "" && rec != nil {
+		if from == "" {
 			// A previous transition was re-targeted mid-way: its data-primary
 			// commit decides where the writer is now.
 			from = rec.From
@@ -197,11 +240,6 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 					break
 				}
 			}
-		}
-		if from == "" {
-			res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
-			res.Message = "region files disagree on the primary and no transition record explains it — fix the files in Git"
-			return res
 		}
 		// from == desired (re-targeted back to where the writer still is):
 		// traffic-off is a no-op and the remaining cells re-commit every

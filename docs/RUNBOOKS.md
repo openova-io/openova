@@ -2519,6 +2519,18 @@ Required pattern: lease-based failover with cloud-witness. DMZ data plane over p
 
 In the middle of a move do not delete the mark: the earlier version does not see the record and the demotion token of that move. Install the newer version again, let the move finish, then roll back. A later upgrade hands the lease over again; the lease that the branch still holds from before is ignored.
 
+**A move that is stuck and still renews on `main`.** A move that was already running at the upgrade keeps its lease on `main` until it ends. If it does not end, each renewal (about two a minute, also when the move is Failed) is a commit on `main`, and the other changes of that Organization wait. You see that it is this when all three hold:
+
+1. The Continuum of the group is not Ready with the reason `TransitionFailed` or `Transitioning` for longer than its phase timeout.
+2. In the Organization's repository, the history of `continuum/transitions/<group>.yaml` on `main` grows by commits `continuum(<region>): <group> — ...`, and the file's `holder` is a region, not `moved-to-continuum-leases`.
+3. The Kustomization of the Organization's intent waits for its dependency.
+
+First read the condition's message: it names the step and what it waits for. To end the move, set the Primary in the placement back to the region that the file names under `transition.from`. Continuum then names that region in every region file again and the lease is released; the next move uses the lease branch. This is for a move whose new region is not promoted yet (its region file does not name itself). After the promotion, setting the Primary back is a move of its own, with its own demotion token.
+
+**A region is lost during the upgrade.** A surviving region that still runs the earlier version does not promote a group that carries the mark, also when the policy allows it. Upgrade Continuum in the surviving region: it then reads the lease branch and acts by the group's policy. Do not delete the mark for this while any region runs the newer version.
+
+**Blocked, "region files disagree on the primary".** Continuum promotes nothing, because the files do not say where the writer is; the message names the recorded move that does not explain them. One cause is a lease branch put back to an older state. Find the region whose database is the running primary and name it in every region file on `main`: that ends the state, and a move that is still wanted starts from there.
+
 ### 6.3 cnpg-pair Blueprint (PR #2071)
 
 `bp-cnpg-pair` ships two independent CNPG clusters across two regions over Cilium ClusterMesh, with synchronous replication (`remote_apply`). Cross-region pairing via `ReplicaCluster` over ClusterMesh. CRD: `cnpgpair.dr.openova.io/v1` in `products/catalyst/chart/crds/cnpgpair.yaml`.

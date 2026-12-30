@@ -63,20 +63,14 @@ func (c *Controller) readLease(ctx context.Context, repo Repo, path string) (gro
 	if lease.HandedOver == mark.RenewedAt {
 		return lease, nil
 	}
-	// The history of the mark, if it is finished: whatever its age, Plan
-	// takes nothing from it that would move a Primary.
-	last := mark.Transition
-	if last.InFlight() {
-		last = nil
-	}
-	lease.LeaseFile = transition.LeaseFile{Group: mark.Group, Transition: last, HandedOver: mark.RenewedAt}
+	lease.LeaseFile = transition.LeaseFile{Group: mark.Group, HandedOver: mark.RenewedAt}
 	lease.unwritten = true
 	return lease, nil
 }
 
 // handOver writes the mark. The move starts in the tick that reads it back.
 func (c *Controller) handOver(ctx context.Context, members []member, st groupStatus, held groupLease, path string) error {
-	mark := transition.HandOverMark(st.group, held.Transition, c.now())
+	mark := transition.HandOverMark(st.group, c.now())
 	body, err := mark.Marshal()
 	if err != nil {
 		return err

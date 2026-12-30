@@ -150,7 +150,7 @@ func newHoldWorld(t *testing.T, extraB ...runtime.Object) *holdWorld {
 	w := &holdWorld{store: newFakeStore(), clock: time.Date(2026, 11, 21, 18, 15, 0, 0, time.UTC)}
 	w.store.files[regionfile.AppPath(regionA, "wp")] = regionFile(t, regionA, regionA, regionB)
 	w.store.files[regionfile.AppPath(regionB, "wp")] = regionFile(t, regionB, regionA, regionB)
-	w.store.files[mainLease] = leaseBody(t, transition.HandOverMark("", nil, w.clock)) // the group moved before
+	w.store.files[mainLease] = leaseBody(t, transition.HandOverMark("", w.clock)) // the group moved before
 	w.s = &sim{store: w.store, dbs: map[string]*liveDB{regionA: {primary: true}, regionB: {}}, down: map[string]bool{}}
 	b := extraB
 	if len(b) == 0 {

@@ -68,13 +68,11 @@ const (
 // HandOverMark is what replaces a group's lease on main, once, when the lease
 // moves to the lease branch. A Continuum of before that branch reads main only
 // and obeys the TTL in the file, so to it the mark is a live lease of another
-// holder: it commits nothing. last is the finished record of the lease the
-// mark replaces, kept as history; a record in flight is never handed over.
-func HandOverMark(group string, last *Record, now time.Time) LeaseFile {
-	if last.InFlight() {
-		last = nil
-	}
-	return LeaseFile{Group: group, Holder: HandOverHolder, RenewedAt: ts(now), TTLSeconds: handOverTTLSeconds, Transition: last}
+// holder: it commits nothing. The mark carries no record of the last move: an
+// earlier version would report that move's outcome for one it does not start,
+// and an old move away from a lost region says nothing about a new loss.
+func HandOverMark(group string, now time.Time) LeaseFile {
+	return LeaseFile{Group: group, Holder: HandOverHolder, RenewedAt: ts(now), TTLSeconds: handOverTTLSeconds}
 }
 
 // IsHandOverMark reports whether l is a hand-over mark.

@@ -401,6 +401,44 @@ func TestFilesDisagreeAfterAFinishedMove_Blocked(t *testing.T) {
 	}
 }
 
+// The first step of the recorded move is done, but a file names its own region
+// again. When the files agree the move starts anew from there; when they do not,
+// nothing is committed and the message says what ends it.
+func TestAnOutdatedRecordIsNotFollowed(t *testing.T) {
+	m := db("a", "b", "c")
+	for name, tc := range map[string]struct{ a, b, c, outcome string }{
+		"the files agree":                        {"a", "a", "a", OutcomeTransitioning},
+		"both name themselves":                   {"a", "b", "a", OutcomeBlocked},
+		"a third region names itself":            {"b", "a", "c", OutcomeBlocked},
+		"the old primary's file names the third": {"c", "a", "a", OutcomeBlocked},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, []string{"a", "b", "c"}, []Member{m}, "a")
+			w.setDesired("b")
+			for r, p := range map[string]string{"a": tc.a, "b": tc.b, "c": tc.c} {
+				f := w.files[m.Key()][r]
+				f.Fields.Primary = p
+				w.files[m.Key()][r] = f
+			}
+			old := &Record{ID: "a-to-b-1", From: "a", To: "b", Outcome: OutcomeTransitioning, Tokens: map[string]string{m.Key(): "old"},
+				Activity: []Activity{{ID: step{PhaseTrafficOff, m}.id(), Phase: PhaseTrafficOff, State: StateSucceeded}}}
+			res := Plan(Group{ID: "g", Members: []Member{m}}, old, w.view(), policy)
+			if res.Outcome != tc.outcome {
+				t.Fatalf("outcome %s (%s), want %s", res.Outcome, res.Message, tc.outcome)
+			}
+			if tc.outcome == OutcomeBlocked {
+				if res.Commit != nil || !strings.Contains(res.Message, "a-to-b-1") || !strings.Contains(res.Message, "name it in every region file") {
+					t.Fatalf("want nothing committed, the record named and what to do, got %+v", res)
+				}
+				return
+			}
+			if res.Record.ID == old.ID || len(res.Record.Tokens) != 0 || res.Commit == nil || res.Commit.Region != "a" || res.Commit.Fields.Primary != "b" {
+				t.Fatalf("want a new move that first demotes a, got %+v", res)
+			}
+		})
+	}
+}
+
 func TestLeaseFile(t *testing.T) {
 	now := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
 	l := LeaseFile{Group: "g", Holder: "a", RenewedAt: ts(now), TTLSeconds: 60}
