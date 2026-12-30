@@ -31,7 +31,7 @@ func goodKit() []release {
 
 func judged(t *testing.T, rels []release) ([]string, []string, int) {
 	t.Helper()
-	return verdict("kit K (pack p, primary)", rels)
+	return verdict("kit K (pack p, primary)", rels, nil)
 }
 
 func TestVerdictHolds(t *testing.T) {
@@ -78,12 +78,12 @@ func TestVerdictSuspendedDriver(t *testing.T) {
 
 func TestVerdictDriverDependencyMissing(t *testing.T) {
 	k := goodKit()[1:] // no bp-store
-	oneFinding(t, k, "the driver's release flux-system/bp-secrets-store-csi (15b-driver.yaml) depends on flux-system/bp-store (through flux-system/bp-secrets-store-csi), which the kit does not hold")
+	oneFinding(t, k, "the driver's release flux-system/bp-secrets-store-csi (15b-driver.yaml) depends on flux-system/bp-store (through flux-system/bp-secrets-store-csi), which neither the kit nor the pack's overlay holds")
 }
 
 func TestVerdictDriverIndirectDependencyMissing(t *testing.T) {
 	k := append(goodKit()[:1], goodKit()[2:]...) // no bp-base, which bp-store needs
-	oneFinding(t, k, "depends on flux-system/bp-base (through flux-system/bp-store), which the kit does not hold")
+	oneFinding(t, k, "depends on flux-system/bp-base (through flux-system/bp-store), which neither the kit nor the pack's overlay holds")
 }
 
 func TestVerdictDriverDependencySuspended(t *testing.T) {
@@ -287,12 +287,14 @@ func TestPlan(t *testing.T) {
 		kitunits.BaseVars:      "K=1\n",
 		kitunits.SecondaryVars: "K=2\n",
 		kitunits.SharedKit:     "resources: []\n",
-		"clusters/_template/providers/beta/kit/kustomization.yaml":  "resources: []\n",
-		"clusters/_template/providers/gamma/kit/kustomization.yaml": "resources: []\n",
-		"infra/providers/alpha/pack.yaml":                           "{}\n",
-		"infra/providers/alpha/provider-substitutes.yaml.tftpl":     "K: \"3\"\n",
-		"infra/providers/beta/pack.yaml":                            "{}\n",
-		"infra/providers/_shared/pack.yaml":                         "{}\n",
+		"clusters/_template/providers/beta/kit/kustomization.yaml":             "resources: []\n",
+		"clusters/_template/providers/gamma/kit/kustomization.yaml":            "resources: []\n",
+		"infra/providers/alpha/pack.yaml":                                      "{}\n",
+		"infra/providers/alpha/provider-substitutes.yaml.tftpl":                "K: \"3\"\n",
+		"clusters/_template/providers/alpha/variables/provider-variables.yaml": "data:\n  # K: \"no\"\n  K: \"0\"\n  L: \"4\"\n",
+		"clusters/_template/providers/alpha/kustomization.yaml":                "resources: []\n",
+		"infra/providers/beta/pack.yaml":                                       "{}\n",
+		"infra/providers/_shared/pack.yaml":                                    "{}\n",
 	}
 	root := write(t, files)
 	work := t.TempDir()
@@ -320,8 +322,11 @@ func TestPlan(t *testing.T) {
 		t.Fatalf("units:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	b, err := os.ReadFile(filepath.Join(work, "pack-alpha.env")) // #nosec G304 -- a file the test wrote
-	if err != nil || string(b) != "K=3\n" {
-		t.Fatalf("pack-alpha.env: %q %v, want K=3", b, err)
+	if err != nil || string(b) != "K=0\nL=4\nK=3\n" {
+		t.Fatalf("pack-alpha.env: %q %v, want the pack's constants K=0 and L=4, then the substitute K=3", b, err)
+	}
+	if o := units[0].Overlay; o != "clusters/_template/providers/alpha/kustomization.yaml" || units[2].Overlay != "" {
+		t.Fatalf("the overlays are %q and %q, want alpha's own and none", o, units[2].Overlay)
 	}
 	delete(files, kitunits.SecondaryVars)
 	if _, err := kitunits.Plan(write(t, files), work); err == nil || !strings.Contains(err.Error(), kitunits.SecondaryVars) {
@@ -514,8 +519,30 @@ func TestRunPackKitWithoutWhatTheDriverNeeds(t *testing.T) {
 	f := fixture()
 	f[beta] = "resources:\n  - ../../../bootstrap-kit/15b-driver.yaml\n  - ../../../bootstrap-kit/13-console.yaml\n  - local-path.yaml\n"
 	expect(t, f, 1,
-		"kit-spc-depends: FINDING "+beta+" (pack beta, primary): the driver's release flux-system/bp-secrets-store-csi (clusters/_template/bootstrap-kit/15b-driver.yaml) depends on flux-system/bp-store (through flux-system/bp-secrets-store-csi), which the kit does not hold",
+		"kit-spc-depends: FINDING "+beta+" (pack beta, primary): the driver's release flux-system/bp-secrets-store-csi (clusters/_template/bootstrap-kit/15b-driver.yaml) depends on flux-system/bp-store (through flux-system/bp-secrets-store-csi), which neither the kit nor the pack's overlay holds",
 		"kit-spc-depends: FINDING "+beta+" (pack beta, secondary): the driver's release")
+}
+
+// The driver waits for a release that the pack names and that stands in the
+// pack's overlay, not in the kit: slot 15b's STORAGE_DRIVER_RELEASE (SOV-642).
+func TestRunTheDriverNeedsAReleaseOfThePack(t *testing.T) {
+	needTools(t)
+	const driver, variables = "clusters/_template/bootstrap-kit/15b-driver.yaml", "clusters/_template/providers/alpha/variables/provider-variables.yaml"
+	with := func(name, disk string) map[string]string {
+		f := fixture()
+		f[driver] = hr("15b", "bp-secrets-store-csi", "bp-secrets-store-csi", "  dependsOn:\n    - name: bp-store\n    - name: ${DISK_RELEASE:=DISK_RELEASE-is-empty}\n")
+		f["clusters/_template/providers/beta/variables/provider-variables.yaml"] = "data:\n  DISK_RELEASE: \"local-path\"\n"
+		f[variables] = "data:\n  DISK_RELEASE: \"" + name + "\"\n"
+		f["clusters/_template/providers/alpha/kustomization.yaml"] = "resources:\n  - sources\n  - ../../bootstrap-kit/55-disk.yaml\n"
+		f["clusters/_template/providers/alpha/sources/kustomization.yaml"] = "resources: []\n"
+		f["clusters/_template/bootstrap-kit/55-disk.yaml"] = hr("55", "bp-disk", "bp-disk", disk)
+		return f
+	}
+	expect(t, with("bp-disk", "  dependsOn:\n    - name: bp-store\n"), 0, "0 finding(s).")
+	where := "kit-spc-depends: FINDING " + shared + " (pack alpha, primary): the driver's release flux-system/bp-secrets-store-csi (" + driver + ") depends on flux-system/"
+	expect(t, with("bp-other", ""), 1, where+"bp-other (through flux-system/bp-secrets-store-csi), which neither")
+	expect(t, with("bp-disk", "  suspend: true\n"), 1, where+"bp-disk (clusters/_template/bootstrap-kit/55-disk.yaml, through flux-system/bp-secrets-store-csi), which is suspended here")
+	expect(t, with("bp-disk", "  dependsOn:\n    - name: bp-app\n"), 1, "and the driver's release flux-system/bp-secrets-store-csi depends on it: an edge to the driver would be a cycle")
 }
 
 func TestRunTheBaseValuesAlone(t *testing.T) {

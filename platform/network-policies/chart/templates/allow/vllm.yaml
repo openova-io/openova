@@ -11,7 +11,8 @@ Out: the Hugging Face Hub on 443, from which vLLM downloads the weights of
 its model at start (vllm.model of slot 39, the model cache is an emptyDir;
 the chart's own policy, off in the slot, names the same egress,
 networkPolicy.allowHuggingfaceEgress): huggingface.co and the hosts that
-serve its files, directly under huggingface.co, hf.co and xethub.hf.co.
+serve its files, directly under huggingface.co and at any depth under hf.co
+("**.": the content network names have several labels before hf.co).
 */ -}}
 {{- define "allow.vllm.rules" }}
 ingress:
@@ -20,7 +21,7 @@ ingress:
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
 egress:
-  - toFQDNs: [{matchName: "huggingface.co"}, {matchPattern: "*.huggingface.co"}, {matchPattern: "*.hf.co"}, {matchPattern: "*.xethub.hf.co"}]
+  - toFQDNs: [{matchName: "huggingface.co"}, {matchPattern: "*.huggingface.co"}, {matchPattern: "**.hf.co"}]
     toPorts: [{ports: [{port: "443", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

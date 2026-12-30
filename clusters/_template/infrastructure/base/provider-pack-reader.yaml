@@ -1,0 +1,72 @@
+# The Git login of the OpenTofu provider (SOV-716; register entry
+# provider-pack-reader, class K).
+#
+# A Workspace of source Remote names its module in the repository provider-pack
+# of the Sovereign's own Git server, which is private, and the server answers no
+# request without a login. The one reader of this Secret is the
+# ClusterProviderConfig cloud (provider-config-cloud.yaml, credential
+# .git-credentials), whose value has git's credential-store form: one URL with
+# user and password.
+#
+# The password is the reader copy that the seed Job of bp-gitea writes at
+# secret/openova/apps/crossplane-system/provider-pack-reader/e1
+# (platform/gitea/chart/values.yaml, generatedSecrets.provider-pack-reader); the
+# Job platform-repos of that chart gives it to the Git user provider-pack-reader,
+# which may read that one repository and nothing else. The user name here is
+# platformRepos.reader.username there, and the epoch in the path is that value's;
+# platform/gitea/chart/tests/provider-pack-reader.sh holds both together.
+#
+# The store and the ExternalSecret have the form of platform/secrets-lib, written
+# by hand as in sovereign-base-secret-inputs.yaml: Kustomize applies this
+# directory. The service account eso-reader is the one of tofu-state-token.yaml.
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: openbao
+  namespace: crossplane-system
+spec:
+  provider:
+    vault:
+      # SEC-330: the address of the listener stage, from the ConfigMap
+      # openbao-client-vars of bp-openbao, and the listener's CA.
+      server: "${OPENBAO_CLIENT_ADDRESS}"
+      caProvider:
+        type: ConfigMap
+        name: openbao-listener-ca
+        key: ca.crt
+      path: secret
+      version: v2
+      auth:
+        kubernetes:
+          mountPath: kubernetes
+          role: eso-ns
+          serviceAccountRef:
+            name: eso-reader
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: provider-pack-reader
+  namespace: crossplane-system
+  labels:
+    catalyst.openova.io/component: crossplane
+  annotations:
+    secrets.openova.io/register-id: "provider-pack-reader"
+    secrets.openova.io/writer: "the seed Job of bp-gitea (kit slot 10), as secrets-birth-readers-gitea"
+spec:
+  refreshInterval: 5m
+  secretStoreRef:
+    kind: SecretStore
+    name: openbao
+  target:
+    name: provider-pack-reader
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      data:
+        ".git-credentials": "http://provider-pack-reader:{{ .password }}@gitea-http.gitea.svc.cluster.local:3000"
+  data:
+    - secretKey: password
+      remoteRef:
+        key: openova/apps/crossplane-system/provider-pack-reader/e1
+        property: password

@@ -35,6 +35,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -354,11 +355,11 @@ func TestFireHandover_NoKubeconfigSkipsCertWait(t *testing.T) {
 	}
 }
 
-// TestCertificateReady_ParsesReadyTrue proves the certificateReady
+// TestCertificateReady_ParsesReadyTrue proves the CertificateReady
 // helper returns true on a Certificate whose status.conditions
 // includes type=Ready, status=True.
 func TestCertificateReady_ParsesReadyTrue(t *testing.T) {
-	ready, observed, err := certificateReady(makeCert("True"))
+	ready, observed, err := lifecycle.CertificateReady(makeCert("True"))
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -373,7 +374,7 @@ func TestCertificateReady_ParsesReadyTrue(t *testing.T) {
 // TestCertificateReady_FalseStatusReportsNotReady proves a Ready=False
 // condition reports !ready with observed status carried through.
 func TestCertificateReady_FalseStatusReportsNotReady(t *testing.T) {
-	ready, observed, err := certificateReady(makeCert("False"))
+	ready, observed, err := lifecycle.CertificateReady(makeCert("False"))
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -389,7 +390,7 @@ func TestCertificateReady_FalseStatusReportsNotReady(t *testing.T) {
 // created Certificate without a status block reports !ready with
 // the "<no-conditions>" sentinel for telemetry.
 func TestCertificateReady_NoConditionsReportsNotReady(t *testing.T) {
-	ready, observed, err := certificateReady(makeCertNoConditions())
+	ready, observed, err := lifecycle.CertificateReady(makeCertNoConditions())
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -401,7 +402,7 @@ func TestCertificateReady_NoConditionsReportsNotReady(t *testing.T) {
 	}
 }
 
-// TestWildcardCertReady_GetsTheRightResource proves wildcardCertReady
+// TestWildcardCertReady_GetsTheRightResource proves WildcardCertReady
 // queries the apiserver for the correct GVR + namespace + name. A
 // future move of the Certificate to a different namespace would
 // make this test fail loudly.
@@ -411,9 +412,9 @@ func TestWildcardCertReady_GetsTheRightResource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("factory: %v", err)
 	}
-	ready, observed, err := wildcardCertReady(context.Background(), dyn)
+	ready, observed, err := lifecycle.WildcardCertReady(context.Background(), dyn.Resource(certificateGVR).Namespace(sovereignWildcardCertNamespace), sovereignWildcardCertName)
 	if err != nil {
-		t.Fatalf("wildcardCertReady: %v", err)
+		t.Fatalf("WildcardCertReady: %v", err)
 	}
 	if !ready {
 		t.Errorf("ready = false, want true; observed=%q", observed)

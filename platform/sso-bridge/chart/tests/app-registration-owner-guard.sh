@@ -103,6 +103,7 @@ case "$*" in
       prev="$a"
     done
     cat "${T_DIR}/cluster/${kind}-${name}.json" 2>/dev/null || exit 1 ;;
+  *"get --raw /apis") cat "${T_DIR}/cluster/apis.json" 2>/dev/null || exit 1 ;;
   *"get hr -A"*) cat "${T_DIR}/cluster/hrs.json" 2>/dev/null || exit 1 ;;
   *"get configmaps -A"*per-org-realm*) cat "${T_DIR}/cluster/realms.json" ;;
   *"get externalsecrets"*) echo '{"items":[]}' ;;
@@ -431,6 +432,37 @@ mv "${T_DIR}/cluster/org-hq.json" "${T_DIR}/gone"; : >"${T_DIR}/writes"; : >"${T
 : >"${T_DIR}/cluster/org-hq.json"; tick
 [ ! -s "${T_DIR}/writes" ] && [ ! -s "${T_DIR}/openbao" ] && ! grep -q REFUSED "${T_DIR}/log" \
   && pass "nor is an empty answer" || fail "an empty answer for the Organization wrote or was refused"
+
+echo "(4d) a region without the control plane: no definition of an Organization there"
+# region KIND APIS: hq has no Organization object; its namespace carries KIND as
+# the label of its kind ("" = no label); APIS is the answer of the API server to
+# the list of its groups ("" = the read fails).
+region() {
+  new_case; add hq langfuse sovereign . '{"name":"langfuse-oidc","namespace":"hq","secretKey":"client-secret","property":"client_secret"}'
+  mv "${T_DIR}/cluster/org-hq.json" "${T_DIR}/gone"
+  [ -z "$1" ] || { jq -c --arg k "$1" '.metadata.labels["openova.io/organization-kind"] = $k' "${T_DIR}/cluster/ns-hq.json" >"${T_DIR}/ns.new" && mv "${T_DIR}/ns.new" "${T_DIR}/cluster/ns-hq.json"; }
+  [ -z "$2" ] || printf '%s' "$2" >"${T_DIR}/cluster/apis.json"
+}
+WITHOUT='{"kind":"APIGroupList","groups":[{"name":"apps"},{"name":"external-secrets.io"}]}'
+WITH='{"kind":"APIGroupList","groups":[{"name":"apps"},{"name":"orgs.openova.io"}]}'
+region internal "${WITHOUT}"; tick
+served "an internal Organization, by the label of its namespace" hq langfuse sovereign
+grep -q '^  name: langfuse-oidc$' "${T_DIR}/applied" && pass "and its ExternalSecret is applied" || fail "its ExternalSecret is not applied"
+region customer "${WITHOUT}"; tick
+refused "a customer, by the label of its namespace" hq
+region "" "${WITHOUT}"; tick
+deferred "a namespace without the label"
+region internal "${WITH}"; tick
+deferred "a failed read where Organizations exist: the label does not count"
+region internal ""; tick
+deferred "a failed list of the groups"
+for bad in '{"kind":"Status"}' '{"kind":"APIGroupList","groups":[]}' 'no JSON'; do
+  region internal "${bad}"; tick
+  deferred "the list of the groups is ${bad}"
+done
+region internal "${WITHOUT}"
+jq -nc '{metadata: {name: "hq"}, spec: {kind: "customer"}}' >"${T_DIR}/cluster/org-hq.json"; tick
+refused "the Organization says customer: the label does not count" hq
 
 echo "(5) what an Organization may ask for in the platform's realm"
 while IFS='|' read -r what edit; do

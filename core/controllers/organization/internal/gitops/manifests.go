@@ -46,6 +46,13 @@ type Inputs struct {
 	// Tier is org | corporate.
 	Tier string
 
+	// OrgKind is customer | internal (spec.kind). It is a label of the
+	// Organization's namespace, which Flux applies in every region: the
+	// Organization itself exists only where the control plane runs, and
+	// bp-sso-bridge asks for the kind in every region. Any other value
+	// renders as customer, the kind with fewer rights.
+	OrgKind string
+
 	// SovereignFQDN is the Sovereign domain (e.g. omantel.omani.works).
 	SovereignFQDN string
 
@@ -70,9 +77,9 @@ type Inputs struct {
 	VClusterHelmRepoName      string
 	VClusterHelmRepoNamespace string
 
-	// VClusterImageRegistry is the Sovereign-local Harbor host every
-	// vCluster image (syncer StatefulSet + the k8s-distro init image)
-	// pulls through. Default "harbor.openova.io".
+	// VClusterImageRegistry is the registry host every vCluster image
+	// (syncer StatefulSet + the k8s-distro init image) pulls through.
+	// Default defaultVClusterImageRegistry.
 	//
 	// MIRROR-EVERYTHING (#3760, Refs #3376 #3754): the per-Org vCluster
 	// StatefulSet is admission-gated by the `harbor-proxy-pull` Kyverno
@@ -80,11 +87,11 @@ type Inputs struct {
 	// `*/proxy-*/*` glob. vcluster 0.33.x renders TWO denied initContainer
 	// images off ghcr.io — the k8s distro `loft-sh/kubernetes` AND the
 	// `loft-sh/vcluster-oss` syncer — so BOTH must be re-tagged through
-	// the Sovereign Harbor proxy-cache (`<registry>/proxy-ghcr/loft-sh/...`),
+	// the registry's proxy-cache (`<registry>/proxy-ghcr/loft-sh/...`),
 	// exactly like the platform's own bp-dmz/mgmt/rtz-vcluster charts.
-	// Per Inviolable Principle #4 it's read from env, never hardcoded;
-	// cutover Step-04 (ADR-0002) flips it to `harbor.<sovereign-fqdn>`
-	// post-handover.
+	// The controller hands in the configured origin host until the cutover has
+	// moved the region to the Sovereign's own registry, and that registry's
+	// host afterwards (controller/image_registry.go).
 	VClusterImageRegistry string
 
 	// PlanSlug is the plan slug (a package sku of the offer without "plan.";
@@ -955,6 +962,7 @@ metadata:
     openova.io/sovereign: {{ .SovereignFQDN }}
     openova.io/managed-by: catalyst
     openova.io/tier: {{ .Tier }}
+    openova.io/organization-kind: {{ .OrgKind }}
     pod-security.kubernetes.io/enforce: baseline
     pod-security.kubernetes.io/enforce-version: latest
     pod-security.kubernetes.io/warn: restricted
@@ -2655,6 +2663,10 @@ func ceilDiv(n, d int64, unit string) string {
 	return fmt.Sprintf("%d%s", (n+d-1)/d, unit)
 }
 
+// defaultVClusterImageRegistry is the registry host of a render that names
+// none, the one the controller's environment defaults to.
+const defaultVClusterImageRegistry = "harbor.openova.io"
+
 // Render returns the rendered (path, bytes) tuples the controller
 // writes into the per-Org Gitea repo.
 //
@@ -2692,18 +2704,14 @@ func Render(in Inputs) (map[string][]byte, error) {
 	if in.VClusterHelmRepoNamespace == "" {
 		in.VClusterHelmRepoNamespace = "vcluster-system"
 	}
-	// #5439: cutover-aware image-registry host. The chart ALWAYS stamps
-	// CATALYST_VCLUSTER_IMAGE_REGISTRY, so the zero-value branch below is
-	// only reached by direct callers/tests — the live value arriving here is
-	// the mothership literal on every Sovereign from birth. Post-cutover that
-	// literal, re-rendered into vcluster/vcluster.yaml on every reconcile,
-	// re-tethers a cut-over Sovereign (see cutover_aware_vcluster_5439.go).
-	// Pre-cutover (no pivot fact) the resolver returns the input unchanged, so
-	// the rendered bytes stay identical and Flux sees zero drift.
-	in.VClusterImageRegistry = vclusterImageRegistryFor(
-		in.VClusterImageRegistry, in.SovereignFQDN, in.HostCluster)
+	if in.VClusterImageRegistry = strings.TrimSpace(in.VClusterImageRegistry); in.VClusterImageRegistry == "" {
+		in.VClusterImageRegistry = defaultVClusterImageRegistry
+	}
 	if in.Tier == "" {
 		in.Tier = "org"
+	}
+	if in.OrgKind != "internal" {
+		in.OrgKind = "customer"
 	}
 	if in.ControllerServiceAccount == "" {
 		in.ControllerServiceAccount = DefaultControllerServiceAccount

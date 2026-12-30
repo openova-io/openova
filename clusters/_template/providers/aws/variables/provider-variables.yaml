@@ -55,6 +55,17 @@ data:
   # first cloud the substitutes file writes it per installation; on this cloud
   # it is the same for every region, so it is a constant of the pack.
   CLOUD_API_DOMAIN: "amazonaws.com"
+  # The release of this pack that brings the default StorageClass; storage-ready
+  # (slot 15b) waits for it.
+  STORAGE_DRIVER_RELEASE: "bp-aws-ebs-csi"
+  # What the deny-egress hold of the cutover leaves open to this region's own
+  # cloud, beside its object storage (SOV-679). The cloud's API changes its
+  # addresses all the time, so it is named by host: one label under the
+  # region's domain is every regional service (disks, load balancers, tokens,
+  # keys) and nothing of another region. Identity has one global address. The
+  # disk driver takes its login from the instance metadata address, which stays
+  # closed to every pod without the metadata label.
+  PROVIDER_API_ENDPOINTS_YAML: '["https://*.${OBJECT_STORAGE_REGION}.amazonaws.com","https://iam.amazonaws.com","http://169.254.169.254"]'
   # CILIUM_LB_IPAM_ENABLED is not written: no slot reads it since the shared
   # LB-IPAM pool was retired (NET-186), and this pack's front door is the
   # network load balancer onto host ports, not an address Cilium announces.

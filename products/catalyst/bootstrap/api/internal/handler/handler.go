@@ -72,6 +72,8 @@ type Handler struct {
 	loops lifecycle.Loops
 	// followerDeliveries — when a pass last changed a follower region's inputs (#7902, crossregion.InputSync).
 	followerDeliveries crossregion.Deliveries
+	// WiringGit — commits the wiring of this Sovereign's regions once Flux owns it (SOV-650); nil without a commit library.
+	WiringGit crossregion.GitWiring
 
 	// jobsSeedInFlight guards the BACKGROUND jobs.Store refresh (#6749). The
 	// /jobs read path used to run chrootSeedJobsStoreIfEmpty +
@@ -891,6 +893,9 @@ func (h *Handler) SetApplicationIntent(f intent.DepsFunc) { h.appIntent = f }
 // user identity (default X-Forwarded-User).
 func (h *Handler) SetK8sCache(f *k8scache.Factory, sar *k8scache.SARCache, userHeader string) {
 	h.k8sCache = f
+	if f != nil {
+		f.SetChildren(func() []string { return childDeployments(h) })
+	}
 	h.sarCache = sar
 	h.k8sUserHeader = userHeader
 	// The Job watch closes the runs of the Jobs page (internal/jobwatch).

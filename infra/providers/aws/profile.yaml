@@ -45,6 +45,6 @@ spec:
   # The words the pack writes into names, tag keys and node label keys this
   # cloud stores: generic. An installation may set its own.
   naming: {resourceNamePrefix: plat, tagKeyPrefix: plat}
-  identity: {mode: supplied}
+  identity: {mode: supplied, ownKey: {keyIdField: aws_access_key, keySecretField: aws_secret_key}}
   capabilities: {multiRegion: true, multiCloudRegion: false}
   day2: {contracts: []}

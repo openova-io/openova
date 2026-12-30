@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/suite"
@@ -40,6 +42,31 @@ func TestDispatchWAFProof(t *testing.T) {
 		}
 		if got := dispatch(c.args); got != c.want || region != c.wantRegion {
 			t.Errorf("%s: exit code %d in region %q, want %d in %q", name, got, region, c.want, c.wantRegion)
+		}
+	}
+}
+
+// The subcommand outside-addresses exits 0 when every region has an address
+// and 2, not the 1 of a FAIL, when one has none.
+func TestDispatchOutsideAddresses(t *testing.T) {
+	file := func(kind string) string {
+		path := filepath.Join(t.TempDir(), "a.json")
+		nodes := `{"items": [{"metadata": {"labels": {"catalyst.openova.io/role": "control-plane"}}, "status": {"addresses": [{"type": "` + kind + `", "address": "192.0.2.7"}]}}]}`
+		if err := os.WriteFile(path, []byte(nodes), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for name, c := range map[string]struct {
+		args []string
+		want int
+	}{
+		"an address":       {[]string{"outside-addresses", file("ExternalIP")}, 0},
+		"no address":       {[]string{"outside-addresses", file("InternalIP")}, 2},
+		"no file is named": {[]string{"outside-addresses"}, 2},
+	} {
+		if got := dispatch(c.args); got != c.want {
+			t.Errorf("%s: exit code %d, want %d", name, got, c.want)
 		}
 	}
 }

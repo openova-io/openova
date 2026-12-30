@@ -445,7 +445,7 @@ func RegisterIntent(r chi.Router, log *slog.Logger, deps func() (intent.Deps, er
 	if factory != nil {
 		in.Live = func() counter {
 			if f := factory(); f != nil {
-				return f
+				return f.Scope("")
 			}
 			return nil
 		}

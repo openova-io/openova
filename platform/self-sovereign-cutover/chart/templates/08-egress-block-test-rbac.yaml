@@ -1,0 +1,30 @@
+{{- /*
+SOV-680: what the step egress-block-test reads beyond the runner's own rights,
+in this region: every policy that can open a way out during the hold
+(sovereign-ops egress-ways), the issuer whose certificate host stays open
+(cloud-opening), and the Applications whose Ready reason it names
+(release-owners). Reads alone. Another region: its kubeconfig.
+*/ -}}
+{{- $name := printf "%s-egress-test" (include "bp-self-sovereign-cutover.serviceAccountName" .) }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+rules:
+  - {apiGroups: [cilium.io], resources: [ciliumclusterwidenetworkpolicies, ciliumnetworkpolicies], verbs: [list]}
+  - {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [list]}
+  - {apiGroups: [policy.networking.k8s.io], resources: [clusternetworkpolicies], verbs: [list]}
+  - {apiGroups: [cert-manager.io], resources: [clusterissuers], verbs: [get]}
+  - {apiGroups: [apps.openova.io], resources: [applications], verbs: [list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ $name }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}, namespace: {{ .Release.Namespace }}}

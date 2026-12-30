@@ -30,7 +30,7 @@ func (w *holdWorld) leaseRecord(t *testing.T) *transition.Record {
 	w.store.mu.Lock()
 	defer w.store.mu.Unlock()
 	for p, d := range w.store.files {
-		if strings.HasPrefix(p, "continuum/transitions/") {
+		if strings.HasPrefix(p, regionfile.LeaseBranch+":continuum/transitions/") {
 			l, err := transition.ParseLease(d)
 			if err != nil {
 				t.Fatal(err)

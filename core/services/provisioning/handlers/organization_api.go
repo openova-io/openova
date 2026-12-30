@@ -110,6 +110,15 @@ func (h *Handler) handleTenantCreated(ctx context.Context, event *events.Event) 
 		})
 		return nil
 	}
+	stale, err := h.staleOrder(ctx, data)
+	if err != nil {
+		return err
+	}
+	if stale {
+		slog.Info("tenant.created consumer: an earlier launch of an order that was launched again — nothing to do",
+			"tenant_id", data.ID, "event_id", event.ID)
+		return nil
+	}
 	return h.createOrganization(ctx, event.ID, data)
 }
 
@@ -118,20 +127,19 @@ func (h *Handler) handleTenantCreated(ctx context.Context, event *events.Event) 
 func (h *Handler) createOrganization(ctx context.Context, eventID string, data tenantCreatedPayload) error {
 	slug := strings.TrimSpace(data.Slug)
 	if !validTenantSlug(slug) {
-		return h.failOrgCreate(ctx, data.ID, slug, fmt.Sprintf("invalid slug %q (must match [a-z][a-z0-9-]{2,30})", slug))
+		return h.failOrgCreate(ctx, data, slug, fmt.Sprintf("invalid slug %q (must match [a-z][a-z0-9-]{2,30})", slug))
 	}
 	if strings.TrimSpace(data.OwnerEmail) == "" {
-		return h.failOrgCreate(ctx, data.ID, slug, "missing owner_email — cannot create an Organization without an owner")
+		return h.failOrgCreate(ctx, data, slug, "missing owner_email — cannot create an Organization without an owner")
 	}
 	// The plan is never guessed and never looked up: the tenant service stores
 	// the slug of a plan package of the committed offer (the sku without
 	// "plan."), and it goes to catalyst-api as it is, which refuses a plan the
 	// offer does not hold with a sentence.
 	plan := strings.ToLower(strings.TrimSpace(data.PlanID))
-	parentDomain := resolveOrgParentDomain(h.AppsParentDomain, h.PoolDomains, data.ParentDomain)
-	if pd := strings.ToLower(strings.TrimSpace(data.ParentDomain)); pd != "" && pd != parentDomain {
-		slog.Warn("tenant.created consumer: payload parent_domain is not a served pool zone — fell back to the Sovereign apps pool (#4999)",
-			"slug", slug, "payload_parent_domain", pd, "resolved_parent_domain", parentDomain)
+	parentDomain, err := h.Pool.Resolve(data.ParentDomain)
+	if err != nil {
+		return h.failOrgCreate(ctx, data, slug, err.Error())
 	}
 	body := organizationRequest{
 		Slug: slug, DisplayName: strings.TrimSpace(data.Name), OwnerEmail: strings.TrimSpace(data.OwnerEmail),
@@ -166,9 +174,9 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 			"parent_domain": parentDomain,
 			"sovereign":     h.SovereignFQDN,
 		})
-		return nil
+		return h.startLaunchedAgain(ctx, data, slug)
 	case http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-		return h.failOrgCreate(ctx, data.ID, slug, fmt.Sprintf("catalyst-api refused the Organization (%d %v): %v", status, answer["error"], answer["detail"]))
+		return h.failOrgCreate(ctx, data, slug, fmt.Sprintf("catalyst-api refused the Organization (%d %v): %v", status, answer["error"], answer["detail"]))
 	default:
 		slog.Warn("tenant.created consumer: the Organization is not complete — the order is sent again", "slug", slug, "status", status, "answer", answer)
 		return fmt.Errorf("create Organization %s: catalyst-api answered %d: %v", slug, status, answer["detail"])
@@ -457,34 +465,19 @@ func organizationCommerceBlock(data tenantCreatedPayload) (map[string]any, bool)
 	return block, true
 }
 
-// resolveOrgParentDomain picks the org-pool parent zone of the Organization's
-// spec.tenantPublic.parentDomain (#4999, superseding #4421), lowercased and
-// trimmed. It MIRRORS the tenant-service resolver of the same name so both
-// doors and the apps generator agree on ONE zone per Org: it honours the
-// customer's served pick (payloadParentDomain ∈ poolDomains) and otherwise
-// falls back to appsParentDomain (the EFFECTIVE pool, non-empty on any real
-// Sovereign), so it never provisions under a zone the Sovereign cannot serve.
-// Only a degenerate Sovereign with no apps pool falls through to the raw pick.
-// An empty poolDomains serves no pick (SOV-330).
-func resolveOrgParentDomain(appsParentDomain string, poolDomains []string, payloadParentDomain string) string {
-	pick := normalizePoolZone(payloadParentDomain)
-	if pick != "" && isServedPoolDomain(pick, poolDomains) {
-		return pick
+// failOrgCreate records the refusal as the end of the launch, publishes
+// `provision.org_create_failed` and returns nil so the broker acks: the input
+// is refused and a new delivery cannot change that. Only a refusal that could
+// not be recorded is delivered again. The slug may be empty when the slug
+// itself was refused.
+func (h *Handler) failOrgCreate(ctx context.Context, data tenantCreatedPayload, slug, reason string) error {
+	slog.Error("tenant.created consumer: Organization create rejected", "tenant_id", data.ID, "slug", slug, "reason", reason)
+	if err := h.recordRefusal(ctx, data, slug, reason); err != nil {
+		return fmt.Errorf("record the refusal of Organization %s: %w", slug, err)
 	}
-	if primary := normalizePoolZone(appsParentDomain); primary != "" {
-		return primary
-	}
-	return pick
-}
-
-// failOrgCreate logs and publishes `provision.org_create_failed` and returns
-// nil so the broker acks: the input is refused and a new delivery cannot
-// change that. The slug may be empty when the slug itself was refused.
-func (h *Handler) failOrgCreate(ctx context.Context, tenantID, slug, reason string) error {
-	slog.Error("tenant.created consumer: Organization create rejected", "tenant_id", tenantID, "slug", slug, "reason", reason)
-	h.publishEvent(ctx, "provision.org_create_failed", tenantID, map[string]string{
+	h.publishEvent(ctx, "provision.org_create_failed", data.ID, withLaunchRun(map[string]string{
 		"slug":   slug,
 		"reason": reason,
-	})
+	}, data.LaunchRun))
 	return nil
 }

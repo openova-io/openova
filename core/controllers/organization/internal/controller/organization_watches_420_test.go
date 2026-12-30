@@ -256,7 +256,7 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 		WithStatusSubresource(&orgapi.Organization{}).
 		WithObjects(orgNamed("pool-org", "pool-org-mismatch", "omani.homes"), held).
 		Build()
-	r := &Reconciler{Client: cl, Log: funcr.New(rec.reconcilerLog, funcr.Options{}), Offer: staticOffer{doc: offer.Default()}}
+	r := &Reconciler{Client: cl, Log: funcr.New(rec.reconcilerLog, funcr.Options{}), Offer: staticOffer{doc: offer.Default()}, Registry: &variablesDocument{}}
 	if err := r.SetupWithManager(mgr); err != nil {
 		t.Fatalf("SetupWithManager: %v", err)
 	}

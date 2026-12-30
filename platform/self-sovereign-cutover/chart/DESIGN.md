@@ -42,7 +42,10 @@ stamps the wait.
 WHAT IT DOES on registriesYamlActive=v2 (pivot.sh below), on its node: (1) containerd certs.d
 entries that send each upstream host of the offline-mirror map to the nodes' shared mirror first
 (SOV-137), then to the local registry (#4975), never to the origin, with registry.<fqdn> pinned in the
-node's /etc/hosts to its region's gateway (#5007). containerd re-reads certs.d per pull: no node
+node's /etc/hosts to its region's gateway (#5007). For a name of `registryPivot.hostedRewrites`
+the entry of the local registry with those rules, which `sovereign-ops node-registries` renders in the
+init container, comes before the entry of the proxy project (SOV-677): the hosted project is asked
+for a first-party image, and a refused login still finds what the proxy project serves. containerd re-reads certs.d per pull: no node
 restarts. It acks v2 only once the registry answers. v1 is the reverse. It touches only the certs.d
 files it wrote itself (SOV-132): the files k3s writes from registries.yaml are the node's whole
 registry configuration.
@@ -144,20 +147,47 @@ to a file of its memory-backed work folder and removed at the end. The store
 of every region admits the step's Pods, namespace `catalyst` with the label
 `cutover.openova.io/step=ownership-pivot`, on 8200 only: the network
 policies' `allow/openbao.yaml` for either region, and, in a peer region,
-`openbao-allow-peer-region-ingress` (bp-openbao). Its last two sub-steps hand the base
-over: `base-inputs` writes the hand-over inputs once to the store, at
+`openbao-allow-peer-region-ingress` (bp-openbao). On a Sovereign on more than one
+cloud, `state-push` and `plan-gate` do for every further cloud what they do for
+the first one: its states go to `sovereign-base-r<n>` in the same bucket, its
+base is planned with its own key by the same gate, and its key and variables
+are then kept in the store. A cloud that is not taken over stops the step with
+the name of its group, and `parent-release` does not call the parent. The last
+two sub-steps hand the base over: `base-inputs` writes the hand-over inputs once to the store, at
 `openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1`, and copies
 each cloud value named by the provider pack's `workspaces/cloud-values.yaml`
 to its reader paths in the store of each region of that provider, skipping a
 path that already holds the value (a pack without that map writes nothing
 there; a region of another provider gets the values
 of its own pack, read from its own Secrets through its kubeconfig of
-`cutover-secondary-kubeconfigs`, the one Secret the step mounts, of its own
+`cutover-secondary-kubeconfigs`, a Secret the step mounts, of its own
 namespace and absent on a Sovereign of one region); `base-commit` commits the
 base Workspace, its facts and its plain inputs to the Sovereign's Gitea. The
 keys of the bootstrap cloud key are those the pack's module writes, read from
 the fetched tree. No value passes through an environment variable, an argument
-or a log.
+or a log. The step's last line is the result line
+`{"command","result","evidence","error"}`; exit 75 means a transient failure,
+and a repeat run skips each sub-step that already holds.
+
+OpenTofu installs the providers of a module it plans and, when a run reads a
+state again, those of the state's resources. A run unpacks each provider once,
+into a folder of `tree` that every state and plan links to. Two folders keep the
+large apart from the secret:
+
+| Volume | Medium | Holds | Size |
+|---|---|---|---|
+| `tree` (`--tree-dir`) | disk | the pack's tree and the unpacked providers, no credential | 2Gi: 814 MiB of providers for the packs huawei and aws together, 945 MiB for every package of the release's list (aws alone 676), and a tree of 4 MiB, measured with `tofu init` |
+| `work` (`--workdir`) | memory | the states in clear, the logins, the variables, the plan file, OpenTofu's temporary files | 512Mi: the provider archives peak at 178 MiB while `init` unpacks them; the unpacked providers of the states of two clouds, 935 MiB when each state had its own, do not fit here |
+
+The memory limit of 2Gi holds the full `work` volume and the processes of a
+plan: OpenTofu 270 MiB and four providers of at most 307 MiB each, measured
+with `tofu validate`; a plan against a cloud was not measured. The step runs after
+`upstream-flip`, so the plan gate takes providers only from the Sovereign's own
+registry. The key `.tofurc` of the step's ConfigMap is the kit's
+`opentofu-cli-config` with that registry's host, and the registry's login is the
+mounted pull secret. The command refuses to plan when the configuration is
+missing or names any other source, and a provider the mirror lacks fails the
+step with the mirror's name; it never falls back to the public registry.
 
 Step 3 copies the release's closure with `sovereign-ops closure-copy`: every
 chart and image the release names, read from the release itself. It replaces
@@ -184,13 +214,71 @@ for example behind the parent's proxy: the bill, the kit and the packs are then 
 from that registry and everything else from the origin. Step 11 verifies the same
 `closureCopy.version`.
 
+Each artifact is read at its own registry. The platform's own artifacts, the ones
+the release publishes, come from `closureCopy.originHost`. An artifact of another
+registry stands in the release below the project of that registry
+(`REGISTRY_PROXY_PROJECTS_JSON`, `REGISTRY_PATH_XPKG`; slot 06a passes them) and is
+read at that registry, at the path without the project; of a registry without a
+project, at the host the release records for it (`source` in `release.yaml`). It is
+never read through a project of `originHost`: the copy depends on the public
+registries and leaves nothing in the registry of the parent. Docker Hub has a second
+place, `mirror.gcr.io`: what one place refuses, throttles or does not hold is asked at
+the next, and an artifact no place hands out is named with the answer of each. The
+reads carry no login, unless the Sovereign's pull secret holds one for that very host;
+our own private images below the project of `ghcr.io` are read with it, or at a parent's
+registry when that is the origin. The digests of the signed bill decide what is
+accepted, whatever the source. A login the registry refuses is dropped, and what is
+public is read without one. A throttled read (429) gives that registry a rest: the time
+it names in `Retry-After`, else a pause that grows, with jitter; the other registries go
+on, and a pause holds up no other artifact. The copy asks again until an hour after it
+began, and names what a pause beyond that hour left open. A connection is given up after
+a bounded time; a host that is not reached rests for all workers together, is given up
+for the run after a few such rounds, and is named at the end. A failed request is told by
+host and path, never by its query. What is in the Sovereign's registry already is not
+read again: it is asked about manifests and layers there, and a source is never asked
+whether it holds a layer, for a pull-through registry fetches a layer whole to answer
+that. An artifact without a source is
+refused by name before a request, unless the Sovereign's registry holds it. The hosts
+are fixed text in the network rules (`network-policies.closureEgress`).
+
+An image of another registry is copied for the platforms the nodes have. Step 3
+reads the operating system and architecture of every node of every region and hands
+the union to the copy (`--platforms`). A registry stores an index only when it holds
+every manifest the index names, so the copied index lists the wanted manifests alone,
+has a digest of its own and carries the release's index, byte for byte, in the
+annotation `io.openova.release.index`: the check of step 11 and every later copy prove
+by it that the index is a cut of the one the signed bill names. Such an image is pulled
+by its tag, and each manifest by its own digest. The digest of the release's index does
+not name it, so an image stays whole when a chart, a provider pack or the kit of the
+release names it by digest, when it has no tag, and when a node, a Pod or a workload of
+any region names it already (`--whole`): one reference then has one digest on every node.
+Step 3 reads every kind that carries a pod spec: Deployments, StatefulSets, DaemonSets,
+ReplicaSets, ReplicationControllers, Jobs, CronJobs and PodTemplates, and, where the
+region serves the kind, the Revisions of Knative and the ServingRuntimes,
+ClusterServingRuntimes and InferenceServices of KServe. A
+follower's copy gets the platforms and the images step 3 kept whole, so the
+registries of both regions hold the same digests.
+
+A node of another platform that joins later needs the copy again. Every copy and every
+`--verify-only` names the platforms a cut lacks beside the release's image. With
+`--node-platforms` it ends red for a platform of the nodes that a cut lacks; the release
+mechanism reads the platforms of the nodes and hands them to its copy, which brings the
+missing manifests.
+
+A follower region reads a candidate's kit at its own address: `CATALOG_URL` depends on
+the region's cloud, so step 3 reads it from the follower's own
+`flux-system/sovereign-variables` and hands it to its Job. A follower whose document,
+nodes, Pods or workloads cannot be read stops the step by its name. The projects the copy pushes
+into are those of the registry projects Job of `platform/harbor`; a missing one is
+named.
+
 No channel is read. Before it copies anything, and so before a node or a Flux source
 changes, step 3 stops when `closureCopy.version` is empty or is not the
 `RELEASE_RUNNING_VERSION` that `flux-system/sovereign-release` holds at that moment.
 Only a delivery names another release, its own (`CANDIDATE`).
 
 Before it copies anything, step 3 checks that its image carries the command
-(`sovereign-ops closure-copy --help` lists `-candidate-kit`). An image that
+(`sovereign-ops closure-copy --help` lists `-whole-out`). An image that
 predates it stops the step with one sentence naming the image and
 what it lacks; nothing is copied or deleted, and the cutover stops at step 3.
 

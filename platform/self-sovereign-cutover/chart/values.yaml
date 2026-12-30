@@ -867,8 +867,18 @@ closureCopy:
   # its CATALOG_URL. An id in the candidate form reads the release beside that
   # kit, on the kit's own registry when that is another than originHost,
   # verified with the same key; any other value is a promoted release.
+  # candidateKit is this region's; a follower's copy uses its own CATALOG_URL.
   candidate: ""
   candidateKit: ""
+  # Which registry an artifact of another registry is of: REGISTRY_PROXY_PROJECTS_JSON
+  # (registry to its project) and REGISTRY_PATH_XPKG, as slot 06a passes them. It
+  # is read at that registry itself, without a login unless the Sovereign's own
+  # pull secret holds one for it, and never through a project of originHost. The
+  # JSON value is taken as text and as the object Flux makes of that text. An
+  # artifact neither says a source for stops the step with its name. An empty
+  # proxyProjectsJSON reads every artifact from originHost at its path.
+  proxyProjectsJSON: ""
+  xpkgPath: "proxy-xpkg"
   # Base64 PEM of the release public key. Empty reads the key the Sovereign was
   # installed with (flux-system/release-signing-key, data key cosign.pub).
   publicKeyB64: ""
@@ -1001,7 +1011,7 @@ images:
   # the one slot 12b runs; build-sovereign-ops.yaml moves both on every build.
   sovereignOps:
     repository: "ghcr.io/openova-io/openova/sovereign-ops"
-    tag: "28b6b46"  # sovereign-ops pin
+    tag: "3fa92a2"  # sovereign-ops pin
 
 # registry-pivot DaemonSet — runs from chart install to converge each node's
 # containerd registry mirror onto the local Dragonfly dfdaemon (#4639). The
@@ -1050,7 +1060,9 @@ registryPivot:
   # registry as their one endpoint. hostedRewrites is the rewrite of the names
   # whose images the local registry holds in a hosted project (step 03 copies
   # ghcr.io/openova-io/openova/* to <local>/openova-io/openova/*); every other
-  # name rewrites to its proxy project. It is the same map the born node file
+  # name rewrites to its proxy project. The same container renders these rules a
+  # second time, as the block pivot.sh puts into containerd's hosts.toml, the file
+  # in force on a running node (SOV-677). It is the same map the born node file
   # carries on Huawei (infra/providers/huawei/main.tf, #4049): containerd
   # applies a rewrite map in map order, so the two ghcr.io rules are mutually
   # exclusive.
@@ -1400,18 +1412,16 @@ egressTest:
       # storageClassName but a bound PV on this driver is still caught).
       csiDrivers:
         - "evs.csi.huaweicloud.com"
-  # #5026 — PRE-HOLD ref-host lint (treadmill-breaker). The completeness gate
-  # above proves image CONTENT is in local Harbor; this lint proves every
-  # rolled workload's pod-spec image REF HOST is the local registry
-  # (registry.<fqdn>). A ref still pointing at a tether host (harbor.openova.io
-  # mothership, ghcr.io, quay.io, …) that step-07's sweep failed to pivot is a
-  # latent deny-egress ImagePullBackOff — and, worse, discovered ONE HOST PER
-  # PROV (the serialized-discovery treadmill #5010/#5017/#5020-25 walked, 3
-  # provs tonight). This lint fails LOUD listing EVERY offender at once so the
-  # NEXT prov surfaces the whole un-pivoted set in one shot. Implicit-docker.io
-  # refs (bare name / ns/name with no dotted first segment) and the
-  # offlineMirror excluded hosts/substrings are NOT offenders (the sweep skips
-  # them by design). Default ON — the class-breaker for #5026.
+  # #5026, SOV-680 — before the hold, the image hosts of EVERY region
+  # (sovereign-ops image-hosts). The completeness gate above proves that the
+  # images are in the Sovereign's registry; this proves that every workload and
+  # every Pod asks for them there, also a Pod on the host network, which no
+  # network policy selects. A host of offlineMirror.hostProjects passes, because
+  # each node answers it from the Sovereign's registry; that every node of the
+  # region has acknowledged this (registry-pivot) is read as well. Refs without a
+  # host and the hosts and substrings offlineMirror excludes are no offenders.
+  # One run names every offender of every region, and one that cannot be read
+  # fails. The status ConfigMap records each region's Pods on the host network.
   podspecRefHostLint:
     enabled: true
   # #5650 — Flux SOURCE host lint. The companion to podspecRefHostLint, and the
@@ -1565,6 +1575,14 @@ egressTest:
       - "harbor.openova.io"
     # Reviewed exceptions, by `<namespace>/<helmrelease>`. Empty by default.
     allowReleases: []
+    # How long the step waits for the controllers to write these releases again
+    # after the registry switch, for all regions together, from the first red
+    # measurement; a green one does not wait. The switch wakes both controllers
+    # at once, each works its queue one by one, and what did not settle is read
+    # again after 30 s; the Flux objects around a release have an interval of
+    # 60 s. A release still red after it fails the step, named with the Ready
+    # reason of its Application or Organization.
+    waitSeconds: 600
   # #3678 — TRUE deny-egress shape. defaultDenyEgress flips the Step-08
   # CCNP from a SUBTRACTIVE 4-CIDR block (default-allow, deny only the
   # listed hosts — which left console.openova.io + every un-enumerated
@@ -1579,6 +1597,8 @@ egressTest:
   # enableDefaultDeny.egress:false. blockedDomains is retained only for the
   # active call-home assertion (the hosts we PROVE are unreachable from a
   # pod under the policy); the policy itself no longer enumerates them.
+  # With `false` only the addresses of blockedDomains are denied: the step then
+  # says that this is no sovereignty proof and writes no proof result.
   defaultDenyEgress: true
   # Intra-cluster CIDRs that stay reachable under the default-deny hold.
   # These are the standard k3s ranges; a Sovereign on non-default CIDRs
@@ -1590,24 +1610,14 @@ egressTest:
     - "10.42.0.0/16"   # k3s pod CIDR (Cilium cluster-pool default)
     - "10.43.0.0/16"   # k3s service CIDR
     - "10.96.0.0/12"   # k8s default service CIDR (apiserver 10.96.0.1, CoreDNS)
-  # #4596 / #5017 keystone (hw242, 2026-07-12) — IaaS PROVIDER control-plane
-  # API CIDR allow-list for the deny-egress hold. The hold must black-hole
-  # the MOTHERSHIP, NOT the cloud the Sovereign runs ON: the CSI driver
-  # needs the provider API (Huawei ECS/EVS, …) to attach volumes for any
-  # pod that (re)schedules DURING the hold — step-08's own force-roll
-  # guarantees such pods. On hw242 this list was EMPTY (the #4596 comment
-  # claimed "cloud-init populates per region" but the population site was
-  # never built) → the CCNP omitted the kom4dc API /24 (212.72.2.0/24,
-  # where ecs/evs/obs/iam/vpc/elb.me-east-215.kom4dc.nationalcloud.om all
-  # resolve) → every EVS attach froze for the whole hold. NOW POPULATED
-  # end-to-end: infra/providers/<cloud>/variables.tf `provider_api_cidrs`
-  # (Huawei default ["212.72.2.0/24"], Hetzner default []) → templatefile →
-  # cloud-init postBuild substitute PROVIDER_API_CIDRS_YAML → 06a slot
-  # `egressTest.allowProviderCIDRs`. Empty default here = no-op on
-  # providers whose CSI/control-plane rides the cluster/host paths. These
-  # are the provider API ranges ONLY — the mothership + bastion live in
-  # different ranges and stay denied.
-  allowProviderCIDRs: []
+  # SOV-679 (was allowProviderCIDRs, #4596 / #5017): the hold must black-hole
+  # the parent, NOT the cloud a region runs ON: the disk driver needs the
+  # cloud's API for every pod that (re)schedules during the hold, and the
+  # databases need the object storage. That opening is no value of this chart,
+  # because each region of a Sovereign may run on another cloud: the step reads
+  # it from each region's own variables (PROVIDER_API_CIDRS_YAML,
+  # PROVIDER_API_ENDPOINTS_YAML, OBJECT_STORAGE_ENDPOINT) with
+  # `sovereign-ops cloud-opening`, before the hold begins.
   # #3678 — active call-home assertion. During the hold, the Step-08 Job
   # curls each of these hosts FROM a pod under the policy; if ANY connects,
   # the deny-egress is leaky and the proof FAILS (cutoverComplete stays
@@ -1809,7 +1819,7 @@ stepTimeouts:
   # work besides the wait below.
   parentReleaseSeconds: 900
   # Step 07's wait for the bring-up drivers of every region to run on the own
-  # key before the bootstrap key is revoked (credential-revoke, stage
+  # key before the bootstrap key is revoked (mode minted, credential-revoke, stage
   # propagate): a 15-minute interval of the bring-up releases, should the watch
   # label not render them at once, a roll and a margin. The template passes it
   # as --propagate-deadline and sets the Job's deadline to it plus
@@ -1848,7 +1858,7 @@ upstreamFlip:
 
 # Step 03x (ownership-pivot, templates/03x-ownership-pivot-job.yaml): the
 # ServiceAccount (also the OpenBao login role), the Sovereign's OpenBao, and the
-# Secrets in flux-system the step reads through the API server (it mounts none):
+# Secrets in flux-system the step reads through the API server (it mounts neither):
 # the bucket's key pair and the bootstrap cloud key the provider's module writes.
 # The keys of each provider are in core/cmd/sovereign-ops/internal/pivot.
 ownershipPivot:
@@ -1952,8 +1962,8 @@ secondaryRegions:
   # CATALYST_CUTOVER_SECONDARY_KUBECONFIGS_SECRET (default identical).
   kubeconfigSecretName: "cutover-secondary-kubeconfigs"
   # Extra CIDRs allowed by the SECONDARY regions' deny-egress hold, ON
-  # TOP of egressTest.allowIntraClusterCIDRs + allowProviderCIDRs (both
-  # inherited verbatim) + the auto-resolved public IPs of the
+  # TOP of egressTest.allowIntraClusterCIDRs (inherited verbatim) + the
+  # region's own cloud opening + the auto-resolved public IPs of the
   # Sovereign's OWN registry.<fqdn>/gitea.<fqdn> gateway (the
   # secondary's helm-controller pulls charts through that door — the
   # Sovereign's own infrastructure, not a mothership tether). Cloud-init
@@ -2037,28 +2047,6 @@ secondaryRegions:
   mirrorJobWaitSeconds: 2100
   # Poll cadence (seconds) for the mirror-Job wait loop above.
   mirrorJobPollSeconds: 10
-  # #7834 — <namespace>/<name> of the copy of the catalyst-gitea-token PAT that
-  # step-01 writes into each follower region (key `token`). bp-continuum runs in
-  # every region (slot 62, ADR-0015 D8) and reads env GITEA_TOKEN from this Secret
-  # (products/continuum/chart values continuum.git.tokenSecret, optional: true);
-  # it calls the WRITER's Gitea (gitea-<writer-id>), whose database holds the PAT.
-  # In the primary region bp-catalyst-platform mints it; a follower runs no
-  # bp-catalyst-platform, so without the copy a follower's Continuum calls the
-  # writer Gitea with an empty token. MUST equal slot 62's targetNamespace and
-  # the continuum chart's tokenSecret.name (tests/step6490-secondary-gitea-mirror.sh).
-  # The namespace comes from slot 13's Namespace object, applied in every region.
-  #
-  # Empty = off.
-  followerGitTokenSecret: "catalyst-system/catalyst-gitea-token"
-  # SOV-240 — <namespace>/<name> of each follower Deployment that reads that
-  # Secret from env at its start (space-separated). The step that rolled the
-  # follower's continuum-controller, by writing slot 62's imageRegistry, is
-  # deleted; so step 01, after the copy, restarts it once per copied Secret
-  # version (catalyst.openova.io/git-token-version) and waits up to
-  # followerGitTokenRolloutSeconds for the rollout. The reloader cannot: the copy
-  # CREATES the Secret and the reloader runs with reloadOnCreate false. Empty = off.
-  followerGitTokenReaders: "catalyst-system/continuum-controller"
-  followerGitTokenRolloutSeconds: 300
   # #6764 — SECONDARY-region Harbor prewarm. A 2-region Sovereign runs bp-harbor
   # in BOTH regions, so region-B has its OWN empty local Harbor; step-03's
   # PRIMARY prewarm (Phase A/A2) populates region-A's Harbor only, so step-06
@@ -2145,89 +2133,28 @@ rebootHold:
   # One line of JSON (which is YAML): it is passed to kubectl as one literal.
   releaseValues: '{"kured":{"configuration":{"lockAnnotation":"weave.works/kured-node-lock"},"dsAnnotations":{"catalyst.openova.io/kured-install-hold":"released"}}}'
 
-# SOV-343 — the OpenTofu provider packages of the cloud Workspaces. The kit
-# lists them (SOV-342, clusters/_template/infrastructure/providers/base): the
-# ConfigMap <namespace>/<listConfigMapName>, key providers, one line per package
-# "<source> <version> sha256:<digest of its OCI index>", and the CLI
-# configuration <namespace>/<cliConfigMapName> (key .tofurc, from cliConfigFile),
-# whose only installation method is the OCI mirror originPrefix. Step 03 copies
-# each listed package by digest from originPrefix/<namespace>/<type> to
-# <the Sovereign's registry>/localPath/<namespace>/<type>:<version>; step 11
-# moves the mirror address of cliConfigFile in the local Git server to that
-# registry, the host step 06 merges into the pull Secret the provider pod
-# mounts. provider-pivot.sh (step 11) carries the same three last values as defaults
-# for the release stage, which re-applies its rewrite.
-#
-# The rules, in the code they govern (these comments sit here because a
-# template's comments are stored in every Helm release Secret, #6004):
+# SOV-343 — the OpenTofu provider packages of the cloud Workspaces. The release
+# lists them; step 03 copies them with the release into the Sovereign's registry.
+# localPath is their path there, contract C5's REGISTRY_PATH_TOFU_PROVIDERS, which
+# slot 06a passes: the CLI configuration of step ownership-pivot reads the mirror
+# <the Sovereign's registry>/localPath/<namespace>/<type>. cliConfigMapName is the
+# kit's own CLI configuration (SOV-342), which the lint below reads.
 #
 # The pre-hold lint (step 08, block tofu-cli-lint; SOV-344). Every tofu init of
 #   a Workspace installs its providers as the key .tofurc of the ConfigMap
-#   TOFU_NAMESPACE/TOFU_CLI_CM says; the provider pod mounts it, and step 11
-#   moves its OCI mirror into the Sovereign's registry. The lint reads the live
+#   TOFU_NAMESPACE/TOFU_CLI_CM says; the provider pod mounts it, and upstream-flip
+#   moves its OCI mirror to the Sovereign's registry. The lint reads the live
 #   ConfigMap and the file in every running pod that mounts it: each
 #   repository_template names LOCAL_REGISTRY_HOST, registry.SOVEREIGN_FQDN or
 #   harbor.SOVEREIGN_FQDN, and no direct, network_mirror, filesystem_mirror or
 #   dev_overrides block exists. Without the ConfigMap tofu init takes the
 #   implied configuration, which installs from registry.opentofu.org: a region
 #   passes without it only when it serves no Workspace kind.
-#
-# The list (_helpers.tpl, define tofuProviders, block tofu-providers-list).
-#   tofu_list_read FILE writes the lines of the list ConfigMap to FILE: 0 read,
-#   2 the ConfigMap does not exist (a Sovereign installed before the mirror),
-#   1 it could not be read. tofu_list_line LINE sets _tl_repo
-#   (<namespace>/<type>), _tl_ver and _tl_dig; 1 for a line that is not
-#   "<host>/<namespace>/<type> <version> sha256:<64 hex>". tofu_local_digest
-#   REPO REF prints the digest the local registry serves for localPath/REPO at
-#   REF (a tag or a digest): the Docker-Content-Digest of a registry v2 HEAD
-#   through the in-cluster Harbor service; nothing when it serves none. A
-#   package is present when the tag of its version serves the listed digest.
-#
-# Step 03, Phase A5 (after A4, before Phase B; block tofu-providers-copy). The
-#   provider pod installs every provider of the cloud Workspaces from the OCI
-#   mirror its CLI configuration names (SOV-342): the origin, until step 11
-#   moves that address here. Each listed package is copied by the digest the
-#   list names through offlinemirror_copy (each manifest of its index by digest,
-#   then the index's own bytes, by the registry API when skopeo would rewrite
-#   them, 21 Nov 2026; digests preserved), from the origin with the pull credential
-#   of Phase A (step 06 removes the origin's login later), to
-#   <HARBOR_HOST>/localPath/<namespace>/<type>:<version>, up to
-#   PREWARM_COPY_ATTEMPTS times. A tag the registry holds at the listed digest is
-#   left; one at another digest is FATAL (a tag never moves, #7938), as is a
-#   copy after which the tag does not serve the listed digest, a list that
-#   cannot be read, or one that names no package. No list ConfigMap: one line,
-#   nothing copied.
-#
-# Step 11, Phase 0.6 (block tofu-cli-pivot). Before the clone of Phase 2, each
-#   listed version must be served at its listed digest; otherwise FATAL naming
-#   each, and nothing is rewritten. Phase 2 then rewrites every
-#   repository_template of cliConfigFile in the clone that names originPrefix
-#   to <registry_host>/localPath (tofu_cli_pivot_file of provider-pivot.sh),
-#   registry_host being the host of sovereign.harborPublicURL, the host step 06
-#   merges into the pull Secret the provider pod mounts as the credential of
-#   this configuration; the rewrite is part of the one commit of Phase 2, and
-#   the live object is never edited by the step. Success needs, inside
-#   crossplaneProviderPivot.liveSettleSeconds counted from the start of the
-#   Provider wait: the Kustomization named by the Flux labels of the live
-#   ConfigMap has applied that commit, and the live ConfigMap's .tofurc and
-#   <mountPath>/.tofurc (kubectl exec, cat) in every running pod that mounts it
-#   name only <registry_host>/localPath/ (tofu_cli_local); otherwise FATAL
-#   naming what is not settled, and the engine retries the step. No list
-#   ConfigMap: no pivot, one line.
-#
-# The release stage (files/release/release-region.sh). With a provider-pivot.sh
-#   that defines tofu_cli_pivot_file, a conflicted cliConfigFile whose region
-#   side is exactly that rewrite of the merge base, to the region's registry
-#   host, is taken from the candidate; after the merge, where the branch the
-#   region runs names that registry in the file, the rewrite is applied again,
-#   and the stage refuses when the file then names any other mirror.
 tofuProviders:
   namespace: "crossplane-system"
   listConfigMapName: "opentofu-providers"
   cliConfigMapName: "opentofu-cli-config"
-  originPrefix: "ghcr.io/openova-io/tofu-providers"
   localPath: "openova-io/tofu-providers"
-  cliConfigFile: "clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml"
 
 # The pull secret of the chart's two ServiceAccounts, so every Pod that runs as
 # one names it: the step Jobs catalyst-api

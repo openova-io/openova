@@ -20,7 +20,8 @@
 // is chosen as every other Sovereign view of the API chooses it: the
 // cluster whose id is the {id} of the path; else the only cluster of the
 // cache; else the first cluster whose id starts with "sovereign-"; else
-// the first cluster in sorted order. While that cluster's Environment
+// the first cluster in sorted order. A child's clusters are read for the
+// child's {id} only. While that cluster's Environment
 // informer has not finished its first list, the route answers 503
 // cache-not-synced: a partial list is never served.
 package topologyread
@@ -54,7 +55,7 @@ type lister interface {
 
 // Routes holds the two route handlers.
 type Routes struct {
-	cache       func() lister
+	cache       func(id string) lister
 	registry    func() []regions.Region
 	onSovereign func() bool
 }
@@ -63,9 +64,9 @@ type Routes struct {
 // process, or nil while it is not set up; it is called on every request.
 func New(cache func() *k8scache.Factory) *Routes {
 	return &Routes{
-		cache: func() lister {
+		cache: func(id string) lister {
 			if f := cache(); f != nil {
-				return f
+				return f.Scope(id)
 			}
 			return nil
 		},
@@ -113,7 +114,7 @@ func (rt *Routes) Environments(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusNotFound, "not-a-sovereign", "this catalyst-api does not run on a Sovereign")
 		return
 	}
-	c := rt.cache()
+	c := rt.cache(chi.URLParam(r, "id"))
 	if c == nil {
 		refuse(w, http.StatusServiceUnavailable, "cache-unavailable", "the informer cache is not set up")
 		return
