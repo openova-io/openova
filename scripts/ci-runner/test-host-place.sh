@@ -392,6 +392,8 @@ env PATH="$LAB/seven:$PATH" OWNCI_HOST_AT="a:$LAB/run-9/host-at" \
 code=$?
 [ "$code" -eq 77 ] && grep -q -F -e "--setenv=OWNCI_HOST_AT='a:$LAB/run-9/host-at'" "$LAB/seven/started"
 verdict "the workflow on b is told where the run's list is, and its 77 comes back (exit $code)" $?
+grep -q -F -e '--property=KillMode=control-group ' "$LAB/seven/started"
+verdict "... and a stop of its unit there is one of every process of it" $?
 
 # 8 and 9. Machine b keeps units as systemd does: a unit is a process group of its own, a stop sends
 # TERM to all of it, and what is left of it goes when its first process ends.
@@ -451,6 +453,13 @@ remote() {
   n=0
   until [ -s "$LAB/$1/there" ] || [ "$n" -ge 20 ]; do sleep 1; n=$((n + 1)); done
 }
+# left <group>: the processes of a group that still run. Not kill -0: that also counts one that has
+# ended and that nobody waited for (state Z), and in a job's container no process collects those
+# whose parent is gone, so they stay as long as the container.
+left() {
+  cat /proc/[0-9]*/stat 2> /dev/null | sed -n 's/^\([0-9]*\) (.*) /\1 /p' |
+    awk -v g="$1" '$4 == g && $2 != "Z" && $2 != "X" {print $1}'
+}
 unit() { cat "$LAB/units/ownci-wf-9-0123456789ab-x-$1.$2" 2> /dev/null; }
 
 remote run-10
@@ -467,9 +476,10 @@ until [ "$(unit 10 code)" = 143 ] || [ "$n" -ge 30 ]; do sleep 1; n=$((n + 1)); 
 [ "$(unit 10 code)" = 143 ] && [ "$(cat "$LAB/run-10/there")" = "$(printf 'started\nstopped')" ]
 verdict "... and the one on b ended by itself, with its own cleaning up (${n}s later)" $?
 group="$(unit 10 group)"
-sleep 1
-[ -n "$group" ] && ! kill -0 "-$group" 2> /dev/null
-verdict "... and left no process there" $?
+n=0
+while [ -n "$group" ] && [ -n "$(left "$group")" ] && [ "$n" -lt 15 ]; do sleep 1; n=$((n + 1)); done
+[ -n "$group" ] && [ -z "$(left "$group")" ]
+verdict "... and left no process there (${n}s)" $?
 [ -z "$group" ] || kill -KILL "-$group" 2> /dev/null
 rm -f "$LAB/units/cut"
 
