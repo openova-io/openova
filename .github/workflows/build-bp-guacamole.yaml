@@ -7,12 +7,14 @@ name: Build bp-guacamole
 # known-good upstream digest.
 #
 # This workflow:
-#   1. Pulls upstream `guacamole/guacd` 1.6.0 from Docker Hub by the digest
+#   1. Takes upstream `guacamole/guacd` 1.6.0 from Docker Hub by the digest
 #      pinned below (the index digest of tag 1.6.0 that spike ACC-020 ran),
 #      never by its tag, so a moved upstream tag changes nothing.
-#   2. Pushes it into GHCR as `ghcr.io/openova-io/openova/guacd:1.6.0` so
-#      each Sovereign pulls from a registry we own (no Docker Hub rate limits,
-#      no upstream availability risk).
+#   2. Copies its index into GHCR as `ghcr.io/openova-io/openova/guacd:1.6.0`
+#      so each Sovereign pulls from a registry we own (no Docker Hub rate
+#      limits, no upstream availability risk). A version tag that exists is
+#      never moved: a 1.6.0 pushed before the whole index was copied keeps the
+#      one processor it has.
 #   3. Writes the GHCR digest into access.session.images.guacd.digest of
 #      values.yaml, bumps Chart.yaml `version` patch level and dispatches
 #      blueprint-release.yaml so a fresh bp-guacamole:<semver> OCI artifact
@@ -67,9 +69,9 @@ jobs:
           set -euo pipefail
           src="docker.io/guacamole/guacd@${GUACD_UPSTREAM_DIGEST}"
           dst="${GUACD_IMAGE}:${GUACD_VERSION}"
-          docker pull "${src}"
-          docker tag "${src}" "${GUACD_IMAGE}:latest"
-          docker push "${GUACD_IMAGE}:latest"
+          # The whole index is copied, with every processor upstream publishes (linux/amd64 and
+          # linux/arm64); a pull and a push would carry the runner's own processor alone.
+          docker buildx imagetools create --tag "${GUACD_IMAGE}:latest" "${src}"
           # The version tag only through the shared check: a mirrored version
           # that exists is never moved (Refs #7938). The chart is pinned to
           # the digest that version tag names after the check.

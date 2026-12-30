@@ -11,9 +11,12 @@ name: Build keycloak-fapi
 #
 # Every run builds the archive, runs its unit tests, runs the integration test (Keycloak with
 # the archive, a test realm and a stand-in for the authorisation API, all on the runner), builds
-# the image and checks that it holds the tested archive. Only a push to main logs in, pushes the
-# image and signs it through .github/actions/sign-and-attest. The image tag is the short commit;
-# the same run holds it as the chart's fapi.image.tag through .github/actions/deploy-bump.
+# the image and checks that it holds the tested archive. The image is built for linux/amd64 and
+# linux/arm64, one tag and one digest, on a pull request too: the archive is the same for every
+# processor and the build runs nothing in the image, so no emulator is needed. Only a push to
+# main logs in, pushes the image and signs it through .github/actions/sign-and-attest. The image
+# tag is the short commit; the same run holds it as the chart's fapi.image.tag through
+# .github/actions/deploy-bump.
 #
 # Every action is pinned by its commit; the comment names the release that commit is.
 
@@ -94,6 +97,7 @@ jobs:
           file: ${{ env.EXTENSION }}/Containerfile
           load: true
           push: false
+          platforms: linux/amd64
           tags: ${{ env.IMAGE }}:${{ steps.vars.outputs.sha_short }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -119,14 +123,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # A pull request builds the image for both processors and pushes nothing.
       - name: Push image
-        if: github.event_name == 'push'
         id: push
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: ${{ runner.temp }}/fapi
           file: ${{ env.EXTENSION }}/Containerfile
-          push: true
+          push: ${{ github.event_name == 'push' }}
+          platforms: linux/amd64,linux/arm64
           tags: ${{ env.IMAGE }}:${{ steps.vars.outputs.sha_short }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}

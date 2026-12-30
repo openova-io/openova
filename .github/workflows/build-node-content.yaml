@@ -14,6 +14,12 @@
 # catalyst-build.yaml records the API's image tag there; the release cut applies them, and the
 # API passes them to every deployment as the module inputs node_content_digest and
 # node_content_version.
+#
+# That is the artifact for amd64. A second job builds the one for arm64 the same way, twice and
+# compared, and on main publishes and signs it as <short SHA>-arm64. It is an artifact of its
+# own, not a half of an image index: a machine image is made from the only layer of the manifest
+# its pin names. It runs after the first job, so nothing of arm64 holds the amd64 pin back, and
+# it needs no emulator: every step of the build runs on the runner's own processor.
 name: Build node-content
 
 on:
@@ -89,6 +95,14 @@ jobs:
             echo "::error file=$m::$inputs inputs but $values url and sha256 values"
             fail=1
           fi
+          # What differs for arm64 is fetched in the branch of arm64.
+          branch="$(sed -n '/^    arm64) \\$/,/^    ;; \\$/p' "$c")"
+          arm64=0
+          for v in $(sed -n '/^arm64Inputs:/,/^[a-z]/p' "$m" | grep -E '^    (url|sha256): ' | sed -E 's/^    (url|sha256): //'); do
+            arm64=$((arm64 + 1))
+            grep -qF -- "$v" <<< "$branch" || { echo "::error file=$c::$v is an arm64 input of $m and not in the branch of arm64"; fail=1; }
+          done
+          test "$arm64" -gt 0 || { echo "::error file=$m::arm64Inputs lists no input"; fail=1; }
           wgets="$(grep -c 'wget -q -O ' "$c")"
           sums="$(grep -cE '^      [0-9a-f]{64} ' "$c")"
           if [ "$wgets" != "$inputs" ] || [ "$sums" != "$inputs" ]; then
@@ -101,11 +115,12 @@ jobs:
           builder="$(sed -n -E '/^program:/,/^[a-z]/s/^  builderImage: //p' "$m")"
           grep -qF "echo ${version} > /out/etc/node-content/version" "$c" || { echo "::error file=$c::content version ${version} is not the version file"; fail=1; }
           grep -qF "org.opencontainers.image.version=\"${version}\"" "$c" || { echo "::error file=$c::content version ${version} is not the version label"; fail=1; }
-          grep -qx "FROM ${fetch} AS assemble" "$c" || { echo "::error file=$c::the fetch image is not ${fetch}"; fail=1; }
+          grep -qxF "FROM --platform=\$BUILDPLATFORM ${fetch} AS assemble" "$c" || { echo "::error file=$c::the fetch image is not ${fetch}"; fail=1; }
+          grep -qxF '    case "${TARGETARCH}" in \' "$c" || { echo "::error file=$c::the inputs are not chosen by the target's processor"; fail=1; }
           for image in "${fetch}" "${builder}"; do
             grep -qE '@sha256:[0-9a-f]{64}$' <<< "${image}" || { echo "::error file=$m::${image:-an image} is not pinned by digest"; fail=1; }
           done
-          grep -qx "FROM ${builder} AS program" "$c" || { echo "::error file=$c::the program's builder image is not ${builder}"; fail=1; }
+          grep -qxF "FROM --platform=\$BUILDPLATFORM ${builder} AS program" "$c" || { echo "::error file=$c::the program's builder image is not ${builder}"; fail=1; }
           grep -qx "WORKDIR /src/${source}" "$c" || { echo "::error file=$c::the program is not built from ${source}"; fail=1; }
           test -f "${source}/go.mod" || { echo "::error file=$m::${source:-the program source} has no go.mod in this tree"; fail=1; }
           grep -qx "  image: ${IMAGE}" "$m" || { echo "::error file=$m::the artifact image is not ${IMAGE}"; fail=1; }
@@ -243,4 +258,108 @@ jobs:
             echo "- digest of both builds: \`${DIGEST:-none}\`"
             echo "- program: built from core/cmd/sovereign-ops at \`${TAG:-unknown}\`"
             echo "- pin pushed: ${PUSHED:-no}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  arm64:
+    name: The arm64 artifact, built twice, compared, published on main
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # The program that checks the defaults: the artifact's own is one of arm64.
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/cmd/sovereign-ops/go.mod
+          cache: false
+
+      - name: Compute short SHA
+        id: vars
+        run: echo "sha_short=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GHCR (main only)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Build twice and compare the digests
+        id: build
+        env:
+          TAG: ${{ steps.vars.outputs.sha_short }}-arm64
+          PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+        run: |
+          set -euo pipefail
+          build() {
+            docker buildx build --no-cache --pull --platform linux/arm64 \
+              --provenance=false --sbom=false \
+              --file infra/node-content/Containerfile \
+              --output "type=image,name=${IMAGE}:${TAG},push=$2,oci-mediatypes=true,rewrite-timestamp=true" \
+              --metadata-file "$RUNNER_TEMP/$1.json" \
+              "${GITHUB_WORKSPACE}"
+          }
+          build first false
+          build second "${PUBLISH}"
+          first="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/first.json")"
+          second="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/second.json")"
+          grep -qxE 'sha256:[0-9a-f]{64}' <<< "${first}"
+          if [ "${first}" != "${second}" ]; then
+            echo "::error::the two builds differ: ${first} and ${second}; the artifact is not reproducible"
+            exit 1
+          fi
+          echo "digest=${second}" >> "$GITHUB_OUTPUT"
+          echo "both builds are ${second}"
+
+      # The programs are of arm64 (the machine field of the ELF header, bytes 18 and 19, is 183),
+      # every file has the checksum the artifact lists, and the defaults are those of this tree.
+      - name: Check the artifact's programs and defaults
+        run: |
+          set -euo pipefail
+          content="${RUNNER_TEMP}/content-arm64"
+          docker buildx build --platform linux/arm64 --provenance=false --sbom=false \
+            --file infra/node-content/Containerfile \
+            --output "type=local,dest=${content}" \
+            "${GITHUB_WORKSPACE}"
+          (cd "${content}" && sha256sum -c --quiet usr/local/share/node-content/SHA256SUMS)
+          for program in k3s helm sovereign-ops; do
+            machine="$(od -An -tu2 -j18 -N2 "${content}/usr/local/bin/${program}" | tr -d ' ')"
+            if [ "${machine}" != 183 ]; then
+              echo "::error::${program} of the arm64 artifact is a program of machine ${machine}, not of 183 (arm64)"
+              exit 1
+            fi
+          done
+          test -s "${content}/var/lib/rancher/k3s/agent/images/k3s-airgap-images-arm64.tar.zst"
+          cd core/cmd/sovereign-ops
+          go run . firstboot defaults --repo "${GITHUB_WORKSPACE}" \
+            --check "${content}/etc/node-content/firstboot-defaults.json"
+
+      - name: Sign and attest the artifact
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE }}
+          digest: ${{ steps.build.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+
+      - name: Summary
+        if: always()
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAG: ${{ steps.vars.outputs.sha_short }}-arm64
+        run: |
+          {
+            echo "## node-content for arm64"
+            echo "- image: \`${IMAGE}:${TAG}\`"
+            echo "- digest of both builds: \`${DIGEST:-none}\`"
           } >> "$GITHUB_STEP_SUMMARY"

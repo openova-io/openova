@@ -9,6 +9,10 @@ name: Build capability-probe
 # On every event the tests run against a real S3 server (SeaweedFS 4.22, the kit's version, with
 # TLS from a private CA: testdata/s3-server.sh) and the binder's SQL against a real PostgreSQL,
 # and the built image itself must pass the probe against the S3 server before anything is pushed.
+#
+# The image is built for linux/amd64 and linux/arm64: one tag and one digest, an image index of
+# both, on a pull request too. The probe runs the amd64 image, and the amd64 half of what is
+# pushed must hold the same layers before it is signed.
 
 on:
   push:
@@ -120,6 +124,7 @@ jobs:
           file: core/cmd/capability-probe/Containerfile
           load: true
           push: false
+          platforms: linux/amd64
           tags: capability-probe:ci
           labels: |
             org.opencontainers.image.source=https://github.com/openova-io/openova
@@ -146,22 +151,38 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The image the probe ran is pushed as it is, not built a second time, so the digest signed
-      # below is the digest of the image that passed the probe.
+      # A local image is of one processor, so the index of both is built here, from the cache of
+      # the build above. A pull request builds both and pushes nothing.
       - name: Push the image
         id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/capability-probe/Containerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ env.IMAGE }}:${{ steps.vars.outputs.sha_short }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/openova-io/openova
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=capability-probe
+            org.opencontainers.image.description=Checks one capability binding the way a consumer uses it
+          provenance: false
+          sbom: false
+
+      # What is signed and pinned below is what passed the probe: the same layers, byte for byte.
+      - name: The pushed amd64 image is the one that passed the probe
         if: github.event_name != 'pull_request'
         env:
-          REF: ${{ env.IMAGE }}:${{ steps.vars.outputs.sha_short }}
+          REF: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
         run: |
           set -euo pipefail
-          docker tag capability-probe:ci "$REF"
-          docker push "$REF"
-          digest=$(docker buildx imagetools inspect "$REF" --format '{{.Manifest.Digest}}')
-          case "$digest" in
-          sha256:*) echo "digest=$digest" >> "$GITHUB_OUTPUT" ;;
-          *) echo "::error::no digest for $REF: $digest"; exit 1 ;;
-          esac
+          want="$(docker image inspect capability-probe:ci | jq -c '.[0].RootFS.Layers')"
+          got="$(docker buildx imagetools inspect "$REF" --format '{{json (index .Image "linux/amd64")}}' | jq -c '.rootfs.diff_ids')"
+          echo "tested ${want}"
+          echo "pushed ${got}"
+          test "$(jq length <<< "$want")" -gt 0
+          test "$want" = "$got" || { echo "::error::the pushed amd64 image is not the one that passed the probe"; exit 1; }
 
       - name: Sign and attest the image
         if: github.event_name != 'pull_request'

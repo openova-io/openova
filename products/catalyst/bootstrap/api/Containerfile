@@ -19,9 +19,16 @@
 # CATALYST_TOFU_MODULE_PATH (default /infra/providers/hetzner; another
 # cloud's module is its sibling folder) and stages those files into a
 # per-deployment workdir on every Launch.
+#
+# The file builds for linux/amd64 and linux/arm64. The stages that compile or
+# download run on the machine that builds (--platform=$BUILDPLATFORM) and make
+# the program of the target, so no compiler is emulated; the last stage runs in
+# the target. TARGETOS and TARGETARCH are declared WITHOUT a value: a value
+# written here wins over the one the build gives, and an image for arm64 would
+# carry amd64 programs.
 
 # ---------- Stage 1: build the Go binaries ----------
-FROM docker.io/library/golang:1.26-alpine AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26-alpine AS build
 # upx compresses the self-built Go binaries (catalyst-api + catalyst-dns) and,
 # in the tofu stage below, the bundled tofu CLI. These are all Go binaries,
 # so upx --best --lzma roughly QUARTERS them on disk (catalyst-api
@@ -62,7 +69,9 @@ COPY products/catalyst/bootstrap/api/ ./
 # /version labels as such (shaSource / buildTimeSource).
 ARG BUILD_SHA=dev
 ARG BUILD_TIME=
-RUN CGO_ENABLED=0 GOOS=linux go build \
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
       -ldflags="-s -w \
         -X github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler.buildSHA=${BUILD_SHA} \
         -X github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler.buildTime=${BUILD_TIME}" \
@@ -72,23 +81,23 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 # image. No module calls it any more: the Hetzner module's null_resource that
 # shelled out to it was removed (the DNS note in
 # infra/providers/hetzner/main.tf); DNS is written by the pool-domain manager.
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /catalyst-dns ./cmd/catalyst-dns \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /catalyst-dns ./cmd/catalyst-dns \
     && upx -q --best --lzma /catalyst-dns
 # machine-controller: the controllers of the machine plane. The chart
 # bp-machine-operations runs it from this image with the command
 # /usr/local/bin/machine-controller --controllers=<names>.
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /machine-controller ./cmd/machine-controller \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /machine-controller ./cmd/machine-controller \
     && upx -q --best --lzma /machine-controller
 # provider-identity: mints, rotates, revokes and probes the cloud identity of
 # one Sovereign through its provider pack's adapter; the credential comes in
 # and goes out only as JSON on standard input and output (CLD-107).
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /provider-identity ./cmd/provider-identity \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /provider-identity ./cmd/provider-identity \
     && upx -q --best --lzma /provider-identity
 # cloud-controller: keeps the members of the Sovereign's load balancers in
 # step with its nodes, from inside the Sovereign. The chart
 # bp-huawei-cloud-controller runs it from this image with the command
 # /usr/local/bin/cloud-controller (CLD-152).
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /cloud-controller ./cmd/cloud-controller \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /cloud-controller ./cmd/cloud-controller \
     && upx -q --best --lzma /cloud-controller
 
 # ---------- Stage 2: download + verify the OpenTofu CLI ----------
@@ -101,11 +110,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /cloud-controller ./cm
 # a SHA256 checksum from the canonical release-checksums file
 # (https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/
 # tofu_${TOFU_VERSION}_SHA256SUMS) verified before extraction. We branch on
-# $TARGETARCH so the same Containerfile works under buildx multi-arch
-# (linux/amd64 + linux/arm64); the CI workflow today is amd64 only but the
-# Sovereign-side rebuild path may need arm64 in future.
-FROM docker.io/library/alpine:3.20 AS tofu
-ARG TARGETARCH=amd64
+# $TARGETARCH, the processor the image is built for. The stage itself runs on
+# the machine that builds, which cannot run a tofu of another processor: the
+# last stage runs it.
+FROM --platform=$BUILDPLATFORM docker.io/library/alpine:3.20 AS tofu
+ARG TARGETARCH
 ARG TOFU_VERSION=1.11.6
 # upx for the post-download compression of the tofu CLI (113MB→22MB on disk,
 # 33MB→22MB gzipped on the wire). tofu is a Go binary so it compresses cleanly;
@@ -128,9 +137,7 @@ RUN apk add --no-cache ca-certificates curl tar upx \
     && echo "${TOFU_SHA256}  /tmp/tofu.tar.gz" | sha256sum -c - \
     && tar -xzf /tmp/tofu.tar.gz -C /tmp tofu \
     && install -m 0755 /tmp/tofu /out/tofu \
-    && /out/tofu version \
-    && upx -q --best --lzma /out/tofu \
-    && /out/tofu version
+    && upx -q --best --lzma /out/tofu
 
 # ---------- Stage 3: runtime ----------
 FROM docker.io/library/alpine:3.20
@@ -177,7 +184,10 @@ COPY --from=build /cloud-controller /usr/local/bin/cloud-controller
 # Removable once every reference in the wider repo migrates (cross-repo
 # sweep deferred to Wave 3 alongside the Huawei concrete impl).
 COPY infra/providers/ /infra/providers/
-RUN ln -s /infra/providers/hetzner /infra/hetzner
+# The compressed tofu answers its version on this image's processor; a tofu of
+# another processor, or one the compression broke, fails the build here.
+RUN tofu version \
+    && ln -s /infra/providers/hetzner /infra/hetzner
 
 # The reference cluster classes (ADR-0037). internal/clusterclass reads them
 # beside the class files of each provider under /infra/providers/<name>/

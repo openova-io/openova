@@ -8,9 +8,14 @@
 # Every input below is pinned by its sha256 checksum. The Containerfile carries the same URLs
 # and checksums (the build verifies each download with sha256sum -c); the workflow fails when
 # a URL, a checksum, the content version, the fetch image or the builder image here differs
-# from the Containerfile. Nine inputs are pinned: the seven files below by sha256 and two
-# images by digest (the fetch image and the program's builder image). The program is not an
-# input: it is built from this tree.
+# from the Containerfile. Nine inputs of the amd64 artifact are pinned: the seven files below
+# by sha256 and two images by digest (the fetch image and the program's builder image). The
+# program is not an input: it is built from this tree.
+#
+# arm64 is a second artifact of the same content version, not a second half of this one: a
+# machine image is made from the only layer of the manifest its pin names, so an image index
+# could not be pinned. Three of the seven files are programs of one processor; arm64Inputs
+# names theirs for arm64, and the other four are the same files in both artifacts.
 #
 # One k3s version per artifact: the one a Sovereign installs today (the providers' k3s_version
 # default). A new k3s version is a new content version and a new artifact. So is a first-boot
@@ -51,6 +56,26 @@ inputs:
     url: https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml
     sha256: cc23846dc86bec37c060d860c1188447e896a93fa1d9e1e3aca4e25726c1ae61
     path: /usr/local/share/node-content/flux-v2.8.8-install.yaml
+
+# The inputs of the arm64 artifact that take the place of the input of the same name above.
+# Each sum is the one its publisher states:
+#   k3s, k3s-airgap-images
+#     https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/sha256sum-arm64.txt
+#   helm
+#     https://get.helm.sh/helm-v3.18.4-linux-arm64.tar.gz.sha256sum
+arm64Inputs:
+  - name: k3s
+    url: https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s-arm64
+    sha256: 0c780ef4b6275bd27c77ed64a647fa1d859b1bd60597ad420f3243c261e5ffb6
+    path: /usr/local/bin/k3s
+  - name: k3s-airgap-images
+    url: https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s-airgap-images-arm64.tar.zst
+    sha256: 60236f6ff33231eab0572af562d70d2e55a815f9bdb5a13a827d7f7840d6ea54
+    path: /var/lib/rancher/k3s/agent/images/k3s-airgap-images-arm64.tar.zst
+  - name: helm
+    url: https://get.helm.sh/helm-v3.18.4-linux-arm64.tar.gz
+    sha256: c0a45e67eef0c7416a8a8c9e9d5d2d30d70e4f4d3f7bea5de28241fffa8f3b89
+    path: /usr/local/bin/helm
 
 # The first-boot program is built from this tree: every build compiles core/cmd/sovereign-ops
 # of the commit it runs on, in the builder image below (public, pinned by digest), with no
@@ -109,7 +134,9 @@ capturePackages:
 # The published artifact. On main the workflow records the digest of the signed artifact and
 # the contentVersion above as the values provisioner.nodeContentDigest and
 # provisioner.nodeContentVersion of the parent's chart (products/catalyst/chart/values.yaml),
-# on the pending-release branch; the release cut applies them.
+# on the pending-release branch; the release cut applies them. That is the amd64 artifact, tag
+# <commit>. The arm64 artifact is published and signed beside it as <commit>-arm64; its digest
+# is in the summary of the run and no value pins it.
 artifact:
   image: ghcr.io/openova-io/openova/node-content
   versionFile: /etc/node-content/version

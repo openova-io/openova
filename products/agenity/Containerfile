@@ -26,6 +26,12 @@
 #   docker build -f products/agenity/Containerfile \
 #     --build-arg AGENITY_REF=v0.15.0 \
 #     -t ghcr.io/openova-io/bp-agenity:dev .
+#
+# The file builds for linux/amd64 and linux/arm64. The web build and the two Go
+# builds run on the machine that builds (--platform=$BUILDPLATFORM) and compile
+# for the target; the runtime stage runs in the target. TARGETOS and TARGETARCH
+# are declared WITHOUT a value: a value written here wins over the one the build
+# gives.
 
 # AGENITY_REF pins the PUBLIC agenity (chepherd daemon) source ref. It is
 # declared HERE — before the first FROM — so it lives in the global build
@@ -43,7 +49,7 @@ ARG AGENITY_REF=5d91d7d443199b541254005e6a5490946a03dc07
 # exact ref + checkout FETCH_HEAD, which accepts all three. GitHub allows
 # fetching a reachable full SHA (uploadpack.allowReachableSHA1InWant), so a
 # pinned commit works without auth. The repo is public — no token needed.
-FROM alpine/git:latest AS agenity-src
+FROM --platform=$BUILDPLATFORM alpine/git:latest AS agenity-src
 ARG AGENITY_REF
 WORKDIR /src
 RUN git init -q \
@@ -53,7 +59,7 @@ RUN git init -q \
  && echo "fetched agenity@${AGENITY_REF}: $(git rev-parse HEAD)"
 
 # ─── Stage 1: build the Agenity web UI (mirrors public Containerfile S1) ───
-FROM node:22-alpine AS web-builder
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web-builder
 WORKDIR /build/web
 COPY --from=agenity-src /src/web/package.json /src/web/package-lock.json ./
 RUN npm ci --prefer-offline
@@ -62,7 +68,7 @@ COPY --from=agenity-src /src/web/ ./
 RUN npm run build
 
 # ─── Stage 2: build the chepherd daemon Go binary (mirrors public S2) ──────
-FROM golang:1.27-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-builder
 WORKDIR /build
 COPY --from=agenity-src /src/go.mod /src/go.sum ./
 RUN go mod download
@@ -71,9 +77,11 @@ ARG AGENITY_REF
 ARG VERSION
 ARG COMMIT=unknown
 ARG BUILDDATE=unknown
+ARG TARGETOS
+ARG TARGETARCH
 # VERSION defaults to the pinned source ref when not supplied.
 RUN VERSION="${VERSION:-${AGENITY_REF}}"; \
-    CGO_ENABLED=0 GOOS=linux go build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
       -ldflags "-s -w \
         -X 'github.com/agenity-org/agenity/cmd.Version=${VERSION}' \
         -X 'github.com/agenity-org/agenity/cmd.Commit=${COMMIT}' \
@@ -88,11 +96,13 @@ RUN go run ./scripts/third-party-notices
 # (replace directive in products/openova-mcp/go.mod), so the build needs
 # both module trees. The build context is the repo root; copy the whole
 # repo and build from the module directory.
-FROM golang:1.25-alpine AS mcp-builder
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS mcp-builder
 WORKDIR /build
 COPY . .
 WORKDIR /build/products/openova-mcp
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags "-s -w" \
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags "-s -w" \
     -o /usr/local/bin/openova-mcp ./cmd/openova-mcp
 
 # ─── Stage 4: runtime image (mirrors public Containerfile S3) ──────────────
@@ -130,7 +140,14 @@ RUN pip3 install --no-cache-dir graphifyy==0.8.35
 # claude-code that agenity itself builds into its image of the agents.
 ARG NODE_VERSION=22.14.0
 ARG CLAUDE_CODE_VERSION=2.1.357
-RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz" \
+# nodejs.org calls linux/amd64 x64.
+ARG TARGETARCH
+RUN case "${TARGETARCH}" in \
+      amd64) node_arch=x64 ;; \
+      arm64) node_arch=arm64 ;; \
+      *) echo "no Node for the processor '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.gz" \
       -o /tmp/node.tar.gz \
  && mkdir -p /opt/node \
  && tar -xzf /tmp/node.tar.gz -C /opt/node --strip-components=1 \

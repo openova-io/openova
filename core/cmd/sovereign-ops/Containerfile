@@ -7,8 +7,16 @@
 # and checksums of products/catalyst/bootstrap/api/Containerfile (change both
 # files together), and provider-identity, which credential-install of
 # ownership-pivot runs in mode minted (SOV-420).
+#
+# One build gives linux/amd64 and linux/arm64. The stages that compile or
+# download run on the machine that builds (--platform=$BUILDPLATFORM) and make
+# the program of the target, so no compiler is emulated. Only the last stage
+# runs in the target: its package install and the calls of its tools, which for
+# the other processor need an emulator on the building machine. TARGETOS and
+# TARGETARCH are declared WITHOUT a value: a value written here wins over the
+# one the build gives, and an image for arm64 would carry amd64 programs.
 
-FROM docker.io/library/golang:1.26-alpine AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26-alpine AS build
 WORKDIR /src/core/cmd/sovereign-ops
 # The module requires core/controllers through its replace directive
 # (../../controllers). Only what it builds from is copied: the module file
@@ -16,7 +24,9 @@ WORKDIR /src/core/cmd/sovereign-ops
 COPY core/controllers/go.mod core/controllers/go.sum /src/core/controllers/
 COPY core/controllers/pkg/ /src/core/controllers/pkg/
 COPY core/cmd/sovereign-ops/ ./
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/sovereign-ops .
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/sovereign-ops .
 
 # provider-identity is a command of the catalyst-api module, built here with
 # the builder and the Go version of products/catalyst/bootstrap/api/Containerfile.
@@ -25,7 +35,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/soverei
 # core/controllers/pkg alone, and the module graph reads the module file of
 # core/services/shared. Only the packages the binary builds from are copied;
 # the paths of .github/workflows/build-sovereign-ops.yaml name the same ones.
-FROM docker.io/library/golang:1.26-alpine AS identity
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26-alpine AS identity
 COPY core/controllers/go.mod core/controllers/go.sum /src/core/controllers/
 COPY core/controllers/pkg/ /src/core/controllers/pkg/
 COPY core/services/shared/go.mod core/services/shared/go.sum /src/core/services/shared/
@@ -37,10 +47,12 @@ COPY products/catalyst/bootstrap/api/internal/hetzner/ ./internal/hetzner/
 COPY products/catalyst/bootstrap/api/internal/powerdns/ ./internal/powerdns/
 COPY products/catalyst/bootstrap/api/internal/providers/ ./internal/providers/
 COPY products/catalyst/bootstrap/api/internal/provisioner/ ./internal/provisioner/
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/provider-identity ./cmd/provider-identity
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/provider-identity ./cmd/provider-identity
 
-FROM docker.io/library/alpine:3.20 AS tofu
-ARG TARGETARCH=amd64
+FROM --platform=$BUILDPLATFORM docker.io/library/alpine:3.20 AS tofu
+ARG TARGETARCH
 ARG TOFU_VERSION=1.11.6
 ARG TOFU_SHA256_AMD64=02800fafa2753a9f50c38483e2fdf5bc353fd62895eb9e25eec9a5145df3a69e
 ARG TOFU_SHA256_ARM64=d4f2ab15776925864b049bb329d69682851de6f5204f256e9fa86d07a0308850
@@ -54,8 +66,7 @@ RUN apk add --no-cache ca-certificates curl tar \
         "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_${TARGETARCH}.tar.gz" \
     && echo "${TOFU_SHA256}  /tmp/tofu.tar.gz" | sha256sum -c - \
     && tar -xzf /tmp/tofu.tar.gz -C /tmp tofu \
-    && install -D -m 0755 /tmp/tofu /out/tofu \
-    && /out/tofu version
+    && install -D -m 0755 /tmp/tofu /out/tofu
 
 FROM docker.io/library/alpine:3.20
 RUN apk add --no-cache ca-certificates git helm cosign \
@@ -63,6 +74,12 @@ RUN apk add --no-cache ca-certificates git helm cosign \
 COPY --from=tofu /out/tofu /usr/local/bin/tofu
 COPY --from=build /out/sovereign-ops /usr/local/bin/sovereign-ops
 COPY --from=identity /out/provider-identity /usr/local/bin/provider-identity
+# Each copied program runs on this image's processor: tofu answers its version,
+# and the two programs of this repository answer a call without arguments with
+# their usage. A program of another processor fails the build here.
+RUN tofu version \
+    && sovereign-ops 2>&1 | grep -F "usage: sovereign-ops " \
+    && provider-identity 2>&1 | grep -F "usage: provider-identity "
 # UID 65534 is nobody; the numeric form satisfies runAsNonRoot.
 USER 65534:65534
 ENTRYPOINT ["/usr/local/bin/sovereign-ops"]

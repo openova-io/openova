@@ -3,7 +3,10 @@ schema: openova.io/machine-runner-tools/v1
 # The fetch stage of products/machine-runner/Containerfile downloads every source and stops
 # when its SHA-256 is not the one written here. An upgrade changes version, source and
 # sha256 of an entry together. Every entry keeps the key order name, version, source,
-# sha256, licence, use: the Containerfile reads the file line by line.
+# sha256, licence, use: the Containerfile reads the file line by line. source and sha256 are the
+# file for linux/amd64, or one file for every processor. An entry whose file is made for one
+# processor names the file for linux/arm64, of the same version, in source-arm64 and
+# sha256-arm64, right after sha256; an upgrade changes that pair as well.
 # use is separate-process (a program the runner starts) or data (files a program reads).
 tools:
   - name: ansible-core
@@ -22,12 +25,16 @@ tools:
     version: "0.76.1"
     source: https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-64bit.tar.gz
     sha256: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
+    source-arm64: https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-ARM64.tar.gz
+    sha256-arm64: e174dff2a6dba5e3ae41f8d0537a6324405bd08132497340304c6b20e0f16a1f
     licence: Apache-2.0
     use: separate-process
   - name: libopenscap33
     version: "1.4.2+dfsg-1"
     source: https://snapshot.debian.org/archive/debian/20250408T205804Z/pool/main/o/openscap/libopenscap33_1.4.2+dfsg-1_amd64.deb
     sha256: afd58062e7e6ebf229ce74c376208ef1a333bdc862e15fa33dc069c637146fa7
+    source-arm64: https://snapshot.debian.org/archive/debian/20250408T205804Z/pool/main/o/openscap/libopenscap33_1.4.2+dfsg-1_arm64.deb
+    sha256-arm64: 5c5f7b51c9b97f9522a677053dc5c5e10d7517be491e93547f191f10fb9019fe
     licence: LGPL-2.1-or-later
     use: separate-process
   - name: openscap-common
@@ -40,12 +47,16 @@ tools:
     version: "1.4.2+dfsg-1"
     source: https://snapshot.debian.org/archive/debian/20250408T205804Z/pool/main/o/openscap/openscap-scanner_1.4.2+dfsg-1_amd64.deb
     sha256: 2f73a3bb0ff60e64b05bf0ed014871b247f884c8b6131cc39d5f05e38028a6c6
+    source-arm64: https://snapshot.debian.org/archive/debian/20250408T205804Z/pool/main/o/openscap/openscap-scanner_1.4.2+dfsg-1_arm64.deb
+    sha256-arm64: e889b83ff54f86f0d0792f7d56d3ee2d681304c758e38617b962c99638a38b82
     licence: LGPL-2.1-or-later
     use: separate-process
   - name: python3-openscap
     version: "1.4.2+dfsg-1"
     source: https://snapshot.debian.org/archive/debian/20250408T205804Z/pool/main/o/openscap/python3-openscap_1.4.2+dfsg-1_amd64.deb
     sha256: a97ebe5c65c903cdfdb7a805d06bc05d94627c70dbe3a45d0edcccfb9b29398e
+    source-arm64: https://snapshot.debian.org/archive/debian/20250408T205804Z/pool/main/o/openscap/python3-openscap_1.4.2+dfsg-1_arm64.deb
+    sha256-arm64: 0090cb3927c0b3ddcd75cb601b6e8bf13ef7aec06b373e6bce15648d98060980
     licence: LGPL-2.1-or-later
     use: separate-process
   - name: openscap-utils
@@ -64,6 +75,8 @@ tools:
     version: "3.11.1"
     source: https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_amd64.zip
     sha256: ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6
+    source-arm64: https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_arm64.zip
+    sha256-arm64: 8044e3d9768ba0a744b2872c1a87e813006f013da97ca9f50f7661a4203bec07
     licence: MIT
     use: separate-process
 # The template release publishes no checksum of its tag archive; this SHA-256 was measured
