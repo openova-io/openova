@@ -296,6 +296,7 @@ stops "neither is known" "" RELEASE_VERSION=
 { echo 'set -eu'; awk '/^RELEASE_VERSION=/{p=1} /^export RELEASE_PUBLIC_KEY_B64/{e=1} p {print} e && /^fi$/{exit}' "${TMP}/sec.sh" \
   | sed "s#/work/#${TMP}/work/#g"; echo 'echo REACHED-COPY'; } >"${TMP}/sechead.sh"
 mkdir -p "${TMP}/work"
+echo linux/amd64 >"${TMP}/work/platforms"
 for v in "" 1.2.3; do
   printf '%s' "${v}" >"${TMP}/work/release-version"
   env -i PATH="${PATH}" HARBOR_HOST=h RELEASE_PUBLIC_KEY_B64=k timeout 20 sh "${TMP}/sechead.sh" >"${TMP}/sec.out" 2>&1; rc=$?
@@ -377,9 +378,9 @@ chmod +x "${W}/bin/kubectl" "${W}/ops/sovereign-ops"
 # ${W} goes in last: it lies under /tmp where TMPDIR is unset, and /tmp/ is one of the paths replaced.
 here() { sed "s#/ops/sovereign-ops#@W@/ops/sovereign-ops#g; s#/secondary-kubeconfigs/#@W@/kc/#g; s#/secondary-harbor-prewarm/#@W@/script/#g; s#/work/#@W@/work/#g; s#/tmp/#@W@/t/#g; s#@W@#${W}#g"; }
 # Step 03 from its copy to the end of its follower leg; the follower's script but its readiness probe.
-{ echo 'set -eu'; cat "${W}/run.env"; echo 'install_coredns_registry_pin() { _pin_ips=192.0.2.9; }; HARBOR_HOST=h HARBOR_PASSWORD='
+{ echo 'set -eu'; cat "${W}/run.env"; echo 'install_coredns_registry_pin() { _pin_ips=192.0.2.9; }; HARBOR_HOST=h HARBOR_USERNAME=u HARBOR_PASSWORD= dc_decoded=origin-login'
   awk '/^_cc_version=/{p=1} p {print} p && /^done$/{exit}' "${W}/run.sh" | here; } >"${W}/leg.sh"
-{ echo 'set -eu'; cat "${W}/sec.env"; echo 'HARBOR_HOST=h'
+{ echo 'set -eu'; cat "${W}/sec.env"; echo 'HARBOR_HOST=h HARBOR_USERNAME=u HARBOR_PASSWORD=pw dc_decoded=origin-login'
   awk '/^RELEASE_PUBLIC_KEY_B64=/{p=1} /readiness probe/{p=0} /^set -- --from /{p=1} p' "${W}/script/secondary-harbor-prewarm.sh" | here; } >"${W}/copy.sh"
 KEPT=$(d 5)
 leg() { # leg <follower's document, empty = unreadable> [<unreadable read>]
@@ -391,6 +392,8 @@ leg "${W}/follower.json"; rc=$?
 [ "${rc}" = 0 ] && pass "step 03 runs its follower leg to the end" || fail "step 03's follower leg: exit ${rc}, $(tail -n 5 "${W}/leg.out" | paste -sd'|' -)"
 env -i PATH="${W}/bin:${PATH}" W="${W}" ARGS="${W}/args.follower" timeout 60 sh "${W}/copy.sh" >"${W}/copy.out" 2>&1; rc=$?
 [ "${rc}" = 0 ] && pass "the follower's script runs its copy" || fail "the follower's script: exit ${rc}, $(tail -n 5 "${W}/copy.out" | paste -sd'|' -)"
+[ "$(cat "${W}/t/auth.json" "${W}/t/login/username" "${W}/t/login/password")" = origin-loginupw ] && [ "$(stat -c %a "${W}/t/auth.json" "${W}/t/login/password" | sort -u)" = 600 ] \
+  && pass "both logins of the copy are files only their owner reads" || fail "the logins of the copy: $(stat -c '%a %s %n' "${W}/t/auth.json" "${W}"/t/login/* 2>&1 | paste -sd' ' -)"
 own() { # own <region> <flag> <want>
   local got; got=$(arg "$1" "$2")
   [ "${got}" = "$3" ] && pass "the $1's copy: $2 ${got}" || fail "the $1's copy: $2 '${got}', want '$3'"
