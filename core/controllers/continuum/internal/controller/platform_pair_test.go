@@ -193,7 +193,7 @@ func TestPlatformPair_TwoRegions_ThreeCommitProtocol(t *testing.T) {
 		if strings.Contains(path, "/regions/") {
 			fileCommits = append(fileCommits, path)
 			actors[strings.SplitN(strings.SplitN(c, "continuum(", 2)[1], ")", 2)[0]] = true
-		} else if !strings.HasPrefix(path, platformLayout.Root+"/continuum/transitions/") {
+		} else if !strings.HasPrefix(path, regionfile.LeaseBranch+":"+platformLayout.Root+"/continuum/transitions/") {
 			t.Fatalf("commit outside the platform layout: %s", c)
 		}
 	}
@@ -211,7 +211,7 @@ func TestPlatformPair_TwoRegions_ThreeCommitProtocol(t *testing.T) {
 	if f := s.fields(regionB); f.Primary != regionA || f.PromotionToken != "" {
 		t.Fatalf("B's file after the move: %+v", f)
 	}
-	ld, _, _, _ := store.Read(ctx, Repo{}, platformLayout.LeasePath("cnpg--dr-cnpg-pair"))
+	ld, _, _, _ := store.Read(ctx, Repo{}.Leases(), platformLayout.LeasePath("cnpg--dr-cnpg-pair"))
 	lease, err := transition.ParseLease(ld)
 	if err != nil || lease.Holder != "" || lease.Transition == nil || lease.Transition.Outcome != transition.OutcomeConverged {
 		t.Fatalf("lease after transition: %+v %v", lease, err)

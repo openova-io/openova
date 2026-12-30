@@ -88,3 +88,12 @@ Supersedes the "Not covered" line above for the platform's own database pairs: b
 
 ## Shipped via
 Tracked in #7067; each decision lands as its own PR and is proven by D9 on hw307.
+
+## Implementation note — D8 the lease has a branch of its own (2026-12-30, additive)
+
+The lease stays what the D8 note above decided: a file in Git, in the repository of the region files, compare-and-swapped through the writer Gitea, carrying the transition record. It now lives on the branch `continuum-leases` of that repository, at the same path. The Flux sources follow `main`.
+
+- **Why.** The holder renews the lease every third of its TTL (20 seconds) while a transition runs, and also while one stands Failed; the sentence "no heartbeat commits" above is true for an idle group only. A Flux source has one revision per commit of its branch, whatever file the commit changes. A Kustomization with a `dependsOn` on another Kustomization of the same source runs only when that one has applied the newest revision, and looks again after 30 seconds. With a new revision every 20 seconds the intent of an Organization, which depends on its vcluster Kustomization, was not applied while a Primary moved.
+- **Pattern.** Coordination state is kept apart from desired state: a lease with a TTL, fenced by compare-and-swap, in a place no reconciler follows. The dependency, its order and the limits are unchanged.
+- **Mirrors.** The push mirrors carry every branch, so a surviving region resumes a transition from its own Git server as before.
+- **Upgrade.** The first write creates the branch from `main`. Until the lease branch holds a group's lease, Continuum reads the one on `main`, so a transition in progress is resumed.

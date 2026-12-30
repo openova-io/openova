@@ -443,7 +443,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 
 	// Lease + record.
 	leasePath := layout.LeasePath(g.ID)
-	ldata, lsha, _, err := c.Store.Read(ctx, repo, leasePath)
+	ldata, lsha, err := c.readLease(ctx, repo, leasePath)
 	if err != nil {
 		return c.statusAll(ctx, members, groupStatus{group: g.ID, outcome: transition.OutcomeBlocked,
 			message: fmt.Sprintf("read lease %s: %v", leasePath, err)})
@@ -488,7 +488,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return err
 	}
 	msg := fmt.Sprintf("continuum(%s): %s — %s", c.Region, g.ID, res.Message)
-	if err := c.Store.Write(ctx, repo, leasePath, body, lsha, msg); err != nil {
+	if err := c.Store.Write(ctx, repo.Leases(), leasePath, body, lsha, msg); err != nil {
 		if err == ErrConflict {
 			c.log().Info("lease compare-and-swap lost; another region acted", "group", g.ID)
 			return c.statusAll(ctx, members, st)
@@ -505,6 +505,22 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		}
 	}
 	return c.statusAll(ctx, members, st)
+}
+
+// readLease reads a group's lease from the lease branch. Where that branch
+// holds none it reads the branch of the region files, where the lease lived
+// before it had a branch of its own: a transition that an earlier version
+// began is resumed, and its holder is respected until its lease expires. That
+// answer carries no SHA. If the lease branch does not exist yet, the first
+// write creates it from main with the old file in it, loses the
+// compare-and-swap, and the next tick reads the file with its SHA.
+func (c *Controller) readLease(ctx context.Context, repo Repo, path string) ([]byte, string, error) {
+	data, sha, found, err := c.Store.Read(ctx, repo.Leases(), path)
+	if err != nil || found {
+		return data, sha, err
+	}
+	data, _, _, err = c.Store.Read(ctx, repo, path)
+	return data, "", err
 }
 
 func leaseAge(l transition.LeaseFile, now time.Time) time.Duration {

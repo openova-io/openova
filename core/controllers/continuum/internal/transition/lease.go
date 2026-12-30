@@ -13,13 +13,16 @@ package transition
 //     decides what Flux applies. Putting the lease next to the commits it
 //     guards adds no new dependency and makes the fence exact: a holder
 //     whose lease write loses the compare-and-swap commits nothing.
+//   - The lease has a branch of its own in that repo (regionfile.LeaseBranch).
+//     The Flux sources follow main, so neither a renewal nor a change of the
+//     record is a revision that the Kustomizations of the repo have to apply.
 //   - The lease file also carries the transition RECORD (from, to, tokens,
 //     per-phase activity), so whichever region holds the lease next resumes
 //     the transition from Git, and every region mirrors the same activity
 //     into its own Continuum status.
 //
-// The lease is held only while a transition runs; an idle group writes
-// nothing (no heartbeat commits). Fencing between a holder that lost the
+// The lease is held, and renewed every third of its TTL, only while a
+// transition runs or stands Failed; an idle group writes nothing. Fencing between a holder that lost the
 // lease and the new holder: both evaluate the same record against the same
 // Git files, so the commits they could make are identical desired-state
 // writes, each itself compare-and-swapped on the region file's SHA.
@@ -31,7 +34,8 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// LeaseFile is the content of continuum/transitions/<group>.yaml.
+// LeaseFile is the content of continuum/transitions/<group>.yaml on the lease
+// branch.
 type LeaseFile struct {
 	Group string `json:"group"`
 	// Holder is the region id of the acting Continuum ("" = released).

@@ -17,7 +17,7 @@ deleted; see `docs/adr/0015-region-symmetric-gitops-and-native-topology-transiti
 | Desired primary | `Application.spec.placement` → the application-controller renders the Continuum (`spec.desiredPrimaryRegion`) into every region file of the Application |
 | The move | ordered commits to `regions/<region-id>/apps/<app>.yaml` of the Org repo |
 | Waiting | native status: CNPG `status.demotionToken` / `status.lastPromotionToken` / Ready, HelmRelease Ready + applied values, Application `Serving` |
-| One actor | a Git lease file `continuum/transitions/<group>.yaml`, compare-and-swapped through the writer Gitea |
+| One actor | a Git lease file `continuum/transitions/<group>.yaml`, on the branch `continuum-leases` of the repository of the region files, compare-and-swapped through the writer Gitea. The Flux sources follow `main`, so a renewal (every 20 seconds while a transition runs) is no revision that a Kustomization has to apply |
 | Region loss | a peer whose `continuum-<region-id>` observations stop answering; acted on only with `spec.transition.autoPromoteOnRegionLoss: true` |
 | Observability | each member's Continuum `status` (Ready condition, `transition`, `activity[]`) and its Application's `status.activity[]` → Jobs type `topology-transition`; the central dashboard (Cloud → Continuums) |
 | Loss drill | the owner declares `clusters/<fqdn>/continuum/drill.yaml` in the region repository; each surviving region's Continuum measures the declared loss and commits a record (see Loss drill) |
