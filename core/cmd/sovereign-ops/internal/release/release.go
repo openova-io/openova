@@ -33,7 +33,7 @@
 //	                   refused and the API must serve the new key alone. Every
 //	                   region is asked first: one that does not answer fails
 //	                   the sub-step with the present key still in use, and a
-//	                   repeat makes one more key. People sign in again;
+//	                   repeat makes one more key. Every console session ends;
 //	release-call       the parent is asked to release the Sovereign and purge
 //	                   what it holds, once the custody bundle is seen to hold
 //	                   the state of every cloud of the Sovereign and the

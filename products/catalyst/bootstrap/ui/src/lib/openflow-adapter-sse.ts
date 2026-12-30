@@ -54,6 +54,7 @@ import type {
   Relationship,
   RelationshipType,
 } from '@openova/flow-core'
+import { openEventSource } from '@/shared/lib/sessionEnded'
 
 /* ────────────────────────────────────────────────────────────────────
  * Public state shape
@@ -231,7 +232,7 @@ export function useFlowStream(args: UseFlowStreamArgs): FlowStreamState {
     }
 
     const openStream = (): EventSource => {
-      const next = new EventSource(streamUrl)
+      const next = openEventSource(streamUrl)
       next.onopen = () => {
         if (cancelled) return
         reconnectAttemptsRef.current = 0

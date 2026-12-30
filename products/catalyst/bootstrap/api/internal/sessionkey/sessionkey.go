@@ -10,7 +10,13 @@
 // What is then proven: the route signs a probe session with the present key,
 // sees the session check accept it, renews the key and sees the same check
 // refuse it. The caller gets the refused probe, to present it at the front
-// door itself. Every person signs in again.
+// door itself. Every session of the console ends: a person whose session at the
+// identity server is still open gets a new one without a code, everybody else
+// signs in again.
+//
+// The renewal first marks the release on this API's own volume
+// (internal/released.Mark), so that the parent's signature stays refused
+// whatever becomes of the status document of the cutover.
 //
 // One API serves every region of a Sovereign, so there is one key; a second
 // region only routes to it.
@@ -37,6 +43,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/released"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller"
 )
 
@@ -165,6 +172,9 @@ func (rt *Route) renew(ctx context.Context, core kubernetes.Interface, cfg *auth
 	}
 	if _, err := cfg.ValidateToken(ctx, probe); err != nil {
 		return Renewal{}, fmt.Errorf("the session check refuses a session of the present key, so its refusal afterwards would prove nothing: %w", err)
+	}
+	if err := released.Mark(); err != nil {
+		return Renewal{}, fmt.Errorf("mark the release on the volume: %w", err)
 	}
 	replaced, key, err := rt.signer.Renew(func(keys ...[]byte) error {
 		return rt.publish(ctx, core, keys...)

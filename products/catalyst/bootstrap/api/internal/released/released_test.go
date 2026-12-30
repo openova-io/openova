@@ -5,6 +5,9 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -43,6 +46,8 @@ func TestTheGate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("SOVEREIGN_FQDN", c.fqdn)
 			t.Setenv("CATALYST_OTECH_FQDN", "")
+			t.Setenv("CATALYST_HANDOVER_SIGNER_PATH", "")
+			t.Setenv("CATALYST_HANDOVER_KEY_PATH", "")
 			got := ""
 			if err := From(c.clients)(context.Background()); errors.Is(err, ErrReleased) {
 				got = "released"
@@ -54,6 +59,70 @@ func TestTheGate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTheReleaseIsKeptInTwoPlaces: either the status document or the mark on
+// the volume refuses the parent, whatever becomes of the other one.
+func TestTheReleaseIsKeptInTwoPlaces(t *testing.T) {
+	setup := func(t *testing.T) string {
+		dir := t.TempDir()
+		t.Setenv("SOVEREIGN_FQDN", "child.example.test")
+		t.Setenv("CATALYST_HANDOVER_SIGNER_PATH", filepath.Join(dir, "private.pem"))
+		return filepath.Join(dir, markFile)
+	}
+	ask := func(data map[string]string) error { return From(status(data))(context.Background()) }
+	open, done := map[string]string{}, map[string]string{"release.access-revoke": "done"}
+
+	t.Run("the mark alone", func(t *testing.T) {
+		mark := setup(t)
+		if err := ask(open); err != nil {
+			t.Fatalf("before the release: %v", err)
+		}
+		if _, err := os.Lstat(mark); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("an open gate left a mark: %v", err)
+		}
+		for range 2 { // writing it again changes nothing
+			if err := Mark(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := ask(open); !errors.Is(err, ErrReleased) {
+			t.Fatalf("a new status document without marks: %v", err)
+		}
+		if err := From(func() (kubernetes.Interface, error) { return nil, errors.New("no cluster") })(context.Background()); !errors.Is(err, ErrReleased) {
+			t.Fatalf("no cluster to ask: %v", err)
+		}
+	})
+	t.Run("the document alone, then a new one", func(t *testing.T) {
+		mark := setup(t)
+		if err := ask(done); !errors.Is(err, ErrReleased) {
+			t.Fatalf("after the release: %v", err)
+		}
+		if _, err := os.Lstat(mark); err != nil {
+			t.Fatalf("the refusal wrote no mark: %v", err)
+		}
+		if err := ask(open); !errors.Is(err, ErrReleased) {
+			t.Fatalf("a new status document without marks: %v", err)
+		}
+	})
+	t.Run("a mark that cannot be written", func(t *testing.T) {
+		setup(t)
+		t.Setenv("CATALYST_HANDOVER_SIGNER_PATH", filepath.Join(t.TempDir(), "absent", "private.pem"))
+		if err := ask(done); !errors.Is(err, ErrReleased) {
+			t.Fatalf("after the release: %v", err)
+		}
+	})
+	t.Run("a mark that cannot be read", func(t *testing.T) {
+		setup(t)
+		file := filepath.Join(t.TempDir(), "a-file")
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CATALYST_HANDOVER_SIGNER_PATH", filepath.Join(file, "private.pem"))
+		if err := ask(open); err == nil || errors.Is(err, ErrReleased) {
+			t.Fatalf("the gate answers %v", err)
+		}
+	})
 }
 
 func newKey(t *testing.T) *rsa.PrivateKey {
