@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/controllers/pkg/imageorigin"
 )
 
 // raise is what a pull request makes of one chart. The image of a raised
@@ -141,7 +143,7 @@ func (c *raise) versionsAt(ctx context.Context, commit string) (chartVersions, e
 func (c *raise) resolve(ask func(context.Context, ref) (string, error)) func(context.Context, ref) (string, error) {
 	return func(ctx context.Context, r ref) (string, error) {
 		digest, err := ask(ctx, r)
-		if !errors.Is(err, errNotHeld) {
+		if !errors.Is(err, imageorigin.ErrNotHeld) {
 			return digest, err
 		}
 		b, why := c.built(ctx, r)
